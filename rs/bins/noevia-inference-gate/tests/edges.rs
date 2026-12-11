@@ -432,3 +432,106 @@ async fn a_model_hidden_behind_many_query_keys_is_refused_not_passed() {
         .iter()
         .any(|(p, _)| p == "/props"));
 }
+
+/// sbstndalton/noevia#2133 item 3: a burst of requests for unknown model names shares its listing
+/// reads, so it counts as at most two router probes (not one per request) toward "router down".
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn a_burst_of_unknown_model_names_shares_its_listing_reads() {
+    let (router, gate) = setup(&[(CODE, St::Loaded, false)], FakeConfig::default(), |cfg| {
+        // No background listing reads during the burst.
+        cfg.listing_idle_interval = Duration::from_secs(60);
+        cfg.listing_busy_interval = Duration::from_secs(60);
+    })
+    .await;
+    // A slow router that answers each listing read with an error.
+    router.configure(|c| {
+        c.listing_ms = 200;
+        c.listing_status = Some(500);
+    });
+    let before = router.listings();
+    let burst: Vec<_> = (0..10)
+        .map(|i| {
+            let gate = Arc::clone(&gate);
+            tokio::spawn(async move {
+                let r = client()
+                    .post(gate.url("/v1/chat/completions"))
+                    .body(chat_body(&format!("no-such-model-{i}"), 1, 1))
+                    .send()
+                    .await
+                    .unwrap();
+                let s = r.status().as_u16();
+                (s, json_of(r).await)
+            })
+        })
+        .collect();
+    for request in burst {
+        let (s, body) = request.await.unwrap();
+        assert_eq!(s, 404);
+        assert_eq!(body["error"]["code"], "model_not_found");
+    }
+    let reads = router.listings() - before;
+    assert!(reads <= 2, "{reads} listing reads for one burst");
+    let health = json_of(
+        client()
+            .get(gate.url("/gate/v1/health"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        health["router_up"], true,
+        "the burst did not mark the router down"
+    );
+}
+
+/// sbstndalton/noevia#2133 item 4: an admin force unload (the memory watchdog's last resort)
+/// passes during a preset reload, and the reload still holds new admissions until it answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn an_admin_force_unload_passes_during_a_preset_reload() {
+    let (router, gate) = setup(
+        &[(CODE, St::Loaded, false)],
+        FakeConfig {
+            reload_ms: 500,
+            ..FakeConfig::default()
+        },
+        |_| {},
+    )
+    .await;
+    let reload = {
+        let gate = Arc::clone(&gate);
+        tokio::spawn(async move {
+            client()
+                .get(gate.url("/models?reload=1"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(status(&gate).await["scheduler"]["switch"], "maintenance");
+    let (s, body) = unload(&gate, CODE, false).await;
+    assert_eq!(s, 409, "{body}");
+    assert_eq!(body["error"]["code"], "engine_busy");
+    let r = client()
+        .post(gate.url("/models/unload"))
+        .header("x-noevia-gate-admin", ADMIN)
+        .body(serde_json::json!({ "model": CODE, "force": true }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(router
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Unload { model, .. } if model == CODE)));
+    // The reload still holds admission until the router answers it.
+    assert_eq!(status(&gate).await["scheduler"]["switch"], "maintenance");
+    assert_eq!(reload.await.unwrap(), 200);
+    let (s, body) = chat(&gate, CODE, 2, 20, None).await;
+    assert_eq!(s, 200);
+    assert!(body.contains("[DONE]"));
+    assert_eq!(status(&gate).await["scheduler"]["switch"], "idle");
+}

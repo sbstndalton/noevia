@@ -1,13 +1,28 @@
 import { useSyncExternalStore } from 'react';
+import { isHashCommand } from '../lib/entry-routes';
+import { isWorkspaceHash, workspaceFromHash } from '../data/workspaces';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
 // legacy client router and of the server's SPA fallback.
-export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine'] as const;
+export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai'] as const;
 export type Surface = (typeof SURFACES)[number];
 
-function read(): Surface {
-  const id = window.location.hash.replace(/^#\/?/, '').split('/')[0];
-  return (SURFACES as readonly string[]).includes(id) ? (id as Surface) : 'chat';
+/** One reading of a hash, shared by the surface, the sub-route and the deeper parts so they always agree. When the first segment is not a surface (an old
+ *  bookmark such as `#/vault/x`, or a command such as `#/settings/members` or `#/archived`), the address reads as chat home with nothing after it: the
+ *  rest names no chat, so it must never be read as one (#332: `#/settings/members` loaded `/api/chats/members/history`). */
+export function parseHash(hash: string): { head: string; known: boolean; surface: Surface; rest: string[] } {
+  const [head = '', ...rest] = hash.replace(/^#\/?/, '').split('/');
+  return (SURFACES as readonly string[]).includes(head) ? { head, known: true, surface: head as Surface, rest } : { head, known: false, surface: 'chat', rest: [] };
+}
+
+const read = (): Surface => parseHash(window.location.hash).surface;
+
+/** True when the address names something that is not a surface (an old bookmark such as `#/vault`). */
+export function hashIsUnknownSurface(): boolean {
+  if (isWorkspaceHash(window.location.hash)) return workspaceFromHash(window.location.hash) === null; // `#/workspace/<app>` is a place (an app inside the shell); an unknown app name is not
+  if (isHashCommand(window.location.hash)) return false; // `#/settings/<page>` and `#/archived` are commands the shell handles, not places
+  const { head, known } = parseHash(window.location.hash);
+  return head !== '' && !known;
 }
 
 export function useSurface(): Surface {
@@ -21,10 +36,11 @@ export function useSurface(): Surface {
   );
 }
 
-/** Second hash segment (`#/agents/tasks` → `tasks`), for a surface's own sub-tabs. */
-function readSub(): string {
-  return window.location.hash.replace(/^#\/?/, '').split('/')[1] ?? '';
-}
+/** Second hash segment (`#/agents/tasks` → `tasks`), for a surface's own sub-tabs; empty when the first segment is not a surface. */
+const readSub = (): string => parseHash(window.location.hash).rest[0] ?? '';
+
+/** The surface and second segment as the address reads right now, for code that acts after an await (a hook's value may be stale by then). */
+export const currentRoute = (): { surface: Surface; sub: string } => ({ surface: read(), sub: readSub() });
 
 export function useSubroute(): string {
   return useSyncExternalStore(
@@ -37,6 +53,30 @@ export function useSubroute(): string {
   );
 }
 
+/** The hash after the surface, split on `/` (`#/spaces/<space>/<page>` → `[<space>, <page>]`), for a surface with deeper addresses; empty when the first segment is not a surface. Read each time the address changes, so a re-render does not make a new array. */
+let partsKey = '';
+let partsValue: string[] = [];
+function readParts(): string[] {
+  const key = window.location.hash;
+  if (key !== partsKey) { partsKey = key; partsValue = parseHash(key).rest.filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } }); }
+  return partsValue;
+}
+export function useHashParts(): string[] {
+  return useSyncExternalStore(
+    (onChange) => {
+      window.addEventListener('hashchange', onChange);
+      return () => window.removeEventListener('hashchange', onChange);
+    },
+    readParts,
+    () => [],
+  );
+}
+
 export function go(surface: Surface, sub?: string) {
   window.location.hash = sub ? `/${surface}/${sub}` : `/${surface}`;
+}
+
+/** Go to a deeper address: `goPath('spaces', space, page)` → `#/spaces/<space>/<page>`. Each part is encoded. */
+export function goPath(surface: Surface, ...parts: string[]) {
+  window.location.hash = ['', surface, ...parts.filter(Boolean).map(encodeURIComponent)].join('/');
 }

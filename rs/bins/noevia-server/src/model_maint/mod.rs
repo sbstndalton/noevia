@@ -233,6 +233,8 @@ pub struct Maint {
     pub(crate) drain: std::sync::Mutex<evidence_live::DrainState>,
     /// A job of this process is running: one at a time.
     local: Arc<AtomicBool>,
+    /// #2356: every hold this front's work took, for [`Self::preempt_maintenance`].
+    preemptible: gate::Preemptible,
     /// `UI_DATA_DIR` and the 16-digit suffix of the state files.
     pub data_dir: Option<PathBuf>,
     pub suffix: String,
@@ -245,6 +247,9 @@ pub struct Maint {
         crate::inference_budget::Mode,
         Arc<crate::inference_budget::Reader>,
     )>,
+    /// noevia#3575: the model architectures the engine cannot run (the operator's list and what a
+    /// failed load taught), checked before the router is touched.
+    pub(crate) architectures: Arc<crate::engine_architectures::Verdicts>,
 }
 
 impl std::fmt::Debug for Maint {
@@ -325,10 +330,14 @@ impl Maint {
             None
         };
         let gate = if llama {
-            Some(Arc::new(gate::Gate::new(
-                engine.base(),
-                get("INFERENCE_GATE_ADMIN_TOKEN").as_deref(),
-            )?))
+            Some(Arc::new(
+                gate::Gate::new(engine.base(), get("INFERENCE_GATE_ADMIN_TOKEN").as_deref())?
+                    .with_lane_tokens(
+                        get("INFERENCE_GATE_USER_TOKEN").as_deref(),
+                        get("INFERENCE_GATE_AGENT_TOKEN").as_deref(),
+                    )
+                    .with_api_key(key.as_deref()),
+            ))
         } else {
             None
         };
@@ -394,6 +403,46 @@ impl Maint {
             ));
         }
         let node = Arc::new(node);
+        let architectures = {
+            let engine: Option<Arc<dyn crate::engine_architectures::Engine>> =
+                match (llama, router.as_ref()) {
+                    (true, Some(r)) => {
+                        // The engine's log, through the model manager (`INFERENCE_ENGINE_CONTAINER`,
+                        // or auto-discovered via `/api/v1/backends` when empty).
+                        let loader = first(get, &["MODEL_LOADER_URL"]).and_then(|url| {
+                            let containers: Vec<String> = get("INFERENCE_ENGINE_CONTAINER")
+                                .unwrap_or_default()
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|c| !c.is_empty())
+                                .map(str::to_owned)
+                                .collect();
+                            Some(crate::engine_architectures::LoaderLogs {
+                                router: router::Router::new(url.trim_end_matches('/'), None)
+                                    .ok()?,
+                                token: get("MODEL_LOADER_TOKEN")
+                                    .filter(|t| !t.is_empty())
+                                    .and_then(|t| reqwest::header::HeaderValue::from_str(&t).ok())
+                                    .map(|mut t| {
+                                        t.set_sensitive(true);
+                                        t
+                                    }),
+                                containers,
+                            })
+                        });
+                        Some(Arc::new(crate::engine_architectures::RouterEngine::new(
+                            r.clone(),
+                            loader,
+                        )))
+                    }
+                    _ => None,
+                };
+            Arc::new(crate::engine_architectures::Verdicts::from_lookup(
+                get,
+                data_dir.clone().filter(|_| llama),
+                engine,
+            ))
+        };
         Ok(Maint {
             kind,
             router,
@@ -427,11 +476,13 @@ impl Maint {
             repairs_owed: std::sync::atomic::AtomicUsize::new(0),
             drain: std::sync::Mutex::new(evidence_live::DrainState::default()),
             local: Arc::new(AtomicBool::new(false)),
+            preemptible: gate::Preemptible::default(),
             data_dir,
             suffix,
             recheck: evidence_recheck::Recheck::new(get)?,
             loads: load_refusal::Loads::from_lookup(get)?,
             inference_budget,
+            architectures,
         })
     }
 
@@ -512,7 +563,23 @@ impl Maint {
         Ok(hold)
     }
 
+    /// Every hold this front's work takes: the memory watchdog can preempt it (#2356).
     async fn acquire_inner(
+        &self,
+        reason: &str,
+        max: Duration,
+        need_gate: bool,
+        lease_for: Option<Duration>,
+        recovery: bool,
+    ) -> Result<Hold, HoldRefusal> {
+        let hold = self
+            .acquire_untracked(reason, max, need_gate, lease_for, recovery)
+            .await?;
+        self.preemptible.track(&hold);
+        Ok(hold)
+    }
+
+    async fn acquire_untracked(
         &self,
         reason: &str,
         max: Duration,
@@ -624,6 +691,35 @@ impl Maint {
         }
         gate.held().await?;
         Some(MISSING_TOKEN_WARNING)
+    }
+
+    /// sbstndalton/noevia#2356: the memory watchdog's coordinated preemption, taken before its forced
+    /// unload. Synchronous, it never waits for the holder: each hold of this front's work is lost as
+    /// preempted (its next step, write and covered call are refused and it ends as preempted), then the
+    /// authority's current lease, a front's or Node's, is fenced (it keeps excluding until its holder lets
+    /// it go, but covers nothing; Node is answered ended at its next renewal). True when anything held.
+    pub fn preempt_maintenance(&self) -> bool {
+        let holds = self.preemptible.preempt();
+        let lease = self.authority.preempt();
+        let preempted = holds > 0 || lease;
+        // noevia-rs#862: after the holds are fenced, so a write that reads the raised generation
+        // also finds its hold preempted.
+        if preempted {
+            if let Some(ini) = &self.ini {
+                ini.raise_write_fence();
+            }
+        }
+        preempted
+    }
+
+    /// noevia-rs#862: sends the write fence [`Self::preempt_maintenance`] raised to the
+    /// model-loader, so it refuses the preempted owner's models.ini write still on its way.
+    /// Bounded; true when there is nothing to tell.
+    pub async fn send_write_fence(&self) -> bool {
+        match &self.ini {
+            Some(ini) => ini.send_write_fence().await,
+            None => true,
+        }
     }
 
     /// Whether a job of this process holds the engine (the local flag).

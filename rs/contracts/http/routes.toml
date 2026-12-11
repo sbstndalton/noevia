@@ -7,6 +7,9 @@
 # names do not matter for the match ({id} == {chatId}); {*} is a computed segment, {*?} an
 # optional suffix or query. A path kept for a non-web caller sets client = false.
 #
+# HEAD is served as GET on every route (sbstndalton/noevia#2398) except one marked
+# get_has_effects = true, whose GET changes state: there HEAD stays a method the route does not answer.
+#
 # M1: bins/noevia-server (the Rust front) reads this file at build time. A route with
 # owner = "rust" is answered natively, for the listed `methods` (all methods when absent); every
 # other request is proxied to Node (bins/noevia-server/src/legacy_proxy.rs). Its tests fail when a
@@ -49,6 +52,41 @@ owner = "rust"
 
 [[route]]
 path = "/api/admin/decision-settings/test"
+owner = "rust"
+
+# noevia-rs#991: the administrators' server-wide default chat roles (shared-default-roles.json),
+# every method (administrators only; each answers its own 405). An account's own role wins.
+[[route]]
+path = "/api/admin/default-roles"
+owner = "rust"
+
+# The QuotaLB hub's quota view, read-only (bins/noevia-server quota_hub_routes.rs): administrators
+# only; 404 unless the hub is configured, 405 for anything but GET. Node never had it.
+[[route]]
+path = "/api/admin/quota-hub"
+owner = "rust"
+
+# The Brain (Logseq graph) status line and activity feed (bins/noevia-server brain_routes.rs): signed-in
+# accounts read their own graph's state; 405 for anything but GET. Node never had them.
+[[route]]
+path = "/api/brain/status"
+owner = "rust"
+
+[[route]]
+path = "/api/brain/activity"
+owner = "rust"
+
+# One page by name, any suffix (a namespace's "/" stays a separator, each segment percent-encoded): GET only,
+# the handler answers 405 for the rest.
+[[route]]
+path = "/api/brain/pages{*?}"
+owner = "rust"
+
+# Engine Live: the engine machine's device readings and model activity (bins/noevia-server
+# engine_devices_routes.rs): signed-in accounts, 404 while the engineView switch is off. Node never
+# had it.
+[[route]]
+path = "/api/engine/devices"
 owner = "rust"
 
 [[route]]
@@ -160,6 +198,20 @@ methods = ["GET", "POST"]
 path = "/api/admin/web-address/remove"
 owner = "rust"
 methods = ["POST"]
+client = false
+
+# The n8n node's service token: an administrator issues, lists and revokes it (crates/server-account
+# service_tokens.rs). No web client names these.
+[[route]]
+path = "/api/admin/service-tokens"
+owner = "rust"
+methods = ["GET", "POST"]
+client = false
+
+[[route]]
+path = "/api/admin/service-tokens/{id}"
+owner = "rust"
+methods = ["DELETE"]
 client = false
 
 [[route]]
@@ -275,6 +327,32 @@ path = "/api/specialists/{id}/events"
 owner = "rust"
 client = false
 
+# AG-UI runs API PR A: per-run lifecycle and live SSE tail for a coworker.
+[[route]]
+path = "/api/specialists/{id}/runs"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}/events"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}/cancel"
+owner = "rust"
+client = false
+
+[[route]]
+path = "/api/specialists/{id}/runs/{runId}/interrupt"
+owner = "rust"
+client = false
+
 [[route]]
 path = "/api/spaces"
 owner = "rust"
@@ -304,6 +382,11 @@ executor = "node"
 
 [[route]]
 path = "/api/chat-framing/preferences"
+owner = "rust"
+
+# Brain v2 PR 4: the account's Brain memory switches (GET and PUT; each other method answers its own 405).
+[[route]]
+path = "/api/memory/settings"
 owner = "rust"
 
 # Chat port S4: every method of exactly this path is the front's (bins/noevia-server
@@ -566,6 +649,8 @@ path = "/api/mcp-oauth/callback"
 owner = "rust"
 methods = ["GET"]
 client = false
+# Its GET spends the one-time sign-in code: HEAD is not served as GET here (noevia-rs#854).
+get_has_effects = true
 
 [[route]]
 path = "/api/mcp-oauth/servers"
@@ -653,6 +738,20 @@ path = "/api/models/downloads"
 owner = "rust"
 methods = ["GET"]
 
+# PB64: the live model library as a type -> specialty -> model tree, admin only (bins/noevia-server
+# model_library.rs). New path: Node has no route for it.
+[[route]]
+path = "/api/model-library"
+owner = "rust"
+methods = ["GET"]
+
+# The inference gate's queue as global counts (waiting, running, swapping, etaS, updatedAt), any signed-in
+# user (bins/noevia-server inference_queue.rs). New path: Node has no route for it.
+[[route]]
+path = "/api/inference/queue"
+owner = "rust"
+methods = ["GET"]
+
 # sbstndalton/noevia#2189: the read-only sizing reads, the front's (bins/noevia-server
 # model_sizing.rs); Node refuses the GET (core rust-model-sizing.cjs). Other methods stay Node's.
 [[route]]
@@ -718,6 +817,26 @@ methods = ["POST"]
 [[route]]
 path = "/api/models/machines"
 owner = "rust"
+
+# The auto-tune queue of downloads that asked for a placement, the front's (bins/noevia-server
+# autotune_queue_routes.rs): administrators only. A start needs confirmPause. The front handles
+# unsupported methods as residuals. HEAD on the queue follows GET.
+[[route]]
+path = "/api/models/autotune/queue"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/models/autotune/queue/{id}/start"
+owner = "rust"
+methods = ["POST"]
+
+# The scripted placement plan, the front's (bins/noevia-server model_routes.rs): administrators only,
+# answered by the model management service. The front handles unsupported methods as residuals.
+[[route]]
+path = "/api/models/plan"
+owner = "rust"
+methods = ["POST"]
 
 [[route]]
 path = "/api/models/preset"
@@ -858,7 +977,9 @@ methods = ["DELETE"]
 # Code mode (track R7, bins/noevia-server code_routes.rs; core's routes/code.cjs is gone, core#420):
 # every method of these paths is the front's. GET reads the panel or a task (task_routes.rs); POST
 # starts a task, answers an approval card or cancels one; any other method gets core's 405 "method
-# not allowed", after the flag (404), administrator (403) and project (404) checks.
+# not allowed", after the flag (404), administrator (403) and project (404) checks. A member may GET
+# their own project's panel and tasks from a browser session (read-only, noevia-rs#865; a device token
+# never reads Code); every POST stays administrator-only.
 [[route]]
 path = "/api/projects/{projectId}/code"
 owner = "rust"
@@ -1060,6 +1181,36 @@ owner = "rust"
 methods = ["POST", "PUT", "DELETE"]
 
 [[route]]
+# S2a (aiProviders): provider driver registry.
+path = "/api/providers/drivers"
+owner = "rust"
+
+[[route]]
+# S2a (aiProviders): provider status poller view.
+path = "/api/providers/status"
+owner = "rust"
+
+[[route]]
+# S2b (aiProviders): admin-only local provider discovery.
+path = "/api/providers/discover"
+owner = "rust"
+
+[[route]]
+# 9-slot PR1 (aiProviders): the slot set (GET, PUT, DELETE; slot_routes.rs answers 404/405).
+path = "/api/providers/slots"
+owner = "rust"
+
+[[route]]
+# 9-slot PR1 (aiProviders): one slot (PUT, DELETE).
+path = "/api/providers/slots/{slot}"
+owner = "rust"
+
+[[route]]
+# 9-slot PR1 (aiProviders): slot status from engine facts (GET).
+path = "/api/providers/slots/status"
+owner = "rust"
+
+[[route]]
 # sbstndalton/noevia#2190 round 6 (rust-providers): edit and remove one row.
 path = "/api/providers/{id}"
 owner = "rust"
@@ -1070,6 +1221,20 @@ methods = ["PUT", "DELETE"]
 # method (Node answered 405 for the others); a ChatGPT row's list is the token broker's.
 path = "/api/providers/{providerId}/models{*?}"
 owner = "rust"
+
+[[route]]
+# Plan 2026-12-02 §7.5 (aiProviders): one model's hidden/favourite choices on a provider row, every
+# method (the handler answers its own 405). The web names it once its UI lands.
+path = "/api/providers/{id}/models/{modelId}"
+owner = "rust"
+client = false
+
+[[route]]
+# Plan 2026-12-02 §7.4 (aiProviders): the machines' names for any signed-in account, never an
+# address; every method (the handler answers its own 405). The web names it once its UI lands.
+path = "/api/ai/machines"
+owner = "rust"
+client = false
 
 [[route]]
 path = "/api/ready"

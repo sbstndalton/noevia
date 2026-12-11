@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
 const exportsObject = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(require('node:path').join(__dirname, '../../src/settings-data.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: exportsObject });
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(require('node:path').join(__dirname, '../../src/shared/settings-data.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: exportsObject });
 const { parseUsage, parseUsers } = exportsObject;
 const totals = { input: 0, output: 0, replies: 0 };
 const usage = { days: [], models: [], allTime: totals, last7: totals, last30: totals, activeDays: 0, currentStreak: 0, longestStreak: 0, retentionDays: 365, timeZone: 'UTC' };

@@ -19,6 +19,8 @@ struct Mock {
     model_calls: AtomicUsize,
     complete_calls: AtomicUsize,
     bodies: Mutex<Vec<Value>>,
+    /// The clock (epoch ms) at each completion call.
+    complete_at: Mutex<Vec<i64>>,
     dropped: Arc<AtomicUsize>,
     preferred: Option<String>,
 }
@@ -41,6 +43,7 @@ impl Mock {
             model_calls: AtomicUsize::new(0),
             complete_calls: AtomicUsize::new(0),
             bodies: Mutex::new(Vec::new()),
+            complete_at: Mutex::new(Vec::new()),
             dropped: Arc::new(AtomicUsize::new(0)),
             preferred: None,
         })
@@ -56,6 +59,10 @@ impl Engine for Mock {
     fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
         self.complete_calls.fetch_add(1, Ordering::SeqCst);
         self.bodies.lock().unwrap().push(body);
+        self.complete_at
+            .lock()
+            .unwrap()
+            .push(crate::identity::now_ms());
         let answer = self.answer.lock().unwrap().clone();
         let delay = self.delay;
         let dropped = Arc::clone(&self.dropped);
@@ -93,7 +100,9 @@ fn timing() -> Timing {
     Timing {
         quiet: Duration::from_millis(150),
         poll: Duration::from_millis(10),
+        poll_max: Duration::from_millis(40),
         no_model_notice: Duration::from_millis(80),
+        no_model_max: Duration::from_secs(30),
         max_wait: Duration::from_secs(30),
     }
 }
@@ -101,6 +110,7 @@ fn timing() -> Timing {
 fn service(engine: Arc<Mock>, held: Arc<AtomicUsize>) -> (tempfile::TempDir, Arc<Service>) {
     let d = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(d.path()).unwrap());
+    allow(&store);
     let h = Arc::clone(&held);
     let svc = Service::new(
         store,
@@ -110,6 +120,17 @@ fn service(engine: Arc<Mock>, held: Arc<AtomicUsize>) -> (tempfile::TempDir, Arc
         Some(d.path().join(LOCK_FILE)),
     );
     (d, svc)
+}
+
+/// The administrator has agents on for the test account.
+fn allow(store: &Store) {
+    store
+        .put_admin(&server_agents::Admin {
+            enabled: true,
+            allowed_users: vec![A.to_owned()],
+            ..server_agents::Admin::default()
+        })
+        .unwrap();
 }
 
 fn start(svc: &Arc<Service>) -> String {
@@ -261,7 +282,7 @@ async fn with_no_model_loaded_it_waits_never_loads_and_says_so_once() {
 }
 
 #[tokio::test]
-async fn a_chat_turn_makes_the_run_step_aside_within_one_step_then_resume() {
+async fn a_chat_turn_makes_the_run_step_aside_then_resume_when_quiet() {
     let mock = Mock::new(
         chat_rows(),
         answer(&good_brief(), "qa-chat-model", 5, 5),
@@ -273,26 +294,31 @@ async fn a_chat_turn_makes_the_run_step_aside_within_one_step_then_resume() {
         mock.complete_calls.load(Ordering::SeqCst) == 1
     })
     .await;
-    let asked = Instant::now();
-    svc.note_interactive(crate::identity::now_ms());
+    // No wall-clock bound on how fast it yields: the in-flight call is dropped (the engine stops
+    // the generation when the connection closes), whatever the machine's speed.
+    let asked = crate::identity::now_ms();
+    svc.note_interactive(asked);
     until("the in-flight call is dropped", || {
         mock.dropped.load(Ordering::SeqCst) == 1
     })
     .await;
-    assert!(
-        asked.elapsed() < Duration::from_millis(100),
-        "yielded in {:?}",
-        asked.elapsed()
-    );
-    assert_eq!(state(&svc, &id), "queued");
-    let events = svc.store.events(A, &id).unwrap();
-    assert!(events.iter().any(|e| e.event == "step.yielded"));
+    until("yielded", || {
+        svc.store
+            .events(A, &id)
+            .unwrap()
+            .iter()
+            .any(|e| e.event == "step.yielded")
+    })
+    .await;
+    until("queued again", || state(&svc, &id) == "queued").await;
     // Quiet again after the window: the step runs again and the run finishes.
     until("done", || state(&svc, &id) == "done").await;
     assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 2);
+    let at = mock.complete_at.lock().unwrap().clone();
     assert!(
-        asked.elapsed() >= Duration::from_millis(150),
-        "waited for the quiet window"
+        at[1] >= asked + 150,
+        "the second call came {} ms after the chat turn, before the 150 ms quiet window ended",
+        at[1] - asked
     );
 }
 
@@ -553,4 +579,315 @@ fn busy_counts_leases_and_the_quiet_window() {
     assert!(!svc.busy(now + 151));
     held.store(2, Ordering::SeqCst);
     assert!(svc.busy(now + 10_000));
+}
+
+#[tokio::test]
+async fn with_no_model_the_model_list_is_asked_with_backoff_then_the_run_fails() {
+    let rows = vec![json!({"id": "qa-other-model", "status": {"value": "unloaded"}})];
+    let mock = Mock::new(
+        rows,
+        answer(&good_brief(), "qa-other-model", 1, 1),
+        Duration::from_millis(1),
+    );
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow(&store);
+    let t = Timing {
+        no_model_max: Duration::from_millis(400),
+        ..timing()
+    };
+    let svc = Service::new(
+        store,
+        Some(Arc::clone(&mock) as Arc<dyn Engine>),
+        t,
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    let id = start(&svc);
+    until("failed", || state(&svc, &id) == "failed").await;
+    let run = svc.store.run(A, &id).unwrap().unwrap();
+    assert_eq!(run.error_code.as_deref(), Some("no-model"));
+    // 10, 20, 40, 40, ... ms apart over >= 400 ms: far fewer looks than a 10 ms poll would make.
+    let looks = mock.model_calls.load(Ordering::SeqCst);
+    assert!((3..=20).contains(&looks), "{looks} looks at the model list");
+    let feed = svc.store.feed(A, None, None, 10).unwrap();
+    assert!(feed.iter().any(|f| f.title == "The brief did not finish"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_waiting_for_a_model_does_not_hold_the_slot() {
+    let rows = vec![json!({"id": "qa-other-model", "status": {"value": "unloaded"}})];
+    let mock = Mock::new(
+        rows,
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_millis(1),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let first = start(&svc);
+    until("waiting for a model", || {
+        svc.store.run(A, &first).unwrap().unwrap().reason.as_deref() == Some("no-model")
+    })
+    .await;
+    let second = svc.create(A, "Daily brief").unwrap().unwrap();
+    // Only now does a model show up: the superseded run cannot have used it.
+    *mock.rows.lock().unwrap() = chat_rows();
+    assert_eq!(state(&svc, &first), "cancelled");
+    assert_eq!(
+        svc.store
+            .run(A, &first)
+            .unwrap()
+            .unwrap()
+            .error_code
+            .as_deref(),
+        Some("superseded")
+    );
+    until("second done", || state(&svc, &second) == "done").await;
+}
+
+#[tokio::test]
+async fn a_run_that_is_busy_or_working_still_holds_the_slot() {
+    let held = Arc::new(AtomicUsize::new(1));
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_millis(1),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::clone(&held));
+    let first = start(&svc);
+    until("busy", || {
+        svc.store.run(A, &first).unwrap().unwrap().reason.as_deref() == Some("busy")
+    })
+    .await;
+    assert_eq!(
+        svc.create(A, "Daily brief").unwrap(),
+        Err(server_agents::Refusal::Busy)
+    );
+    assert_eq!(state(&svc, &first), "queued");
+    held.store(0, Ordering::SeqCst);
+    until("done", || state(&svc, &first) == "done").await;
+}
+
+#[tokio::test]
+async fn a_user_the_administrator_no_longer_allows_is_stopped_before_the_next_step() {
+    let held = Arc::new(AtomicUsize::new(1));
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_millis(1),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::clone(&held));
+    let id = start(&svc);
+    until("busy", || {
+        svc.store.run(A, &id).unwrap().unwrap().reason.as_deref() == Some("busy")
+    })
+    .await;
+    // The administrator takes the account off the list while the run waits.
+    svc.store
+        .put_admin(&server_agents::Admin {
+            enabled: true,
+            allowed_users: vec!["qa-someone-else".to_owned()],
+            ..server_agents::Admin::default()
+        })
+        .unwrap();
+    held.store(0, Ordering::SeqCst);
+    until("cancelled", || state(&svc, &id) == "cancelled").await;
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 0);
+    assert!(svc.store.feed(A, None, None, 10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_admin_stop_cancels_the_runs_and_stays_stopped() {
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_secs(5),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let id = start(&svc);
+    until("completion in flight", || {
+        mock.complete_calls.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert_eq!(svc.stop_all("qa-admin").unwrap(), 1);
+    until("dropped", || mock.dropped.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(state(&svc, &id), "cancelled");
+    let admin = svc.store.admin().unwrap();
+    assert!(!admin.enabled, "the stop persists: agents stay off");
+    assert!(!admin.allows(A));
+    assert_eq!(admin.allowed_users, vec![A.to_owned()], "the list is kept");
+}
+
+#[tokio::test]
+async fn a_second_front_starting_does_not_interrupt_the_first_fronts_run() {
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_millis(300),
+    );
+    let (d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let id = svc.create(A, "Daily brief").unwrap().unwrap();
+    until("completion in flight", || {
+        mock.complete_calls.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    // A second front opens the same data directory (a cutover) while the first one's run is live.
+    let second = Service::new(
+        Arc::new(Store::open(d.path()).unwrap()),
+        None,
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    assert_eq!(state(&second, &id), "running", "not marked interrupted");
+    until("done", || state(&svc, &id) == "done").await;
+    assert_eq!(
+        svc.store.feed(A, None, None, 10).unwrap().len(),
+        1,
+        "the brief was posted"
+    );
+}
+
+#[tokio::test]
+async fn a_front_that_holds_no_run_recovers_the_runs_a_dead_front_left() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow(&store);
+    let id = store
+        .create_run(
+            A,
+            "brief",
+            "manual",
+            BRIEF_CHANNEL,
+            "t",
+            crate::identity::now_ms(),
+        )
+        .unwrap()
+        .unwrap();
+    let svc = Service::new(
+        Arc::clone(&store),
+        None,
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    assert_eq!(state(&svc, &id), "interrupted");
+}
+
+#[test]
+fn an_in_flight_request_keeps_the_engine_busy_until_it_ends() {
+    let mock = Mock::new(vec![], json!({}), Duration::ZERO);
+    let (_d, svc) = service(mock, Arc::new(AtomicUsize::new(0)));
+    let long = crate::identity::now_ms() + 10 * 60_000;
+    let guard = svc.interactive_guard();
+    assert!(svc.busy(long), "a long stream is still being answered");
+    drop(guard);
+    assert!(
+        svc.busy(crate::identity::now_ms()),
+        "the quiet window starts at its end"
+    );
+    assert!(!svc.busy(long), "quiet again later");
+    // A refused request (no model work) leaves no quiet window behind.
+    let mut refused = svc.interactive_guard();
+    refused.set_quiet(false);
+    drop(refused);
+    assert!(!svc.busy(crate::identity::now_ms() + 10 * 60_000));
+}
+
+#[tokio::test]
+async fn an_account_taken_off_the_list_while_the_model_answers_stops_the_call() {
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_secs(5),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let id = start(&svc);
+    until("completion in flight", || {
+        mock.complete_calls.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    // Another front's admin stop only changes the store: no signal reaches this process.
+    svc.store.stop_all(crate::identity::now_ms()).unwrap();
+    until("dropped", || mock.dropped.load(Ordering::SeqCst) == 1).await;
+    until("ended", || state(&svc, &id) == "cancelled").await;
+    assert!(svc.store.feed(A, None, None, 10).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_ask_does_not_cancel_a_run_that_waits_for_a_model() {
+    let rows = vec![json!({"id": "qa-other-model", "status": {"value": "unloaded"}})];
+    let mock = Mock::new(
+        rows,
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_millis(1),
+    );
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let first = start(&svc);
+    until("waiting for a model", || {
+        svc.store.run(A, &first).unwrap().unwrap().reason.as_deref() == Some("no-model")
+    })
+    .await;
+    svc.store
+        .put_admin(&server_agents::Admin {
+            enabled: true,
+            allowed_users: vec![A.to_owned(), "qa-user-b".to_owned()],
+            ..server_agents::Admin::default()
+        })
+        .unwrap();
+    let mut paused = svc.store.settings("qa-user-b").unwrap();
+    paused.paused = true;
+    svc.store.put_settings("qa-user-b", &paused).unwrap();
+    assert_eq!(
+        svc.create("qa-user-b", "Daily brief").unwrap(),
+        Err(server_agents::Refusal::Paused)
+    );
+    assert_eq!(
+        state(&svc, &first),
+        "queued",
+        "the waiting run is untouched"
+    );
+    svc.cancel(A, &first, "user");
+}
+
+#[tokio::test]
+async fn orphans_a_dead_front_left_are_recovered_when_the_lock_comes_free() {
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::from_millis(1),
+    );
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow(&store);
+    let orphan = store
+        .create_run(
+            A,
+            "brief",
+            "manual",
+            BRIEF_CHANNEL,
+            "t",
+            crate::identity::now_ms(),
+        )
+        .unwrap()
+        .unwrap();
+    // Another front is alive (holds the lock) when this one starts: no recovery, the run stays.
+    let other = open_lock(&d.path().join(LOCK_FILE), Duration::ZERO).unwrap();
+    let svc = Service::new(
+        Arc::clone(&store),
+        Some(mock as Arc<dyn Engine>),
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    assert_eq!(state(&svc, &orphan), "queued");
+    assert_eq!(
+        svc.create(A, "Daily brief").unwrap(),
+        Err(server_agents::Refusal::Busy),
+        "a live front's run holds the slot"
+    );
+    // That front dies: the next ask finds the lock free, recovers its run and goes ahead.
+    drop(other);
+    let id = svc.create(A, "Daily brief").unwrap().unwrap();
+    assert_eq!(state(&svc, &orphan), "interrupted");
+    until("done", || state(&svc, &id) == "done").await;
 }

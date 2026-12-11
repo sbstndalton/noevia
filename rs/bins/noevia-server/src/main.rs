@@ -274,6 +274,15 @@ async fn server_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // A front that runs cloud provider rows or egress turns must hold the Brain cloud fence (chat_graph.rs).
+    if let Err(why) = noevia_server::chat_graph::guard_startup(
+        config.chat_providers == noevia_server::chat_native::ChatProviders::On,
+        config.chat_egress == noevia_server::chat_native::ChatEgress::On,
+        noevia_server::chat_graph::fence_self_check,
+    ) {
+        eprintln!("noevia-server: {why}");
+        return ExitCode::from(2);
+    }
     // noevia-rs#687: the System One deadline in use (a number only), so a deploy shows it matches core.
     println!(
         "noevia-server: system one decision deadline {} ms",
@@ -412,6 +421,14 @@ async fn server_main() -> ExitCode {
     if app.config.framing_settings {
         println!("{}", noevia_server::framing_settings_routes::STARTUP_LOG);
     }
+    // noevia-rs#675: whether native auto roles are on, once (a bad value already refused the start).
+    if let Some(note) = noevia_server::auto_roles_routes::startup_note(
+        std::env::var(noevia_server::auto_roles_routes::NATIVE_SWITCH)
+            .ok()
+            .as_deref(),
+    ) {
+        println!("{note}");
+    }
     if app.config.turn_fence {
         println!("{}", noevia_server::turn_fence_routes::STARTUP_LOG);
     }
@@ -482,6 +499,9 @@ async fn server_main() -> ExitCode {
     let mut stop_wait = stop_rx.clone();
     let backup_stop = stop_tx.clone();
     let diary_backup = noevia_server::diary_backup::spawn(&app, stop_rx.clone());
+    #[cfg(feature = "rust-storage-reads")]
+    let provider_status_poller =
+        noevia_server::provider_status::spawn(std::sync::Arc::clone(&app), stop_rx.clone());
     // sbstndalton/noevia-rs#2986: the front registers its own feature context when Node does not.
     #[cfg(feature = "rust-storage-reads")]
     noevia_server::chat_facts_native::latch_start_values(&app);
@@ -551,7 +571,7 @@ async fn server_main() -> ExitCode {
                 None
             }
         };
-    // `rust-chat-mirror-v1`: the change-journal consumer and the mirror and brain schedules.
+    // `rust-chat-mirror-v1`: the change-journal consumer and the mirror schedule.
     if let Some(mirror) = noevia_server::chat_mirror::ChatMirror::start(
         std::sync::Arc::clone(&app.config.research),
         app.config.data_dir.clone(),
@@ -584,6 +604,12 @@ async fn server_main() -> ExitCode {
         let _ = stop_wait.wait_for(|s| *s).await;
         tokio::time::sleep(DRAIN).await;
     };
+    // noevia-rs#918 review m2: a detached chat turn whose client has gone is no connection the server counts; the
+    // shutdown waits for it to end and keep its reply too, within the same drain.
+    let server = async {
+        server.await;
+        noevia_server::chat_detach::idle().await;
+    };
     let exit = tokio::select! {
         () = server => ExitCode::SUCCESS,
         _ = drained => ExitCode::SUCCESS,
@@ -609,6 +635,16 @@ async fn server_main() -> ExitCode {
     let _ = storage_metadata.shutdown().await;
     let _ = backup_stop.send(true);
     let _ = diary_backup.await;
+    #[cfg(feature = "rust-storage-reads")]
+    if let Some(mut poller) = provider_status_poller {
+        if tokio::time::timeout(Duration::from_secs(2), &mut poller)
+            .await
+            .is_err()
+        {
+            poller.abort();
+            let _ = poller.await;
+        }
+    }
     exit
 }
 

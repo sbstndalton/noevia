@@ -16,7 +16,9 @@
 // signal rather than a string match, and falls back to the UA string plus a coarse pointer.
 (() => {
   const root = document.documentElement;
-  const KEY = 'cowork-layout-mode';
+  const KEY = 'noevia-layout-mode';
+  // Where builds before the rename kept the choice. Read once, moved under KEY, then removed.
+  const OLD_KEY = 'cowork-layout-mode';
   const MODES = ['auto', 'mobile', 'desktop'];
   const FORCED_DESKTOP_WIDTH = 1100;
   const meta = document.querySelector('meta[name="viewport"]');
@@ -38,7 +40,18 @@
   }
 
   function read() {
-    try { const saved = localStorage.getItem(KEY); if (MODES.includes(saved)) return saved; } catch { /* default */ }
+    try {
+      const saved = localStorage.getItem(KEY);
+      const old = localStorage.getItem(OLD_KEY);
+      if (old !== null) {
+        // The old key goes only once the new one holds a choice: a refused write (storage full) keeps it, so the choice survives the next load.
+        let kept = MODES.includes(saved) || !MODES.includes(old);
+        if (!kept) { try { localStorage.setItem(KEY, old); kept = true; } catch { /* refused: keep reading the old key */ } }
+        if (kept) localStorage.removeItem(OLD_KEY);
+      }
+      const now = MODES.includes(saved) ? saved : old;
+      if (MODES.includes(now)) return now;
+    } catch { /* default */ }
     return 'auto';
   }
 

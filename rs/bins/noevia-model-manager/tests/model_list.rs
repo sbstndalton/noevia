@@ -393,6 +393,57 @@ mod linux {
 
     // noevia#1318 step 1b: while this process samples the backends, the live fields are its own
     // (no private runtime or readiness call reaches the child), and the overview counts the native table.
+    /// A child that must never be asked: an accept task runs from before the first request, so a
+    /// connection made at any point (early, late, or to this trap alone) is recorded (rs#270).
+    #[cfg(all(feature = "native-backends", feature = "native-downloads"))]
+    struct Trap {
+        touched: Arc<std::sync::atomic::AtomicBool>,
+        task: tokio::task::JoinHandle<()>,
+    }
+    #[cfg(all(feature = "native-backends", feature = "native-downloads"))]
+    impl Trap {
+        async fn start() -> (Trap, String) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let touched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = touched.clone();
+            let task = tokio::spawn(async move {
+                while listener.accept().await.is_ok() {
+                    seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+            (Trap { touched, task }, base)
+        }
+        /// Gives a late connection a moment to land, then fails if the trap saw any.
+        async fn assert_untouched(&self, message: &str) {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            assert!(
+                !self.touched.load(std::sync::atomic::Ordering::SeqCst),
+                "{message}"
+            );
+        }
+    }
+    #[cfg(all(feature = "native-backends", feature = "native-downloads"))]
+    impl Drop for Trap {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// The trap itself: a connection made at any point is seen (rs#270). Without it the "never asked"
+    /// assertions would pass whatever the code did.
+    #[cfg(all(feature = "native-backends", feature = "native-downloads"))]
+    #[tokio::test]
+    #[should_panic(expected = "late connection")]
+    async fn the_trap_records_a_connection_made_at_any_time() {
+        let (trap, base) = Trap::start().await;
+        let addr = base.trim_start_matches("http://").to_owned();
+        tokio::spawn(async move {
+            let _ = tokio::net::TcpStream::connect(addr).await;
+        });
+        trap.assert_untouched("late connection").await;
+    }
+
     #[cfg(all(feature = "native-backends", feature = "native-downloads"))]
     #[tokio::test]
     async fn native_live_fields_replace_the_private_calls() {
@@ -434,18 +485,12 @@ mod linux {
             }
             Arc::new(st)
         };
-        let closed = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let base = format!("http://{}", l.local_addr().unwrap());
-            drop(l);
-            base
-        };
+        let closed = test_ports::closed_base();
         let chips = r#""loadedOn":[],"fit":[{"name":"llama-a","vram_gb":12.0,"verdict":"fits","ratio_pct":0}]"#;
 
         // Ready owns schema/seed initialization. Every native list instance needs no child.
         let native = list(&models, &ini, &data, "", (1, 0));
-        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", trap.local_addr().unwrap());
+        let (trap, base) = Trap::start().await;
         let answer = send(
             with(native.clone(), &base, false),
             "GET",
@@ -460,12 +505,8 @@ mod linux {
             String::from_utf8_lossy(&answer.body)
         );
         assert!(String::from_utf8_lossy(&answer.body).contains(chips));
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(30), trap.accept())
-                .await
-                .is_err(),
-            "native list attempted a startup-ready RPC"
-        );
+        trap.assert_untouched("native list attempted a startup-ready RPC")
+            .await;
         let again = send(with(native, &closed, false), "GET", "/api/v1/models", true).await;
         assert_eq!(again.status, 200);
         assert!(String::from_utf8_lossy(&again.body).contains(chips));
@@ -498,12 +539,8 @@ mod linux {
         )
         .await;
         assert_eq!(answer.status, 503);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(30), trap.accept())
-                .await
-                .is_err(),
-            "missing native download table attempted a private overview RPC"
-        );
+        trap.assert_untouched("missing native download table attempted a private overview RPC")
+            .await;
     }
 
     /// The sampler's Docker: the daemon answers and no backend has a container, so each row
@@ -558,8 +595,7 @@ mod linux {
         let failure = "APIError: synthetic restart refusal";
         stats.seed_restart_errors(&[("llama-a".to_owned(), failure.to_owned())]);
         // A child that must never be asked: any connection to it fails the test.
-        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", trap.local_addr().unwrap());
+        let (trap, base) = Trap::start().await;
         let build = |sampler: bool, table: bool| {
             let mut st =
                 Arc::into_inner(state(Some(list(&models, &ini, &data, "", (1, 0))), &base))
@@ -615,11 +651,6 @@ mod linux {
         // The token gate still applies to the route.
         let answer = send(build(true, true), "GET", "/api/v1/overview", false).await;
         assert_eq!(answer.status, 401);
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(30), trap.accept())
-                .await
-                .is_err(),
-            "the overview asked the child"
-        );
+        trap.assert_untouched("the overview asked the child").await;
     }
 }

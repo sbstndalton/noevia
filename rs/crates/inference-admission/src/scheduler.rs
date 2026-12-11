@@ -3,6 +3,7 @@
 
 use crate::config::Config;
 use crate::listing::Listing;
+use crate::priority::{ArrivalMeta, Priority, QueuePolicy};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -173,6 +174,9 @@ pub struct Ticket {
     /// leaves no residency grace, so a client polling such reads never keeps its model from a
     /// switch.
     pub read_only: bool,
+    /// The ticket id this generation holds (it is unique among running generations, waiting
+    /// requests and leases); given back when the generation ends ([`Scheduler::finish`]).
+    pub claimed: Option<String>,
 }
 
 /// What an admission gives.
@@ -262,6 +266,8 @@ struct Waiter {
     kind: WaitKind,
     arrived: u64,
     deadline: u64,
+    class: Priority,
+    ticket: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +283,16 @@ struct Lease {
     active: u32,
     last: u64,
     created: u64,
+    /// The class the lease was granted in: a background lease gives way to a person who waits.
+    class: Priority,
+    /// The ticket of the request that took the lease: generations under it may carry that ticket
+    /// and no other.
+    ticket: Option<String>,
+    /// Whether this lease's model was resident at grant time, observed resident in a subsequent
+    /// listing, or already finished a request under this lease (noevia#3027). A fresh listing
+    /// showing a once-resident leased model non-resident means the router dropped it, so the lease
+    /// ends rather than silently reloading the model on its next use.
+    seen_resident: bool,
 }
 
 /// A detached session generation holding its model (see [`Scheduler::hold_session`]).
@@ -372,6 +388,30 @@ pub struct Counters {
     pub finish_without_admission: u64,
 }
 
+/// What one waiting request is told (see [`Scheduler::waiter_status`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaiterStatus {
+    /// `queued`, or `switching` while the model it needs is being swapped in.
+    pub state: &'static str,
+    /// 1 is next, counting every waiter ahead of it in service order, whatever its class.
+    pub position: usize,
+    pub eta_ms: Option<u64>,
+    /// The class the request came in as.
+    pub lane: Priority,
+}
+
+/// The queue as a whole (see [`Scheduler::queue_status`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueStatus {
+    pub waiting: usize,
+    /// Waiters of the `user` class: people. Only the gate's `user` credential makes one, so this
+    /// is a trusted signal that background work should give way.
+    pub user_waiting: usize,
+    pub running: usize,
+    pub swapping: bool,
+    pub eta_ms: Option<u64>,
+}
+
 /// A queued group, as reported.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct QueuedGroup {
@@ -427,7 +467,21 @@ pub struct Scheduler {
     hold: Option<Hold>,
     actions: Vec<Action>,
     counters: Counters,
+    policy: QueuePolicy,
+    /// Requests running on a model without a lease (leases count on their own).
+    unleased: BTreeMap<String, u32>,
+    /// Ticket ids held by running generations.
+    generation_tickets: std::collections::BTreeSet<String>,
+    /// Recent service times (ms) of completed requests, per class, newest last.
+    service: BTreeMap<Priority, VecDeque<u64>>,
+    /// How long the last model switch took (ms), as far as the scheduler's clock could tell.
+    swap_ms: Option<u64>,
+    /// The latest `now` any call carried.
+    clock: u64,
 }
+
+/// Completed requests kept per class for the service-time average.
+const SERVICE_SAMPLES: usize = 16;
 
 impl Scheduler {
     /// A scheduler with nothing known about the engine yet.
@@ -455,7 +509,22 @@ impl Scheduler {
             hold: None,
             actions: Vec::new(),
             counters: Counters::default(),
+            policy: QueuePolicy::default(),
+            unleased: BTreeMap::new(),
+            generation_tickets: std::collections::BTreeSet::new(),
+            service: BTreeMap::new(),
+            swap_ms: None,
+            clock: 0,
         }
+    }
+
+    /// Sets how waiting work is ordered and how many requests run at once on the resident model.
+    pub fn set_policy(&mut self, policy: QueuePolicy) {
+        self.policy = policy;
+    }
+
+    pub fn policy(&self) -> QueuePolicy {
+        self.policy
     }
 
     pub fn config(&self) -> &Config {
@@ -545,15 +614,125 @@ impl Scheduler {
 
     /// The models of the queued groups, front first.
     pub fn queued_models(&self) -> Vec<String> {
-        self.queue.iter().map(|g| g.model.clone()).collect()
+        self.group_order(self.clock)
+            .into_iter()
+            .filter_map(|i| self.queue.get(i).map(|g| g.model.clone()))
+            .collect()
     }
 
-    /// A waiter's 1-based group position, or `None` when it no longer waits.
+    /// A waiter's 1-based group position (groups in service order: best class first, then
+    /// arrival), or `None` when it no longer waits.
     pub fn position(&self, waiter: WaiterKey) -> Option<usize> {
-        self.queue
+        let at = self
+            .queue
             .iter()
-            .position(|g| g.waiters.contains(&waiter))
+            .position(|g| g.waiters.contains(&waiter))?;
+        self.group_order(self.clock)
+            .iter()
+            .position(|i| *i == at)
             .map(|i| i + 1)
+    }
+
+    /// The class a waiter is served as at `now`: its own, one up for every starvation limit it has
+    /// waited (so background reaches the `user` class after twice the limit, and then goes by
+    /// arrival like any request there).
+    fn effective(&self, waiter: &Waiter, now: u64) -> Priority {
+        let limit = self.policy.max_background_wait_ms.max(1);
+        waiter
+            .class
+            .promoted_by(now.saturating_sub(waiter.arrived) / limit)
+    }
+
+    /// The sort key of a waiter: best class first, then arrival (older first), then its key.
+    fn waiter_key(&self, key: WaiterKey, now: u64) -> (std::cmp::Reverse<Priority>, u64, u64) {
+        self.waiters.get(&key).map_or(
+            (std::cmp::Reverse(Priority::Background), u64::MAX, key.0),
+            |w| (std::cmp::Reverse(self.effective(w, now)), w.arrived, key.0),
+        )
+    }
+
+    /// Indices into the queue, in the order the groups are served: by the group's best waiter (best
+    /// class, then the oldest arrival among those), so no model is served ahead of an older request of
+    /// the same class only because of where its group sits in the queue.
+    fn group_order(&self, now: u64) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.queue.len()).collect();
+        order.sort_by_key(|i| {
+            self.queue
+                .get(*i)
+                .and_then(|g| g.waiters.iter().map(|k| self.waiter_key(*k, now)).min())
+                .unwrap_or((std::cmp::Reverse(Priority::Background), u64::MAX, 0))
+        });
+        order
+    }
+
+    /// A group's waiters in the order they are admitted: best class first, arrival order within a
+    /// class.
+    fn group_waiters(&self, group: &Group, now: u64) -> Vec<WaiterKey> {
+        let mut keys: Vec<WaiterKey> = group.waiters.clone();
+        keys.sort_by_key(|k| self.waiter_key(*k, now));
+        keys
+    }
+
+    /// The ticket a request may hold: the one it named when nothing known uses it (and, under a
+    /// lease, when it is the ticket of the request that took the lease and no generation holds it).
+    /// Checked and, by the caller, taken within one `&mut self` call, so two requests naming the
+    /// same ticket cannot both get it.
+    fn claimable(&self, ticket: Option<&str>, lease: Option<LeaseKey>) -> Option<String> {
+        let ticket = ticket?;
+        let ok = match lease {
+            Some(key) => {
+                self.lease_ticket(key) == Some(ticket) && !self.generation_tickets.contains(ticket)
+            }
+            None => !self.ticket_in_use(ticket),
+        };
+        ok.then(|| ticket.to_owned())
+    }
+
+    /// The ticket the request that took `lease` named, if any.
+    pub fn lease_ticket(&self, lease: LeaseKey) -> Option<&str> {
+        self.leases.get(&lease)?.ticket.as_deref()
+    }
+
+    /// Whether `ticket` names a request the scheduler knows now: one that waits or one that holds
+    /// a lease.
+    pub fn ticket_in_use(&self, ticket: &str) -> bool {
+        self.generation_tickets.contains(ticket)
+            || self
+                .waiters
+                .values()
+                .any(|w| w.ticket.as_deref() == Some(ticket))
+            || self
+                .leases
+                .values()
+                .any(|l| l.ticket.as_deref() == Some(ticket))
+    }
+
+    /// Waiters that are people (the `user` class as they arrived, before any aging).
+    pub fn user_waiting(&self) -> usize {
+        self.waiters
+            .values()
+            .filter(|w| w.class == Priority::User)
+            .count()
+    }
+
+    /// Slots `model` uses: one per generation that is running (leased or not, and whether or not
+    /// its lease still exists: a lease released or expired under a running generation does not free
+    /// its slot), one per lease between generations, and one per detached session generation the
+    /// router may still be running for a resume. A slot is free only when what held it has ended.
+    fn slot_use(&self, model: &str) -> usize {
+        let running =
+            usize::try_from(self.in_flight.get(model).copied().unwrap_or(0)).unwrap_or(usize::MAX);
+        let idle_leases = self
+            .leases
+            .values()
+            .filter(|l| l.model == model && l.active == 0)
+            .count();
+        let detached = self
+            .session_holds
+            .values()
+            .filter(|h| h.model == model && self.clock < h.until)
+            .count();
+        running.saturating_add(idle_leases).saturating_add(detached)
     }
 
     /// `model` is an id (callers canonicalise first).
@@ -643,11 +822,38 @@ impl Scheduler {
         max_wait_ms: u64,
         hold_key: Option<HoldKey>,
     ) -> Arrival {
+        self.arrive_meta(
+            now,
+            model,
+            kind,
+            lease,
+            max_wait_ms,
+            hold_key,
+            ArrivalMeta::default(),
+        )
+    }
+
+    /// [`Scheduler::arrive_by`] for a request with a class and an optional ticket id. Which waiter
+    /// goes next when the slot frees is decided by class first, arrival second (see
+    /// [`Scheduler::set_policy`]); a request that runs at once is never held back by its class.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arrive_meta(
+        &mut self,
+        now: u64,
+        model: &str,
+        kind: WaitKind,
+        lease: Option<LeaseKey>,
+        max_wait_ms: u64,
+        hold_key: Option<HoldKey>,
+        meta: ArrivalMeta,
+    ) -> Arrival {
+        self.clock = self.clock.max(now);
         // The hold the request names counts only while it is the one held now.
         let by_hold = self.is_holder(hold_key);
         self.counters.arrivals += 1;
         let id = self.canon(model);
         let model = id.as_str();
+        let ticket = self.claimable(meta.ticket.as_deref(), lease);
         if let Some(key) = lease {
             let Some(held) = self.leases.get(&key) else {
                 return self.refuse(Refusal::LeaseUnknown);
@@ -658,17 +864,43 @@ impl Scheduler {
             // The lease was granted for its model as it was then: a preset reload, an unload of
             // that model or another model taking the slot may restart it, and whatever approved
             // the lease no longer holds. The lease ends and the caller asks again.
+            // Defence in depth (noevia#3027): today non-forced reload/unload refuse while a lease
+            // is live and forced ones end leases up front, so `in_maintenance()` and
+            // `switch_model() == Some(model)` guard against future state-machine paths, while
+            // `!resident` also catches a `small`/exempt model that loses exempt status while
+            // another model holds the slot.
             let resident = self.exempt(model) || self.holder.as_deref() == Some(model);
             if self.in_maintenance() || self.switch_model() == Some(model) || !resident {
                 self.end_leases(|k, _| k == key, LeaseEnd::Forced);
                 return self.refuse(Refusal::LeaseUnknown);
+            }
+            // A background lease gives way to a person who waits: its next generation is refused
+            // (retryable) rather than riding along on the lease it already holds.
+            if self
+                .leases
+                .get(&key)
+                .is_some_and(|l| l.class == Priority::Background)
+                && !self.exempt(model)
+                && self.user_waiting() > 0
+            {
+                return self.refuse(Refusal::EngineBusy);
+            }
+            // With a slot limit a generation under a lease may start only if the model has a slot for
+            // it: the lease's own idle slot counts as one, every running generation and every
+            // detached session generation as another, so a generation that outlived its client
+            // (the lease being kept) still blocks the next one.
+            if self.policy.slots > 0 && !self.exempt(model) {
+                let own_idle = usize::from(self.leases.get(&key).is_some_and(|l| l.active == 0));
+                if self.slot_use(model).saturating_sub(own_idle) >= self.policy.slots {
+                    return self.refuse(Refusal::EngineBusy);
+                }
             }
             let Some(held) = self.leases.get_mut(&key) else {
                 return self.refuse(Refusal::LeaseUnknown);
             };
             held.active += 1;
             held.last = now;
-            return self.admit_request(model, Some(key));
+            return self.admit_request(model, Some(key), ticket);
         }
         if self.router_down() {
             return self.refuse(Refusal::EngineUnavailable);
@@ -689,18 +921,21 @@ impl Scheduler {
         }
         if self.exempt(model) {
             return match kind {
-                WaitKind::Request => self.admit_request(model, None),
-                WaitKind::Lease => self.admit_lease(now, model),
+                WaitKind::Request => self.admit_request(model, None, ticket.clone()),
+                WaitKind::Lease => self.admit_lease(now, model, meta.class, ticket.clone()),
             };
         }
         if self.stuck() {
             return self.refuse(Refusal::SwitchStuck);
         }
-        if self.may_admit_now(now, model) {
+        // Background work gives way to a person who waits: it does not ride along on the holder
+        // before its next generation, it takes its place in the queue behind them.
+        let yields = meta.class == Priority::Background && self.user_waiting() > 0;
+        if !yields && self.may_admit_now(now, model) {
             self.holder = Some(model.to_owned());
             return match kind {
-                WaitKind::Request => self.admit_request(model, None),
-                WaitKind::Lease => self.admit_lease(now, model),
+                WaitKind::Request => self.admit_request(model, None, ticket.clone()),
+                WaitKind::Lease => self.admit_lease(now, model, meta.class, ticket.clone()),
             };
         }
         if self.waiters.len() >= self.cfg.max_waiters
@@ -717,14 +952,15 @@ impl Scheduler {
                 kind,
                 arrived: now,
                 deadline: now.saturating_add(wait),
+                class: meta.class,
+                ticket,
             },
         );
-        let position = match self.queue.iter().position(|g| g.model == model) {
+        match self.queue.iter().position(|g| g.model == model) {
             Some(index) => {
                 if let Some(group) = self.queue.get_mut(index) {
                     group.waiters.push(key);
                 }
-                index + 1
             }
             None => {
                 self.queue.push_back(Group {
@@ -732,9 +968,9 @@ impl Scheduler {
                     first: now,
                     waiters: vec![key],
                 });
-                self.queue.len()
             }
-        };
+        }
+        let position = self.position(key).unwrap_or(self.queue.len());
         self.counters.queued += 1;
         Arrival::Queued {
             waiter: key,
@@ -777,11 +1013,41 @@ impl Scheduler {
         max_wait_ms: u64,
         hold_key: Option<HoldKey>,
     ) -> Arrival {
+        self.arrive_without_autoload_meta(
+            now,
+            model,
+            lease,
+            max_wait_ms,
+            hold_key,
+            &ArrivalMeta::default(),
+        )
+    }
+
+    /// [`Scheduler::arrive_without_autoload_by`] for a request with a class: a background one gives
+    /// way to a person who waits, like every other path.
+    pub fn arrive_without_autoload_meta(
+        &mut self,
+        now: u64,
+        model: &str,
+        lease: Option<LeaseKey>,
+        max_wait_ms: u64,
+        hold_key: Option<HoldKey>,
+        meta: &ArrivalMeta,
+    ) -> Arrival {
         // The hold the request names counts only while it is the one held now.
         let by_hold = self.is_holder(hold_key);
         let id = self.canon(model);
         if lease.is_some() {
-            return self.arrive_by(now, &id, WaitKind::Request, lease, max_wait_ms, hold_key);
+            // The class and ticket go with it: a leased generation is claimed and yields like any other.
+            return self.arrive_meta(
+                now,
+                &id,
+                WaitKind::Request,
+                lease,
+                max_wait_ms,
+                hold_key,
+                meta.clone(),
+            );
         }
         let resident_here = self.holder.as_deref() == Some(id.as_str())
             || (self.exempt(&id)
@@ -800,10 +1066,18 @@ impl Scheduler {
         if self.in_maintenance() || self.switch_model() == Some(id.as_str()) {
             return self.refuse(Refusal::EngineBusy);
         }
+        if meta.class == Priority::Background && !self.exempt(&id) && self.user_waiting() > 0 {
+            return self.refuse(Refusal::EngineBusy);
+        }
+        // A request that loads nothing still takes a slot on a model with a slot limit.
+        if self.policy.slots > 0 && !self.exempt(&id) && self.slot_use(&id) >= self.policy.slots {
+            return self.refuse(Refusal::EngineBusy);
+        }
         if by_hold {
             self.touch_hold(now);
         }
-        match self.admit_request(&id, None) {
+        let ticket = self.claimable(meta.ticket.as_deref(), None);
+        match self.admit_request(&id, None, ticket) {
             Arrival::Admitted(Admission::Request(mut ticket)) => {
                 ticket.read_only = true;
                 Arrival::Admitted(Admission::Request(ticket))
@@ -819,6 +1093,14 @@ impl Scheduler {
         match self.holder.as_deref() {
             None => self.queue.is_empty(),
             Some(holder) if holder == model => {
+                // With a slot limit, a full model keeps new work in the gate's priority queue, and
+                // work already queued for the model goes first (it is ordered by class there).
+                if self.policy.slots > 0
+                    && (self.slot_use(holder) >= self.policy.slots
+                        || self.queue.iter().any(|g| g.model == holder))
+                {
+                    return false;
+                }
                 let others_wait = self.queue.iter().any(|g| g.model != holder);
                 // Work in flight, a live lease or the residency grace keeps the holder's next
                 // calls riding along until the fair hold has passed.
@@ -833,28 +1115,57 @@ impl Scheduler {
         self.touched_at.insert(model.to_owned(), self.epoch);
     }
 
-    fn admit_request(&mut self, model: &str, lease: Option<LeaseKey>) -> Arrival {
+    fn admit_request(
+        &mut self,
+        model: &str,
+        lease: Option<LeaseKey>,
+        claimed: Option<String>,
+    ) -> Arrival {
         self.touch(model);
+        if let Some(ticket) = &claimed {
+            self.generation_tickets.insert(ticket.clone());
+        }
         *self.in_flight.entry(model.to_owned()).or_insert(0) += 1;
+        if lease.is_none() {
+            *self.unleased.entry(model.to_owned()).or_insert(0) += 1;
+        }
         self.counters.admitted += 1;
         Arrival::Admitted(Admission::Request(Ticket {
             model: model.to_owned(),
             lease,
             read_only: false,
+            claimed,
         }))
     }
 
-    fn admit_lease(&mut self, now: u64, model: &str) -> Arrival {
+    fn admit_lease(
+        &mut self,
+        now: u64,
+        model: &str,
+        class: Priority,
+        ticket: Option<String>,
+    ) -> Arrival {
         if self.leases.len() >= self.cfg.max_leases {
             return self.refuse(Refusal::QueueFull);
         }
-        let key = self.create_lease(now, model);
+        let key = self.create_lease(now, model, class, ticket);
         self.counters.admitted += 1;
         Arrival::Admitted(Admission::Lease(key))
     }
 
-    fn create_lease(&mut self, now: u64, model: &str) -> LeaseKey {
+    fn create_lease(
+        &mut self,
+        now: u64,
+        model: &str,
+        class: Priority,
+        ticket: Option<String>,
+    ) -> LeaseKey {
         self.touch(model);
+        let seen_resident = self
+            .listing
+            .as_ref()
+            .and_then(|l| l.status_of(model))
+            .is_some_and(|s| s.resident());
         let key = LeaseKey(self.next());
         self.leases.insert(
             key,
@@ -863,6 +1174,9 @@ impl Scheduler {
                 active: 0,
                 last: now,
                 created: now,
+                class,
+                ticket,
+                seen_resident,
             },
         );
         self.counters.leases_granted += 1;
@@ -872,6 +1186,10 @@ impl Scheduler {
     /// An admitted request ended (completed, failed or its client went away). A request without
     /// a lease leaves its model the residency grace.
     pub fn finish(&mut self, now: u64, ticket: &Ticket) {
+        self.clock = self.clock.max(now);
+        if let Some(claimed) = &ticket.claimed {
+            self.generation_tickets.remove(claimed);
+        }
         match self.in_flight.get_mut(&ticket.model) {
             Some(count) if *count > 0 => {
                 *count -= 1;
@@ -884,12 +1202,21 @@ impl Scheduler {
                 return;
             }
         }
+        if ticket.lease.is_none() {
+            if let Some(count) = self.unleased.get_mut(&ticket.model) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.unleased.remove(&ticket.model);
+                }
+            }
+        }
         self.touch(&ticket.model);
         match ticket.lease {
             Some(key) => {
                 if let Some(lease) = self.leases.get_mut(&key) {
                     lease.active = lease.active.saturating_sub(1);
                     lease.last = now;
+                    lease.seen_resident = true;
                 }
             }
             None => {
@@ -1019,10 +1346,12 @@ impl Scheduler {
         }
         self.touch(&id);
         *self.in_flight.entry(id.clone()).or_insert(0) += 1;
+        *self.unleased.entry(id.clone()).or_insert(0) += 1;
         Some(Ticket {
             model: id,
             lease: None,
             read_only: false,
+            claimed: None,
         })
     }
 
@@ -1075,11 +1404,41 @@ impl Scheduler {
             .filter(|r| r.small)
             .map(|r| r.id.clone())
             .collect();
+        // noevia#3027: track residency of leased models and end any once-resident lease whose
+        // model a fresh listing (started after its last touch) reports non-resident, so a
+        // router-side crash/restart cannot reuse the old lease across an unchecked lazy reload.
+        for lease in self.leases.values_mut() {
+            if listing
+                .status_of(&lease.model)
+                .is_some_and(|s| s.resident())
+            {
+                lease.seen_resident = true;
+            }
+        }
+        let departed_leases: Vec<LeaseKey> = self
+            .leases
+            .iter()
+            .filter(|(_, lease)| {
+                let touched = self.touched_at.get(&lease.model).copied().unwrap_or(0);
+                lease.seen_resident
+                    && ticket > touched
+                    && !listing
+                        .status_of(&lease.model)
+                        .is_some_and(|s| s.resident())
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        if !departed_leases.is_empty() {
+            self.end_leases(|k, _| departed_leases.contains(&k), LeaseEnd::Forced);
+        }
         if let Some(model) = self.switch_model().map(str::to_owned) {
             // Only a read started after the unload was asked for can show the model gone.
             let gone = ticket > self.switch_epoch
                 && !listing.status_of(&model).is_some_and(|s| s.resident());
             if gone {
+                if let Switch::Unloading { since, .. } = &self.switch {
+                    self.swap_ms = Some(self.clock.saturating_sub(*since));
+                }
                 self.switch = Switch::Idle;
                 if self.holder.as_deref() == Some(model.as_str()) && !self.active(&model) {
                     self.holder = None;
@@ -1149,7 +1508,10 @@ impl Scheduler {
 
     /// [`Scheduler::admin_unload`] for a request that may (`hold_key`, the hold it names) carry the maintenance hold.
     /// While a hold is held, an unload without it is refused [`Refusal::EngineBusy`] unless it is
-    /// an admin force (the memory watchdog's last resort).
+    /// an admin force (the memory watchdog's last resort). During a preset reload only an admin
+    /// force passes (sbstndalton/noevia#2133): a reload loads models, the moment memory runs
+    /// short, so the last resort must not wait it out. It leaves the reload's maintenance state
+    /// as it is, so nothing new is admitted until the reload ends.
     pub fn admin_unload_by(
         &mut self,
         now: u64,
@@ -1175,7 +1537,13 @@ impl Scheduler {
             return Err(Refusal::EngineUnavailable);
         }
         let same = self.switch_model() == Some(model);
-        if self.in_maintenance() || (self.switching() && !(same && force)) {
+        let reloading = self.in_maintenance();
+        let refused = if reloading {
+            !force
+        } else {
+            self.switching() && !(same && force)
+        };
+        if refused {
             self.counters.unloads_refused += 1;
             self.reject_count(Refusal::EngineBusy);
             return Err(Refusal::EngineBusy);
@@ -1196,7 +1564,7 @@ impl Scheduler {
                     .as_ref()
                     .and_then(|l| l.status_of(model))
                     .is_some_and(|s| s.resident()));
-        if !same && holds_slot {
+        if !same && holds_slot && !reloading {
             self.switch_epoch = self.epoch;
             self.switch = Switch::Unloading {
                 model: model.to_owned(),
@@ -1378,6 +1746,7 @@ impl Scheduler {
     /// holder is idle and another model waits, asks for its unload or grants the next group.
     /// Returns the actions for the caller.
     pub fn poll(&mut self, now: u64) -> Vec<Action> {
+        self.clock = self.clock.max(now);
         self.session_holds.retain(|_, h| now < h.until);
         if let Some(hold) = self
             .hold
@@ -1497,12 +1866,39 @@ impl Scheduler {
     }
 
     fn advance_queue(&mut self, now: u64) {
-        let Some(front) = self.queue.front().map(|g| g.model.clone()) else {
+        // A lease waiter that cannot be granted (the lease cap is full) is refused before it picks the front
+        // group: a group chosen for a waiter that is then refused would serve its younger waiters ahead of an
+        // older waiter of another model.
+        while let Some(key) = self.unservable_front(now) {
+            self.reject(now, key, Refusal::QueueFull);
+        }
+        self.advance_front(now);
+    }
+
+    /// The best waiter of the front group when this poll would serve that group, it asks for a lease and the
+    /// lease cap is reached: the waiter [`Self::grant_group`] would refuse.
+    fn unservable_front(&self, now: u64) -> Option<WaiterKey> {
+        let index = self.group_order(now).first().copied()?;
+        let group = self.queue.get(index)?;
+        if self.holder.as_deref().is_some_and(|h| h != group.model) {
+            return None;
+        }
+        let key = self.group_waiters(group, now).first().copied()?;
+        let waiter = self.waiters.get(&key)?;
+        (matches!(waiter.kind, WaitKind::Lease) && self.leases.len() >= self.cfg.max_leases)
+            .then_some(key)
+    }
+
+    fn advance_front(&mut self, now: u64) {
+        let Some(index) = self.group_order(now).first().copied() else {
+            return;
+        };
+        let Some(front) = self.queue.get(index).map(|g| g.model.clone()) else {
             return;
         };
         match self.holder.clone() {
-            None => self.grant_front(now),
-            Some(holder) if holder == front => self.grant_front(now),
+            None => self.grant_group(now, index),
+            Some(holder) if holder == front => self.grant_group(now, index),
             Some(holder) => {
                 if self.active(&holder)
                     || self.in_grace(&holder, now)
@@ -1522,13 +1918,35 @@ impl Scheduler {
         }
     }
 
-    fn grant_front(&mut self, now: u64) {
-        let Some(group) = self.queue.pop_front() else {
+    fn grant_group(&mut self, now: u64, index: usize) {
+        let Some(group) = self.queue.get(index).cloned() else {
             return;
         };
         self.holder = Some(group.model.clone());
         self.touch(&group.model);
-        for key in group.waiters {
+        // With a slot limit only as many waiters as there are free slots go; the best class first.
+        let mut free = if self.policy.slots == 0 {
+            usize::MAX
+        } else {
+            self.policy
+                .slots
+                .saturating_sub(self.slot_use(&group.model))
+        };
+        let mut served: Vec<WaiterKey> = Vec::new();
+        for key in self.group_waiters(&group, now) {
+            if free == 0 {
+                break;
+            }
+            served.push(key);
+            free = free.saturating_sub(1);
+        }
+        if let Some(g) = self.queue.get_mut(index) {
+            g.waiters.retain(|k| !served.contains(k));
+        }
+        if self.queue.get(index).is_some_and(|g| g.waiters.is_empty()) {
+            let _ = self.queue.remove(index);
+        }
+        for key in served {
             let Some(waiter) = self.waiters.remove(&key) else {
                 continue;
             };
@@ -1536,10 +1954,15 @@ impl Scheduler {
             let grant = match waiter.kind {
                 WaitKind::Request => {
                     *self.in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
+                    *self.unleased.entry(waiter.model.clone()).or_insert(0) += 1;
+                    if let Some(ticket) = &waiter.ticket {
+                        self.generation_tickets.insert(ticket.clone());
+                    }
                     Grant::Request(Ticket {
                         model: waiter.model.clone(),
                         lease: None,
                         read_only: false,
+                        claimed: waiter.ticket.clone(),
                     })
                 }
                 WaitKind::Lease => {
@@ -1552,7 +1975,12 @@ impl Scheduler {
                         });
                         continue;
                     }
-                    Grant::Lease(self.create_lease(now, &waiter.model))
+                    Grant::Lease(self.create_lease(
+                        now,
+                        &waiter.model,
+                        waiter.class,
+                        waiter.ticket.clone(),
+                    ))
                 }
             };
             self.counters.granted += 1;
@@ -1590,6 +2018,121 @@ impl Scheduler {
         }
     }
 
+    /// A request of `class` ran for `service_ms` from admission to the end of its answer: it feeds
+    /// the wait estimates (the last [`SERVICE_SAMPLES`] per class).
+    pub fn record_service(&mut self, class: Priority, service_ms: u64) {
+        let samples = self.service.entry(class).or_default();
+        samples.push_back(service_ms);
+        while samples.len() > SERVICE_SAMPLES {
+            samples.pop_front();
+        }
+    }
+
+    /// The mean service time of `class`, if any request of it completed.
+    fn average_ms(&self, class: Priority) -> Option<u64> {
+        let samples = self.service.get(&class).filter(|s| !s.is_empty())?;
+        let sum: u64 = samples.iter().fold(0, |a, b| a.saturating_add(*b));
+        sum.checked_div(u64::try_from(samples.len()).ok()?)
+    }
+
+    /// The mean service time over every class.
+    fn average_any_ms(&self) -> Option<u64> {
+        let (sum, count) = self
+            .service
+            .values()
+            .flatten()
+            .fold((0_u64, 0_u64), |(s, c), v| (s.saturating_add(*v), c + 1));
+        sum.checked_div(count)
+    }
+
+    /// Chat requests running now (embedding and other exempt models excluded).
+    fn running(&self) -> usize {
+        self.in_flight
+            .iter()
+            .filter(|(model, _)| !self.exempt(model))
+            .map(|(_, n)| usize::try_from(*n).unwrap_or(usize::MAX))
+            .fold(0, usize::saturating_add)
+    }
+
+    /// Every waiter in the order it will be served (group order, then class and arrival within
+    /// the group).
+    fn service_order(&self, now: u64) -> Vec<WaiterKey> {
+        let mut order = Vec::new();
+        for index in self.group_order(now) {
+            if let Some(group) = self.queue.get(index) {
+                order.extend(self.group_waiters(group, now));
+            }
+        }
+        order
+    }
+
+    /// Milliseconds until the waiter at `at` in `order` starts, estimated from the recent service
+    /// times; `None` when an estimate it needs has no data yet. The running work counts for one
+    /// average request, each waiter ahead for the average of its class (waiters of the same model
+    /// run beside each other when there is no slot limit), and a model switch for the last one
+    /// measured.
+    fn eta_at(&self, order: &[WaiterKey], at: usize) -> Option<u64> {
+        let me = order.get(at).and_then(|k| self.waiters.get(k))?;
+        let mut total: u64 = 0;
+        let resident = self.holder.as_deref() == Some(me.model.as_str());
+        let full = self.policy.slots > 0 && self.slot_use(&me.model) >= self.policy.slots;
+        if self.running() > 0 && (!resident || full) {
+            total = total.saturating_add(self.average_any_ms()?);
+        }
+        if !resident && self.holder.is_some() {
+            total = total.saturating_add(self.swap_ms.unwrap_or(0));
+        }
+        for key in order.get(..at)? {
+            let Some(ahead) = self.waiters.get(key) else {
+                continue;
+            };
+            if self.policy.slots == 0 && ahead.model == me.model {
+                continue;
+            }
+            total = total.saturating_add(
+                self.average_ms(ahead.class)
+                    .or_else(|| self.average_any_ms())?,
+            );
+        }
+        Some(total)
+    }
+
+    /// What the request carrying `ticket` can be told while it waits, or `None` when no waiter has
+    /// that ticket (it is running, done or never queued).
+    pub fn waiter_status(&self, now: u64, ticket: &str) -> Option<WaiterStatus> {
+        let order = self.service_order(now);
+        let at = order.iter().position(|k| {
+            self.waiters
+                .get(k)
+                .is_some_and(|w| w.ticket.as_deref() == Some(ticket))
+        })?;
+        let waiter = order.get(at).and_then(|k| self.waiters.get(k))?;
+        let swapping = matches!(self.switch, Switch::Unloading { .. })
+            && self.holder.as_deref() != Some(waiter.model.as_str());
+        Some(WaiterStatus {
+            state: if swapping { "switching" } else { "queued" },
+            position: at + 1,
+            eta_ms: self.eta_at(&order, at),
+            lane: waiter.class,
+        })
+    }
+
+    /// Counts for every lane, and the estimate for the last waiter to start. Nothing about models
+    /// or about whose requests they are.
+    pub fn queue_status(&self, now: u64) -> QueueStatus {
+        let order = self.service_order(now);
+        QueueStatus {
+            waiting: order.len(),
+            user_waiting: self.user_waiting(),
+            running: self.running(),
+            swapping: matches!(self.switch, Switch::Unloading { .. }),
+            eta_ms: order
+                .len()
+                .checked_sub(1)
+                .and_then(|at| self.eta_at(&order, at)),
+        }
+    }
+
     /// The state for `GET /gate/v1/status`.
     pub fn status(&self, now: u64) -> Status {
         Status {
@@ -1616,5 +2159,108 @@ impl Scheduler {
             session_holds: self.session_holds.len(),
             counters: self.counters.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod arrive_lease_check_tests {
+    use super::*;
+    use crate::listing::{ModelRow, RowStatus};
+
+    fn listing(rows: &[(&str, RowStatus)]) -> Listing {
+        Listing {
+            rows: rows
+                .iter()
+                .map(|(id, status)| ModelRow {
+                    id: (*id).to_owned(),
+                    status: *status,
+                    small: false,
+                    aliases: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn granted_lease(a: Arrival) -> LeaseKey {
+        match a {
+            Arrival::Admitted(Admission::Lease(k)) => k,
+            other => panic!("expected lease admission, got {other:?}"),
+        }
+    }
+
+    /// noevia#3027: directly exercises the defence-in-depth `in_maintenance()` branch of the
+    /// lease-use check in `arrive_by` (unreachable via normal flows because non-forced maintenance
+    /// refuses while leases exist and forced maintenance ends leases first).
+    #[test]
+    fn arrive_ends_lease_when_in_maintenance() {
+        let mut s = Scheduler::new(Config::default());
+        s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+        let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
+        // Simulate a state where maintenance is active alongside an unended lease.
+        s.switch = Switch::Maintenance { since: 1 };
+        assert_eq!(
+            s.arrive(2, "route-code", WaitKind::Request, Some(key), 1_000),
+            Arrival::Refused(Refusal::LeaseUnknown)
+        );
+        assert!(s.lease_model(key).is_none());
+        let actions = s.poll(3);
+        assert!(actions.contains(&Action::LeaseEnded {
+            lease: key,
+            end: LeaseEnd::Forced,
+        }));
+    }
+
+    /// noevia#3027: directly exercises the defence-in-depth `switch_model() == Some(model)`
+    /// branch of the lease-use check in `arrive_by` (both `Unloading` and `Stuck`).
+    #[test]
+    fn arrive_ends_lease_when_model_is_switching() {
+        for make_switch in [
+            || Switch::Unloading {
+                model: "route-code".to_owned(),
+                since: 1,
+                attempt: 1,
+            },
+            || Switch::Stuck {
+                model: "route-code".to_owned(),
+                since: 1,
+                attempt: 1,
+            },
+        ] {
+            let mut s = Scheduler::new(Config::default());
+            s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+            let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
+            s.switch = make_switch();
+            assert_eq!(
+                s.arrive(2, "route-code", WaitKind::Request, Some(key), 1_000),
+                Arrival::Refused(Refusal::LeaseUnknown)
+            );
+            assert!(s.lease_model(key).is_none());
+            let actions = s.poll(3);
+            assert!(actions.contains(&Action::LeaseEnded {
+                lease: key,
+                end: LeaseEnd::Forced,
+            }));
+        }
+    }
+
+    /// noevia#3027: directly exercises the `!resident` branch of the lease-use check in
+    /// `arrive_by` when a non-exempt leased model no longer holds the slot.
+    #[test]
+    fn arrive_ends_lease_when_holder_no_longer_matches() {
+        let mut s = Scheduler::new(Config::default());
+        s.observe(listing(&[("route-code", RowStatus::Loaded)]));
+        let key = granted_lease(s.arrive(0, "route-code", WaitKind::Lease, None, 1_000));
+        s.holder = Some("route-smart".to_owned());
+        assert_eq!(
+            s.arrive(2, "route-code", WaitKind::Request, Some(key), 1_000),
+            Arrival::Refused(Refusal::LeaseUnknown)
+        );
+        assert!(s.lease_model(key).is_none());
+        let actions = s.poll(3);
+        assert!(actions.contains(&Action::LeaseEnded {
+            lease: key,
+            end: LeaseEnd::Forced,
+        }));
     }
 }

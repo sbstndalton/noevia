@@ -1317,6 +1317,10 @@ pub struct GateConfig<'a> {
     pub timeout_ms: &'a JValue,
     /// `gateBias(chatFrame)` for a framed chat.
     pub bias: Option<chat_prepare::frame::GateBias>,
+    /// noevia-rs#995: the turn's composer Web chip is ON. Only then may the search rule require a
+    /// search the model writes itself (a follow-up such as "search it up", a thin derived query)
+    /// instead of prefetching; with it OFF the rules are exactly core's.
+    pub web_chip: bool,
 }
 
 /// tool-gate.cjs `evaluate(message, offeredTools, bias)` with index.cjs's wiring.
@@ -1391,15 +1395,17 @@ pub async fn gate_evaluate(
         e
     };
     // Stage 1: the rules.
-    let ruled = gate_call(
-        1,
-        vec![
-            JValue::from(message),
-            projected(),
-            JValue::Num(now_ms()),
-            boxes_value(),
-        ],
-    );
+    let mut rule_args = vec![
+        JValue::from(message),
+        projected(),
+        JValue::Num(now_ms()),
+        boxes_value(),
+    ];
+    // noevia-rs#995: the fifth argument only for a chip-ON turn; four arguments are core's rules.
+    if cfg.web_chip {
+        rule_args.push(JValue::Bool(true));
+    }
+    let ruled = gate_call(1, rule_args);
     let ruled = match ruled {
         Some(r)
             if (exact_keys(&r, &["rule"])

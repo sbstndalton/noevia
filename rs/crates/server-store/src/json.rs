@@ -279,8 +279,40 @@ fn write_text_atomic(
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
+    } else {
+        sync_parent(file);
     }
     Ok(result?)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The directories [`sync_parent`] synced on this thread (tests only).
+    static SYNCED: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Best effort (#2999): the rename is made durable by fsyncing the folder that holds `file`, so a
+/// write reported as done survives a crash. Some filesystems refuse a directory fsync (EINVAL,
+/// ENOTSUP on some network mounts); the write has already landed, so a failure is logged and never
+/// fails the save (the transcript writer does the same).
+pub(crate) fn sync_parent(file: &Path) {
+    let Some(parent) = file.parent() else { return };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    #[cfg(test)]
+    SYNCED.with(|s| s.borrow_mut().push(parent.to_path_buf()));
+    if let Err(e) = std::fs::File::open(parent).and_then(|d| d.sync_all()) {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "[json-store] could not fsync {} after a write (the write itself landed): {e}",
+                parent.display()
+            );
+        }
+    }
 }
 
 /// Writes `dir/name` atomically, only when `name` is in [`crate::OWNED_JSON_FILES`] and is a
@@ -343,7 +375,9 @@ pub struct PreparedAutoRoles {
 }
 impl PreparedAutoRoles {
     pub fn publish(&self) -> Result<(), JsonError> {
-        Ok(std::fs::rename(&self.temporary, &self.destination)?)
+        std::fs::rename(&self.temporary, &self.destination)?;
+        sync_parent(&self.destination);
+        Ok(())
     }
 }
 impl Drop for PreparedAutoRoles {
@@ -390,6 +424,47 @@ pub fn write_root_shared_providers(
         Parent::MustExist,
         || true,
     )
+}
+
+/// Writes [`crate::ROOT_MODEL_PREFS_FILE`] in `data_dir` (which must exist) atomically with text
+/// the caller serialised; the caller holds the file's shared lock (crates/server-projects).
+pub fn write_root_shared_model_prefs(
+    data_dir: &Path,
+    text: &str,
+    _switch: crate::RustProjects,
+) -> Result<(), JsonError> {
+    write_text_atomic(
+        &data_dir.join(crate::ROOT_MODEL_PREFS_FILE),
+        text,
+        Parent::MustExist,
+        || true,
+    )
+}
+
+/// Writes [`crate::ROOT_DEFAULT_ROLES_FILE`] in `data_dir` (which must exist) atomically (temp file,
+/// fsync, rename) with text the caller serialised (noevia-rs#991).
+pub fn write_root_default_roles(data_dir: &Path, text: &str) -> Result<(), JsonError> {
+    write_text_atomic(
+        &data_dir.join(crate::ROOT_DEFAULT_ROLES_FILE),
+        text,
+        Parent::MustExist,
+        || true,
+    )
+}
+
+/// Removes [`crate::ROOT_DEFAULT_ROLES_FILE`] from `data_dir` under the same writer lock as
+/// [`write_root_default_roles`]; a file that is not there is not an error (noevia-rs#991).
+pub fn remove_root_default_roles(data_dir: &Path) -> Result<(), JsonError> {
+    let file = data_dir.join(crate::ROOT_DEFAULT_ROLES_FILE);
+    let _guard = lock_file(&file)?;
+    match std::fs::remove_file(&file) {
+        Ok(()) => {
+            sync_parent(&file);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Whether `name` is `<uuid>.md` with a lowercase hyphenated UUID: the only page file name.
@@ -542,6 +617,28 @@ mod tests {
         }
     }
 
+    /// #2999: a write is made durable by fsyncing the directory that holds the renamed file.
+    #[test]
+    fn a_write_fsyncs_the_directory_that_holds_the_renamed_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("nested").join("a.json");
+        SYNCED.with(|s| s.borrow_mut().clear());
+        write_atomic(&file, &json!({"a": 1}), Format::Compact).unwrap();
+        let synced = SYNCED.with(|s| s.borrow().clone());
+        assert_eq!(synced, vec![dir.path().join("nested")]);
+        // A write that failed made nothing durable.
+        SYNCED.with(|s| s.borrow_mut().clear());
+        assert!(write_atomic(&file, &json!(1e-9), Format::Compact).is_err());
+        assert!(SYNCED.with(|s| s.borrow().is_empty()));
+        // The staged role save syncs at publication.
+        let staged = prepare_auto_roles(dir.path(), "{}").unwrap();
+        staged.publish().unwrap();
+        assert_eq!(
+            SYNCED.with(|s| s.borrow().clone()),
+            vec![dir.path().to_path_buf()]
+        );
+    }
+
     #[test]
     fn a_failed_write_keeps_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -627,6 +724,10 @@ mod tests {
         write_root_shared_providers(dir.path(), "{}", projects).unwrap();
         assert!(dir.path().join("shared-providers.json").exists());
         assert!(write_root_shared_providers(&dir.path().join("missing"), "{}", projects).is_err());
+        // The per-model choices (noevia-rs#958) are files of their own, never the key files.
+        write_shared_projects(dir.path(), "provider-model-prefs.json", "{}", projects).unwrap();
+        write_root_shared_model_prefs(dir.path(), "{}", projects).unwrap();
+        assert!(dir.path().join("shared-provider-model-prefs.json").exists());
         let owned = ["mine.json"];
         for bad in ["../mine.json", "a/mine.json", "", ".", "..", "theirs.json"] {
             assert!(

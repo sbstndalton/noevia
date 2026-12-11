@@ -137,6 +137,10 @@ services:
       COWORK_SENSITIVITY_DECISION_API_KEY: ${COWORK_SENSITIVITY_DECISION_API_KEY:-}
       LAYA_API_KEY: ${LAYA_API_KEY:-}
       NOEVIA_FEATURE_STEP_SUPERVISION: ${NOEVIA_FEATURE_STEP_SUPERVISION:-}
+      # Read-only AI quota view for administrators; off while empty. The URL is http://<private IP>:<port>;
+      # the token file is a path inside this container (mount it read-only, below).
+      NOEVIA_QUOTA_HUB_URL: ${NOEVIA_QUOTA_HUB_URL:-}
+      NOEVIA_QUOTA_HUB_TOKEN_FILE: ${NOEVIA_QUOTA_HUB_TOKEN_FILE:-}
       OCR_BASE_URL: http://ocr:8030
       UI_PORT: 8021
       # Separate optional listener; no port is published by default.
@@ -252,6 +256,7 @@ services:
       PROJECT_BACKFILL_INTERVAL_MS: ${PROJECT_BACKFILL_INTERVAL_MS:-}
     volumes:
       - ${COWORK_WEB_STORAGE:-${COWORK_STATE_DIR:-./state}/web}:/app/server/ui-data
+      # - /path/to/quota-hub-token:/run/secrets/quota-hub-token:ro
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:

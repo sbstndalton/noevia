@@ -23,7 +23,7 @@ async function load(names) {
     await server.close();
   }
 }
-const mods = () => load(['/src/transcript-variants.ts', '/src/applied-writes.ts', '/src/regenerate.ts']);
+const mods = () => load(['/src/shared/transcript-variants.ts', '/src/shared/applied-writes.ts', '/src/shared/regenerate.ts']);
 
 let n = 0;
 const id = () => `m${++n}`;
@@ -42,7 +42,7 @@ function regenerate(tv, regen, list, newReplyText, extra = {}) {
   return [...plan.base, next, reply(newReplyText, extra)];
 }
 
-test('#1517 Regenerate after a reply that saved changes: the kept old turn gives up its answers, so the record cannot overwrite one', () => mods().then(({ '/src/transcript-variants.ts': tv, '/src/regenerate.ts': regen }) => {
+test('#1517 Regenerate after a reply that saved changes: the kept old turn gives up its answers, so the record cannot overwrite one', () => mods().then(({ '/src/shared/transcript-variants.ts': tv, '/src/shared/regenerate.ts': regen }) => {
   const q = user('Create the notes file');
   const first = reply('Created it.', { toolCalls: [write('a.md')] });
   const once = regenerate(tv, regen, [q, first], 'Done, again.', { toolCalls: [write('b.md')] });
@@ -63,7 +63,7 @@ test('#1517 Regenerate after a reply that saved changes: the kept old turn gives
   assert.equal(saved.filter((e) => e.answers).length, 1, 'one switcher after a reload');
 }));
 
-test('#658 a record (no text) never replaces a stored answer that has text, but fills an empty slot', () => mods().then(({ '/src/transcript-variants.ts': tv }) => {
+test('#658 a record (no text) never replaces a stored answer that has text, but fills an empty slot', () => mods().then(({ '/src/shared/transcript-variants.ts': tv }) => {
   const q = user('Q', { answers: [{ content: 'A full answer' }], answer: 0 });
   const record = { id: id(), role: 'assistant', content: '', toolCalls: [write('a.md')], paused: { reason: 'stopped', applied: 1 } };
   assert.deepEqual(tv.syncedAnswers(q, record).map((a) => a.content), ['A full answer']);
@@ -71,7 +71,7 @@ test('#658 a record (no text) never replaces a stored answer that has text, but 
   assert.equal(tv.syncedAnswers(fresh, record).length, 2, 'a slot with nothing in it takes the record');
 }));
 
-test('#658 switching back to an answer or version whose writes a kept record already tells does not tell the model twice', () => mods().then(({ '/src/transcript-variants.ts': tv, '/src/applied-writes.ts': aw }) => {
+test('#658 switching back to an answer or version whose writes a kept record already tells does not tell the model twice', () => mods().then(({ '/src/shared/transcript-variants.ts': tv, '/src/shared/applied-writes.ts': aw }) => {
   // Regenerate: answer 0 saved a.md; the record of it stays before the turn that carries the answers.
   const q = user('Create the notes file');
   const first = reply('Created it.', { toolCalls: [write('a.md')] });

@@ -1,0 +1,25 @@
+# Copy outside the repository (for example ~/noevia-hermes-staging/stage.conf), edit, then
+#   export NOEVIA_HERMES_CONF=<that file>
+# No secrets belong in this file.
+
+# Model served to Hermes. Required; nothing here has a default.
+NOEVIA_HERMES_MODEL=
+# OpenAI-compatible base URL with a literal IPv4 and port (the firewall allows exactly this endpoint).
+NOEVIA_HERMES_MODEL_BASE_URL=
+NOEVIA_HERMES_CONTEXT_LENGTH=
+# NOEVIA_HERMES_REASONING=low
+
+# NOEVIA_HERMES_ROOT=$HOME/noevia-hermes-staging
+# DaServer <-> MS02 point-to-point link.
+# NOEVIA_HERMES_BIND_IP=10.70.0.2
+# NOEVIA_HERMES_PEER_IP=10.70.0.1
+# NOEVIA_HERMES_LINK_IF=thunderbolt0
+# Extra egress allowed from instances, space separated ip:port (Phase 2 MCP servers).
+# NOEVIA_HERMES_ALLOW=
+
+# Pinned P0b runtime (see verify-pin.sh).
+# NOEVIA_HERMES_SRC=$HOME/noevia-worktrees/hermes-p0
+# NOEVIA_HERMES_PYTHON_DIR=$HOME/noevia-worktrees/hermes-p0-data/.local/share/uv/python
+# NOEVIA_HERMES_VENV_VOLUME=hermes-p0-venv
+# NOEVIA_HERMES_RG_VOLUME=hermes-p0-rg
+# NOEVIA_PAUSE_FILE=$HOME/noevia-work/handoff-local/flips/qwen4-main-20261204/runs/PAUSED

@@ -36,6 +36,9 @@ NOEVIA_RUST_MODEL_MANAGER_SCAN ^1$ front
 NOEVIA_RUST_BROWSER_REFUSE ^1$ front
 NOEVIA_RUST_MCP_INTERNAL ^1$ both
 NOEVIA_RUST_CODE_RELAY ^1$ both
+# noevia#2122: Code on this machine's engine goes through that relay too (front only). Needs NOEVIA_RUST_CODE_RELAY=1 and the relay port
+# (lib.sh kit_switch_requires); without the relay every such Code task is refused. Flip it BEFORE the model router is given a key.
+NOEVIA_RUST_CODE_RELAY_LOCAL ^1$ front
 NOEVIA_RUST_CHAT_FACTS ^1$ front
 # PB22 (flip-order #3249): the admission latch (front only; Core's own latch is not keyed on it), the sweep guard (front + Core
 # hand the model-benchmark sweep over together, #3244) and the Code relay's port (#3221). The port is a deployment value, not a
@@ -71,3 +74,13 @@ NOEVIA_PROJECT_TEXT_SEARCH ^1$ front
 # Agents S1 (agents/gate/agents-backend/PLAN.md section 5): the Agents feed, notifications and the manual brief, /api/agents/* and
 # /api/admin/agents* (front only, strict ^1$, off by default). HELD (held-switches.txt): no batch sets it until its flip is approved.
 NOEVIA_AGENTS_FEED ^1$ front
+# PB29: serve the new UI (v2) at / and every client place, and 302 the old classic-only paths to / (front only,
+# strict ^1$, off by default). NOT held: the release flips it with the normal rollback-dry/flip procedure; rollback removes the key.
+NOEVIA_UI_V2_DEFAULT ^1$ front
+# Automatic inference memory budget (sbstndalton/noevia#3504): shadow computes and logs the figure, 1 lets an administrator's
+# "Automatic" enforce it (front only; needs NOEVIA_RUST_INFERENCE_BUDGET=1, lib.sh kit_switch_requires; off by default). A saved
+# number still wins at 1: save a number again BEFORE rolling this switch back, or the row keeps the last Auto figure.
+NOEVIA_RUST_BUDGET_AUTO ^(shadow|1)$ front
+NOEVIA_FEATURE_AI_PANE ^1$ front
+NOEVIA_FEATURE_MEMORY_SETTINGS ^1$ front
+NOEVIA_GATEWAY ^1$ front

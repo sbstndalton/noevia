@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Local sign-in proxy for live QA of UI v2 with the dedicated QA account (never the owner's).
 //   node qa/live-proxy.cjs [port]    → http://127.0.0.1:<port>/ui-v2.html
-// It reads the QA member's credentials from the overseer's 0600 env file on MS02 over ssh, signs in once
+// It reads the QA member's credentials from the overseer's 0600 env file on MODELHOST over ssh, signs in once
 // against the live site, keeps the session cookie in memory, and forwards every browser request with it.
 // The password lives only in this process: it is never printed, logged or written to disk, so a browser
 // can drive the live site as the QA account without the password ever being typed or sent through a tool.
 // LIVE_QA_ROLE=admin uses qa-admin instead (default: member). LIVE_ORIGIN overrides the site.
-// LOCAL_V2=1 serves /ui-v2.html and /v2-assets/* from this checkout's dist-v2 (npm run build:v2) while every /api call goes to
+// LOCAL_V2=1 serves /ui-v2.html and /v2-assets/* from this checkout's dist (npm run build) while every /api call goes to
 // the live site: it tests an unreleased v2 build against the real backend as the QA account, deploying nothing.
 'use strict';
 const http = require('node:http');
@@ -20,7 +20,7 @@ const ENV_FILE = '~/noevia-work/handoff/security/qa-live-accounts.env';
 
 const fs = require('node:fs');
 const path = require('node:path');
-const DIST = path.join(__dirname, '..', 'dist-v2');
+const DIST = path.join(__dirname, '..', 'dist');
 const LOCAL_V2 = process.env.LOCAL_V2 === '1';
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png' };
 
@@ -34,8 +34,14 @@ const remember = (setCookie) => {
 };
 const cookieHeader = () => [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
 
+function qaEnvHost() {
+  const h = process.env.QA_ENV_HOST;
+  if (!h) { console.error('live-proxy: set QA_ENV_HOST to the ssh host that holds the QA accounts file'); process.exit(2); }
+  return h;
+}
+
 function credentials() {
-  const out = execFileSync('ssh', ['-o', 'ConnectTimeout=10', 'ms02', `grep -E '^QA_${ROLE}_(USER|PASSWORD)=' ${ENV_FILE}`], { encoding: 'utf8' });
+  const out = execFileSync('ssh', ['-o', 'ConnectTimeout=10', qaEnvHost(), `grep -E '^QA_${ROLE}_(USER|PASSWORD)=' ${ENV_FILE}`], { encoding: 'utf8' });
   const get = (k) => { const m = new RegExp(`^QA_${ROLE}_${k}=(.*)$`, 'm').exec(out); return m ? m[1].replace(/^['"]|['"]$/g, '') : ''; };
   const username = get('USER'), password = get('PASSWORD');
   if (!username.startsWith('qa-') || !password) throw new Error('QA credentials not found (the user name must start with qa-)');
@@ -67,7 +73,7 @@ function signIn() {
 
 // Sign the QA session out again when the proxy stops, so it leaves no extra device behind.
 const signOut = () => new Promise((resolve) => {
-  const csrf = jar.get('cowork_csrf');
+  const csrf = jar.get('noevia_csrf') || jar.get('cowork_csrf');
   upstream('POST', '/api/auth/logout', { cookie: cookieHeader(), origin: ORIGIN.origin, 'content-type': 'application/json', 'content-length': 2, ...(csrf ? { 'x-csrf-token': csrf } : {}) }, '{}', (res) => { res.resume(); res.on('end', resolve); });
   setTimeout(resolve, 5000);
 });
@@ -98,8 +104,9 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { signOut().then(
         const out = { ...up.headers };
         delete out['set-cookie'];
         // The client reads the CSRF cookie in JS; the session cookie stays inside this proxy.
-        const csrf = jar.get('cowork_csrf');
-        if (csrf) out['set-cookie'] = [`cowork_csrf=${csrf}; Path=/; SameSite=Lax`];
+        // The server is moving the cookie from cowork_csrf to noevia_csrf; pass on whichever it set.
+        out['set-cookie'] = ['noevia_csrf', 'cowork_csrf'].filter((name) => jar.get(name)).map((name) => `${name}=${jar.get(name)}; Path=/; SameSite=Lax`);
+        if (!out['set-cookie'].length) delete out['set-cookie'];
         res.writeHead(up.statusCode, out);
         up.pipe(res);
       });

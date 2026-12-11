@@ -418,7 +418,14 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
     let Some(mcp) = app.mcp.as_ref().map(Arc::clone) else {
         return internal_error(503, "unavailable");
     };
-    let mut body = match js_json::parse(&String::from_utf8_lossy(raw)) {
+    // A body that is not valid UTF-8 is copied into an owned String by the lossy decode: wipe that copy once
+    // parsed (the borrowed case holds no copy; the raw `Bytes` themselves are out of reach).
+    let text = String::from_utf8_lossy(raw);
+    let parsed = js_json::parse(&text);
+    if let std::borrow::Cow::Owned(mut copy) = text {
+        zeroize::Zeroize::zeroize(&mut copy);
+    }
+    let mut body = match parsed {
         Ok(b @ JValue::Obj(_)) => b,
         _ => return internal_error(400, "invalid JSON"),
     };

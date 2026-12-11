@@ -133,6 +133,21 @@ jobs:
       # Live QA turn reader: a short Diary answer arrives as one `answer` event (sbstndalton/noevia#2942).
       - run: node deploy/tools/test-chat-turn-events.cjs
         if: env.RUN_JOB == 'true'
+      # noevia#3586: the backup encryption tests (and backup-diary.sh in test-diary-kit.sh) need age: the pinned
+      # v1.3.2 release, checked against its sha256 (the same pin install-backup-crypt.sh uses on the server).
+      - name: Install age v1.3.2 (pinned)
+        if: env.RUN_JOB == 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
+          echo "cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  $RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" -C "$RUNNER_TEMP" age/age age/age-keygen
+          echo "AGE_BIN_DIR=$RUNNER_TEMP/age" >>"$GITHUB_ENV"
+          echo "AGE_TARBALL=$RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" >>"$GITHUB_ENV"
+      - name: Backup encryption (noevia#3586)
+        if: env.RUN_JOB == 'true'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: bash deploy/backups/tests/test-backup-crypt.sh
       # Release kit (deploy/release-kit/): web switch, switch rollback, web rollback and record stamping against
       # fixtures in a temporary directory (fake docker/curl/up.sh/date; no host, no container).
       - name: Release kit web scripts

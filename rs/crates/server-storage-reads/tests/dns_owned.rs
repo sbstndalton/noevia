@@ -155,7 +155,7 @@ fn dns_success_limits_failures_and_ipv6() {
             } else {
                 "localhost"
             },
-            lab::listener(v6, 0),
+            lab::listener(v6),
             mode != "literal",
             Duration::from_secs(2),
             Duration::ZERO,
@@ -183,7 +183,7 @@ fn dns_success_limits_failures_and_ipv6() {
             &fixture,
             mode,
             "localhost",
-            lab::listener(false, 0),
+            lab::listener(false),
             true,
             Duration::from_secs(2),
             Duration::ZERO,
@@ -241,15 +241,20 @@ fn dns_owned_stall_cancel_and_both_budget_clamps() {
 #[allow(clippy::expect_used)]
 fn dns_delay_exhaustion_and_thread_identity() {
     let original_thread = std::thread::current().id();
+    // rs#273: no fixed 50 ms / 75 ms pair. The attempt budget is long enough that preparing the
+    // request cannot use it up on a loaded runner (the deadline is checked before the resolver
+    // runs, so a stall there skipped the resolver and failed `called`), and the resolver waits one
+    // budget measured from its own entry, which always ends after a deadline set at or before it.
+    let attempt_timeout = Duration::from_millis(300);
     let mut req = request("localhost");
-    req.attempt_timeout = Duration::from_millis(50);
+    req.attempt_timeout = attempt_timeout;
     let start = Instant::now();
     let called = AtomicBool::new(false);
     let attempt = actual_transport::prepare_dns_inner(req, trust(), |_, _| {
         assert_eq!(std::thread::current().id(), original_thread);
         assert!(tokio::runtime::Handle::try_current().is_err());
         called.store(true, Ordering::Release);
-        std::thread::sleep(Duration::from_millis(75));
+        std::thread::sleep(attempt_timeout + Duration::from_millis(1));
         Ok(std::iter::once(SocketAddr::from((Ipv6Addr::LOCALHOST, 9))))
     })
     .expect("CONTROL prepare");
@@ -257,7 +262,7 @@ fn dns_delay_exhaustion_and_thread_identity() {
         .expect("CONTROL runtime")
         .block_on(actual_transport::execute_owned_dns(attempt))
         .expect("CONTROL frame");
-    assert!(called.load(Ordering::Acquire) && start.elapsed() >= Duration::from_millis(75));
+    assert!(called.load(Ordering::Acquire) && start.elapsed() > attempt_timeout);
     assert!(matches!(
         response_ipc::decode(&bytes, TEXT_BYTES).expect("CONTROL NET"),
         response_ipc::Reply::Failure {
@@ -267,13 +272,40 @@ fn dns_delay_exhaustion_and_thread_identity() {
     ));
 }
 
+/// noevia-rs#900: a lab listener's port is held on the other address family too, so no other
+/// test can serve there and a connection to it is refused. Before, the kernel could hand that
+/// port to another test's server, which a v4-v6 or v6-v4 answer then reached first.
+#[test]
+#[allow(clippy::expect_used)]
+fn lab_listeners_hold_their_port_on_the_other_family() {
+    for v6 in [false, true] {
+        let bound = lab::listener(v6);
+        let port = bound.listener.local_addr().expect("CONTROL port").port();
+        let other = if v6 {
+            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
+        } else {
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port))
+        };
+        assert!(
+            std::net::TcpListener::bind(other).is_err(),
+            "another server could take {other}"
+        );
+        assert_eq!(
+            std::net::TcpStream::connect_timeout(&other, Duration::from_secs(2))
+                .map_err(|e| e.kind())
+                .err(),
+            Some(std::io::ErrorKind::ConnectionRefused),
+            "{other} must refuse"
+        );
+    }
+}
+
 #[test]
 #[allow(clippy::expect_used)]
 fn dns_env_clear_and_no_fallback_after_first_tcp_tls_failure() {
     let fixture = lab::pki::Fixture::generate().expect("CONTROL fixed PKI");
-    let v4 = lab::listener(false, 0);
+    let (v4, v6) = lab::pair();
     let port = v4.local_addr().expect("CONTROL port").port();
-    let v6 = lab::listener(true, port);
     let c4 = fixture
         .server(false)
         .expect("CONTROL wrong-name certificate");

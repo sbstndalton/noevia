@@ -74,12 +74,9 @@ fn entry(model: &str, budget_gib: f64) -> journal::Entry {
     }
 }
 
-/// A loopback address nothing listens on (a port bound, then released).
+/// A loopback address nothing listens on.
 fn closed_base() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    format!("http://127.0.0.1:{port}")
+    test_ports::closed_base()
 }
 
 #[tokio::test]

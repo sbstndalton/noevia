@@ -10,6 +10,13 @@ use std::time::{Duration, Instant};
 
 pub const SERVED_TTL: Duration = Duration::from_secs(60);
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(3);
+/// The longest one health check waits on the model engines, both clients together
+/// (sbstndalton/noevia#3579). Each listing has its own [`LIST_TIMEOUT`], but a chat and an aux
+/// client on two engines that do not answer took two of them, and a liveness probe that gives up
+/// sooner (the built-in `--healthcheck`, Docker's `timeout`) then failed on every attempt while
+/// the engine was slow or loading: the diary itself was fine. Past the budget, a client not yet
+/// resolved is reported as unreachable, the outcome a timed-out listing has anyway.
+pub const MODEL_CHECK_BUDGET: Duration = LIST_TIMEOUT;
 const NON_CHAT_FLAGS: [&str; 4] = ["--embedding", "--embeddings", "--reranking", "--rerank"];
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -268,9 +275,15 @@ pub struct Models {
 /// `_health_model` plus the two process fields.
 pub async fn health(http: &reqwest::Client, models: &Models, auth_required: bool) -> Health {
     let mut memo = Memo::new();
-    let main = resolve(http, &models.main, None, &mut memo).await;
     let partner = models.aux_prefers_main.then_some(&models.main);
-    let aux = resolve(http, &models.aux, partner, &mut memo).await;
+    let mut main = Err(Failure::Unreachable);
+    let mut aux = Err(Failure::Unreachable);
+    // One deadline for the whole resolution (#3579): a client it cuts off keeps `Unreachable`.
+    let _ = tokio::time::timeout(MODEL_CHECK_BUDGET, async {
+        main = resolve(http, &models.main, None, &mut memo).await;
+        aux = resolve(http, &models.aux, partner, &mut memo).await;
+    })
+    .await;
     let mut warnings = Vec::new();
     for (client, outcome) in [(&models.main, &main), (&models.aux, &aux)] {
         if matches!(outcome, Err(Failure::NotServed)) || matches!(outcome, Ok((_, "fallback"))) {
@@ -299,6 +312,7 @@ pub async fn health(http: &reqwest::Client, models: &Models, auth_required: bool
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -317,5 +331,48 @@ mod tests {
             ])
         );
         assert_eq!(served_entries(&serde_json::json!({"data": {}})), None);
+    }
+
+    /// An engine that accepts the connection and never answers (a loading or wedged llama.cpp).
+    fn stalled_engine() -> (std::net::TcpListener, String) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        (l, url)
+    }
+
+    fn client(base_url: &str, key: &str) -> Client {
+        Client::new(ClientConfig {
+            base_url: base_url.into(),
+            chat_model: "stub-chat".into(),
+            setting_key: key.into(),
+            ..ClientConfig::default()
+        })
+    }
+
+    /// sbstndalton/noevia#3579: with the chat and aux clients on two engines that never answer,
+    /// one health check waited a listing timeout for each (6s), longer than the built-in
+    /// `--healthcheck` probe and Docker's health timeout, so a healthy diary was reported
+    /// unhealthy for as long as the engines were slow. The whole check now has one budget.
+    #[tokio::test]
+    async fn a_stalled_engine_never_holds_health_past_the_budget() {
+        let (_main_engine, main_url) = stalled_engine();
+        let (_aux_engine, aux_url) = stalled_engine();
+        let models = Models {
+            main: client(&main_url, "LLM_CHAT_MODEL"),
+            aux: client(&aux_url, "LLM_AUX_MODEL"),
+            aux_prefers_main: false,
+            configured: Value::String("stub-chat".into()),
+        };
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let started = Instant::now();
+        let h = health(&http, &models, false).await;
+        let took = started.elapsed();
+        assert!(
+            took < MODEL_CHECK_BUDGET + Duration::from_millis(750),
+            "health waited {took:?} on stalled engines (budget {MODEL_CHECK_BUDGET:?})"
+        );
+        assert!(h.ok);
+        assert_eq!(h.model_source, "unreachable");
+        assert_eq!(h.model, Value::String("stub-chat".into()));
     }
 }

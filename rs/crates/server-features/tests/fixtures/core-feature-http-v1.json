@@ -35,7 +35,9 @@
     "routingModes",
     "kiwix",
     "chatgptOAuth",
-    "nativeClientAuth"
+    "nativeClientAuth",
+    "steerQueue",
+    "engineView"
   ],
   "cases": [
     {
@@ -116,7 +118,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -198,7 +202,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -247,7 +253,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -294,7 +302,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -377,7 +387,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -459,7 +471,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -541,7 +555,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -590,7 +606,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -637,7 +655,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -720,7 +740,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -802,7 +824,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -884,7 +908,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -933,7 +959,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -980,7 +1008,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1063,7 +1093,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1142,7 +1174,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1221,7 +1255,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1270,7 +1306,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1349,7 +1387,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1428,7 +1468,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1477,7 +1519,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1556,7 +1600,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1635,7 +1681,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1684,7 +1732,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1763,7 +1813,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1842,7 +1894,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1891,7 +1945,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -1970,7 +2026,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2049,7 +2107,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2098,7 +2158,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2177,7 +2239,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2256,7 +2320,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2305,7 +2371,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2387,7 +2455,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2469,7 +2539,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2518,7 +2590,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2599,7 +2673,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2680,7 +2756,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2729,7 +2807,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2776,7 +2856,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2858,7 +2940,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -2940,7 +3024,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3022,7 +3108,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3071,7 +3159,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3153,7 +3243,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3235,7 +3327,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3284,7 +3378,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3331,7 +3427,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3414,7 +3512,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3496,7 +3596,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3578,7 +3680,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3627,7 +3731,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3674,7 +3780,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3757,7 +3865,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3839,7 +3949,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3921,7 +4033,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -3970,7 +4084,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4052,7 +4168,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4134,7 +4252,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4183,7 +4303,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4230,7 +4352,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4313,7 +4437,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4395,7 +4521,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4477,7 +4605,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4526,7 +4656,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4573,7 +4705,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4656,7 +4790,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4674,8 +4810,8 @@
       "body": {
         "id": "brainContext",
         "name": "brainContext",
-        "label": "Brain context",
-        "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+        "label": "Brain (Logseq graph)",
+        "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
         "enabled": true,
         "source": "admin",
         "locked": false,
@@ -4738,7 +4874,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4756,8 +4894,8 @@
       "body": {
         "id": "brainContext",
         "name": "brainContext",
-        "label": "Brain context",
-        "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+        "label": "Brain (Logseq graph)",
+        "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
         "enabled": false,
         "source": "admin",
         "locked": false,
@@ -4820,7 +4958,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4869,7 +5009,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -4951,7 +5093,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5033,7 +5177,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5082,7 +5228,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5164,7 +5312,9 @@
         "routingModes": true,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5246,7 +5396,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5295,7 +5447,9 @@
         "routingModes": true,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5374,7 +5528,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5453,7 +5609,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5502,7 +5660,9 @@
         "routingModes": false,
         "kiwix": true,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5581,7 +5741,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": true,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5660,7 +5822,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5709,7 +5873,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": true,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5790,7 +5956,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": true
+        "nativeClientAuth": true,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5871,7 +6039,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5920,7 +6090,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": true
+        "nativeClientAuth": true,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -5967,7 +6139,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6049,7 +6223,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6089,7 +6265,9 @@
           "routingModes": false,
           "kiwix": false,
           "chatgptOAuth": false,
-          "nativeClientAuth": false
+          "nativeClientAuth": false,
+          "steerQueue": false,
+          "engineView": false
         }
       },
       "polls": 0,
@@ -6120,7 +6298,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6360,8 +6540,8 @@
           {
             "id": "brainContext",
             "name": "brainContext",
-            "label": "Brain context",
-            "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            "label": "Brain (Logseq graph)",
+            "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             "enabled": false,
             "source": "default",
             "locked": false,
@@ -6433,6 +6613,28 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       },
@@ -6464,7 +6666,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6511,7 +6715,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6558,7 +6764,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6605,7 +6813,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6652,7 +6862,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6699,7 +6911,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6746,7 +6960,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6793,7 +7009,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6840,7 +7058,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6887,7 +7107,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6934,7 +7156,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -6981,7 +7205,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7028,7 +7254,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7075,7 +7303,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7122,7 +7352,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7169,7 +7401,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7216,7 +7450,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7298,7 +7534,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7344,7 +7582,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7426,7 +7666,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7472,7 +7714,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7518,7 +7762,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7564,7 +7810,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7610,7 +7858,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7656,7 +7906,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7702,7 +7954,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7748,7 +8002,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7794,7 +8050,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7840,7 +8098,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7886,7 +8146,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7932,7 +8194,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -7978,7 +8242,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8024,7 +8290,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8070,7 +8338,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8116,7 +8386,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8162,7 +8434,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8208,7 +8482,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8254,7 +8530,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8300,7 +8578,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8346,7 +8626,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8392,7 +8674,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8438,7 +8722,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8484,7 +8770,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8530,7 +8818,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8576,7 +8866,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8622,7 +8914,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8704,7 +8998,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8786,7 +9082,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8868,7 +9166,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8950,7 +9250,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -8996,7 +9298,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9078,7 +9382,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9125,7 +9431,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9172,7 +9480,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9219,7 +9529,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9265,7 +9577,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9312,7 +9626,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9359,7 +9675,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9416,7 +9734,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9482,7 +9802,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -9725,8 +10047,8 @@
           {
             "id": "brainContext",
             "name": "brainContext",
-            "label": "Brain context",
-            "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            "label": "Brain (Logseq graph)",
+            "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             "enabled": false,
             "source": "default",
             "locked": false,
@@ -9798,6 +10120,28 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       },
@@ -9843,7 +10187,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": [
         "[features] migrated the stored astraReview setting to plannerReview"
@@ -10088,8 +10434,8 @@
           {
             "id": "brainContext",
             "name": "brainContext",
-            "label": "Brain context",
-            "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            "label": "Brain (Logseq graph)",
+            "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             "enabled": false,
             "source": "default",
             "locked": false,
@@ -10161,6 +10507,28 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       },
@@ -10197,7 +10565,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": [
         "[features] could not migrate the stored astraReview setting to plannerReview: synthetic write failure"
@@ -10443,8 +10813,8 @@
           {
             "id": "brainContext",
             "name": "brainContext",
-            "label": "Brain context",
-            "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            "label": "Brain (Logseq graph)",
+            "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             "enabled": false,
             "source": "default",
             "locked": false,
@@ -10516,6 +10886,28 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       },
@@ -10556,7 +10948,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -10800,8 +11194,8 @@
           {
             "id": "brainContext",
             "name": "brainContext",
-            "label": "Brain context",
-            "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            "label": "Brain (Logseq graph)",
+            "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             "enabled": false,
             "source": "default",
             "locked": false,
@@ -10873,6 +11267,28 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       },
@@ -10913,7 +11329,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -11157,8 +11575,8 @@
           {
             "id": "brainContext",
             "name": "brainContext",
-            "label": "Brain context",
-            "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            "label": "Brain (Logseq graph)",
+            "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             "enabled": false,
             "source": "default",
             "locked": false,
@@ -11230,6 +11648,28 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       },
@@ -11275,7 +11715,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": [
         "[features] migrated the stored astraReview setting to plannerReview"
@@ -11521,8 +11963,8 @@
           {
             "id": "brainContext",
             "name": "brainContext",
-            "label": "Brain context",
-            "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            "label": "Brain (Logseq graph)",
+            "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             "enabled": false,
             "source": "default",
             "locked": false,
@@ -11594,6 +12036,28 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       },
@@ -11634,7 +12098,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": [
         "[features] could not migrate the stored astraReview setting to plannerReview: synthetic write failure"
@@ -11881,8 +12347,8 @@
           {
             "id": "brainContext",
             "name": "brainContext",
-            "label": "Brain context",
-            "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            "label": "Brain (Logseq graph)",
+            "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             "enabled": false,
             "source": "default",
             "locked": false,
@@ -11954,6 +12420,28 @@
             "unavailable": null,
             "unavailableId": null,
             "pendingRestart": false
+          },
+          {
+            "id": "steerQueue",
+            "name": "steerQueue",
+            "label": "Steer and queue",
+            "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_STEER_QUEUE",
+            "pendingRestart": false
+          },
+          {
+            "id": "engineView",
+            "name": "engineView",
+            "label": "Engine Live",
+            "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+            "pendingRestart": false
           }
         ]
       },
@@ -11990,7 +12478,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -12093,7 +12583,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -12135,7 +12627,9 @@
           "routingModes": false,
           "kiwix": false,
           "chatgptOAuth": false,
-          "nativeClientAuth": false
+          "nativeClientAuth": false,
+          "steerQueue": false,
+          "engineView": false
         }
       },
       "polls": 0,
@@ -12171,7 +12665,9 @@
         "routingModes": false,
         "kiwix": false,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -12253,7 +12749,9 @@
         "routingModes": false,
         "kiwix": true,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
       },
       "diagnostics": []
     },
@@ -12295,7 +12793,9 @@
           "routingModes": false,
           "kiwix": true,
           "chatgptOAuth": false,
-          "nativeClientAuth": false
+          "nativeClientAuth": false,
+          "steerQueue": false,
+          "engineView": false
         }
       },
       "polls": 0,
@@ -12331,7 +12831,435 @@
         "routingModes": false,
         "kiwix": true,
         "chatgptOAuth": false,
-        "nativeClientAuth": false
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "steerQueue:true",
+      "input": {
+        "id": "steerQueue:true",
+        "method": "PUT",
+        "path": "/api/admin/features/steerQueue",
+        "role": "admin",
+        "raw": "{\"enabled\":true}"
+      },
+      "handled": true,
+      "status": 200,
+      "body": {
+        "id": "steerQueue",
+        "name": "steerQueue",
+        "label": "Steer and queue",
+        "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+        "enabled": true,
+        "source": "admin",
+        "locked": false,
+        "env": "NOEVIA_FEATURE_STEER_QUEUE",
+        "pendingRestart": false
+      },
+      "polls": 1,
+      "writes": [
+        {
+          "key": "feature:steerQueue",
+          "value": "true"
+        }
+      ],
+      "audits": [
+        [
+          "feature.set",
+          "synthetic-admin",
+          {
+            "name": "steerQueue",
+            "enabled": true
+          }
+        ]
+      ],
+      "changes": [
+        [
+          "steerQueue",
+          true,
+          "synthetic-admin"
+        ]
+      ],
+      "rows": [
+        [
+          "feature:steerQueue",
+          "true"
+        ]
+      ],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": true,
+        "engineView": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "steerQueue:false",
+      "input": {
+        "id": "steerQueue:false",
+        "method": "PUT",
+        "path": "/api/admin/features/steerQueue",
+        "role": "admin",
+        "raw": "{\"enabled\":false}"
+      },
+      "handled": true,
+      "status": 200,
+      "body": {
+        "id": "steerQueue",
+        "name": "steerQueue",
+        "label": "Steer and queue",
+        "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+        "enabled": false,
+        "source": "admin",
+        "locked": false,
+        "env": "NOEVIA_FEATURE_STEER_QUEUE",
+        "pendingRestart": false
+      },
+      "polls": 1,
+      "writes": [
+        {
+          "key": "feature:steerQueue",
+          "value": "false"
+        }
+      ],
+      "audits": [
+        [
+          "feature.set",
+          "synthetic-admin",
+          {
+            "name": "steerQueue",
+            "enabled": false
+          }
+        ]
+      ],
+      "changes": [
+        [
+          "steerQueue",
+          false,
+          "synthetic-admin"
+        ]
+      ],
+      "rows": [
+        [
+          "feature:steerQueue",
+          "false"
+        ]
+      ],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "steerQueue:env-lock",
+      "input": {
+        "id": "steerQueue:env-lock",
+        "method": "PUT",
+        "path": "/api/admin/features/steerQueue",
+        "role": "admin",
+        "raw": "{\"enabled\":false}",
+        "env": {
+          "NOEVIA_FEATURE_STEER_QUEUE": "true"
+        }
+      },
+      "handled": true,
+      "status": 409,
+      "body": {
+        "error": "Set by the operator (NOEVIA_FEATURE_STEER_QUEUE); change it in the deployment configuration."
+      },
+      "polls": 1,
+      "writes": [],
+      "audits": [],
+      "changes": [],
+      "rows": [],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": true,
+        "engineView": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "engineView:true",
+      "input": {
+        "id": "engineView:true",
+        "method": "PUT",
+        "path": "/api/admin/features/engineView",
+        "role": "admin",
+        "raw": "{\"enabled\":true}"
+      },
+      "handled": true,
+      "status": 200,
+      "body": {
+        "id": "engineView",
+        "name": "engineView",
+        "label": "Engine Live",
+        "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+        "enabled": true,
+        "source": "admin",
+        "locked": false,
+        "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+        "pendingRestart": false
+      },
+      "polls": 1,
+      "writes": [
+        {
+          "key": "feature:engineView",
+          "value": "true"
+        }
+      ],
+      "audits": [
+        [
+          "feature.set",
+          "synthetic-admin",
+          {
+            "name": "engineView",
+            "enabled": true
+          }
+        ]
+      ],
+      "changes": [
+        [
+          "engineView",
+          true,
+          "synthetic-admin"
+        ]
+      ],
+      "rows": [
+        [
+          "feature:engineView",
+          "true"
+        ]
+      ],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": true
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "engineView:false",
+      "input": {
+        "id": "engineView:false",
+        "method": "PUT",
+        "path": "/api/admin/features/engineView",
+        "role": "admin",
+        "raw": "{\"enabled\":false}"
+      },
+      "handled": true,
+      "status": 200,
+      "body": {
+        "id": "engineView",
+        "name": "engineView",
+        "label": "Engine Live",
+        "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+        "enabled": false,
+        "source": "admin",
+        "locked": false,
+        "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+        "pendingRestart": false
+      },
+      "polls": 1,
+      "writes": [
+        {
+          "key": "feature:engineView",
+          "value": "false"
+        }
+      ],
+      "audits": [
+        [
+          "feature.set",
+          "synthetic-admin",
+          {
+            "name": "engineView",
+            "enabled": false
+          }
+        ]
+      ],
+      "changes": [
+        [
+          "engineView",
+          false,
+          "synthetic-admin"
+        ]
+      ],
+      "rows": [
+        [
+          "feature:engineView",
+          "false"
+        ]
+      ],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "engineView:env-lock",
+      "input": {
+        "id": "engineView:env-lock",
+        "method": "PUT",
+        "path": "/api/admin/features/engineView",
+        "role": "admin",
+        "raw": "{\"enabled\":false}",
+        "env": {
+          "NOEVIA_FEATURE_ENGINE_VIEW": "true"
+        }
+      },
+      "handled": true,
+      "status": 409,
+      "body": {
+        "error": "Set by the operator (NOEVIA_FEATURE_ENGINE_VIEW); change it in the deployment configuration."
+      },
+      "polls": 1,
+      "writes": [],
+      "audits": [],
+      "changes": [],
+      "rows": [],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": true
       },
       "diagnostics": []
     }

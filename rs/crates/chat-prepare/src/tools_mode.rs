@@ -26,13 +26,108 @@ use crate::toolboxes::Toolbox;
 /// `MAX_ADDED`: boxes Automatic adds to one turn at most.
 pub const MAX_ADDED: usize = 3;
 /// `PUBLIC_BOXES`: boxes holding no user data; Automatic may add them for any provider.
-pub const PUBLIC_BOXES: [&str; 2] = ["web-search", "offline-wikipedia"];
-/// `CLOUD_SAFE_BOXES`: the allow-list a hybrid cloud route without a grant may be offered.
-pub const CLOUD_SAFE_BOXES: [&str; 4] = ["core", "web-search", "web-crawl", "offline-wikipedia"];
-/// `PRIVATE_CORE_TOOLS`: the project reader, taken out of `core` on such a route.
-pub const PRIVATE_CORE_TOOLS: [&str; 1] = ["read_project_file"];
-/// `HEALTH_PUBLIC_BOXES`.
-pub const HEALTH_PUBLIC_BOXES: [&str; 2] = ["web-search", "offline-wikipedia"];
+pub const PUBLIC_BOXES: [&str; 2] = [WEB_SEARCH_BOX, "offline-wikipedia"];
+/// The web search box: its tools send the user's words off this box, so Automatic adds or carries
+/// it only on a turn whose composer Web chip is ON (noevia-rs#912).
+pub const WEB_SEARCH_BOX: &str = "web-search";
+/// Every box whose tools reach the public web (search and crawl): a turn whose composer Web chip is
+/// OFF is offered none of them, whatever the project's or home's saved list says (noevia-rs#924).
+/// Search-engine MCP connectors are explicit installs and are not covered by the chip.
+pub const WEB_EGRESS_BOXES: [&str; 2] = [WEB_SEARCH_BOX, "web-crawl"];
+/// noevia-rs#972 (privacy): whether tool `name`, offered by any box, reaches the public web by the
+/// maintained list in `web_egress_tools.json` (data, not code). Only the tool's own name is read: never its
+/// server's, box's or the model's. Two rules:
+/// - `parts` match anywhere in the name lower-cased with every character but `a-z0-9` dropped, so a change of
+///   case or separator does not escape them (`web_search`, `Web-Search` and `webSearch` are one name);
+/// - `names` match as whole words of the name ([`name_words`]): the whole name, or any run of its words, so a
+///   server's namespace in front (`playwright_navigate`, `mcp_fetch`, `my_http_get`, `serverOpenUrl`) does not
+///   escape them, while a word that only contains one (`prefetch`, `fetcher`, `refetch_cache`) is not a web tool.
+pub fn is_web_egress_tool(name: &str) -> bool {
+    static LIST: OnceLock<(Vec<String>, Vec<String>)> = OnceLock::new();
+    let (names, parts) = LIST.get_or_init(|| {
+        let list = js_json::parse(include_str!("web_egress_tools.json")).unwrap_or(JValue::Null);
+        let words = |key: &str| match list.get(key) {
+            JValue::Arr(items) => items
+                .iter()
+                .filter_map(JValue::as_str)
+                .map(squash)
+                .filter(|w| !w.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+        (words("names"), words("parts"))
+    });
+    if parts.iter().any(|p| squash(name).contains(p.as_str())) {
+        return true;
+    }
+    let words = name_words(name);
+    names.iter().any(|n| word_run(&words, n))
+}
+
+/// `name` lower-cased with every character but `a-z0-9` dropped.
+fn squash(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// The words of a tool name, lower-cased: split at every character but `a-z0-9` and at a camelCase edge
+/// (`openUrl` is `open`, `url`; `HTTPGet` is `http`, `get`).
+fn name_words(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_ascii_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            continue;
+        }
+        let prev = i
+            .checked_sub(1)
+            .and_then(|j| chars.get(j).copied())
+            .filter(char::is_ascii_alphanumeric);
+        let next = chars.get(i + 1).copied();
+        let edge = c.is_ascii_uppercase()
+            && prev.is_some_and(|p| {
+                p.is_ascii_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase()))
+            });
+        if edge && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        word.push(c.to_ascii_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// Whether `entry` (a squashed `names` word) is the whole name's words, or a run of them, joined.
+fn word_run(words: &[String], entry: &str) -> bool {
+    (0..words.len()).any(|start| {
+        let mut joined = String::new();
+        for w in words.iter().skip(start) {
+            joined.push_str(w);
+            if joined == entry {
+                return true;
+            }
+            if joined.len() >= entry.len() {
+                break;
+            }
+        }
+        false
+    })
+}
+/// `CLOUD_SAFE_BOXES`, `PRIVATE_CORE_TOOLS`, `HEALTH_PUBLIC_BOXES` and `isPrivateDataBox`: one copy, in
+/// chat-egress (the executor's egress gate classifies the runtime catalogue with them, #887 R1).
+pub use chat_egress::{
+    is_private_data_box, CLOUD_SAFE_BOXES, HEALTH_PUBLIC_BOXES, PRIVATE_CORE_TOOLS,
+};
 /// `CARRY_USER_TURNS`.
 pub const CARRY_USER_TURNS: usize = 3;
 
@@ -120,10 +215,24 @@ const NEXTCLOUD_APPS: [(&str, &str); 5] = [
 ];
 const FILES_WORDS: &str = r"files?|folders?|director(?:y|ies)|documents?|docs";
 const WIKIPEDIA: &str = r"\bwikipedia\b";
+/// noevia-rs#920: also writing the user did at a time ("what did I write yesterday?", "what I wrote last week"),
+/// which only a Diary holds.
+/// noevia-rs#1028: also a question about what the user wrote, noted or journaled, with or without a topic or a
+/// time ("What did I write about trees?", "what have I noted about my dentist", "did I write anything about
+/// trees"), and the user's own entries ("did I mention my dentist in my entries"): first-person recall of
+/// writing is the Diary's, the word "diary" is not required. The question must name a topic or a time
+/// ("about", "last", "in March"): a bare "what did I write the time before that?" is a follow-up the carry
+/// (#894) handles, and "write about trees" and "What is a tree?" are not recall and stay out.
+const DIARY: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i|(?:did\s+i\s+write|what\s+i\s+wrote)\s+(?:yesterday|today|this\s+morning|last\s+(?:night|week|month)|most\s+recently|recently|on\s+\w+day)|(?:what|which|where|when)\s+(?:(?:day|week|month|date|time|year|entry|entries)\s+)?(?:did|have|had)\s+i\s+(?:ever\s+)?(?:write|wrote|written|note|noted|jot|jotted|journal|journaled|journalled|record|recorded)\s+(?:down\s+)?(?:about|on|regarding|concerning|last|this|during|around|since|over|today|yesterday|recently|lately|earlier|in\s+(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|20\d\d))|did\s+i\s+(?:ever\s+)?(?:write|note|jot\s+down|journal|record)\s+(?:anything\s+|something\s+)?(?:about|on)|my\s+(?:diary\s+|journal\s+)?entries)\b";
+/// The part of [`DIARY`] that says the Diary is the user's own (noevia-rs#933): a request for new
+/// writing keeps the Diary only with one of these.
+const DIARY_MINE: &str = r"\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|yesterday\s+i|last\s+(?:week|month)\s+i|my\s+(?:diary\s+|journal\s+)?entries)\b";
 
 /// The JS sources as written here, by the name of the constant in tools-mode.cjs (`WEB_RE` joined
 /// as `new RegExp` joins it), for the recording's check against the pinned module;
 /// `NEXTCLOUD_APPS` as `box:words` lines.
+// `DIARY` is intentionally omitted from `sources()`: Rust narrows bare `dairy` to `my dairy`
+// (unlike Node's `DIARY_RE`), so the recording check against the pinned JS module would fail.
 pub fn sources() -> [(&'static str, String); 7] {
     let apps: Vec<String> = NEXTCLOUD_APPS
         .iter()
@@ -160,6 +269,8 @@ struct Patterns {
     files_bare: Regex,
     files_possessive: Regex,
     wikipedia: Regex,
+    diary: Regex,
+    diary_mine: Regex,
 }
 
 /// A JS source compiled as [`js_regex`] translates it.
@@ -183,6 +294,8 @@ fn patterns() -> Option<&'static Patterns> {
             files_bare: compile(&bare(FILES_WORDS))?,
             files_possessive: compile(&possessive(FILES_WORDS))?,
             wikipedia: compile(WIKIPEDIA)?,
+            diary: compile(DIARY)?,
+            diary_mine: compile(DIARY_MINE)?,
         })
     })
     .as_ref()
@@ -195,11 +308,6 @@ pub fn automatic(project: &JValue) -> bool {
         Some("manual") => false,
         _ => !(project.truthy() && matches!(project.get("toolboxes"), JValue::Arr(_))),
     }
-}
-
-/// `isPrivateDataBox(id)`.
-pub fn is_private_data_box(id: &str) -> bool {
-    !CLOUD_SAFE_BOXES.contains(&id)
 }
 
 /// `isPublicToolName(name, boxes)`: offered by a search or Wikipedia box and by no private-data box.
@@ -267,10 +375,20 @@ pub fn automatic_boxes_for(message: &str) -> Vec<&'static str> {
     if (named && (!app || p.files_bare.is_match(&lower))) || p.files_possessive.is_match(&lower) {
         out.push("nextcloud-files");
     }
+    // noevia-rs#933: "write a story about a lighthouse keeper (Diary)" names the Diary only as a tag or
+    // a topic; a request for new writing keeps the Diary only when it says the Diary is the user's own.
+    if p.diary.is_match(&lower)
+        && (p.diary_mine.is_match(&lower)
+            || !tool_gate::intent::creative_request(&text.encode_utf16().collect::<Vec<_>>()))
+    {
+        out.push("diary");
+    }
     if p.wikipedia.is_match(&lower) {
         out.push("offline-wikipedia");
     }
-    let private = out.iter().any(|id| id.starts_with("nextcloud-"));
+    let private = out
+        .iter()
+        .any(|id| id.starts_with("nextcloud-") || *id == "diary");
     let web = if private {
         p.explicit_web.is_match(&lower)
     } else {
@@ -296,6 +414,10 @@ pub struct Additions<'a> {
     pub private_data: bool,
     /// `carried`: [`carried_public_boxes`].
     pub carried: &'a [String],
+    /// noevia-rs#912/#924: the composer's Web chip is ON for this turn
+    /// ([`crate::offer::ToolTurn::web_chip`]). Without it Automatic never adds or carries the web search box, so a
+    /// chip-OFF turn is never offered a search the tool gate could prefetch or require.
+    pub web_chip: bool,
 }
 
 /// `automaticEligible(box, ...)`.
@@ -313,15 +435,24 @@ pub fn automatic_eligible(b: &Toolbox, a: &Additions<'_>) -> bool {
 /// carried })` with `max` = [`MAX_ADDED`].
 pub fn automatic_additions(message: &str, a: &Additions<'_>) -> Vec<String> {
     let own = automatic_boxes_for(message);
-    let private_turn = own.iter().any(|id| id.starts_with("nextcloud-"))
-        || a.base.iter().any(|id| id.starts_with("nextcloud-"));
+    let private_turn = own
+        .iter()
+        .any(|id| id.starts_with("nextcloud-") || *id == "diary")
+        || a.base
+            .iter()
+            .any(|id| id.starts_with("nextcloud-") || id == "diary");
+    let carry_diary = a.private_data && a.carried.iter().any(|id| id == "diary");
     let keep: Vec<&str> = if private_turn {
-        Vec::new()
+        if carry_diary {
+            vec!["diary"]
+        } else {
+            Vec::new()
+        }
     } else {
         a.carried
             .iter()
             .map(String::as_str)
-            .filter(|id| PUBLIC_BOXES.contains(id))
+            .filter(|id| PUBLIC_BOXES.contains(id) || (a.private_data && *id == "diary"))
             .collect()
     };
     let mut out: Vec<String> = Vec::new();
@@ -330,6 +461,9 @@ pub fn automatic_additions(message: &str, a: &Additions<'_>) -> Vec<String> {
             break;
         }
         if a.base.iter().any(|b| b == id) || out.iter().any(|o| o == id) {
+            continue;
+        }
+        if id == WEB_SEARCH_BOX && !a.web_chip {
             continue;
         }
         // `new Map(boxes.map((b) => [b.id, b]))`: the last box of an id is the one checked.
@@ -359,7 +493,10 @@ pub fn carried_public_boxes(history: &[Entry], boxes: &[Toolbox]) -> Vec<String>
         if h.role == "user" {
             users += 1;
             let ids = automatic_boxes_for(&h.content);
-            if ids.iter().any(|id| id.starts_with("nextcloud-")) {
+            if ids
+                .iter()
+                .any(|id| id.starts_with("nextcloud-") || *id == "diary")
+            {
                 return Vec::new();
             }
             for id in ids {
@@ -376,6 +513,42 @@ pub fn carried_public_boxes(history: &[Entry], boxes: &[Toolbox]) -> Vec<String>
         }
     }
     out
+}
+
+/// Local-only follow-up carry: `true` if, within the last `CARRY_USER_TURNS` user turns, the newest
+/// private signal is the Diary: a user turn Automatic gives the Diary (`automatic_boxes_for`), or a
+/// `diary_*` tool result. A newer user turn that asks for another private box (Nextcloud) or a newer
+/// non-diary private tool result ends the carry. Callers ask only on a local turn (#1702).
+///
+/// noevia-rs#894: the web client sends a finished reply's text but never its private tool reads
+/// (#1700, `finishedReads` is public-only), so a live Diary chat's history has no `diary_*` entry.
+/// The user turn that routed the Diary is what the server still sees, so it carries the box.
+pub fn carried_local_diary(history: &[Entry], boxes: &[Toolbox]) -> bool {
+    let mut users = 0;
+    for h in history.iter().rev() {
+        if users >= CARRY_USER_TURNS {
+            break;
+        }
+        if h.role == "user" {
+            users += 1;
+            let ids = automatic_boxes_for(&h.content);
+            if ids.contains(&"diary") {
+                return true;
+            }
+            if ids.iter().any(|id| id.starts_with("nextcloud-")) {
+                return false;
+            }
+        } else if h.role == "tool" || h.role == "function" {
+            let name = h.name.as_deref().unwrap_or_default();
+            if name.starts_with("diary_") {
+                return true;
+            }
+            if !is_public_tool_name(h.name.as_deref(), boxes) {
+                return false;
+            }
+        }
+    }
+    false
 }
 
 /// `orderWithAdditions(ids, added, head)`: the head boxes, then the additions, then the rest.
@@ -418,5 +591,297 @@ mod tests {
         assert!(automatic_boxes_for("LOOK UP qa").contains(&"web-search"));
         assert!(automatic_boxes_for("my\u{feff}notes").contains(&"nextcloud-notes"));
         assert!(!automatic_boxes_for("my\u{85}notes").contains(&"nextcloud-notes"));
+    }
+
+    #[test]
+    fn diary_automatic_boxes_and_private_guard() {
+        assert!(automatic_boxes_for("What happened in my diary in September?").contains(&"diary"));
+        assert!(automatic_boxes_for("check my dairy from last month").contains(&"diary"));
+        assert!(automatic_boxes_for("read my journal").contains(&"diary"));
+        assert!(automatic_boxes_for("what did yesterday I do?").contains(&"diary"));
+        assert!(automatic_boxes_for("what did last week I write?").contains(&"diary"));
+        assert!(automatic_boxes_for("what did last month I note?").contains(&"diary"));
+
+        let latest_diary = automatic_boxes_for("What is the latest in my diary?");
+        assert!(latest_diary.contains(&"diary"));
+        assert!(!latest_diary.contains(&"web-search"));
+    }
+
+    /// noevia-rs#1028: first-person recall of writing routes to the Diary without the word "diary" (a table).
+    #[test]
+    fn recall_of_own_writing_routes_the_diary_without_the_word_1028() {
+        for m in [
+            "What did I write about trees?",
+            "what did I note last week",
+            "did I mention my dentist in my entries",
+            "What have I written about my garden?",
+            "what did I note about the dentist appointment?",
+            "did I write anything about trees",
+            "Did I ever jot down something about the canal?",
+            "what did I journal in March?",
+            "summarise my entries from November",
+            "What did I record about the move?",
+        ] {
+            assert!(automatic_boxes_for(m).contains(&"diary"), "{m}");
+        }
+    }
+
+    /// noevia-rs#1028: what is not recall of the user's own writing stays out of the Diary.
+    #[test]
+    fn general_and_creative_questions_do_not_route_the_diary_1028() {
+        for m in [
+            "What is a tree?",
+            "write about trees",
+            "Write a poem about trees",
+            "tell me about trees",
+            "what did Tolkien write about trees?",
+            "what did you write",
+            "how do I write a for loop in Rust?",
+            "who wrote Hamlet?",
+            "Can you note that I like trees?",
+            "And what did I write the time before that?",
+            "what did I write wrong in this function?",
+            "what did I write in the file?",
+            "what did the entries committee decide?",
+        ] {
+            assert!(!automatic_boxes_for(m).contains(&"diary"), "{m}");
+        }
+    }
+
+    #[test]
+    fn a_request_for_new_writing_does_not_add_the_diary_933() {
+        for m in [
+            "QA pb43 r5: write a 400-word story about a lighthouse keeper (Diary)",
+            "write a poem about keeping a journal",
+            "QA pb42 r5: write a 200-word note about Diary",
+        ] {
+            assert!(!automatic_boxes_for(m).contains(&"diary"), "{m}");
+        }
+        for m in [
+            "What did I write in my diary most recently?",
+            "write a poem about what I wrote in my diary",
+            "add to my diary that I watered the plant",
+            "show my journal",
+            "diary",
+            "what did I write yesterday?",
+        ] {
+            assert!(automatic_boxes_for(m).contains(&"diary"), "{m}");
+        }
+    }
+
+    #[test]
+    fn diary_local_carry_respects_turns_and_privacy() {
+        let mk_entry = |role: &str, content: &str, name: Option<&str>| Entry {
+            role: role.to_string(),
+            content: content.to_string(),
+            name: name.map(str::to_string),
+            applied: false,
+            declined: false,
+            target: None,
+            args: None,
+        };
+        let boxes = vec![Toolbox {
+            id: "diary".to_string(),
+            label: "diary".to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
+            tools: vec![JValue::obj([(
+                "function",
+                JValue::obj([("name", JValue::Str("diary_read_month".to_string()))]),
+            )])],
+            reads: vec!["diary_read_month".to_string()],
+        }];
+        let mut history = vec![
+            mk_entry("user", "check entries", None),
+            mk_entry("tool", "ok", Some("diary_read_month")),
+            mk_entry("user", "summarize", None),
+            mk_entry("user", "list all the people mentioned", None),
+        ];
+        // 2 turns after the diary tool call (3 user turns in history total) -> carried.
+        assert!(carried_local_diary(&history, &boxes));
+
+        // 4 turns after (add 2 more user turns so the diary call is 4+ turns ago) -> drops.
+        history.push(mk_entry("user", "another question", None));
+        history.push(mk_entry("user", "yet another question", None));
+        assert!(!carried_local_diary(&history, &boxes));
+
+        // Non-private chat never carries or adds diary.
+        let is_write = |_: &str| false;
+        let ready = |_: &Toolbox| true;
+        let carried = vec!["diary".to_string()];
+        let cloud_added = automatic_additions(
+            "list all the people mentioned",
+            &Additions {
+                base: &[],
+                boxes: &boxes,
+                is_write: &is_write,
+                ready: &ready,
+                private_data: false,
+                carried: &carried,
+                web_chip: false,
+            },
+        );
+        assert!(!cloud_added.iter().any(|id| id == "diary"));
+
+        let local_added = automatic_additions(
+            "list all the people mentioned",
+            &Additions {
+                base: &[],
+                boxes: &boxes,
+                is_write: &is_write,
+                ready: &ready,
+                private_data: true,
+                carried: &carried,
+                web_chip: false,
+            },
+        );
+        assert!(local_added.iter().any(|id| id == "diary"));
+    }
+
+    #[test]
+    fn carried_public_boxes_stops_on_diary_user_turn() {
+        let mk_entry = |role: &str, content: &str, name: Option<&str>| Entry {
+            role: role.to_string(),
+            content: content.to_string(),
+            name: name.map(str::to_string),
+            applied: false,
+            declined: false,
+            target: None,
+            args: None,
+        };
+        let boxes = vec![Toolbox {
+            id: "web-search".to_string(),
+            label: "Web search".to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
+            tools: vec![JValue::obj([(
+                "function",
+                JValue::obj([("name", JValue::Str("web_search".to_string()))]),
+            )])],
+            reads: vec!["web_search".to_string()],
+        }];
+        let history = vec![
+            mk_entry("user", "search the web for X", None),
+            mk_entry("tool", "results", Some("web_search")),
+            mk_entry("user", "what's in my diary?", None),
+        ];
+        assert!(carried_public_boxes(&history, &boxes).is_empty());
+    }
+
+    #[test]
+    fn carried_local_diary_requires_diary_tool_and_drops_after_private_tool() {
+        let mk_entry = |role: &str, content: &str, name: Option<&str>| Entry {
+            role: role.to_string(),
+            content: content.to_string(),
+            name: name.map(str::to_string),
+            applied: false,
+            declined: false,
+            target: None,
+            args: None,
+        };
+        let mk_box = |id: &str, tool_name: &str| Toolbox {
+            id: id.to_string(),
+            label: id.to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
+            tools: vec![JValue::obj([(
+                "function",
+                JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+            )])],
+            reads: vec![tool_name.to_string()],
+        };
+        let boxes = vec![
+            mk_box("diary", "diary_read_month"),
+            mk_box("diary", "read_diary_extra"),
+            mk_box("nextcloud-files", "nextcloud_list"),
+            mk_box("web-search", "web_search"),
+        ];
+
+        // #894: a user turn that Automatic gave the Diary carries it even without a diary_* tool
+        // result (the web client never resends private reads, #1700).
+        let asked_only = vec![mk_entry("user", "what's in my diary?", None)];
+        assert!(carried_local_diary(&asked_only, &boxes));
+
+        // A non-diary_* tool offered by the diary box -> no carry.
+        let non_prefix_tool = vec![
+            mk_entry("user", "check", None),
+            mk_entry("tool", "ok", Some("read_diary_extra")),
+        ];
+        assert!(!carried_local_diary(&non_prefix_tool, &boxes));
+
+        // A newer non-diary private tool result after diary_* -> no carry.
+        let newer_private = vec![
+            mk_entry("user", "check diary", None),
+            mk_entry("tool", "ok", Some("diary_read_month")),
+            mk_entry("user", "check files", None),
+            mk_entry("tool", "ok", Some("nextcloud_list")),
+        ];
+        assert!(!carried_local_diary(&newer_private, &boxes));
+
+        // A newer public tool result after diary_* -> still carries.
+        let newer_public = vec![
+            mk_entry("user", "check diary", None),
+            mk_entry("tool", "ok", Some("diary_read_month")),
+            mk_entry("user", "search web", None),
+            mk_entry("tool", "ok", Some("web_search")),
+        ];
+        assert!(carried_local_diary(&newer_public, &boxes));
+    }
+
+    #[test]
+    fn automatic_boxes_for_diary_before_wikipedia_at_max_added() {
+        let msg = "check my notes, my calendar, my diary, and wikipedia";
+        let boxes_order = automatic_boxes_for(msg);
+        let diary_idx = boxes_order.iter().position(|&b| b == "diary").unwrap();
+        let wiki_idx = boxes_order
+            .iter()
+            .position(|&b| b == "offline-wikipedia")
+            .unwrap();
+        assert!(
+            diary_idx < wiki_idx,
+            "expected diary before offline-wikipedia: {boxes_order:?}"
+        );
+
+        let mk_box = |id: &str, tool_name: &str| Toolbox {
+            id: id.to_string(),
+            label: id.to_string(),
+            source: "builtin".to_string(),
+            in_app: true,
+            server: None,
+            tools: vec![JValue::obj([(
+                "function",
+                JValue::obj([("name", JValue::Str(tool_name.to_string()))]),
+            )])],
+            reads: vec![tool_name.to_string()],
+        };
+        let boxes = vec![
+            mk_box("nextcloud-notes", "nc_notes"),
+            mk_box("nextcloud-calendar", "nc_cal"),
+            mk_box("diary", "diary_read_month"),
+            mk_box("offline-wikipedia", "wiki_search"),
+        ];
+        let is_write = |_: &str| false;
+        let ready = |_: &Toolbox| true;
+        let added = automatic_additions(
+            msg,
+            &Additions {
+                base: &[],
+                boxes: &boxes,
+                is_write: &is_write,
+                ready: &ready,
+                private_data: true,
+                carried: &[],
+                web_chip: false,
+            },
+        );
+        assert_eq!(added.len(), MAX_ADDED);
+        assert!(added.iter().any(|b| b == "diary"), "got {added:?}");
+        assert!(
+            !added.iter().any(|b| b == "offline-wikipedia"),
+            "got {added:?}"
+        );
     }
 }

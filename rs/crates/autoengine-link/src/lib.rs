@@ -9,10 +9,10 @@
 //!   applies: the planner's own `best-predicted` (or a later `measured-best`) llama.cpp candidate
 //!   that fits, else its `reference`.
 //! - [`preset_options`]: that candidate as the router's editable preset options
-//!   (`ctx-size`, `flash-attn`, `cache-type-k/v`, `batch-size`, `ubatch-size`, `spec-*`), plus the
+//!   (`ctx-size`, `flash-attn`, `cache-type-k/v`, `batch-size`, `ubatch-size`, `spec-*`,
+//!   `split-mode`, `main-gpu`, `tensor-split`, `n-cpu-moe`, `threads`), plus the
 //!   card's recommended sampling (noevia#3068) as `temp`/`top-p`/`top-k`/`min-p`/`repeat-penalty`.
-//!   Levers the preset cannot carry (CPU expert layers, tensor split, devices, threads, a draft
-//!   model file) are returned as [`Unapplied`] names, never silently dropped.
+//!   Levers the preset cannot carry (a device subset it cannot name, a draft model file) are returned as [`Unapplied`] names, never silently dropped.
 //!
 //! Nothing here loads a model or touches a GPU: the planner reads GGUF headers and the hardware
 //! document only.
@@ -267,8 +267,10 @@ pub struct Candidate {
     pub kv_type: Option<String>,
     pub kv_offload: Option<bool>,
     pub n_cpu_moe: u64,
-    pub tensor_split: bool,
-    pub devices: usize,
+    /// `tensor_split`; `Some` and empty when the planner's value could not be read.
+    pub tensor_split: Option<Vec<u64>>,
+    /// `devices`, by index; an unreadable entry is [`u32::MAX`].
+    pub devices: Vec<u32>,
     pub threads: Option<u64>,
     /// `spec.type` and `spec.n_max`, and whether it names a draft model file.
     pub spec: Option<(String, Option<u64>, bool)>,
@@ -302,14 +304,57 @@ fn rate(v: &Value) -> Option<f64> {
 }
 
 impl Candidate {
-    /// Whether the preset carries every lever the plan's fit depends on: one device at most, no
-    /// tensor split, no CPU expert layers, the KV cache on the device. Applying such a candidate
+    /// The devices, tensor split and CPU expert layers as preset options (an empty value removes
+    /// the line, so an earlier plan's split cannot outlive this one). `None` when the preset
+    /// cannot say it: a device subset that is not one card or the first N, a split with one card,
+    /// or a value out of range. Nothing is returned for a plan that names none of them.
+    pub fn placement(&self) -> Option<Vec<(&'static str, String)>> {
+        let first_n = self
+            .devices
+            .iter()
+            .enumerate()
+            .all(|(i, d)| i == *d as usize);
+        let (mode, main) = match self.devices.as_slice() {
+            [] => ("", String::new()),
+            [d] if *d <= 15 => ("none", d.to_string()),
+            many if first_n && many.len() <= 16 => ("layer", String::new()),
+            _ => return None,
+        };
+        let split = match &self.tensor_split {
+            None => String::new(),
+            Some(s)
+                if mode != "none"
+                    && (1..=16).contains(&s.len())
+                    && s.iter().all(|n| *n <= 100_000)
+                    && s.iter().any(|n| *n > 0) =>
+            {
+                s.iter().map(u64::to_string).collect::<Vec<_>>().join(",")
+            }
+            Some(_) => return None,
+        };
+        if self.n_cpu_moe > 999 {
+            return None;
+        }
+        if self.devices.is_empty() && split.is_empty() && self.n_cpu_moe == 0 {
+            return Some(Vec::new());
+        }
+        let experts = match self.n_cpu_moe {
+            0 => String::new(),
+            n => n.to_string(),
+        };
+        Some(vec![
+            ("split-mode", mode.to_owned()),
+            ("main-gpu", main),
+            ("tensor-split", split),
+            ("n-cpu-moe", experts),
+        ])
+    }
+
+    /// Whether the preset carries every lever the plan's fit depends on: its placement
+    /// ([`Candidate::placement`]) and the KV cache on the device. Applying such a candidate
     /// without them could make the model no longer fit, so it is never applied in part.
     pub fn applicable(&self) -> bool {
-        self.devices <= 1
-            && !self.tensor_split
-            && self.n_cpu_moe == 0
-            && self.kv_offload != Some(false)
+        self.placement().is_some() && self.kv_offload != Some(false)
     }
 
     fn read(v: &Value) -> Option<Candidate> {
@@ -336,10 +381,29 @@ impl Candidate {
             kv_type: short(get("kv_type"), 16),
             kv_offload: get("kv_offload").as_bool(),
             n_cpu_moe: count(get("n_cpu_moe")).unwrap_or(0),
-            tensor_split: get("tensor_split")
+            tensor_split: match get("tensor_split") {
+                Value::Null => None,
+                Value::Array(a) if a.is_empty() => None,
+                Value::Array(a) => Some(
+                    a.iter()
+                        .map(Value::as_u64)
+                        .collect::<Option<Vec<_>>>()
+                        .filter(|v| v.len() <= 64)
+                        .unwrap_or_default(),
+                ),
+                _ => Some(Vec::new()),
+            },
+            devices: get("devices")
                 .as_array()
-                .is_some_and(|a| !a.is_empty()),
-            devices: get("devices").as_array().map_or(0, Vec::len),
+                .into_iter()
+                .flatten()
+                .take(64)
+                .map(|d| {
+                    d.as_u64()
+                        .and_then(|d| u32::try_from(d).ok())
+                        .unwrap_or(u32::MAX)
+                })
+                .collect(),
             threads: count(get("threads")),
             env: get("env").as_object().is_some_and(|e| !e.is_empty()),
             spec,
@@ -385,7 +449,17 @@ impl Plan {
     /// the first in the planner's ranked order. `None`: nothing fits, runs on the router's engine
     /// and can be applied as it was planned (models.ini is then left as it is).
     pub fn choose(&self) -> Option<&Candidate> {
-        let usable = |c: &&Candidate| c.fit && c.engine == "llamacpp" && c.applicable();
+        self.choose_within(None)
+    }
+
+    /// [`Plan::choose`] among the candidates on at most `max_devices` cards.
+    pub fn choose_within(&self, max_devices: Option<usize>) -> Option<&Candidate> {
+        let usable = |c: &&Candidate| {
+            c.fit
+                && c.engine == "llamacpp"
+                && c.applicable()
+                && max_devices.is_none_or(|max| c.devices.len() <= max)
+        };
         for role in ["measured-best", "best-predicted"] {
             if let Some(c) = self
                 .candidates
@@ -500,17 +574,24 @@ pub fn preset_options(
             not.push(Unapplied::SpecType);
         }
     }
-    if c.n_cpu_moe > 0 {
-        not.push(Unapplied::CpuExperts);
+    match c.placement() {
+        Some(placement) => out.extend(placement),
+        None => {
+            if c.n_cpu_moe > 0 {
+                not.push(Unapplied::CpuExperts);
+            }
+            if c.tensor_split.is_some() {
+                not.push(Unapplied::TensorSplit);
+            }
+            if !c.devices.is_empty() {
+                not.push(Unapplied::Devices);
+            }
+        }
     }
-    if c.tensor_split {
-        not.push(Unapplied::TensorSplit);
-    }
-    if c.devices > 1 {
-        not.push(Unapplied::Devices);
-    }
-    if c.threads.is_some() {
-        not.push(Unapplied::Threads);
+    match c.threads {
+        Some(t) if (1..=512).contains(&t) => out.push(("threads", t.to_string())),
+        Some(_) => not.push(Unapplied::Threads),
+        None => {}
     }
     if c.env {
         not.push(Unapplied::Env);

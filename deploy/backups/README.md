@@ -36,6 +36,37 @@ Before an authorized live restore, stop writers, preserve displaced state, and r
 newer than the backup. Preserve tenant boundaries and storage identity markers. An image rollback
 does not authorize replacing application databases or a Diary corpus.
 
+## Encrypted backups (noevia#3586)
+
+Every backup file the server writes is encrypted with [age](https://age-encryption.org) to the owner's **public**
+post-quantum recipients (`age1pq1…`, at least two). No private key is ever on the server, on a build host or in Git:
+reading the backup disk gives nothing. Only the owner, with a key kept offline, can decrypt:
+`age -d -i <identity> <file>.age`, then `sha256sum -c checksums.plain.sha256` (or `SHA256SUMS.plain`) in the
+decrypted folder.
+
+| File | Role |
+|---|---|
+| `encrypt-lib.sh` | shared helpers, sourced. The safe-delete rule: a plaintext is removed only when deletion is on (`DELETE=1`) AND every pipeline stage exited 0, the ciphertext was fsynced, its header has exactly one ML-KEM stanza per recipient and a MAC line, its size is exactly what age gives that plaintext, the plaintext did not change while read, and the ciphertext read back from disk (O_DIRECT where possible) hashes to what age wrote. The record goes to the folder's `encrypt.log` before the rename, the rename before any delete. |
+| `backup-crypt-prerun.sh` | Appdata Backup **pre-run** hook: records the planned set, repeats open alerts, checks the pinned binary and recipients, catches up small leftovers of earlier sets within a time budget |
+| `backup-crypt-container.sh` | **post-container** hook: encrypts each container archive up to `SMALL_MAX` (2 GiB) right after the plugin verified it |
+| `backup-crypt-postrun.sh` | **post-run** wrapper: encrypts everything else of the set (big archives, the flash zip, extra files, XML, logs) and leftovers of earlier sets, writes `checksums.plain.sha256`, rewrites the plugin's `checksums.sha256` for the `.age` names, runs the scanner, then `exec`s the existing post-run script with the same arguments, whatever happened |
+| `backup-crypt-scan.sh` | read-only tripwire: every entry made since the cut-over holds only valid `.age` files and allow-listed plain records (names, hashes, ids, counts) |
+| `backup-crypt-monitor.sh` | cron checks every 15 min: pins, setup, containers that mount the backup disk or the Docker socket, open markers, a sweep that stopped or never ran, the scanner |
+| `install-backup-crypt.sh` | `install` (pinned age tarball and binary, recipients, scripts, `crypt.conf` with `DELETE=0`, baseline list, pins, monitor cron, self-test; `--dry-run`), `verify`, `timing`, `uninstall`. It never sets a plugin hook |
+| `crypt.conf.example` | the settings, read as `KEY=VALUE` (never sourced) |
+
+Every failure is loud (an Unraid alert-level notification, optionally ntfy, and a marker that is repeated until a person
+removes it) and keeps the plaintext. Scripts print and log names, sizes, counts and hashes only, never contents or
+environment values, and never run with `set -x`. Deletion stays off until the owner has decrypted a full real set.
+
+The release kit uses the same library (`deploy/release-kit/seal-backup.sh`): a release backup holds `env.sha256` and the
+release-key values instead of a copy of the `.env`, its archives and databases as `.age`, and its records plain; a
+Diary stop-backup keeps its plain copy (needed for a rollback with no key) on the SSD next to the live data.
+
+Tests: `tests/test-backup-crypt.sh` (synthetic sets, stub notify and borg, throwaway keys in `/dev/shm`; needs age,
+`AGE_BIN_DIR`; `AGE_TARBALL` adds the installer cases). `tests/web-restore-harness.sh` proves a real restore of an
+encrypted web archive into a scratch container.
+
 ## Off-site copies
 
 Store encryption recovery material separately from the encrypted backup. Verify the off-site

@@ -148,13 +148,10 @@ pub(crate) fn spawn(app: Arc<App>, user_dir: PathBuf, body: Bytes, frame: JValue
         let work = tokio::task::spawn_blocking(move || {
             // allToolboxes(), as the front's catalogue stands (None: not current).
             let tools = quiet_tools(&app);
-            // index.cjs: chatFramingEnabled() and brainContext.enabled() (brainContext and chatFraming).
+            // index.cjs: chatFramingEnabled().
             let framing = crate::code_routes::feature(&app, Feature::ChatFraming);
             let flags = Flags {
                 chat_framing: Some(framing),
-                brain_context: Some(
-                    framing && crate::code_routes::feature(&app, Feature::BrainContext),
-                ),
             };
             let settings = settings_rows(&app);
             let zone = server_time_zone();
@@ -387,7 +384,6 @@ pub struct Tools {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Flags {
     pub chat_framing: Option<bool>,
-    pub brain_context: Option<bool>,
 }
 
 /// What the server knows beside the account's files (each `None`: unknown).
@@ -486,7 +482,6 @@ fn run_capped(user_dir: &Path, body: &[u8], frame: &JValue, facts: Facts<'_>, ca
         free_chats: free_chats.as_ref(),
         time_zone,
         chat_framing: flags.chat_framing,
-        brain_context: flags.brain_context,
         history_cap: HISTORY_CAP,
         titles: true,
         workspace: true,
@@ -639,7 +634,6 @@ fn run_extended_capped(
             free_chats: free_chats.as_ref(),
             time_zone,
             chat_framing: flags.chat_framing,
-            brain_context: flags.brain_context,
             history_cap: HISTORY_CAP,
             titles: true,
             workspace: true,
@@ -1010,7 +1004,6 @@ mod tests {
             let body = wtf16::stringify(input.get("body")).unwrap();
             let flags = Flags {
                 chat_framing: input.get("chatFraming").as_bool(),
-                brain_context: Some(false),
             };
             // The recorded allToolboxes() (ids and tool names), as the catalogue gives them.
             let names = |v: &JValue| -> Vec<String> {

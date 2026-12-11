@@ -23,4 +23,5 @@ rustix = { version = "1", features = ["fs", "process", "net"] }
 tempfile = "3"
 
 [dev-dependencies]
+test-ports = { path = "../../crates/test-ports" }
 server-projects = { path = "../../crates/server-projects" }

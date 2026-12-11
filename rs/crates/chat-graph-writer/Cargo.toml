@@ -1,0 +1,22 @@
+[package]
+name = "chat-graph-writer"
+version = "0.1.0"
+description = "Writes a user's chats, projects and daily journals into a per-user outliner graph folder (plain-markdown page/journal file format) without ever overwriting blocks the user wrote: tenant-rooted paths, safe names, atomic writes, bounded pages; and reads linked pages, backlinks and today's journal back as bounded, read-only chat context"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The folder suffix of a project is the SHA-256 of its id (already in the workspace lock file).
+sha2 = "=0.10.9"
+
+[target.'cfg(unix)'.dependencies]
+# Constants only (O_NOFOLLOW, O_NONBLOCK, ELOOP); already in the workspace lock file.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

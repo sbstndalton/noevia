@@ -513,12 +513,14 @@ impl Harness {
                 _ => None,
             })
             .collect();
-        // The front group once this poll's refusals are taken out.
-        let effective_front = queue_before.iter().find(|model| {
-            waiters_before
-                .iter()
-                .any(|(k, (_, m))| m == *model && !rejected.contains(k))
-        });
+        // The front group once this poll's refusals are taken out: groups go by their best waiter,
+        // and with one class and no aging that is the oldest (lowest key) waiter left.
+        let _ = &queue_before;
+        let effective_front = waiters_before
+            .iter()
+            .filter(|(k, _)| !rejected.contains(k))
+            .min_by_key(|(k, _)| **k)
+            .map(|(_, (_, m))| m);
         let mut granted_models = BTreeSet::new();
         for action in &actions {
             match action {
@@ -662,5 +664,143 @@ proptest! {
         }
         prop_assert!(h.waiters.is_empty(), "waiters left: {:?}", h.waiters);
         prop_assert_eq!(h.s.waiting(), 0);
+    }
+}
+
+// ---- Cases the property tests shrank to, pinned (run with PROPTEST_CASES=60000 to find them again) -------
+
+fn pinned_1() -> Vec<Op> {
+    vec![
+        Op::Arrive {
+            name: 2,
+            lease_request: false,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 0,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Finish(0),
+        Op::Arrive {
+            name: 1,
+            lease_request: false,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Observe,
+        Op::AdminUnload {
+            name: 2,
+            force: false,
+        },
+        Op::Arrive {
+            name: 3,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 3,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 3,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 0,
+            lease_request: false,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::UnloadReply(1),
+    ]
+}
+
+fn pinned_2() -> Vec<Op> {
+    vec![
+        Op::Arrive {
+            name: 2,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 2,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Finish(0),
+        Op::ArriveNoAutoload {
+            name: 0,
+            use_lease: false,
+        },
+        Op::Arrive {
+            name: 0,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1171,
+        },
+        Op::Arrive {
+            name: 0,
+            lease_request: false,
+            use_lease: false,
+            max_wait: 1171,
+        },
+        Op::Finish(0),
+        Op::Advance(400),
+        Op::Cancel(5),
+        Op::Arrive {
+            name: 1,
+            lease_request: false,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 3,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 3,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 0,
+            lease_request: false,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Arrive {
+            name: 3,
+            lease_request: true,
+            use_lease: false,
+            max_wait: 1,
+        },
+        Op::Observe,
+    ]
+}
+
+/// Both pinned cases, replayed in order against a fresh harness each.
+#[test]
+fn pinned_shrunk_cases_hold() {
+    for (n, ops) in [pinned_1(), pinned_2()].into_iter().enumerate() {
+        let mut h = Harness::new();
+        for (i, op) in ops.iter().enumerate() {
+            h.apply(op);
+            if let Err(e) = h.poll_and_check() {
+                panic!("pinned case {} fails at op {i}: {e}", n + 1);
+            }
+        }
     }
 }

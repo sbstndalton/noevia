@@ -504,9 +504,15 @@ pub(crate) fn classify(method: &str, path: &str) -> Option<Kind> {
         "/api/models/delete",
         "/api/models/load",
         "/api/models/unload",
+        crate::model_routes::PLAN,
     ]
     .contains(&path)
         && method != "POST"
+    {
+        return Some(Kind::Missing);
+    }
+    if (path == crate::autotune_queue_routes::PATH && method != "GET")
+        || (method != "POST" && crate::autotune_queue_routes::start_id(path).is_some())
     {
         return Some(Kind::Missing);
     }
@@ -689,6 +695,24 @@ fn provider(method: &str, path: &str) -> Option<Kind> {
         return None;
     }
     if path == "/api/providers/test" && method == "POST" {
+        return None;
+    }
+    if path == crate::routes::PROVIDERS_DRIVERS
+        || path == crate::routes::PROVIDERS_STATUS
+        || path == crate::routes::PROVIDERS_DISCOVER
+    {
+        return None;
+    }
+    // 9-slot PR1: the slot routes answer their own 404/405 (slot_routes.rs).
+    if path == crate::routes::PROVIDER_SLOTS
+        || path
+            .strip_prefix("/api/providers/slots/")
+            .is_some_and(|s| !s.is_empty() && !s.contains('/'))
+    {
+        return None;
+    }
+    // Plan 2026-12-02 §7.5: one model's choices answer every method themselves (model_prefs_routes.rs).
+    if crate::model_prefs_routes::owns(path) {
         return None;
     }
     if let Some(rest) = path.strip_prefix("/api/providers/") {

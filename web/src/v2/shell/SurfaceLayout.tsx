@@ -1,3 +1,4 @@
+import { AiBusyPill } from '../components/AiBusyPill';
 import { useEffect, type ReactNode } from 'react';
 import { Menu, PanelRight } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -9,6 +10,8 @@ import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../compon
 import { QuickToggles } from '../components/QuickToggles';
 import { PreviewNote } from '../components/PreviewNote';
 import { useShell } from './shell-context';
+import '../i18n/shell';
+import { useT } from '../i18n';
 
 interface Props {
   title: ReactNode;
@@ -31,6 +34,7 @@ interface Props {
  * Tablet: a right Sheet. Mobile: a Vaul bottom Drawer.
  */
 export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, children }: Props) {
+  const t = useT();
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory, layout } = useShell();
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
   // The tab and history entry name the page; a page whose title is not plain text falls back to the base title.
@@ -42,20 +46,21 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   const topbar = (
     <header className="flex h-topbar shrink-0 print:hidden items-center gap-2 border-b border-border px-3">
       {isMobile && (
-        <Button variant="ghost" size="icon-sm" aria-label="Open history" onClick={openHistory}>
+        <Button variant="ghost" size="icon-sm" aria-label={t('shell.openHistory')} onClick={openHistory}>
           <Menu strokeWidth={1.75} />
         </Button>
       )}
       <div className="min-w-0 flex-1 truncate text-sm font-medium">{title}</div>
       {center && !isMobile && <div className="flex flex-1 justify-center">{center}</div>}
       <div className="flex shrink-0 items-center justify-end gap-1">
+        <AiBusyPill />
         {actions}
         {layout.quickPills === 'show' && <QuickToggles />}
         {inspector && (
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label={inspectorOpen ? `Hide ${inspectorTitle ?? 'inspector'}` : `Show ${inspectorTitle ?? 'inspector'}`}
+            aria-label={t(inspectorOpen ? 'shell.hidePanel' : 'shell.showPanel', { name: inspectorTitle ?? t('shell.panel') })}
             aria-expanded={inspectorOpen}
             onClick={() => setInspectorOpen(!inspectorOpen)}
           >

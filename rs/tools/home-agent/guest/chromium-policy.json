@@ -1,0 +1,22 @@
+{
+  "ComponentUpdatesEnabled": false,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "SafeBrowsingProtectionLevel": 0,
+  "SearchSuggestEnabled": false,
+  "NetworkPredictionOptions": 2,
+  "SpellCheckServiceEnabled": false,
+  "TranslateEnabled": false,
+  "BackgroundModeEnabled": false,
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "PromotionsEnabled": false,
+  "EncryptedClientHelloEnabled": false,
+  "DefaultSearchProviderEnabled": false,
+  "GenAILocalFoundationalModelSettings": 1,
+  "BrowserNetworkTimeQueriesEnabled": false,
+  "MediaRouterEnabled": false
+}

@@ -32,9 +32,12 @@ pub mod text;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use chat_template_caps::markup::Guard;
 use js_json::JValue;
 
+use crate::cap::remaining_cap;
 use crate::effort::Rejected;
+use crate::egress::Egress;
 use crate::gate::{Call, RecentWrites, Tools};
 use crate::host::Host;
 use crate::js;
@@ -42,6 +45,7 @@ use crate::prepared::Prepared;
 use crate::round::{Exchange, Round, Slot};
 use crate::skills::Skills;
 use crate::sse::Utf8Stream;
+use crate::stages::Stages;
 use crate::taint::Taint;
 use crate::title::{self, AskFacts, AttemptCounter};
 use context::Fit;
@@ -139,19 +143,49 @@ pub(crate) struct Turn<'a, H: Host> {
     exchange_key: String,
     /// The turn's instruction skills (#272, #546).
     skills: &'a Skills,
+    /// #3570: the stages' milliseconds, logged as one line when the turn ends.
+    stages: Stages,
+    /// #844: an external row's or a cloud route's egress gate.
+    egress: Option<&'a Egress>,
+    /// #948: the current round's answer text through the tool-call check (a round that offers no tools).
+    markup: Option<Guard>,
 }
 
 /// What index.cjs writes when a turn's handler throws after the stream began (a state file that cannot
 /// be saved mid-turn): the reply ends here, with no `done`.
 pub const FAILED_TEXT: &str = "The request could not be completed. Please retry.";
 
-/// Runs the rest of a prepared turn.
+/// Runs the rest of a prepared turn that carries no `egress` facts (the default row, a plain provider row).
 pub async fn run<H: Host>(
     host: &H,
     process: &Process,
     helpers: &Helpers<'_>,
     p: &Prepared,
 ) -> Ended {
+    run_gated(host, process, helpers, p, None).await
+}
+
+/// Runs the rest of a prepared turn with the egress gate the front built for it (#844 PR-B). The frame's `egress`
+/// facts and `egress` must agree: a frame naming egress run without a gate, a gate for a frame that names none, or a
+/// gate built from no catalogue (`known_tools` empty) ends the turn with the failure text before anything is asked
+/// of the engine (P02, fail closed).
+pub async fn run_gated<H: Host>(
+    host: &H,
+    process: &Process,
+    helpers: &Helpers<'_>,
+    p: &Prepared,
+    egress: Option<&Egress>,
+) -> Ended {
+    let agreed = match (&p.egress, egress) {
+        (None, None) => true,
+        (Some(_), Some(e)) => e.turn.ready(),
+        _ => false,
+    };
+    if !agreed {
+        host.emit(&event("error", vec![("text", js::s(FAILED_TEXT))]));
+        host.release_lease();
+        return Ended::Error;
+    }
     let skills = Skills::new(p);
     let mut t = Turn {
         host,
@@ -163,6 +197,9 @@ pub async fn run<H: Host>(
         decoder: Utf8Stream::new(),
         exchange_key: host.uuid(),
         skills: &skills,
+        stages: Stages::default(),
+        egress,
+        markup: None,
     };
     let ended = match t.prepare().await {
         // chat.cjs: a compaction-only turn ends after its meter, with no round and no title.
@@ -173,8 +210,20 @@ pub async fn run<H: Host>(
         Ok(fit) => t.rounds(fit).await,
         Err(ended) => ended,
     };
+    if let Some(first) = t.exchange.first_token_ms {
+        t.stages.add("first", first);
+    }
+    if let Some(line) = t.stages.line() {
+        host.stage_log(&line);
+    }
     host.release_lease();
     ended
+}
+
+/// #3570: a tool whose name says it searches or extracts (the same rule as the "Searching" status).
+fn searches_or_extracts(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("search") || name.contains("extract")
 }
 
 /// `Math.max(...keys) + 1` of a round's calls.
@@ -245,8 +294,20 @@ struct Rounds {
     round_wrote: bool,
     /// The tool gate's one retry of a missed required tool was spent (chat.cjs `gateRetried`).
     gate_retried: bool,
+    /// #3570: the most rounds that may end in a model-chosen tool call before the answer is asked for.
+    tool_rounds: i32,
+    /// #3570: the gate's prefetch ran but its result was empty.
+    prefetch_empty: bool,
+    /// #3570: reasoning (UTF-16 units) the earlier rounds of this reply wrote: the thinking budget they used.
+    spent_chars: u64,
     /// The gate's prefetch ran: nothing is forced (chat.cjs `forcedTool = null`).
     prefetched: bool,
+    /// #948: the template's tool-call markers, read once a round needs them.
+    markers: Option<Vec<String>>,
+    /// #948: the one extra round after a call written as text was spent.
+    markup_retried: bool,
+    /// #948: the answer round after a usable prefetch takes the prefetch's exchange as context.
+    fold_prefetch: bool,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
     reasoner_trace: Option<(JValue, f64)>,
     /// chat.cjs `nextToolRoutes`: the widened list's routes, applied when the next round starts.
@@ -369,19 +430,12 @@ impl<H: Host> Turn<'_, H> {
         .then(|| tool.to_string())
     }
 
-    /// The round's request body (chat.cjs 2025), with the gate's `tool_choice` when it forces one.
+    /// The round's request body (chat.cjs 2025), narrowed to the gate's required tool when forced (#3567).
     fn body_for(&self, s: &Rounds, fit: &Fit, round: i32) -> JValue {
         let mut body = self.body(s, fit);
         if !s.final_pass {
             if let Some(tool) = self.forced(s, round) {
-                js::set(
-                    &mut body,
-                    "tool_choice",
-                    js::obj([
-                        ("type", js::s("function")),
-                        ("function", js::obj([("name", js::s(tool))])),
-                    ]),
-                );
+                narrow_to_forced(&s.tools, &tool, &mut body);
             }
         }
         body
@@ -412,10 +466,20 @@ impl<H: Host> Turn<'_, H> {
                 js::obj([("enable_thinking", JValue::Bool(false))]),
             );
         }
+        apply_loop(p, &mut body);
         if !s.final_pass && self.offers_tools(s) {
             js::set(&mut body, "tools", JValue::Arr(s.tools.clone()));
         }
         body
+    }
+
+    /// #3570: a write or action tool is on offer (the project's writes and edits among the offered tools).
+    fn offers_writes(&self, s: &Rounds) -> bool {
+        s.tools.iter().any(|t| {
+            t.get("function").get("name").as_str().is_some_and(|n| {
+                self.p.writes.iter().any(|w| w == n) || self.p.edit_tools.iter().any(|w| w == n)
+            })
+        })
     }
 
     /// chat.cjs `requestTools().tools`.
@@ -426,7 +490,11 @@ impl<H: Host> Turn<'_, H> {
     async fn rounds(&mut self, fit: Fit) -> Ended {
         let host = self.host;
         let p = self.p;
-        let cap = (!p.thinking_off)
+        // #3570: everything before the first model step: admission, the route decision, the context.
+        self.stages
+            .add("prepare", host.now_ms() - self.exchange.started_ms);
+        // #3570: one thinking budget for the whole reply; each round asks for what the earlier rounds left.
+        let reply_cap = (!p.thinking_off)
             .then(|| context_fit::thinking::thinking_cap(&p.effort, fit.max_tokens));
         let mut s = Rounds {
             messages: fit.messages.clone(),
@@ -434,7 +502,13 @@ impl<H: Host> Turn<'_, H> {
             widened: false,
             round_wrote: false,
             gate_retried: false,
+            spent_chars: 0,
+            tool_rounds: 3,
+            prefetch_empty: false,
             prefetched: false,
+            markers: None,
+            markup_retried: false,
+            fold_prefetch: false,
             reasoner_trace: None,
             next_routes: None,
             changed: false,
@@ -451,6 +525,11 @@ impl<H: Host> Turn<'_, H> {
             s.tools_off = true;
             host.emit(&event("warning", vec![("text", js::s(TOOLS_OFF_NOTICE))]));
             s.messages = with_system_note(&s.messages, TOOLS_OFF_MODEL_NOTE);
+            s.changed = true;
+        }
+        // #844 chat.cjs `:2176`: an ungranted cloud route whose private tools were taken off is told so.
+        if let Some(note) = self.egress.and_then(|e| e.turn.system_note()) {
+            s.messages = with_system_note(&s.messages, note);
             s.changed = true;
         }
         if !s.tools_off && !p.route_note.is_empty() {
@@ -494,6 +573,7 @@ impl<H: Host> Turn<'_, H> {
         // #769: the untrusted text this exchange has put in front of the model, for the write check.
         gate.provenance = p.provenance.then(Taint::new);
         gate.skills = Some(self.skills);
+        gate.egress = self.egress;
         // The tool gate's prefetch: the decided read runs before the model; when it cannot, the tool is required instead.
         if let (Some(tool), Some(args)) = (p.gate_tool.as_deref(), p.gate_prefetch.as_ref()) {
             if self.prefetch(&mut s, &mut gate, tool, args).await {
@@ -501,10 +581,42 @@ impl<H: Host> Turn<'_, H> {
             } else {
                 host.gate_record("prefetch.failed", tool);
             }
+            // #3570: the prefetch already ran the search. With a usable result the model answers from it: no
+            // tools are offered and no model-chosen search or extract round follows (the round that would
+            // write one is the answer). With nothing, or an error, it gets one tool round, then the answer.
+            // Only for the gate's search or extract tools: any other read (a file, a calendar) is followed by
+            // whatever the person asked next. And a turn that offers a write or action tool keeps its action
+            // round: the search and extract tools are taken away, the rest is offered as before.
+            if host.answer_from_prefetch() && searches_or_extracts(tool) {
+                let writes = self.offers_writes(&s);
+                if s.prefetched && !s.prefetch_empty {
+                    if writes {
+                        s.tools.retain(|t| {
+                            !t.get("function")
+                                .get("name")
+                                .as_str()
+                                .is_some_and(searches_or_extracts)
+                        });
+                        s.tool_rounds = 2;
+                    } else {
+                        s.final_pass = true;
+                        // #948: the answer round offers no tools, so the prefetch is not shown to the model as a
+                        // call it made: a template renders that call in its own markup, which invites one more
+                        // that no parser reads. The result goes with the person's message instead (after round 0's
+                        // skill scrub, which reads the conversation as the prefetch left it).
+                        s.fold_prefetch = true;
+                    }
+                    self.stages.add("rounds.skipped", 3.0);
+                } else if !writes {
+                    s.tool_rounds = 1;
+                    self.stages.add("rounds.skipped", 2.0);
+                }
+            }
         }
         let mut round: i32 = 0;
         loop {
-            if round >= if s.final_pass { 4 } else { 3 } || host.left() {
+            // #844: a held tool result never goes on to the cloud model (chat.cjs's loop condition `!cloudHold`).
+            if round >= if s.final_pass { 4 } else { 3 } || host.left() || gate.held().is_some() {
                 break;
             }
             // chat.cjs: `new Map([...toolRoutes, ...nextToolRoutes])` (the widened list's routes win from here).
@@ -527,6 +639,10 @@ impl<H: Host> Turn<'_, H> {
                     }
                     None => return self.failed_end(),
                 }
+                if std::mem::take(&mut s.fold_prefetch) {
+                    fold_prefetch(&mut s.messages);
+                    s.changed = true;
+                }
             }
             match self.budget(&mut s, &fit, round).await {
                 Ok(()) => {}
@@ -538,6 +654,8 @@ impl<H: Host> Turn<'_, H> {
                 taint.ingest(&s.messages);
             }
             let mut body = self.body_for(&s, &fit, round);
+            // #3570: this round's share of the reply's thinking budget.
+            let cap = remaining_cap(reply_cap, s.spent_chars);
             // chat.cjs takes the round's start before its request (the prefill sample's clock).
             let started = host.now_ms();
             let offered = !s.final_pass && self.offers_tools(&s);
@@ -562,37 +680,6 @@ impl<H: Host> Turn<'_, H> {
                     break;
                 }
             };
-            // The gate's named tool_choice refused by the server (a 4xx naming tool_choice): the form it accepts, only
-            // that tool and a call required.
-            if let Some(tool) = self.forced(&s, round).filter(|_| !s.final_pass) {
-                if (400..500).contains(&answer.status)
-                    && answer
-                        .detail
-                        .as_deref()
-                        .is_some_and(|d| d.to_ascii_lowercase().contains("tool_choice"))
-                {
-                    let only: Vec<JValue> = s
-                        .tools
-                        .iter()
-                        .filter(|t| t.get("function").get("name").as_str() == Some(tool.as_str()))
-                        .cloned()
-                        .collect();
-                    js::set(&mut body, "tools", JValue::Arr(only));
-                    js::set(&mut body, "tool_choice", js::s("required"));
-                    answer = match self
-                        .request(&body, &p.effort, cap, true, None, self.first_byte_ms())
-                        .await
-                    {
-                        Ok(a) => a,
-                        Err(e) => {
-                            if !host.left() {
-                                host.emit(&unreachable(&e));
-                            }
-                            break;
-                        }
-                    };
-                }
-            }
             // #1002: the engine refused the tools for the model's template: once more without them.
             if offered
                 && p.template_gate
@@ -627,20 +714,20 @@ impl<H: Host> Turn<'_, H> {
                     host.mark_tools_unsupported(&p.model);
                 }
             }
+            // #948: a round that offers no tools has no call parser at the engine; once the conversation holds tools
+            // or a call, a call the model writes anyway comes back as text and goes through the check.
+            self.markup = None;
+            if !offers_any(&body) && (!p.tools.is_empty() || holds_calls(&s.messages)) {
+                if s.markers.is_none() {
+                    s.markers = Some(host.tool_call_markers(&p.model).await);
+                }
+                self.markup = Some(Guard::new(s.markers.clone().unwrap_or_default()));
+            }
             let Some(stream_body) = answer.body.take() else {
                 let detail = answer.detail.clone().unwrap_or_default();
-                host.emit(&event(
-                    "error",
-                    vec![(
-                        "text",
-                        js::s(provider_failure_text(
-                            answer.status,
-                            &answer.headers,
-                            &detail,
-                            false,
-                        )),
-                    )],
-                ));
+                host.emit(
+                    &provider_failure(answer.status, &answer.headers, &detail, false).into_event(),
+                );
                 break;
             };
             let mut current = Round::new(started);
@@ -653,6 +740,7 @@ impl<H: Host> Turn<'_, H> {
                 StreamEnd::Revoked if self.skills.failed() => return self.failed_end(),
                 // Cut off by a revoked skill: what was shown stays, the calls streamed so far are not run.
                 StreamEnd::Revoked => {
+                    self.settle_markup(&mut current);
                     for (i, slot) in &current.tool_calls {
                         host.emit(&event(
                             "tool_result",
@@ -669,6 +757,7 @@ impl<H: Host> Turn<'_, H> {
                 StreamEnd::EndTurn => return Ended::Error,
                 StreamEnd::Left => return Ended::Left,
                 StreamEnd::Failed(text) => {
+                    self.settle_markup(&mut current);
                     host.emit(&event("error", vec![("text", js::s(text))]));
                     s.last = current;
                     break;
@@ -687,10 +776,60 @@ impl<H: Host> Turn<'_, H> {
                 )
                 .await;
             }
-            // The gate required a tool and the model answered without one: one retry of this turn (what it streamed
-            // becomes narration), then whatever the second try gives is kept.
+            let markup_cut = self.settle_markup(&mut current);
+            // #3570: what this round thought comes off the reply's budget; and where its time went.
+            s.spent_chars += js::len(&current.reasoning) as u64;
+            if let Some(first) = current.first_token_ms {
+                self.stages.add(&format!("round{round}.first"), first);
+            }
+            self.stages
+                .add(&format!("round{round}"), host.now_ms() - started);
+            // #948: a call written as text is never the answer. Once per reply the answer is asked for again (what
+            // was shown before the call becomes narration); a second one leaves the reply to the close's note.
+            if markup_cut && !s.markup_retried && !host.left() {
+                s.markup_retried = true;
+                if js::has_text(&current.content) {
+                    host.emit(&event(
+                        "preamble",
+                        vec![("text", js::s(current.content.clone()))],
+                    ));
+                }
+                with_user_note(&mut s.messages, self.helpers.final_answer_note);
+                s.final_pass = true;
+                s.changed = true;
+                let mut kept = Round::new(host.now_ms());
+                kept.reasoning = current.reasoning.clone();
+                s.last = kept;
+                round += 1;
+                continue;
+            }
+            // The gate required a tool and the model did not call it (no calls, or only other tools):
+            // settle every streamed wrong-tool chip as notRun so wrong tools never execute, retry round 0
+            // once (streamed text becomes narration), and record gate.miss if the retry misses too (#3567).
             if let Some(tool) = self.forced(&s, round) {
-                if current.tool_calls.is_empty() && current.saw_anything && !host.left() {
+                let called_required = current
+                    .tool_calls
+                    .iter()
+                    .any(|(_, slot)| slot.name == tool && !slot.too_large);
+                if !called_required && current.saw_anything && !host.left() {
+                    if !current.tool_calls.is_empty() {
+                        for (i, slot) in &current.tool_calls {
+                            host.emit(&event(
+                                "tool_result",
+                                vec![
+                                    ("index", js::n(self.exchange.tool_offset + i)),
+                                    ("name", js::s(slot.name.clone())),
+                                    (
+                                        "text",
+                                        js::s(format!("Not run: {tool} must be called first.")),
+                                    ),
+                                    ("notRun", JValue::Bool(true)),
+                                ],
+                            ));
+                        }
+                        self.exchange.tool_offset += next_offset(&current.tool_calls);
+                        current.tool_calls.clear();
+                    }
                     if !s.gate_retried {
                         s.gate_retried = true;
                         host.gate_record("gate.retry", &tool);
@@ -714,7 +853,7 @@ impl<H: Host> Turn<'_, H> {
                 && current.tool_calls.is_empty()
                 && current.saw_anything
                 && !s.announced_retried
-                && round < 2
+                && round < s.tool_rounds - 1
                 && self.offers_tools(&s)
                 && !host.left()
                 && (self.helpers.announces_tool_action)(&current.content)
@@ -769,8 +908,13 @@ impl<H: Host> Turn<'_, H> {
                 s.last = current;
                 break;
             }
+            // #779 F2 (#844): a held tool result never goes on to the cloud model: no further round, no final pass.
+            if gate.held().is_some() {
+                s.last = current;
+                break;
+            }
             let needs_final = if calls > 0 {
-                round >= 2
+                round >= s.tool_rounds - 1
             } else {
                 round > 0 && !current.has_content
             };
@@ -787,7 +931,7 @@ impl<H: Host> Turn<'_, H> {
                 continue;
             }
             s.last = current;
-            if s.final_pass || round == 2 || calls == 0 {
+            if s.final_pass || round == s.tool_rounds - 1 || calls == 0 {
                 break;
             }
             if p.supervise {
@@ -858,7 +1002,40 @@ impl<H: Host> Turn<'_, H> {
             ));
             return Ended::Error;
         }
+        // #844 chat.cjs `:2870`: a held result ends the reply paused (no fallback note, no title).
+        if let Some(flag) = gate.held() {
+            if !s.paused {
+                s.paused = true;
+                host.emit(&event(
+                    "paused",
+                    vec![
+                        ("reason", js::s("sensitive-tool-result")),
+                        ("flag", js::s(flag)),
+                        ("applied", js::count(s.applied.len())),
+                        ("text", js::s(crate::egress::HELD_TEXT)),
+                    ],
+                ));
+            }
+        }
         self.close(&s).await
+    }
+
+    /// #948: the round's checked answer text ends: what was held and is no call goes out, and a round that wrote a
+    /// call as text keeps only what was shown before it. True when a call was cut.
+    fn settle_markup(&mut self, round: &mut Round) -> bool {
+        let Some(mut guard) = self.markup.take() else {
+            return false;
+        };
+        let tail = guard.finish();
+        if !tail.is_empty() {
+            self.host.emit(&event("delta", vec![("text", js::s(tail))]));
+        }
+        if !guard.cut() {
+            return false;
+        }
+        round.content = guard.shown().to_string();
+        round.has_content = js::has_text(&round.content);
+        true
     }
 
     /// The turn ends with index.cjs's failure text (a skills bridge gave no answer, skills.rs).
@@ -973,12 +1150,15 @@ impl<H: Host> Turn<'_, H> {
             if c.name == "more_tools" && !c.too_large {
                 if let Some(widen) = &p.widen {
                     let reply = self.more_tools(s, gate, widen);
+                    // chat.cjs `reply.slice(0, 300)`: the client sees the reply's first 300 units, not charged to
+                    // the reply's tool-result budget (#844 R5: recorded `egress_cloud_more_tools_widens`). The reply
+                    // is a static tool list with no user data: no cloud hold, as in Node (`continue` before it).
                     host.emit(&event(
                         "tool_result",
                         vec![
                             ("index", js::n(self.exchange.tool_offset + i)),
                             ("name", js::s(c.name.clone())),
-                            ("text", js::s(gate.client_text(&reply))),
+                            ("text", js::s(crate::client_result::head_units(&reply, 300))),
                         ],
                     ));
                     s.messages.push(js::obj([
@@ -996,10 +1176,15 @@ impl<H: Host> Turn<'_, H> {
                 args: c.args.clone(),
                 too_large: c.too_large,
             };
+            let tool_started = host.now_ms();
             let outcome = gate.call(host, &call, self.exchange.tool_offset).await;
+            self.stages
+                .add(&format!("tool.{}", c.name), host.now_ms() - tool_started);
             s.round_wrote |= outcome.wrote;
             host.emit(&outcome.event);
             s.messages.push(outcome.message);
+            // #844 chat.cjs `holdForCloud(tc.name, result)` for every result of the round (the rest still run).
+            gate.hold(host, &call.name, &outcome.result);
             if let Some(result) = &outcome.read {
                 self.skills.note_read(host, &call.args, result).await;
             }
@@ -1021,8 +1206,8 @@ impl<H: Host> Turn<'_, H> {
     /// chat.cjs `prefetchTool`: the gate's read before the first round, its `tool` and `tool_result` events, then the
     /// round's messages with the note and the exchange (the result framed). False when it did not run or failed (the
     /// tool is then required instead); the checks are chat.cjs's (a revoked skill, the page save, a client gone, an
-    /// account policy other than allow). The framing reasoner's packet comes from core's condense op (#740); the cloud
-    /// hold never applies here: core keeps those turns.
+    /// account policy other than allow, then #844's egress gate, unaudited). The framing reasoner's packet comes from
+    /// core's condense op (#740). A result the cloud hold flags is not handed on (#844, chat.cjs `:1948`).
     async fn prefetch(
         &mut self,
         s: &mut Rounds,
@@ -1038,6 +1223,8 @@ impl<H: Host> Turn<'_, H> {
             // chat.cjs `policyMode(userId, tool)` with isWriteTool(tool): never a write here (refused above, as core
             // never prefetches one).
             || host.tool_policy(tool, false) != "allow"
+            // #844 chat.cjs `egressToolRefusal(userId, tool, JSON.stringify(args))`: nothing refused is pre-run.
+            || gate.egress_refuses(tool, &js::stringify(args))
         {
             return false;
         }
@@ -1052,6 +1239,11 @@ impl<H: Host> Turn<'_, H> {
             too_large: false,
         };
         let index = self.exchange.tool_offset;
+        // #3570 (noevia-web#245): a search takes seconds; say so before it starts. The next status or the first
+        // text replaces it in the client.
+        if call.name.to_lowercase().contains("search") {
+            host.emit(&status("Searching\u{2026}", "searching", None));
+        }
         host.emit(&event(
             "tool",
             vec![
@@ -1060,15 +1252,22 @@ impl<H: Host> Turn<'_, H> {
                 ("args", js::s(call.args.clone())),
             ],
         ));
+        let prefetch_started = host.now_ms();
         let (result, failed) = gate.prefetch(host, &call).await;
-        host.emit(&event(
-            "tool_result",
-            vec![
-                ("index", js::n(index)),
-                ("name", js::s(call.name.clone())),
-                ("text", js::s(gate.client_text(&result))),
-            ],
-        ));
+        s.prefetch_empty = !js::has_text(&result);
+        self.stages
+            .add("prefetch", host.now_ms() - prefetch_started);
+        let mut result_event = vec![
+            ("index", js::n(index)),
+            ("name", js::s(call.name.clone())),
+            ("text", js::s(gate.client_text(&result))),
+        ];
+        // #936: a prefetch is never a write (refused above), so it is never applied; a public tool's result is marked
+        // public as the model's own call would be, or the client's Sources row never lists a prefetched search.
+        if gate.is_public(&call.name, false) {
+            result_event.push(("public", JValue::Bool(true)));
+        }
+        host.emit(&event("tool_result", result_event));
         self.exchange.tool_offset = index + 1.0;
         let reduced = (self.helpers.reduce_tool_result)(&result, self.helpers.tool_result_cap);
         let framed = prompt_framing::framing::frame_untrusted(
@@ -1081,6 +1280,10 @@ impl<H: Host> Turn<'_, H> {
                 rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             });
         if failed || is_error {
+            return false;
+        }
+        // #844: a held pre-run result is not handed to the model (and the round loop never starts).
+        if gate.hold(host, &call.name, &result) {
             return false;
         }
         self.skills.note_read(host, &call.args, &result).await;
@@ -1263,7 +1466,8 @@ impl<H: Host> Turn<'_, H> {
             chat_id: &t.chat_id,
             compact_only: false,
             diary: false,
-            local: true,
+            // #844 chat.cjs `offBoxTurn`: an external row's or a cloud route's reply is never titled.
+            local: !self.egress.is_some_and(|e| e.turn.off_box()),
             machine: false,
         };
         // chat.cjs's conditions in its order, the store and the engine asked only when the ones before hold.
@@ -1330,6 +1534,105 @@ impl<H: Host> Turn<'_, H> {
     }
 }
 
+/// #948: whether a request body offers any tool.
+fn offers_any(body: &JValue) -> bool {
+    matches!(body.get("tools"), JValue::Arr(t) if !t.is_empty())
+}
+
+/// #948: whether the conversation holds an assistant tool call (a template renders it in its call markup).
+fn holds_calls(messages: &[JValue]) -> bool {
+    messages
+        .iter()
+        .any(|m| matches!(m.get("tool_calls"), JValue::Arr(c) if !c.is_empty()))
+}
+
+/// #948: `text` joined to the last message when it is the person's (two user turns in a row break a template that
+/// wants them to alternate), else a user message of its own.
+fn with_user_note(messages: &mut Vec<JValue>, text: &str) {
+    if let Some(last) = messages
+        .last_mut()
+        .filter(|m| m.get("role").as_str() == Some("user"))
+    {
+        match last.get("content").clone() {
+            JValue::Str(content) => {
+                js::set(last, "content", js::s(format!("{content}\n\n{text}")));
+                return;
+            }
+            JValue::Arr(mut parts) => {
+                parts.push(js::obj([("type", js::s("text")), ("text", js::s(text))]));
+                js::set(last, "content", JValue::Arr(parts));
+                return;
+            }
+            _ => {}
+        }
+    }
+    messages.push(js::obj([("role", js::s("user")), ("content", js::s(text))]));
+}
+
+/// #948: the gate prefetch's exchange (the call and its framed result, the last two messages) taken out of the
+/// conversation and its result joined to the person's message before them. Anything else is left as it is.
+fn fold_prefetch(messages: &mut Vec<JValue>) {
+    let n = messages.len();
+    if n < 3 {
+        return;
+    }
+    let (Some(call), Some(result), Some(asked)) = (
+        messages.get(n - 2),
+        messages.get(n - 1),
+        messages.get(n - 3),
+    ) else {
+        return;
+    };
+    let is_exchange = call.get("role").as_str() == Some("assistant")
+        && matches!(call.get("tool_calls"), JValue::Arr(c) if c.len() == 1)
+        && result.get("role").as_str() == Some("tool")
+        && asked.get("role").as_str() == Some("user");
+    let Some(text) = result
+        .get("content")
+        .as_str()
+        .filter(|_| is_exchange)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    messages.truncate(n - 2);
+    with_user_note(messages, &text);
+}
+
+/// Looped Depth: `loop_depth` (and `loop_cd_omega`) on an engine request, only when the turn's frame carried them and
+/// the row is the machine's own engine (a provider or cloud row never gets them, whatever a frame says). Without
+/// them the body is left exactly as it was.
+pub(super) fn apply_loop(p: &Prepared, body: &mut JValue) {
+    if !p.provider.local_engine {
+        return;
+    }
+    if let Some(depth) = p.loop_depth {
+        js::set(body, "loop_depth", js::n(f64::from(depth)));
+        if let Some(omega) = p.loop_cd_omega {
+            js::set(body, "loop_cd_omega", js::n(omega));
+        }
+    }
+}
+
+/// Narrow a request body's `tools` to only the gate-required tool and set `tool_choice: "required"`.
+/// Returns `false` (leaving `body` unforced) if `tool` is not among `tools`, so we never send
+/// `tools: []` with `tool_choice: "required"`.
+/// The string `"required"` form with a single tool works on both llama-server (which silently
+/// downgrades named-object `tool_choice` to `"auto"` with HTTP 200) and OpenAI-compatible clouds (#3567).
+pub(super) fn narrow_to_forced(tools: &[JValue], tool: &str, body: &mut JValue) -> bool {
+    let only: Vec<JValue> = tools
+        .iter()
+        .filter(|t| t.get("function").get("name").as_str() == Some(tool))
+        .cloned()
+        .collect();
+    if only.is_empty() {
+        return false;
+    }
+    js::set(body, "tools", JValue::Arr(only));
+    js::set(body, "tool_choice", js::s("required"));
+    true
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
@@ -1352,5 +1655,29 @@ mod tests {
         };
         assert_eq!(next_offset(&[slot(0.0), slot(2.0)]), 3.0);
         assert!(next_offset(&[slot(f64::NAN), slot(1.0)]).is_nan());
+    }
+
+    #[test]
+    fn narrow_to_forced_skips_when_required_tool_absent() {
+        let tool_a = js::obj([("function", js::obj([("name", js::s("tool_a"))]))]);
+        let tool_b = js::obj([("function", js::obj([("name", js::s("tool_b"))]))]);
+        let offered = vec![tool_a.clone(), tool_b];
+
+        // Absent required tool: returns false, preserves offered tools, never sets tool_choice.
+        let mut body = js::obj([("tools", JValue::Arr(offered.clone()))]);
+        assert!(!narrow_to_forced(&offered, "missing_tool", &mut body));
+        assert_eq!(body.get("tools"), &JValue::Arr(offered.clone()));
+        assert_eq!(body.get("tool_choice"), &JValue::Undefined);
+
+        // Empty offered list: returns false, never sets tools: [] with tool_choice: "required".
+        let mut empty_body = JValue::Obj(Vec::new());
+        assert!(!narrow_to_forced(&[], "tool_a", &mut empty_body));
+        assert_eq!(empty_body.get("tools"), &JValue::Undefined);
+        assert_eq!(empty_body.get("tool_choice"), &JValue::Undefined);
+
+        // Present required tool: returns true, narrows tools and sets tool_choice: "required".
+        assert!(narrow_to_forced(&offered, "tool_a", &mut body));
+        assert_eq!(body.get("tools"), &JValue::Arr(vec![tool_a]));
+        assert_eq!(body.get("tool_choice").as_str(), Some("required"));
     }
 }

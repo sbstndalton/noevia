@@ -408,6 +408,7 @@ impl McpWorld {
             run,
             fence,
             held,
+            local_turn: None,
             stopped,
         }
     }
@@ -1373,6 +1374,7 @@ async fn rs425_inprocess_fence_child() {
             approved_at: None,
         }),
         held: false,
+        local_turn: None,
         stopped: Arc::new(|| false),
     })
     .await
@@ -1421,6 +1423,7 @@ async fn rs425_inprocess_fence_child() {
             approved_at: None,
         }),
         held: false,
+        local_turn: None,
         stopped: close_on_second_check(),
     })
     .await
@@ -1474,6 +1477,7 @@ async fn rs425_inprocess_fence_child() {
             approved_at: None,
         }),
         held: false,
+        local_turn: None,
         stopped: Arc::new(|| false),
     })
     .await
@@ -1521,6 +1525,7 @@ async fn rs425_inprocess_fence_child() {
             approved_at: None,
         }),
         held: false,
+        local_turn: None,
         stopped: close_on_second_check(),
     })
     .await
@@ -1573,10 +1578,8 @@ async fn startup_race_child() {
         "NOEVIA_RUST_MCP_INTERNAL=1 must be active"
     );
 
-    // Reserve and release an ephemeral loopback port so it is unbound when discovery begins.
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    // A loopback port nothing listens on when discovery begins.
+    let port = test_ports::free_port();
 
     std::env::set_var("MCP_INTERNAL_PORT", port.to_string());
     let dir = tempfile::tempdir().unwrap();
@@ -1707,7 +1710,7 @@ async fn cross_account_session_user_never_overridden_by_arguments() {
         panic!("expected Done, got {:?}", ended1.ran);
     };
     assert!(
-        text1.contains("needs your Nextcloud account"),
+        text1.contains("needs your storage account"),
         "session A without Nextcloud storage must be refused even when args name B: {text1}"
     );
     assert_eq!(
@@ -1895,7 +1898,7 @@ async fn mcp_secrets_stderr_probe_child() {
     let Ran::Done { text: t3, .. } = e3.ran else {
         panic!("expected Done");
     };
-    assert!(t3.contains("needs your Nextcloud account"));
+    assert!(t3.contains("needs your storage account"));
 
     // 4. Debug-print a Request carrying Nextcloud headers to stderr -> must stay redacted.
     let req = noevia_server::mcp_call::Request {
@@ -1912,6 +1915,7 @@ async fn mcp_secrets_stderr_probe_child() {
             zeroize::Zeroizing::new("Basic qa-debug-header-secret-888".into()),
         )]),
         write_fence: Some("lease-debug-999".into()),
+        local_turn: None,
     };
     eprintln!("debug-check: {req:?}");
     println!("{CHILD_OK_MARKER}:mcp_secrets_stderr_probe_child");

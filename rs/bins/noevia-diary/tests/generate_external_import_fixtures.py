@@ -2,9 +2,10 @@
 one synthetic managed tenant and a synthetic source folder, for tests/external_import.rs (track R9,
 shift 4).
 
-Run with CPython 3.12 and the frozen noevia-services checkout (read-only):
+Run with CPython 3.12 and a read-only Diary checkout that has the noevia#2978 import rule
+(noevia services/diary):
 
-    python3.12 -I tests/generate_external_import_fixtures.py <services>/diary tests/external-import-fixtures.json
+    python3.12 -I tests/generate_external_import_fixtures.py <noevia>/services/diary tests/external-import-fixtures.json
 
 The app is imported in a clean environment (TZ=UTC, DIARY_EXTERNAL_SOURCES = the synthetic folder)
 and called through FastAPI's TestClient (no lifespan). The source files and their modification
@@ -36,6 +37,9 @@ FILES = {
     "notes/2026_01_04-kites.txt": ("Flew a synthetic QA kite.\n".encode(), NOON_2026_01_03),
     "undated walk.md": ("A synthetic QA walk, date from the file time.\n".encode(), NOON_2026_01_03),
     "2026-02-30 not a date.md": ("Synthetic QA: the name's date is not a real day.\n".encode(), NOON_2026_01_03),
+    # noevia#2978: the garden text again (other name, CRLF), and changed text on the same date.
+    "2026-01-05 garden copy.md": ("Synthetic QA garden notes: beans by the canal.\r\n".encode(), NOON_2026_01_03),
+    "2026-01-05 garden changed.md": ("Synthetic QA garden notes: peas by the canal.\n".encode(), NOON_2026_01_03),
     "empty.md": (b"   \n", NOON_2026_01_03),
     "latin1.md": ("Synthetic QA café".encode("latin-1"), NOON_2026_01_03),
     "picture.png": (b"\x89PNG synthetic", NOON_2026_01_03),
@@ -88,6 +92,8 @@ CASES = [
     ("mtime-date", {"source_path": SRC, "rel_path": "undated walk.md"}),
     ("impossible-name-date", {"source_path": SRC, "rel_path": "2026-02-30 not a date.md"}),
     ("again", {"source_path": SRC, "rel_path": "2026-01-05 garden.md"}),
+    ("same-text-other-name", {"source_path": SRC, "rel_path": "2026-01-05 garden copy.md"}),
+    ("changed-text-same-date", {"source_path": SRC, "rel_path": "2026-01-05 garden changed.md"}),
     ("not-configured", {"source_path": str(scratch), "rel_path": "qa-source/undated walk.md"}),
     ("traversal", {"source_path": SRC, "rel_path": "../config.yaml"}),
     ("absolute", {"source_path": SRC, "rel_path": str(source / "undated walk.md")}),

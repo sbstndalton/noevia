@@ -104,6 +104,47 @@ async fn the_routes_keep_the_sessions_gate_and_are_for_administrators() {
     assert_eq!(dir_count(&db), 0, "none of that wrote anything");
 }
 
+/// sbstndalton/noevia#2535: a directory add whose id equals an operator `MCP_SERVERS` id is refused and
+/// writes nothing, so the two can never share one id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_directory_add_cannot_take_an_operator_servers_id() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let up = upstream().await;
+    let s = synth(&up, ECHO);
+    *s.registry.lock().unwrap() = Some(registry_of(&up.base(), "io.test/weather", false));
+    let f = front_env(
+        d.path(),
+        true,
+        &[
+            ("NOEVIA_QA_MCP_REGISTRY", up.base()),
+            (
+                "MCP_SERVERS",
+                format!("dir-io-test-weather|{}/mcp|none", up.base()),
+            ),
+        ],
+    )
+    .await;
+    let (st, body) = write(
+        f.addr,
+        "POST",
+        LIST,
+        ADMIN,
+        r#"{"registryName":"io.test/weather"}"#,
+    )
+    .await;
+    assert_eq!(
+        (st, body["error"].as_str()),
+        (
+            409,
+            Some("A server with a similar name is already configured.")
+        ),
+        "{body}"
+    );
+    assert_eq!(dir_count(&db), 0, "nothing was written");
+    assert!(audits(&db, "mcp.directory.add").is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_registry_server_is_listed_by_the_front_itself_then_added_and_every_refusal_is_core_s_wording(
 ) {
@@ -983,7 +1024,19 @@ async fn an_add_the_client_abandons_is_still_finished_and_nothing_is_stranded() 
     );
     sock.write_all(head.as_bytes()).await.unwrap();
     sock.write_all(body).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Hang up only once the handler is listing the tools (the stub has the call, and answers it
+    // 800 ms later). A fixed 300 ms sleep could hang up before a loaded host had even read the
+    // request, so nothing was added and the test failed (flake, 2026-12-05 batch-3551).
+    for _ in 0..400 {
+        if s.lists.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        s.lists.load(Ordering::SeqCst) >= 1,
+        "the add never listed the tools"
+    );
     drop(sock);
     // The task the handler spawned finishes the add.
     let mut done = false;

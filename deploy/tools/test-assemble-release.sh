@@ -6659,7 +6659,7 @@ cp "$repo/deploy/tools/diary-dockerfile.template" "$mrepo/deploy/tools/"
 cp -R "$here/lib" "$mrepo/deploy/tools/"
 echo synthetic > "$mrepo/build/web-supervisor.sh"
 mkdir -p "$mrepo/web/src" "$mrepo/core/server" "$mrepo/core/contracts" "$mrepo/core/code-sandbox"
-for f in web/package.json web/package-lock.json web/index.html web/src/main.tsx core/server/package.json core/server/index.cjs \
+for f in web/package.json web/package-lock.json web/ui-v2.html web/src/main.tsx core/server/package.json core/server/index.cjs \
          core/contracts/c.json core/code-sandbox/Dockerfile; do echo "synthetic $f" > "$mrepo/$f"; done
 for svc in diary docling laya model-manager ocr; do mkdir -p "$mrepo/services/$svc" && echo "synthetic $svc" > "$mrepo/services/$svc/Dockerfile"; done
 printf 'NOEVIA_RS_REF=%s\nDAV_PARSE_WASM_SHA256=%064d\n' "$rs_old" 0 > "$mrepo/core/server/dav-parse.lock"

@@ -618,6 +618,16 @@ impl<E: Embedder, P: Publication> Retriever<E, P> {
         self.search_vector(q.as_deref(), top_k, min_score, &slot, with_ids)
     }
 
+    /// Whether any entry is indexed or waiting to be: without a vector index for them, a search
+    /// has failed rather than found nothing (noevia#2979).
+    pub fn holds_entries(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chunks) OR EXISTS(SELECT 1 FROM dirty_documents)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The vector half of a search. A SQLite failure is the `search_error` status.
     pub fn search_vector(
         &self,

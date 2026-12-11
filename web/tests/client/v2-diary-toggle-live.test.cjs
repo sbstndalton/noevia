@@ -1,0 +1,112 @@
+'use strict';
+// #232: turning the Diary switch on in Settings > Account must show the Diary entry at once (sidebar and phone tabs), and turning it
+// off must remove it and move a person who is on the Diary page away. A save the server refuses changes nothing and says so.
+// The real SessionGate and AppShell, rendered in jsdom through Vite SSR, with synthetic accounts only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+function world({ diary, failSave = false }) {
+  const st = { diary };
+  const user = () => ({ id: 'u1', username: 'sam', displayName: 'Sam', role: 'member', disabled: false, diaryEnabled: st.diary, onboarded: true });
+  const handler = (rel, method) => {
+    if (rel === '/api/setup/status') return { configured: true, publicOrigin: '' };
+    if (rel === '/api/auth/session') return { user: user() };
+    if (rel === '/api/profile' && method === 'GET') return { user: user(), passkeys: [], sessions: [] };
+    if (rel === '/api/profile/features' && method === 'PUT') { if (failSave) return json({ error: 'boom' }, 500); return { diaryEnabled: st.diary = !st.diary }; }
+    if (rel.startsWith('/api/chats') || rel.startsWith('/api/projects')) return [];
+    return undefined;
+  };
+  return { st, handler };
+}
+
+async function mountApp(d) {
+  const { SessionGate } = await d.ssr('/src/v2/data/session.tsx');
+  const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
+  const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+  const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+  const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+  const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
+  const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
+  const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  const h = d.React.createElement;
+  await d.mount(h(SessionGate, { signIn: () => h('p', null, 'sign in') }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(AgentsAvailabilityProvider, null, h(AreasProvider, null, h(AppShell))))))));
+  await d.settle(200);
+  void SettingsDialog;
+}
+
+const diaryButtons = (d) => d.qa('button, a').filter((b) => b.textContent.trim() === 'Diary' && !b.closest('[role="dialog"]'));
+const toAccount = async (d) => {
+  const btn = await d.waitFor(() => d.qa('[role="dialog"] button').find((b) => b.textContent.trim() === 'Account') || d.q('[role="dialog"] select'), { what: 'the Account page link' });
+  if (btn.tagName === 'SELECT') { await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(btn, 'Account'); btn.dispatchEvent(new d.w.Event('change', { bubbles: true })); }); } else await d.click(btn);
+};
+const openSettings = async (d) => { await d.click(d.qa('button').find((b) => b.getAttribute('aria-label') === 'Settings' || b.textContent.trim() === 'Settings')); await toAccount(d); await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' }); };
+const closeSettings = async (d) => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.settle(150); };
+const flip = async (d) => { await d.click(d.q('[role="switch"][aria-label="Diary"]')); await d.settle(200); };
+const profileReads = (d) => d.requests.filter((r) => r.url === '/api/profile' && r.method === 'GET').length;
+
+test('desktop: Diary on shows the sidebar entry straight away, off removes it, with no reload', async () => {
+  const { handler } = world({ diary: false });
+  await withDom(server, { handler }, async (d) => {
+    await mountApp(d);
+    assert.equal(diaryButtons(d).length, 0, 'Diary off: no Diary entry in the sidebar');
+    await openSettings(d);
+    await flip(d);
+    assert.equal(d.requests.filter((r) => r.url === '/api/profile/features' && r.method === 'PUT').length, 1, 'one save');
+    assert.equal(d.requests.filter((r) => r.url === '/api/auth/session').length, 1, 'the session is not read again');
+    assert.ok(profileReads(d) <= 2, 'the profile is read again at most once after the save, not in a storm: ' + profileReads(d));
+    await closeSettings(d);
+    assert.ok(diaryButtons(d).length > 0, 'Diary on: the entry is in the sidebar without a reload');
+    await openSettings(d);
+    await flip(d);
+    await closeSettings(d);
+    assert.equal(diaryButtons(d).length, 0, 'Diary off again: the entry is gone');
+  });
+});
+
+test('desktop: turning Diary off while on the Diary page moves to Chat', async () => {
+  const { handler } = world({ diary: true });
+  await withDom(server, { handler, hash: '#/diary' }, async (d) => {
+    await mountApp(d);
+    assert.match(d.w.location.hash, /^#\/diary/, 'starts on the Diary page');
+    await openSettings(d);
+    await flip(d);
+    await d.settle(200);
+    assert.match(d.w.location.hash, /^#\/chat/, 'moved away from the hidden page');
+  });
+});
+
+test('desktop: a refused save keeps the old state and shows the error', async () => {
+  const { handler } = world({ diary: false, failSave: true });
+  await withDom(server, { handler }, async (d) => {
+    await mountApp(d);
+    await openSettings(d);
+    await flip(d);
+    assert.equal(d.q('[role="switch"][aria-label="Diary"]').getAttribute('aria-checked'), 'false', 'the switch stays off');
+    assert.ok(d.qa('[role="status"]').some((n) => n.textContent.trim().length > 0), 'an error is shown');
+    await closeSettings(d);
+    assert.equal(diaryButtons(d).length, 0, 'still no Diary entry');
+  });
+});
+
+test('phone: the Diary tab appears right after the switch is turned on', async () => {
+  const { handler } = world({ diary: false });
+  await withDom(server, { handler }, async (d) => {
+    d.w.matchMedia = (q) => ({ matches: /max-width: 767px/.test(q), addEventListener() {}, removeEventListener() {} });
+    await mountApp(d);
+    const tab = () => d.qa('nav button').filter((b) => b.textContent.trim() === 'Diary');
+    assert.equal(tab().length, 0, 'Diary off: no Diary tab');
+    const settings = d.qa('button').find((b) => /^Settings$/.test(b.getAttribute('aria-label') || '') || b.textContent.trim() === 'Settings');
+    assert.ok(settings || d.byText('button', 'More'), 'a way to reach Settings on the phone');
+    if (settings) await d.click(settings); else { await d.click(d.byText('button', 'More')); await d.click(d.byText('button', 'Settings')); }
+    await toAccount(d);
+    await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' });
+    await flip(d);
+    await closeSettings(d);
+    assert.equal(tab().length, 1, 'the Diary tab is there without a reload');
+  });
+});

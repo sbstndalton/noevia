@@ -22,6 +22,7 @@ pub mod js;
 pub mod password;
 pub mod request;
 pub mod secrets;
+pub mod service;
 pub mod upkeep;
 
 pub use config::AuthConfig;

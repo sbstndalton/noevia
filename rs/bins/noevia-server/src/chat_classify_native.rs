@@ -17,9 +17,13 @@
 //!    sent once more without `chat_template_kwargs`. [`router::role_of`] reads the last answer:
 //!    anything but a verdict is Fast (fail open, as core).
 //!
+//! The call carries the deployment's key as its bearer when this front serves a keyed default row
+//! (noevia#2996 R2, `NOEVIA_RUST_CHAT_PROVIDERS` on: chat_provider.rs `default_key_for`), as core
+//! sends `headers(defaultProvider)`.
+//!
 //! Fail closed: a load decision that could not be made (core unreachable), a listing that was not
 //! read at all, a Fast role on an Inference machine (deferred earlier as `machines`) or a provider
-//! with a key (deferred earlier as `provider-key`) leave the turn to core. Logs carry codes and the
+//! with a key this front does not serve (deferred earlier as `provider-key`) leave the turn to core. Logs carry codes and the
 //! verdict only, never the message or the reply.
 use crate::chat_decision_native::Unmatched;
 use crate::model_maint::node_lease::LoadDecision;
@@ -107,16 +111,17 @@ fn client() -> Option<&'static reqwest::Client> {
 }
 
 /// http.cjs `fetchJson`'s answer: `(ok, status, body)`, `None` when the fetch threw.
-async fn fetch_json(url: &str, body: String) -> Option<(bool, u16, JValue)> {
+async fn fetch_json(url: &str, body: String, bearer: Option<&str>) -> Option<(bool, u16, JValue)> {
     let c = client()?;
     let call = async {
-        let mut res = c
+        let mut req = c
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .await
-            .ok()?;
+            .body(body);
+        if let Some(key) = bearer {
+            req = req.header(reqwest::header::AUTHORIZATION, crate::bearer::bearer(key)?);
+        }
+        let mut res = req.send().await.ok()?;
         let status = res.status().as_u16();
         let ok = res.status().is_success();
         let mut bytes: Vec<u8> = Vec::new();
@@ -138,11 +143,19 @@ async fn fetch_json(url: &str, body: String) -> Option<(bool, u16, JValue)> {
 }
 
 /// The classifier call itself (step 2), at `url` (`<provider base>/v1/chat/completions`): the role
-/// `classify` answers, and how many requests it sent (1, or 2 after a 400).
-pub async fn ask(url: &str, model: &JValue, message: &str, with_code: bool) -> (Role, u8) {
+/// `classify` answers, and how many requests it sent (1, or 2 after a 400). `bearer`: the deployment
+/// key core's `headers(defaultProvider)` would send.
+pub async fn ask(
+    url: &str,
+    model: &JValue,
+    message: &str,
+    with_code: bool,
+    bearer: Option<&str>,
+) -> (Role, u8) {
     let Some(first) = fetch_json(
         url,
         router::classifier_body(model, message, true, with_code),
+        bearer,
     )
     .await
     else {
@@ -160,6 +173,7 @@ pub async fn ask(url: &str, model: &JValue, message: &str, with_code: bool) -> (
         match fetch_json(
             url,
             router::classifier_body(model, message, false, with_code),
+            bearer,
         )
         .await
         {
@@ -208,6 +222,21 @@ pub async fn classify(
     let base = base_url.trim_end_matches('/');
     let base = base.strip_suffix("/v1").unwrap_or(base);
     let url = format!("{base}/v1/chat/completions");
-    let (role, _) = ask(&url, fast, message, with_code).await;
+    #[cfg(feature = "rust-storage-reads")]
+    let bearer = crate::chat_provider::default_key_for(
+        app.config.chat_providers == crate::chat_native::ChatProviders::On,
+        base_url,
+        |k| std::env::var(k).ok(),
+    );
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let bearer: Option<zeroize::Zeroizing<String>> = None;
+    let (role, _) = ask(
+        &url,
+        fast,
+        message,
+        with_code,
+        bearer.as_deref().map(String::as_str),
+    )
+    .await;
     Ok((role, None))
 }

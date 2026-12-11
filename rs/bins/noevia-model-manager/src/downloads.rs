@@ -442,6 +442,8 @@ pub struct Downloads {
     serial: std::sync::atomic::AtomicU64,
     #[cfg(feature = "native-download-plan")]
     planner: std::sync::OnceLock<crate::download_plan::Planner>,
+    #[cfg(feature = "native-download-plan")]
+    cards: std::sync::OnceLock<Arc<crate::card::Cards>>,
 }
 
 impl Downloads {
@@ -459,6 +461,8 @@ impl Downloads {
             serial: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "native-download-plan")]
             planner: std::sync::OnceLock::new(),
+            #[cfg(feature = "native-download-plan")]
+            cards: std::sync::OnceLock::new(),
         }))
     }
 
@@ -471,6 +475,21 @@ impl Downloads {
     #[cfg(feature = "native-download-plan")]
     pub(crate) fn planner(&self) -> Option<&crate::download_plan::Planner> {
         self.planner.get()
+    }
+    /// The card fetcher the planning routes (and a finished download) use.
+    #[cfg(feature = "native-download-plan")]
+    pub fn set_cards(&self, cards: crate::card::Cards) -> Result<(), &'static str> {
+        self.cards
+            .set(Arc::new(cards))
+            .map_err(|_| "card fetcher already installed")
+    }
+    #[cfg(feature = "native-download-plan")]
+    pub fn cards(&self) -> Option<Arc<crate::card::Cards>> {
+        self.cards.get().cloned()
+    }
+    #[cfg(feature = "native-download-plan")]
+    pub fn models_dir(&self) -> &str {
+        &self.config.models_dir
     }
 
     fn now(&self) -> f64 {

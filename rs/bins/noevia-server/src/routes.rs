@@ -22,6 +22,8 @@ pub struct Route {
     /// Transitional: the front answers the route but a Node executor still does its work
     /// (routes.toml `executor = "node"`); not a completed port.
     pub node_executor: bool,
+    /// The route's GET changes state (routes.toml `get_has_effects`): HEAD is not served as GET.
+    pub get_has_effects: bool,
 }
 
 /// The deployment switches that are on in this process. Sign-in, the account, the front read
@@ -79,6 +81,12 @@ pub enum Native {
     Export,
     /// GET /api/providers/chatgpt (M6, NOEVIA_RUST_CHATGPT_STATUS): crates/server-chatgpt-status.
     ChatgptStatus,
+    /// The QuotaLB hub read (quota_hub_routes.rs).
+    QuotaHub,
+    /// The Brain (Logseq graph) status line and activity (brain_routes.rs).
+    Brain,
+    /// Engine Live's device readings and activity (engine_devices_routes.rs).
+    EngineDevices,
     /// The Diary routes the web client names (sbstndalton/noevia#2185, #2206, and the local
     /// exchange): crates/server-diary. The others stay Node's (contracts/http/README.md).
     Diary,
@@ -167,7 +175,18 @@ const PROVIDER_TEST: &str = "/api/providers/test";
 /// POST) and one row (PUT, DELETE). `DELETE /api/providers/chatgpt` and `PUT|DELETE
 /// /api/providers/test` are the same handler's, picked by method in [`dispatch_under`].
 pub(crate) const PROVIDERS_LIST: &str = "/api/providers";
+pub(crate) const PROVIDERS_DRIVERS: &str = "/api/providers/drivers";
+pub(crate) const PROVIDERS_STATUS: &str = "/api/providers/status";
+pub(crate) const PROVIDERS_DISCOVER: &str = "/api/providers/discover";
 pub(crate) const PROVIDER_ONE: &str = "/api/providers/{id}";
+/// The 9-slot routes (slot_routes.rs), reached through [`Native::Providers`].
+pub(crate) const PROVIDER_SLOTS: &str = "/api/providers/slots";
+pub(crate) const PROVIDER_SLOT_ONE: &str = "/api/providers/slots/{slot}";
+pub(crate) const PROVIDER_SLOTS_STATUS: &str = "/api/providers/slots/status";
+/// Plan 2026-12-02 §7.5 and §7.4, reached through [`Native::Providers`]: one model's choices
+/// (model_prefs_routes.rs) and the members' machine names (ai_machines_routes.rs).
+pub(crate) const PROVIDER_MODEL_ONE: &str = "/api/providers/{id}/models/{modelId}";
+pub(crate) const AI_MACHINES: &str = "/api/ai/machines";
 
 /// The routes [`Native::McpCredentials`] implements (sbstndalton/noevia#2202; routes.toml gives
 /// Rust exactly the methods mcp_routes.rs answers).
@@ -461,7 +480,19 @@ fn compiled(route: &Route) -> bool {
         && (route.path != CHATGPT_STATUS || cfg!(feature = "rust-chatgpt-status"))
         && (!CHATGPT_OAUTH.contains(&route.path) || cfg!(feature = "rust-chatgpt-status"))
         && (route.path != PROVIDER_MODELS || cfg!(feature = "rust-storage-reads"))
-        && (![PROVIDERS_LIST, PROVIDER_ONE].contains(&route.path)
+        && (![
+            PROVIDERS_LIST,
+            PROVIDER_ONE,
+            PROVIDERS_DRIVERS,
+            PROVIDERS_STATUS,
+            PROVIDERS_DISCOVER,
+            PROVIDER_SLOTS,
+            PROVIDER_SLOT_ONE,
+            PROVIDER_SLOTS_STATUS,
+            PROVIDER_MODEL_ONE,
+            AI_MACHINES,
+        ]
+        .contains(&route.path)
             || cfg!(feature = "rust-storage-reads"))
         && (!MCP_CREDENTIALS.contains(&route.path) || cfg!(feature = "rust-storage-reads"))
         && (!MCP_DIRECTORY.contains(&route.path) || cfg!(feature = "rust-storage-reads"))
@@ -497,6 +528,14 @@ pub fn native_for(route: &Route) -> Option<Native> {
         "/api/usage" | "/api/usage/aggregate" if auth => return Some(Native::Usage),
         EXPORT if auth => return Some(Native::Export),
         p if auth && DIARY_ROUTES.contains(&p) => return Some(Native::Diary),
+        p if auth && p == crate::quota_hub_routes::PATH => return Some(Native::QuotaHub),
+        p if auth
+            && (crate::brain_routes::PATHS.contains(&p)
+                || p == crate::brain_routes::PAGES_ROUTE) =>
+        {
+            return Some(Native::Brain)
+        }
+        p if auth && p == crate::engine_devices_routes::PATH => return Some(Native::EngineDevices),
         p if auth && p == crate::reranker_routes::PATH => return Some(Native::Models),
         p if auth && p == crate::model_manager_scan::PATH => return Some(Native::Models),
         p if auth
@@ -507,7 +546,10 @@ pub fn native_for(route: &Route) -> Option<Native> {
                 || p == crate::autotune_untuned_routes::PATH
                 || p == crate::autotune_clear_routes::PATH
                 || p == crate::calibration_cancel_routes::PATH
-                || p == crate::calibration_routes::PATH) =>
+                || p == crate::calibration_routes::PATH
+                || p == crate::model_routes::PLAN
+                || p == crate::autotune_queue_routes::PATH
+                || p == crate::autotune_queue_routes::START) =>
         {
             return Some(Native::Models)
         }
@@ -518,7 +560,9 @@ pub fn native_for(route: &Route) -> Option<Native> {
         }
         p if auth && STORAGE_INTEGRATIONS.contains(&p) => return Some(Native::StorageIntegrations),
         crate::health_routes::PATH if auth => return Some(Native::Health),
-        crate::auto_roles_routes::PATH if auth => return Some(Native::AutoRoles),
+        crate::auto_roles_routes::PATH | crate::auto_roles_routes::DEFAULT_PATH if auth => {
+            return Some(Native::AutoRoles)
+        }
         p if auth && crate::specialists_routes::ROUTES.contains(&p) => {
             return Some(Native::Specialists)
         }
@@ -529,7 +573,20 @@ pub fn native_for(route: &Route) -> Option<Native> {
         p if auth && crate::connector_routes::ROUTES.contains(&p) => {
             return Some(Native::Connectors)
         }
-        PROVIDERS_LIST | PROVIDER_ONE if auth => return Some(Native::Providers),
+        PROVIDERS_LIST
+        | PROVIDER_ONE
+        | PROVIDERS_DRIVERS
+        | PROVIDERS_STATUS
+        | PROVIDERS_DISCOVER
+        | PROVIDER_SLOTS
+        | PROVIDER_SLOT_ONE
+        | PROVIDER_SLOTS_STATUS
+        | PROVIDER_MODEL_ONE
+        | AI_MACHINES
+            if auth =>
+        {
+            return Some(Native::Providers)
+        }
         p if auth && MCP_CREDENTIALS.contains(&p) => return Some(Native::McpCredentials),
         p if auth && MCP_DIRECTORY.contains(&p) => return Some(Native::McpDirectory),
         "/api/models/autotune/settings" if auth => return Some(Native::AutotuneSettings),
@@ -574,6 +631,7 @@ const ACCOUNT_PREFIXES: &[&str] = &[
 
 fn is_account_path(path: &str) -> bool {
     path == "/api/chat-framing/preferences"
+        || path == server_account::memory_settings::PATH
         || path == server_account::vault_mirror::PATH
         || server_account::features::owns(path)
         || ACCOUNT_PREFIXES.iter().any(|p| {
@@ -621,6 +679,12 @@ fn pattern_matches(pattern: &str, path: &str) -> Option<usize> {
 
 /// The route a request path belongs to: the most specific listed pattern, else (for non-/api
 /// paths) the catch-all. `None` is an unlisted /api path, which Node owns.
+/// Whether HEAD on `path` may be served as GET (sbstndalton/noevia#2398): every route but one
+/// whose GET changes state (noevia-rs#854), where HEAD would spend what GET spends.
+pub fn head_is_get(path: &str) -> bool {
+    !route_for(path).is_some_and(|r| r.get_has_effects)
+}
+
 pub fn route_for(path: &str) -> Option<&'static Route> {
     // The original feature suffix is a namespace, including empty/encoded or
     // slash-containing suffixes; only the public root rejects a trailing slash.
@@ -666,19 +730,28 @@ pub fn dispatch(method: &str, path: &str) -> Option<Native> {
 
 /// [`dispatch`] under the deployment switches that are on.
 pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Native> {
+    if crate::brain_routes::is_pages(path) {
+        // Any suffix, like the storage browse: the handler answers 405 for other methods and 400 for a bad name.
+        return Some(Native::Brain);
+    }
     if let Some(decision) = storage_browse(method, path) {
         return decision;
     }
     let route = route_for(path)?;
     // This owner is exact-path only; the shared matcher tolerates trailing slashes.
     if (route.path == "/api/chat-framing/preferences"
+        || route.path == server_account::memory_settings::PATH
         || route.path == crate::chat_framing_suggest::PATH
         || route.path == crate::chat_turn::PATH
         || route.path == server_account::vault_mirror::PATH
         || route.path == crate::model_manager_scan::PATH
         || route.path == crate::model_downloads_read::PATH
+        || route.path == crate::model_library::PATH
+        || route.path == crate::inference_queue::PATH
         || route.path == crate::preset_read_routes::PATH
         || route.path == crate::reranker_routes::PATH
+        || route.path == crate::quota_hub_routes::PATH
+        || route.path == crate::engine_devices_routes::PATH
         || route.path == crate::tool_approval_routes::LIST)
         && path != route.path
     {
@@ -716,6 +789,21 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
 
 #[cfg(test)]
 mod tests {
+
+    /// noevia-rs#854: HEAD is GET (sbstndalton/noevia#2398) except where GET changes state.
+    #[test]
+    fn head_is_get_except_where_get_has_effects() {
+        let marked: Vec<&str> = ROUTES
+            .iter()
+            .filter(|r| r.get_has_effects)
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(marked, ["/api/mcp-oauth/callback"]);
+        assert!(!head_is_get("/api/mcp-oauth/callback"));
+        for path in ["/api/mcp-oauth/servers", "/api/auth/session", "/about", "/"] {
+            assert!(head_is_get(path), "{path}");
+        }
+    }
     use super::*;
 
     #[test]
@@ -868,6 +956,7 @@ mod tests {
                         || r.path == "/api/admin/web-address/remove" => {}
                 Some(Native::DecisionSettings)
                     if crate::decision_settings_routes::ROUTES.contains(&r.path) => {}
+                Some(Native::AutoRoles) if r.path == crate::auto_roles_routes::DEFAULT_PATH => {}
                 Some(Native::StorageIntegrations) if STORAGE_INTEGRATIONS.contains(&r.path) => {}
                 Some(Native::ProviderTest) if r.path == PROVIDER_TEST => {}
                 Some(Native::ChatgptOAuth) if CHATGPT_OAUTH.contains(&r.path) => {}
@@ -882,6 +971,11 @@ mod tests {
                 Some(Native::AutotuneSettings) if r.path == "/api/models/autotune/settings" => {}
                 Some(Native::ToolboxPicker) if r.path == "/api/toolboxes" => {}
                 Some(Native::ToolboxesPermitted) if r.path == TOOLBOXES_PERMITTED => {}
+                Some(Native::QuotaHub) if r.path == crate::quota_hub_routes::PATH => {}
+                Some(Native::Brain)
+                    if crate::brain_routes::PATHS.contains(&r.path)
+                        || r.path == crate::brain_routes::PAGES_ROUTE => {}
+                Some(Native::EngineDevices) if r.path == crate::engine_devices_routes::PATH => {}
                 Some(_) => assert!(!is_account_path(r.path), "{} is an account path", r.path),
                 other @ None => assert!(
                     other.is_some(),
@@ -1091,9 +1185,17 @@ mod tests {
             ("GET", "/api/profile/sharing"),
             ("PUT", "/api/profile/sharing"),
             ("GET", "/api/account/memory"),
+            ("GET", "/api/memory/settings"),
+            ("PUT", "/api/memory/settings"),
             ("PUT", "/api/account/preferences"),
             ("GET", "/api/admin/users"),
             ("POST", "/api/admin/invitations"),
+            ("GET", "/api/admin/service-tokens"),
+            ("POST", "/api/admin/service-tokens"),
+            (
+                "DELETE",
+                "/api/admin/service-tokens/0123456789abcdef0123456789abcdef",
+            ),
             ("PUT", "/api/admin/users/u1/disabled"),
             ("POST", "/api/admin/users/u1/recovery"),
         ] {
@@ -1560,6 +1662,9 @@ mod tests {
                 (crate::model_maint::LOAD, &["POST"][..]),
                 (crate::model_maint::UNLOAD, &["POST"][..]),
                 (crate::inference_machines::PATH, &[][..]),
+                (crate::autotune_queue_routes::PATH, &["GET"][..]),
+                (crate::autotune_queue_routes::START, &["POST"][..]),
+                (crate::model_routes::PLAN, &["POST"][..]),
                 (crate::preset_read_routes::PATH, &["GET"][..]),
                 (crate::model_sizing::SUGGEST, &["GET"][..]),
                 (crate::model_maint::PRUNE, &["POST"][..]),
@@ -2029,6 +2134,16 @@ mod tests {
             ("GET", "/api/routing-mode/allowed", Native::RoutingMode),
             ("GET", "/api/routing-default", Native::RoutingDefault),
             ("GET", "/api/stats", Native::Stats),
+            ("GET", "/api/admin/quota-hub", Native::QuotaHub),
+            ("GET", "/api/brain/status", Native::Brain),
+            ("GET", "/api/brain/activity", Native::Brain),
+            ("GET", "/api/brain/pages/Garden", Native::Brain),
+            (
+                "GET",
+                "/api/brain/pages/Plants/Tomato%20beds",
+                Native::Brain,
+            ),
+            ("GET", "/api/engine/devices", Native::EngineDevices),
             ("GET", "/api/providers/chatgpt", Native::ChatgptStatus),
             ("GET", "/api/integrations/storage", Native::StorageMetadata),
             ("POST", "/api/providers/test", Native::ProviderTest),

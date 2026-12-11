@@ -13,6 +13,10 @@
 //! refused with [`FENCED_STATUS`] `{fenced: true, error: "missing writeFence"}` ([`missing_answer`]), never run
 //! unfenced. Reads may still come without one ([`open`] of `None`), and this front's own executor
 //! (tool_runner.rs) composes its fence itself.
+//!
+//! noevia#3059: this front lists `rust-write-fence-v1` in `--features` ([`crate::FEATURES`]); the web supervisor
+//! confirms it to core (`NOEVIA_FRONT_WRITE_FENCE=1`), and core delegates a write only to a front so confirmed
+//! (tool-write-fence.cjs `delegate`), because an older front would ignore the lease and run the write.
 
 use js_json::JValue;
 use std::future::Future;

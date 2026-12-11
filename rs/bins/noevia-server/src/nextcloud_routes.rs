@@ -74,11 +74,13 @@ fn storage_of(app: &App, identity: &server_auth::Identity) -> Storage {
 }
 
 /// core `createCredentialOriginCheck`: the operator's declared origins of the one Nextcloud the MCP
-/// server talks to. A credential is forwarded only to one of them.
-fn origin_allowed(origins: &[String], base_url: &str) -> bool {
+/// server talks to. A credential is forwarded only to one of them, and only to an address with a
+/// scheme-host-port origin: an opaque one serializes as `null`, which a listed `null` would
+/// otherwise match (sbstndalton/noevia#2900). The one check for every Nextcloud pass-through.
+pub(crate) fn origin_allowed(origins: &[String], base_url: &str) -> bool {
     url::Url::parse(base_url)
-        .map(|u| u.origin().ascii_serialization())
-        .is_ok_and(|origin| origins.contains(&origin))
+        .map(|u| u.origin())
+        .is_ok_and(|origin| origin.is_tuple() && origins.contains(&origin.ascii_serialization()))
 }
 
 /// #3492: whether the Nextcloud MCP tools can use this account's connection right now (a Nextcloud or WebDAV
@@ -136,7 +138,7 @@ fn nextcloud_view(
                     "disconnected",
                     None,
                     None,
-                    "Connect Nextcloud under Settings → Diary & storage; its tools then use that same connection.".into(),
+                    "Connect your storage in Settings → Integrations → Storage; these tools then use that same connection.".into(),
                 ),
                 Storage::Connected { username, base_url } => {
                     if origin_allowed(&cat.nextcloud_origins, &base_url) {
@@ -147,7 +149,7 @@ fn nextcloud_view(
                             "error",
                             Some(username),
                             Some(base_url),
-                            "Your Nextcloud address is not on this server's allowed list (MCP_NEXTCLOUD_ORIGINS), so noevia will not send your credential to it.".into(),
+                            "Your storage address is not on this server's allowed list for these tools, so noevia will not send your credential to it. Ask your administrator to allow it.".into(),
                         )
                     }
                 }
@@ -321,5 +323,17 @@ mod tests {
             !origin_allowed(&[], "https://cloud.example.test/"),
             "no declared origin, no pass-through"
         );
+        // sbstndalton/noevia#2900: an address without a tuple origin (a non-special scheme, a
+        // `blob:` or `data:` URL) serializes its origin as `null`; a listed `null` never matches it.
+        let listed_null = vec!["null".to_owned(), "https://cloud.example.test".to_owned()];
+        for opaque in [
+            "dav://cloud.example.test/remote.php/dav",
+            "webdav://cloud.example.test/",
+            "data:text/plain,x",
+            "file:///srv/nextcloud",
+        ] {
+            assert!(!origin_allowed(&listed_null, opaque), "{opaque}");
+        }
+        assert!(origin_allowed(&listed_null, "https://cloud.example.test/x"));
     }
 }

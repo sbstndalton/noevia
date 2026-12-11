@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 from agent.config import Config
 from agent.context import ContextAssembler
+from agent.retrieval import SearchUnavailable
 
 DAY = date(2026, 9, 10)
 class Store:
@@ -30,8 +31,15 @@ def build(store, retriever=None, message='How have I been?', **context):
     asm._system_prompt = lambda: 'SYSTEM RULES'
     return asm.build(DAY, message)
 
-@pytest.mark.parametrize('retriever', [None, Retriever(), Retriever(fail=True)])
-def test_no_index_no_matches_and_search_errors_read_recent_files(retriever):
+def test_a_search_error_reads_nothing_instead():
+    """noevia#2979: a failed search refuses the exchange; the direct-file read is not a substitute."""
+    store = Store({'2026-09-09': 'SYNTHETIC ORBIT-629'})
+    with pytest.raises(SearchUnavailable):
+        build(store, Retriever(fail=True))
+    assert store.reads == [DAY]
+
+@pytest.mark.parametrize('retriever', [None, Retriever()])
+def test_no_index_and_no_matches_read_recent_files(retriever):
     store = Store({'2026-09-09': 'SYNTHETIC ORBIT-629', '2026-09-08': 'Older synthetic note'})
     messages = build(store, retriever)
     assert 'SYNTHETIC ORBIT-629' in messages[1]['content']

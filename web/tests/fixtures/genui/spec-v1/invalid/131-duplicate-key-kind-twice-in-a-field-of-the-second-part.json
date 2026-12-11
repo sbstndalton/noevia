@@ -1,0 +1,9 @@
+{
+  "description": "A nested duplicate in the second part of \"nodes\": the key \"kind\" twice in a field. The path counts the list steps. Given as raw JSON text.",
+  "spec_text": "{\"v\":1,\"nodes\":[{\"type\":\"keyvalue\",\"rows\":[{\"key\":\"k\",\"value\":\"v\"}]},{\"type\":\"form\",\"id\":\"f\",\"fields\":[{\"id\":\"a\",\"kind\":\"text\",\"kind\":\"number\",\"label\":\"A\"}]}]}",
+  "expect": {
+    "valid": false,
+    "code": "duplicate_key",
+    "path": "spec.nodes[1].fields[0]"
+  }
+}

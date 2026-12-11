@@ -24,6 +24,13 @@
 //! (completion, failure, cancel, deny, timeout, or panic). Closing revokes the `ncr_` token and cuts every
 //! request in flight.
 //!
+//! noevia#2122, behind the second strict switch [`LOCAL_SWITCH`] (needs [`SWITCH`], else every such start
+//! is refused; off by default): a
+//! start whose Code role is on THIS machine goes through the relay too ([`State::open_local`]). The
+//! harness is given the relay and an `ncr_` token, never the engine's address or key; the relay adds the
+//! key to the one completion route. It must be on before the engine is given a key: with it off, a start
+//! that would hand the sandbox the engine's key is refused (code_routes.rs).
+//!
 //! What it reads of the machines is the front's own: the registry row (machine_service.rs), the account's
 //! roles file, `ready` and `contextTokens` from engine-admission's machine_turn (chat-machines.cjs), and the
 //! on-this-network client (model_stream::net: no redirect, no proxy, the address checked at connect time).
@@ -50,9 +57,13 @@ use std::time::Duration;
 
 /// The switch (read by the front and by core).
 pub const SWITCH: &str = "NOEVIA_RUST_CODE_RELAY";
+/// noevia#2122: this machine's engine through the relay too. Needs [`SWITCH`]; read by the front only.
+pub const LOCAL_SWITCH: &str = "NOEVIA_RUST_CODE_RELAY_LOCAL";
 /// The startup line, printed once when the switch is on.
 pub const STARTUP_LOG: &str =
     "noevia-server: Rust owns the Code engine relay on CODE_ENGINE_RELAY_PORT (NOEVIA_RUST_CODE_RELAY=1)";
+/// The second startup line, printed when [`LOCAL_SWITCH`] is on.
+pub const LOCAL_STARTUP_LOG: &str = "noevia-server: Code on this machine's engine goes through the relay (NOEVIA_RUST_CODE_RELAY_LOCAL=1)";
 /// How long one target read (the registry row and the roles file) may take before it counts as none.
 pub const TARGET_DEADLINE: Duration = Duration::from_secs(5);
 /// The role names a target was found for, kept for the relay's texts ("Code" / "Smart").
@@ -64,6 +75,16 @@ pub fn parse_switch(raw: Option<&str>) -> Result<bool, String> {
         None | Some("") | Some("0") => Ok(false),
         Some("1") => Ok(true),
         Some(_) => Err(format!("{SWITCH} must be unset, 0 or 1")),
+    }
+}
+
+/// The strict reading of [`LOCAL_SWITCH`]. On without [`SWITCH`] it still starts (a rollback of the relay
+/// must not take web down): there is then no relay, and every Code start on this machine is refused.
+pub fn parse_local_switch(raw: Option<&str>) -> Result<bool, String> {
+    match raw {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(format!("{LOCAL_SWITCH} must be unset, 0 or 1")),
     }
 }
 
@@ -97,6 +118,9 @@ pub struct Unsent(pub ConnectWhy);
 /// What the relay needs of the machines, as chat-machines.cjs answers it.
 pub struct FrontMachines {
     client: reqwest::Client,
+    /// For this machine's engine (the operator's own address, which may be any host): no proxy, no
+    /// redirect, so the key goes to that address and nowhere else. `None`: it could not be built.
+    local: Option<reqwest::Client>,
     turns: MachineTurns<NetFetch>,
     /// target key -> the role it was found for.
     roles: Mutex<HashMap<String, String>>,
@@ -118,6 +142,12 @@ impl FrontMachines {
     pub fn with(client: reqwest::Client, fetch: NetFetch) -> FrontMachines {
         FrontMachines {
             client,
+            local: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(LOCAL_CONNECT)
+                .build()
+                .ok(),
             turns: MachineTurns::new(fetch),
             roles: Mutex::new(HashMap::new()),
             service: None,
@@ -244,6 +274,9 @@ impl FrontMachines {
     }
 }
 
+/// How long a connection to this machine's engine may take.
+const LOCAL_CONNECT: Duration = Duration::from_secs(10);
+
 /// The details `role_send` fails with: not on this network, a redirect, no answer in time, anything else.
 pub const ROLE_WHY: [&str; 4] = ["not_on_network", "redirect", "timeout", "other"];
 
@@ -287,28 +320,38 @@ impl Machines for FrontMachines {
     }
 
     async fn fetch(&self, request: Forward) -> Result<MachineAnswer, Unsent> {
-        if !model_stream::net::url_allowed(&request.url) {
-            return Err(Unsent(ConnectWhy::NotOnThisNetwork));
-        }
-        let sent = self
-            .client
+        let client = match &request.local {
+            // A machine: on this network only, and never a key.
+            None => {
+                if !model_stream::net::url_allowed(&request.url) {
+                    return Err(Unsent(ConnectWhy::NotOnThisNetwork));
+                }
+                &self.client
+            }
+            Some(_) => self.local.as_ref().ok_or(Unsent(ConnectWhy::Other))?,
+        };
+        let mut post = client
             .post(&request.url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::ACCEPT, request.accept)
-            .body(request.body)
-            .send()
-            .await
-            .map_err(|e| {
-                Unsent(if model_stream::net::refused_in_chain(&e) {
-                    ConnectWhy::NotOnThisNetwork
-                } else if e.is_redirect() {
-                    ConnectWhy::Redirect
-                } else if e.is_timeout() {
-                    ConnectWhy::Timeout
-                } else {
-                    ConnectWhy::Other
-                })
-            })?;
+            .header(reqwest::header::ACCEPT, request.accept);
+        if let Some(key) = request.local.as_ref().and_then(|l| l.key.as_ref()) {
+            let mut value =
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key.expose()))
+                    .map_err(|_| Unsent(ConnectWhy::Other))?;
+            value.set_sensitive(true);
+            post = post.header(reqwest::header::AUTHORIZATION, value);
+        }
+        let sent = post.body(request.body).send().await.map_err(|e| {
+            Unsent(if model_stream::net::refused_in_chain(&e) {
+                ConnectWhy::NotOnThisNetwork
+            } else if e.is_redirect() {
+                ConnectWhy::Redirect
+            } else if e.is_timeout() {
+                ConnectWhy::Timeout
+            } else {
+                ConnectWhy::Other
+            })
+        })?;
         if sent.status().is_redirection() {
             // `redirect: 'error'`: a redirect is a failed fetch, never followed.
             return Err(Unsent(ConnectWhy::Redirect));
@@ -434,6 +477,21 @@ impl State {
         expect: Option<Option<&str>>,
     ) -> Result<Opened, Refusal> {
         self.relay.open_for(owner, task_id, model, expect).await
+    }
+
+    /// noevia#2122: open the relay for one start on this machine's engine, as the engine facts name
+    /// it (`engine`, `model`, `api_key`, `context_tokens`).
+    pub fn open_local(
+        &self,
+        owner: &str,
+        label: &str,
+        engine: Option<&str>,
+        model: Option<&str>,
+        api_key: Option<&str>,
+        context_tokens: Option<f64>,
+    ) -> Result<Opened, Refusal> {
+        self.relay
+            .open_local(owner, label, engine, model, api_key, context_tokens)
     }
 }
 
@@ -642,6 +700,9 @@ pub async fn boot_with_log(
         return false;
     }
     println!("{STARTUP_LOG}");
+    if app.config.code_relay_local {
+        println!("{LOCAL_STARTUP_LOG}");
+    }
     let target = front_target(Arc::downgrade(app), tokio::runtime::Handle::current());
     match start_with(
         Some(Arc::clone(&app.machines)),
@@ -664,6 +725,68 @@ struct DropClose(Arc<Opened>);
 impl Drop for DropClose {
     fn drop(&mut self) {
         self.0.close();
+    }
+}
+
+/// noevia#2122 (noevia-rs#1039, ported for the monorepo's per-turn machine leases, noevia#3258): the start's
+/// inference gate on THIS machine's engine: the front's own gate, plus the local relay lease the run holds (or
+/// the relay's refusal, which fails the task's job when its run enters the gate). Machine tasks do not use it:
+/// they open one lease per executor turn ([`turn_opener`]). Only built when NOEVIA_RUST_CODE_RELAY_LOCAL=1.
+pub struct RelayGate {
+    pub inner: Arc<dyn code_harness::service::Inference>,
+    opened: Mutex<Option<Result<Opened, Refusal>>>,
+}
+
+impl RelayGate {
+    pub fn new(
+        inner: Arc<dyn code_harness::service::Inference>,
+        opened: Result<Opened, Refusal>,
+    ) -> RelayGate {
+        RelayGate {
+            inner,
+            opened: Mutex::new(Some(opened)),
+        }
+    }
+}
+
+/// The run's lease: the inner gate's lease and the local relay lease, given back together (dropping the
+/// [`Opened`] revokes the relay token).
+struct Held {
+    inner: code_harness::executor::Lease,
+    _opened: Opened,
+}
+
+impl code_harness::executor::Holding for Held {
+    fn on_lost(&mut self, hook: Box<dyn FnOnce() + Send>) {
+        self.inner.on_lost(hook);
+    }
+}
+
+impl code_harness::service::Inference for RelayGate {
+    fn enter(&self) -> Result<code_harness::executor::Lease, code_harness::executor::Fail> {
+        let inner = self.inner.enter()?;
+        let taken = self
+            .opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match taken {
+            Some(Ok(opened)) => Ok(Box::new(Held {
+                inner,
+                _opened: opened,
+            })),
+            Some(Err(r)) => Err(refused(&r)),
+            // One gate, one run: a second entry has no lease (never reached by a direct task).
+            None => Err(refused(&Refusal {
+                code: "machineRelayOff".into(),
+                message:
+                    "The relay lease for this task has already been used. Start the task again."
+                        .into(),
+            })),
+        }
+    }
+    fn paused(&self) -> bool {
+        self.inner.paused()
     }
 }
 
@@ -754,6 +877,21 @@ mod tests {
             assert_eq!(
                 parse_switch(Some(bad)),
                 Err(format!("{SWITCH} must be unset, 0 or 1")),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_local_switch_is_strict_and_off_by_default() {
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(parse_local_switch(off), Ok(false), "{off:?}");
+        }
+        assert_eq!(parse_local_switch(Some("1")), Ok(true));
+        for bad in ["true", "on", " 1", "2", "yes"] {
+            assert_eq!(
+                parse_local_switch(Some(bad)),
+                Err(format!("{LOCAL_SWITCH} must be unset, 0 or 1")),
                 "{bad:?}"
             );
         }

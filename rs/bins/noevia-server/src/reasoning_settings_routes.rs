@@ -206,12 +206,14 @@ async fn get(
         };
         let shared = provider_file(&data_dir.join(server_store::ROOT_PROVIDER_FILE));
         let private = provider_file(&user_dir.join(server_projects::provider_rows::FILE));
-        let Ok(provider) = read::provider(defaults, &shared, &private, &wanted) else {
+        let Ok(provider) = read::provider(defaults, &shared, &private, &wanted, app.config.ai_providers) else {
             return unavailable();
         };
         let effort = read::resolve_effort(project.as_ref(), &global);
+        // A project on Auto holds no manual pick: the model its picker left behind is not read.
         let model = project
             .as_ref()
+            .filter(|p| p.get("routing").as_str() != Some("auto"))
             .map(|p| p.get("model"))
             .filter(|v| v.truthy())
             .cloned()

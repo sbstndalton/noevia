@@ -341,6 +341,7 @@ _kit_bad_values() {
 #   CODE_ENGINE_RELAY_PORT starts Core's Node relay listener whenever NOEVIA_RUST_CODE_RELAY is not 1 (core code-machine.cjs:203
 #   startEngineRelayFromEnv); a port-only state lands on "Node relay ON" instead of today's "no relay". Both keys must flip and roll back
 #   together in one recreate via switch.sh --pair / rollback-switch.sh <K1> <K2> (PB24).
+#   NOEVIA_RUST_CODE_RELAY_LOCAL (noevia#2122) sends Code on this machine through that relay: without it the front refuses those tasks.
 #   NOEVIA_RUST_ADMISSION_AUTHORITY (rs#732, #3295) decides admission on the Rust latch: it is only proven with NOEVIA_RUST_ADMISSION_LATCH=rust
 #   already on (flip the latch first; roll the authority back first).
 #   NOEVIA_RUST_CHAT_FENCE (rs#727 + core#430) moves fence ownership: only with NOEVIA_RUST_TURN_FENCE=1 (web-switches.txt PB23 note).
@@ -348,8 +349,10 @@ kit_switch_requires() {
   printf '%s\n' \
     "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES" \
     "CODE_ENGINE_RELAY_PORT NOEVIA_RUST_CODE_RELAY" \
+    "NOEVIA_RUST_CODE_RELAY_LOCAL NOEVIA_RUST_CODE_RELAY" \
     "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_ADMISSION_LATCH rust" \
-    "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE"
+    "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE" \
+    "NOEVIA_RUST_BUDGET_AUTO NOEVIA_RUST_INFERENCE_BUDGET"
 }
 # Coupled rollback pairs (sbstndalton/noevia#3333): rolling back either key via rollback-switch.sh
 # automatically adds the partner when present in .env or web override so a coupled port-only state
@@ -471,6 +474,19 @@ diary_idle() { local w last age l3 l150
   last=$(grep 'POST /api/storage-backup' <<<"$l150" | tail -1 | cut -d' ' -f1)
   age=999; [ -z "$last" ] || age=$(( $(kit_epoch) - $(date -u -d "$last" +%s) ))
   echo "idle check: diary_writes3m=$w last_backup_post_age=${age}s"; [ "$w" = 0 ] && [ "$age" -ge 10 ] && { [ "$age" -le 80 ] || [ "$age" = 999 ]; }; }
+# kit_diary_copy <backup dir> <diary flips dir>: the directory that holds a Diary stop-backup's plain copy
+# (state-diary/) and its manifests. Before noevia#3586 that is the backup directory itself; since #3586 the backup on
+# the backup disk holds only the encrypted archive and B/ssd-copy.path, which names <diary flips dir>/copies/<same name>
+# on the SSD (the same disk as the live data). Prints the directory, or returns 1 (no copy that rollback can use).
+kit_diary_copy() {
+  local b=$1 df=$2 p
+  if [ -f "$b/manifest-stop.sha" ]; then echo "$b"; return 0; fi
+  [ -f "$b/ssd-copy.path" ] || return 1
+  p=$(head -n 1 "$b/ssd-copy.path")
+  [[ "$p" == "$df/copies/"* && "$p" != *..* && "$p" != *[[:space:]]* ]] && [ -d "$p" ] && [ ! -L "$p" ] || return 1
+  [ "$(basename -- "$p")" = "$(basename -- "$b")" ] && [ -f "$p/manifest-stop.sha" ] || return 1
+  echo "$p"
+}
 # diary_manifest <dir> <out-prefix>: names, types, modes, sizes and sha256 of a Diary data tree (never contents).
 diary_manifest() {
   (cd "$1" && find . -printf '%y %m %s %P\n' | LC_ALL=C sort -k4 >"$2.ls" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum >"$2.sha")
@@ -571,7 +587,7 @@ kit_row_holds() { local k p s js
     kit_code_lines "$1/$p" "$js" | grep -F -- "$s" >/dev/null || return 1
   done <"$2"; return 0; }
 
-# kit_fwr <hook> <web> <list command...> (patch15/16, noevia#3116): up.sh's MS-02 hook empties the web allow-list before every
+# kit_fwr <hook> <web> <list command...> (patch15/16, noevia#3116): up.sh's MODELHOST hook empties the web allow-list before every
 # web recreate and refills it from the running web after (allow-web); an up that fails or is interrupted in between leaves it
 # empty. kit_fwv: the list (<list command>) holds exactly the running web's addresses (none = web not running = not
 # verified). kit_fwr: else the hook's allow-web (bounded), checked again; one line allow_list=verified|reconciled|NOT_RECONCILED.

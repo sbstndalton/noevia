@@ -84,6 +84,11 @@ pub struct Prepared {
     pub manager_enabled: bool,
     /// The local model manager grants the model's lease.
     pub model_lease: bool,
+    /// A provider row's runtime limit and its source text (chat-context.cjs `hostedLimit`: the row's stated
+    /// context, else the hosted default): `runtimeLimit: {tokens, source}`, present only on a turn without the
+    /// local model manager (chat.cjs passes `manager: null` for every row but the default). Absent: the local
+    /// fallback, as before. Core sends it only to a front naming the `providers` capability.
+    pub runtime_limit: Option<(u64, String)>,
     pub chat_id: Option<String>,
     pub context_id: Option<String>,
     pub chat_key: Option<String>,
@@ -111,6 +116,18 @@ pub struct Prepared {
     /// Track R16: the handle core holds a Diary extras preparation's recovery journal under (rust-chat-journal.cjs);
     /// every event the turn sends goes to it, then the turn's end finishes it. `None` for every other turn.
     pub diary_journal: Option<String>,
+    /// #844 PR-B: an external row's or a cloud route's egress facts (`egress`, present only on such a turn, from a
+    /// core that hands one off to a front naming `egress-gate-v1`). A malformed object refuses the frame; a missing
+    /// one on an external or cloud-route turn is refused at the cut (noevia-server chat_provider.rs `plan`), and the
+    /// executor runs a turn only when the frame and the gate it is handed agree ([`crate::native::run_gated`]).
+    pub egress: Option<chat_egress::Frame>,
+    /// Looped Depth: the depth this turn asks of a loop-capable engine (`loopDepth`, present only then; this front's
+    /// own prepare writes it, and only for a local-engine model whose `/props` advertises `loop_adapter`: 2 or more,
+    /// or 1 for an explicit Off to an engine whose live default is on). Absent: the engine request is exactly what it
+    /// was without the feature.
+    pub loop_depth: Option<u8>,
+    /// Looped Depth: the optional `loop_cd_omega` (`loopCdOmega`, 0 to 0.25; only beside `loopDepth`).
+    pub loop_cd_omega: Option<f64>,
 }
 
 /// The project's whole tool selection, as chat.cjs resolves it when the model calls `more_tools`.
@@ -205,6 +222,39 @@ fn skills(v: &JValue) -> Result<Option<Skills>, Unreadable> {
     }
 }
 
+/// The smallest and largest context a provider row may state (providers.cjs `CONTEXT_TOKENS_MIN`/`_MAX`).
+const RUNTIME_LIMIT_MIN: f64 = 2_048.0;
+const RUNTIME_LIMIT_MAX: f64 = 2_000_000.0;
+
+/// `runtimeLimit`: absent, or `{tokens, source}` with a whole number of tokens in [2048, 2e6] and a text
+/// source; anything else refuses the frame (never read as the fallback). It never comes with the manager on.
+fn runtime_limit(v: &JValue, manager_enabled: bool) -> Result<Option<(u64, String)>, Unreadable> {
+    let bad = || Unreadable("prepared.runtimeLimit is not a limit".into());
+    match v {
+        JValue::Undefined => Ok(None),
+        JValue::Obj(_) => {
+            if manager_enabled {
+                return Err(Unreadable(
+                    "prepared.runtimeLimit comes with managerEnabled".into(),
+                ));
+            }
+            let n = v.get("tokens").as_num().ok_or_else(bad)?;
+            if !(n.is_finite()
+                && n.fract() == 0.0
+                && (RUNTIME_LIMIT_MIN..=RUNTIME_LIMIT_MAX).contains(&n))
+            {
+                return Err(bad());
+            }
+            let source = v.get("source").as_str().ok_or_else(bad)?;
+            // Whole and in [2048, 2e6]: exact as an integer.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let tokens = n as u64;
+            Ok(Some((tokens, source.to_string())))
+        }
+        _ => Err(bad()),
+    }
+}
+
 fn flag(v: &JValue, key: &str) -> bool {
     v.get(key) == &JValue::Bool(true)
 }
@@ -251,6 +301,51 @@ fn widen(v: &JValue) -> Result<Option<Widen>, Unreadable> {
                 .collect::<Result<_, _>>()?,
         })),
         _ => Err(Unreadable("prepared.widen is not an object".into())),
+    }
+}
+
+/// The keys of `egress`: exactly what core's `egressFacts` (rust-chat-native.cjs) sends (#922 F4).
+const EGRESS_KEYS: [&str; 5] = [
+    "routeCloud",
+    "hybridUngranted",
+    "privateStripped",
+    "privateTools",
+    "publicTools",
+];
+
+/// `egress`: absent, or `{routeCloud, hybridUngranted, privateStripped, privateTools, publicTools}` with booleans and
+/// name lists exactly and no other key; anything else refuses the frame (P02: never read as "no egress").
+/// `hybridUngranted` only on a cloud route.
+fn egress(v: &JValue) -> Result<Option<chat_egress::Frame>, Unreadable> {
+    let bad = |what: &str| Unreadable(format!("prepared.egress.{what} is not readable"));
+    let boolean = |key: &str| match v.get(key) {
+        JValue::Bool(b) => Ok(*b),
+        _ => Err(bad(key)),
+    };
+    match v {
+        JValue::Undefined => Ok(None),
+        JValue::Obj(items) => {
+            if items
+                .iter()
+                .any(|(k, _)| !EGRESS_KEYS.contains(&k.as_str()))
+            {
+                return Err(Unreadable(
+                    "prepared.egress holds a key core does not send".into(),
+                ));
+            }
+            let frame = chat_egress::Frame {
+                route_cloud: boolean("routeCloud")?,
+                hybrid_ungranted: boolean("hybridUngranted")?,
+                private_stripped: boolean("privateStripped")?,
+                private_tools: names(v, "privateTools").map_err(|_| bad("privateTools"))?,
+                public_tools: names(v, "publicTools").map_err(|_| bad("publicTools"))?,
+            };
+            if frame.hybrid_ungranted && !frame.route_cloud {
+                return Err(bad("hybridUngranted"));
+            }
+            Ok(Some(frame))
+        }
+        _ => Err(Unreadable("prepared.egress is not an object".into())),
     }
 }
 
@@ -336,6 +431,7 @@ impl Prepared {
             template_gate: flag(frame, "templateGate"),
             manager_enabled: flag(frame, "managerEnabled"),
             model_lease: flag(frame, "modelLease"),
+            runtime_limit: runtime_limit(frame.get("runtimeLimit"), flag(frame, "managerEnabled"))?,
             chat_id: id_text(chat, "id")?,
             context_id: id_text(chat, "contextId")?,
             chat_key: id_text(chat, "key")?,
@@ -390,7 +486,35 @@ impl Prepared {
                     ))
                 }
             },
+            egress: egress(frame.get("egress"))?,
+            loop_depth: match frame.get("loopDepth") {
+                JValue::Undefined => None,
+                JValue::Num(n) if n.fract() == 0.0 && (1.0..=16.0).contains(n) =>
+                {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    Some(*n as u8)
+                }
+                _ => {
+                    return Err(Unreadable(
+                        "prepared.loopDepth is not a depth from 1 to 16".into(),
+                    ))
+                }
+            },
+            loop_cd_omega: match frame.get("loopCdOmega") {
+                JValue::Undefined => None,
+                JValue::Num(n) if n.is_finite() && (0.0..=0.25).contains(n) => Some(*n),
+                _ => {
+                    return Err(Unreadable(
+                        "prepared.loopCdOmega is not a number from 0 to 0.25".into(),
+                    ))
+                }
+            },
         };
+        if prepared.loop_cd_omega.is_some() && prepared.loop_depth.is_none_or(|d| d < 2) {
+            return Err(Unreadable(
+                "prepared.loopCdOmega comes without a loopDepth above 1".into(),
+            ));
+        }
         // chat.cjs never forces or prefetches a write (`forcedTool` is an offered read): a frame naming one, or the
         // once-only page save, is refused rather than run without its card (R15 review).
         if let Some(tool) = &prepared.gate_tool {
@@ -399,5 +523,66 @@ impl Prepared {
             }
         }
         Ok(prepared)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn frame(extra: &str, manager: bool) -> JValue {
+        js_json::parse(&format!(
+            r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA","localEngine":false,"capabilities":null}},
+"upstreamUrl":"https://qa.example/v1/chat/completions","limitScope":"qa","messages":[],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":{manager},"modelLease":false,
+"chat":{{"id":"qa-chat","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"qa-chat","firstMessage":"QA","enabled":false}}}},
+"turn":{{"message":"QA","streamIdleMs":0}}{extra}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_runtime_limit_is_a_hosted_limit_or_absent() {
+        assert_eq!(
+            Prepared::read(&frame("", false)).unwrap().runtime_limit,
+            None
+        );
+        for (tokens, source) in [
+            (2048, "Provider setting"),
+            (32_768, "Default for hosted providers"),
+            (2_000_000, "x"),
+        ] {
+            let f = frame(
+                &format!(r#","runtimeLimit":{{"tokens":{tokens},"source":"{source}"}}"#),
+                false,
+            );
+            assert_eq!(
+                Prepared::read(&f).unwrap().runtime_limit,
+                Some((tokens, source.to_string()))
+            );
+        }
+        for bad in [
+            r#"null"#,
+            r#"32768"#,
+            r#"{"tokens":2047,"source":"x"}"#,
+            r#"{"tokens":2000001,"source":"x"}"#,
+            r#"{"tokens":4096.5,"source":"x"}"#,
+            r#"{"tokens":"4096","source":"x"}"#,
+            r#"{"tokens":4096}"#,
+            r#"{"tokens":4096,"source":1}"#,
+        ] {
+            let f = frame(&format!(r#","runtimeLimit":{bad}"#), false);
+            assert!(Prepared::read(&f).is_err(), "{bad}");
+        }
+        // The hosted limit is the no-manager branch only: with the manager on, the frame is refused.
+        let f = frame(r#","runtimeLimit":{"tokens":4096,"source":"x"}"#, true);
+        assert!(Prepared::read(&f).is_err());
+        assert_eq!(
+            Prepared::read(&frame("", true)).unwrap().runtime_limit,
+            None
+        );
     }
 }

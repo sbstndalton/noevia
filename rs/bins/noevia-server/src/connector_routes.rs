@@ -143,6 +143,19 @@ pub(crate) async fn view(app: &Arc<App>, user: &str, admin: bool) -> Result<JVal
             }
             _ => JValue::Null,
         }
+    } else if admin {
+        // An ownerless or unreadable backup slot is no administrator's Drive (#2623), so without
+        // this the page would show plain "Not connected" and Connect would make a personal Drive
+        // (#867). Administrators only: a member's request never reads the slot or its key file.
+        let notice = drive.backup_notice();
+        if notice.any() {
+            JValue::obj([
+                ("unclaimed", JValue::Bool(notice.unclaimed)),
+                ("unreadable", JValue::Bool(notice.unreadable)),
+            ])
+        } else {
+            JValue::Null
+        }
     } else {
         JValue::Null
     };
@@ -384,7 +397,7 @@ pub async fn serve(
             }
             DISCONNECT => {
                 let slot = drive.slot_for(&user, admin)?;
-                drive.disconnect(slot).await?;
+                drive.disconnect(slot, Some(&user)).await?;
             }
             POLICY => {
                 let body = read_object(body).await.map_err(Stop::Reply)?;
@@ -397,7 +410,9 @@ pub async fn serve(
                     .map_err(|_| Fail::new(POLICY_UNSAVED, 502))??;
             }
             _ => {
-                if drive.slot_for(&user, admin)? != Slot::Backup {
+                // A pending sign-in gives its administrator the slot, not the saved connection's settings (#804).
+                if drive.slot_for(&user, admin)? != Slot::Backup || !drive.may_manage_backup(&user)
+                {
                     return Err(Fail::new(
                         "Only the administrator whose Drive holds the backups can change this.",
                         403,
@@ -628,7 +643,10 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
                 Err(e) => return internal_fail(&e),
             };
             let rejected = body.get("rejected").as_str().map(str::to_owned);
-            match drive.token(&slot, rejected.as_deref()).await {
+            match drive
+                .token_for_user(&user, &slot, rejected.as_deref())
+                .await
+            {
                 Ok((token, until, generation)) => internal(
                     200,
                     &JValue::obj([
@@ -649,7 +667,7 @@ pub async fn internal_op(app: Option<Arc<App>>, op: &str, raw: &[u8]) -> Respons
             internal(200, &JValue::obj([("dropped", JValue::Bool(dropped))]))
         }
         "disconnect" => match drive.slot_for(&user, admin) {
-            Ok(slot) => match drive.disconnect(slot).await {
+            Ok(slot) => match drive.disconnect(slot, Some(&user)).await {
                 Ok(st) => internal(
                     200,
                     &JValue::obj([("ok", JValue::Bool(true)), ("state", s(st.state))]),

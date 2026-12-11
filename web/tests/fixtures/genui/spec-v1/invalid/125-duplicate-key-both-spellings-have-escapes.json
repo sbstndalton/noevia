@@ -1,0 +1,9 @@
+{
+  "description": "The same key twice, where both are written with different JSON escapes (\"\\u0074itle\" and \"ti\\u0074le\" are both \"title\"). Given as raw JSON text.",
+  "spec_text": "{\"v\":1,\"root\":{\"type\":\"keyvalue\",\"\\u0074itle\":\"a\",\"ti\\u0074le\":\"b\",\"rows\":[{\"key\":\"k\",\"value\":\"v\"}]}}",
+  "expect": {
+    "valid": false,
+    "code": "duplicate_key",
+    "path": "spec.root"
+  }
+}

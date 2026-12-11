@@ -7,13 +7,6 @@ const { catalogue, LOCALES } = require('./i18n-catalogue.cjs');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '../..', f), 'utf8');
 
-test('noevia#2326 the link and the punctuation after it share one no-wrap span', () => {
-  const view = read('src/components/ChatView.tsx');
-  assert.match(view, /const closing = part\.match\(\/\^\\S\*\/\)\?\.\[0\] \?\? '';/);
-  assert.match(view, /<span key="settings" className="conn-banner-tail"><button className="conn-banner-link"[^>]*>\{t\('chat\.offline\.settings'\)\}<\/button>\{closing\}<\/span>/);
-  assert.match(read('src/styles/overlays.css'), /\.conn-banner-tail \{ white-space: nowrap; \}/);
-});
-
 test('noevia#2326 in every locale only the closing punctuation is held to the link, never a clause', () => {
   for (const locale of LOCALES) {
     const sentence = catalogue(locale)['chat.offline.check'];

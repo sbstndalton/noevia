@@ -142,6 +142,9 @@ struct Live {
     cancel_attempted: Arc<std::sync::atomic::AtomicBool>,
     /// The job's task, to stop it at once ([`Research::abort_jobs`]).
     task: Option<tokio::task::AbortHandle>,
+    /// noevia#2222: the job's finished report `(id, run, result)`, from the moment the job has one until its
+    /// terminal write, so a task that dies in between still has it journalled by its abandon.
+    report: Option<(String, String, Value)>,
 }
 
 #[derive(Default)]
@@ -196,6 +199,23 @@ impl Research {
         match self.state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
+        }
+    }
+
+    /// noevia#2222: keeps a live job's finished report until its terminal write.
+    fn keep_report(&self, id: &str, report: (String, String, Value)) {
+        if let Some(live) = self.state().live.get_mut(id) {
+            live.report = Some(report);
+        }
+    }
+
+    /// A job whose task ended in a `JoinError` leaves `live`; its abandon journals the finished report it kept.
+    fn died(&self, id: &str, user: String, request: String) -> Abandon {
+        let report = self.state().live.remove(id).and_then(|live| live.report);
+        Abandon {
+            user,
+            request,
+            report,
         }
     }
 
@@ -554,9 +574,32 @@ impl Account {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        // #3505: a Smart model that is gone is replaced by the model a chat turn would use.
+        let smart = match smart {
+            Some(saved) => Some(self.served_smart(&roles, saved).await),
+            None => None,
+        };
         smart
             .or_else(|| project_model.map(str::to_owned))
             .or_else(|| last_loaded.map(str::to_owned))
+    }
+
+    /// The Smart role's model when the local engine serves it, else the served chat model the Automatic
+    /// roles fall back to (#3505); `saved` when the engine's catalogue is not known or nothing can stand in.
+    async fn served_smart(&self, roles: &JValue, saved: String) -> String {
+        let Some(cat) = crate::chat_prepare_native::served_catalogue_and_loaded(&self.app).await
+        else {
+            return saved;
+        };
+        let cat = cat.as_jvalue();
+        match crate::chat_prepare_native::substitute_gone_roles(&self.app, roles, &cat).await {
+            Ok(crate::chat_prepare_native::Substitution::Roles { roles, .. }) => roles
+                .get("smart")
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map_or(saved, str::to_owned),
+            _ => saved,
+        }
     }
 
     /// core inference-machines.cjs `chatTarget('smart')`, from the row Node owns. Unreadable: this machine.
@@ -614,8 +657,9 @@ impl Account {
         }
     }
 
-    /// core's `available()`: the reason research cannot run, or `None`.
-    async fn unavailable(&self) -> Option<String> {
+    /// core's `available()`: the reason research cannot run, or `None`. `project_model` is the
+    /// project's own model, which its steps run with when there is no Smart role (#2220).
+    async fn unavailable(&self, project_model: Option<&str>) -> Option<String> {
         let (tools, last_loaded) = self.node_facts().await;
         if tools.is_some() {
             return tools;
@@ -624,7 +668,7 @@ impl Account {
             return None;
         }
         if self
-            .local_model(None, last_loaded.as_deref())
+            .local_model(project_model, last_loaded.as_deref())
             .await
             .is_none()
         {
@@ -1101,11 +1145,11 @@ fn file_env_fail(f: &files::Failure) -> Fail {
 
 impl Account {
     /// Runs `f` with the report writer's environment, on the blocking pool, with the toolbox catalogue
-    /// from `catalogue` (track R14 step 4, NOEVIA_RUST_PROJECT_CATALOGUE: settled once per save for a
-    /// report write, [`crate::project_catalogue::Source::unread`] for a target lookup).
+    /// from `catalogue` (track R14 step 4, project_catalogue.rs: settled once per save for a report
+    /// write, `None` for a target lookup).
     async fn with_files<T: Send + 'static>(
         &self,
-        catalogue: &crate::project_catalogue::Source,
+        catalogue: &Option<server_projects::lifecycle::Catalogue>,
         f: impl FnOnce(&files::Env<'_>) -> Result<T, files::Failure> + Send + 'static,
     ) -> Result<T, files::Failure> {
         let (app, authn, data_dir, user) = (
@@ -1114,7 +1158,7 @@ impl Account {
             self.data_dir.clone(),
             self.user.clone(),
         );
-        let catalogue_source = catalogue.clone();
+        let catalogue = catalogue.clone();
         let done = tokio::task::spawn_blocking(move || {
             let Some(engine) = app.extraction.clone() else {
                 return Err(files::Failure {
@@ -1130,7 +1174,6 @@ impl Account {
                 now_ms: crate::identity::now_ms(),
             };
             let limits = server_projects::extract::Limits::from_env();
-            let catalogue = catalogue_source.read(&data_dir);
             let root = server_projects::lifecycle::project_root_folder();
             crate::source_job_routes::with_storage(&app, &authn, |storage| {
                 f(&files::Env {
@@ -1174,14 +1217,11 @@ impl Account {
             research: Arc::clone(self.research()),
             id: id.to_owned(),
         };
-        // Track R14 step 4: the toolbox catalogue the report writes take (NOEVIA_RUST_PROJECT_CATALOGUE;
-        // unset = core's published file, read at each write as before), settled once and before any
-        // file intent is recorded: a native one not ready yet is waited for as a create waits.
-        let catalogue = crate::project_catalogue::Source::waiting(
-            &self.app,
-            std::time::Duration::from_secs(10),
-        )
-        .await;
+        // Track R14 step 4: the toolbox catalogue the report writes take (project_catalogue.rs),
+        // settled once and before any file intent is recorded: one not ready yet is waited for as a
+        // create waits.
+        let catalogue =
+            crate::project_catalogue::waiting(&self.app, std::time::Duration::from_secs(10)).await;
         let Some(mut job) = self.read_job(project, id).await? else {
             return Err(fail(410, "The project was deleted while this research was running; the report could not be saved."));
         };
@@ -1219,9 +1259,7 @@ impl Account {
                 };
                 let (p, n) = (project.to_owned(), name.clone());
                 let target = self
-                    .with_files(&crate::project_catalogue::Source::unread(), move |env| {
-                        files::target(env, &p, &n)
-                    })
+                    .with_files(&None, move |env| files::target(env, &p, &n))
                     .await
                     .map_err(|f| file_env_fail(&f))?;
                 if Some(target.as_str()) != pending.get("target").and_then(Value::as_str) {
@@ -1305,9 +1343,7 @@ impl Account {
             let (hash, bytes) = (file.hash(), file.bytes());
             let (p, n) = (project.to_owned(), file.name.clone());
             let target = self
-                .with_files(&crate::project_catalogue::Source::unread(), move |env| {
-                    files::target(env, &p, &n)
-                })
+                .with_files(&None, move |env| files::target(env, &p, &n))
                 .await
                 .map_err(|f| file_env_fail(&f))?;
             let (p, i, r, n, h, t) = (
@@ -1438,6 +1474,10 @@ impl Account {
         let error: Option<String> = error.map(|e| e.chars().take(500).collect());
         let durable = result.clone().unwrap_or(Value::Null);
         let keep_report = report::has_report(&durable);
+        if keep_report {
+            self.research()
+                .keep_report(&id, (id.clone(), run.clone(), durable.clone()));
+        }
         let (i, r, d, e) = (id.clone(), run.clone(), durable.clone(), error.clone());
         let finished = self
             .store(move |ctx, o| {
@@ -1461,17 +1501,14 @@ impl Account {
 
     /// A job task that ends in a panic (or is aborted) never reaches its own last lines, which free the slot and write
     /// the terminal row. Node's async function caught everything; this task is the same safety net: on a `JoinError`
-    /// the job leaves `live` and its request is queued to be abandoned, so the row does not stay `running`.
+    /// the job leaves `live` and its request is queued to be abandoned, so the row does not stay `running`; a report
+    /// the job had finished is journalled with it (noevia#2222).
     fn watch(&self, task: tokio::task::JoinHandle<()>, id: String, request: String) {
         let account = self.clone();
         tokio::spawn(async move {
             if task.await.is_err() {
-                account.research().state().live.remove(&id);
-                account.queue_abandon(Abandon {
-                    user: account.user.clone(),
-                    request,
-                    report: None,
-                });
+                let abandon = account.research().died(&id, account.user.clone(), request);
+                account.queue_abandon(abandon);
             }
         });
     }
@@ -1625,6 +1662,7 @@ impl Account {
                 run: run.clone(),
                 cancel_attempted: Arc::clone(&cancel_attempted),
                 task: None,
+                report: None,
             },
         );
         // Everything from here on is the job's own task: a client that leaves cannot strand it.
@@ -1752,12 +1790,9 @@ fn note_waiting_documents(result: &mut Value, count: usize) {
     *markdown = Value::String(annotated);
 }
 
+/// The project's manual pick; none on Auto, whose picker leaves the old model stored.
 fn project_model_of(project: &JValue) -> Option<String> {
-    project
-        .get("model")
-        .as_str()
-        .filter(|m| !m.is_empty())
-        .map(str::to_owned)
+    server_projects::config::manual_model(project).map(str::to_owned)
 }
 
 fn feature_on(app: &App, env: Option<bool>) -> bool {
@@ -1858,7 +1893,10 @@ pub async fn serve(
             Shape::PlanAction => Ok(not_allowed()),
             Shape::Plan if !is_post => Ok(not_allowed()),
             Shape::Plan => {
-                if let Some(reason) = account.unavailable().await {
+                if let Some(reason) = account
+                    .unavailable(project_model_of(&project).as_deref())
+                    .await
+                {
                     return Err(fail(409, reason));
                 }
                 let parsed = read_json(body).await?;
@@ -1892,7 +1930,9 @@ pub async fn serve(
             }
             Shape::List if method == Method::GET => {
                 account.recovered().await?;
-                let reason = account.unavailable().await;
+                let reason = account
+                    .unavailable(project_model_of(&project).as_deref())
+                    .await;
                 let (p, u) = (project_id.clone(), account.user.clone());
                 let list = account.store(move |ctx, _| jobs::list(ctx, &u, &p)).await?;
                 let mut views = Vec::new();
@@ -1922,7 +1962,10 @@ pub async fn serve(
             }
             Shape::List if !is_post => Ok(not_allowed()),
             Shape::List => {
-                if let Some(reason) = account.unavailable().await {
+                if let Some(reason) = account
+                    .unavailable(project_model_of(&project).as_deref())
+                    .await
+                {
                     return Err(fail(409, reason));
                 }
                 let parsed = read_json(body).await?;
@@ -2013,6 +2056,35 @@ mod tests {
         assert_eq!(parse("/api/projects/p/researches"), None);
         assert_eq!(parse("/api/projects//research"), None);
         assert_eq!(parse("/api/other/p/research"), None);
+    }
+
+    /// noevia#2222: a job task that dies (a `JoinError`) after its report was finished, before the terminal
+    /// write, hands that report to its abandon, which journals it for the retry; one that died before
+    /// having a report abandons with none.
+    #[test]
+    fn a_job_that_dies_after_its_report_abandons_with_the_report() {
+        let research = Research::new(Settings::default()).unwrap();
+        let live = || Live {
+            cancel: Cancel::new(),
+            run: "qa-run".into(),
+            cancel_attempted: Arc::default(),
+            task: None,
+            report: None,
+        };
+        research.state().live.insert("qa-job".into(), live());
+        research.state().live.insert("qa-early".into(), live());
+        let report = json!({ "markdown": "# QA synthetic report" });
+        research.keep_report("qa-job", ("qa-job".into(), "qa-run".into(), report.clone()));
+        let abandon = research.died("qa-job", "qa-user".into(), "qa-request".into());
+        assert_eq!(abandon.user, "qa-user");
+        assert_eq!(abandon.request, "qa-request");
+        assert_eq!(
+            abandon.report,
+            Some(("qa-job".into(), "qa-run".into(), report))
+        );
+        let early = research.died("qa-early", "qa-user".into(), "qa-request-2".into());
+        assert_eq!(early.report, None);
+        assert!(research.state().live.is_empty());
     }
 
     #[test]

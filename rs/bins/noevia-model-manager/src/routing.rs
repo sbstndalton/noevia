@@ -75,6 +75,16 @@ const ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/v1/embedding-service"),
     ("GET", "/api/v1/idle-unload"),
     ("PUT", "/api/v1/idle-unload"),
+    // noevia-rs#862: the web front's models.ini write fence (native only).
+    ("POST", "/api/v1/models-ini/fence"),
+    // The card fetch, the machine and the scripted placement (native only).
+    ("GET", "/api/v1/card"),
+    ("GET", "/api/v1/hardware"),
+    ("POST", "/api/v1/plan"),
+    ("GET", "/api/v1/setups"),
+    ("GET", "/api/v1/setups/{section}/card"),
+    // Engine Live (native only).
+    ("GET", "/api/v1/devices"),
 ];
 fn matches(pattern: &str, path: &str) -> Option<String> {
     // Python regex '$' also matches before one final newline. A final dynamic
@@ -192,7 +202,10 @@ pub(crate) fn framework(
 }
 pub fn router(state: Arc<StateData>) -> Result<Router, &'static str> {
     validate_owners(&state)?;
-    Ok(crate::router(state).layer(Extension(Enabled)))
+    let devices = std::sync::Arc::new(crate::devices::Devices::new(Default::default()));
+    Ok(crate::router(state)
+        .layer(Extension(Enabled))
+        .layer(Extension(devices)))
 }
 #[cfg(test)]
 mod tests;

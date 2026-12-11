@@ -1,0 +1,27 @@
+import type { CodeApproval, CodeAction, CodeTask } from '../../shared/code/api';
+import '../i18n/projects';
+import { t } from '../i18n';
+
+// C27: a coding task started from a chat ("Task" mode). Plain wording for the card; pure so it is tested without a page.
+
+export const taskStatus = (s: CodeTask['status'] | 'unreadable'): string => t(`projects.task.status.${s}` as const);
+
+/** What each kind of permission the task asks for means, in the words classic's approval card uses. */
+export const KNOWN_ACTIONS: ReadonlySet<string> = new Set(['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push', 'open_browser', 'external_account', 'none', 'review_change', 'approve_plan']);
+export const actionLabel = (a: CodeAction): string => t(`projects.action.${a}` as const);
+
+/** Classic's rule: a delete, a push and a plan are asked every time, so there is no "allow for this task". */
+export const hasStandingAnswer = (a: Pick<CodeApproval, 'action'>): boolean => a.action !== 'delete' && a.action !== 'git_push' && a.action !== 'approve_plan' && a.action !== 'review_change';
+
+/** The server's own word that the task made no commits (so there is nothing to accept). */
+export function isNoChange(approval: CodeApproval): boolean {
+  if (approval.review?.code) return approval.review.code === 'no_change';
+  const args = (approval.arguments && typeof approval.arguments === 'object' ? approval.arguments : {}) as { baseSha?: unknown; headSha?: unknown };
+  return typeof args.baseSha === 'string' && args.baseSha !== '' && args.baseSha === args.headSha;
+}
+
+export { startFailureText } from './task-start-failure';
+
+export const readFailed = (): string => t('projects.task.readFailed');
+export const decisionFailed = (): string => t('projects.code.decisionFailed');
+export const cancelFailed = (): string => t('projects.task.cancelFailed');

@@ -27,14 +27,6 @@ test('#1503 the English copy that names a section says "and" too', () => {
   assert.equal(en['mm.title'], 'Models and routing');
 });
 
-test('#1503 the Settings menu labels in code match the catalogue wording in English', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/SettingsShell.tsx'), 'utf8');
-  const labels = [...src.matchAll(/\['[a-z]+', '([^']+)'/g)].map((m) => m[1]);
-  assert.ok(labels.length >= 15);
-  for (const label of labels) assert.doesNotMatch(label, /&/, label);
-  assert.match(src, /'Account and connections'/);
-});
-
 test('#1503 the advanced style count reads "customised" in British English and "customized" in American', () => {
   assert.equal(catalogue('en-GB')['style.advancedSet'], '{count} customised');
   assert.equal(catalogue('en-US')['style.advancedSet'], '{count} customized');

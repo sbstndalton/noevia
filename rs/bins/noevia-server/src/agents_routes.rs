@@ -18,7 +18,7 @@
 //! `POST /api/agents/runs/{id}/cancel|archive`, `GET|PUT /api/agents/settings`,
 //! `POST /api/agents/stop`, `GET /api/agents/audit?before=&limit=`,
 //! `GET|PUT /api/admin/agents`, `POST /api/admin/agents/stop`.
-use crate::agents_runner::{Service, BRIEF_CHANNEL, BRIEF_STEPS};
+use crate::agents_runner::{Service, BRIEF_STEPS};
 use crate::{identity, reply, App};
 use axum::{
     body::Body,
@@ -440,23 +440,16 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             "bad_kind",
         )));
     }
-    let now = identity::now_ms();
     let s = Arc::clone(&svc);
     let u = user.clone();
-    let made = blocking(move || {
-        s.store
-            .create_run(&u, "brief", "manual", BRIEF_CHANNEL, "Daily brief", now)
-    })
-    .await?;
+    let made = blocking(move || s.create(&u, "Daily brief")).await?;
     match made {
-        Ok(id) => {
-            svc.spawn(user, id.clone());
-            Ok(reply::json(
-                StatusCode::ACCEPTED,
-                &json!({"runId": id}),
-                true,
-            ))
-        }
+        Ok(id) => Ok(reply::json(
+            StatusCode::ACCEPTED,
+            &json!({"runId": id}),
+            true,
+        )),
+        Err(server_agents::Refusal::NotAllowed) => Err(Box::new(not_found())),
         Err(r) => Ok(reply::json(
             StatusCode::CONFLICT,
             &json!({"error": refusal_text(r), "code": r.code()}),
@@ -470,6 +463,7 @@ fn refusal_text(r: server_agents::Refusal) -> &'static str {
         server_agents::Refusal::Paused => "Agents are paused.",
         server_agents::Refusal::Busy => "Another agent run is in progress.",
         server_agents::Refusal::Cap => "The agents' token budget for today is used up.",
+        server_agents::Refusal::NotAllowed => "not found",
     }
 }
 
@@ -678,17 +672,18 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
     };
     let now = identity::now_ms();
     let done = blocking(move || {
-        let mut a: Admin = svc.store.admin()?;
-        if let Some(e) = enabled {
-            a.enabled = e;
-        }
-        if let Some(c) = cap {
-            a.global_token_cap = c;
-        }
-        if let Some(u) = users {
-            a.allowed_users = u;
-        }
-        svc.store.put_admin(&a)?;
+        // One transaction: a stop that lands meanwhile is never overwritten with a stale copy.
+        let a: Admin = svc.store.update_admin(|a| {
+            if let Some(e) = enabled {
+                a.enabled = e;
+            }
+            if let Some(c) = cap {
+                a.global_token_cap = c;
+            }
+            if let Some(u) = users {
+                a.allowed_users = u;
+            }
+        })?;
         svc.store.audit(
             &admin,
             now,

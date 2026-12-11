@@ -1,0 +1,9 @@
+{
+  "description": "The card must be a JSON object.",
+  "spec": null,
+  "expect": {
+    "valid": false,
+    "code": "not_object",
+    "path": "spec"
+  }
+}

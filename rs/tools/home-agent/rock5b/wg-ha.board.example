@@ -1,0 +1,11 @@
+# On the board: /etc/wireguard/wg-ha.conf (root, mode 600). Then: systemctl enable --now wg-quick@wg-ha
+# Make the key:  wg genkey | tee board.key | wg pubkey > board.pub
+[Interface]
+PrivateKey = BOARD_PRIVATE_KEY
+Address = 10.77.0.2/32
+
+[Peer]
+PublicKey = MS02_PUBLIC_KEY
+Endpoint = MS02_LAN_ADDRESS:51820
+AllowedIPs = 10.77.0.1/32
+PersistentKeepalive = 25

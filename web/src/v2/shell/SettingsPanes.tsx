@@ -1,90 +1,100 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { LogOut } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
+import { Row, Section, Choice } from './settings-ui';
+import { ConnectorsSection } from './ConnectorsSection';
+import { StorageSection } from './StorageSection';
+import { AutoRolesEditor } from './AutoRolesEditor';
+import { useShell } from './shell-context';
+import '../i18n/engine';
 import {
-  apiFetch, disconnectChatGpt, fetchAutoRoles, fetchChatGptStatus, fetchFramingPreferences, fetchInstalledModels, fetchProfile, fetchProviders,
-  fetchReasoningSettings, fetchRoutingDefault, fetchRoutingMode, fetchStorage, fetchVaultMirrorPreferences, putRoutingDefault, revokeSession,
+  apiFetch, fetchFramingPreferences, fetchInstalledModels, fetchProfile, fetchProviders,
+  fetchReasoningSettings, fetchRoutingDefault, fetchRoutingMode, fetchVaultMirrorPreferences, putRoutingDefault, revokeSession,
   removePasskey, saveFramingPreferences, saveRoutingMode, saveVaultMirrorPreferences, updateFeatures, updateProfile,
-  type FramingPreferences, type PasskeyInfo, type RoutingModeSettings, type SessionInfo, type StorageConnection,
-} from '../../api';
-import { invalidateReasoningSettings } from '../../model-reads';
-import { modelDisplayName } from '../../model-display-name';
-import type { ChatGptStatus, InstalledModel, Provider } from '../../types';
-import { useSession } from '../data/session';
-import { NOTIFICATION_EVENTS, savePreferences, useAccountPreferences, type NotificationEvent } from '../../user-preferences';
-import { notificationsEnabled, setNotificationsEnabled } from '../../components/notifications/notify';
+  type FramingPreferences, type PasskeyInfo, type RoutingModeSettings, type SessionInfo,
+} from '../../shared/api';
+import { invalidateReasoningSettings } from '../../shared/model-reads';
+import { modelDisplayName } from '../../shared/model-display-name';
+import type { InstalledModel, Provider } from '../../shared/types';
+import { SessionContext, useSession } from '../data/session';
+import { useChatGptAccountModels } from '../data/chatgpt-models';
+import { addPasskey } from '../data/passkeys';
+import { cleanPasskeyName, currentPasskeySupport, defaultPasskeyName, passkeyIpNote, PASSKEY_NAME_MAX } from '../lib/get-in-model';
+import { useUnfinishedSetting } from '../lib/unfinished';
+import { LOCALE_OPTIONS, NOTIFICATION_EVENTS, applyPreferencesLocally, savePreferences, useAccountPreferences, type NotificationEvent } from '../../shared/user-preferences';
+import '../i18n/common';
+import '../i18n/auth';
+import '../i18n/settings';
+import '../i18n/shell';
+import { t as tNow, useT, type V2Key } from '../i18n';
+import { formatDateTime } from '../i18n/format';
+import { relativeTime } from '../../shared/spaces-format';
+import { notificationsEnabled, setNotificationsEnabled } from '../../shared/notify';
+import { goFromSettings } from './settings-history';
 
-// Phase 2 Settings categories that the live UI has, on the live endpoints. Anything the classic
-// page does with a multi-step flow (passkey registration, storage sign-in, ChatGPT device login,
-// adding providers, user admin) links there instead of being rebuilt here.
+// Settings pages on the live endpoints. Connections (storage sign-in, Google Drive) are built here in v2 (ConnectorsSection,
+// StorageSection). ChatGPT and AI services live on Models & connections (surfaces/EngineConnections.tsx); Integrations links there.
 
-/** A long-lived account can hold hundreds of sign-ins; the list opens short. */
-const SESSIONS_SHOWN = 6;
-
-function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-3">
-      <div>
-        <h3 className="text-sm font-medium text-fg">{title}</h3>
-        {hint && <p className="text-xs text-fg-subtle">{hint}</p>}
-      </div>
-      {children}
-    </section>
-  );
+/** The sentence a failure carries for the person: the server's own wording (#863) when it sent one, else the message. */
+function userFacingMessage(e: unknown): string | undefined {
+  if (!(e instanceof Error)) return undefined;
+  const own = (e as Error & { userMessage?: unknown }).userMessage;
+  return plainError(typeof own === 'string' && own ? new Error(own) : e, '');
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <div className="flex min-h-touch items-center gap-3 rounded-lg border border-border bg-surface p-3">
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-sm text-fg">{label}</span>
-        {hint && <span className="text-xs text-fg-subtle">{hint}</span>}
-      </span>
-      {children}
-    </div>
-  );
-}
+/** A long-lived account can hold hundreds of sign-ins (#231): the list opens with this device and the 5 most recent others, and each "Show more" adds 20. */
+const OTHERS_FIRST = 5;
+const OTHERS_STEP = 20;
 
-function Choice<T extends string>({ label, options, value, onChange, disabled }: {
-  label: string; options: readonly (readonly [T, string])[]; value: T; onChange: (v: T) => void; disabled?: boolean;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-xs text-fg-muted">{label}</span>
-      <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1 rounded-lg border border-border bg-surface p-1">
-        {options.map(([id, text]) => (
-          <button key={id} type="button" role="radio" aria-checked={value === id} disabled={disabled} onClick={() => onChange(id)}
-            className={`flex h-8 flex-1 items-center justify-center whitespace-nowrap rounded-md px-3 text-sm transition-colors duration-fast disabled:opacity-50 ${value === id ? 'bg-elevated font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg'}`}>
-            {text}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-const ClassicLink = ({ to, children }: { to: string; children: ReactNode }) => (
-  <a href={to} className="text-xs text-brand underline-offset-4 hover:underline">{children}</a>
-);
+export { Section, Row, Choice } from './settings-ui';
 
 function useLoad<T>(load: () => Promise<T>, deps: unknown[] = []): [T | null, (v: T) => void, string] {
   const [value, setValue] = useState<T | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     let live = true;
-    load().then((v) => { if (live) setValue(v); }).catch((e) => { if (live) setError(e instanceof Error ? e.message : 'Could not load.'); });
+    load().then((v) => { if (live) { setValue(v); setError(''); } }).catch(() => { if (live) setError(tNow('settings.loadFailed')); });
     return () => { live = false; };
   }, deps);
   return [value, setValue, error];
 }
 
-const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+/** Shown in place of a control whose settings failed to load, so no false default is presented as the real value. */
+function LoadFailed() {
+  const t = useT();
+  return <p className="text-xs text-danger">{t('settings.loadFailed')}</p>;
+}
+
+const when = (ms: number) => formatDateTime(ms);
+
+/** #231: this device first (only when the server flags it with `current: true`; any other value counts as not current), then the rest, most recently used first. */
+function splitSessions(sessions: SessionInfo[]): { thisDevice: SessionInfo | null; others: SessionInfo[] } {
+  const index = sessions.findIndex((s) => s.current === true);
+  const rest = sessions.filter((_, i) => i !== index);
+  const stamp = (s: SessionInfo) => (typeof s.lastSeenAt === 'number' ? s.lastSeenAt : 0) || (typeof s.createdAt === 'number' ? s.createdAt : 0);
+  return { thisDevice: index >= 0 ? sessions[index] : null, others: rest.sort((a, b) => stamp(b) - stamp(a)) };
+}
+
+/** One signed-in device: rows wrap on a phone, and the button keeps a 44 px touch target there. */
+function DeviceRow({ label, seen, action, actionLabel, onAction }: { label: string; seen: string; action: string; actionLabel: string; onAction: () => void }) {
+  return (
+    <li className="flex min-h-touch flex-wrap items-center gap-3 rounded-lg bg-surface p-3">
+      <span className="flex min-w-0 flex-1 basis-40 flex-col">
+        <span className="break-words text-sm text-fg">{label}</span>
+        <span className="break-words text-xs text-fg-muted">{seen}</span>
+      </span>
+      <Button size="sm" variant="ghost" className="max-md:min-h-touch" aria-label={actionLabel} onClick={onAction}>{action}</Button>
+    </li>
+  );
+}
 
 /** Send key and notifications: the account's choices (shared with the classic UI) plus this device's permission. */
-function PreferencesSection({ act }: { act: (fn: () => Promise<unknown>, done: string) => Promise<void> }) {
+function PreferencesSection({ act }: { act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean> }) {
+  const t = useT();
   const prefs = useAccountPreferences();
   const supported = typeof window !== 'undefined' && 'Notification' in window;
   const [permission, setPermission] = useState<string>(supported ? Notification.permission : 'unsupported');
@@ -96,216 +106,328 @@ function PreferencesSection({ act }: { act: (fn: () => Promise<unknown>, done: s
     if (result === 'granted') { setNotificationsEnabled(true); setDevice(true); }
   };
   return (
-    <Section title="Sending and notifications" hint="Saved to your account, so the classic page follows the same choices.">
-      <Row label="Send with" hint={prefs.sendKey === 'enter' ? 'Enter sends; Shift+Enter adds a line.' : '⌘/Ctrl+Enter sends; Enter adds a line.'}>
-        <span role="radiogroup" aria-label="Send with" className="inline-flex rounded-md border border-border p-0.5 text-sm">
+    <Section title={t('settings.prefs.title')} hint={t('settings.prefs.hint')}>
+      <Row label={t('settings.prefs.sendWith')} hint={prefs.sendKey === 'enter' ? t('settings.prefs.sendEnter') : t('settings.prefs.sendMod')}>
+        <span role="radiogroup" aria-label={t('settings.prefs.sendWith')} className="inline-flex rounded-md p-0.5 text-sm bg-field">
           {([['enter', 'Enter'], ['mod-enter', '⌘/Ctrl+Enter']] as const).map(([id, label]) => (
-            <button key={id} type="button" role="radio" aria-checked={prefs.sendKey === id} onClick={() => void act(() => savePreferences({ sendKey: id }), 'Send key saved.')}
+            <button key={id} type="button" role="radio" aria-checked={prefs.sendKey === id} onClick={() => void act(() => savePreferences({ sendKey: id }), t('settings.prefs.sendSaved'))}
               className={cn('h-7 rounded-sm px-2.5', prefs.sendKey === id ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{label}</button>
           ))}
         </span>
       </Row>
-      <Row label="Notify on this device" hint={permission === 'denied' ? 'Blocked in the browser settings for this site.' : permission === 'unsupported' ? 'This browser cannot show notifications.' : 'Only while this tab is in the background.'}>
-        <Switch aria-label="Notify on this device" checked={device} disabled={!supported || permission === 'denied'} onCheckedChange={(v) => void turnDevice(v)} />
+      <Row label={t('settings.prefs.notifyDevice')} hint={permission === 'denied' ? t('settings.prefs.notifyBlocked') : permission === 'unsupported' ? t('settings.prefs.notifyUnsupported') : t('settings.prefs.notifyBackground')}>
+        <Switch aria-label={t('settings.prefs.notifyDevice')} checked={device} disabled={!supported || permission === 'denied'} onCheckedChange={(v) => void turnDevice(v)} />
       </Row>
       {NOTIFICATION_EVENTS.map((ev) => (
-        <Row key={ev.id} label={ev.label} hint={ev.description}>
-          <Switch aria-label={ev.label} checked={prefs.notifications[ev.id as NotificationEvent]} onCheckedChange={(v) => void act(() => savePreferences({ notifications: { [ev.id]: v } }), 'Notification choice saved.')} />
+        <Row key={ev.id} label={t(`settings.prefs.${ev.id}` as V2Key)} hint={t(`settings.prefs.${ev.id}Hint` as V2Key)}>
+          <Switch aria-label={t(`settings.prefs.${ev.id}` as V2Key)} checked={prefs.notifications[ev.id as NotificationEvent]} onCheckedChange={(v) => void act(() => savePreferences({ notifications: { [ev.id]: v } }), t('settings.prefs.notifySaved'))} />
         </Row>
       ))}
     </Section>
   );
 }
 
+/** The interface language and the format of dates and numbers: the account's `locale` preference (shared with the classic UI). It applies the moment it is picked, and
+ *  is saved to the account; a save that fails puts the previous language back. */
+function LanguageSection({ act }: { act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean> }) {
+  const t = useT();
+  const prefs = useAccountPreferences();
+  const choose = (locale: string) => {
+    if (locale === prefs.locale) return;
+    const undo = applyPreferencesLocally({ locale });
+    // The confirmation is worded when the save returns, so it is in the language just chosen.
+    void act(() => savePreferences({ locale }), () => tNow('settings.language.saved')).then((ok) => { if (!ok) undo(); });
+  };
+  return (
+    <Section title={t('settings.language.title')} hint={t('settings.language.hint')}>
+      <Row label={t('settings.language.label')}>
+        <select aria-label={t('settings.language.label')} value={prefs.locale} onChange={(e) => choose(e.currentTarget.value)}
+          className="min-h-touch max-w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
+          {LOCALE_OPTIONS.map(([id, label]) => <option key={id} value={id}>{id === 'system' ? t('settings.language.system') : label}</option>)}
+        </select>
+      </Row>
+    </Section>
+  );
+}
+
+/** Passkeys: list, add (named, with the device prompt) and remove. */
+export function PasskeysSection({ passkeys, act }: { passkeys: PasskeyInfo[]; act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean> }) {
+  const t = useT();
+  const [naming, setNaming] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [support] = useState(currentPasskeySupport);
+  const add = async () => {
+    if (naming === null) return;
+    setBusy(true);
+    try { if (await act(() => addPasskey(cleanPasskeyName(naming, passkeys.length)), t('settings.passkeys.added'))) setNaming(null); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Section title={t('settings.passkeys.title')} hint={t('settings.passkeys.hint')}>
+      {passkeys.length === 0 && <p className="text-xs text-fg-subtle">{t('settings.passkeys.none')}</p>}
+      {passkeys.map((k) => (
+        <Row key={k.id} label={k.name || t('settings.passkeys.unnamed')} hint={k.lastUsedAt ? t('settings.passkeys.lastUsed', { base: k.backedUp ? t('settings.passkeys.synced') : t('settings.passkeys.deviceOnly'), when: when(k.lastUsedAt) }) : k.backedUp ? t('settings.passkeys.synced') : t('settings.passkeys.deviceOnly')}>
+          <Button size="sm" variant="ghost" onClick={() => void act(() => removePasskey(k.id), t('settings.passkeys.removed'))}>{t('common.remove')}</Button>
+        </Row>
+      ))}
+      {support !== 'ok' && <p className="text-xs text-fg-subtle">{support === 'ip-address' ? passkeyIpNote() : t('settings.passkeys.unsupported')}</p>}
+      {support === 'ok' && naming === null && <Button variant="secondary" className="self-start" onClick={() => setNaming(defaultPasskeyName(passkeys.length))}>{t('settings.passkeys.add')}</Button>}
+      {support === 'ok' && naming !== null && (
+        <form className="flex flex-col gap-3 rounded-lg bg-surface p-3" onSubmit={(e) => { e.preventDefault(); void add(); }}>
+          <label className="flex flex-col gap-1.5 text-sm">
+            <span className="text-xs text-fg-muted">{t('settings.passkeys.nameLabel')}</span>
+            <Input value={naming} maxLength={PASSKEY_NAME_MAX} onChange={(e) => setNaming(e.target.value)} autoFocus />
+            <span className="text-xs text-fg-subtle">{t('settings.passkeys.nameHint')}</span>
+          </label>
+          <span className="flex gap-2">
+            <Button type="submit" variant="brand" disabled={busy}>{busy ? t('auth.waitingDevice') : t('settings.passkeys.addButton')}</Button>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setNaming(null)}>{t('common.cancel')}</Button>
+          </span>
+        </form>
+      )}
+    </Section>
+  );
+}
+
 export function AccountPane() {
-  const { user, signOut } = useSession();
+  const t = useT();
+  const { user, signOut, setDiaryEnabled } = useSession();
   const [tick, setTick] = useState(0);
   const [profile, , error] = useLoad(fetchProfile, [tick]);
   const [name, setName] = useState(user.displayName);
-  const [status, setStatus] = useState('');
-  const [showAllSessions, setShowAllSessions] = useState(false);
-  const act = async (fn: () => Promise<unknown>, done: string) => {
+  // The status is kept as words or as a function that words it: a confirmation worded at render time follows a language whose words arrive a moment later.
+  const [status, setStatus] = useState<string | (() => string)>('');
+  const [othersShown, setOthersShown] = useState(OTHERS_FIRST);
+  const act = async (fn: () => Promise<unknown>, done: string | (() => string)) => {
     setStatus('');
-    try { await fn(); setStatus(done); setTick((n) => n + 1); } catch (e) { setStatus(e instanceof Error ? e.message : 'That did not save.'); }
+    try { await fn(); setStatus(() => done); setTick((n) => n + 1); return true; } catch (e) { setStatus(userFacingMessage(e) || t('common.didNotSave')); return false; }
   };
-  const sessions: SessionInfo[] = profile?.sessions ?? [];
+  const { thisDevice, others } = splitSessions(profile?.sessions ?? []);
+  const total = others.length + (thisDevice ? 1 : 0);
+  const shownCount = Math.min(othersShown, others.length) + (thisDevice ? 1 : 0);
   const passkeys: PasskeyInfo[] = profile?.passkeys ?? [];
   const diary = profile?.user.diaryEnabled ?? user.diaryEnabled;
   return (
     <>
-      <Section title="Profile" hint={`Signed in as ${user.username}${user.role === 'admin' ? ' (administrator)' : ''}.`}>
+      <Section title={t('settings.account.profile')} hint={t(user.role === 'admin' ? 'settings.account.signedInAdmin' : 'settings.account.signedInAs', { username: user.username })}>
         <label className="flex flex-col gap-1.5 text-sm">
-          <span className="text-xs text-fg-muted">Display name</span>
+          <span className="text-xs text-fg-muted">{t('settings.account.displayName')}</span>
           <span className="flex gap-2">
             <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
-            <Button variant="secondary" disabled={!name.trim() || name === (profile?.user.displayName ?? user.displayName)} onClick={() => void act(() => updateProfile(name.trim()), 'Name saved.')}>Save</Button>
+            <Button variant="secondary" disabled={!name.trim() || name === (profile?.user.displayName ?? user.displayName)} onClick={() => void act(() => updateProfile(name.trim()), t('settings.account.nameSaved'))}>{t('common.save')}</Button>
           </span>
         </label>
-        <Row label="Diary" hint="Your private journal surface and its storage.">
-          <Switch aria-label="Diary" checked={diary} onCheckedChange={(v) => void act(() => updateFeatures(v), v ? 'Diary on.' : 'Diary off.')} />
+        <Row label={t('settings.account.diary')} hint={t('settings.account.diaryHint')}>
+          <Switch aria-label={t('settings.account.diary')} checked={diary} onCheckedChange={(v) => void act(async () => { const saved = await updateFeatures(v); setDiaryEnabled(saved.diaryEnabled); }, v ? t('settings.account.diaryOn') : t('settings.account.diaryOff'))} />
         </Row>
       </Section>
+      <LanguageSection act={act} />
       <PreferencesSection act={act} />
-      <Section title="Passkeys" hint="Add a passkey on the classic page; remove one here.">
-        {passkeys.length === 0 && <p className="text-xs text-fg-subtle">No passkeys yet.</p>}
-        {passkeys.map((k) => (
-          <Row key={k.id} label={k.name || 'Passkey'} hint={`${k.deviceType}${k.lastUsedAt ? ` · last used ${when(k.lastUsedAt)}` : ''}`}>
-            <Button size="sm" variant="ghost" onClick={() => void act(() => removePasskey(k.id), 'Passkey removed.')}>Remove</Button>
-          </Row>
-        ))}
-        <ClassicLink to="/settings/security">Add a passkey on the classic page</ClassicLink>
-      </Section>
-      <Section title="Signed-in devices">
-        {(showAllSessions ? sessions : sessions.slice(0, SESSIONS_SHOWN)).map((s) => (
-          <Row key={s.id} label={s.current ? 'This device' : (s.userAgent || 'Another device').slice(0, 60)} hint={`Last seen ${when(s.lastSeenAt)}`}>
-            {!s.current && <Button size="sm" variant="ghost" onClick={() => void act(() => revokeSession(s.id), 'Signed out that device.')}>Sign out</Button>}
-          </Row>
-        ))}
-        {sessions.length > SESSIONS_SHOWN && (
-          <Button size="sm" variant="ghost" className="self-start" onClick={() => setShowAllSessions((v) => !v)}>
-            {showAllSessions ? 'Show fewer devices' : `Show all ${sessions.length} devices`}
-          </Button>
-        )}
-      </Section>
-      {(status || error) && <p role="status" className="text-xs text-fg-muted">{status || error}</p>}
-      <Button variant="secondary" className="self-start" onClick={() => void signOut()}><LogOut /> Sign out</Button>
-    </>
-  );
-}
-
-export function IntegrationsPane() {
-  const [storage, , storageError] = useLoad<StorageConnection>(fetchStorage);
-  const [tick, setTick] = useState(0);
-  const [chatgpt] = useLoad<ChatGptStatus>(fetchChatGptStatus, [tick]);
-  const [providers] = useLoad<{ providers: Provider[] }>(fetchProviders);
-  const [status, setStatus] = useState('');
-  const kind = storage ? ({ local: 'This server', nextcloud: 'Nextcloud', webdav: 'WebDAV', s3: 'S3' } as const)[storage.kind] : '';
-  return (
-    <>
-      <Section title="Storage" hint="Where project files and the Diary live.">
-        <Row label={storage ? kind : storageError ? 'Not available' : 'Loading…'} hint={storage ? [storage.baseUrl, storage.corpusRoot].filter(Boolean).join(' · ') || undefined : storageError || undefined}>
-          {storage?.secretNeedsReauth && <span className="text-xs text-warning">Sign in again</span>}
-        </Row>
-        <ClassicLink to="/settings/diary">Change storage on the classic page</ClassicLink>
-      </Section>
-      <Section title="ChatGPT subscription" hint="Use your ChatGPT plan as a cloud model provider.">
-        <Row label={chatgpt?.state === 'connected' ? 'Connected' : chatgpt ? 'Not connected' : 'Loading…'} hint={chatgpt?.account?.email ?? undefined}>
-          {chatgpt?.state === 'connected'
-            ? <Button size="sm" variant="ghost" onClick={() => void disconnectChatGpt().then(() => { setStatus('Disconnected.'); setTick((n) => n + 1); }).catch(() => setStatus('Could not disconnect.'))}>Disconnect</Button>
-            : <ClassicLink to="/settings/providers">Connect</ClassicLink>}
-        </Row>
-      </Section>
-      <Section title="Model providers" hint="OpenAI-compatible endpoints this account can use.">
-        {providers?.providers.length === 0 && <p className="text-xs text-fg-subtle">Only the local engine.</p>}
-        {providers?.providers.map((p) => (
-          <Row key={p.id} label={p.label} hint={p.baseUrl}>{p.defaultModel && <span className="truncate text-xs text-fg-subtle">{p.defaultModel}</span>}</Row>
-        ))}
-        <ClassicLink to="/settings/providers">Add or edit providers on the classic page</ClassicLink>
-      </Section>
-      {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
-    </>
-  );
-}
-
-export function PrivacyPane() {
-  const [routing, setRouting, routingError] = useLoad<RoutingModeSettings>(fetchRoutingMode);
-  const [framing, setFraming] = useLoad<FramingPreferences>(fetchFramingPreferences);
-  const [mirror, setMirror] = useLoad(fetchVaultMirrorPreferences);
-  const [status, setStatus] = useState('');
-  const fail = (e: unknown) => setStatus(e instanceof Error ? e.message : 'That did not save.');
-  const mode = (routing?.storedMode ?? routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
-  const allowed = routing?.allowed ?? ['local'];
-  const saveRouting = (patch: Partial<Pick<RoutingModeSettings, 'mode' | 'whenSensitive'>>) => {
-    if (!routing?.cloud && (patch.mode ?? mode) !== 'local') { setStatus('Choose a cloud provider on the classic page first.'); return; }
-    void saveRoutingMode({ mode: patch.mode ?? mode, whenSensitive: patch.whenSensitive ?? routing?.whenSensitive ?? 'ask', cloud: routing?.cloud ?? { providerId: '', fast: '', smart: '', code: '' } })
-      .then((r) => { setRouting(r); setStatus('Saved.'); }).catch(fail);
-  };
-  return (
-    <>
-      <Section title="Where replies run" hint="Local keeps every message on your machines.">
-        {routing?.enabled === false && <p className="text-xs text-fg-subtle">Cloud routing is off on this server; every reply is local.</p>}
-        {routingError && <p className="text-xs text-danger">{routingError}</p>}
-        {routing?.enabled && (
+      <PasskeysSection passkeys={passkeys} act={act} />
+      <Section title={t('settings.devices.title')}>
+        <ul className="flex flex-col gap-3">
+          {thisDevice && (
+            <DeviceRow key={thisDevice.id} label={t('settings.devices.thisDevice')} seen={t('settings.devices.lastSeen', { when: relativeTime(thisDevice.lastSeenAt, t.locale) })}
+              action={t('common.signOut')} actionLabel={t('settings.devices.signOutNamed', { device: t('settings.devices.thisDevice') })}
+              onAction={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))} />
+          )}
+          {others.slice(0, othersShown).map((s) => {
+            const name = (s.userAgent || t('settings.devices.another')).slice(0, 60);
+            return <DeviceRow key={s.id} label={name} seen={t('settings.devices.lastSeen', { when: relativeTime(s.lastSeenAt, t.locale) })}
+              action={t('common.signOut')} actionLabel={t('settings.devices.signOutNamed', { device: name })}
+              onAction={() => void act(() => revokeSession(s.id), t('settings.devices.signedOut'))} />;
+          })}
+        </ul>
+        {others.length > OTHERS_FIRST && (
           <>
-            <Choice label="Routing" value={mode} onChange={(v) => saveRouting({ mode: v })}
-              options={([['local', 'Local only'], ['hybrid', 'Hybrid'], ['cloud', 'Cloud']] as const).filter(([id]) => allowed.includes(id))} />
-            <Choice label="When a message looks sensitive" value={routing.whenSensitive ?? 'ask'} onChange={(v) => saveRouting({ whenSensitive: v })}
-              options={[['ask', 'Ask me'], ['local', 'Keep it local']] as const} />
+            <p role="status" aria-live="polite" aria-atomic="true" className="text-xs text-fg-muted">{t('settings.devices.count', { total, shown: shownCount })}</p>
+            <div className="flex flex-wrap gap-2">
+              {othersShown < others.length && <Button size="sm" variant="ghost" className="max-md:min-h-touch" onClick={() => setOthersShown((n) => n + OTHERS_STEP)}>{t('settings.devices.showMore')}</Button>}
+              {othersShown > OTHERS_FIRST && <Button size="sm" variant="ghost" className="max-md:min-h-touch" onClick={() => setOthersShown(OTHERS_FIRST)}>{t('settings.devices.showFewer')}</Button>}
+            </div>
           </>
         )}
       </Section>
-      <Section title="Chat organising">
-        <Row label="Accept suggested projects and tags" hint="New chats are filed without asking.">
-          <Switch aria-label="Accept suggested projects and tags" checked={!!framing?.autoAccept} disabled={!framing}
-            onCheckedChange={(v) => void saveFramingPreferences({ autoAccept: v }).then((r) => setFraming(r)).catch(fail)} />
-        </Row>
-        <Row label="Keep thinking with saved chats" hint="Off: a reply's reasoning is not stored.">
-          <Switch aria-label="Keep thinking with saved chats" checked={!!framing?.keepReasoningTraces} disabled={!framing}
-            onCheckedChange={(v) => void saveFramingPreferences({ keepReasoningTraces: v }).then((r) => setFraming(r)).catch(fail)} />
-        </Row>
-        <Row label="Mirror chats to Diary" hint={mirror && !mirror.available ? 'Needs the Diary and chat organising.' : 'A copy of each chat as a Diary note.'}>
-          <Switch aria-label="Mirror chats to Diary" checked={!!mirror?.enabled} disabled={!mirror?.available}
-            onCheckedChange={(v) => void saveVaultMirrorPreferences({ enabled: v }).then((r) => setMirror(r)).catch(fail)} />
-        </Row>
+      {(status || error) && <p role="status" className="text-xs text-fg-muted">{(typeof status === 'function' ? status() : status) || error}</p>}
+      <Button variant="secondary" className="self-start" onClick={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</Button>
+    </>
+  );
+}
+
+export { ConnectorsSection } from './ConnectorsSection';
+
+/** Integrations: storage and Google Drive, each with its own connect, repair and disconnect (G9, G10). AI services, cloud
+ *  accounts (ChatGPT included) and engine addresses moved to Models & connections, so there is one place for everything that runs AI. */
+export function IntegrationsPane() {
+  return (
+    <>
+      <StorageSection />
+      <ConnectorsSection />
+      <AiServicesMoved />
+    </>
+  );
+}
+
+function AiServicesMoved() {
+  const t = useT();
+  const shell = useShell();
+  return (
+    <Section title={t('account.prov.title')} hint={t('engine.conn.movedHint')}>
+      <Button variant="secondary" className="self-start" onClick={() => { shell.closeSettings?.(); goFromSettings('engine', 'connections'); }}>{t('engine.conn.openPage')}</Button>
+    </Section>
+  );
+}
+
+export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
+  const t = useT();
+  const session = useContext(SessionContext);
+  const isAdmin = session ? session.user.role === 'admin' : false;
+  const [routing, setRouting, routingError] = useLoad<RoutingModeSettings>(fetchRoutingMode);
+  const [framing, setFraming, framingError] = useLoad<FramingPreferences>(fetchFramingPreferences);
+  const [mirror, setMirror, mirrorError] = useLoad(fetchVaultMirrorPreferences);
+  const [providers, setProviders] = useState<Provider[] | null>(null);
+  const [status, setStatus] = useState('');
+  const fail = (e: unknown) => setStatus(plainError(e, t('common.didNotSave')));
+  const mode = (routing?.storedMode ?? routing?.mode ?? 'local') as 'local' | 'cloud' | 'hybrid';
+  const allowed = routing?.allowed ?? ['local'];
+  const cloudProviderId = isAdmin && routing?.enabled && (mode === 'cloud' || mode === 'hybrid') ? routing.cloud?.providerId ?? '' : '';
+  useEffect(() => {
+    if (!isAdmin || !cloudProviderId) { setProviders(null); return; }
+    let live = true;
+    fetchProviders().then((v) => { if (live) setProviders(v.providers ?? []); }).catch(() => { if (live) setProviders([]); });
+    return () => { live = false; };
+  }, [isAdmin, cloudProviderId]);
+  const cloudIsChatGpt = isAdmin && !!cloudProviderId && (cloudProviderId === 'chatgpt-oauth' || providers?.some((p) => p.id === cloudProviderId && p.kind === 'chatgpt-oauth') === true);
+  const { models: offeredModels } = useChatGptAccountModels(cloudIsChatGpt);
+  const unofferedCloud = cloudIsChatGpt && offeredModels !== null && routing?.cloud
+    ? (['fast', 'smart', 'code'] as const)
+      .map((role) => ({ role, model: routing.cloud![role] }))
+      .filter((entry) => !!entry.model && !offeredModels.includes(entry.model))
+    : [];
+  const saveRouting = (patch: Partial<Pick<RoutingModeSettings, 'mode' | 'whenSensitive'>>) => {
+    if (!routing?.cloud && (patch.mode ?? mode) !== 'local') { setStatus(t('settings.privacy.needCloud')); return; }
+    void saveRoutingMode({ mode: patch.mode ?? mode, whenSensitive: patch.whenSensitive ?? routing?.whenSensitive ?? 'ask', cloud: routing?.cloud ?? { providerId: '', fast: '', smart: '', code: '' } })
+      .then((r) => { setRouting(r); setStatus(t('settings.saved')); }).catch(fail);
+  };
+  const modeLabels = { local: t('settings.privacy.modeLocal'), hybrid: t('settings.privacy.modeHybrid'), cloud: t('settings.privacy.modeCloud') };
+  const roleNames = { fast: t('engine.role.fast'), smart: t('engine.role.smart'), code: t('engine.role.code') };
+  return (
+    <>
+      <Section title={t('settings.privacy.whereTitle')} hint={t('settings.privacy.whereHint')}>
+        {routing?.enabled === false && <p className="text-xs text-fg-subtle">{t('settings.privacy.cloudOff')}</p>}
+        {routingError && <LoadFailed />}
+        {routing?.enabled && (
+          <>
+            <Choice label={t('settings.privacy.routing')} value={mode} onChange={(v) => saveRouting({ mode: v })}
+              options={([['local', modeLabels.local], ['hybrid', modeLabels.hybrid], ['cloud', modeLabels.cloud]] as const).filter(([id]) => allowed.includes(id))} />
+            <Choice label={t('settings.privacy.sensitive')} value={routing.whenSensitive ?? 'ask'} onChange={(v) => saveRouting({ whenSensitive: v })}
+              options={[['ask', t('settings.privacy.sensitiveAsk')], ['local', t('settings.privacy.sensitiveLocal')]] as const} />
+            {unofferedCloud.length > 0 && (
+              <div role="alert" className="flex flex-col gap-1 rounded-md bg-warning/10 p-3 text-xs text-warning">
+                {unofferedCloud.map((entry) => (
+                  <p key={entry.role}>
+                    <strong className="font-medium">{roleNames[entry.role]}</strong>{' '}
+                    <span className="font-mono">{entry.model}</span>: {t('engine.who.notOffered')}
+                  </p>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </Section>
-      <ClassicLink to="/settings/data">Export or delete your data on the classic page</ClassicLink>
+      <Section title={t('settings.privacy.organising')}>
+        {framingError || mirrorError ? <LoadFailed /> : null}
+        {!framingError && (
+          <>
+            <Row label={t('settings.privacy.acceptTags')} hint={t('settings.privacy.acceptTagsHint')}>
+              <Switch aria-label={t('settings.privacy.acceptTags')} checked={!!framing?.autoAccept} disabled={!framing}
+                onCheckedChange={(v) => void saveFramingPreferences({ autoAccept: v }).then((r) => setFraming(r)).catch(fail)} />
+            </Row>
+            <Row label={t('settings.privacy.keepThinking')} hint={t('settings.privacy.keepThinkingHint')}>
+              <Switch aria-label={t('settings.privacy.keepThinking')} checked={!!framing?.keepReasoningTraces} disabled={!framing}
+                onCheckedChange={(v) => void saveFramingPreferences({ keepReasoningTraces: v }).then((r) => setFraming(r)).catch(fail)} />
+            </Row>
+          </>
+        )}
+        {!mirrorError && (
+          <Row label={t('settings.privacy.mirror')} hint={mirror && !mirror.available ? t('settings.privacy.mirrorNeeds') : t('settings.privacy.mirrorHint')}>
+            <Switch aria-label={t('settings.privacy.mirror')} checked={!!mirror?.enabled} disabled={!mirror?.available}
+              onCheckedChange={(v) => void saveVaultMirrorPreferences({ enabled: v }).then((r) => setMirror(r)).catch(fail)} />
+          </Row>
+        )}
+      </Section>
+      <Section title={t('settingsPage.yourData')} hint={t('settings.privacy.dataHint')}>
+        {onOpenData && <Button variant="secondary" className="self-start" onClick={onOpenData}>{t('settings.privacy.openData')}</Button>}
+      </Section>
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
     </>
   );
 }
 
 export function EnginePane() {
+  const t = useT();
   const { user } = useSession();
   const admin = user.role === 'admin';
-  const [routing, setRouting] = useLoad(fetchRoutingDefault);
-  const [reasoning, setReasoning] = useLoad(() => fetchReasoningSettings(null));
-  const [sampling, setSampling] = useLoad<{ enabled: boolean; admin: boolean }>(() => apiFetch('/api/sampling-settings').then((r) => { if (!r.ok) throw new Error('Sampling settings unavailable'); return r.json(); }));
-  const [roles] = useLoad(fetchAutoRoles);
+  const [routing, setRouting, routingError] = useLoad(fetchRoutingDefault);
+  const [reasoning, setReasoning, reasoningError] = useLoad(() => fetchReasoningSettings(null));
+  const [sampling, setSampling, samplingError] = useLoad<{ enabled: boolean; admin: boolean }>(() => apiFetch('/api/sampling-settings').then((r) => { if (!r.ok) throw new Error('unavailable'); return r.json(); }));
   const [tick, setTick] = useState(0);
-  const [models] = useLoad<InstalledModel[]>(fetchInstalledModels, [tick]);
+  const [models, , modelsError] = useLoad<InstalledModel[]>(fetchInstalledModels, [tick]);
   const [status, setStatus] = useState('');
-  const fail = (e: unknown) => setStatus(e instanceof Error ? e.message : 'That did not save.');
+  const fail = (e: unknown) => setStatus(plainError(e, t('common.didNotSave')));
   const put = async (url: string, body: unknown) => {
     const r = await apiFetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error || 'That did not save.');
+    if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error || t('common.didNotSave'));
   };
   const mtpModels = (models ?? []).filter((m) => m.loaded && m.mtp?.supported);
   return (
     <>
-      <Section title="Model routing" hint="What answers a chat that has no model of its own.">
-        <Choice label="New chats" value={routing?.routing ?? 'auto'} disabled={!routing}
-          onChange={(v) => void putRoutingDefault(v).then((r) => { setRouting({ routing: r.routing }); setStatus('Saved.'); }).catch(fail)}
-          options={[['auto', 'Auto (Fast / Smart)'], ['manual', 'One model']] as const} />
-        {roles?.roles && (
-          <div className="grid grid-cols-2 gap-2 text-sm">
-            {(['fast', 'smart', 'code', 'vision'] as const).filter((r) => roles.roles?.[r]).map((r) => (
-              <Row key={r} label={r[0].toUpperCase() + r.slice(1)} hint={modelDisplayName(roles.roles![r]!)}>{null}</Row>
-            ))}
-          </div>
+      <Section title={t('settings.engine.routingTitle')} hint={t('settings.engine.routingHint')}>
+        {routingError ? <LoadFailed /> : (
+          <Choice label={t('settings.engine.newChats')} value={routing?.routing ?? 'auto'} disabled={!routing}
+            onChange={(v) => void putRoutingDefault(v).then((r) => { setRouting({ routing: r.routing }); setStatus(t('settings.saved')); }).catch(fail)}
+            options={[['auto', t('settings.engine.routeAuto')], ['manual', t('settings.engine.routeManual')]] as const} />
         )}
       </Section>
-      <Section title="Thinking" hint={admin ? 'The effort every chat starts with; a project can override it.' : 'Set by an administrator.'}>
-        <Choice label="Default effort" value={(reasoning?.default ?? 'default') as 'default' | 'low' | 'high'} disabled={!reasoning?.admin}
-          onChange={(v) => void put('/api/reasoning-settings', { default: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, default: v }); setStatus('Saved.'); }).catch(fail)}
-          options={[['default', 'Auto'], ['low', 'Low'], ['high', 'High']] as const} />
+      <AutoRolesEditor />
+      <Section title={t('settings.engine.thinking')} hint={admin ? t('settings.engine.thinkingHint') : t('settings.engine.thinkingMember')}>
+        {reasoningError ? <LoadFailed /> : (
+          <Choice label={t('settings.engine.effort')} value={(reasoning?.default ?? 'default') as 'default' | 'low' | 'high'} disabled={!reasoning?.admin}
+            onChange={(v) => void put('/api/reasoning-settings', { default: v }).then(() => { invalidateReasoningSettings(); setReasoning({ ...reasoning!, default: v }); setStatus(t('settings.saved')); }).catch(fail)}
+            options={[['default', t('settings.engine.effortAuto')], ['low', t('settings.engine.effortLow')], ['high', t('settings.engine.effortHigh')]] as const} />
+        )}
       </Section>
-      <Section title="Sampling">
-        <Row label="Use each model's recommended sampling" hint="Temperature and top-p from the model card.">
-          <Switch aria-label="Use each model's recommended sampling" checked={!!sampling?.enabled} disabled={!sampling?.admin}
-            onCheckedChange={(v) => void put('/api/sampling-settings', { enabled: v }).then(() => { setSampling({ ...sampling!, enabled: v }); setStatus('Saved.'); }).catch(fail)} />
-        </Row>
+      <Section title={t('settings.engine.sampling')}>
+        {samplingError ? <LoadFailed /> : (
+          <Row label={t('settings.engine.samplingLabel')} hint={t('settings.engine.samplingHint')}>
+            <Switch aria-label={t('settings.engine.samplingLabel')} checked={!!sampling?.enabled} disabled={!sampling?.admin}
+              onCheckedChange={(v) => void put('/api/sampling-settings', { enabled: v }).then(() => { setSampling({ ...sampling!, enabled: v }); setStatus(t('settings.saved')); }).catch(fail)} />
+          </Row>
+        )}
       </Section>
-      <Section title="Multi-token prediction (MTP)" hint="Faster replies on models that ship a draft head. Switching reloads the model.">
-        {mtpModels.length === 0 && <p className="text-xs text-fg-subtle">No loaded model supports MTP.</p>}
+      <Section title={t('settings.engine.mtpTitle')} hint={t('settings.engine.mtpHint')}>
+        {modelsError ? <LoadFailed /> : mtpModels.length === 0 && <p className="text-xs text-fg-subtle">{t('settings.engine.mtpNone')}</p>}
         {mtpModels.map((m) => (
           <Row key={m.name} label={modelDisplayName(m.name)} hint={m.mtp?.reason || undefined}>
-            <Switch aria-label={`MTP for ${modelDisplayName(m.name)}`} checked={!!m.mtp?.enabled} disabled={!admin}
+            <Switch aria-label={t('settings.engine.mtpFor', { model: modelDisplayName(m.name) })} checked={!!m.mtp?.enabled} disabled={!admin}
               onCheckedChange={(v) => void apiFetch('/api/models/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: m.name, mtp: v }) })
-                .then((r) => { if (!r.ok) throw new Error('The model did not reload.'); setStatus(v ? 'MTP on.' : 'MTP off.'); setTick((n) => n + 1); }).catch(fail)} />
+                .then((r) => { if (!r.ok) throw new Error(t('settings.engine.reloadFailed')); setStatus(v ? t('settings.engine.mtpOn') : t('settings.engine.mtpOff')); setTick((n) => n + 1); }).catch(fail)} />
           </Row>
         ))}
       </Section>
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
     </>
+  );
+}
+
+/** Advanced: the one switch that brings back the parts that are not connected yet (administrators only; off by default). */
+export function AdvancedPane() {
+  const [on, setOn] = useUnfinishedSetting();
+  return (
+    <Section title="Unfinished features (this browser only)" hint="For testing the parts of Noevia that are not connected yet. Saved in this browser only: it changes nothing on the server and nothing for anyone else. The server's own feature switches are under Features.">
+      <Row label="Show unfinished features in this browser" hint="Shows previews with sample data (marked Sample or Preview): the Agents composer and access rules, the Diary preview, Vault notes and more. Off keeps only what works.">
+        <Switch aria-label="Show unfinished features in this browser" checked={on} onCheckedChange={setOn} />
+      </Row>
+    </Section>
   );
 }

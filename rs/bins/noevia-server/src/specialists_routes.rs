@@ -33,7 +33,31 @@ pub const SPACE: &str = "/api/spaces/{id}";
 pub const PAGES: &str = "/api/spaces/{id}/pages";
 pub const PAGE: &str = "/api/spaces/{id}/pages/{pageId}";
 pub const EVENTS: &str = "/api/specialists/{id}/events";
-pub const ROUTES: &[&str] = &[SPECIALISTS, SPECIALIST, EVENTS, SPACES, SPACE, PAGES, PAGE];
+pub const RUNS: &str = "/api/specialists/{id}/runs";
+pub const RUN: &str = "/api/specialists/{id}/runs/{runId}";
+pub const RUN_EVENTS: &str = "/api/specialists/{id}/runs/{runId}/events";
+pub const RUN_CANCEL: &str = "/api/specialists/{id}/runs/{runId}/cancel";
+pub const RUN_INTERRUPT: &str = "/api/specialists/{id}/runs/{runId}/interrupt";
+pub const RUNS_ROUTES: &[&str] = &[RUNS, RUN, RUN_EVENTS, RUN_CANCEL, RUN_INTERRUPT];
+pub const ROUTES: &[&str] = &[
+    SPECIALISTS,
+    SPECIALIST,
+    EVENTS,
+    RUNS,
+    RUN,
+    RUN_EVENTS,
+    RUN_CANCEL,
+    RUN_INTERRUPT,
+    SPACES,
+    SPACE,
+    PAGES,
+    PAGE,
+];
+
+/// Single owner check for whether the specialist runs API routes are mounted/served.
+pub fn serves_runs() -> bool {
+    RUNS_ROUTES.iter().all(|r| ROUTES.contains(r))
+}
 
 /// Bodies other than a page's: a few small fields.
 const SMALL_BODY: usize = 64 * 1024;
@@ -45,6 +69,11 @@ enum Target {
     Specialists,
     Specialist(String),
     Events(String),
+    Runs(String),
+    Run(String, String),
+    RunEvents(String, String),
+    RunCancel(String, String),
+    RunInterrupt(String, String),
     Spaces,
     Space(String),
     Pages(String),
@@ -54,8 +83,11 @@ enum Target {
 impl Target {
     fn allowed(&self) -> &'static [Method] {
         match self {
-            Target::Specialists | Target::Spaces | Target::Pages(_) => &[Method::GET, Method::POST],
-            Target::Events(_) => &[Method::GET],
+            Target::Specialists | Target::Runs(_) | Target::Spaces | Target::Pages(_) => {
+                &[Method::GET, Method::POST]
+            }
+            Target::Events(_) | Target::Run(..) | Target::RunEvents(..) => &[Method::GET],
+            Target::RunCancel(..) | Target::RunInterrupt(..) => &[Method::POST],
             Target::Specialist(_) | Target::Space(_) => {
                 &[Method::GET, Method::PATCH, Method::DELETE]
             }
@@ -76,6 +108,19 @@ fn target(path: &str) -> Option<Target> {
         ["specialists"] => Some(Target::Specialists),
         ["specialists", id] => Some(Target::Specialist((*id).to_owned())),
         ["specialists", id, "events"] => Some(Target::Events((*id).to_owned())),
+        ["specialists", id, "runs"] => Some(Target::Runs((*id).to_owned())),
+        ["specialists", id, "runs", run_id] => {
+            Some(Target::Run((*id).to_owned(), (*run_id).to_owned()))
+        }
+        ["specialists", id, "runs", run_id, "events"] => {
+            Some(Target::RunEvents((*id).to_owned(), (*run_id).to_owned()))
+        }
+        ["specialists", id, "runs", run_id, "cancel"] => {
+            Some(Target::RunCancel((*id).to_owned(), (*run_id).to_owned()))
+        }
+        ["specialists", id, "runs", run_id, "interrupt"] => {
+            Some(Target::RunInterrupt((*id).to_owned(), (*run_id).to_owned()))
+        }
         ["spaces"] => Some(Target::Spaces),
         ["spaces", id] => Some(Target::Space((*id).to_owned())),
         ["spaces", id, "pages"] => Some(Target::Pages((*id).to_owned())),
@@ -87,10 +132,16 @@ fn target(path: &str) -> Option<Target> {
 fn ids_ok(t: &Target) -> bool {
     match t {
         Target::Specialists | Target::Spaces => true,
-        Target::Specialist(a) | Target::Events(a) | Target::Space(a) | Target::Pages(a) => {
-            server_specialists::is_id(a)
-        }
-        Target::Page(a, b) => server_specialists::is_id(a) && server_specialists::is_id(b),
+        Target::Specialist(a)
+        | Target::Events(a)
+        | Target::Runs(a)
+        | Target::Space(a)
+        | Target::Pages(a) => server_specialists::is_id(a),
+        Target::Run(a, b)
+        | Target::RunEvents(a, b)
+        | Target::RunCancel(a, b)
+        | Target::RunInterrupt(a, b)
+        | Target::Page(a, b) => server_specialists::is_id(a) && server_specialists::is_id(b),
     }
 }
 
@@ -286,8 +337,30 @@ pub async fn serve(
     let q = query(&parts);
     let method = parts.method;
     // A client that goes away cannot cancel a write half-way: the blocking task runs to its end.
+    let last_event_id = parts
+        .headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let result = match (target, method) {
-        (Target::Events(id), _) => events(store, id, q_get(&q, "after")).await,
+        (Target::Events(spec_id), _) => events(store, spec_id, q_get(&q, "after")).await,
+        (Target::Runs(spec_id), Method::GET) => list_runs(app, store, &id.user.id, spec_id).await,
+        (Target::Runs(spec_id), _) => start_run(app, store, &id, spec_id, body).await,
+        (Target::Run(spec_id, run_id), _) => {
+            get_run(app, store, &id.user.id, spec_id, run_id).await
+        }
+        (Target::RunEvents(spec_id, run_id), _) => {
+            let after = last_event_id.as_deref().or_else(|| q_get(&q, "after"));
+            run_events(app, store, &id.user.id, spec_id, run_id, after).await
+        }
+        (Target::RunCancel(spec_id, run_id), _) => {
+            cancel_run(app, store, &id.user.id, spec_id, run_id).await
+        }
+        (Target::RunInterrupt(spec_id, run_id), _) => {
+            interrupt_run(app, store, &id.user.id, spec_id, run_id, body).await
+        }
         (Target::Specialists, Method::GET) => {
             run(store, |s| {
                 let l = s.list_specialists()?;
@@ -423,13 +496,19 @@ pub async fn serve(
                 },
             };
             let needle = q_get(&q, "q").map(str::to_owned);
+            let after = q_get(&q, "cursor").map(str::to_owned);
             run(store, move |s| {
-                let l = s.list_pages(&space, needle.as_deref(), limit, offset)?;
+                let l = s.list_pages(&space, needle.as_deref(), limit, offset, after.as_deref())?;
                 let pages: Vec<Value> = l.pages.iter().map(page_json).collect();
-                Ok((
-                    StatusCode::OK,
-                    json!({"pages": pages, "truncated": l.truncated, "total": l.total}),
-                ))
+                let mut answer = serde_json::Map::new();
+                answer.insert("pages".into(), json!(pages));
+                answer.insert("truncated".into(), json!(l.truncated));
+                answer.insert("total".into(), json!(l.total));
+                // sbstndalton/noevia#2453: `?cursor=` goes on past what this answer looked at.
+                if let Some(cursor) = l.cursor {
+                    answer.insert("cursor".into(), json!(cursor));
+                }
+                Ok((StatusCode::OK, Value::Object(answer)))
             })
             .await
         }
@@ -803,6 +882,650 @@ async fn events(store: Store, id: String, after: Option<&str>) -> Response<Body>
     res
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartRunRequest {
+    message: String,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    space_ids: Option<Vec<String>>,
+}
+
+async fn ensure_specialist_exists(
+    store: Store,
+    id: String,
+) -> Result<server_specialists::Specialist, Box<Response<Body>>> {
+    match tokio::task::spawn_blocking(move || {
+        let (_, specialist) = store.get_specialist(&id)?;
+        Ok::<_, Error>(specialist)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(Box::new(answer(&e))),
+        Err(_) => Err(Box::new(reply::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error",
+            true,
+        ))),
+    }
+}
+
+async fn ensure_specialist_with_history(
+    store: Store,
+    id: String,
+) -> Result<(server_specialists::Specialist, Vec<js_json::JValue>), Box<Response<Body>>> {
+    match tokio::task::spawn_blocking(move || {
+        let (_, specialist) = store.get_specialist(&id)?;
+        let history = store.conversation(&id)?;
+        Ok::<_, Error>((specialist, history))
+    })
+    .await
+    {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(Box::new(answer(&e))),
+        Err(_) => Err(Box::new(reply::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error",
+            true,
+        ))),
+    }
+}
+
+async fn start_run(
+    app: &Arc<App>,
+    store: Store,
+    authn: &server_auth::Identity,
+    spec_id: String,
+    body: Body,
+) -> Response<Body> {
+    let req: StartRunRequest = match json_body(body, 256 * 1024).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let message = req.message.trim().to_owned();
+    if message.is_empty() {
+        return invalid("message is required");
+    }
+    let run_id = match req.run_id {
+        Some(r) => {
+            if !server_specialists::is_id(&r) {
+                return invalid("runId must be a lowercase UUID");
+            }
+            r
+        }
+        None => server_specialists::new_id(),
+    };
+    if let Some(m) = req.model.as_deref() {
+        if m.is_empty() || m.encode_utf16().count() > crate::chat_model::MODEL_MAX_UNITS {
+            return invalid("model is invalid");
+        }
+    }
+    let (specialist, history) = match ensure_specialist_with_history(store, spec_id.clone()).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    if let Some(space_ids) = req.space_ids.as_ref() {
+        if !space_ids.is_empty() {
+            return invalid("spaceIds narrowing is not supported yet");
+        }
+    }
+    let backing_chat_id = specialist
+        .chat_id
+        .clone()
+        .unwrap_or_else(|| server_specialists::backing::chat_id_of(&spec_id));
+    if let Some(c) = req.chat_id.as_deref() {
+        let trimmed = c.trim();
+        if trimmed.is_empty() || trimmed != backing_chat_id {
+            return invalid("chatId must match the specialist's backing chatId");
+        }
+    }
+    let chat_id = backing_chat_id;
+    let project_id = specialist
+        .project_id
+        .clone()
+        .unwrap_or_else(|| server_specialists::backing::project_id_of(&spec_id));
+
+    let reservation =
+        match app
+            .specialist_runs
+            .reserve(&authn.user.id, &spec_id, run_id, chat_id.clone())
+        {
+            Ok(r) => r,
+            Err(crate::specialist_runs::ConflictKind::ActiveRunExists) => {
+                return failure(
+                    StatusCode::CONFLICT,
+                    "A run is already active for this specialist",
+                    "run_conflict",
+                )
+            }
+            Err(crate::specialist_runs::ConflictKind::DuplicateRunId) => {
+                return failure(StatusCode::CONFLICT, "Duplicate runId", "run_conflict")
+            }
+            Err(crate::specialist_runs::ConflictKind::Busy) => {
+                return failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Too many specialist runs in progress or cached",
+                    "busy",
+                )
+            }
+        };
+
+    let mut turn_body = serde_json::Map::new();
+    turn_body.insert("message".into(), json!(message));
+    turn_body.insert("projectId".into(), json!(project_id));
+    turn_body.insert("chatId".into(), json!(chat_id));
+    if !history.is_empty() {
+        let converted: Vec<Value> = history
+            .iter()
+            .filter_map(|v| js_json::stringify(v).and_then(|s| serde_json::from_str(&s).ok()))
+            .collect();
+        turn_body.insert("history".into(), Value::Array(converted));
+    }
+    if let Some(m) = req.model.as_deref() {
+        turn_body.insert("model".into(), json!(m));
+    }
+    let turn_bytes = serde_json::to_vec(&Value::Object(turn_body)).unwrap_or_default();
+
+    match crate::chat_prepare_native::try_serve(app, authn, &turn_bytes, None).await {
+        crate::chat_prepare_native::Outcome::Response(res)
+            if res.status() == StatusCode::OK && crate::chat_wire::is_ndjson(res.headers()) =>
+        {
+            let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+            match reservation.commit(cancel_tx) {
+                crate::specialist_runs::CommitOutcome::Started(handle, summary) => {
+                    tokio::spawn(crate::specialist_runs::drive_run(
+                        handle,
+                        res.into_body(),
+                        cancel_rx,
+                    ));
+                    ok(StatusCode::CREATED, &json!({ "run": summary }))
+                }
+                crate::specialist_runs::CommitOutcome::CancelledBeforeStart(_) => {
+                    drop(res);
+                    failure(
+                        StatusCode::CONFLICT,
+                        "Run was cancelled before starting",
+                        "run_conflict",
+                    )
+                }
+            }
+        }
+        crate::chat_prepare_native::Outcome::Response(res) => {
+            drop(reservation);
+            res
+        }
+        // noevia-web#337: a turn the native preparation leaves to core is not run. A run is driven from the native
+        // NDJSON answer (specialist_runs `drive_run`), and the relay to core that a home chat falls back to needs
+        // what only `/api/chat` holds (the admission lease, the per-start loopback secret, core's hand-off back to
+        // the native executor); core keeps no run of its own to cancel, interrupt or resume. So the person gets a
+        // plain answer, and the defer reason goes to the log only.
+        crate::chat_prepare_native::Outcome::Defer(reason) => {
+            drop(reservation);
+            eprintln!(
+                "specialist run: {}",
+                crate::chat_prepare_native::deferred_line(reason)
+            );
+            failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                RUN_NOT_SERVED,
+                "not_served",
+            )
+        }
+    }
+}
+
+/// What a run start answers when its turn cannot be served here (noevia-web#337).
+pub const RUN_NOT_SERVED: &str =
+    "This assistant can't answer with your current settings yet (for example a routing mode that sends this message to the cloud). Your home chat can.";
+
+async fn list_runs(app: &Arc<App>, store: Store, user_id: &str, spec_id: String) -> Response<Body> {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    let (runs, active_run_id) = app.specialist_runs.list(user_id, &spec_id);
+    ok(
+        StatusCode::OK,
+        &json!({ "runs": runs, "activeRunId": active_run_id }),
+    )
+}
+
+async fn get_run(
+    app: &Arc<App>,
+    store: Store,
+    user_id: &str,
+    spec_id: String,
+    run_id: String,
+) -> Response<Body> {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    let Some(run) = app.specialist_runs.get(user_id, &spec_id, &run_id) else {
+        return not_found();
+    };
+    ok(StatusCode::OK, &json!({ "run": run }))
+}
+
+async fn run_events(
+    app: &Arc<App>,
+    store: Store,
+    user_id: &str,
+    spec_id: String,
+    run_id: String,
+    after: Option<&str>,
+) -> Response<Body> {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    match app
+        .specialist_runs
+        .subscribe(user_id, &spec_id, &run_id, after)
+    {
+        crate::specialist_runs::SubscribeOutcome::NotFound => not_found(),
+        crate::specialist_runs::SubscribeOutcome::InvalidAfter => failure(
+            StatusCode::BAD_REQUEST,
+            "after is not a known event of this run",
+            "invalid_after",
+        ),
+        crate::specialist_runs::SubscribeOutcome::Stream(stream) => {
+            let mut res = Response::new(Body::from_stream(stream));
+            let h = res.headers_mut();
+            reply::security_headers(h, true);
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/event-stream"),
+            );
+            h.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, no-transform"),
+            );
+            h.insert(
+                header::HeaderName::from_static("x-accel-buffering"),
+                HeaderValue::from_static("no"),
+            );
+            res
+        }
+    }
+}
+
+async fn cancel_run(
+    app: &Arc<App>,
+    store: Store,
+    user_id: &str,
+    spec_id: String,
+    run_id: String,
+) -> Response<Body> {
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    match app.specialist_runs.cancel(user_id, &spec_id, &run_id) {
+        crate::specialist_runs::CancelOutcome::NotFound => not_found(),
+        crate::specialist_runs::CancelOutcome::AlreadyTerminal => failure(
+            StatusCode::CONFLICT,
+            "Run is already terminal",
+            "run_conflict",
+        ),
+        crate::specialist_runs::CancelOutcome::Cancelled => ok(
+            StatusCode::OK,
+            &json!({ "ok": true, "runId": run_id, "status": "cancelled" }),
+        ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+enum InterruptRequest {
+    Interrupt,
+    Resume {
+        #[serde(rename = "interruptId")]
+        interrupt_id: String,
+        #[serde(rename = "toolCallId")]
+        tool_call_id: String,
+        approved: bool,
+        #[serde(default)]
+        answer: Option<Value>,
+    },
+}
+
+enum ApprovalResolveError {
+    Missing,
+    Choice,
+    Unavailable,
+}
+
+/// Test hooks compiled in debug builds only (`cargo test` and CI replays); release builds have
+/// neither the module nor the call sites.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod hooks {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    type DecideHook = Arc<dyn Fn() -> bool + Send + Sync>;
+    type FinishHook = Arc<dyn Fn(bool) + Send + Sync>;
+
+    static ON_DECIDE: Mutex<Option<HashMap<PathBuf, DecideHook>>> = Mutex::new(None);
+    static ON_FINISH_RESUME: Mutex<Option<HashMap<PathBuf, FinishHook>>> = Mutex::new(None);
+
+    /// Registers a hook called inside `resolve_approval_sync` for `data_dir`.
+    /// Returning `false` aborts resolution with `ApprovalResolveError::Unavailable`.
+    pub fn on_decide(data_dir: &Path, hook: impl Fn() -> bool + Send + Sync + 'static) {
+        if let Ok(mut map) = ON_DECIDE.lock() {
+            map.get_or_insert_with(HashMap::new)
+                .insert(data_dir.to_path_buf(), Arc::new(hook));
+        }
+    }
+
+    pub fn clear_decide(data_dir: &Path) {
+        if let Ok(mut map) = ON_DECIDE.lock() {
+            if let Some(m) = map.as_mut() {
+                m.remove(data_dir);
+            }
+        }
+    }
+
+    pub(super) fn decide(data_dir: Option<&Path>) -> bool {
+        let Some(dir) = data_dir else {
+            return true;
+        };
+        let hook = ON_DECIDE
+            .lock()
+            .ok()
+            .and_then(|map| map.as_ref().and_then(|m| m.get(dir).cloned()));
+        hook.is_none_or(|h| h())
+    }
+
+    /// Registers a hook called after `finish_resume` completes for `data_dir`.
+    pub fn on_finish_resume(data_dir: &Path, hook: impl Fn(bool) + Send + Sync + 'static) {
+        if let Ok(mut map) = ON_FINISH_RESUME.lock() {
+            map.get_or_insert_with(HashMap::new)
+                .insert(data_dir.to_path_buf(), Arc::new(hook));
+        }
+    }
+
+    pub fn clear_finish_resume(data_dir: &Path) {
+        if let Ok(mut map) = ON_FINISH_RESUME.lock() {
+            if let Some(m) = map.as_mut() {
+                m.remove(data_dir);
+            }
+        }
+    }
+
+    pub(super) fn finish_resume(data_dir: Option<&Path>, resolved: bool) {
+        let Some(dir) = data_dir else {
+            return;
+        };
+        let hook = ON_FINISH_RESUME
+            .lock()
+            .ok()
+            .and_then(|map| map.as_ref().and_then(|m| m.get(dir).cloned()));
+        if let Some(hook) = hook {
+            hook(resolved);
+        }
+    }
+}
+
+fn resolve_approval_sync(
+    app: &App,
+    user_id: &str,
+    approval_id: &str,
+    approved: bool,
+) -> Result<(), ApprovalResolveError> {
+    #[cfg(debug_assertions)]
+    if !hooks::decide(app.config.data_dir.as_deref()) {
+        return Err(ApprovalResolveError::Unavailable);
+    }
+    use crate::approval_registry::DecideError;
+    let decision = if approved { "approve" } else { "deny" };
+    let writer = app
+        .writes
+        .writer()
+        .map_err(|_| ApprovalResolveError::Unavailable)?;
+    writer
+        .write(|tx| {
+            let active = tx.reader().row(
+                "SELECT id FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                [user_id],
+                |row| row.get::<_, String>(0),
+            )?;
+            if active.is_none() {
+                return Ok(Err(ApprovalResolveError::Missing));
+            }
+            Ok(
+                match app
+                    .approvals
+                    .decide(user_id, approval_id, decision, false, None)
+                {
+                    Ok(()) => Ok(()),
+                    Err(DecideError::Missing) => Err(ApprovalResolveError::Missing),
+                    Err(DecideError::Choice) => Err(ApprovalResolveError::Choice),
+                    Err(DecideError::Unavailable) => Err(ApprovalResolveError::Unavailable),
+                },
+            )
+        })
+        .map_err(|_| ApprovalResolveError::Unavailable)?
+}
+
+fn finish_resume_with_hook(
+    app: &App,
+    user_id: &str,
+    spec_id: &str,
+    run_id: &str,
+    interrupt_id: &str,
+    tool_call_id: &str,
+    resolved: bool,
+) -> Option<crate::specialist_runs::RunStatus> {
+    let status = app.specialist_runs.finish_resume(
+        user_id,
+        spec_id,
+        run_id,
+        interrupt_id,
+        tool_call_id,
+        resolved,
+    );
+    #[cfg(debug_assertions)]
+    hooks::finish_resume(app.config.data_dir.as_deref(), resolved);
+    status
+}
+
+struct ResumeInFlightGuard<'a> {
+    app: &'a App,
+    user_id: &'a str,
+    spec_id: &'a str,
+    run_id: &'a str,
+    interrupt_id: &'a str,
+    tool_call_id: &'a str,
+    armed: bool,
+}
+
+impl Drop for ResumeInFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            finish_resume_with_hook(
+                self.app,
+                self.user_id,
+                self.spec_id,
+                self.run_id,
+                self.interrupt_id,
+                self.tool_call_id,
+                false,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_and_finish_resume(
+    app: &Arc<App>,
+    user_id: &str,
+    spec_id: &str,
+    run_id: &str,
+    interrupt_id: &str,
+    tool_call_id: &str,
+    approval_id: &str,
+    approved: bool,
+) -> (
+    Result<(), ApprovalResolveError>,
+    Option<crate::specialist_runs::RunStatus>,
+) {
+    let app_task = Arc::clone(app);
+    let user = user_id.to_owned();
+    let spec = spec_id.to_owned();
+    let run = run_id.to_owned();
+    let int_id = interrupt_id.to_owned();
+    let call_id = tool_call_id.to_owned();
+    let app_id = approval_id.to_owned();
+    // Run decide and finish_resume together inside spawn_blocking so an HTTP client disconnect
+    // (dropping the handler future) cannot leave PendingState::InFlight wedged.
+    match tokio::task::spawn_blocking(move || {
+        let mut guard = ResumeInFlightGuard {
+            app: &app_task,
+            user_id: &user,
+            spec_id: &spec,
+            run_id: &run,
+            interrupt_id: &int_id,
+            tool_call_id: &call_id,
+            armed: true,
+        };
+        let res = resolve_approval_sync(&app_task, &user, &app_id, approved);
+        let resolved = matches!(res, Ok(()) | Err(ApprovalResolveError::Missing));
+        guard.armed = false;
+        let status =
+            finish_resume_with_hook(&app_task, &user, &spec, &run, &int_id, &call_id, resolved);
+        (res, status)
+    })
+    .await
+    {
+        Ok(out) => out,
+        Err(err) => {
+            if err.is_cancelled() {
+                finish_resume_with_hook(
+                    app,
+                    user_id,
+                    spec_id,
+                    run_id,
+                    interrupt_id,
+                    tool_call_id,
+                    false,
+                );
+            }
+            (Err(ApprovalResolveError::Unavailable), None)
+        }
+    }
+}
+
+async fn interrupt_run(
+    app: &Arc<App>,
+    store: Store,
+    user_id: &str,
+    spec_id: String,
+    run_id: String,
+    body: Body,
+) -> Response<Body> {
+    let req: InterruptRequest = match json_body(body, SMALL_BODY).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if let Err(r) = ensure_specialist_exists(store, spec_id.clone()).await {
+        return *r;
+    }
+    match req {
+        InterruptRequest::Interrupt => {
+            match app.specialist_runs.interrupt(user_id, &spec_id, &run_id) {
+                crate::specialist_runs::InterruptOutcome::NotFound => not_found(),
+                crate::specialist_runs::InterruptOutcome::AlreadyTerminal => failure(
+                    StatusCode::CONFLICT,
+                    "Run is already terminal",
+                    "run_conflict",
+                ),
+                crate::specialist_runs::InterruptOutcome::Interrupted(status) => ok(
+                    StatusCode::OK,
+                    &json!({ "ok": true, "runId": run_id, "status": status }),
+                ),
+            }
+        }
+        InterruptRequest::Resume {
+            interrupt_id,
+            tool_call_id,
+            approved,
+            answer,
+        } => {
+            if interrupt_id.trim().is_empty() || tool_call_id.trim().is_empty() {
+                return invalid("interruptId and toolCallId are required");
+            }
+            if answer.is_some() {
+                return invalid("answer is not supported yet");
+            }
+            let approval_id = match app.specialist_runs.prepare_resume(
+                user_id,
+                &spec_id,
+                &run_id,
+                &interrupt_id,
+                &tool_call_id,
+            ) {
+                crate::specialist_runs::PrepareResumeOutcome::NotFound => return not_found(),
+                crate::specialist_runs::PrepareResumeOutcome::AlreadyTerminal => {
+                    return failure(
+                        StatusCode::CONFLICT,
+                        "Run is already terminal",
+                        "run_conflict",
+                    )
+                }
+                crate::specialist_runs::PrepareResumeOutcome::UnknownInterrupt => {
+                    return invalid("Unknown interruptId or toolCallId")
+                }
+                crate::specialist_runs::PrepareResumeOutcome::AlreadyResolved => {
+                    return failure(
+                        StatusCode::CONFLICT,
+                        "Interrupt already resolved",
+                        "run_conflict",
+                    )
+                }
+                crate::specialist_runs::PrepareResumeOutcome::Ready { approval_id } => approval_id,
+            };
+            let (res, status) = resolve_and_finish_resume(
+                app,
+                user_id,
+                &spec_id,
+                &run_id,
+                &interrupt_id,
+                &tool_call_id,
+                &approval_id,
+                approved,
+            )
+            .await;
+            match res {
+                Ok(()) => {
+                    // Active runs are never evicted; None only occurs if a terminal run expired
+                    // and was evicted while decide ran, so Finished is the safe fallback.
+                    let status = status.unwrap_or(crate::specialist_runs::RunStatus::Finished);
+                    ok(
+                        StatusCode::OK,
+                        &json!({ "ok": true, "runId": run_id, "status": status }),
+                    )
+                }
+                Err(ApprovalResolveError::Missing) => failure(
+                    StatusCode::CONFLICT,
+                    "Approval is no longer pending",
+                    "run_conflict",
+                ),
+                Err(ApprovalResolveError::Choice) => invalid("Invalid approval decision"),
+                Err(ApprovalResolveError::Unavailable) => failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Tool approval state is unavailable right now",
+                    "unavailable",
+                ),
+            }
+        }
+    }
+}
+
 async fn run(
     store: Store,
     f: impl FnOnce(&Store) -> Result<(StatusCode, Value), Error> + Send + 'static,
@@ -884,5 +1607,49 @@ mod tests {
         assert!(ids_ok(&Target::Space(
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()
         )));
+    }
+
+    #[tokio::test]
+    async fn panicking_decide_rolls_back_exactly_once() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir()?;
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            _ => None,
+        })?;
+        let app = App::new(config);
+
+        let rollbacks = Arc::new(AtomicUsize::new(0));
+        let rollbacks_hook = Arc::clone(&rollbacks);
+        hooks::on_finish_resume(dir.path(), move |resolved| {
+            if !resolved {
+                rollbacks_hook.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        hooks::on_decide(dir.path(), || {
+            std::panic::resume_unwind(Box::new("synthetic decide panic"))
+        });
+
+        let (res, status) = resolve_and_finish_resume(
+            &app,
+            "user-1",
+            "spec-1",
+            "run-1",
+            "int-1",
+            "call-1",
+            "approval-1",
+            true,
+        )
+        .await;
+
+        hooks::clear_decide(dir.path());
+        hooks::clear_finish_resume(dir.path());
+
+        assert!(matches!(res, Err(ApprovalResolveError::Unavailable)));
+        assert!(status.is_none());
+        assert_eq!(rollbacks.load(Ordering::SeqCst), 1);
+        Ok(())
     }
 }

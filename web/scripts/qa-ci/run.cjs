@@ -12,8 +12,8 @@
 // A failed script is run once more if there is time; a pass on the second try is printed as such ("ONLY ON THE 2ND TRY"), a
 // real failure fails twice.
 //
-// Environment (the workflow sets these; see the header of qa/ui-batch-harness.cjs for what the scripts read):
-//   QA_DIST            built client the scripts serve              QA_CORE_SERVER   noevia-core's server/ directory
+// Environment (the workflow sets these; qa/v2-smoke.cjs shows what a script reads):
+//   QA_DIST            built client the scripts serve (npm run build: dist/ with ui-v2.html and index.html)
 //   PLAYWRIGHT_MODULE  the pinned playwright package               QA_CHROME_PATH   the browser binary
 //   QA_APP_ROOT        the checkout under test (default: this one)
 //   QA_SCRIPTS         optional list (space/comma separated) to run instead of the default set; skip.txt is then ignored
@@ -73,11 +73,18 @@ if (requested.length) {
   skipped = all.filter((n) => skips.has(n)).map((n) => [n, skips.get(n)]);
 }
 if (!toRun.length) die('nothing to run');
-for (const v of ['QA_DIST', 'QA_CORE_SERVER', 'PLAYWRIGHT_MODULE', 'QA_CHROME_PATH']) if (!process.env[v]) die(`${v} is not set`);
+for (const v of ['QA_DIST', 'PLAYWRIGHT_MODULE', 'QA_CHROME_PATH']) if (!process.env[v]) die(`${v} is not set`);
 if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST has no index.html: ${process.env.QA_DIST}`);
 
 fs.rmSync(SHOTS_ROOT, { recursive: true, force: true });
 fs.mkdirSync(SHOTS_ROOT, { recursive: true });
+
+// Every script runs in a process group of its own (so a timeout can kill it and everything it started, its stub server included). If this runner is
+// stopped instead (the job's time limit, Ctrl-C, a closed terminal), those groups would be left running, so they are all ended on the way out.
+const live = new Set();
+const reapAll = () => { for (const pid of live) { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } } live.clear(); };
+process.on('exit', reapAll);
+for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]]) process.on(sig, () => { reapAll(); process.exit(code); });
 
 let portCounter = 0;
 const nextPort = () => 24000 + 4 * (portCounter++);
@@ -91,8 +98,9 @@ function runScript(name) {
     const started = Date.now();
     const child = spawn(process.execPath, [path.join('qa', name)], {
       cwd: ROOT, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, QA_PORT: String(port), QA_SHOTS: shots, QA_SCREENSHOTS: shots, QA_SCREENSHOT: shots, QA_SHOT_ON_CLOSE: '1', CI: '1' },
+      env: { ...process.env, QA_RUNNER_PID: String(process.pid), QA_PORT: String(port), QA_SHOTS: shots, QA_SCREENSHOTS: shots, QA_SCREENSHOT: shots, QA_SHOT_ON_CLOSE: '1', CI: '1' },
     });
+    live.add(child.pid);
     let output = '', timedOut = false, sawFail = '';
     const keep = (d) => {
       const hit = /(?:^|\n)\s*((?:FAIL\b|not ok\b)[^\n]*)/.exec(String(d));
@@ -106,6 +114,7 @@ function runScript(name) {
     const finish = (code, signal) => {
       clearTimeout(timer);
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* nothing left */ }
+      live.delete(child.pid);
       const lines = output.split('\n');
       const failLine = sawFail || lines.find((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
       const checks = lines.filter((l) => PASS_LINE.test(l.trim())).length;

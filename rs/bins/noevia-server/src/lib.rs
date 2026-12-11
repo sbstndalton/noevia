@@ -6,36 +6,54 @@ pub mod account_routes;
 pub mod admin_user_routes;
 pub mod agents_routes;
 pub mod agents_runner;
+#[cfg(feature = "rust-storage-reads")]
+pub mod ai_machines_routes;
 pub mod approval_registry;
 pub mod approval_revocation;
 pub mod auto_roles_routes;
 pub mod autoengine_tune;
+pub mod autorouter_shadow;
 pub mod autotune_cancel_routes;
 pub mod autotune_clear_routes;
+pub mod autotune_queue_routes;
 pub mod autotune_read_routes;
 pub mod autotune_resume_routes;
 pub mod autotune_runner;
 pub mod autotune_settings_routes;
 pub mod autotune_untuned_routes;
+pub mod brain_routes;
 pub mod browser_routes;
 pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
+pub mod gateway;
+pub mod gateway_chat;
+pub mod gateway_embed;
+// sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
+pub mod bearer;
 pub mod chat_admission;
 pub mod chat_bridges;
 pub mod chat_classify_native;
 pub mod chat_decision_native;
+pub mod chat_detach;
 pub mod chat_edge;
 pub mod chat_framing_native;
 pub mod chat_grants;
+pub mod chat_model;
 // Track R14: core's toolbox chat facts built here (NOEVIA_RUST_CHAT_FACTS); part of the MCP discovery.
+pub mod brain_path_deny;
 #[cfg(feature = "rust-storage-reads")]
 pub mod chat_facts_native;
 pub mod chat_framing_suggest;
+pub mod chat_framing_suggest_native;
+pub mod chat_graph;
 pub mod chat_mirror;
 pub mod chat_native;
 pub mod chat_prepare_native;
 pub mod chat_prepare_shadow;
+// noevia#2996 stage A2: a plain provider row's turn on the native executor (NOEVIA_RUST_CHAT_PROVIDERS).
+#[cfg(feature = "rust-storage-reads")]
+pub mod chat_provider;
 pub mod chat_saves;
 pub mod chat_tool_move_native;
 pub mod chat_turn;
@@ -44,6 +62,7 @@ pub mod chat_wire;
 pub mod chatgpt_oauth_routes;
 #[cfg(feature = "rust-chatgpt-status")]
 pub mod chatgpt_status_routes;
+pub mod cli_provider_routes;
 pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
@@ -62,6 +81,8 @@ pub mod document_workers;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
+pub mod engine_architectures;
+pub mod engine_devices_routes;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -77,12 +98,14 @@ pub mod idle_unload_read;
 pub mod inapp_writes;
 pub mod inference_budget;
 pub mod inference_machines;
+pub mod inference_queue;
 pub mod js_pow;
 pub mod kiwix_tools;
 pub mod legacy_proxy;
 #[cfg(feature = "rust-storage-reads")]
 pub mod legacy_webdav;
 pub mod load_model;
+pub mod loop_adapter;
 pub mod machine_probes_native;
 pub mod machine_service;
 #[cfg(feature = "rust-storage-reads")]
@@ -115,10 +138,32 @@ pub mod model_decider;
 pub mod model_downloads_native;
 pub mod model_downloads_read;
 pub mod model_facts_native;
+pub(crate) mod model_files_fit;
+pub mod model_library;
+pub mod workspace_proxy;
+/// Seams for the integration tests of noevia#3551 only.
+#[doc(hidden)]
+pub mod model_files_fit_testing {
+    /// What the installed list's last request cached for `model` (a map lookup).
+    pub fn cached_mismatch(model: &str) -> bool {
+        crate::model_files_fit::cached_mismatch(model)
+    }
+    /// Cache a Mismatch for `model`, as the installed list does when its projector does not fit.
+    pub fn seed_mismatch(model: &str) {
+        crate::model_files_fit::seed_mismatch(model);
+    }
+    /// noevia#3575: remember the architecture a list request or load decision found for `model`.
+    pub fn seed_architecture(model: &str, arch: &str) {
+        crate::model_files_fit::seed_architecture(model, arch);
+    }
+}
+pub mod model_header_kind;
 pub mod model_kind;
 pub mod model_maint;
 pub mod model_manager_routes;
 pub mod model_manager_scan;
+#[cfg(feature = "rust-storage-reads")]
+pub mod model_prefs_routes;
 pub mod model_pull_post;
 pub mod model_pull_routes;
 pub mod model_routes;
@@ -144,17 +189,27 @@ pub mod project_routes;
 pub mod project_storage_io;
 pub mod project_store;
 pub mod provider_deployment;
+#[cfg(feature = "rust-storage-reads")]
+pub mod provider_discover;
+pub mod provider_drivers;
 pub mod provider_files;
 #[cfg(feature = "rust-storage-reads")]
+pub mod provider_key;
+#[cfg(feature = "rust-storage-reads")]
 pub mod provider_models_routes;
+#[cfg(feature = "rust-storage-reads")]
+pub(crate) mod provider_probe;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_reseal;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_routes;
 #[cfg(feature = "rust-storage-reads")]
+pub mod provider_status;
+#[cfg(feature = "rust-storage-reads")]
 pub mod provider_test_routes;
 pub mod prune_missing;
 pub mod public_pages;
+pub mod quota_hub_routes;
 pub mod reasoning_settings_routes;
 pub mod reply;
 pub mod reranker_routes;
@@ -169,10 +224,13 @@ pub mod sampling_settings_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod secrets_rotate_routes;
 pub mod serve;
+#[cfg(feature = "rust-storage-reads")]
+pub mod slot_routes;
 pub mod snapshot;
 pub mod source_job_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod source_storage_io;
+pub mod specialist_runs;
 pub mod specialists_routes;
 pub mod static_files;
 pub mod stats_routes;
@@ -204,11 +262,12 @@ pub mod upkeep;
 pub mod usage_routes;
 pub mod usage_writes;
 pub mod web_address_routes;
+pub mod web_chip_turns;
 pub mod write_fence;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{Request, Response, StatusCode};
+use axum::http::{Method, Request, Response, StatusCode};
 use axum::Router;
 use std::sync::Arc;
 
@@ -283,8 +342,8 @@ use std::sync::Arc;
 /// mirror on; the paired core refuses that path (rust-vault-mirror-preferences.cjs
 /// `RUST_VAULT_MIRROR_PREFERENCES_OWNED`).
 /// `rust-chat-mirror-v1`: this build reads every active account's chat change journal in process and
-/// owns the Diary mirror and chat brain schedules (chat_mirror.rs, crate chat-mirror-sched); the paired
-/// core keeps only their two work executors and nudges the schedule over the project store (core
+/// owns the Diary mirror schedule (chat_mirror.rs, crate chat-mirror-sched); the paired
+/// core keeps only its work executor and nudges the schedule over the project store (core
 /// rust-chat-mirror.cjs `RUST_CHAT_MIRROR_OWNED`). Both processes must carry it: a front without it
 /// beside this core leaves the journal unread, a core without it beside this front runs a second schedule.
 /// `rust-storage-integrations`: this build answers `POST /api/integrations/storage/folder`,
@@ -547,6 +606,10 @@ pub const FEATURES: &[&str] = &[
     "rust-index-outbox-v3",
     "rust-media-background-v1",
     "client-address-header",
+    // noevia#3059: this front checks core's `writeFence` lease before every delegated effect and refuses a
+    // write-class internal request without one (write_fence.rs). The web supervisor confirms it to Node
+    // (NOEVIA_FRONT_WRITE_FENCE=1), and Node delegates a write only then (tool-write-fence.cjs `delegate`).
+    "rust-write-fence-v1",
     "code-net-guard",
     "header-read-timeout",
     "rust-feature-owner",
@@ -651,6 +714,8 @@ pub const FEATURES: &[&str] = &[
     "rust-model-assignments",
     "rust-inference-machines",
     "rust-model-downloads-read",
+    "rust-model-library",
+    "rust-inference-queue",
     "rust-autotune-resume",
     "rust-budget-watch-v3",
     #[cfg(feature = "rust-storage-reads")]
@@ -712,6 +777,10 @@ pub struct App {
     /// The chat approval registry (port contract 2026-11-04 S9): pending write approvals, routing
     /// questions and chat-wide grants, answered by POST /api/tool-approvals/{id}.
     pub approvals: Arc<approval_registry::Registry>,
+    /// In-memory AG-UI specialist runs registry (single owner).
+    pub specialist_runs: Arc<specialist_runs::RunRegistry>,
+    /// The inbound gateway's rate windows and running-request counts (gateway.rs).
+    pub gateway: gateway::State,
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
     /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
@@ -755,6 +824,11 @@ pub struct App {
     #[cfg(feature = "rust-storage-reads")]
     pub provider_models: provider_models_routes::Lists,
     #[cfg(feature = "rust-storage-reads")]
+    pub provider_status: Arc<provider_status::StatusCache>,
+    /// `/api/providers/slots`: the single writer of `provider-slots.json` (slot_routes.rs).
+    #[cfg(feature = "rust-storage-reads")]
+    pub provider_slots: slot_routes::Writer,
+    #[cfg(feature = "rust-storage-reads")]
     pub storage_metadata: Arc<storage_metadata_worker::Worker>,
     /// Storage list/read admission: four at once, one per account (#1368).
     #[cfg(feature = "rust-storage-browse")]
@@ -789,7 +863,7 @@ pub struct App {
     /// `connectorRate` of the Diary connector endpoint (core routes/diary.cjs): fixed windows, one
     /// per bucket key, in this process's memory like core's.
     diary_connector_rate: std::sync::Mutex<server_account::rate::RateLimiter>,
-    /// The chat mirror and brain schedule, set once the server runs (`rust-chat-mirror-v1`);
+    /// The chat mirror schedule, set once the server runs (`rust-chat-mirror-v1`);
     /// Node's triggers reach it over the project store.
     pub chat_mirror: std::sync::OnceLock<Arc<chat_mirror::ChatMirror>>,
     /// core index.cjs's `llmRateLimiter`, one map as in Node: the `chat-frame:<user>` buckets (chat
@@ -806,6 +880,8 @@ pub struct App {
     pub routing_default: Arc<tokio::sync::Semaphore>,
     /// GET /api/stats and its shared answer under NOEVIA_RUST_AUTH (M6, #1650; permanent since #1071).
     pub stats: Option<Arc<stats_routes::StatsLayer>>,
+    /// GET /api/engine/devices: its shared one-second answer (Engine Live).
+    pub engine_live: engine_devices_routes::Live,
     /// GET /api/export/conversations runs one export at a time (#1315; export_routes.rs).
     pub export: Arc<tokio::sync::Semaphore>,
     pub routing_files:
@@ -865,6 +941,24 @@ impl App {
         let version = health::local_version(&config.dist, config.stamp_version.as_deref());
         let identity = Arc::new(identity::IdentityLayer::new(&config));
         let writes = Arc::new(upkeep::WriterLayer::new(&config));
+        // The Automatic budget row follows Auto (core's own readers see a current figure).
+        if let Some((_, reader)) = config.inference_budget.as_ref() {
+            let writes = Arc::clone(&writes);
+            reader.set_row_sink(Arc::new(move |was, gib| {
+                writes
+                    .writer()
+                    .and_then(|w| {
+                        w.write(|tx| {
+                            tx.set_inference_budget_if(
+                                server_store::RustInferenceBudget::owned(),
+                                was,
+                                &model_writes::budget_auto::row_auto(gib),
+                            )
+                        })
+                    })
+                    .is_ok_and(|changed| changed > 0)
+            }));
+        }
         let accounts = Arc::new(account_routes::AccountLayer::new(&config));
         let feature_context = feature_context::Layer::new(&config, Arc::clone(&writes));
         let routing_files = config.rust_routing_mode.map(|_| {
@@ -923,6 +1017,8 @@ impl App {
             turn_fences,
             code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
+            specialist_runs: Arc::new(specialist_runs::RunRegistry::new()),
+            gateway: gateway::State::default(),
             demand: Arc::new(snapshot::Demand::default()),
             retrieval_health: retrieval_health::State::default(),
             drive,
@@ -941,6 +1037,10 @@ impl App {
             mcp_discovery: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
             provider_models: provider_models_routes::Lists::default(),
+            #[cfg(feature = "rust-storage-reads")]
+            provider_status: Arc::new(provider_status::StatusCache::default()),
+            #[cfg(feature = "rust-storage-reads")]
+            provider_slots: slot_routes::Writer::default(),
             #[cfg(feature = "rust-storage-reads")]
             storage_metadata: Arc::new(storage_metadata_worker::Worker::default()),
             #[cfg(feature = "rust-storage-browse")]
@@ -975,6 +1075,7 @@ impl App {
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_default: Arc::new(tokio::sync::Semaphore::new(4)),
             export: Arc::new(tokio::sync::Semaphore::new(1)),
+            engine_live: engine_devices_routes::Live::default(),
             stats: config.rust_stats.as_ref().map(|engine| {
                 Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)).with_host(
                     config.model_manager_scan.clone(),
@@ -998,7 +1099,8 @@ impl App {
             )),
             mtp_artifact: Arc::new(model_pull_routes::State::new(config.model_pull_hub.clone())),
             proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy),
-            statics: static_files::StaticFiles::new(config.dist.clone()),
+            statics: static_files::StaticFiles::new(config.dist.clone())
+                .with_v2_default(config.ui_v2_default),
             version,
             code_net,
             config,
@@ -1017,11 +1119,127 @@ fn hidden_project_path(path: &str) -> bool {
         .is_some_and(|id| id.starts_with(server_projects::store::SPECIALIST_PREFIX))
 }
 
+/// sbstndalton/noevia#2398: HEAD is GET without the body (RFC 9110 9.3.2) on every route, the
+/// front's or Node's, so no handler answers HEAD on its own: the request is served as GET. hyper's
+/// connection still knows the request was HEAD, so it sends no body and states `content-length`
+/// only when the GET body's length is known (never a made-up `0` for a stream).
+///
+/// noevia-rs#854: not on a route whose GET changes state (routes.toml `get_has_effects`, such as
+/// the sign-in callback that spends its one-time code). HEAD must be safe, so there it stays HEAD,
+/// a method the route does not answer, and nothing is spent. Both spellings of the path are
+/// checked, as dispatch matches both.
+/// Whether a request of this method and path makes the model work for a user (a chat turn, a Diary
+/// exchange, a framing suggestion, a Code task): a running agent steps aside while one is answered.
+fn uses_model(method: &axum::http::Method, path: &str) -> bool {
+    if method != axum::http::Method::POST {
+        return false;
+    }
+    if matches!(
+        path,
+        "/api/chat" | "/api/diary/local-exchange" | "/api/chat-framing/suggest"
+    ) {
+        return true;
+    }
+    // POST /api/projects/<id>/code, /code/approve, /code/<task>/approve, /code/<task>/cancel
+    path.strip_prefix("/api/projects/").is_some_and(|rest| {
+        let mut it = rest.split('/');
+        it.next().is_some_and(|id| !id.is_empty()) && it.next() == Some("code")
+    })
+}
+
+/// A response body that keeps an [`agents_runner::InflightGuard`] alive until the body is dropped
+/// (its end, an error, or the client going away), and otherwise is the body: frames (trailers
+/// included), size hint and end-of-stream are the inner body's.
+struct Guarded {
+    inner: Body,
+    _guard: agents_runner::InflightGuard,
+}
+
+impl http_body::Body for Guarded {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// `handle`, with Agents S1's step-aside around it: a model-using request counts as in flight until
+/// its response body ends (a long chat stream included), not only while it arrives. A refused
+/// request (status 400 or more) does not start the quiet window.
 async fn handle(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
     req: Request<Body>,
 ) -> Response<Body> {
+    let guard = app.agents.as_ref().and_then(|agents| {
+        let whatwg = identity::whatwg_pathname_of(req.uri());
+        let path = whatwg.as_deref().unwrap_or_else(|| req.uri().path());
+        uses_model(req.method(), path).then(|| agents.interactive_guard())
+    });
+    let res = handle_request(State(app), ConnectInfo(conn), req).await;
+    match guard {
+        None => res,
+        Some(mut guard) => {
+            guard.set_quiet(res.status().as_u16() < 400);
+            let (parts, body) = res.into_parts();
+            Response::from_parts(
+                parts,
+                Body::new(Guarded {
+                    inner: body,
+                    _guard: guard,
+                }),
+            )
+        }
+    }
+}
+
+async fn handle_request(
+    State(app): State<Arc<App>>,
+    ConnectInfo(conn): ConnectInfo<serve::Conn>,
+    mut req: Request<Body>,
+) -> Response<Body> {
+    // A service token (the n8n node's) reaches only its three operations; first of all, so that HEAD
+    // below is still HEAD here, and so no route (the front's, Node's, a workspace) is ever reached.
+    // (The request's body is not `Sync`: only owned parts of it cross the await.)
+    // The inbound gateway (`NOEVIA_GATEWAY=1`) does its own bearer check, in `answer` after the code-network
+    // guard, so the service-scope gate (which would 403 a token outside its three operations) skips it.
+    if !gateway::owns(&app, req.uri().path()) {
+        match identity::service_scope_pre(&req) {
+            identity::Pre::Pass => {}
+            identity::Pre::Deny => return identity::forbidden(),
+            identity::Pre::Check(creds, path, method) => {
+                if let Some(refused) =
+                    identity::service_scope_check(&app, creds, path, method).await
+                {
+                    return refused;
+                }
+            }
+        }
+    }
+    if req.method() == Method::HEAD
+        && routes::head_is_get(req.uri().path())
+        && identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_none_or(routes::head_is_get)
+    {
+        *req.method_mut() = Method::GET;
+    }
+    answer(app, conn, req).await
+}
+
+async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Response<Body> {
     // Before any dispatch (static, ready, proxy): a request that arrived on web's own
     // code-network address gets 403 and nothing else (#1246). No local address: refuse.
     if app.code_net.enabled() {
@@ -1031,6 +1249,37 @@ async fn handle(
         };
         if refused {
             return app.code_net.deny();
+        }
+    }
+    // The inbound OpenAI-compatible gateway, after the code-network guard above. It takes the request's
+    // owned parts only: the body is not `Sync` and must not cross an await.
+    if gateway::owns(&app, req.uri().path()) {
+        let (method, path, bearer) = (
+            req.method().clone(),
+            req.uri().path().to_owned(),
+            gateway::bearer_of(&req),
+        );
+        // The key and the rate come first, so a body is read only for a caller let in.
+        let info = match gateway::admit(&app, bearer).await {
+            Ok(info) => info,
+            Err(res) => return *res,
+        };
+        let body = if gateway::wants_body(&method, &path) {
+            match axum::body::to_bytes(req.into_body(), gateway_chat::MAX_BODY).await {
+                Ok(b) => b,
+                Err(_) => return gateway::too_large(),
+            }
+        } else {
+            drop(req);
+            bytes::Bytes::new()
+        };
+        return gateway::serve(&app, &info, method, path, body).await;
+    }
+    // Embedded workspaces (`/app/n8n/`, owner only): answered whole by workspace_proxy.rs when the
+    // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
+    if let Some(target) = app.config.workspace_n8n.as_ref() {
+        if workspace_proxy::owns(req.uri().path()) {
+            return workspace_proxy::serve(&app, target, req, conn.peer).await;
         }
     }
     let path = req.uri().path().to_string();
@@ -1053,18 +1302,6 @@ async fn handle(
     // Node routes on the WHATWG pathname (`new URL(req.url, base)`): a Rust-owned switched route
     // is matched on it too, so "/api/x/../auth/session" is the same route as "/api/auth/session".
     let whatwg = identity::whatwg_pathname_of(req.uri());
-    // Agents S1 (NOEVIA_AGENTS_FEED=1 only): a chat turn or Diary exchange arriving makes a running
-    // agent step aside (agents_runner.rs). Off, `app.agents` is None and nothing is recorded.
-    if let Some(agents) = app.agents.as_ref() {
-        if req.method() == axum::http::Method::POST
-            && matches!(
-                whatwg.as_deref().unwrap_or(&path),
-                "/api/chat" | "/api/diary/local-exchange"
-            )
-        {
-            agents.note_interactive(identity::now_ms());
-        }
-    }
     if let Some(w) = whatwg.as_deref().filter(|w| *w != path) {
         let on_whatwg = routes::dispatch_under(req.method().as_str(), w, switches);
         if matches!(
@@ -1081,6 +1318,9 @@ async fn handle(
                     | routes::Native::RoutingMode
                     | routes::Native::RoutingDefault
                     | routes::Native::Stats
+                    | routes::Native::QuotaHub
+                    | routes::Native::Brain
+                    | routes::Native::EngineDevices
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
                     | routes::Native::Diary
@@ -1179,6 +1419,25 @@ async fn handle(
     {
         native = Some(routes::Native::Projects);
     }
+    // Subscription sign-in slice 1: every method under /api/cli-providers (cli_provider_routes.rs,
+    // no routes-file row, like chat/stop below): the front answers it whole (gate, then the
+    // `cliSignIn` 404, then its own 404s and 405s); Node never had these routes.
+    if native.is_none() && cli_provider_routes::owns(whatwg.as_deref().unwrap_or(&path)) {
+        let p = whatwg.clone().unwrap_or_else(|| path.clone());
+        return cli_provider_routes::serve(&app, req, p).await;
+    }
+    // noevia-rs#918: the front answers POST /api/chat/stop (chat_detach.rs, no routes-file row): the
+    // explicit Stop of a turn that outlives its client. Only this front runs such turns; Node has no route.
+    // noevia-rs#1034: and POST /api/chat/running, whether such a turn is still there.
+    if native.is_none() && req.method() == axum::http::Method::POST {
+        let asked = whatwg.as_deref().unwrap_or(&path);
+        if let Some(own) = [chat_detach::STOP_PATH, chat_detach::RUNNING_PATH]
+            .into_iter()
+            .find(|p| *p == asked)
+        {
+            return chat_detach::serve(&app, req, own).await;
+        }
+    }
     // Track R12: the front answers POST /api/admin/secrets/rotate (secrets_rotate_routes.rs, no
     // routes-file row); NOEVIA_RUST_SECRETS_ROTATE is retired, Node no longer rotates.
     #[cfg(feature = "rust-storage-reads")]
@@ -1203,6 +1462,9 @@ async fn handle(
             | routes::Native::RoutingMode
             | routes::Native::RoutingDefault
             | routes::Native::Stats
+            | routes::Native::QuotaHub
+            | routes::Native::Brain
+            | routes::Native::EngineDevices
             | routes::Native::Export
             | routes::Native::ChatgptStatus
             | routes::Native::Diary
@@ -1391,6 +1653,24 @@ async fn handle(
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             routing_default_routes::serve(&app, conn, req, p).await
+        }
+        Some(routes::Native::QuotaHub) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            quota_hub_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::Brain) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            brain_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::EngineDevices) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            engine_devices_routes::serve(&app, req, p).await
         }
         Some(routes::Native::Stats) => {
             let Some(p) = whatwg else {
@@ -1723,5 +2003,36 @@ mod feature_literal_compatibility_tests {
         assert!(
             super::FEATURES.contains(&server_projects::research_jobs::RESEARCH_JOBS_STORE_MARKER)
         );
+    }
+}
+
+#[cfg(test)]
+mod uses_model_tests {
+    use super::uses_model;
+    use axum::http::Method;
+
+    #[test]
+    fn the_model_using_posts_are_named_and_nothing_else() {
+        for p in [
+            "/api/chat",
+            "/api/diary/local-exchange",
+            "/api/chat-framing/suggest",
+            "/api/projects/p1/code",
+            "/api/projects/p1/code/approve",
+            "/api/projects/p1/code/0123abcd/cancel",
+        ] {
+            assert!(uses_model(&Method::POST, p), "{p}");
+            assert!(!uses_model(&Method::GET, p), "GET {p}");
+        }
+        for p in [
+            "/api/chats/search",
+            "/api/projects//code",
+            "/api/projects/p1/codes",
+            "/api/projects/p1/files",
+            "/api/agents/runs",
+            "/api/chat-framing/preferences",
+        ] {
+            assert!(!uses_model(&Method::POST, p), "{p}");
+        }
     }
 }

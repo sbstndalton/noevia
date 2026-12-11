@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #1449: the loading-model status names the model and its routed role, and gives the expected wait
 // only when the server measured one. Loads the real catalogues and chat-labels from source, like
 // locale-640-645.test.cjs. Synthetic model names only.
@@ -11,7 +12,7 @@ function load(file) {
   file = path.posix.normalize(file);
   if (cache[file]) return cache[file];
   const exports_ = {}; cache[file] = exports_;
-  const code = ts.transpileModule(fs.readFileSync(path.join(SRC, file + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const here = path.posix.dirname(file);
   vm.runInNewContext(code, { exports: exports_, Intl, Map, Number, Object, Error, console, Promise, TextEncoder,
     require: (m) => { if (!/^\.\.?\//.test(m)) throw Error('unexpected import ' + m); return load(path.posix.join(here, m)); } });
@@ -69,11 +70,21 @@ test('#1449 statusDetail keeps only well-formed fields from the server event', (
   assert.equal(labels.statusDetail({ expectedSeconds: NaN }), undefined);
 });
 
-test('#1449 the web reads the detail the core sends and the chat view passes it on', () => {
-  const app = fs.readFileSync(path.join(SRC, 'App.tsx'), 'utf8');
-  // noevia#2115: the status step lives in reply-status, which reads the detail through statusDetail; App applies its patch.
-  assert.match(fs.readFileSync(path.join(SRC, 'reply-status.ts'), 'utf8'), /processingStatusDetail: statusDetail\(ev\.detail\)/);
-  assert.match(app, /statusStep\(ev, waitLineShown\)/);
-  const view = fs.readFileSync(path.join(SRC, 'components/ChatView.tsx'), 'utf8');
-  assert.match(view, /statusLineText\(t, m\.processingStatusId, m\.processingStatus, m\.processingStatusDetail\)/);
+// noevia-web#245: the stream's {type:"status", id:"searching"} is worded in every language; an id this build does not know still shows the server's own text, never a raw key.
+test('#245 the searching status line is worded in every language', () => {
+  const seen = new Set();
+  for (const locale of LOCALES) {
+    const line = labels.statusLineText(tFor(locale), 'searching', 'server text');
+    assert.notEqual(line, 'server text', `${locale}: worded from the catalogue`);
+    assert.doesNotMatch(line, /statusId|searching$/, `${locale}: not a raw key`);
+    seen.add(line);
+  }
+  assert.equal(labels.statusLineText(tFor('en-GB'), 'searching', 'x'), 'Searching…');
+  assert.ok(seen.size >= 8, 'translated, not copied');
+});
+
+test('#245 an unknown status id (before the server ships it) renders the server text, or nothing, safely', () => {
+  const t = tFor('en-GB');
+  assert.equal(labels.statusLineText(t, 'someFutureStatus', 'Doing a new thing…'), 'Doing a new thing…');
+  assert.equal(labels.statusLineText(t, 'someFutureStatus', undefined), '');
 });

@@ -311,6 +311,8 @@ pub struct Call {
     pub fence: Option<TurnFence>,
     /// The call a card answered after the client left.
     pub held: bool,
+    /// The turn is provably local ([`crate::chat_graph::turn_may_read_brain`]); `None`: not known.
+    pub local_turn: Option<bool>,
     /// The call's cancellation (core's abort signal): the client left and the turn holds no late approval.
     pub stopped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -585,6 +587,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
         run,
         fence,
         held,
+        local_turn,
         stopped,
     } = call;
     // core's asUser and getProject, before anything is taken out or run.
@@ -785,6 +788,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
                 } => {
                     mcp_execute(
                         &app, &user, &run, server, args, write, composed, stopped, mcp_ctx,
+                        local_turn,
                     )
                     .await
                 }
@@ -832,6 +836,7 @@ async fn mcp_execute(
     fence: Option<WriteFence>,
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
     mcp_ctx: McpContext,
+    local_turn: Option<bool>,
 ) -> Executed {
     let Some((handle, snap)) = mcp_ctx else {
         return Executed::Text(format!(
@@ -882,6 +887,7 @@ async fn mcp_execute(
         write,
         nextcloud,
         write_fence: None,
+        local_turn,
     };
     match crate::mcp_call::call_native(app, &mcp, &request, fence, stopped).await {
         crate::mcp_call::NativeCall::Fenced => Executed::Fenced,
@@ -914,6 +920,7 @@ async fn mcp_execute(
     _fence: Option<WriteFence>,
     _stopped: Arc<dyn Fn() -> bool + Send + Sync>,
     _mcp_ctx: McpContext,
+    _local_turn: Option<bool>,
 ) -> Executed {
     Executed::Text(format!(
         "ERROR calling {}: MCP tools are unavailable right now. Try again in a moment.",

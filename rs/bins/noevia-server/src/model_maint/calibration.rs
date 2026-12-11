@@ -662,7 +662,18 @@ impl Maint {
         if !holding.fits(PRESET_STEP) || !holding.may_start(super::reload::RELOAD_LIMIT) {
             return (Applied::Uncovered, 503);
         }
-        if let Err(e) = ini.commit(&candidate, backup).await {
+        // #2356: the write itself is fenced on the hold, so a preemption between the check and the
+        // write (the memory watchdog never waits) writes nothing: the web writer checks again right
+        // before its rename, and the model-loader refuses a write whose fence the preemption raised
+        // (noevia-rs#862).
+        let fence = holding.write_fence();
+        if let Err(e) = ini
+            .commit_if(&candidate, backup, std::sync::Arc::clone(&fence))
+            .await
+        {
+            if !fence() {
+                return (Applied::Uncovered, 503);
+            }
             // A settled Model Loader outcome carries its own message; nothing was reloaded.
             if e.status >= 500 {
                 return (Applied::Refused(Some(e.message)), e.status);

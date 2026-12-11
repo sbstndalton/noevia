@@ -1,5 +1,15 @@
 # Native model-manager: bounded read capabilities
 
+## Router API key (noevia#2122)
+
+Off by default. When the llama.cpp router is started with `--api-key-file`, give this service the
+same key with `ROUTER_API_KEY_FILE` (preferred: a mounted secret) or `ROUTER_API_KEY`, not both. It
+is sent only on this service's own calls to the backends (loaded-model probe, backend test,
+benchmarks), never logged. An unreadable file or a malformed value refuses the start.
+
+Do not put a key on the router before web runs with `NOEVIA_RUST_CODE_RELAY_LOCAL=1`: until then
+web would have to hand the same key to the code sandbox, and it refuses those Code tasks instead.
+
 Refs noevia#1319, #1330, #1334 and #1318. This binary owns `GET /api/v1/health` and
 `GET /api/v1/backends/{name}/logs`, with separately selected host and section read
 capabilities described below. Unselected endpoint/method pairs remain Python-owned.

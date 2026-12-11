@@ -1,130 +1,219 @@
-import { useState } from 'react';
-import { CalendarDays, Lock } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { plainError } from '../lib/errors';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
-import { Badge } from '../components/ui/badge';
-import { Textarea } from '../components/ui/textarea';
-import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
+import { Input } from '../components/ui/input';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '../components/ui/alert-dialog';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { go, useSubroute } from '../shell/routes';
+import { ImportOfferNote, StorageBanner, StorageCard, useStorageHealth } from './DiaryStorage';
+import { Later, lazyNamed } from '../shell/lazy';
+
+// The Files workspace, Sharing and Extras are fetched when their tab is first opened; the journal itself is the first thing the Diary shows.
+const DiaryFiles = lazyNamed(() => import('./DiaryFiles'), 'DiaryFiles');
+const DiaryShare = lazyNamed(() => import('./DiaryShare'), 'DiaryShare');
+const DiaryExtras = lazyNamed(() => import('./DiaryExtras'), 'DiaryExtras');
 import { NoeviaMark } from '../components/NoeviaMark';
-import { DIARY_MONTHS } from '../data/mock';
+import { useSession } from '../data/session';
+import { dayBody, dayTitle, isDayId, listDraftDays, writeDraft } from '../lib/diary-model';
+import { fetchDiaryMonth, fetchDiarySource } from '../../shared/api';
+import { localDay, splitDays } from '../../shared/diary-data';
+import { MarkdownPreview } from '../../shared/markdown-preview';
+import { DiaryEditor } from './DiaryEditor';
+import { safeSession, type SafeStorage } from '../../shared/safe-storage';
+import { useT } from '../i18n';
+import '../i18n/diary';
+import '../i18n/common';
 
-const PROMPTS = ['How was today?', 'Something I\'m grateful for', 'What\'s on my mind'];
-const ENTRY_DAYS = new Set([3, 7, 11, 14, 19, 22, 25, 27]);
-const MONTH_COUNTS: Record<string, number> = { 'November 2026': 14, 'October 2026': 21, 'September 2026': 18 };
+const TABS = ['journal', 'files', 'sharing', 'extras', 'storage'];
 
-function MiniCalendar({ selectedDay, onSelectDay }: { selectedDay: number; onSelectDay: (d: number) => void }) {
-  const today = new Date();
-  const first = new Date(today.getFullYear(), today.getMonth(), 1).getDay();
-  const days = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
-  const month = today.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-  return (
-    <div className="flex flex-col gap-2">
-    <p className="text-sm font-medium text-fg">{month}</p>
-    <div className="grid grid-cols-7 gap-1 text-center text-xs tabular-nums">
-      {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => <span key={i} className="pb-1 text-fg-subtle">{d}</span>)}
-      {Array.from({ length: first }, (_, i) => <span key={`b${i}`} />)}
-      {Array.from({ length: days }, (_, i) => {
-        const day = i + 1;
-        const isSelected = day === selectedDay;
-        const hasEntry = ENTRY_DAYS.has(day);
-        return (
-          <button
-            key={day}
-            type="button"
-            aria-label={`${new Date(today.getFullYear(), today.getMonth(), day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}${hasEntry ? ', has an entry' : ''}`}
-            aria-pressed={isSelected}
-            onClick={() => onSelectDay(day)}
-            className={cn('relative flex flex-col items-center rounded-sm py-1 transition-colors duration-instant hover:bg-hover', isSelected && 'bg-selected font-medium text-fg')}
-          >
-            <span>{day}</span>
-            <span aria-hidden className={cn('mt-0.5 size-1 rounded-full', hasEntry ? 'bg-brand' : 'bg-transparent')} />
-          </button>
-        );
-      })}
-    </div>
-    </div>
-  );
+function draftStore(): SafeStorage {
+  return safeSession;
 }
 
-/** Diary: its own calm register. No model chip, no tool rows, no agent chrome; explicit Save. */
+/**
+ * The Diary: write today's entry (or any other day) and save it, and read what you have written, month by month. The months
+ * come from the server (GET /api/diary/source) and each month's text from GET /api/diary/today?month=; saving goes through
+ * the Diary's own file routes (see DiaryEditor). Nothing is invented and no entry text is logged.
+ */
 export function DiarySurface() {
-  const today = new Date();
-  const [selectedDay, setSelectedDay] = useState(today.getDate());
-  const [text, setText] = useState('');
-  const [focused, setFocused] = useState(false);
-  const activeDate = new Date(today.getFullYear(), today.getMonth(), selectedDay);
-  const date = activeDate.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
-  const filePath = `diary/${activeDate.getFullYear()}/${String(activeDate.getMonth() + 1).padStart(2, '0')}/${String(activeDate.getDate()).padStart(2, '0')}.md`;
-  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  const t = useT();
+  const userId = useSession().user.id;
+  const today = useMemo(() => localDay(), []);
+  const [editing, setEditing] = useState(today);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [drafts, setDrafts] = useState<string[]>([]);
+  const [discardDay, setDiscardDay] = useState<string | null>(null);
+  const [pick, setPick] = useState('');
+  const [months, setMonths] = useState<{ id: string; label: string }[] | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [days, setDays] = useState<[string, string][] | null>(null);
+  const [error, setError] = useState('');
+  const [monthError, setMonthError] = useState('');
+  const [tick, setTick] = useState(0);
+  const [notice, setNotice] = useState('');
+  const justSaved = useRef<string | null>(null);
+  const sub = useSubroute();
+  const tab = TABS.includes(sub) ? sub : 'journal';
+  const setTab = (v: string) => go('diary', v === 'journal' ? undefined : v);
+  // Storage health: read when the Diary opens, on focus, and after a save (revision). A copy of the old Diary also moves the months.
+  const [revision, setRevision] = useState(0);
+  const storage = useStorageHealth(revision);
+  // The Files tab is built the first time it is opened, and then kept (hidden) so an open file and its unsaved text are not torn down.
+  const [filesSeen, setFilesSeen] = useState(false);
+  useEffect(() => { if (tab === 'files') setFilesSeen(true); }, [tab]);
+
+  // Unsaved writing kept in this tab for days other than the one open: offered back after a reload.
+  useEffect(() => {
+    const store = draftStore();
+    setDrafts(store ? listDraftDays(store, userId).filter((d) => d !== editing) : []);
+  }, [userId, editing, discardDay]);
+
+  useEffect(() => {
+    let live = true;
+    fetchDiarySource().then((r) => {
+      if (!live) return;
+      const rows = [...new Map(r.months.map((m) => [m.id, m])).values()].sort((a, b) => b.id.localeCompare(a.id));
+      setMonths(rows);
+      setOpen((cur) => cur ?? rows[0]?.id ?? null);
+    }).catch((e: unknown) => { if (live) setError(plainError(e, t('diary.readFailed'))); });
+    return () => { live = false; };
+  }, [tick]);
+  useEffect(() => {
+    if (!open) { setDays(null); return; }
+    let live = true;
+    setDays(null);
+    setMonthError('');
+    fetchDiaryMonth(open)
+      .then((c) => {
+        if (!live) return;
+        const rows = Object.entries(splitDays(c.todayLog ?? '')).sort((a, b) => b[0].localeCompare(a[0]));
+        setDays(rows);
+        // A saved day that the month does not list yet is said out loud rather than left to look lost.
+        const day = justSaved.current;
+        justSaved.current = null;
+        setNotice(day && day.startsWith(open) && !rows.some(([d]) => d === day) ? t('diary.savedNotListed') : '');
+      })
+      .catch((e: unknown) => { if (live) setMonthError(plainError(e, t('diary.monthFailed'))); });
+    return () => { live = false; };
+  }, [open, tick]);
+
+  const saved = async (day: string) => {
+    justSaved.current = day;
+    setOpen(day.slice(0, 7));
+    setTick((n) => n + 1);
+    setRevision((n) => n + 1);
+  };
+  const forget = (day: string) => {
+    const store = draftStore();
+    if (store) writeDraft(store, userId, day, null);
+    setDiscardDay(null);
+  };
 
   return (
-    <SurfaceLayout
-      title="Diary"
-      preview="Sample entries and calendar; nothing here is read from or saved to your real Diary yet. Use the classic Diary for your own entries."
-      actions={
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="Calendar"><CalendarDays strokeWidth={1.75} /></Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-64 p-3"><MiniCalendar selectedDay={selectedDay} onSelectDay={setSelectedDay} /></PopoverContent>
-        </Popover>
-      }
-      inspectorTitle="Memory and storage"
-      inspector={
-        <div className="flex flex-col gap-4 text-sm">
-          <div className="flex items-center justify-between gap-2">
-            <span>Agent read permission</span>
-            <Badge variant="outline"><Lock /> Off</Badge>
-          </div>
-          <p className="text-fg-muted">Agents can never write here. Reading needs your explicit opt-in, per session.</p>
-          <div className="flex flex-col gap-1">
-            <span className="text-xs text-fg-subtle">Stored as</span>
-            <span className="font-mono text-xs text-fg-muted">{filePath}</span>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="pb-0.5 text-xs text-fg-subtle">Browse</span>
-            {DIARY_MONTHS.map((m) => (
-              <a key={m} href="#/diary" className="flex items-center justify-between rounded-md px-2 py-1.5 text-sm text-fg transition-colors duration-instant hover:bg-hover">
-                <span>{m}</span>
-                <span className="text-xs text-fg-subtle tabular-nums">{MONTH_COUNTS[m] ?? 12} entries</span>
-              </a>
-            ))}
-          </div>
-        </div>
-      }
-    >
-      <Column width="diary" className="flex flex-col gap-6 py-12">
+    <SurfaceLayout title={t('diary.title')}>
+      <Column width={tab === 'files' ? 'page' : 'diary'} className="flex flex-col gap-6 py-12">
         <div className="flex flex-col gap-1">
-          <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />Private journal</span>
-          <h1 className="font-display font-display-greeting text-display">{date}</h1>
-          <p className="text-base text-fg-muted">Take a breath. What stood out today?</p>
+          <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />{t('diary.privateJournal')}</span>
+          <h1 className="font-display font-display-greeting text-display">{t('diary.title')}</h1>
+          <p className="text-base text-fg-muted">{t('diary.intro')}</p>
         </div>
-        <div className={cn('-mx-3 rounded-lg p-3 transition-colors duration-base', focused ? 'bg-elevated shadow-raised' : 'bg-transparent')}>
-          <Textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            placeholder="Start writing…"
-            aria-label="Diary entry"
-            className="min-h-40 px-0 font-display font-display-body text-prose"
-          />
-        </div>
-        {!text && (
-          <div className="flex flex-wrap gap-2">
-            {PROMPTS.map((p) => (
-              <button key={p} type="button" onClick={() => setText(`${p}\n\n`)} className="rounded-full border border-border px-3 py-1 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg">{p}</button>
-            ))}
+
+        <StorageBanner storage={storage} />
+        {tab !== 'storage' && <ImportOfferNote storage={storage} onOpen={() => setTab('storage')} />}
+
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className="max-w-full overflow-x-auto">
+            <TabsTrigger value="journal">{t('diary.tab.journal')}</TabsTrigger>
+            <TabsTrigger value="files">{t('diary.tab.files')}</TabsTrigger>
+            <TabsTrigger value="sharing">{t('diary.tab.sharing')}</TabsTrigger>
+            <TabsTrigger value="extras">{t('diary.tab.extras')}</TabsTrigger>
+            <TabsTrigger value="storage">{t('diary.tab.storage')}</TabsTrigger>
+          </TabsList>
+          {filesSeen && (
+            <TabsContent value="files" forceMount className="data-[state=inactive]:hidden">
+              <Later><DiaryFiles userId={userId} storage={storage} active={tab === 'files'} /></Later>
+            </TabsContent>
+          )}
+          <TabsContent value="sharing"><Later><DiaryShare /></Later></TabsContent>
+          <TabsContent value="extras"><Later><DiaryExtras /></Later></TabsContent>
+          <TabsContent value="storage"><StorageCard storage={storage} onCopied={() => { setTick((n) => n + 1); setRevision((n) => n + 1); }} /></TabsContent>
+          {/* The journal stays mounted while another tab is open, so a half-written entry is never torn down. */}
+          <TabsContent value="journal" forceMount className="flex flex-col gap-6 data-[state=inactive]:hidden">
+        {drafts.map((d) => (
+          <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
+            <span className="flex-1">{t('diary.unsavedFor', { day: dayTitle(d, today) })}</span>
+            <Button size="sm" variant="outline" onClick={() => setEditing(d)}>{t('diary.continueIt')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>
           </div>
-        )}
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Saving is not wired: a button that said "Saved" here would lose a real entry. */}
-          <Button disabled title="Saving needs the Diary backend wiring; write in the classic Diary for now">Save entry</Button>
-          <span className="text-sm text-fg-muted">Not saved: this preview does not write to your Diary.{words > 0 ? ` (${words} ${words === 1 ? 'word' : 'words'} typed)` : ''}</span>
-          <div className="flex-1" />
-          <Button variant="ghost" disabled>Reflect on this</Button>
+        ))}
+
+        <DiaryEditor
+          key={editing}
+          userId={userId}
+          day={editing}
+          today={today}
+          onSaved={saved}
+          onOpen={setEditorOpen}
+          onClose={editing === today ? undefined : () => setEditing(today)}
+        />
+
+        <form
+          className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
+          onSubmit={(e) => { e.preventDefault(); if (isDayId(pick) && pick <= today) { setEditing(pick); setPick(''); } }}
+        >
+          <label htmlFor="diary-other-day">{t('diary.writeOther')}</label>
+          <Input id="diary-other-day" type="date" value={pick} max={today} onChange={(e) => setPick(e.target.value)} className="w-auto" />
+          <Button type="submit" size="sm" variant="outline" disabled={!isDayId(pick) || pick > today}>{t('diary.openDay')}</Button>
+        </form>
+
+        <div className="flex flex-col gap-4 border-t border-border pt-6">
+          <h2 className="text-sm font-medium text-fg">{t('diary.entries')}</h2>
+          {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          {monthError && <p role="alert" className="text-sm text-danger">{monthError}</p>}
+          {!error && months === null && <p className="text-sm text-fg-subtle">{t('diary.reading')}</p>}
+          {months?.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.none')}</p>}
+          {months && months.length > 0 && (
+            <div role="radiogroup" aria-label={t('diary.month')} className="flex flex-wrap gap-1.5">
+              {months.map((m) => (
+                <button key={m.id} type="button" role="radio" aria-checked={open === m.id} onClick={() => setOpen(m.id)}
+                  className={cn('inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', open === m.id ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {open && days === null && !error && !monthError && <p className="text-sm text-fg-subtle">{t('diary.readingMonth')}</p>}
+          {days?.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.emptyMonth')}</p>}
+          {days?.filter(([day]) => !(editorOpen && day === editing)).map(([day, text]) => (
+            <article key={day} className="flex flex-col gap-1.5 border-t border-border pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-medium text-fg-muted">{dayTitle(day, today)}</h3>
+                <Button size="sm" variant="ghost" aria-label={t('diary.editDay', { day: dayTitle(day, today) })} onClick={() => setEditing(day)}>{t('common.edit')}</Button>
+              </div>
+              <div className="break-words text-prose text-fg"><MarkdownPreview text={dayBody(text, day)} /></div>
+            </article>
+          ))}
         </div>
+          </TabsContent>
+        </Tabs>
+
+        <AlertDialog open={discardDay !== null} onOpenChange={(o) => { if (!o) setDiscardDay(null); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t('diary.discardTitle')}</AlertDialogTitle>
+              <AlertDialogDescription>{discardDay ? t('diary.discardBody', { day: dayTitle(discardDay, today) }) : ''}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('diary.keepIt')}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => { if (discardDay) forget(discardDay); }}>{t('diary.discard')}</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </Column>
     </SurfaceLayout>
   );

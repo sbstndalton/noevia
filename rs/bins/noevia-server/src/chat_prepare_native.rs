@@ -13,7 +13,7 @@
 //! - Covers local default-provider turns (`DEFAULT_PROVIDER_ID`, no bearer key), and (port-18) the
 //!   Compact action (`compactOnly: true` on a chat id, no knowledge files), when `spaceId` does not start with `diary`, no external/ChatGPT/machine provider is
 //!   active, `routingModes`/`stepSupervision`/`toolGate` are off, `systemOneRouting` is off (or
-//!   unavailable), no `brainContext` block is owed on a framed chat, no attached images or
+//!   unavailable), no attached images or
 //!   instruction skills exist on the project, no write/once-only tools are offered (write tools
 //!   defer to Core so chat-wide grant checks and rs#566 held-approval turn fences remain on Core),
 //!   and the tool list is not narrowed (`more_tools`).
@@ -35,7 +35,9 @@ use axum::http::{Response, StatusCode};
 use chat_prepare::offer::{self, OfferInput, ToolTurn};
 use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
 use chat_prepare::roles::{
-    creative_move_is_free, is_chat_generation_model, missing_roles, stale_roles_error, Role,
+    chat_model_fallback_why, creative_move_is_free, fall_back_stale_roles, fallbacks_note,
+    fallbacks_note_with_chat, is_chat_generation_model, missing_roles, model_text,
+    stale_roles_error, Fallback, Role,
 };
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
 use chat_prepare::toolboxes::{Toolbox, Writes};
@@ -48,6 +50,8 @@ use server_auth::Identity;
 use server_features::Feature;
 use sha2::{Digest, Sha256};
 
+use crate::chat_model::{self, Choice};
+use crate::loop_adapter;
 use crate::{reply, App};
 
 /// Environment switch for native chat turn preparation (strict opt-in, default OFF).
@@ -170,8 +174,58 @@ pub struct CatalogueRow {
     pub name: String,
     pub labels: Vec<String>,
     pub loaded: bool,
+    /// The router reports the model failed to load (#3505: never a stand-in for a gone role).
+    pub failed: bool,
+    /// The folder scan holds no file for this preset (core `missingFile`): it serves nothing, so a
+    /// chat that named it falls back to Auto like one that named an unserved model.
+    pub missing_file: bool,
+    /// The row is a preset (its file is the model manager's to scan).
+    pub preset: bool,
+    /// The model path the row's args name (a system model is told apart by it).
+    pub model_path: Option<String>,
     pub long_variant: Option<String>,
     pub long_loaded: bool,
+    /// False when the model's GGUF header or cached installed `kind` says it cannot chat
+    /// (e.g. an unlabelled drafter, embedding, reranker, projector or control vector).
+    pub chat_capable: bool,
+}
+
+/// Marks `missing_file` on the row of `model` when it is an unloaded preset the cached folder scan
+/// holds no file for (core `missingFile`, the same rule as auto-roles). Never waits: no cached scan (a
+/// cold cache fills in the background) means nothing is marked, as before. `true` when a row changed.
+fn mark_missing_file(app: &App, cat: Option<&mut EngineCatalogue>, model: &str) -> bool {
+    let Some(cat) = cat else {
+        return false;
+    };
+    let Some(row) = cat
+        .rows
+        .iter_mut()
+        .find(|r| r.name == model && r.preset && !r.loaded)
+    else {
+        return false;
+    };
+    let Some(missing) = preset_file_missing(app, row) else {
+        return false;
+    };
+    row.missing_file = missing;
+    row.missing_file
+}
+
+/// Whether the cached folder scan holds no file for an unloaded preset row; `None` when that cannot be
+/// told (no cached scan yet, an empty one, or no data directory or sidecar list). Never waits.
+fn preset_file_missing(app: &App, row: &CatalogueRow) -> Option<bool> {
+    let scan = crate::model_manager_scan::cached_models(app)?;
+    let dir = app.config.data_dir.as_deref()?;
+    let sidecars = crate::auto_roles_routes::sidecar_names_native(app, dir).ok()?;
+    let section_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
+    Some(crate::model_state_routes::row_missing_file(
+        true,
+        row.model_path.as_deref(),
+        &row.name,
+        Some(&scan),
+        &section_roles,
+        &sidecars,
+    ))
 }
 
 /// Native served catalogue snapshot plus the first loaded chat model (for `last_loaded` adoption).
@@ -195,6 +249,12 @@ impl EngineCatalogue {
                         ),
                         ("loaded".to_string(), JValue::Bool(r.loaded)),
                     ];
+                    if r.failed && !r.loaded {
+                        fields.push(("failed".to_string(), JValue::Bool(true)));
+                    }
+                    if r.missing_file {
+                        fields.push(("missingFile".to_string(), JValue::Bool(true)));
+                    }
                     if let Some(lv) = &r.long_variant {
                         fields.push(("longVariant".to_string(), JValue::Str(lv.clone())));
                         fields.push(("longLoaded".to_string(), JValue::Bool(r.long_loaded)));
@@ -226,16 +286,16 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
     }
     let listing = sizing.listing().await;
     crate::model_state_routes::data_rows(&listing)?;
+    let verdicts = Arc::clone(&app.config.maint.architectures);
+    let sources = crate::model_header_kind::SidecarSources::from_app(app);
     let cat = tokio::task::spawn_blocking(move || {
         let raw = crate::model_state_routes::data_rows(&listing)?;
         let rows: Vec<_> = raw
             .iter()
             .filter(|r| crate::model_state_routes::id_of(r).is_some())
             .collect();
-        let presets = sizing
-            .presets_path()
-            .and_then(|p| crate::model_sizing::read_presets(p).ok());
-        let pairs = crate::model_state_routes::long_pairs(raw, presets.as_ref());
+        let kinds = crate::model_state_routes::RowKinds::read(&sizing, &sources, raw);
+        let pairs = crate::model_state_routes::long_pairs(raw, kinds.presets.as_ref());
         let long_of: HashSet<&str> = pairs.iter().map(|(l, _)| l.as_str()).collect();
         let long_for: HashMap<&str, &str> = pairs
             .iter()
@@ -255,25 +315,51 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             if crate::model_state_routes::hash_id(&id) || long_of.contains(id.as_str()) {
                 continue;
             }
-            let labels: Vec<String> = crate::model_state_routes::native_labels(row)
+            // #3516: the installed list's rule (header, flags, presets, roles, assignments), and the
+            // kind that list last resolved with the folder scan's architecture; never the name.
+            let kind = kinds.kind(row, None);
+            let labels: Vec<String> = crate::model_state_routes::native_labels(row, kind)
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
             let loaded = router_loaded.contains(&id);
-            let serving = labels.iter().any(|l| l == "embeddings" || l == "reranking");
-            if loaded && !serving && first_loaded.is_none() {
+            let model_path =
+                crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
+                    .map(str::to_owned);
+            let chat_capable = kind.is_chat_capable()
+                && crate::model_header_kind::cached_row_kind(&id)
+                    .is_none_or(|k| k.is_chat_capable());
+            if loaded && chat_capable && first_loaded.is_none() {
                 first_loaded = Some(id.clone());
             }
             let long_variant = long_for.get(id.as_str()).map(|s| (*s).to_owned());
             let long_loaded = long_variant
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
+            // noevia#3551: a row whose projector does not fit its text model can only fail to load. The
+            // list request's cached answer (a map lookup, no file read) makes Auto and a chat's saved
+            // choice fall back with the existing "model gone" note instead of failing the turn.
+            let failed = crate::model_state_routes::router_failed(row)
+                || crate::model_files_fit::cached_mismatch(&id)
+                // noevia#3575: the model type is one the engine cannot run: Auto and a chat's saved
+                // choice fall back with the same note instead of failing the turn (and evicting).
+                || crate::model_files_fit::cached_architecture(&id)
+                    .is_some_and(|a| verdicts.unsupported(&a));
+            let preset =
+                crate::model_state_routes::string_at(row, "source").as_deref() == Some("preset");
             out.push(CatalogueRow {
+                failed,
+                // Set by `mark_missing_file`, and only for a model a turn names: the scan is never
+                // on the hot path of a turn.
+                missing_file: false,
+                preset,
+                model_path,
                 name: id,
                 labels,
                 loaded,
                 long_variant,
                 long_loaded,
+                chat_capable,
             });
         }
         Some(EngineCatalogue {
@@ -556,16 +642,31 @@ pub struct FullCatalogue {
 /// for a box on an OAuth server: whether a turn may be offered this box. A box on the Nextcloud MCP server needs the
 /// account's own Nextcloud connection to be usable (`nextcloud_usable`, #3492); the box's tools could only fail
 /// otherwise, whichever way the box was chosen.
-fn toolbox_ready(b: &Toolbox, oauth_ids: &[String], nextcloud_usable: bool) -> bool {
+/// Difference from Node (rs#769 review F3): this also applies to every hand-picked box, so a hand-picked box on a
+/// non-directory OAuth server whose box id differs from its server id is dropped here; Node keeps it. Conservative.
+pub fn toolbox_ready(b: &Toolbox, oauth_ids: &[String], nextcloud_usable: bool) -> bool {
     let server = b.server.as_deref();
     (b.source == "builtin" || server.is_none_or(|s| !oauth_ids.iter().any(|o| o == s)))
         && (server != Some("nextcloud") || nextcloud_usable)
 }
 
-/// Whether the account's Nextcloud connection is usable now, read only when a Nextcloud box is in the catalogue (it
-/// opens the account's stored credential, a blocking read).
-#[cfg(feature = "rust-storage-reads")]
-async fn nextcloud_usable_for(app: &Arc<App>, authn: &Identity, cat: &FullCatalogue) -> bool {
+/// How many times a turn has opened the account's stored Nextcloud credential (a blocking key-file, database and
+/// decrypt read). A test reads it to prove that a turn which cannot offer a Nextcloud box never pays for the check.
+pub static NEXTCLOUD_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether this turn could be offered a Nextcloud box at all, so the credential check is worth making (Node tests it
+/// only when a Nextcloud box is actually a candidate): never on a Compact turn (no tools, no additions), never when the
+/// catalogue holds no box on the Nextcloud server, and otherwise only when Automatic may add one, the project's own
+/// list names one, or the composer's per-turn pick names one.
+pub fn nextcloud_wanted(
+    cat: &FullCatalogue,
+    project: &JValue,
+    turn_toolboxes: &JValue,
+    compact: bool,
+) -> bool {
+    if compact {
+        return false;
+    }
     if !cat
         .boxes
         .iter()
@@ -573,6 +674,33 @@ async fn nextcloud_usable_for(app: &Arc<App>, authn: &Identity, cat: &FullCatalo
     {
         return false;
     }
+    let is_nextcloud = |id: &str| {
+        cat.boxes
+            .iter()
+            .any(|b| b.id == id && b.server.as_deref() == Some("nextcloud"))
+    };
+    let names = |v: &JValue| match v {
+        JValue::Arr(ids) => ids.iter().filter_map(JValue::as_str).any(is_nextcloud),
+        _ => false,
+    };
+    chat_prepare::tools_mode::automatic(project)
+        || names(project.get("toolboxes"))
+        || names(turn_toolboxes)
+}
+
+/// Whether the account's Nextcloud connection is usable now (`false`, reading nothing, when `wanted` is false: see
+/// [`nextcloud_wanted`]; the read opens the account's stored credential, a blocking read).
+#[cfg(feature = "rust-storage-reads")]
+pub async fn nextcloud_usable_for(
+    app: &Arc<App>,
+    authn: &Identity,
+    cat: &FullCatalogue,
+    wanted: bool,
+) -> bool {
+    if !wanted {
+        return false;
+    }
+    NEXTCLOUD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (app, identity, origins) = (
         Arc::clone(app),
         authn.clone(),
@@ -586,7 +714,12 @@ async fn nextcloud_usable_for(app: &Arc<App>, authn: &Identity, cat: &FullCatalo
 }
 
 #[cfg(not(feature = "rust-storage-reads"))]
-async fn nextcloud_usable_for(_app: &Arc<App>, _authn: &Identity, _cat: &FullCatalogue) -> bool {
+pub async fn nextcloud_usable_for(
+    _app: &Arc<App>,
+    _authn: &Identity,
+    _cat: &FullCatalogue,
+    _wanted: bool,
+) -> bool {
     false
 }
 
@@ -696,6 +829,19 @@ async fn load_full_catalogue(app: &Arc<App>) -> Option<FullCatalogue> {
             .map(|h| h.nextcloud_origins.clone())
             .unwrap_or_default(),
     })
+}
+
+/// #844 PR-B (#887 R1): the runtime tool catalogue (core `allToolboxes()`) as native prepare reads it: each box's
+/// id and the names its tools carry, for the egress gate's classification. `None`: not ready (the turn is refused).
+#[cfg(feature = "rust-storage-reads")]
+pub(crate) async fn egress_catalogue(app: &Arc<App>) -> Option<Vec<(String, Vec<String>)>> {
+    let cat = load_full_catalogue(app).await?;
+    Some(
+        cat.boxes
+            .iter()
+            .map(|b| (b.id.clone(), b.text_names().map(str::to_string).collect()))
+            .collect(),
+    )
 }
 
 #[cfg(not(feature = "rust-storage-reads"))]
@@ -1001,6 +1147,396 @@ fn settings_rows(app: &App) -> Option<(JValue, JValue)> {
     ))
 }
 
+/// What routing modes decided for a turn served here: the route kept local, routing-modes' codes-only log entry
+/// (`routingModes.log`, core's `recordDecision('routing', entry)`) and the `[routing]` line.
+struct Routed {
+    target: chat_prepare::modes::RouteTarget,
+    log: JValue,
+    line: String,
+}
+
+/// Why [`route_modes`] did not route the turn here.
+enum RouteExit {
+    /// Core's: the reason code.
+    Defer(&'static str),
+    /// chat.cjs's refusal, and the log entry and line it writes first (the cancelled route), if any.
+    Refused(chat_prepare::roles::Refusal, Option<(JValue, String)>),
+}
+
+/// What [`route_modes`] answers its seams with, read before it runs.
+struct ModesSeams<'a> {
+    /// `routingModes.settings(project)`, see [`routing_settings`].
+    settings: JValue,
+    /// `getProject(listProjectId)?.chats`.
+    project_chats: &'a JValue,
+    /// `freeChats()`.
+    free_chats: &'a JValue,
+    /// `getProvider(settings.cloud.providerId)`; `None` when this build cannot read provider rows.
+    row: Option<&'a JValue>,
+    /// `autoRoles()`.
+    roles: &'a JValue,
+}
+
+/// chat.cjs's routing modes for one turn (chat-prepare `Modes`). `Ok(None)`: no mode applies.
+fn route_modes(
+    turn: chat_prepare::modes::ModesTurn<'_>,
+    seams: &ModesSeams<'_>,
+) -> Result<Option<Routed>, RouteExit> {
+    use chat_prepare::modes::{Modes, PreText, Reply, Seam, Step};
+    use chat_prepare::roles::Halt;
+    let mut modes = Modes::new(turn);
+    let mut reply = Reply::Start;
+    let mut log: Option<JValue> = None;
+    let mut line: Option<String> = None;
+    loop {
+        let seam = match modes.step(reply) {
+            Step::Ask(seam) => seam,
+            Step::Done(Ok(decided)) => {
+                return match (decided.target, decided.aborted, log, line) {
+                    (None, false, None, None) => Ok(None),
+                    (Some(target), false, Some(log), Some(line)) if target.route == "local" => {
+                        Ok(Some(Routed { target, log, line }))
+                    }
+                    _ => Err(RouteExit::Defer("routing-modes")),
+                };
+            }
+            Step::Done(Err(Halt::Refused(r))) => {
+                return Err(RouteExit::Refused(r, log.zip(line)));
+            }
+            Step::Done(Err(_)) => return Err(RouteExit::Defer("routing-modes")),
+        };
+        let value = |v: &JValue| Reply::Value(Ok(v.clone()));
+        reply = match seam {
+            Seam::Enabled => Reply::Value(Ok(JValue::Bool(true))),
+            Seam::Settings => value(&seams.settings),
+            Seam::ChatList(Some(_)) => value(seams.project_chats),
+            Seam::ChatList(None) => value(seams.free_chats),
+            Seam::Provider(_) => match seams.row {
+                Some(row) => value(row),
+                None => return Err(RouteExit::Defer("routing-cloud-row")),
+            },
+            Seam::AutoRoles => value(seams.roles),
+            Seam::PreRule(PreText::Message(text) | PreText::Attachments(text)) => {
+                Reply::Value(Ok(chat_prepare::pre_rules::pre_rule(&text, true)
+                    .map_or(JValue::Null, JValue::from)))
+            }
+            // The text sent (the system message and the replay) is built later here. Its rule is asked last, and
+            // only a turn the earlier rules let through reads it: answered "no flag", a turn whose route then needs
+            // it (that goes on to the sensitivity check) goes to core below; any other route is the same whatever
+            // the rule says (hard local, force local, no cloud provider, cloud mode).
+            Seam::PreRule(PreText::Sent) => Reply::Value(Ok(JValue::Null)),
+            Seam::Sensitivity => return Err(RouteExit::Defer("routing-check")),
+            Seam::Log(entry) => {
+                if entry.get("route").as_str() == Some("cloud") {
+                    return Err(RouteExit::Defer("routing-cloud"));
+                }
+                log = Some(entry);
+                Reply::Done
+            }
+            Seam::Line(l) => {
+                line = Some(l);
+                Reply::Done
+            }
+            // Nothing has aborted the turn while it is prepared.
+            Seam::Aborted => Reply::Value(Ok(JValue::Bool(false))),
+            // The routing question (its card, the choice and a remembered answer) is core's.
+            Seam::OpenStream
+            | Seam::ChoiceId
+            | Seam::OpenChoice(_)
+            | Seam::Send(_)
+            | Seam::AwaitChoice(_)
+            | Seam::SetChatFlags { .. } => return Err(RouteExit::Defer("routing-ask")),
+        };
+    }
+}
+
+/// Why a turn with its own model pick is kept from core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldPick {
+    /// The picked model is not served.
+    Gone,
+    /// Whether it is served cannot be told here.
+    Unverified,
+}
+
+/// noevia#3556: why relaying this turn to core could send a chat model pick to a cloud route; `None` when
+/// the turn may be relayed. Core falls back to Auto for a picked model it does not serve and then applies
+/// the routing mode, so the front refuses such a turn instead. Held only when all of this holds: the chat
+/// names a model (`perChatModel`), the mode in force for the turn is `hybrid` or `cloud` with a cloud
+/// provider chosen and Auto set up, and the model is not provably served ([`picked_state`]). Flags,
+/// settings or projects that cannot be read count as such a mode (fail closed).
+pub async fn held_pick(app: &Arc<App>, user: &str, bytes: &[u8]) -> Option<HeldPick> {
+    if !app.config.per_chat_model {
+        return None;
+    }
+    let pick = relayed_pick(bytes)?;
+    // A Diary turn is kept on this box by core whatever the mode.
+    if pick
+        .turn
+        .get("spaceId")
+        .as_str()
+        .is_some_and(|s| s.starts_with("diary"))
+    {
+        return None;
+    }
+    // The mode first: with none in force (the usual case) the engine is not asked for its list.
+    let a = Arc::clone(app);
+    let (user, turn, whole) = (user.to_owned(), pick.turn, pick.whole);
+    let in_force = tokio::task::spawn_blocking(move || {
+        // A turn whose project cannot be told may be in any mode.
+        !whole || cloud_mode_in_force(&a, &user, &turn).unwrap_or(true)
+    })
+    .await
+    .unwrap_or(true);
+    if !in_force {
+        return None;
+    }
+    let Some(model) = pick.model else {
+        return Some(HeldPick::Unverified);
+    };
+    picked_state(app, &model).await
+}
+
+/// What the guard reads from a relayed turn body.
+struct RelayedPick {
+    /// The picked model; `None` when the body names one that cannot be held here.
+    model: Option<String>,
+    /// `spaceId`, `projectId` and `chatId`, as read.
+    turn: JValue,
+    /// False when one of those three could not be held here.
+    whole: bool,
+}
+
+/// The pick of a relayed body, read as core reads it (`JSON.parse` of the bytes decoded with
+/// replacement characters), so a body the stricter parser here refuses cannot pass unread. `None` when
+/// the body names no model.
+fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
+    let Some(js_json::raw::Top::Object(fields)) =
+        js_json::raw::read(&String::from_utf8_lossy(bytes))
+    else {
+        return None;
+    };
+    let written = |name: &str| {
+        fields
+            .iter()
+            .find(|f| js_json::raw::is_key(&f.key, name))
+            .map(|f| f.value.as_str())
+            .filter(|v| *v != "null")
+    };
+    let model = wtf16::parse(written("model")?)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned));
+    let mut turn = Vec::new();
+    let mut whole = true;
+    for name in ["spaceId", "projectId", "chatId"] {
+        match written(name).map(wtf16::parse) {
+            Some(Ok(v)) => turn.push((name.to_owned(), v)),
+            Some(Err(_)) => whole = false,
+            None => {}
+        }
+    }
+    Some(RelayedPick {
+        model,
+        turn: JValue::Obj(turn),
+        whole,
+    })
+}
+
+/// Whether `model` is provably served: `None` when it is. Served means the engine lists it, it has not
+/// failed to load and, for an unloaded preset, the folder scan holds its file; or a chat role on another
+/// machine serves it and this engine does not list it.
+async fn picked_state(app: &Arc<App>, model: &str) -> Option<HeldPick> {
+    let catalogue = served_catalogue_and_loaded(app).await;
+    let row = catalogue
+        .as_ref()
+        .and_then(|c| c.rows.iter().find(|r| r.name == model));
+    let Some(row) = row else {
+        if let Ok(machines) = crate::machine_service::read(app).await {
+            let on_machine = ["fast", "smart", "code", "creative", "vision"]
+                .iter()
+                .any(|role| {
+                    crate::inference_machines::target(&machines, role)
+                        .get("model")
+                        .and_then(|m| m.as_str())
+                        == Some(model)
+                });
+            if on_machine {
+                return None;
+            }
+        }
+        return Some(match catalogue {
+            Some(_) => HeldPick::Gone,
+            None => HeldPick::Unverified,
+        });
+    };
+    if row.loaded {
+        return None;
+    }
+    if row.failed {
+        return Some(HeldPick::Gone);
+    }
+    if !row.preset {
+        return None;
+    }
+    match preset_file_missing(app, row) {
+        Some(false) => None,
+        Some(true) => Some(HeldPick::Gone),
+        None => Some(HeldPick::Unverified),
+    }
+}
+
+/// The routing half of [`held_pick`]; `None` when something cannot be read.
+fn cloud_mode_in_force(app: &App, user: &str, body: &JValue) -> Option<bool> {
+    let (_, _, _, routing_modes, _, _) = read_chat_flags(app)?;
+    if !routing_modes {
+        return Some(false);
+    }
+    let data_dir = app.config.data_dir.as_deref()?;
+    let user_dir = server_projects::store::user_dir(data_dir, user).ok()?;
+    if !crate::auto_roles_routes::read_effective_roles(&user_dir).truthy() {
+        return Some(false);
+    }
+    let setting = server_routing_mode::storage::Root::open(data_dir)
+        .ok()?
+        .read(user, &std::sync::atomic::AtomicBool::new(false))
+        .ok()?;
+    let default_id = crate::provider_deployment::deployment_from(|k| std::env::var(k).ok()).id;
+    if setting.provider.is_empty() || setting.provider == default_id {
+        return Some(false);
+    }
+    let allowed = app
+        .writes
+        .writer()
+        .ok()?
+        .read(server_routing_mode::allowed)
+        .ok()?;
+    // The turn's project as core reads it: the named one, else a free chat's own context project.
+    // An empty or other falsy `projectId` is none to core; a truthy one that is not text cannot be told.
+    let named = body.get("projectId");
+    let project_id = match named.as_str().filter(|id| !id.is_empty()) {
+        Some(id) => Some(id.to_owned()),
+        None if named.truthy() => return None,
+        None if body.get("spaceId").as_str() == Some("free") => {
+            retrieval::chat_project_id(body.get("chatId"))
+        }
+        None => None,
+    };
+    let doc =
+        server_projects::store::read_json(&user_dir.join(server_projects::store::PROJECTS_FILE))
+            .ok()?;
+    let project = project_id.and_then(|id| match doc.as_ref()?.get("projects") {
+        JValue::Arr(list) => list
+            .iter()
+            .find(|p| p.get("id").as_str() == Some(id.as_str()))
+            .cloned(),
+        _ => None,
+    });
+    if project
+        .as_ref()
+        .is_some_and(|p| p.get("id").as_str() == Some(retrieval::DIARY_EXTRAS_PROJECT))
+    {
+        return Some(false);
+    }
+    let settings = routing_settings(&setting, project.as_ref(), &allowed);
+    Some(matches!(
+        settings.get("mode").as_str(),
+        Some("hybrid" | "cloud")
+    ))
+}
+
+/// index.cjs `routingModes.settings(project)`: the account's setting with the project's override
+/// (routing-modes.cjs `withProjectOverride`), its mode then the one in force (`effectiveMode`: one an
+/// administrator no longer allows reads as local).
+fn routing_settings(
+    setting: &server_routing_mode::Setting,
+    project: Option<&JValue>,
+    allowed: &[String],
+) -> JValue {
+    let (mode, when) = match project.and_then(|p| project_override(p.get("routingMode"))) {
+        Some((mode, when)) => (Some(mode.to_owned()), when.to_owned()),
+        None => (setting.mode.clone(), setting.sensitive.clone()),
+    };
+    let mode = mode.map_or(JValue::Null, |m| {
+        JValue::from(if allowed.contains(&m) {
+            m.as_str()
+        } else {
+            "local"
+        })
+    });
+    let [fast, smart, code] = &setting.models;
+    JValue::obj([
+        ("mode", mode),
+        ("whenSensitive", JValue::from(when.as_str())),
+        (
+            "cloud",
+            JValue::obj([
+                ("providerId", JValue::from(setting.provider.as_str())),
+                ("fast", JValue::from(fast.as_str())),
+                ("smart", JValue::from(smart.as_str())),
+                ("code", JValue::from(code.as_str())),
+            ]),
+        ),
+    ])
+}
+
+/// routing-modes.cjs `projectOverride(raw)` (not strict): the project's mode and sensitive handling, or `None`
+/// for a missing or malformed one (as the account).
+fn project_override(raw: &JValue) -> Option<(&str, &str)> {
+    if !matches!(raw, JValue::Obj(_)) {
+        return None;
+    }
+    let mode = raw
+        .get("mode")
+        .as_str()
+        .filter(|m| ["local", "cloud", "hybrid"].contains(m))?;
+    let when = match raw.get("whenSensitive") {
+        JValue::Undefined => "ask",
+        w => w.as_str().filter(|w| ["ask", "local"].contains(w))?,
+    };
+    Some((mode, when))
+}
+
+/// `mappedHistory` as routing modes reads it (`hasDiaryContent`: each entry's role and tool name).
+fn modes_history(mapped: &[chat_prepare::Entry]) -> JValue {
+    JValue::Arr(
+        mapped
+            .iter()
+            .map(|e| {
+                let mut o = vec![("role".to_owned(), JValue::from(e.role.as_str()))];
+                if let Some(n) = &e.name {
+                    o.push(("name".to_owned(), JValue::from(n.as_str())));
+                }
+                JValue::Obj(o)
+            })
+            .collect(),
+    )
+}
+
+/// `getProvider(id)` for the routing setting's cloud provider: the row (`null` when there is none), or
+/// `None` when this build cannot read provider rows. Only read for a provider other than the default.
+#[cfg(feature = "rust-storage-reads")]
+fn cloud_row(app: &App, data_dir: &Path, user: &str, id: &str, default_id: &str) -> Option<JValue> {
+    if id.is_empty() || id == default_id {
+        return Some(JValue::Null);
+    }
+    Some(
+        crate::chat_provider::row_of(data_dir, user, id, default_id, app.config.ai_providers)
+            .unwrap_or(JValue::Null),
+    )
+}
+
+/// A build without provider-row reads: a routing setting that names a cloud provider goes to core.
+#[cfg(not(feature = "rust-storage-reads"))]
+fn cloud_row(
+    _app: &App,
+    _data_dir: &Path,
+    _user: &str,
+    id: &str,
+    default_id: &str,
+) -> Option<JValue> {
+    (id.is_empty() || id == default_id).then_some(JValue::Null)
+}
+
 fn json_error(status: StatusCode, error: &str) -> Response<Body> {
     let body = wtf16::stringify(&JValue::obj([("error", JValue::Str(error.to_owned()))]))
         .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
@@ -1143,7 +1679,7 @@ fn or_val<'v>(a: &'v JValue, b: &'v JValue) -> &'v JValue {
 /// `createReadOnlyFeatures` (`DecisionChoice` via `decision_settings_routes`, `SystemOne` via
 /// decision service or `COWORK_SYSTEM_ONE_URL`, `Static` always available). Returns `None` if the
 /// settings DB cannot be read (callers must fail closed and defer).
-fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
+pub(crate) fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool)> {
     use crate::decision_settings_routes::{machine_url_for, parse_service_url, saved, view};
     use server_features::{Availability, AvailabilityKind};
 
@@ -1200,7 +1736,6 @@ fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, boo
     };
 
     let chat_framing = eval(Feature::ChatFraming)?;
-    let brain_context = chat_framing && eval(Feature::BrainContext)?;
     let step_supervision = eval(Feature::StepSupervision)?;
     let tool_gate = eval(Feature::ToolGate)?;
     let routing_modes = eval(Feature::RoutingModes)?;
@@ -1208,7 +1743,6 @@ fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, boo
     let provenance = eval(Feature::ProvenancePolicy)?;
     Some((
         chat_framing,
-        brain_context,
         step_supervision,
         tool_gate,
         routing_modes,
@@ -1217,13 +1751,19 @@ fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, boo
     ))
 }
 
-pub async fn try_serve(app: &Arc<App>, authn: &Identity, bytes: &[u8]) -> Outcome {
+/// `detach`: the turn outlives its client (chat_detach.rs, noevia-rs#918).
+pub async fn try_serve(
+    app: &Arc<App>,
+    authn: &Identity,
+    bytes: &[u8],
+    detach: Option<Arc<crate::chat_detach::Detach>>,
+) -> Outcome {
     // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
     // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
     // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
     // the chat (or not) itself: the entry is made once, by one of the two, and only core refuses.
     let mut new_chat = false;
-    match serve(app, authn, bytes, &mut new_chat).await {
+    match serve(app, authn, bytes, &mut new_chat, detach).await {
         Outcome::Response(res) if new_chat && res.status() != StatusCode::OK => {
             Outcome::Defer(NEW_PROJECT_CHAT)
         }
@@ -1247,7 +1787,13 @@ fn chat_list_save_failed<E, J>(saved: &Result<Result<(), E>, J>) -> bool {
     !matches!(saved, Ok(Ok(())))
 }
 
-async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bool) -> Outcome {
+async fn serve(
+    app: &Arc<App>,
+    authn: &Identity,
+    bytes: &[u8],
+    new_chat: &mut bool,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
+) -> Outcome {
     let started_at = crate::identity::now_ms();
     let Some(data_dir) = app.config.data_dir.clone() else {
         return Outcome::Defer("no-data-dir");
@@ -1269,6 +1815,22 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     if !body.is_object() {
         return Outcome::Defer("body-shape");
     }
+    // Per-chat model choice (`perChatModel`, chat_model.rs): the body's `routing` / `model` outrank the
+    // project's. Off, the fields are not read at all (today's behaviour).
+    let choice = if app.config.per_chat_model {
+        match chat_model::parse(&body) {
+            Ok(choice) => choice,
+            Err(chat_model::Invalid) => return Outcome::Response(chat_model::invalid_response()),
+        }
+    } else {
+        Choice::Inherit
+    };
+    // Looped Depth: `loop_depth` / `looped` / `loop_cd_omega` are read on every turn (a wrong type or range is
+    // a 400, like a wrong model choice); they reach the engine only through `loop_adapter::resolve` below.
+    let loop_ask = match loop_adapter::parse(&body) {
+        Ok(ask) => ask,
+        Err(loop_adapter::Invalid) => return Outcome::Response(loop_adapter::invalid_response()),
+    };
     // port-18: the Compact action (chat.cjs `body.compactOnly`). Prepared here as core prepares it:
     // the replay gets no new user turn, no source wait, no stored frame, no Automatic tool additions,
     // no tool gate, no Code route note, no `sources` event and no record; the executor then forces the
@@ -1320,15 +1882,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     })
     .await;
     let Ok(Some((
-        (
-            chat_framing,
-            brain_context,
-            step_supervision,
-            tool_gate,
-            routing_modes,
-            system_one,
-            provenance,
-        ),
+        (chat_framing, step_supervision, tool_gate, routing_modes, system_one, provenance),
         multimodal_enabled,
         (effort_default, sampling_presets),
     ))) = flags_and_settings
@@ -1356,7 +1910,7 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     }
 
     // Check default provider deployment (must be local default without bearer auth key, matching
-    // rust-chat-native.cjs `provider-key` refusal).
+    // rust-chat-native.cjs `provider-key` refusal, unless this front serves the key: R2 below).
     let mut dep = crate::provider_deployment::deployment_from(|k| std::env::var(k).ok());
     if let Some(router) = app.config.maint.router.as_ref() {
         dep.base_url = router.base().to_owned();
@@ -1365,7 +1919,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             dep.manager_enabled = true;
         }
     }
-    if !dep.key.is_empty() && dep.key.as_str() != "local" {
+    // noevia#2996 R2: with NOEVIA_RUST_CHAT_PROVIDERS on, a deployment that has a key is this front's
+    // when it is not external and the engine address is its own (chat_provider.rs `default_key_served`);
+    // the executor then sends the key (chat_provider.rs `DefaultKey`). Otherwise core keeps it, as before.
+    #[cfg(feature = "rust-storage-reads")]
+    let key_served = crate::chat_provider::default_key_served(
+        app.config.chat_providers == crate::chat_native::ChatProviders::On,
+        &dep.base_url,
+        |k| std::env::var(k).ok(),
+    );
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let key_served = false;
+    if !dep.key.is_empty() && dep.key.as_str() != "local" && !key_served {
         return Outcome::Defer("provider-key");
     }
 
@@ -1474,7 +2039,8 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                 return Err("deleted");
             }
         }
-        let roles = crate::auto_roles_routes::read_roles(&ud);
+        // noevia-rs#991: the account's roles, the server default filling the ones it does not set.
+        let roles = crate::auto_roles_routes::read_effective_roles(&ud);
         Ok(WorkspaceLoad::Loaded {
             instructions,
             memory,
@@ -1608,41 +2174,120 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             free_chats: &free_chats,
         }),
     });
-    if stored_frame.is_some() && brain_context {
-        return Outcome::Defer("brain-context");
-    }
 
     // 3. Model & role selection (Automatic vs Manual).
-    let wants_auto = project_for_prep.is_none_or(|p| p.get("routing").as_str() == Some("auto"))
-        && roles.truthy();
-    let catalogue = served_catalogue_and_loaded(app).await;
-    let cat_jvalue = catalogue
+    let mut catalogue = served_catalogue_and_loaded(app).await;
+    let mut cat_jvalue = catalogue
         .as_ref()
         .map_or(JValue::Null, EngineCatalogue::as_jvalue);
-    // #778 routing modes (chat.cjs: `wantsAuto && routingModes.enabled() && settings.mode`): with no mode
-    // in force core does nothing at all; any mode runs resolveRoute (a log, maybe the sensitivity check or
-    // a route card), which is not ported, so the turn goes to core. A project override (routingMode) of
-    // any shape and a settings file that cannot be read defer too (fail closed; core would read the
-    // malformed ones as "not chosen").
-    if routing_modes && wants_auto {
-        if !project_for_prep
-            .map_or(&JValue::Null, |p| p.get("routingMode"))
-            .is_nullish()
-        {
-            return Outcome::Defer("routing-modes");
+    // Precedence: the chat's own choice, then the project's, then the account default (Auto for a
+    // free chat). `chat_manual` is the model the chat chose and the catalogue serves; `chat_gone` one
+    // it chose that is no longer served: Auto answers for it, with a visible note, never a 409.
+    let mut chat_manual: Option<String> = None;
+    let mut chat_gone: Option<(String, &'static str)> = None;
+    let wants_auto = match &choice {
+        Choice::Inherit => {
+            project_for_prep.is_none_or(|p| p.get("routing").as_str() == Some("auto"))
+                && roles.truthy()
         }
+        // Auto chosen on the chat is true Auto, even where the project holds a manual model. With Auto
+        // not set up (no roles saved) it is an inherited Auto's turn: the manual default answers (the
+        // project's own model is not what the chat chose), never a 400.
+        Choice::Auto => roles.truthy(),
+        Choice::Manual(m) => {
+            // The same guard, and the same 409, as a project's manual model.
+            if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {
+                return Outcome::Response(refusal);
+            }
+            // Only a chat that names an unloaded preset asks whether its file is there, and only the
+            // cached scan answers (never a wait on the model manager).
+            if mark_missing_file(app, catalogue.as_mut(), m) {
+                cat_jvalue = catalogue
+                    .as_ref()
+                    .map_or(JValue::Null, EngineCatalogue::as_jvalue);
+            }
+            if let Some(why) = chat_model_fallback_why(&cat_jvalue, m) {
+                chat_gone = Some((m.clone(), why));
+                // With Auto not set up, the manual default below answers instead.
+                roles.truthy()
+            } else {
+                chat_manual = Some(m.clone());
+                false
+            }
+        }
+    };
+    // #778 routing modes (chat.cjs:957-1027, noevia-web#337): an Automatic turn with a mode in force is routed by
+    // chat-prepare's `Modes` (resolveRoute in chat.cjs's order, every seam answered below in [`route_modes`]). A
+    // route kept local is served here, with core's codes-only `routing` decision-log entry, its `[routing]` line
+    // and the meta event's `routing`; core's refusals (a cloud mode with no cloud provider, nothing local to keep
+    // it on) are answered here. A cloud route, the sensitivity check (a decision call core would make again) and
+    // the routing question still go to core, each with its own reason; a setting that cannot be read defers
+    // (`routing-modes-read`, fail closed: core would read it as "not chosen").
+    // noevia#3556: not for the Auto that stands in for a chat's gone model. The person picked a model on this
+    // box for this chat, so the stand-in stays on this box whatever the mode says; a turn like this that goes
+    // to core instead is refused before the relay ([`held_pick`]), since core applies the mode.
+    let mut routed: Option<Routed> = None;
+    if routing_modes && wants_auto && chat_gone.is_none() {
         let dd = data_dir.clone();
         let uid = authn.user.id.clone();
-        let setting = tokio::task::spawn_blocking(move || {
+        let a = Arc::clone(app);
+        let default_id = dep.id.clone();
+        let read = tokio::task::spawn_blocking(move || {
             let root = server_routing_mode::storage::Root::open(&dd).ok()?;
-            root.read(&uid, &std::sync::atomic::AtomicBool::new(false))
-                .ok()
+            let setting = root
+                .read(&uid, &std::sync::atomic::AtomicBool::new(false))
+                .ok()?;
+            let allowed = a
+                .writes
+                .writer()
+                .ok()?
+                .read(server_routing_mode::allowed)
+                .ok()?;
+            let row = cloud_row(&a, &dd, &uid, &setting.provider, &default_id);
+            Some((setting, allowed, row))
         })
         .await;
-        match setting {
-            Ok(Some(s)) if s.mode.is_none() => {}
-            Ok(Some(_)) => return Outcome::Defer("routing-modes"),
-            _ => return Outcome::Defer("routing-modes-read"),
+        let Ok(Some((setting, allowed, row))) = read else {
+            return Outcome::Defer("routing-modes-read");
+        };
+        let project_json = project_for_prep.unwrap_or(&JValue::Null);
+        let attachments = chat_prepare::modes::attachment_names(project_json).ok();
+        let history_json = modes_history(&history::map_history(body.get("history"), HISTORY_CAP));
+        let turn = chat_prepare::modes::ModesTurn {
+            wants_auto,
+            project: project_json,
+            list_project: explicit_project,
+            chat_id: raw_chat_id,
+            space_id: space,
+            message,
+            attachments: attachments.as_deref(),
+            history: &history_json,
+            compact_only: compact,
+            default_provider_id: &dep.id,
+            diary_project_id: retrieval::DIARY_EXTRAS_PROJECT,
+            user: true,
+            open_choice: true,
+        };
+        let seams = ModesSeams {
+            settings: routing_settings(&setting, project_for_prep, &allowed),
+            project_chats: project_json.get("chats"),
+            free_chats: &free_chats,
+            row: row.as_ref(),
+            roles: &roles,
+        };
+        match route_modes(turn, &seams) {
+            Ok(r) => routed = r,
+            Err(RouteExit::Defer(reason)) => return Outcome::Defer(reason),
+            Err(RouteExit::Refused(refusal, logged)) => {
+                // chat.cjs logs the cancelled route before its 409; a new project chat's refusal is core's
+                // (try_serve), which logs it itself.
+                if let (Some((entry, line)), false) = (logged, new_project_chat) {
+                    println!("{line}");
+                    crate::chat_framing_native::decision_log(&data_dir, "routing", &entry);
+                }
+                let status = StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::CONFLICT);
+                return Outcome::Response(json_error(status, &refusal.error));
+            }
         }
     }
     let mut routed_role: Option<Role> = None;
@@ -1658,7 +2303,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let mut source_inputs: Option<(Option<JValue>, bool, Role)> = None;
     // Lines core writes to stdout on this turn's path ([tools] move), written once the turn is served.
     let mut pending_lines: Vec<String> = Vec::new();
+    // chat.cjs writes the routing entry and its `[routing]` line before the route is classified.
+    let route_target = routed.map(|r| {
+        decision_logs.push(("routing", r.log));
+        pending_lines.push(r.line);
+        r.target
+    });
 
+    // #3505: the roles that fell back to a served model this turn (the stored roles stay as saved).
+    let mut fallbacks: Vec<Fallback> = Vec::new();
+    // The roles the turn really routes with when some fell back, handed to the model decider in the
+    // frame (`autoRoles`) so it never picks a role whose saved model is gone.
+    let mut frame_roles: Option<JValue> = None;
     if wants_auto {
         if !roles.truthy() {
             return Outcome::Response(json_error(
@@ -1666,18 +2322,33 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                 "Auto routing is not configured yet — pick Fast and Smart models in the model popup first.",
             ));
         }
-        let missing = match missing_roles(&roles, &cat_jvalue) {
-            Ok(m) => m,
-            Err(_) => return Outcome::Defer("roles-check"),
+        // #3505: a role whose model is gone answers with a served chat model (the stored roles stay
+        // as they are); only when no served chat model exists does the 409 stand.
+        let (creative_gone, roles) = match substitute_gone_roles(app, &roles, &cat_jvalue).await {
+            Err(reason) => return Outcome::Defer(reason),
+            Ok(Substitution::Stale(gone)) => {
+                if let Ok(Some(err_msg)) = stale_roles_error(&gone) {
+                    return Outcome::Response(stale_roles_response(&err_msg, &gone));
+                }
+                (false, roles.clone())
+            }
+            Ok(Substitution::Roles {
+                roles: r,
+                fallbacks: done,
+                creative_gone,
+            }) => {
+                // The model decider chooses among these, never among a model that is gone.
+                if !done.is_empty() || creative_gone {
+                    let mut effective = r.clone();
+                    if creative_gone {
+                        effective = without_creative(effective);
+                    }
+                    frame_roles = Some(effective);
+                }
+                fallbacks = done;
+                (creative_gone, r)
+            }
         };
-        let creative_gone = missing.iter().any(|(r, _)| *r == Role::Creative);
-        let non_creative_missing: Vec<_> = missing
-            .into_iter()
-            .filter(|(r, _)| *r != Role::Creative)
-            .collect();
-        if let Ok(Some(err_msg)) = stale_roles_error(&non_creative_missing) {
-            return Outcome::Response(json_error(StatusCode::CONFLICT, &err_msg));
-        }
         // System One (system-one-router.cjs classifyWithDetails, features.systemOneRouting): with a
         // backend and Fast + Smart set, a plainly simple ask goes Fast with no call (precheck); any other
         // message asks the decision service (chat_decision_native, port-6e) with core's sealed deadline, and a
@@ -1842,32 +2513,26 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         if let Some(entry) = classifier_log {
             decision_logs.push(("route", entry));
         }
+        set_fallbacks(&mut routing_decision, &fallbacks);
         // core main chat.cjs (969e51d): each Automatic turn logs who chose the route and the decision
         // call's milliseconds, nothing else (no content), so the live proof can measure its p95.
         println!("{}", route_line(route_source, routing_decision.as_ref()));
         model = chosen.to_owned();
     } else {
         route_source = "manual";
-        let project_model = project_for_prep
-            .and_then(|p| p.get("model").as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        let project_model = chat_manual.clone().or_else(|| {
+            // A chat on Auto (with Auto not set up) does not take the project's model, and a project on
+            // Auto holds no manual pick: the model its picker left behind is not used.
+            if matches!(choice, Choice::Auto) {
+                return None;
+            }
+            project_for_prep
+                .and_then(server_projects::config::manual_model)
+                .map(str::to_owned)
+        });
         if let Some(pm) = project_model {
-            let labels = catalogue
-                .as_ref()
-                .and_then(|c| c.rows.iter().find(|r| r.name == pm))
-                .map(|r| JValue::Arr(r.labels.iter().map(|l| JValue::Str(l.clone())).collect()))
-                .unwrap_or(JValue::Undefined);
-            let sys_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
-            if !is_chat_generation_model(&JValue::Str(pm.clone()), &labels, &sys_roles)
-                .unwrap_or(true)
-            {
-                return Outcome::Response(json_error(
-                    StatusCode::CONFLICT,
-                    &format!(
-                        "{pm} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."
-                    ),
-                ));
+            if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), &pm) {
+                return Outcome::Response(refusal);
             }
             model = pm;
         } else {
@@ -1917,8 +2582,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let Some(cat) = load_full_catalogue(app).await else {
         return Outcome::Defer("catalogue");
     };
-    let connected = connected_boxes(app, authn).await;
-    let nextcloud_usable = nextcloud_usable_for(app, authn, &cat).await;
+    // The Nextcloud credential check runs beside the connected-boxes read, and only when a Nextcloud box could be
+    // offered (#3492; Node tests it only when one is a candidate).
+    let wanted = nextcloud_wanted(
+        &cat,
+        project_for_prep.unwrap_or(&JValue::Null),
+        body.get("turnToolboxes"),
+        compact,
+    );
+    let (connected, nextcloud_usable) = tokio::join!(
+        connected_boxes(app, authn),
+        nextcloud_usable_for(app, authn, &cat, wanted)
+    );
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
@@ -1941,6 +2616,9 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             message,
             history: &mapped_history,
             turn_toolboxes: body.get("turnToolboxes"),
+            // noevia-rs#924: the composer's Web chip (`webChip`, a boolean the web client sends on every
+            // turn). OFF removes every web box, even a saved one; missing or not a boolean = an older client.
+            web_chip: body.get("webChip").as_bool(),
             compact_only: compact,
             boxes: &cat.boxes,
             connected: &connected,
@@ -2005,9 +2683,17 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         // held across the decision call below.
         let route_note_none = offered.route_note(&tool_turn, &sel, true);
         let route_note_some = offered.route_note(&tool_turn, &sel, false);
-        Ok::<_, &'static str>((offered, route_note_none, route_note_some, write_turn))
+        // noevia-rs#920: the Diary grounding line, kept unless the gate runs a Diary tool on this turn.
+        let grounding = offered.diary_grounding(&tool_turn);
+        Ok::<_, &'static str>((
+            offered,
+            route_note_none,
+            route_note_some,
+            write_turn,
+            grounding,
+        ))
     };
-    let (mut offered, mut route_note_none, mut route_note_some, mut write_turn) =
+    let (mut offered, mut route_note_none, mut route_note_some, mut write_turn, mut grounding) =
         match offer_for(&model) {
             Ok(o) => o,
             Err(r) => return Outcome::Defer(r),
@@ -2040,6 +2726,11 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                 backend: backend.as_ref(),
                 timeout_ms: &timeout,
                 bias: frame::gate_bias(stored_frame.as_ref()),
+                // noevia-rs#995: the chip as the offer reads it (`webChip`, else an older client's pick).
+                web_chip: offer::web_chip_on(
+                    body.get("webChip").as_bool(),
+                    body.get("turnToolboxes"),
+                ),
             };
             let gate = match crate::chat_decision_native::gate_evaluate(
                 message,
@@ -2081,6 +2772,19 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                         else {
                             return Outcome::Defer("tool-move-roles");
                         };
+                        // #3505: the same substitutes as the pick, so the move never lands on a
+                        // model that is gone (a gone Creative is left gone, never filled). What
+                        // fell back joins the route's notes.
+                        let sub = substitute_gone_roles(app, &fresh, &cat_jvalue).await;
+                        // A substitution that cannot be computed (or no served chat model) never
+                        // lets the raw roles reach the move: the turn goes to core instead.
+                        let (fresh, effective) = match tool_move_roles(sub, &mut fallbacks) {
+                            Ok(r) => r,
+                            Err(reason) => return Outcome::Defer(reason),
+                        };
+                        if effective.is_some() {
+                            frame_roles = effective;
+                        }
                         let moved = match crate::chat_tool_move_native::route(
                             crate::chat_tool_move_native::gate(),
                             app.config.maint.router.as_ref(),
@@ -2103,12 +2807,18 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
                             model = to.to_owned();
                             routed_role = Some(moved.role);
                             routing_decision = routing_decision.map(|d| moved.decision(&d));
+                            set_fallbacks(&mut routing_decision, &fallbacks);
                             route_source = source_after_move(inputs, moved.role);
-                            (offered, route_note_none, route_note_some, write_turn) =
-                                match offer_for(&model) {
-                                    Ok(o) => o,
-                                    Err(r) => return Outcome::Defer(r),
-                                };
+                            (
+                                offered,
+                                route_note_none,
+                                route_note_some,
+                                write_turn,
+                                grounding,
+                            ) = match offer_for(&model) {
+                                Ok(o) => o,
+                                Err(r) => return Outcome::Defer(r),
+                            };
                         }
                     }
                     let prefetch = d.get("mode").as_str() == Some("prefetch");
@@ -2138,6 +2848,27 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     let instructions = account::read(instructions_bytes.as_deref());
     let mem = memory::read(memory_bytes.as_deref());
     let mut trailing: Vec<(PartKind, String)> = Vec::new();
+    // noevia-rs#994: the runtime identity block, from this turn's data once the model is final (after
+    // the #1550 move). A turn prepared here is always answered by the local engine (a remote machine
+    // or a provider row defers above). Not on a compaction, which answers no question.
+    if !compact {
+        let host = crate::inference_machines::HostIdentity::from_env(
+            &|k| app.config.host_identity_env.get(k),
+            None,
+            HashMap::new(),
+        );
+        let machine = crate::inference_machines::engine_label(&machines_state, &host);
+        trailing.push((
+            PartKind::Other("runtimeIdentity"),
+            chat_prepare::identity::part(&chat_prepare::identity::Runtime {
+                model: Some(model.as_str()),
+                served_by: chat_prepare::identity::ServedBy::Local {
+                    machine: machine.as_deref(),
+                },
+                tools_offered: !offered.resolved.tools.is_empty(),
+            }),
+        ));
+    }
     if let Some(f) = &stored_frame {
         if let Some(p) = frame::frame_part(Some(f)) {
             trailing.push(p);
@@ -2233,8 +2964,21 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
             inference_base_url: base_env.as_deref(),
         },
     );
-    let thinking_off =
-        effort::fast_route_thinking_off(wants_auto, role_str, project_effort) && local_engine;
+    // An explicit pick of a role whose thinking is configured off (`NOEVIA_THINKING_OFF_ROLES`, default `fast`): decided
+    // by the ROLE the request names (`role`), never by the model, because several roles can hold one model. No role
+    // named, or one that is not saved, changes nothing. A project's own reasoning effort still wins, as it does for
+    // the Automatic route, so a chat the user set to think keeps thinking.
+    let explicit_role_off = !wants_auto
+        && !effort::valid_effort(project_effort)
+        && explicit_role_thinking_off(
+            &roles,
+            body.get("role").as_str(),
+            &model,
+            &app.config.thinking_off_roles,
+        );
+    let thinking_off = (effort::fast_route_thinking_off(wants_auto, role_str, project_effort)
+        || explicit_role_off)
+        && local_engine;
     let sampling_res = sampling::select(
         role_str,
         message,
@@ -2247,6 +2991,16 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         .strip_suffix("/v1")
         .unwrap_or_else(|| dep.base_url.trim_end_matches('/'));
     let upstream_url = format!("{base_trimmed}/v1/chat/completions");
+    // Looped Depth: only a turn whose body names a depth (or `looped`), on a model of this machine's own engine,
+    // looks the engine's `/props` `loop_adapter` up (cached per engine and model); every other turn is untouched.
+    let loop_wire = if loop_ask.is_set() && local_engine && dep.kind == "llamacpp" && !compact {
+        let adapter = loop_adapter::caps()
+            .adapter(app.config.maint.router.as_ref(), &model, true)
+            .await;
+        loop_adapter::resolve(&loop_ask, true, adapter)
+    } else {
+        None
+    };
     let manager_base = app
         .config
         .maint
@@ -2264,6 +3018,10 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     } else {
         route_note_some
     };
+    // noevia-rs#920, #978: a Diary tool the gate prefetches or requires (in the frame, so only a tool that is
+    // active and not a write) drops the grounding line.
+    let gate_tool = gate_frame.as_ref().and_then(|g| g.get("tool").as_str());
+    let route_note = offer::grounded_route_note(route_note, grounding, gate_tool);
 
     // Recent writes fingerprints from history.
     let mut recent_writes: Vec<JValue> = Vec::new();
@@ -2313,6 +3071,15 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
     // 7. Build pre-handoff NDJSON events (exact Core `chat.cjs` order & fields).
     let mut pre_events: Vec<JValue> = Vec::with_capacity(6);
     {
+        let chat_fallback = chat_gone
+            .as_ref()
+            .map(|(was, why)| (was.as_str(), model.as_str(), *why));
+        let fallbacks_out = fallbacks_note_with_chat(&fallbacks, chat_fallback);
+        if let (Some(note), Some(_), Some(JValue::Obj(items))) =
+            (&fallbacks_out, chat_fallback, routing_decision.as_mut())
+        {
+            wtf16::set(items, "fallbacks", note.clone());
+        }
         let mut meta = vec![
             ("type".to_string(), JValue::Str("meta".into())),
             ("model".to_string(), JValue::Str(model.clone())),
@@ -2323,8 +3090,17 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         if let Some(r) = role_str {
             meta.push(("route".to_string(), JValue::Str(r.to_owned())));
         }
+        // chat.cjs: `routing: { route, reason, detail? }` (a route kept local; a cloud route is core's).
+        if let Some(t) = &route_target {
+            meta.push(("routing".to_string(), t.meta_routing()));
+        }
         if let Some(d) = &routing_decision {
             meta.push(("routingDecision".to_string(), d.clone()));
+        }
+        // Also beside the decision, so a turn without one still says it fell back. A chat's own model
+        // that is gone leads the list (`role: "chat"`), `now` the model that answered.
+        if let Some(note) = fallbacks_out {
+            meta.push(("fallbacks".to_string(), note));
         }
         if let Some(cp) = context_profile {
             meta.push(("contextProfile".to_string(), JValue::Str(cp.to_owned())));
@@ -2448,6 +3224,9 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         frame_fields.push(("supervise".to_string(), JValue::Bool(true)));
     }
     // preparedTurn: `gate: {tool, prefetch?}` right after `supervise`, only when the gate decided.
+    if let Some(r) = frame_roles.filter(|_| wants_auto) {
+        frame_fields.push(("autoRoles".to_string(), r));
+    }
     if let Some(g) = gate_frame {
         frame_fields.push(("gate".to_string(), g));
     }
@@ -2523,16 +3302,23 @@ async fn serve(app: &Arc<App>, authn: &Identity, bytes: &[u8], new_chat: &mut bo
         Ok(None) => {}
         Err(reason) => return Outcome::Defer(reason),
     }
+    if let Some(wire) = loop_wire {
+        frame_fields.push(("loopDepth".to_string(), JValue::Num(f64::from(wire.depth))));
+        if let Some(omega) = wire.cd_omega {
+            frame_fields.push(("loopCdOmega".to_string(), JValue::Num(omega)));
+        }
+    }
     let frame = JValue::Obj(frame_fields);
 
     let log_dir = data_dir.clone();
     let Some(staged) = crate::chat_native::stage_prepared(
         app,
-        authn.user.id.clone(),
+        authn.clone(),
         user_dir,
         data_dir.clone(),
         pre_events,
         frame,
+        detach,
     ) else {
         return Outcome::Defer("serve-prepared");
     };
@@ -2709,6 +3495,174 @@ fn with_effective_role(decision: JValue, role: Role) -> JValue {
     }
 }
 
+/// The 409 for Automatic roles that name models no longer installed when no served chat model can
+/// stand in: the error text plus a fixed code and the gone roles (`model` always text), so a client
+/// needs no sentence parsing.
+fn stale_roles_response(error: &str, missing: &[(Role, JValue)]) -> Response<Body> {
+    reply::json_text(StatusCode::CONFLICT, stale_roles_body(error, missing), true)
+}
+
+/// The body of [`stale_roles_response`]: `{error, code: "auto_roles_stale", missing: [{role, model}]}`.
+fn stale_roles_body(error: &str, missing: &[(Role, JValue)]) -> String {
+    let gone = JValue::Arr(
+        missing
+            .iter()
+            .map(|(r, m)| {
+                JValue::obj([
+                    ("role", JValue::from(r.as_str())),
+                    ("model", JValue::Str(model_text(m))),
+                ])
+            })
+            .collect(),
+    );
+    wtf16::stringify(&JValue::obj([
+        ("error", JValue::Str(error.to_owned())),
+        ("code", JValue::from("auto_roles_stale")),
+        ("missing", gone),
+    ]))
+    .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned())
+}
+
+/// The 409 for a model that is an embedding, reranking or routing model (or the roles file's system
+/// model) and so cannot answer chat messages: a project's manual model and a chat's own model are
+/// held to the same rule, with the same text. `None` when it may answer.
+fn non_chat_model_refusal(
+    app: &App,
+    catalogue: Option<&EngineCatalogue>,
+    model: &str,
+) -> Option<Response<Body>> {
+    let row = catalogue.and_then(|c| c.rows.iter().find(|r| r.name == model));
+    let labels = row
+        .map(|r| JValue::Arr(r.labels.iter().map(|l| JValue::Str(l.clone())).collect()))
+        .unwrap_or(JValue::Undefined);
+    let sys_roles = crate::model_kind::roles_beside(app.config.sizing.presets_path());
+    // #3516: a model the catalogue does not list is judged by its service assignment or the kind
+    // the installed list last resolved for it, never by its name.
+    let row_allows_chat = match row {
+        Some(r) => r.chat_capable,
+        None => crate::model_header_kind::cached_row_kind(model.trim())
+            .is_none_or(|k| k.is_chat_capable()),
+    };
+    if row_allows_chat
+        && is_chat_generation_model(&JValue::Str(model.to_owned()), &labels, &sys_roles)
+            .unwrap_or(true)
+    {
+        return None;
+    }
+    // Same body shape as core's 409 `{ error, code }` (the Node path and #3553 carry the code).
+    let body = wtf16::stringify(&JValue::obj([
+        (
+            "error",
+            JValue::Str(format!(
+                "{model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup."
+            )),
+        ),
+        ("code", JValue::from(chat_model::NOT_CHAT_CODE)),
+    ]))
+    .unwrap_or_else(|| "{\"error\":\"Request failed\"}".to_owned());
+    Some(reply::json_text(StatusCode::CONFLICT, body, true))
+}
+
+/// What [`substitute_gone_roles`] found.
+pub(crate) enum Substitution {
+    /// The roles to route with (a gone model replaced by a served one; the stored roles are not
+    /// touched), what was replaced, and whether the Creative role's model is gone (it is never
+    /// filled in: Creative is a taste, not a need).
+    Roles {
+        roles: JValue,
+        fallbacks: Vec<Fallback>,
+        creative_gone: bool,
+    },
+    /// No served chat model exists: the roles that name a gone model (Creative left out), the 409.
+    Stale(Vec<(Role, JValue)>),
+}
+
+/// #3505: the roles with a served chat model in place of each gone model. The roles file beside the
+/// presets is read on a blocking thread, and only when some role is gone. `Err` is the defer reason.
+pub(crate) async fn substitute_gone_roles(
+    app: &App,
+    roles: &JValue,
+    catalogue: &JValue,
+) -> Result<Substitution, &'static str> {
+    let missing = missing_roles(roles, catalogue).map_err(|_| "roles-check")?;
+    let creative_gone = missing.iter().any(|(r, _)| *r == Role::Creative);
+    let gone: Vec<_> = missing
+        .into_iter()
+        .filter(|(r, _)| *r != Role::Creative)
+        .collect();
+    if gone.is_empty() {
+        return Ok(Substitution::Roles {
+            roles: roles.clone(),
+            fallbacks: Vec::new(),
+            creative_gone,
+        });
+    }
+    let presets = app.config.sizing.presets_path().map(Path::to_path_buf);
+    let sys =
+        tokio::task::spawn_blocking(move || crate::model_kind::roles_beside(presets.as_deref()))
+            .await
+            .map_err(|_| "roles-check")?;
+    Ok(match fall_back_stale_roles(roles, &gone, catalogue, &sys) {
+        Some((roles, fallbacks)) => Substitution::Roles {
+            roles,
+            fallbacks,
+            creative_gone,
+        },
+        None => Substitution::Stale(gone),
+    })
+}
+
+/// The roles the #1550 tool move chooses among, from the freshly read file and what
+/// [`substitute_gone_roles`] made of it: a gone model is replaced by a served one and the
+/// replacement joins the route's `fallbacks` (a role already noted is replaced), a gone Creative is
+/// left out (never filled). The second value is what the model decider must see instead of the
+/// file's roles; `None` when nothing differs. `Err` is the defer reason: when the substitution
+/// could not be computed, or no served chat model exists (the 409's case), the file's raw roles
+/// are never used, since a gone model would be moved to.
+fn tool_move_roles(
+    sub: Result<Substitution, &'static str>,
+    fallbacks: &mut Vec<Fallback>,
+) -> Result<(JValue, Option<JValue>), &'static str> {
+    let Substitution::Roles {
+        roles,
+        fallbacks: done,
+        creative_gone,
+    } = sub?
+    else {
+        return Err("tool-move-roles-stale");
+    };
+    let changed = !done.is_empty() || creative_gone;
+    for f in done {
+        fallbacks.retain(|old| old.role != f.role);
+        fallbacks.push(f);
+    }
+    let roles = if creative_gone {
+        without_creative(roles)
+    } else {
+        roles
+    };
+    let effective = changed.then(|| roles.clone());
+    Ok((roles, effective))
+}
+
+/// `roles` without the Creative role.
+fn without_creative(mut roles: JValue) -> JValue {
+    if let JValue::Obj(items) = &mut roles {
+        wtf16::set(items, "creative", JValue::Null);
+    }
+    roles
+}
+
+/// The decision's `fallbacks` (what fell back and why); nothing when nothing did.
+fn set_fallbacks(decision: &mut Option<JValue>, fallbacks: &[Fallback]) {
+    if fallbacks.is_empty() {
+        return;
+    }
+    if let Some(JValue::Obj(items)) = decision.as_mut() {
+        wtf16::set(items, "fallbacks", fallbacks_note(fallbacks));
+    }
+}
+
 /// core main chat.cjs's per-Automatic-turn line: `[route] source=<source> decisionMs=<n|none>`,
 /// `n` being `Math.round(routingDecision.latencyMs)` when that is a finite number.
 fn route_line(source: &str, decision: Option<&JValue>) -> String {
@@ -2791,6 +3745,29 @@ pub(crate) async fn load_project_code_tasks(
     )
 }
 
+/// Whether the request's explicit `role` is one in `roles_off` and the model the chat runs on is the one that role
+/// holds (`roles` is the saved `{ role: model }` object). The role is the decision; the model only confirms it, so a
+/// stale or forged role cannot switch thinking off on a model it does not hold. Names come from the configuration
+/// and the request, never from here.
+fn explicit_role_thinking_off(
+    roles: &JValue,
+    role: Option<&str>,
+    model: &str,
+    roles_off: &[String],
+) -> bool {
+    let Some(role) = role.filter(|r| {
+        !r.is_empty()
+            && r.len() <= 32
+            && r.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    }) else {
+        return false;
+    };
+    !model.is_empty()
+        && roles_off.iter().any(|r| r == role)
+        && roles.get(role).as_str() == Some(model)
+}
+
 #[cfg(test)]
 mod log_line_tests {
     use super::*;
@@ -2815,6 +3792,132 @@ mod log_line_tests {
         assert_eq!(
             deferred_line(NOT_EXECUTOR),
             "chat_prepare: deferred reason=not-executor-account"
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod fallback_3505_tests {
+    use super::*;
+
+    fn fb(role: Role, was: &str, now: &str) -> Fallback {
+        Fallback {
+            role,
+            was: was.into(),
+            now: now.into(),
+        }
+    }
+
+    /// The 409's body: the fixed code, the gone roles with their model as text, the error line.
+    #[test]
+    fn the_409_body_carries_the_code_and_the_gone_roles_as_text() {
+        let gone = vec![
+            (Role::Fast, JValue::from("old-a")),
+            (Role::Vision, JValue::Num(7.0)),
+        ];
+        let err = stale_roles_error(&gone).unwrap().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&stale_roles_body(&err, &gone)).unwrap();
+        assert_eq!(v["code"], "auto_roles_stale");
+        assert_eq!(v["error"], err.as_str());
+        assert_eq!(
+            v["missing"],
+            serde_json::json!([
+                {"role": "fast", "model": "old-a"},
+                {"role": "vision", "model": "7"}
+            ])
+        );
+        let res = stale_roles_response(&err, &gone);
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+    }
+
+    /// The tool move's fresh roles: a gone model is replaced, the replacement joins the notes
+    /// (replacing an older note of the same role), and a gone Creative stays gone.
+    #[test]
+    fn the_tool_move_keeps_its_notes_and_never_fills_a_gone_creative() {
+        let cat = JValue::Arr(vec![JValue::obj([
+            ("name", JValue::from("good")),
+            ("loaded", JValue::Bool(true)),
+            ("labels", JValue::Arr(Vec::new())),
+        ])]);
+        let fresh = JValue::obj([
+            ("fast", JValue::from("gone-f")),
+            ("smart", JValue::from("good")),
+            ("creative", JValue::from("gone-c")),
+        ]);
+        let missing = missing_roles(&fresh, &cat).unwrap();
+        let creative_gone = missing.iter().any(|(r, _)| *r == Role::Creative);
+        assert!(creative_gone);
+        let gone: Vec<_> = missing
+            .into_iter()
+            .filter(|(r, _)| *r != Role::Creative)
+            .collect();
+        let (roles, done) = fall_back_stale_roles(&fresh, &gone, &cat, &HashMap::new()).unwrap();
+        let mut notes = vec![
+            fb(Role::Fast, "gone-f", "stale-older"),
+            fb(Role::Smart, "gone-s", "good"),
+        ];
+        let sub = Ok(Substitution::Roles {
+            roles,
+            fallbacks: done,
+            creative_gone,
+        });
+        let (out, effective) = tool_move_roles(sub, &mut notes).unwrap();
+        assert_eq!(out.get("fast").as_str(), Some("good"));
+        assert!(
+            !out.get("creative").truthy(),
+            "a gone Creative is not filled"
+        );
+        // The decider sees the same roles.
+        assert_eq!(effective.unwrap().get("fast").as_str(), Some("good"));
+        // The older Smart note is kept, the Fast note is the new one.
+        assert_eq!(notes.len(), 2);
+        assert!(notes.contains(&fb(Role::Smart, "gone-s", "good")));
+        assert!(notes.contains(&fb(Role::Fast, "gone-f", "good")));
+        // Nothing gone: the fresh roles go through untouched, and the decider reads its own.
+        let ok = JValue::obj([("fast", JValue::from("good"))]);
+        let sub = Ok(Substitution::Roles {
+            roles: ok.clone(),
+            fallbacks: Vec::new(),
+            creative_gone: false,
+        });
+        let mut none = Vec::new();
+        let (out, effective) = tool_move_roles(sub, &mut none).unwrap();
+        assert_eq!(out, ok);
+        assert!(effective.is_none() && none.is_empty());
+    }
+
+    /// #3505 follow-up: when the substitution cannot be computed, or no served chat model exists,
+    /// the tool move defers (core answers); the file's raw roles never reach the move.
+    #[test]
+    fn the_tool_move_defers_when_the_substitution_cannot_be_computed() {
+        let mut notes = vec![fb(Role::Smart, "gone-s", "good")];
+        assert_eq!(
+            tool_move_roles(Err("roles-check"), &mut notes).unwrap_err(),
+            "roles-check"
+        );
+        let stale = Ok(Substitution::Stale(vec![(
+            Role::Fast,
+            JValue::from("gone-f"),
+        )]));
+        assert_eq!(
+            tool_move_roles(stale, &mut notes).unwrap_err(),
+            "tool-move-roles-stale"
+        );
+        // The notes are untouched by a refusal.
+        assert_eq!(notes, vec![fb(Role::Smart, "gone-s", "good")]);
+    }
+
+    #[test]
+    fn the_decision_names_the_fallbacks_only_when_there_are_some() {
+        let mut d = Some(JValue::obj([("source", JValue::from("x"))]));
+        set_fallbacks(&mut d, &[]);
+        assert!(!d.as_ref().unwrap().get("fallbacks").truthy());
+        set_fallbacks(&mut d, &[fb(Role::Fast, "a", "b")]);
+        let note = d.unwrap().get("fallbacks").clone();
+        assert_eq!(
+            wtf16::stringify(&note).unwrap(),
+            r#"[{"role":"fast","was":"a","now":"b","why":"model_gone"}]"#
         );
     }
 }
@@ -3005,5 +4108,80 @@ mod toolbox_ready_tests {
             true
         ));
         assert!(toolbox_ready(&tb("builtin", None), &oauth, false));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod explicit_role_thinking_tests {
+    use super::*;
+
+    fn roles() -> JValue {
+        // The default account: every role holds the same model.
+        wtf16::parse(r#"{"fast":"m","smart":"m","code":"m","creative":"m"}"#).unwrap()
+    }
+
+    #[test]
+    fn with_all_roles_on_one_model_only_an_explicit_fast_pick_turns_thinking_off() {
+        let off = vec!["fast".to_owned()];
+        assert!(explicit_role_thinking_off(
+            &roles(),
+            Some("fast"),
+            "m",
+            &off
+        ));
+        for other in ["smart", "code", "creative"] {
+            assert!(
+                !explicit_role_thinking_off(&roles(), Some(other), "m", &off),
+                "{other} keeps thinking"
+            );
+        }
+        // No role named (today's UI sends only the model): unchanged.
+        assert!(!explicit_role_thinking_off(&roles(), None, "m", &off));
+    }
+
+    #[test]
+    fn an_unknown_or_inconsistent_role_leaves_thinking_unchanged() {
+        let off = vec!["fast".to_owned(), "vision".to_owned()];
+        // Not saved in the roles.
+        assert!(!explicit_role_thinking_off(
+            &roles(),
+            Some("vision"),
+            "m",
+            &off
+        ));
+        // Saved, but the chat runs on a different model than the role holds.
+        assert!(!explicit_role_thinking_off(
+            &roles(),
+            Some("fast"),
+            "other",
+            &off
+        ));
+        assert!(!explicit_role_thinking_off(
+            &roles(),
+            Some("fast"),
+            "",
+            &off
+        ));
+        // Malformed role names are ignored, never matched.
+        for bad in ["", "Fast", "fast ", "fa st", &"x".repeat(33)] {
+            assert!(
+                !explicit_role_thinking_off(&roles(), Some(bad), "m", &off),
+                "{bad:?}"
+            );
+        }
+        // Roles never saved, or nothing configured off.
+        assert!(!explicit_role_thinking_off(
+            &JValue::Null,
+            Some("fast"),
+            "m",
+            &off
+        ));
+        assert!(!explicit_role_thinking_off(
+            &roles(),
+            Some("fast"),
+            "m",
+            &[]
+        ));
     }
 }

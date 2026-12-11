@@ -150,7 +150,11 @@ fn every_recorded_bearer() {
     for h in headers {
         let key = h.get("apiKey");
         let got = target::authorization(key.as_str());
-        assert_eq!(got.as_deref(), h.get("authorization").as_str(), "{key:?}");
+        assert_eq!(
+            got.as_ref().map(|v| v.as_str()),
+            h.get("authorization").as_str(),
+            "{key:?}"
+        );
     }
 }
 
@@ -169,6 +173,8 @@ fn every_recorded_refusal() {
             route_target: f.get("routeTarget").truthy(),
             authorized: f.get("authorized").truthy(),
             route_local: f.get("routeLocal").truthy(),
+            // Recorded before #844: no front named `egress-gate-v1`, so no cloud row was ever lifted.
+            route_cloud: false,
         };
         let want = r.get("node").as_str();
         assert_eq!(refusal::node_reason(&facts), want, "{f:?}");
@@ -178,10 +184,16 @@ fn every_recorded_refusal() {
             want,
             "{f:?}"
         );
-        // With it, only machines, the sign-in provider and route targets stay refused.
+        // With it, a plain provider row (core plainProviderRow: non-default, no machine, not
+        // external, not the sign-in row, no route target) is lifted, its key too; every other
+        // row keeps Node's answer (noevia#2761: external rows and the default row's key stay).
         let lifted = refusal::with_caps(&facts, &refusal::caps("skills, providers"));
-        let stays = facts.machine || facts.sign_in || facts.route_target;
-        assert_eq!(lifted, stays.then_some("provider"), "{f:?}");
+        let plain = facts.provider_id != facts.default_provider_id
+            && !facts.machine
+            && !facts.external
+            && !facts.sign_in
+            && !facts.route_target;
+        assert_eq!(lifted, if plain { None } else { want }, "{f:?}");
     }
 }
 

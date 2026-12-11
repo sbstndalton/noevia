@@ -311,7 +311,7 @@ mod tests {
         let hello: Value = serde_json::from_str(&hello.text().await?)?;
         let writer = app.writes.writer()?;
         let snapshot=writer.read(|r|Ok(json!({"sources":{"decision":server_account::feature_context::source_fingerprint(r,server_account::feature_context::ContextSource::Decision)?,"machines":server_account::feature_context::source_fingerprint(r,server_account::feature_context::ContextSource::InferenceMachines)?},"availability":{"stepSupervision":null,"toolGate":null,"chatFraming":null,"framingReasoner":null,"systemOneRouting":null}})))?;
-        let mut body = json!({"op":"register","request":"00000000-0000-4000-8000-000000000004","start":START,"incarnation":hello.get("incarnation").ok_or("epoch")?,"boot":"00000000-0000-4000-8000-000000000002","session":"00000000-0000-4000-8000-000000000003","sequence":0,"facts":{"env":vec![Option::<bool>::None;23],"restart":[false,false],"browser":"available","code":false,"trustProxy":false},"snapshot":snapshot});
+        let mut body = json!({"op":"register","request":"00000000-0000-4000-8000-000000000004","start":START,"incarnation":hello.get("incarnation").ok_or("epoch")?,"boot":"00000000-0000-4000-8000-000000000002","session":"00000000-0000-4000-8000-000000000003","sequence":0,"facts":{"env":vec![Option::<bool>::None;server_features::Feature::ALL.len()],"restart":[false,false],"browser":"available","code":false,"trustProxy":false},"snapshot":snapshot});
         for _ in 0..2 {
             let response = send(body.clone()).await?;
             assert_eq!(response.status(), 200);

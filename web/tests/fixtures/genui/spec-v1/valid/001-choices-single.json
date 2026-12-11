@@ -1,0 +1,25 @@
+{
+  "description": "Two options, single choice, with a prompt.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ],
+      "prompt": "Which one?"
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

@@ -1,0 +1,66 @@
+# One Hermes instance for one Noevia account (project name nv-hermes-<profile>).
+# Values come from instances/<profile>/instance.vars (written by provision.sh). No secrets here, and none in the
+# container environment: Hermes reads them from HERMES_HOME/.env, so `docker inspect` shows no key.
+services:
+  hermes:
+    image: ${NV_IMAGE}
+    pull_policy: never
+    init: true
+    user: "${NV_UID}:${NV_GID}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"        # after a reboot nothing starts until stage.sh has re-checked the firewall
+    mem_limit: 2g
+    cpus: 2
+    cpu_shares: 256
+    pids_limit: 256
+    tmpfs: ["/tmp:size=256m"]
+    working_dir: /workspace
+    environment:
+      HERMES_HOME: /home/hermes
+      HOME: /home/hermes
+      TERMINAL_CWD: /workspace
+      HERMES_WRITE_SAFE_ROOT: /workspace
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: 0.0.0.0     # inside this container's own network; the host publishes one address only
+      API_SERVER_PORT: "8642"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PATH: /rg:/usr/local/bin:/usr/bin:/bin
+    volumes:
+      # Writable: Hermes state (sessions, memory, skills) and the account's workspace.
+      - ${NV_DIR}/home:/home/hermes
+      - ${NV_DIR}/workspace:/workspace
+      # Read-only: no other profile can be added, and the two homes cannot be moved aside (a mount point
+      # cannot be renamed, so each parent of a read-only file below is one too).
+      - ${NV_DIR}/home/profiles:/home/hermes/profiles:ro
+      - ${NV_DIR}/home/profiles/${NV_PROFILE}:/home/hermes/profiles/${NV_PROFILE}
+      # Read-only: everything that sets the rules, from policy/ (written by provision.sh only).
+      - ${NV_DIR}/policy/default/config.yaml:/home/hermes/config.yaml:ro
+      - ${NV_DIR}/policy/default/gateway.json:/home/hermes/gateway.json:ro
+      - ${NV_DIR}/policy/default/.env:/home/hermes/.env:ro
+      - ${NV_DIR}/policy/default/SOUL.md:/home/hermes/SOUL.md:ro
+      - ${NV_DIR}/policy/default/plugins:/home/hermes/plugins:ro
+      - ${NV_DIR}/policy/default/hooks:/home/hermes/hooks:ro
+      - ${NV_DIR}/policy/profile/config.yaml:/home/hermes/profiles/${NV_PROFILE}/config.yaml:ro
+      - ${NV_DIR}/policy/profile/gateway.json:/home/hermes/profiles/${NV_PROFILE}/gateway.json:ro
+      - ${NV_DIR}/policy/profile/.env:/home/hermes/profiles/${NV_PROFILE}/.env:ro
+      - ${NV_DIR}/policy/profile/SOUL.md:/home/hermes/profiles/${NV_PROFILE}/SOUL.md:ro
+      - ${NV_DIR}/policy/profile/plugins:/home/hermes/profiles/${NV_PROFILE}/plugins:ro
+      - ${NV_DIR}/policy/profile/hooks:/home/hermes/profiles/${NV_PROFILE}/hooks:ro
+      - venv:/venv:ro
+      - rg:/rg:ro
+      - ${NV_PYTHON_DIR}:/data/.local/share/uv/python:ro   # the interpreter the P0b venv links to
+    command: ["nice", "-n", "10", "/venv/env/bin/hermes", "gateway"]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+    ports:
+      - "${NV_BIND_IP}:${NV_PORT}:8642"
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${NV_SUBNET}
+volumes:
+  venv: {external: true, name: "${NV_VENV_VOLUME}"}
+  rg: {external: true, name: "${NV_RG_VOLUME}"}

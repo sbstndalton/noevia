@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const ts = require('typescript');
 
 function loadParseActiveTasks() {
-  const file = path.join(__dirname, '../../src/components/code/active-tasks.ts');
+  const file = path.join(__dirname, '../../src/shared/code/active-tasks.ts');
   const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
   vm.runInNewContext(code, { exports, require: () => { throw new Error('unexpected import'); } });

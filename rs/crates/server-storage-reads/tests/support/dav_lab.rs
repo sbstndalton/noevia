@@ -15,6 +15,7 @@ use std::{
 #[derive(Default)]
 pub struct Dav {
     pub files: BTreeMap<String, (Vec<u8>, u64)>,
+    pub content_types: BTreeMap<String, String>,
     pub dirs: BTreeSet<String>,
     pub next: u64,
     pub seen: Vec<(String, String)>,
@@ -130,6 +131,10 @@ fn handle(mut stream: TcpStream, dav: &Mutex<Dav>) {
             }
             d.next += 1;
             let n = d.next;
+            d.content_types.insert(
+                key.clone(),
+                headers.get("content-type").cloned().unwrap_or_default(),
+            );
             d.files.insert(key, (body, n));
             let status = if existing.is_some() { 204 } else { 201 };
             respond(

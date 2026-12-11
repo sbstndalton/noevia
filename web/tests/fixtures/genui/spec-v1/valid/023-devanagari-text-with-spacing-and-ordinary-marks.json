@@ -1,0 +1,28 @@
+{
+  "description": "Hindi text holds spacing marks and virama signs but never more than 4 in a row.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "ह\u093fन\u094dद\u0940",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

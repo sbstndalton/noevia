@@ -15,7 +15,16 @@
 //!   written back, however late its writer comes.
 //! - The user's directory is never created ([`StoreError::Gone`]: the account was removed).
 //! - What is written is bounded as the client cannot be trusted to ([`crate::history_sanitize`],
-//!   the last [`HISTORY_CAP`] entries), as `JSON.stringify({ history }, null, 2)`.
+//!   the last [`HISTORY_CAP`] entries, then [`crate::history_bounds`]: 16 KiB per unknown field, 16 per
+//!   entry, 1 MiB per chat, then [`crate::history_known`]: a cap per known field, 30 MiB per chat), as `JSON.stringify({ history }, null, 2)`. A read is
+//!   never bounded.
+//! - A chat over its 30 MiB is **archived, never deleted**: the oldest entries the cap names are
+//!   appended to `history-<id>.archive.jsonl` ([`crate::history::archive_file`], one compact JSON
+//!   entry a line, oldest first), fsynced, in the same hold of the lock and before the shorter
+//!   transcript is written. If the archive cannot be written, nothing is dropped: a save
+//!   ([`write`]) is refused with [`TranscriptError::TooLong`] and the stored file is left as it is;
+//!   a reply the server appends ([`append_if_last`]) is stored without the chat cap, so it is never
+//!   lost. A save whose newest entry alone is over the cap is refused the same way.
 //! - The revision is the one the history GET answers ([`crate::history::revision_of`]): sha256 hex
 //!   of `JSON.stringify(history)`, `history` read as `.history || []`.
 //!
@@ -28,7 +37,9 @@
 //! nothing is refused ([`TranscriptError::InvalidChat`]).
 
 use crate::chats::TOMBSTONES_FILE;
-use crate::history::{history_file, revision_of, safe_chat_id};
+use crate::history::{archive_file, history_file, revision_of, safe_chat_id};
+use crate::history_bounds;
+use crate::history_known::ChatCap;
 use crate::history_sanitize::{sanitize_history, Thrown};
 use crate::journal;
 pub use crate::journal::Origin;
@@ -52,8 +63,14 @@ pub enum TranscriptError {
     InvalidChat,
     /// Node's sanitiser would have thrown on this history (the route's invalid JSON).
     Unsanitisable,
+    /// The chat is over its cap and its oldest entries could not be archived, or its newest entry
+    /// alone is over the cap ([`TOO_LONG`]). Nothing was written.
+    TooLong,
     Store(StoreError),
 }
+
+/// What a client is told when its save is refused as [`TranscriptError::TooLong`] (413).
+pub const TOO_LONG: &str = "this chat is too long, start a new chat";
 
 impl From<StoreError> for TranscriptError {
     fn from(e: StoreError) -> Self {
@@ -309,10 +326,88 @@ fn sweep_stale_temps(file: &Path) {
     }
 }
 
-/// What a save of `history` stores: the newest [`HISTORY_CAP`] entries, sanitised.
-pub fn bounded(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
+/// The newest [`HISTORY_CAP`] entries, sanitised: the first half of what a save stores.
+fn sanitized(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
     let from = history.len().saturating_sub(HISTORY_CAP);
     sanitize_history(history.get(from..).unwrap_or(&[]))
+}
+
+/// What a save of `history` stores in the transcript when the transcript holds nothing: the newest
+/// [`HISTORY_CAP`] entries, sanitised, then bounded ([`history_bounds`]), less the oldest entries
+/// the chat cap moves to the archive. (A chat it would refuse comes back whole.)
+pub fn bounded(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
+    let mut next = sanitized(history)?;
+    let report = history_bounds::bound(&mut next, None);
+    if let ChatCap::Archive { entries, .. } = report.known.chat {
+        next.drain(..entries.min(next.len()));
+    }
+    Ok(next)
+}
+
+/// [`bounded`] over a sanitised `next` (the chat cap only planned, in the report), for a
+/// transcript that holds `existing` now: a field over a bound that the transcript already holds,
+/// byte for byte, stays ([`history_bounds`], "grandfathered"), so a chat saved before the bounds
+/// existed never loses what it has stored.
+fn bound_against(next: &mut [JValue], existing: Option<&[JValue]>) -> history_bounds::Report {
+    history_bounds::bound(next, existing)
+}
+
+/// Logs what bounding a write did, counts only: `chat` is what happened about the chat cap.
+fn log_bounds(report: &history_bounds::Report, chat: &str) {
+    if report.changed() {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!(
+                "[transcript] bounded a save: dropped {} unknown fields ({} bytes), kept {} stored ones over a bound, {} cards stored as text, {} cards dropped, {} answers dropped; known fields: {} cut, {} dropped, {} stored ones over a cap kept; chat cap: {chat}",
+                report.dropped_fields,
+                report.dropped_bytes,
+                report.grandfathered,
+                report.cards_rewritten,
+                report.cards_dropped,
+                report.answers_dropped,
+                report.known.cut,
+                report.known.dropped,
+                report.known.grandfathered,
+            );
+        }
+    }
+}
+
+/// Appends `entries` to the chat's archive `file` ([`archive_file`]): one compact JSON entry a line,
+/// in order, in one write, fsynced. A write that fails part way is cut back to the archive's old
+/// length, so the archive only ever holds whole lines. Never follows a symlink. The caller holds
+/// the user's transcript lock.
+fn archive(file: &Path, entries: &[JValue]) -> std::io::Result<()> {
+    let mut text = String::new();
+    for entry in entries {
+        text.push_str(
+            &wtf16::stringify(entry)
+                .ok_or_else(|| std::io::Error::other("an entry cannot be serialised"))?,
+        );
+        text.push('\n');
+    }
+    let created = std::fs::symlink_metadata(file).is_err();
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f = options.open(file)?;
+    let meta = f.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("the archive is not a regular file"));
+    }
+    let before = meta.len();
+    if let Err(e) = f.write_all(text.as_bytes()).and_then(|()| f.sync_all()) {
+        let _ = f.set_len(before).and_then(|()| f.sync_all());
+        return Err(e);
+    }
+    if created {
+        sync_parent(file);
+    }
+    Ok(())
 }
 
 fn store_text(next: &[JValue]) -> Result<String, StoreError> {
@@ -424,9 +519,7 @@ pub(crate) fn write_as_held(
     origin: Origin,
 ) -> Result<Saved, TranscriptError> {
     let (dir, safe) = locate(data_dir, user, chat)?;
-    let next = bounded(history)?;
-    let proposed = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
-    let text = store_text(&next)?;
+    let mut next = sanitized(history)?;
     let file = history_file(&dir, &safe);
     if tombstoned(&dir, &safe)? {
         return Ok(Saved::Deleted);
@@ -437,12 +530,53 @@ pub(crate) fn write_as_held(
         Base::Revision(r) => *r == now.revision,
         Base::Absent => !now.exists,
     };
+    let report = bound_against(
+        &mut next,
+        match &now.history {
+            JValue::Arr(items) => Some(items.as_slice()),
+            _ => None,
+        },
+    );
+    // The chat cap: the oldest entries it names go to the archive, never away.
+    let mut archived = Vec::new();
+    match report.known.chat {
+        ChatCap::Archive { entries, .. } => {
+            archived = next.drain(..entries.min(next.len())).collect()
+        }
+        ChatCap::TooLong if holds => {
+            log_bounds(
+                &report,
+                "refused, the newest entry alone is over it; nothing written",
+            );
+            return Err(TranscriptError::TooLong);
+        }
+        _ => {}
+    }
+    let proposed = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
+    let text = store_text(&next)?;
     if !holds {
         return Ok(Saved::Conflict {
             current: now,
             proposed,
         });
     }
+    if !archived.is_empty() {
+        if let Err(e) = archive(&archive_file(&dir, &safe), &archived) {
+            log_bounds(
+                &report,
+                &format!(
+                    "refused, {} oldest entries could not be archived ({}); nothing written",
+                    archived.len(),
+                    e.kind()
+                ),
+            );
+            return Err(TranscriptError::TooLong);
+        }
+    }
+    log_bounds(
+        &report,
+        &format!("{} oldest entries archived", archived.len()),
+    );
     sweep_stale_temps(&file);
     write_atomic(&file, &text)?;
     if let Some(start_id) = supersede {
@@ -496,7 +630,34 @@ pub fn append_if_last_as(
     }
     let mut all = history.clone();
     all.push(entry.clone());
-    let next = bounded(&all)?;
+    let mut next = sanitized(&all)?;
+    let report = bound_against(&mut next, Some(history.as_slice()));
+    // A reply has no one waiting to be told "too long": it is never refused and never lost. The
+    // oldest entries the chat cap names go to the archive; when the archive cannot be written,
+    // or the reply alone is over the cap, the reply is appended without the chat cap.
+    let chat = match report.known.chat {
+        ChatCap::Archive { entries, .. } => {
+            let entries = entries.min(next.len().saturating_sub(1));
+            match archive(
+                &archive_file(&dir, &safe),
+                next.get(..entries).unwrap_or(&[]),
+            ) {
+                Ok(()) => {
+                    next.drain(..entries);
+                    format!("{entries} oldest entries archived")
+                }
+                Err(e) => format!(
+                    "{entries} oldest entries could not be archived ({}); the reply is appended without the cap, nothing dropped",
+                    e.kind()
+                ),
+            }
+        }
+        ChatCap::TooLong => {
+            "the reply alone is over it; appended without the cap, nothing dropped".to_owned()
+        }
+        ChatCap::Fits => "within it".to_owned(),
+    };
+    log_bounds(&report, &chat);
     let revision = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
     sweep_stale_temps(&file);
     write_atomic(&file, &store_text(&next)?)?;
@@ -1310,5 +1471,205 @@ mod tests {
             (theirs.len(), theirs[0].1.as_str(), theirs[0].0),
             (1, "qa-theirs", 1)
         );
+    }
+
+    #[test]
+    fn a_reply_the_server_saves_itself_is_bounded_and_the_stored_chat_keeps_what_it_holds() {
+        let (root, dir) = setup();
+        // A transcript written before the bounds existed: a 40 KiB unknown field.
+        let old = "o".repeat(40 * 1024);
+        std::fs::write(
+            history_file(&dir, "c1"),
+            format!(r#"{{"history":[{{"role":"user","content":"hi","legacy":"{old}"}}]}}"#),
+        )
+        .unwrap();
+        let result = "t".repeat(200 * 1024);
+        let entry = wtf16::parse(&format!(
+            r#"{{"role":"assistant","content":"yo","toolCalls":[{{"result":"{result}"}}],"extra":"{}","ui":{{"v":1,"uiId":"ui_a","spec":{{"v":1}},"fallback":"f"}}}}"#,
+            "e".repeat(20 * 1024)
+        ))
+        .unwrap();
+        let outcome = append_if_last(root.path(), USER, "c1", "hi", &entry).unwrap();
+        assert!(matches!(outcome, Appended::Saved { .. }));
+        let JValue::Arr(h) = read(root.path(), USER, "c1").unwrap().history else {
+            panic!("not a list")
+        };
+        assert_eq!(h[0].get("legacy").as_str().map(str::len), Some(40 * 1024));
+        assert_eq!(h[1].get("content").as_str(), Some("yo"));
+        // A known field is stored whole however large; the new oversize unknown key is not.
+        let JValue::Arr(calls) = h[1].get("toolCalls") else {
+            panic!("no tool calls")
+        };
+        assert_eq!(
+            calls[0].get("result").as_str().map(str::len),
+            Some(200 * 1024)
+        );
+        assert_eq!(h[1].get("extra"), &JValue::Undefined);
+        assert_eq!(
+            wtf16::stringify(h[1].get("ui")).unwrap(),
+            r#"{"v":1,"uiId":"ui_a","fallback":"f"}"#
+        );
+        // A read of a stored chat never bounds it: the same revision before and after reading.
+        let again = read(root.path(), USER, "c1").unwrap();
+        assert_eq!(again.revision, revision_of(&again.history).unwrap());
+    }
+
+    // ---- #763: a chat over its cap is archived, never deleted ----
+
+    /// Entry `i` of a long chat: about 1 MiB, users on even indexes, `NN` leading its content.
+    fn turn(i: usize) -> JValue {
+        let role = if i.is_multiple_of(2) {
+            "user"
+        } else {
+            "assistant"
+        };
+        JValue::obj([
+            ("role", JValue::Str(role.into())),
+            (
+                "content",
+                JValue::Str(format!("{i:02}{}", "c".repeat(1024 * 1024))),
+            ),
+        ])
+    }
+
+    /// 31 such entries (about 31 MiB, over the 30 MiB chat cap), built once.
+    fn long_turns() -> &'static Vec<JValue> {
+        static TURNS: std::sync::OnceLock<Vec<JValue>> = std::sync::OnceLock::new();
+        TURNS.get_or_init(|| (0..31).map(turn).collect())
+    }
+
+    fn archived(dir: &Path, id: &str) -> Vec<JValue> {
+        std::fs::read_to_string(archive_file(dir, id))
+            .unwrap()
+            .lines()
+            .map(|l| wtf16::parse(l).unwrap())
+            .collect()
+    }
+
+    fn lead(v: &JValue) -> &str {
+        v.get("content").as_str().unwrap().get(..2).unwrap()
+    }
+
+    #[test]
+    fn a_save_over_the_chat_cap_archives_the_oldest_entries_in_order_before_it_writes() {
+        let (root, dir) = setup();
+        let all = long_turns();
+        let saved = write(root.path(), USER, "long", all, &Base::Any, None).unwrap();
+        assert!(matches!(saved, Saved::Saved { .. }));
+        let JValue::Arr(kept) = read(root.path(), USER, "long").unwrap().history else {
+            panic!("not a list")
+        };
+        assert_eq!(kept.len(), 29);
+        assert_eq!(lead(&kept[0]), "02");
+        assert_eq!(lead(&kept[28]), "30");
+        // The two oldest are in the archive, whole and in order, not gone.
+        let back = archived(&dir, "long");
+        assert_eq!(back, all.get(..2).unwrap().to_vec());
+        // The archive only grows: the next turn archives the next oldest after them.
+        let mut more = kept.clone();
+        more.push(turn(31));
+        write(root.path(), USER, "long", &more, &Base::Any, None).unwrap();
+        let back = archived(&dir, "long");
+        assert_eq!(
+            back.iter().map(lead).collect::<Vec<_>>(),
+            ["00", "01", "02"]
+        );
+    }
+
+    #[test]
+    fn a_save_whose_archive_cannot_be_written_is_too_long_and_leaves_the_file_as_it_was() {
+        let (root, dir) = setup();
+        let all = long_turns();
+        let stored = all.get(..29).unwrap();
+        write(root.path(), USER, "c1", stored, &Base::Any, None).unwrap();
+        let before = saved_text(&dir, "c1");
+        // An archive that cannot be appended to: a directory in its place.
+        std::fs::create_dir(archive_file(&dir, "c1")).unwrap();
+        let err = write(root.path(), USER, "c1", all, &Base::Any, None).unwrap_err();
+        assert!(matches!(err, TranscriptError::TooLong), "{err:?}");
+        assert_eq!(saved_text(&dir, "c1"), before);
+        // With an archive again, the same save lands.
+        std::fs::remove_dir(archive_file(&dir, "c1")).unwrap();
+        assert!(matches!(
+            write(root.path(), USER, "c1", all, &Base::Any, None).unwrap(),
+            Saved::Saved { .. }
+        ));
+        assert_eq!(archived(&dir, "c1").len(), 2);
+    }
+
+    #[test]
+    fn a_save_whose_newest_entry_alone_is_over_the_cap_is_too_long_and_nothing_is_dropped() {
+        let (root, dir) = setup();
+        let stored = list(r#"[{"role":"user","content":"q"},{"role":"assistant","content":"a"}]"#);
+        write(root.path(), USER, "c1", &stored, &Base::Any, None).unwrap();
+        let before = saved_text(&dir, "c1");
+        // A newest entry over the whole cap even within every field cap: many tool calls of
+        // 8 MiB, inside stored answers.
+        let call = format!(r#"{{"name":"t","result":"{}"}}"#, "r".repeat(200 * 1024));
+        let calls = format!("[{}]", [call.as_str(); 40].join(","));
+        let answer = format!(r#"{{"content":"a","toolCalls":{calls}}}"#);
+        let huge = wtf16::parse(&format!(
+            r#"{{"role":"user","content":"q","answers":[{}],"answer":0}}"#,
+            [answer.as_str(); 5].join(",")
+        ))
+        .unwrap();
+        let mut next = stored.clone();
+        next.push(huge);
+        let err = write(root.path(), USER, "c1", &next, &Base::Any, None).unwrap_err();
+        assert!(matches!(err, TranscriptError::TooLong), "{err:?}");
+        assert_eq!(saved_text(&dir, "c1"), before);
+        assert!(!archive_file(&dir, "c1").exists());
+    }
+
+    #[test]
+    fn a_reply_over_the_chat_cap_archives_the_oldest_and_is_kept() {
+        let (root, dir) = setup();
+        let all = long_turns();
+        write(
+            root.path(),
+            USER,
+            "c1",
+            all.get(..29).unwrap(),
+            &Base::Any,
+            None,
+        )
+        .unwrap();
+        let message = all[28].get("content").as_str().unwrap().to_owned();
+        let reply = turn(29);
+        let outcome = append_if_last(root.path(), USER, "c1", &message, &reply).unwrap();
+        assert!(matches!(outcome, Appended::Saved { .. }));
+        let JValue::Arr(h) = read(root.path(), USER, "c1").unwrap().history else {
+            panic!("not a list")
+        };
+        assert_eq!(h.last(), Some(&reply));
+        assert_eq!(lead(&h[0]), "01");
+        assert_eq!(archived(&dir, "c1"), vec![all[0].clone()]);
+    }
+
+    #[test]
+    fn a_reply_whose_archive_cannot_be_written_is_appended_and_nothing_is_dropped() {
+        let (root, dir) = setup();
+        let all = long_turns();
+        write(
+            root.path(),
+            USER,
+            "c1",
+            all.get(..29).unwrap(),
+            &Base::Any,
+            None,
+        )
+        .unwrap();
+        std::fs::create_dir(archive_file(&dir, "c1")).unwrap();
+        let message = all[28].get("content").as_str().unwrap().to_owned();
+        let reply = turn(29);
+        let outcome = append_if_last(root.path(), USER, "c1", &message, &reply).unwrap();
+        assert!(matches!(outcome, Appended::Saved { .. }));
+        let JValue::Arr(h) = read(root.path(), USER, "c1").unwrap().history else {
+            panic!("not a list")
+        };
+        // Every stored entry is still there, and the reply after them.
+        assert_eq!(h.len(), 30);
+        assert_eq!(h.get(..29).unwrap(), all.get(..29).unwrap());
+        assert_eq!(h[29], reply);
     }
 }

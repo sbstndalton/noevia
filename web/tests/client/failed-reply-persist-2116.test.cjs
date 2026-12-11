@@ -28,8 +28,8 @@ const user = { id: 'u1', role: 'user', content: 'Summarise the synthetic notes.'
 const failed = (extra = {}) => ({ id: 'a1', role: 'assistant', content: '', error: true, failure: FAILURE, ...extra });
 
 test('#2116: a failed reply is saved as a failed turn and comes back as the same failed reply', async () => {
-  const mods = await load(['/src/transcript-variants.ts']);
-  const { entriesFor, messageFromEntry } = mods['/src/transcript-variants.ts'];
+  const mods = await load(['/src/shared/transcript-variants.ts']);
+  const { entriesFor, messageFromEntry } = mods['/src/shared/transcript-variants.ts'];
   const entries = entriesFor([user, failed()]);
   assert.equal(entries.length, 2, 'the failed reply is no longer left out');
   assert.equal(entries[1].role, 'assistant');
@@ -42,8 +42,8 @@ test('#2116: a failed reply is saved as a failed turn and comes back as the same
 });
 
 test('#2116: text that had streamed in before the failure is kept with it, marked incomplete as before', async () => {
-  const mods = await load(['/src/transcript-variants.ts']);
-  const { entriesFor, messageFromEntry } = mods['/src/transcript-variants.ts'];
+  const mods = await load(['/src/shared/transcript-variants.ts']);
+  const { entriesFor, messageFromEntry } = mods['/src/shared/transcript-variants.ts'];
   const [, entry] = entriesFor([user, failed({ content: 'The notes say three things:' })]);
   assert.equal(entry.content, 'The notes say three things:');
   const back = messageFromEntry(entry, 'x');
@@ -51,17 +51,17 @@ test('#2116: text that had streamed in before the failure is kept with it, marke
 });
 
 test('#2116: an older error reply (the sentence is its content, no failure field) is saved with the sentence as its failure', async () => {
-  const mods = await load(['/src/transcript-variants.ts']);
-  const { entriesFor } = mods['/src/transcript-variants.ts'];
+  const mods = await load(['/src/shared/transcript-variants.ts']);
+  const { entriesFor } = mods['/src/shared/transcript-variants.ts'];
   const [, entry] = entriesFor([user, { id: 'a1', role: 'assistant', content: 'The model is not available.', error: true }]);
   assert.equal(entry.failure, 'The model is not available.');
   assert.equal(entry.content, '', 'never also saved as incomplete text');
 });
 
 test('#2116: a failed reply that had saved changes keeps their record (#658) and the failure', async () => {
-  const mods = await load(['/src/transcript-variants.ts', '/src/applied-writes.ts']);
-  const { entriesFor, messageFromEntry } = mods['/src/transcript-variants.ts'];
-  const { rerunBase, modelHistory } = mods['/src/applied-writes.ts'];
+  const mods = await load(['/src/shared/transcript-variants.ts', '/src/shared/applied-writes.ts']);
+  const { entriesFor, messageFromEntry } = mods['/src/shared/transcript-variants.ts'];
+  const { rerunBase, modelHistory } = mods['/src/shared/applied-writes.ts'];
   const write = { name: 'project_append_file', args: '{}', status: 'done', result: 'appended', applied: true, target: 'notes.md' };
   const [, entry] = entriesFor([user, failed({ toolCalls: [write] })]);
   assert.equal(entry.failure, FAILURE);
@@ -74,9 +74,9 @@ test('#2116: a failed reply that had saved changes keeps their record (#658) and
 });
 
 test('#2116: the failed reply is never replayed to the model, before or after the reload', async () => {
-  const mods = await load(['/src/transcript-variants.ts', '/src/applied-writes.ts']);
-  const { entriesFor, messageFromEntry } = mods['/src/transcript-variants.ts'];
-  const { modelHistory } = mods['/src/applied-writes.ts'];
+  const mods = await load(['/src/shared/transcript-variants.ts', '/src/shared/applied-writes.ts']);
+  const { entriesFor, messageFromEntry } = mods['/src/shared/transcript-variants.ts'];
+  const { modelHistory } = mods['/src/shared/applied-writes.ts'];
   const live = [user, failed({ content: 'partial text' })];
   const reloaded = entriesFor(live).map((e, i) => messageFromEntry(e, `m${i}`));
   const next = { id: 'u2', role: 'user', content: 'Try again, shorter.' };
@@ -84,17 +84,17 @@ test('#2116: the failed reply is never replayed to the model, before or after th
   assert.deepEqual(modelHistory([...reloaded, next]).map((e) => e.role), ['user', 'user']);
 });
 
-test('#2116: a failed Cowork start is not saved (its Retry must go to the harness, which a saved entry cannot say)', async () => {
-  const mods = await load(['/src/transcript-variants.ts']);
-  const { entriesFor } = mods['/src/transcript-variants.ts'];
+test('#2116: a failed Task start is not saved (its Retry must go to the harness, which a saved entry cannot say)', async () => {
+  const mods = await load(['/src/shared/transcript-variants.ts']);
+  const { entriesFor } = mods['/src/shared/transcript-variants.ts'];
   const entries = entriesFor([user, failed({ coworkRepository: 'synthetic/repo' })]);
   assert.deepEqual(entries.map((e) => e.role), ['user']);
 });
 
 test('#2116: only a well-formed failure on an assistant entry reads as a failed reply', async () => {
-  const mods = await load(['/src/applied-writes.ts', '/src/transcript-variants.ts']);
-  const { storedFailure, STORED_FAILURE_MAX } = mods['/src/applied-writes.ts'];
-  const { messageFromEntry } = mods['/src/transcript-variants.ts'];
+  const mods = await load(['/src/shared/applied-writes.ts', '/src/shared/transcript-variants.ts']);
+  const { storedFailure, STORED_FAILURE_MAX } = mods['/src/shared/applied-writes.ts'];
+  const { messageFromEntry } = mods['/src/shared/transcript-variants.ts'];
   assert.equal(storedFailure({ role: 'assistant', failure: FAILURE }), FAILURE);
   for (const failure of [undefined, null, '', '   ', 7, { text: 'x' }, ['x']]) assert.equal(storedFailure({ role: 'assistant', failure }), undefined, String(failure));
   assert.equal(storedFailure({ role: 'user', failure: FAILURE }), undefined, 'a user turn never counts as failed');
@@ -104,16 +104,16 @@ test('#2116: only a well-formed failure on an assistant entry reads as a failed 
 });
 
 test('#2116: a saved reply that answered is saved exactly as before (no failure field)', async () => {
-  const mods = await load(['/src/transcript-variants.ts']);
-  const { entriesFor } = mods['/src/transcript-variants.ts'];
+  const mods = await load(['/src/shared/transcript-variants.ts']);
+  const { entriesFor } = mods['/src/shared/transcript-variants.ts'];
   const [, entry] = entriesFor([user, { id: 'a1', role: 'assistant', content: 'Done.' }]);
   assert.equal(entry.failure, undefined);
   assert.equal(entry.content, 'Done.');
 });
 
 test('#2116: merging with another device keeps a real answer over a failed copy of the same turn', async () => {
-  const mods = await load(['/src/transcript-merge.ts']);
-  const { mergeTranscripts } = mods['/src/transcript-merge.ts'];
+  const mods = await load(['/src/shared/transcript-merge.ts']);
+  const { mergeTranscripts } = mods['/src/shared/transcript-merge.ts'];
   const u = { role: 'user', content: 'Q' };
   const theirsFailed = [u, { role: 'assistant', content: '', failure: FAILURE }];
   const oursAnswered = [u, { role: 'assistant', content: 'A real answer.' }];
@@ -129,10 +129,4 @@ test('#2116: merging with another device keeps a real answer over a failed copy 
   // The server's copy of a reply it kept (interrupted) is not replaced by a failed copy made in this tab.
   const theirsKept = [u, { role: 'assistant', content: 'Half an answ', interrupted: true }];
   assert.equal(mergeTranscripts(theirsKept, [u, { role: 'assistant', content: '', failure: FAILURE }])[1].content, 'Half an answ');
-});
-
-test('#2116: the saved failed reply is on the page after a reload with Retry on the last reply (source contract)', () => {
-  const fs = require('node:fs');
-  const view = fs.readFileSync(path.join(__dirname, '../../src/components/ChatView.tsx'), 'utf8');
-  assert.match(view, /<FailedReply partial=\{m\.failure \? body : ''\} failure=\{m\.failure \?\? body\} canRetry=\{isLast\}/);
 });

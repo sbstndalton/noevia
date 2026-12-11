@@ -1,0 +1,27 @@
+{
+  "description": "A prompt of only spaces.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ],
+      "prompt": "   "
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "empty_string",
+    "path": "spec.root.prompt"
+  }
+}

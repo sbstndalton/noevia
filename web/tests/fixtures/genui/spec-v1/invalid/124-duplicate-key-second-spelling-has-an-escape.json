@@ -1,0 +1,9 @@
+{
+  "description": "The same key twice, where the second is written with a JSON escape (\"t\\u0069tle\" is \"title\" once unescaped). A scanner must unescape the key before it compares. Given as raw JSON text.",
+  "spec_text": "{\"v\":1,\"root\":{\"type\":\"keyvalue\",\"title\":\"a\",\"t\\u0069tle\":\"b\",\"rows\":[{\"key\":\"k\",\"value\":\"v\"}]}}",
+  "expect": {
+    "valid": false,
+    "code": "duplicate_key",
+    "path": "spec.root"
+  }
+}

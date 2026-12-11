@@ -11,7 +11,7 @@
 //!    [`store::update`]). A list save that fails restores the prior ordered tombstone list
 //!    (including old ids displaced by the cap) and removes nothing;
 //! 3. only then the chat's own files: its transcript (`history-<safe id>.json`), context meter
-//!    (`context-<sha256(JSON.stringify(id))>.json`), brain note (`chat-brains/<sha256(id)>.json`)
+//!    (`context-<sha256(JSON.stringify(id))>.json`), legacy brain note (`chat-brains/<sha256(id)>.json`, no longer written)
 //!    and saved partial reply (`chat-partials/<sha256(id)>.json`; Node never removed it,
 //!    sbstndalton/noevia#2147).
 //!
@@ -40,7 +40,7 @@
 use crate::chats::{self, FREE_CHATS_FILE, TOMBSTONES_FILE};
 use crate::context_window;
 use crate::free_chats;
-use crate::history::{history_file, safe_chat_id};
+use crate::history::{archive_file, history_file, safe_chat_id};
 use crate::journal::{self, Origin};
 use crate::js;
 use crate::partial;
@@ -61,7 +61,8 @@ pub const CHAT_DELETE_STORE_MARKER: &str = "noevia-chat-delete-store/1";
 
 /// chat-lists.cjs `TOMBSTONE_CAP`.
 pub const TOMBSTONE_CAP: usize = 5000;
-/// chat-brain.cjs `BRAIN_DIR`.
+/// The folder of the per-chat brain notes the removed chat brain (noevia#3488) used to write. Nothing reads or
+/// writes it any more; a delete still removes a chat's file from it so no orphan is left behind.
 pub const BRAIN_DIR: &str = "chat-brains";
 /// The routes' `saveFailureReply` message (routes/chat-lists.cjs, routes/projects.cjs).
 pub const DELETE_FAILED: &str = "could not delete the chat; nothing was changed";
@@ -124,7 +125,7 @@ fn sha_hex(text: &str) -> String {
         .collect()
 }
 
-/// chat-brain.cjs `fileFor(dir, chatId)`.
+/// A chat's legacy brain note (`chat-brains/<sha256(id)>.json`); only ever deleted now.
 pub fn brain_file(dir: &Path, chat_id: &str) -> PathBuf {
     dir.join(BRAIN_DIR)
         .join(format!("{}.json", sha_hex(chat_id)))
@@ -387,6 +388,10 @@ fn remove_files(
     };
     // workspace.cjs historyPath(id): the reduced id; an id that reduces to nothing has none.
     let had_transcript = !safe.is_empty() && gone(history_file(dir, &safe));
+    // The entries the chat cap archived (#763) go with the chat.
+    if !safe.is_empty() {
+        gone(archive_file(dir, &safe));
+    }
     fault(Step::TranscriptRemoved)?;
     for id in &ids {
         gone(context_window::state_file(dir, id));
@@ -533,7 +538,8 @@ pub fn reap_deleted(ctx: Ctx<'_>, limit: usize) -> usize {
             continue;
         }
         let safe = safe_chat_id(id);
-        let possible = (!safe.is_empty() && exists(history_file(&dir, &safe)))
+        let possible = (!safe.is_empty()
+            && (exists(history_file(&dir, &safe)) || exists(archive_file(&dir, &safe))))
             || forms.iter().any(|raw| {
                 exists(context_window::state_file(&dir, raw))
                     || exists(brain_file(&dir, raw))
@@ -837,6 +843,23 @@ mod tests {
             assert!(!f.exists(), "{}", f.display());
         }
         assert_eq!(journal_ops(root.path()).last().unwrap().0, "qac9");
+    }
+
+    #[test]
+    fn the_entries_a_chat_archived_go_with_the_chat() {
+        let (root, dir) = setup();
+        seed_free(root.path(), &dir);
+        for id in ["qa-c1", "qa-c2"] {
+            std::fs::write(archive_file(&dir, id), "{\"role\":\"user\"}\n").unwrap();
+        }
+        assert!(del(root.path(), "qa-c1", Kind::Free).unwrap().deleted);
+        assert!(!archive_file(&dir, "qa-c1").exists());
+        assert!(archive_file(&dir, "qa-c2").exists());
+        // A delete that crashed before the files went: the sweep finds the archive alone.
+        std::fs::write(archive_file(&dir, "qa-c1"), "{}\n").unwrap();
+        let again = del(root.path(), "qa-c1", Kind::Free).unwrap();
+        assert!(again.swept, "{again:?}");
+        assert!(!archive_file(&dir, "qa-c1").exists());
     }
 
     #[test]

@@ -1,0 +1,327 @@
+//! `POST /v1/embeddings` of the inbound gateway (plan step D): OpenAI-shaped, stateless, through the same
+//! embedding client the app's own searches use (`chat_framing_suggest_native::embed_texts`), which yields to
+//! foreground work and refuses while a model swap holds the engine.
+//!
+//! `model` is `embed` (the account-independent embedding role; the real model name never leaves). `input` is a
+//! string or an array of strings, bounded; token arrays are refused. `encoding_format` is `float` (default) or
+//! `base64`; `dimensions` is not supported. `input_type` (`query`, `document`, `similarity`; default `document`)
+//! picks the framing the embedding profile applies. Nothing is stored; nothing from the Brain or Diary is read.
+//! The account's request rate and running-request cap apply as for chat. Logs are counts only.
+
+use crate::gateway::error;
+use crate::App;
+use axum::body::Body;
+use axum::http::{header, HeaderValue, Response, StatusCode};
+use base64::Engine as _;
+use prompt_framing::embedding_input::Kind;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Most texts in one request.
+pub const MAX_ITEMS: usize = 64;
+/// Longest one text, in characters.
+pub const MAX_CHARS: usize = 32_768;
+/// Most characters in a whole request.
+pub const MAX_TOTAL: usize = 262_144;
+
+fn bad(code: &str, message: &str) -> Response<Body> {
+    error(
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        code,
+        message,
+    )
+}
+
+/// A checked request.
+#[derive(Debug, PartialEq)]
+pub struct Plan {
+    pub texts: Vec<String>,
+    pub kind: Kind,
+    pub base64: bool,
+}
+
+/// Checks the body. Errors are ready-made responses.
+pub fn plan(raw: &[u8]) -> Result<Plan, Box<Response<Body>>> {
+    let fail = |code: &str, message: &str| Box::new(bad(code, message));
+    let Ok(Value::Object(input)) = serde_json::from_slice::<Value>(raw) else {
+        return Err(fail("invalid_json", "The body must be a JSON object."));
+    };
+    match input.get("model").and_then(Value::as_str) {
+        None => return Err(fail("missing_model", "`model` is required.")),
+        Some("embed") => {}
+        Some(_) => {
+            return Err(Box::new(error(
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                "model_not_found",
+                "No such model.",
+            )))
+        }
+    }
+    let texts: Vec<String> = match input.get("input") {
+        Some(Value::String(s)) => vec![s.clone()],
+        Some(Value::Array(items)) => {
+            if items.len() > MAX_ITEMS {
+                return Err(fail(
+                    "invalid_input",
+                    "`input` must hold 1 to 64 non-empty texts of at most 32768 characters (262144 in all).",
+                ));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(fail(
+                        "invalid_input",
+                        "`input` must be a string or an array of strings.",
+                    ));
+                };
+                out.push(s.to_owned());
+            }
+            out
+        }
+        _ => {
+            return Err(fail(
+                "invalid_input",
+                "`input` must be a string or an array of strings.",
+            ))
+        }
+    };
+    let total: usize = texts.iter().map(|t| t.chars().count()).sum();
+    if texts.is_empty()
+        || texts.len() > MAX_ITEMS
+        || texts
+            .iter()
+            .any(|t| t.is_empty() || t.chars().count() > MAX_CHARS)
+        || total > MAX_TOTAL
+    {
+        return Err(fail(
+            "invalid_input",
+            "`input` must hold 1 to 64 non-empty texts of at most 32768 characters (262144 in all).",
+        ));
+    }
+    if input.get("dimensions").is_some_and(|d| !d.is_null()) {
+        return Err(fail("unsupported_value", "`dimensions` is not supported."));
+    }
+    let base64 = match input.get("encoding_format") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(f)) if f == "float" => false,
+        Some(Value::String(f)) if f == "base64" => true,
+        Some(_) => {
+            return Err(fail(
+                "unsupported_value",
+                "`encoding_format` must be float or base64.",
+            ))
+        }
+    };
+    let kind = match input.get("input_type") {
+        None | Some(Value::Null) => Kind::Document,
+        Some(Value::String(k)) if k == "document" => Kind::Document,
+        Some(Value::String(k)) if k == "query" => Kind::Query,
+        Some(Value::String(k)) if k == "similarity" => Kind::Similarity,
+        Some(_) => {
+            return Err(fail(
+                "unsupported_value",
+                "`input_type` must be query, document or similarity.",
+            ))
+        }
+    };
+    Ok(Plan {
+        texts,
+        kind,
+        base64,
+    })
+}
+
+/// The OpenAI-shaped answer for `vectors`; `None` when a value is not finite.
+pub fn body(plan: &Plan, vectors: &[Vec<f32>]) -> Option<Value> {
+    if vectors.len() != plan.texts.len() {
+        return None;
+    }
+    // One model makes one length: a batch with mixed lengths is refused whole.
+    let width = vectors.first().map_or(0, Vec::len);
+    let mut data = Vec::with_capacity(vectors.len());
+    for (i, v) in vectors.iter().enumerate() {
+        if v.len() != width || v.is_empty() || v.iter().any(|x| !x.is_finite()) {
+            return None;
+        }
+        let embedding = if plan.base64 {
+            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            Value::String(base64::engine::general_purpose::STANDARD.encode(bytes))
+        } else {
+            json!(v)
+        };
+        data.push(json!({"object": "embedding", "index": i, "embedding": embedding}));
+    }
+    // A count the caller can budget with, not the engine's: about four characters a token.
+    let tokens: usize = plan
+        .texts
+        .iter()
+        .map(|t| t.chars().count().div_ceil(4))
+        .sum();
+    Some(json!({
+        "object": "list",
+        "data": data,
+        "model": "embed",
+        "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+    }))
+}
+
+fn log_counts(status: u16, items: usize, started: Instant) {
+    // Counts only: never a text, a vector, a model or an account.
+    eprintln!(
+        "[gateway] embeddings status={status} items={items} ms={}",
+        started.elapsed().as_millis()
+    );
+}
+
+fn busy() -> Response<Body> {
+    let mut res = error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "server_error",
+        "embedding_unavailable",
+        "Embeddings are not available right now; try again shortly.",
+    );
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+    res
+}
+
+/// Answers one embeddings request for `account`.
+pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> {
+    let started = Instant::now();
+    let plan = match plan(raw) {
+        Ok(p) => p,
+        Err(refusal) => return *refusal,
+    };
+    let Some(model) = crate::chat_framing_suggest_native::embedding_model(app).await else {
+        log_counts(503, plan.texts.len(), started);
+        return busy();
+    };
+    // Like chat, an embedding asks the inference gate for its place on the AGENT lane (own secret, own ticket), so it
+    // waits behind the owner's work and yields to it; without the lane's secret it does not go out at all.
+    let Some(gate) = app
+        .config
+        .maint
+        .gate
+        .clone()
+        .filter(|g| g.has_agent_token())
+    else {
+        log_counts(503, plan.texts.len(), started);
+        return crate::gateway_chat::not_configured();
+    };
+    let Some(_slot) = crate::gateway_chat::acquire_slot(app, account) else {
+        return crate::gateway_chat::too_many_streams();
+    };
+    let items = plan.texts.len();
+    let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
+    let queued = crate::inference_queue::Queued {
+        lane: crate::inference_queue::Lane::Agent,
+        ticket: crate::inference_queue::new_ticket(),
+    };
+    let work = async {
+        // `Ok(None)`: no gate answers at the engine address, so the work runs without a lease.
+        let lease = crate::inference_queue::QUEUED
+            .scope(queued, gate.lease(&model))
+            .await
+            .ok()?;
+        let texts: Vec<(Kind, String)> =
+            plan.texts.iter().map(|t| (plan.kind, t.clone())).collect();
+        let vectors = crate::chat_framing_suggest_native::embed_texts(app, texts).await;
+        drop(lease);
+        vectors
+    };
+    let Ok(Some(vectors)) = tokio::time::timeout(max_wait, work).await else {
+        log_counts(503, items, started);
+        return busy();
+    };
+    let Some(answer) = body(&plan, &vectors) else {
+        log_counts(502, items, started);
+        return error(
+            StatusCode::BAD_GATEWAY,
+            "server_error",
+            "upstream_error",
+            "The model did not answer.",
+        );
+    };
+    log_counts(200, items, started);
+    crate::reply::json(StatusCode::OK, &answer, true)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn p(v: Value) -> Result<Plan, u16> {
+        plan(v.to_string().as_bytes()).map_err(|r| r.status().as_u16())
+    }
+
+    #[test]
+    fn input_is_one_text_or_a_bounded_array_of_texts() {
+        let ok = p(json!({"model": "embed", "input": "hi"})).unwrap();
+        assert_eq!(ok.texts, ["hi"]);
+        assert_eq!(ok.kind, Kind::Document);
+        assert!(!ok.base64);
+        let many = p(json!({"model":"embed","input":["a","b"],"input_type":"query","encoding_format":"base64"})).unwrap();
+        assert_eq!(
+            (many.texts.len(), many.kind, many.base64),
+            (2, Kind::Query, true)
+        );
+        for bad in [
+            json!({"input": "x"}),
+            json!({"model": "embed"}),
+            json!({"model": "embed", "input": 5}),
+            json!({"model": "embed", "input": [1, 2]}),
+            json!({"model": "embed", "input": [[1, 2]]}),
+            json!({"model": "embed", "input": []}),
+            json!({"model": "embed", "input": ""}),
+            json!({"model": "embed", "input": ["a", ""]}),
+            json!({"model": "embed", "input": vec!["x"; MAX_ITEMS + 1]}),
+            json!({"model": "embed", "input": "x".repeat(MAX_CHARS + 1)}),
+            json!({"model": "embed", "input": "x", "dimensions": 8}),
+            json!({"model": "embed", "input": "x", "encoding_format": "int8"}),
+            json!({"model": "embed", "input": "x", "input_type": "nope"}),
+            json!({"model": "embed", "input": "x", "input_type": 7}),
+            json!({"model": "embed", "input": "x", "encoding_format": 5}),
+            json!({"model": "embed", "input": "x", "encoding_format": ["float"]}),
+        ] {
+            assert_eq!(p(bad.clone()), Err(400), "{bad}");
+        }
+        assert_eq!(p(json!({"model": "other", "input": "x"})), Err(404));
+        // The total is bounded as well.
+        let big = vec!["x".repeat(MAX_CHARS); 9];
+        assert_eq!(p(json!({"model": "embed", "input": big})), Err(400));
+        assert_eq!(plan(b"nope").unwrap_err().status().as_u16(), 400);
+    }
+
+    #[test]
+    fn the_answer_is_openai_shaped_floats_or_base64() {
+        let plan = Plan {
+            texts: vec!["abcd".into(), "abcde".into()],
+            kind: Kind::Document,
+            base64: false,
+        };
+        let v = body(&plan, &[vec![1.0, 0.5], vec![0.0, 2.0]]).unwrap();
+        assert_eq!(v["model"], "embed");
+        assert_eq!(v["data"][1]["index"], 1);
+        assert_eq!(v["data"][0]["embedding"], json!([1.0, 0.5]));
+        assert_eq!(v["usage"]["prompt_tokens"], 3);
+        let b64 = Plan {
+            base64: true,
+            ..plan
+        };
+        let v = body(&b64, &[vec![1.0], vec![2.0]]).unwrap();
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(v["data"][0]["embedding"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(raw, 1.0f32.to_le_bytes());
+        // A short answer, an empty vector or a non-finite number is not passed on.
+        assert!(body(&b64, &[vec![1.0]]).is_none());
+        // Mixed lengths in one batch: the whole batch is refused.
+        assert!(body(&b64, &[vec![1.0], vec![1.0, 2.0]]).is_none());
+        assert!(body(&b64, &[vec![], vec![1.0]]).is_none());
+        assert!(body(&b64, &[vec![f32::NAN], vec![1.0]]).is_none());
+    }
+}

@@ -513,6 +513,21 @@ answers its 404, so routes.toml lists the row as Node's. Other methods are never
   white space and control characters as one space, zero-width and direction marks dropped, `…` where the text
   goes on.
 
+### UI v2 as the default (`NOEVIA_UI_V2_DEFAULT`, off by default; PB29)
+
+Pages only, no `/api/` route changes (bins/noevia-server static_files.rs). With `NOEVIA_UI_V2_DEFAULT=1` (strict: unset, empty or `0`
+off, `1` on, any other value refuses startup with exit 2, the value never echoed) the catch-all page row serves `ui-v2.html`
+(no-store, like every .html) for `/`, every client place and the not-found shell, and answers `/index.html`, `/ui/classic*`,
+`/ui/v2*` and an `/assets/*` path the build no longer has with a 302 to `/` (302, not 308: the switch is rolled back by
+removing it, and a browser keeps a permanent redirect). A file of the build still wins, so `/ui-v2.html`, `/v2-assets/*` and
+`/manifest.webmanifest` are unchanged, and `/api/*`, `/dav*`, `/remote.php`, `/.well-known` and every other row are never
+redirected. A build without `ui-v2.html` behaves as with the switch off. `GET /version.json` is no-store in both states.
+
+The download's body is crates/server-export `markdown::render_as_node`: an ignored chat or message field of
+any depth does not refuse it, and `updatedAt` is `new Date(x).toISOString()` for every value Node takes
+(extended years, date-only and legacy strings; see the crate README). The workspace export keeps its own
+stricter admission.
+
 ### Agents S1 (`NOEVIA_AGENTS_FEED`, off by default and held in the release kit)
 
 `/api/agents/{feed,feed/{id}/read,feed/{id}/dismiss,summary,runs,runs/{id},runs/{id}/cancel,runs/{id}/archive,settings,stop,audit}`
@@ -523,10 +538,28 @@ off, they are proxied like any unlisted path, so routes.toml lists them as Node'
 then 404 for an account the administrator has not allowed and for another account's ids; `/api/admin/agents*` is for
 administrators only. Request and response examples: agents/gate/agents-s1/EVIDENCE.md (planning root).
 
-The download's body is crates/server-export `markdown::render_as_node`: an ignored chat or message field of
-any depth does not refuse it, and `updatedAt` is `new Date(x).toISOString()` for every value Node takes
-(extended years, date-only and legacy strings; see the crate README). The workspace export keeps its own
-stricter admission.
+How the owner turns it on (nothing else is needed, and nothing is on for anyone by default):
+
+1. Set `NOEVIA_AGENTS_FEED=1` in the front's environment and restart it (the release kit holds the switch: `switch.sh`
+   refuses it until the owner's PB step releases it). The front needs `UI_DATA_DIR` and, for the brief to write, the
+   model router (`MODEL_MANAGER_KIND=llamacpp`); without a router the run waits for a model and fails `no-model`.
+2. As an administrator, `PUT /api/admin/agents` with `{"enabled": true, "allowedUsers": ["<account id>"]}` (up to 64 ids).
+   Everyone else keeps getting 404 on every agents path. `GET /api/admin/agents` shows the state.
+3. The account then runs `POST /api/agents/runs {"kind":"brief"}` (the "Run brief now" button).
+4. Rollback: `POST /api/admin/agents/stop` (cancels every run and turns agents off, kept until an administrator sets
+   `enabled` true again), or `PUT /api/admin/agents {"enabled": false}`, or unset the switch and restart.
+
+Runner rules (agents_runner.rs): the brief uses only the chat model the engine already has loaded and never loads one; with
+none loaded it asks the router's model list with a backoff (200 ms doubling to 30 s), posts one notice after 3 minutes and
+fails `no-model` after 10 minutes, and a run that only waits for a model does not hold the one run slot (a new run ends it,
+`superseded`). It steps aside for every model use of this front: a chat turn, Diary exchange, framing suggestion or Code task
+counts as in flight until its response ends (a long stream included) and for 60 s after. Before every step the account must
+still be allowed and not paused. The runner lock (`UI_DATA_DIR/agents-runner.lock`) is taken before a run exists and held until
+it ends; a front that starts while another front's run is live does not run the restart recovery, so it never marks that run
+interrupted, and a brief is posted in the same transaction that ends the run, so an interrupted run posts none.
+Rolling cutover: the run lock and a second `agents-handoff.lock` (recovery and run creation) are a protocol both fronts must run.
+Agents are off in every deployed build before this one (the switch is held), so no front can have an agent run when the first build
+with this code starts; only two builds that both have it may overlap.
 
 ## M6: ChatGPT connection status (`NOEVIA_RUST_CHATGPT_STATUS`, sbstndalton/noevia#1373)
 
@@ -618,7 +651,13 @@ and `--features` lists `rust-model-reads`. The rest wait for batch M2 (the job r
 | route | owner | why |
 |---|---|---|
 | `/api/models/capabilities` (GET) | rust | the adapter kind, `LLAMACPP_PRESET_PATH` and `MODEL_LOADER_URL` only |
-| `/api/models/hardware` (GET) | rust | no model manager: 404; llama.cpp cannot discover hardware: `{supported:false}`; other methods keep Node's 405 |
+| `/api/models/hardware` (GET) | rust | no model manager: 404; llama.cpp: an administrator gets `{supported:true, devices, ram, budgetGib, modes}` from the model management service, everyone else and any failure gets `{supported:false}`; other methods keep Node's 405 |
+| `/api/models/autotune/queue` (GET), `/api/models/autotune/queue/{id}/start` (POST) | rust | administrators only; 404 without the tuning engine or the model management service; items from the downloads that asked for a placement; a start needs `{confirmPause:true}` and tunes within that placement; HEAD on the queue follows GET; unsupported methods use the front's standard model-route 404 after the identity and role gates |
+| `/api/admin/quota-hub` (GET) | rust | administrators only; 404 unless `NOEVIA_QUOTA_HUB_URL` and `NOEVIA_QUOTA_HUB_TOKEN_FILE` are set; the hub's contract fields without its internal ids, at most 30 s old; `{available:false, error}` when it cannot be read |
+| `/api/brain/status` (GET) | rust | signed-in accounts; `{enabled, folder, exists, pages, journals, lastWriteMs, truncated}` for the account's own "Noevia Brain" graph (folder name only, never a path) |
+| `/api/brain/activity` (GET) | rust | signed-in accounts; `?since=<seq>`; `{events:[{seq, kind: read\|write, page, links, atMs}], next}`: page names and links only, no page text; the last 200 events of this process, the account's own |
+| `/api/brain/pages/<name>` (GET) | rust | signed-in account or device bearer; `{name, markdown, links, backlinks, truncated}` for one page of the account's own graph (names only for links; markdown up to 64 KiB); 404 no such page, 400 bad name (no `..`, empty segment, control character) |
+| `/api/models/plan` (POST) | rust | administrators only (403); 404 with no model management service; `{repo, file, mode: single-gpu\|all-gpus, gpu?}` to its scripted plan, with the server's inference budget; refusals as `{error}`; unsupported methods use the front's standard model-route 404 after the identity and role gates |
 | `/api/model-manager` | node | proxy whose `GET models` serves Node's in-memory folder scan cache (and writes it); sweep hold, delete cleanup |
 | `/api/models/autotune` | rust GET only; node otherwise | native GET composes owner metadata; POST start and every other method remain Node (#2306) |
 | `/api/models/autotune/cancel` | node | write to the running job (M2) |
@@ -693,9 +732,10 @@ file whose name is a validated hex hash, never a request value.
   (#589) as `reserveProjectFolder` names it under the projects.json lock, create-time texts written to
   `project-sources/<id>/<sha256>.txt` before the projects.json that points at them (#1806), first in
   the list, every project's skills reconciled. The toolbox ids a project may select (MCP boxes
-  included) are core's runtime state: core publishes them with the default list and the icon ids as
-  `UI_DATA_DIR/project-catalogue.json` (core `project-catalogue.cjs`, written on change at startup
-  and at each request start); the create answers 503 until it exists.
+  included), the default list and the icon ids are core `project-catalogue.cjs`'s catalogue, composed
+  by the front from the chat facts and its own MCP discovery (noevia-server `project_catalogue.rs`;
+  core's `project-catalogue.json` is not read, noevia-rs#690); the create waits up to 10 s for it,
+  then answers 503.
 - Delete: the record removed under the lock (a failed save removes nothing, #1914), then the
   project's upload originals, document pages, images, RAG index, empty directories (never through
   a symlink, never recursive), its chats (the store's `Unlisted` delete) and their attachments
@@ -1043,7 +1083,7 @@ assembly pair the two. Every other method stays Node's (an administrator check, 
 
 | route | owner | reads |
 |---|---|---|
-| `/api/models/estimate` (GET) | rust | `LLAMACPP_PRESET_PATH` (models.ini, read only), `LLAMACPP_MODELS_PATH`/`LLAMACPP_CACHE_PATH` (the GGUF header and file sizes), the router's `GET /models` (the model's argv), the saved inference budget (`settings` key `inference:memory-budget`, `INFERENCE_MEMORY_BUDGET_GIB`, host RAM) lowered only by `LLAMACPP_AUTOCONFIG_MEMORY_GIB` |
+| `/api/models/estimate` (GET) | rust | `LLAMACPP_PRESET_PATH` (models.ini, read only), `LLAMACPP_MODELS_PATH`/`LLAMACPP_CACHE_PATH`, and the optional read-only `LLAMACPP_LIBRARY_PATH` for a preset's `/library/...` file (the GGUF header and file sizes), the router's `GET /models` (the model's argv), the saved inference budget (`settings` key `inference:memory-budget`, `INFERENCE_MEMORY_BUDGET_GIB`, host RAM) lowered only by `LLAMACPP_AUTOCONFIG_MEMORY_GIB` |
 | `/api/models/preset/suggest` (GET) | rust | the same, and the prompt-cache cap (`LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB`, `LLAMACPP_CACHE_RAM_HARD_MAX_MIB`) |
 
 The sizing is crates/llamacpp-autoconfig's strict operations 1 and 2 and the header summary is crates/gguf's,
@@ -1708,10 +1748,10 @@ projects.json at every request start, so a chat turn sees the change at once; th
 the project's toolbox selection. Two facts come from outside the store: whether a model can answer a chat (the engine's
 `/models` listing for the one model the patch names, `model_kind.rs`: an embedding or reranking flag, the `embed|rerank`
 name rule, `models.roles.json` and the Laya name rule; an unreadable listing judges by name, as core does with an
-unreadable catalogue) and whether a provider is registered (the shared rows and the account's own). Core publishes the
-icon ids, the selectable toolboxes and, since this round, every toolbox it knows (`known`, the connector boxes
-included) in `project-catalogue.json`; a patch that needs the catalogue (an icon, toolboxes) and the manifests answer
-503 while it is unpublished.
+unreadable catalogue) and whether a provider is registered (the shared rows and the account's own). The front composes the
+icon ids, the selectable toolboxes and every toolbox it knows (`known`, the connector boxes included) through the
+front's own project catalogue (`project_catalogue.rs`, noevia-rs#690); a patch that needs the catalogue (an icon,
+toolboxes) and the manifests answer 503 while it is not ready.
 
 **Instruction skills.** `instruction_skills.rs` is core's `inspect`, `list`, `listForClient`, `manifests`, `resolve`,
 `setSelection` and the metadata-index limit (32 entries, 6,144 characters); chat keeps core's `instruction-skills.cjs`
@@ -1838,6 +1878,14 @@ the capability `rust-model-state-reads`; Core refuses both with 503 `RUST_MODEL_
 (`server/rust-model-state-reads.cjs`). The budget's PUT stays Node's. `POST /internal/models/facts` (trusted-front
 check) gives the front the budget Node enforces, the sidecar names and reports and the shared folder scan; no answer
 from it is a 503. The figure is never read from `settings`: Node's boot copy decides what is enforced.
+
+`LLAMACPP_LIBRARY_PATH` (optional, read-only; unset changes nothing): the model library, which the inference host
+mounts as `/library`. A preset row whose `model =` path starts with `/library/`, whose file the models-folder scan
+lacks and which exists as a file inside the library (the real path must stay inside it, so a link out and a `..` are
+refused), is present: `missingFile` false, `sizeGB` from the file, and one added field `"library": true` on that
+row only. A file the models folder lists wins (no mark). Estimates and the maintenance reads follow `/library/`
+paths the same way. An unset, unmounted, unreadable or slow (3 s) library answers as if unset; the library is
+never written, and files in it that no preset names are not listed.
 
 ## sbstndalton/noevia#2286: native model evidence recheck
 
@@ -2054,3 +2102,30 @@ nothing is written or repaired. A key that later differs from the one held is an
 superseded, never overwritten; with a persisted candidate only an exact match is adopted. The paired Core
 carries `noevia-code-egress-client/1` (`server/code-egress-client.cjs`) and publishes no key; it
 drops its reference to a grant once the one-shot cleanup flight has settled.
+
+## noevia-rs#953: provider-row egress and `MEMBER_OUTBOUND_ORIGINS`
+
+Every connection to a provider row's address goes through `provider_probe.rs`: the model-list probe
+(test, discover, status, model list) and, since #953, a native chat turn on a provider row
+(`chat_provider.rs` `row_client`). The bound address is resolved once per turn, every address it resolves
+to must pass the stored-row rules, and the turn's requests connect only to those checked addresses (no
+second lookup, so a name cannot rebind between the check and the chat). Link-local (169.254.0.0/16,
+fe80::/10) and cloud metadata addresses (including the IPv6 one and any IPv4-mapped, NAT64, 6to4 or
+Teredo form of them) are refused for every caller, administrators and stored rows included; a refused
+turn ends with an error for the client and nothing is sent.
+
+**`MEMBER_OUTBOUND_ORIGINS` (operators):** every origin listed there may be named by any member as a
+provider or storage address, and loopback and private addresses pass the address rules. Do not list
+loopback origins (`http://127.0.0.1:…`, `http://localhost:…`) or the origin of any service meant for
+administrators only (the model loader, the inference engine's admin port, the Diary sidecar, the
+database, the host's own panels): a member could then send requests to it.
+
+## Brain memory settings (Brain v2 PR 4)
+
+`GET` and `PUT /api/memory/settings` (owner = rust, any signed-in account; other methods 405 with `Allow: GET, PUT`; the front answers `HEAD` as `GET`). The account\x27s own
+`memory-settings.json`: `master` (off), `paused` (off), `chats` (on), `projects` (on), `agents` (off), `cloudOk` (off), `diary` (off),
+`brainContextChars` (12000; whole number 0 to 200000, 0 = off) and `projectSettings.<projectId>` with `memoryOn` (on),
+`includeGlobal` (on), `learningLogs` (off). A PUT changes only the keys it names (a project's entry set to `null` is forgotten) and answers the whole record; a stored value of the wrong type makes the whole file unreadable; a bad value is a
+400 and nothing is written. A missing file is the all-off default; a file that cannot be read answers the defaults with
+`unreadable: true`, and the Brain gate treats it as a denial. It maps onto `chat_graph_writer::scope::Settings`
+(`server_account::memory_settings::gate_settings`). No other account can read or change it.

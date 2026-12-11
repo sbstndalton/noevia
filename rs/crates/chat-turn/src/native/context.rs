@@ -20,17 +20,6 @@ pub(crate) struct Fit {
     pub covered: usize,
 }
 
-fn gate_error(text: &str, code: Option<&str>, retryable: Option<bool>) -> JValue {
-    let mut pairs = vec![("text", js::s(text))];
-    if let Some(c) = code {
-        pairs.push(("code", js::s(c)));
-    }
-    if let Some(r) = retryable {
-        pairs.push(("retryable", JValue::Bool(r)));
-    }
-    event("error", pairs)
-}
-
 /// One preparation's hold on its state file (chat-context.cjs `busy`).
 struct Preparing<'a> {
     set: &'a std::sync::Mutex<std::collections::HashSet<String>>,
@@ -68,7 +57,16 @@ pub(crate) fn context_id(chat: Option<&str>, space: Option<&str>) -> String {
 
 impl<H: Host> Turn<'_, H> {
     fn fail(&self, text: &str) -> Ended {
-        self.host.emit(&event("error", vec![("text", js::s(text))]));
+        self.ended_by(&event("error", vec![("text", js::s(text))]))
+    }
+
+    fn fail_coded(&self, text: &str, code: &str) -> Ended {
+        let fields = vec![("text", js::s(text)), ("code", js::s(code))];
+        self.ended_by(&event("error", fields))
+    }
+
+    fn ended_by(&self, error: &JValue) -> Ended {
+        self.host.emit(error);
         if self.host.left() {
             Ended::Left
         } else {
@@ -84,7 +82,7 @@ impl<H: Host> Turn<'_, H> {
             match host.lease(&p.model).await {
                 Ok(headers) => self.lease = headers.unwrap_or_default(),
                 Err(g) => {
-                    host.emit(&gate_error(&g.text, g.code.as_deref(), g.retryable));
+                    host.emit(&error_event(&g.text, g.code.as_deref(), g.retryable));
                     return Err(if host.left() {
                         Ended::Left
                     } else {
@@ -101,6 +99,9 @@ impl<H: Host> Turn<'_, H> {
                 Ok(found) => found,
                 Err(text) => return Err(self.fail(&text)),
             }
+        } else if let Some(hosted) = &p.runtime_limit {
+            // A provider row's turn: chat-context.cjs `hostedLimit`, as core settled it.
+            hosted.clone()
         } else {
             (
                 8192,
@@ -142,6 +143,7 @@ impl<H: Host> Turn<'_, H> {
             &p.messages,
             &tools,
             limit,
+            &p.model,
             // chat.cjs `force: body.compactOnly === true`.
             p.compact_only,
             &saved,
@@ -160,9 +162,13 @@ impl<H: Host> Turn<'_, H> {
             Err(refused) => {
                 // chat-context.cjs saves the meter before it refuses a turn that is still too full; that refusal
                 // only comes when no compaction ran, so the state is the saved one (its summary dropped if unused).
-                if refused.0.starts_with("Context is still too full") {
-                    let original: Vec<JValue> =
-                        p.messages.iter().filter(|m| others(m)).cloned().collect();
+                if refused.is_still_too_full() {
+                    let original = context_fit::without_refused_turns(
+                        &p.messages,
+                        &tools,
+                        limit,
+                        p.compact_only,
+                    );
                     let (applied, covered) = context_fit::apply_summary(&original, &saved);
                     let wire: Vec<JValue> = p
                         .messages
@@ -194,7 +200,12 @@ impl<H: Host> Turn<'_, H> {
                         return Err(self.fail(&e));
                     }
                 }
-                return Err(self.fail(&refused.0));
+                return Err(if refused.is_message_too_long() {
+                    // #3603: the code tells the client the turn was refused, not that a reply failed.
+                    self.fail_coded(&refused.0, context_fit::MESSAGE_TOO_LONG_CODE)
+                } else {
+                    self.fail(&refused.0)
+                });
             }
         };
         let compacted_now =

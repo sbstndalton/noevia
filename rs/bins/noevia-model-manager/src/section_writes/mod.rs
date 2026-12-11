@@ -55,6 +55,10 @@ pub enum Plan {
 
 pub type Clock = Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>;
 
+/// A change to the safe defaults before they are written: the section's listed fields, and `extras`
+/// lines (`key = value`) for options the field list does not name.
+pub type Lay<'a> = &'a dyn Fn(&mut cfg::Dict, &mut String) -> serde_json::Value;
+
 pub struct SectionWrites {
     pub ini: PathBuf,
     /// `settings.cache_ram_limits`: (cap, hard maximum) in MiB.
@@ -63,6 +67,9 @@ pub struct SectionWrites {
     #[cfg(feature = "native-safe-defaults")]
     safe_models: std::sync::OnceLock<PathBuf>,
     lock: Arc<tokio::sync::Mutex<()>>,
+    /// noevia-rs#862: the web front's write fence, `(epoch, generation)`: a models.ini write of that
+    /// epoch fenced below it is refused. Raised and checked under `lock`.
+    fence: std::sync::Mutex<Option<(String, u64)>>,
 }
 
 fn json_string(s: &str) -> String {
@@ -434,6 +441,7 @@ impl SectionWrites {
             #[cfg(feature = "native-safe-defaults")]
             safe_models: std::sync::OnceLock::new(),
             lock: Arc::new(tokio::sync::Mutex::new(())),
+            fence: std::sync::Mutex::new(None),
         }
     }
 
@@ -454,14 +462,49 @@ impl SectionWrites {
     }
 
     pub fn native_defaults(&self, name: &str) -> Outcome {
+        self.native_defaults_with(name, None)
+    }
+
+    /// [`SectionWrites::native_defaults`] for a model whose download asked for a placement: the
+    /// answer and the options laid over the safe ones.
+    #[cfg(feature = "native-download-plan")]
+    pub fn native_defaults_asked(
+        &self,
+        name: &str,
+        asked: &crate::setup::Asked,
+    ) -> (Outcome, Vec<String>) {
+        let laid = std::cell::RefCell::new(Vec::new());
+        let outcome = self.native_defaults_with(
+            name,
+            Some(&|values, extras| {
+                let has_spec = values.get("spec-type").is_some();
+                let (options, left) = asked.options(has_spec);
+                for (key, value) in options {
+                    // A write keeps only its listed fields: the rest go in as extra lines.
+                    if fields().into_iter().any(|(field, _)| field == key.as_str()) {
+                        values.set(&key, &value);
+                    } else {
+                        extras.push_str(&format!("{key} = {value}\n"));
+                    }
+                    laid.borrow_mut().push(key);
+                }
+                asked.note(&laid.borrow(), &left)
+            }),
+        );
+        (outcome, laid.into_inner())
+    }
+
+    /// [`SectionWrites::native_defaults`] with more options laid over the safe ones (`lay`
+    /// changes them and says what it did, answered as `placement`).
+    pub fn native_defaults_with(&self, name: &str, lay: Option<Lay<'_>>) -> Outcome {
         #[cfg(feature = "native-safe-defaults")]
         if let Some(models) = self.safe_models.get() {
             return match crate::sections::safe_defaults::plan(models, &self.ini, name) {
-                Ok(plan) => self.safe_defaults(name, plan),
+                Ok(plan) => self.write_defaults(name, plan, lay),
                 Err(_) => detail(503, "Native safe defaults are unavailable"),
             };
         }
-        let _ = name;
+        let _ = (name, lay);
         Outcome::Failed
     }
 
@@ -733,6 +776,34 @@ pub fn section_body(name: &str, body: &Json) -> Result<SectionBody, Outcome> {
 }
 
 impl SectionWrites {
+    /// `POST /api/v1/models-ini/fence` (the caller holds [`Self::lock`], so a write already under
+    /// way came before it): from now on a write of this epoch fenced below `generation` is refused.
+    /// Another epoch (a restarted web front) replaces the record.
+    pub fn raise_fence(&self, fence: Fence) -> Outcome {
+        let mut current = self
+            .fence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = match current.as_ref() {
+            Some((epoch, g)) if *epoch == fence.epoch => (*g).max(fence.generation),
+            _ => fence.generation,
+        };
+        *current = Some((fence.epoch, generation));
+        Outcome::Json(200, b"{\"ok\":true}".to_vec())
+    }
+
+    /// Whether `fence` is below the raised fence of its epoch.
+    fn fenced_out(&self, fence: Option<&Fence>) -> bool {
+        let Some(f) = fence else {
+            return false;
+        };
+        self.fence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|(epoch, floor)| *epoch == f.epoch && f.generation < *floor)
+    }
+
     /// `PUT /api/v1/sections/{name}` (the caller holds [`Self::lock`]).
     pub fn save_section(&self, name: &str, body: &Json, parsed: &SectionBody) -> Outcome {
         let Ok((bytes, revision)) = current(&self.ini) else {
@@ -760,7 +831,20 @@ impl SectionWrites {
     }
 
     /// `PUT /api/v1/models-ini`, after the text checks (the caller holds the lock).
-    pub fn replace_models_ini(&self, text: &str, base: Option<&Json>, backup: bool) -> Outcome {
+    /// `fence`: a fenced maintenance write's token (noevia-rs#862); refused below the raised fence.
+    pub fn replace_models_ini(
+        &self,
+        text: &str,
+        base: Option<&Json>,
+        backup: bool,
+        fence: Option<&Fence>,
+    ) -> Outcome {
+        if self.fenced_out(fence) {
+            return detail(
+                409,
+                "this maintenance write was preempted; models.ini was not changed",
+            );
+        }
         let Ok((_, revision)) = current(&self.ini) else {
             return Outcome::Failed;
         };
@@ -869,10 +953,18 @@ impl SectionWrites {
     /// `POST /api/v1/sections/{name}/safe-defaults`, given the child's plan (the caller holds
     /// the lock while asking for it).
     pub fn safe_defaults(&self, name: &str, plan: Plan) -> Outcome {
-        let (values, mtp) = match plan {
+        self.write_defaults(name, plan, None)
+    }
+
+    fn write_defaults(&self, name: &str, plan: Plan, lay: Option<Lay<'_>>) -> Outcome {
+        let (mut values, mtp) = match plan {
             Plan::Refused(status, message) => return detail(status, &message),
             Plan::Values(values, mtp) => (values, mtp),
         };
+        let mut extras = String::new();
+        let note = lay
+            .map(|lay| format!(",\"placement\":{}", lay(&mut values, &mut extras)))
+            .unwrap_or_default();
         let Ok((bytes, _)) = current(&self.ini) else {
             return Outcome::Failed;
         };
@@ -880,7 +972,7 @@ impl SectionWrites {
             Ok(cp) => cp,
             Err(o) => return o,
         };
-        if !upsert(&mut cp, name, &values, "", self.cache) {
+        if !upsert(&mut cp, name, &values, &extras, self.cache) {
             return Outcome::Failed;
         }
         if self.replace_file(&cfg::render(&cp), None, true).is_err() {
@@ -889,7 +981,7 @@ impl SectionWrites {
         match after_write(&self.ini, Some(name)) {
             Ok((rev, section)) => Outcome::Json(
                 200,
-                ok_body(&rev, &format!(",\"section\":{section},\"mtp\":{mtp}")),
+                ok_body(&rev, &format!(",\"section\":{section},\"mtp\":{mtp}{note}")),
             ),
             Err(o) => o,
         }
@@ -1000,8 +1092,36 @@ impl SectionWrites {
     }
 }
 
-/// `replace_models_ini`'s checks on the body, before the lock.
-pub fn models_ini_body(body: &Json) -> Result<(String, bool), Outcome> {
+/// noevia-rs#862: a fenced models.ini write's token: the web front's process (`epoch`) and the
+/// fence generation it read before its own check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fence {
+    pub epoch: String,
+    pub generation: u64,
+}
+
+/// `{"epoch": a non-empty string of at most 128 bytes, "generation": an integer >= 0}`.
+pub fn fence_body(body: &Json) -> Result<Fence, Outcome> {
+    let malformed = || {
+        detail(
+            400,
+            "fence must be {\"epoch\": string, \"generation\": integer >= 0}",
+        )
+    };
+    let epoch = match body.get("epoch") {
+        Some(Json::Str(s)) if !s.is_empty() && s.len() <= 128 => s.clone(),
+        _ => return Err(malformed()),
+    };
+    let generation = match body.get("generation") {
+        Some(Json::Int(n)) => n.to_string().parse::<u64>().map_err(|_| malformed())?,
+        _ => return Err(malformed()),
+    };
+    Ok(Fence { epoch, generation })
+}
+
+/// `replace_models_ini`'s checks on the body, before the lock: the text, `backup`, and the
+/// optional `fence` (noevia-rs#862).
+pub fn models_ini_body(body: &Json) -> Result<(String, bool, Option<Fence>), Outcome> {
     let text = match body.get("text") {
         Some(Json::Str(s)) if !cfg::strip(s).is_empty() => s.clone(),
         _ => return Err(detail(400, "text is required")),
@@ -1012,15 +1132,44 @@ pub fn models_ini_body(body: &Json) -> Result<(String, bool), Outcome> {
     match cfg::parse(&text) {
         Ok(_) => {}
         Err(ParseError::Duplicate(names)) => {
+            // The legacy message names the duplicated section; when that name is outside the charset it is never echoed.
+            let found = llamacpp_presets::guard::check(&text);
+            if found.iter().any(|p| p.what == "bad section name") {
+                return Err(detail(
+                    400,
+                    "models.ini would be invalid, nothing was written: a section name is not allowed",
+                ));
+            }
             return Err(detail(
                 400,
                 &ParseError::Duplicate(names).message().unwrap_or_default(),
-            ))
+            ));
         }
         Err(ParseError::Invalid) => return Err(detail(400, "models.ini text does not parse")),
     }
+    // A duplicate key, which the legacy parse above folds (the last value wins) while the router's own reader may
+    // not: refused as noevia-server's writers refuse it. The editor's other legacy leniences stay as they were.
+    let dupes: Vec<String> = llamacpp_presets::guard::check(&text)
+        .into_iter()
+        .filter(|p| p.what.starts_with("duplicate key"))
+        .take(3)
+        .map(|p| format!("line {}: {}", p.line, p.what))
+        .collect();
+    if !dupes.is_empty() {
+        return Err(detail(
+            422,
+            &format!(
+                "models.ini would be invalid, nothing was written: {}",
+                dupes.join("; ")
+            ),
+        ));
+    }
     let backup = !matches!(body.get("backup"), Some(Json::Bool(false)));
-    Ok((text, backup))
+    let fence = match body.get("fence") {
+        None | Some(Json::Null) => None,
+        Some(f) => Some(fence_body(f)?),
+    };
+    Ok((text, backup, fence))
 }
 
 /// `rename_section`'s check on the new name, before the lock.

@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // sbstndalton/noevia#2478 (the setup wizard resumes at the first step the account has not passed, from its record) and
 // #2580 (a second tab of a chat whose reply waits for an approval in the first one). Browser proof:
 // qa/wizard-steps-2478.cjs and qa/approval-elsewhere-2580.cjs. Synthetic data only.
@@ -7,7 +8,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 
 function load(file, requireMap = {}) {
   const exports_ = {};
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src', file), 'utf8'), {
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   vm.runInNewContext(code, { exports: exports_, require: (id) => { if (!(id in requireMap)) throw Error(`unexpected require ${id}`); return requireMap[id]; }, JSON, Object, Array, Error, Promise, encodeURIComponent });
@@ -43,7 +44,7 @@ test('#2478 a resumed wizard opens at the first step this account sees and has n
 test('#2478 the steps are read from and written to the preferences record', async () => {
   const calls = [];
   let answer = response(200, { sendKey: 'enter', setupDone: ['diary'] });
-  const p = load('setup-progress.ts', { './api': { apiFetch: async (url, init) => { calls.push([url, init?.method ?? 'GET', init?.body ?? null]); if (answer instanceof Error) throw answer; return answer; } } });
+  const p = load('setup-progress.ts', { './api': { apiFetch: async (url, init) => { calls.push([url, init?.method ?? 'GET', init?.body ?? null]); if (answer instanceof Error) throw answer; return answer; } }, './stop-approvals': { declinedOnStop: new Set() } });
   assert.deepEqual(J(await p.loadSetupSteps()), ['diary']);
   answer = response(500, { error: 'x' });
   assert.equal(await p.loadSetupSteps(), null);
@@ -60,7 +61,7 @@ test('#2478 the steps are read from and written to the preferences record', asyn
 test('#2580 the open-question read: the account\'s own, malformed entries dropped, unreadable is null', async () => {
   let answer = response(200, { pending: [{ id: 'ap-1', kind: 'write', once: true, expiresInMs: 1000 }, { id: '', kind: 'write' }, { id: 'x', kind: 'other' }, null, { id: 'r-1', kind: 'route' }] });
   const urls = [];
-  const o = load('open-approvals.ts', { './api': { apiFetch: async (url) => { urls.push(url); if (answer instanceof Error) throw answer; return answer; } } });
+  const o = load('open-approvals.ts', { './api': { apiFetch: async (url) => { urls.push(url); if (answer instanceof Error) throw answer; return answer; } }, './stop-approvals': { declinedOnStop: new Set() } });
   assert.deepEqual(J(await o.fetchOpenApprovals('qa chat/1')), [{ id: 'ap-1', kind: 'write' }, { id: 'r-1', kind: 'route' }]);
   assert.deepEqual(urls, ['/api/tool-approvals?chat=qa%20chat%2F1']);
   answer = response(404, { error: 'not found' });
@@ -71,7 +72,7 @@ test('#2580 the open-question read: the account\'s own, malformed entries droppe
 });
 
 test('#2580 waiting starts with an open question and ends (with a fresh read) once none is open', () => {
-  const o = load('open-approvals.ts', { './api': { apiFetch() {} } });
+  const o = load('open-approvals.ts', { './api': { apiFetch() {} }, './stop-approvals': { declinedOnStop: new Set() } });
   const open = [{ id: 'ap-1', kind: 'write' }];
   assert.deepEqual(J(o.nextElsewhere(false, open)), { waiting: true, reload: false });
   assert.deepEqual(J(o.nextElsewhere(true, open)), { waiting: true, reload: false });

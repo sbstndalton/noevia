@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# ABANDONED_TURN_NOTE, which the fit reads back (#3603).
+context-fit = { path = "../context-fit" }
 js-json = { path = "../js-json" }
 prompt-framing = { path = "../prompt-framing" }
 # chat-frame-steering.cjs safeTag's /[\p{L}\p{N}_-]/u: ICU4X's General_Category, the Unicode release Node's ICU
@@ -38,4 +40,7 @@ url = "=2.5.8"
 # The P7a shadow's `chat` object: recent-writes.cjs fingerprint and chat-title.cjs firstUserMessage/firstReply as
 # the native executor ports them (workspace crate; no dependency back on this one).
 chat-turn = { path = "../chat-turn" }
+# routing-modes.cjs preRule and chat.cjs holdForCloud (pre_rules re-exports it; #844 moved it there so the
+# executor gate shares the one copy; workspace crate, no dependency back on this one).
+chat-egress = { path = "../chat-egress" }
 

@@ -1,0 +1,1413 @@
+//! The inbound OpenAI-compatible gateway through the real HTTP front (step B: key, errors, rate, /v1/models).
+//! Synthetic data only.
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+use noevia_server::{
+    config::Config,
+    serve::{serve, Limits},
+    App,
+};
+use serde_json::{json, Value};
+use server_store::rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, net::SocketAddr, path::Path, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::oneshot,
+};
+
+const ADMIN: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
+const MEMBER: &str = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
+const COOKIE_ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
+const COOKIE_MEMBER: &str = "cowork_session=qa-token-member; cowork_csrf=csrf";
+const DEVICE: &str = "nva_qa-device-token-0001";
+const FORBIDDEN: &str = r#"{"error":"forbidden"}"#;
+const DAY: i64 = 86_400_000;
+
+fn hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn now() -> i64 {
+    noevia_server::identity::now_ms()
+}
+
+struct Reply {
+    status: u16,
+    body: String,
+    head: String,
+}
+
+impl Reply {
+    /// A response header's value (name compared without case).
+    fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_owned())
+        })
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+}
+
+/// One raw HTTP/1.1 request: `target` goes on the wire exactly as given.
+async fn send(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    headers: &[String],
+    body: &str,
+) -> Reply {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    for h in headers {
+        head.push_str(h);
+        head.push_str("\r\n");
+    }
+    head.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    s.write_all(head.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (h, b) = text.split_once("\r\n\r\n").unwrap();
+    Reply {
+        status: h.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        body: b.to_string(),
+        head: h.to_string(),
+    }
+}
+
+fn bearer(token: &str) -> Vec<String> {
+    vec![
+        format!("Authorization: Bearer {token}"),
+        "Content-Type: application/json".into(),
+    ]
+}
+
+fn cookie(addr: SocketAddr, cookie: &str) -> Vec<String> {
+    vec![
+        format!("Cookie: {cookie}"),
+        "X-CSRF-Token: csrf".into(),
+        format!("Origin: http://{addr}"),
+        "Content-Type: application/json".into(),
+    ]
+}
+
+fn seed(dir: &Path) -> Connection {
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    db.execute_batch(include_str!(
+        "../../../crates/server-store/tests/fixtures/node-schema.sql"
+    ))
+    .unwrap();
+    let n = now();
+    for (user, token, role) in [
+        (MEMBER, "qa-token-member", "member"),
+        (ADMIN, "qa-token-admin", "admin"),
+    ] {
+        db.execute("INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic QA',?2,'x',?1,1,1)", [user, role]).unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+            (hex(token), user, hex("csrf"), n, n + DAY),
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO device_grants VALUES('qa-device-grant',?1,'Mac',?2,?2,?3,'ip','ua')",
+        (ADMIN, n, n + DAY),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens VALUES(?1,'qa-device-grant','access',?2,?3,NULL,NULL)",
+        (hex(DEVICE), n, n + DAY),
+    )
+    .unwrap();
+    db
+}
+
+async fn start(dir: &Path, switch_on: bool) -> (SocketAddr, oneshot::Sender<()>) {
+    start_with(dir, switch_on, &[]).await
+}
+
+async fn start_with(
+    dir: &Path,
+    switch_on: bool,
+    more: &[(&str, &str)],
+) -> (SocketAddr, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut env: HashMap<&str, String> = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into()),
+        ("UI_DATA_DIR", dir.display().to_string()),
+        ("TRUST_PROXY", "true".into()),
+        ("PUBLIC_ORIGIN", format!("http://{addr}")),
+        ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9".into()),
+    ]);
+    if switch_on {
+        env.insert("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "1".into());
+    }
+    for (k, v) in more {
+        env.insert(k, (*v).to_string());
+    }
+    // A gateway that is on needs the gate and the agent lane's secret to start.
+    if env.get("NOEVIA_GATEWAY").is_some_and(|v| v == "1")
+        && !env.contains_key("MODEL_MANAGER_KIND")
+    {
+        env.insert("MODEL_MANAGER_KIND", "llamacpp".into());
+        env.insert("INFERENCE_GATE_AGENT_TOKEN", "qa-agent-lane-secret".into());
+    }
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let (stop, rx) = oneshot::channel();
+    tokio::spawn(serve(listener, app, Limits::default(), async {
+        let _ = rx.await;
+    }));
+    (addr, stop)
+}
+
+/// The administrator issues a token; returns the 201's JSON.
+async fn issue(addr: SocketAddr, label: &str, scopes: &[&str]) -> Value {
+    let r = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        &json!({"label": label, "scopes": scopes}).to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    r.json()
+}
+
+fn token_of(v: &Value) -> String {
+    v["token"].as_str().unwrap().to_string()
+}
+
+async fn status(addr: SocketAddr, method: &str, target: &str, token: &str, body: &str) -> Reply {
+    send(addr, method, target, &bearer(token), body).await
+}
+
+fn is_forbidden(r: &Reply) -> bool {
+    r.status == 403 && r.body == FORBIDDEN
+}
+
+/// The request got past the scope check to a handler or to Node (dead here, so a 502).
+fn passed(r: &Reply) -> bool {
+    r.status != 401 && !is_forbidden(r)
+}
+
+fn write_roles(dir: &Path, roles: &Value) {
+    let user = dir.join("users").join(ADMIN);
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("auto-roles.json"), roles.to_string()).unwrap();
+}
+
+fn is_openai_error(r: &Reply, status: u16, code: &str) -> bool {
+    let v = r.json();
+    r.status == status
+        && v["error"]["code"] == code
+        && v["error"]["message"].is_string()
+        && v["error"]["type"].is_string()
+}
+
+#[tokio::test]
+async fn off_by_default_the_v1_paths_are_not_the_gateways() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (addr, _stop) = start(dir.path(), true).await;
+    let token = token_of(&issue(addr, "gw", &["inference"]).await);
+    let r = status(addr, "GET", "/v1/models", &token, "").await;
+    assert!(r.json()["object"] != "list", "{} {}", r.status, r.body);
+    assert_ne!(r.status, 200);
+}
+
+#[tokio::test]
+async fn the_key_decides_before_anything_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (addr, _stop) = start_with(dir.path(), true, &[("NOEVIA_GATEWAY", "1")]).await;
+    let chat_only = token_of(&issue(addr, "chat", &["chat"]).await);
+    let inference = token_of(&issue(addr, "gw", &["inference"]).await);
+    // No key, a bad key, a session cookie: 401 in the OpenAI shape.
+    let none = send(addr, "GET", "/v1/models", &[], "").await;
+    assert!(
+        is_openai_error(&none, 401, "invalid_api_key"),
+        "{}",
+        none.body
+    );
+    let bad = status(addr, "GET", "/v1/models", "nvs_not-a-token", "").await;
+    assert!(
+        is_openai_error(&bad, 401, "invalid_api_key"),
+        "{}",
+        bad.body
+    );
+    let cookie_only = send(addr, "GET", "/v1/models", &cookie(addr, COOKIE_ADMIN), "").await;
+    assert!(is_openai_error(&cookie_only, 401, "invalid_api_key"));
+    // A token without the scope: 403, whatever the path (even one that does not exist).
+    for path in ["/v1/models", "/v1/chat/completions", "/v1/nothing"] {
+        let r = status(addr, "GET", path, &chat_only, "").await;
+        assert!(
+            is_openai_error(&r, 403, "permission_denied"),
+            "{path}: {}",
+            r.body
+        );
+    }
+    // And the inference token reaches nothing outside /v1: the generic 403.
+    for (method, path) in [
+        ("POST", "/api/chat"),
+        ("GET", "/api/brain/pages/x"),
+        ("GET", "/api/auth/session"),
+    ] {
+        let r = status(addr, method, path, &inference, "").await;
+        assert!(is_forbidden(&r), "{method} {path}: {} {}", r.status, r.body);
+    }
+}
+
+#[tokio::test]
+async fn models_lists_auto_and_the_configured_roles_and_no_model_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    write_roles(
+        dir.path(),
+        &json!({"fast": "qa-secret-fast.gguf", "vision": "qa-secret-vision", "smart": ""}),
+    );
+    let (addr, _stop) = start_with(dir.path(), true, &[("NOEVIA_GATEWAY", "1")]).await;
+    let token = token_of(&issue(addr, "gw", &["inference"]).await);
+    let r = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let ids: Vec<String> = r.json()["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids, ["auto", "fast", "vision"]);
+    assert!(
+        !r.body.contains("qa-secret") && !r.body.contains(".gguf"),
+        "{}",
+        r.body
+    );
+    // One model by id; an unknown one is a model_not_found 404.
+    let one = status(addr, "GET", "/v1/models/fast", &token, "").await;
+    assert_eq!(one.status, 200);
+    assert_eq!(one.json()["id"], "fast");
+    let missing = status(addr, "GET", "/v1/models/smart", &token, "").await;
+    assert!(
+        is_openai_error(&missing, 404, "model_not_found"),
+        "{}",
+        missing.body
+    );
+}
+
+#[tokio::test]
+async fn unknown_paths_wrong_methods_and_unbuilt_endpoints_answer_in_the_openai_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (addr, _stop) = start_with(dir.path(), true, &[("NOEVIA_GATEWAY", "1")]).await;
+    let token = token_of(&issue(addr, "gw", &["inference"]).await);
+    let r = status(addr, "GET", "/v1/files", &token, "").await;
+    assert!(is_openai_error(&r, 404, "not_found"), "{}", r.body);
+    let r = status(addr, "POST", "/v1/models", &token, "{}").await;
+    assert!(is_openai_error(&r, 405, "method_not_allowed"), "{}", r.body);
+    let r = status(addr, "GET", "/v1/chat/completions", &token, "").await;
+    assert!(is_openai_error(&r, 405, "method_not_allowed"), "{}", r.body);
+    let r = status(addr, "POST", "/v1/embeddings", &token, "{}").await;
+    assert!(is_openai_error(&r, 400, "missing_model"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_token_over_its_rate_gets_a_429_and_another_token_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (addr, _stop) = start_with(
+        dir.path(),
+        true,
+        &[("NOEVIA_GATEWAY", "1"), ("NOEVIA_GATEWAY_RPM", "2")],
+    )
+    .await;
+    let a = token_of(&issue(addr, "a", &["inference"]).await);
+    let b = token_of(&issue(addr, "b", &["inference"]).await);
+    for _ in 0..2 {
+        assert_eq!(status(addr, "GET", "/v1/models", &a, "").await.status, 200);
+    }
+    let r = status(addr, "GET", "/v1/models", &a, "").await;
+    assert!(
+        is_openai_error(&r, 429, "rate_limit_exceeded"),
+        "{}",
+        r.body
+    );
+    assert_eq!(status(addr, "GET", "/v1/models", &b, "").await.status, 200);
+}
+
+#[tokio::test]
+async fn a_bad_switch_value_refuses_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let env: HashMap<&str, String> = HashMap::from([
+        ("UI_DATA_DIR", dir.path().display().to_string()),
+        ("NOEVIA_GATEWAY", "true".into()),
+    ]);
+    assert!(Config::from_lookup(|k| env.get(k).cloned()).is_err());
+}
+
+#[tokio::test]
+async fn the_code_network_guard_comes_before_the_gateway() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // A front that is not guarded issues the token; a second one on the same data, whose own address is the
+    // guarded one, must refuse even a good key.
+    let (open, _s1) = start_with(dir.path(), true, &[("NOEVIA_GATEWAY", "1")]).await;
+    let token = token_of(&issue(open, "gw", &["inference"]).await);
+    assert_eq!(
+        status(open, "GET", "/v1/models", &token, "").await.status,
+        200
+    );
+    let (guarded, _s2) = start_with(
+        dir.path(),
+        true,
+        &[
+            ("NOEVIA_GATEWAY", "1"),
+            ("COWORK_CODE_NET_ADDR", "127.0.0.1"),
+        ],
+    )
+    .await;
+    for path in ["/v1/models", "/v1/chat/completions", "/v1/nothing"] {
+        let r = status(guarded, "GET", path, &token, "").await;
+        assert_eq!(r.status, 403, "{path}: {}", r.body);
+        assert!(!r.body.contains("\"object\""), "{}", r.body);
+    }
+}
+
+#[test]
+fn the_rate_is_read_only_when_the_gateway_is_on() {
+    let env = |gateway: &str, rpm: &str| -> HashMap<&'static str, String> {
+        HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+            ("UI_DATA_DIR", "/data".to_string()),
+            ("NOEVIA_GATEWAY", gateway.to_string()),
+            ("NOEVIA_GATEWAY_RPM", rpm.to_string()),
+            ("MODEL_MANAGER_KIND", "llamacpp".to_string()),
+            ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9".to_string()),
+            (
+                "INFERENCE_GATE_AGENT_TOKEN",
+                "qa-agent-lane-secret".to_string(),
+            ),
+        ])
+    };
+    // Off: a bad rate does not stop the front.
+    for rpm in ["0", "abc", "-5"] {
+        let e = env("0", rpm);
+        let c = Config::from_lookup(|k| e.get(k).cloned()).unwrap();
+        assert!(!c.gateway);
+    }
+    // On: it does.
+    for rpm in ["0", "abc", "100001"] {
+        let e = env("1", rpm);
+        let err = Config::from_lookup(|k| e.get(k).cloned()).unwrap_err();
+        assert!(err.contains("NOEVIA_GATEWAY_RPM"), "{err}");
+    }
+    let e = env("1", "30");
+    assert_eq!(
+        Config::from_lookup(|k| e.get(k).cloned())
+            .unwrap()
+            .gateway_rpm,
+        30
+    );
+}
+
+// ---- step C: POST /v1/chat/completions through the gate, on the agent lane ----
+
+#[derive(Default)]
+struct Seen {
+    /// (lowercased headers text, body) per request the stub engine got.
+    reqs: Vec<(String, String)>,
+}
+
+/// A stub engine: records each request, then answers as `mode` says. `mode`: "json", "sse", "busy", "slow".
+/// `delay_ms` is waited before the first byte (a swap or a queue).
+async fn stub_engine(
+    mode: &'static str,
+    delay_ms: u64,
+) -> (SocketAddr, std::sync::Arc<std::sync::Mutex<Seen>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Seen::default()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head, body) = loop {
+                    let n = s.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).into_owned();
+                    if let Some((h, b)) = text.split_once("\r\n\r\n") {
+                        let want = h
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if b.len() >= want {
+                            break (h.to_lowercase(), b.to_owned());
+                        }
+                    }
+                };
+                let is_lease = head.starts_with("post /gate/v1/leases");
+                let is_listing =
+                    head.starts_with("get /models") || head.starts_with("get /v1/models");
+                log.lock().unwrap().reqs.push((head, body));
+                if is_lease {
+                    let line = if mode == "lease503" {
+                        "503 Service Unavailable"
+                    } else {
+                        "404 Not Found"
+                    };
+                    let _ = s
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                    let _ = s.shutdown().await;
+                    return;
+                }
+                if is_listing {
+                    let state = if mode == "mload" {
+                        "loaded"
+                    } else {
+                        "unloaded"
+                    };
+                    let v = json!({"data":[{"id":"qa-local-a","status":{"value": state,
+                        "args":["--model","/srv/qa/qa-local-a.gguf"]}}]});
+                    let b = v.to_string();
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes()).await;
+                    let _ = s.shutdown().await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if mode == "stall" || mode == "drip" {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await;
+                    let c = json!({"model":"qa-smart-real","choices":[{"delta":{"content":"x"}}]});
+                    let _ = s.write_all(format!("data: {c}\n\n").as_bytes()).await;
+                    if mode == "stall" {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    } else {
+                        for _ in 0..200 {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            if s.write_all(format!("data: {c}\n\n").as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
+                let reply = match mode {
+                    "busy" => "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nqa-engine-secret-detail".to_owned(),
+                    "embed" | "embed_mixed" => {
+                        let n = serde_json::from_str::<Value>(
+                            log.lock().unwrap().reqs.last().map(|r| r.1.as_str()).unwrap_or("{}"),
+                        )
+                        .ok()
+                        .and_then(|v| match &v["input"] {
+                            Value::Array(a) => Some(a.len()),
+                            Value::String(_) => Some(1),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                        let rows: Vec<Value> = (0..n)
+                            .map(|i| {
+                                if mode == "embed_mixed" && i == 1 {
+                                    json!({"index": i, "embedding": [0.5]})
+                                } else {
+                                    json!({"index": i, "embedding": [0.5, i as f64]})
+                                }
+                            })
+                            .collect();
+                        let b = json!({"data": rows, "model": "qa-embed-real"}).to_string();
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    }
+                    "sse_error" => "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: error\ndata: {\"error\":{\"message\":\"qa-engine-secret-detail\"}}\n\ndata: qa-engine-secret-plain\n\ndata: [DONE]\n\n".to_owned(),
+                    "sse" => {
+                        let c1 = json!({"model":"qa-smart-real","choices":[{"delta":{"reasoning_content":"hmm","content":"Hel"}}]});
+                        let c2 = json!({"model":"qa-smart-real","choices":[{"delta":{"content":"lo"}}],"usage":{"prompt_tokens":4,"completion_tokens":2},"timings":{"cache_n":3}});
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
+                    }
+                    _ => {
+                        let v = json!({"id":"x","model":"qa-smart-real","timings":{"cache_n":1},
+                            "choices":[{"message":{"role":"assistant","content":"Hello","reasoning_content":"hmm"}}],
+                            "usage":{"prompt_tokens":4,"completion_tokens":2}});
+                        let b = v.to_string();
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    }
+                };
+                let _ = s.write_all(reply.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    (addr, seen)
+}
+
+fn chat_env(engine: SocketAddr) -> Vec<(&'static str, String)> {
+    vec![
+        ("NOEVIA_GATEWAY", "1".into()),
+        ("MODEL_MANAGER_KIND", "llamacpp".into()),
+        ("MODEL_MANAGER_BASE_URL", format!("http://{engine}")),
+        ("MODEL_MANAGER_API_KEY", "qa-engine-key".into()),
+        ("INFERENCE_GATE_USER_TOKEN", "qa-user-lane-secret".into()),
+        ("INFERENCE_GATE_AGENT_TOKEN", "qa-agent-lane-secret".into()),
+    ]
+}
+
+async fn chat_app(
+    dir: &Path,
+    engine: SocketAddr,
+    extra: &[(&str, &str)],
+) -> (SocketAddr, oneshot::Sender<()>, String) {
+    write_roles(
+        dir,
+        &json!({"smart": "qa-smart-real", "fast": "qa-fast-real"}),
+    );
+    let owned = chat_env(engine);
+    let mut more: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    more.extend_from_slice(extra);
+    let (addr, stop) = start_with(dir, true, &more).await;
+    let token = token_of(&issue(addr, "gw", &["inference"]).await);
+    (addr, stop, token)
+}
+
+fn ask(model: &str, stream: bool) -> String {
+    json!({"model": model, "stream": stream, "user": "someone", "n": 1,
+        "messages": [{"role":"user","content":"hi"}],
+        "tools": [{"type":"function","function":{"name":"qa_tool"}}]})
+    .to_string()
+}
+
+#[tokio::test]
+async fn chat_goes_on_the_agent_lane_and_the_answer_shows_only_the_callers_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["model"], "auto");
+    assert_eq!(v["choices"][0]["message"]["content"], "Hello");
+    assert!(
+        !r.body.contains("qa-smart-real")
+            && !r.body.contains("reasoning")
+            && !r.body.contains("timings"),
+        "{}",
+        r.body
+    );
+    let reqs = seen.lock().unwrap().reqs.clone();
+    assert_eq!(reqs.len(), 1);
+    let (head, body) = &reqs[0];
+    assert!(head.contains("x-noevia-class: agent"), "{head}");
+    assert!(
+        head.contains("x-noevia-class-token: qa-agent-lane-secret"),
+        "{head}"
+    );
+    assert!(
+        !head.contains("qa-user-lane-secret") && !head.contains("x-noevia-class: user"),
+        "{head}"
+    );
+    assert!(head.contains("x-noevia-ticket: q"), "{head}");
+    assert!(
+        head.contains("authorization: bearer qa-engine-key"),
+        "{head}"
+    );
+    // The caller's own key never goes upstream.
+    assert!(!head.contains(&token.to_lowercase()), "{head}");
+    let sent: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(sent["model"], "qa-smart-real");
+    assert!(sent["tools"][0]["function"]["name"] == "qa_tool");
+    assert!(sent.get("user").is_none() && sent.get("n").is_none());
+    // A role is its own id.
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("fast", false),
+    )
+    .await;
+    assert_eq!(r.json()["model"], "fast");
+    let reqs = seen.lock().unwrap().reqs.clone();
+    assert_eq!(
+        serde_json::from_str::<Value>(&reqs[1].1).unwrap()["model"],
+        "qa-fast-real"
+    );
+}
+
+#[tokio::test]
+async fn chat_refuses_bad_requests_before_the_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let m = json!([{"role":"user","content":"x"}]);
+    let go = |b: Value| {
+        let t = token.clone();
+        async move { status(addr, "POST", "/v1/chat/completions", &t, &b.to_string()).await }
+    };
+    assert!(is_openai_error(
+        &go(json!({"messages": m})).await,
+        400,
+        "missing_model"
+    ));
+    assert!(is_openai_error(
+        &go(json!({"model":"auto","messages":[]})).await,
+        400,
+        "invalid_messages"
+    ));
+    assert!(is_openai_error(
+        &go(json!({"model":"qa-smart-real","messages": m})).await,
+        404,
+        "model_not_found"
+    ));
+    assert!(is_openai_error(
+        &go(json!({"model":"code","messages": m})).await,
+        404,
+        "model_not_found"
+    ));
+    let r = status(addr, "POST", "/v1/chat/completions", &token, "not json").await;
+    assert!(is_openai_error(&r, 400, "invalid_json"), "{}", r.body);
+    // No key: refused before the body is read.
+    let r = send(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &["Content-Type: application/json".to_string()],
+        &m.to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 401);
+    assert!(seen.lock().unwrap().reqs.is_empty());
+}
+
+#[tokio::test]
+async fn a_stream_keeps_alive_while_it_waits_and_never_names_the_real_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _seen) = stub_engine("sse", 2500).await;
+    let (addr, _stop, token) = chat_app(
+        dir.path(),
+        engine,
+        &[("NOEVIA_GATEWAY_KEEPALIVE_MS", "1000")],
+    )
+    .await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("smart", true),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.header("content-type").as_deref(),
+        Some("text/event-stream")
+    );
+    assert!(r.body.contains(": keep-alive"), "{}", r.body);
+    assert!(r.body.contains(r#""model":"smart""#), "{}", r.body);
+    // The body is chunked on the wire: the last event is in it, ahead of the terminating chunk.
+    assert!(r.body.contains("data: [DONE]"), "{}", r.body);
+    assert!(
+        !r.body.contains("qa-smart-real")
+            && !r.body.contains("reasoning")
+            && !r.body.contains("timings"),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains("\"content\":\"Hel\"") && r.body.contains("\"content\":\"lo\""),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn waiting_past_the_limit_is_a_503_with_retry_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _seen) = stub_engine("json", 6000).await;
+    let (addr, _stop, token) =
+        chat_app(dir.path(), engine, &[("NOEVIA_GATEWAY_MAX_WAIT_S", "1")]).await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", false),
+    )
+    .await;
+    assert!(
+        is_openai_error(&r, 503, "model_busy"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert!(r.header("retry-after").is_some());
+    // A stream tells it in an event (its 200 has already gone out).
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert!(
+        r.body.contains("model_busy") && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn an_engine_that_refuses_is_a_busy_503_without_its_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _seen) = stub_engine("busy", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", false),
+    )
+    .await;
+    assert!(
+        is_openai_error(&r, 503, "model_busy"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert!(r.header("retry-after").is_some());
+    assert!(!r.body.contains("qa-engine-secret"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn an_account_has_its_own_rate_and_a_cap_on_running_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _seen) = stub_engine("json", 1500).await;
+    let (addr, _stop, token) = chat_app(
+        dir.path(),
+        engine,
+        &[
+            ("NOEVIA_GATEWAY_STREAMS", "1"),
+            ("NOEVIA_GATEWAY_ACCOUNT_RPM", "3"),
+        ],
+    )
+    .await;
+    // A second token of the same account shares the cap: one runs, the next is refused at once.
+    let token2 = token_of(&issue(addr, "gw2", &["inference"]).await);
+    let first = {
+        let t = token.clone();
+        tokio::spawn(async move {
+            status(
+                addr,
+                "POST",
+                "/v1/chat/completions",
+                &t,
+                &ask("auto", false),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token2,
+        &ask("auto", false),
+    )
+    .await;
+    assert!(
+        is_openai_error(&r, 429, "rate_limit_exceeded"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert_eq!(first.await.unwrap().status, 200);
+    // The slot is free again; the third request of the minute still passes, the fourth does not.
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token2,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    assert!(r.header("retry-after").is_some());
+}
+
+#[tokio::test]
+async fn a_media_url_is_refused_so_the_engine_never_fetches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    for url in [
+        "http://10.0.0.5/secret",
+        "https://example.com/x.png",
+        "file:///etc/passwd",
+    ] {
+        let b = json!({"model":"auto","messages":[{"role":"user","content":[
+            {"type":"image_url","image_url":{"url": url}}]}]})
+        .to_string();
+        let r = status(addr, "POST", "/v1/chat/completions", &token, &b).await;
+        assert!(
+            is_openai_error(&r, 400, "unsupported_media_url"),
+            "{url}: {} {}",
+            r.status,
+            r.body
+        );
+    }
+    let ok = json!({"model":"auto","messages":[{"role":"user","content":[
+        {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]})
+    .to_string();
+    assert_eq!(
+        status(addr, "POST", "/v1/chat/completions", &token, &ok)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(seen.lock().unwrap().reqs.len(), 1);
+}
+
+#[test]
+fn a_gateway_that_is_on_will_not_start_without_the_gate_and_the_agent_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = |extra: &[(&str, &str)]| {
+        let mut env: HashMap<String, String> = HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM".into(), "http://127.0.0.1:9".into()),
+            ("UI_DATA_DIR".into(), dir.path().display().to_string()),
+            ("PUBLIC_ORIGIN".into(), "http://127.0.0.1:1".into()),
+            ("MODEL_MANAGER_BASE_URL".into(), "http://127.0.0.1:9".into()),
+            ("NOEVIA_GATEWAY".into(), "1".into()),
+        ]);
+        for (k, v) in extra {
+            env.insert((*k).into(), (*v).into());
+        }
+        Config::from_lookup(|k| env.get(k).cloned())
+    };
+    // No gate (engine kind none), then a gate without the agent secret, then a blank secret: all refused.
+    assert!(base(&[]).is_err());
+    assert!(base(&[("MODEL_MANAGER_KIND", "llamacpp")]).is_err());
+    assert!(base(&[
+        ("MODEL_MANAGER_KIND", "llamacpp"),
+        ("INFERENCE_GATE_AGENT_TOKEN", "  ")
+    ])
+    .is_err());
+    assert!(base(&[
+        ("MODEL_MANAGER_KIND", "llamacpp"),
+        ("INFERENCE_GATE_AGENT_TOKEN", "s")
+    ])
+    .is_ok());
+}
+
+#[tokio::test]
+async fn a_busy_gate_during_a_stream_is_the_busy_event_and_engine_words_never_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _seen) = stub_engine("busy", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        r.body.contains("model_busy")
+            && r.body.contains("retry_after")
+            && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains("qa-engine-secret"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_stream_with_engine_errors_in_its_body_shows_none_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _seen) = stub_engine("sse_error", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        !r.body.contains("qa-engine-secret") && !r.body.contains("event:"),
+        "{}",
+        r.body
+    );
+    assert!(
+        r.body.contains("upstream_error") && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+}
+
+#[tokio::test]
+async fn a_stream_that_goes_quiet_or_runs_too_long_is_ended_and_gives_its_slot_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Quiet: the engine sends one chunk, then nothing. Idle limit 1 s; one running request allowed.
+    let (engine, _seen) = stub_engine("stall", 0).await;
+    let (addr, _stop, token) = chat_app(
+        dir.path(),
+        engine,
+        &[
+            ("NOEVIA_GATEWAY_IDLE_S", "1"),
+            ("NOEVIA_GATEWAY_STREAMS", "1"),
+            ("NOEVIA_GATEWAY_KEEPALIVE_MS", "1000"),
+        ],
+    )
+    .await;
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert!(
+        r.body.contains("upstream_timeout") && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+    // The slot is free again: the next request is not a 429.
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("upstream_timeout"), "{}", r.body);
+    // Long: the engine never stops talking; the total limit (2 s) ends it.
+    let dir2 = tempfile::tempdir().unwrap();
+    let _db2 = seed(dir2.path());
+    let (engine, _seen) = stub_engine("drip", 0).await;
+    let (addr, _stop2, token) = chat_app(
+        dir2.path(),
+        engine,
+        &[
+            ("NOEVIA_GATEWAY_TOTAL_S", "2"),
+            ("NOEVIA_GATEWAY_IDLE_S", "30"),
+        ],
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", true),
+    )
+    .await;
+    assert!(
+        r.body.contains("upstream_timeout") && r.body.contains("[DONE]"),
+        "{}",
+        r.body
+    );
+    assert!(started.elapsed() < Duration::from_secs(15));
+}
+
+#[tokio::test]
+async fn a_local_only_token_uses_the_gateway_and_a_local_id_pins_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, _full) = chat_app(dir.path(), engine, &[]).await;
+    let token = token_of(&issue(addr, "gw-local", &["inference:local"]).await);
+    let r = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.contains("provider:"), "{}", r.body);
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(seen.lock().unwrap().reqs.len(), 1);
+    // A provider id is simply unknown to this token.
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("provider:x/y", false),
+    )
+    .await;
+    assert!(
+        is_openai_error(&r, 400, "invalid_model"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    // A token with neither scope is still refused.
+    let other = token_of(&issue(addr, "gw-chat", &["chat"]).await);
+    assert!(
+        is_forbidden(&status(addr, "GET", "/v1/models", &other, "").await)
+            || status(addr, "GET", "/v1/models", &other, "").await.status == 403
+    );
+}
+
+fn publish_catalogue(dir: &Path, names: &[&str]) {
+    let rows: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "missingFile": false}))
+        .collect();
+    let body = json!({"version": 1, "kind": "auto-roles", "writtenAt": now(), "everyMs": 600_000,
+        "catalogue": rows, "machineRoles": [], "machineModels": []});
+    std::fs::write(dir.join("auto-roles-snapshot.json"), body.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_local_pin_needs_a_loaded_model_unless_the_token_may_swap() {
+    for (mode, loaded) in [("midle", false), ("mload", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let _db = seed(dir.path());
+        publish_catalogue(dir.path(), &["qa-local-a", "qa-local-b"]);
+        let (engine, seen) = stub_engine(mode, 0).await;
+        let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+        let list = status(addr, "GET", "/v1/models", &token, "").await;
+        assert!(
+            list.body.contains("local:qa-local-a") && list.body.contains("local:qa-local-b"),
+            "{}",
+            list.body
+        );
+        assert!(
+            !list.body.contains(".gguf") && !list.body.contains("/srv/"),
+            "{}",
+            list.body
+        );
+        let ask_pin = ask("local:qa-local-a", false);
+        let r = status(addr, "POST", "/v1/chat/completions", &token, &ask_pin).await;
+        if loaded {
+            assert_eq!(r.status, 200, "{}", r.body);
+            let sent = seen
+                .lock()
+                .unwrap()
+                .reqs
+                .iter()
+                .rev()
+                .find(|(h, _)| h.starts_with("post"))
+                .cloned()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&sent.1).unwrap()["model"],
+                "qa-local-a"
+            );
+        } else {
+            assert!(
+                is_openai_error(&r, 503, "model_not_loaded"),
+                "{} {}",
+                r.status,
+                r.body
+            );
+            assert!(r.header("retry-after").is_some());
+            assert_eq!(r.json()["error"]["loaded"], json!([]));
+            assert!(
+                !seen
+                    .lock()
+                    .unwrap()
+                    .reqs
+                    .iter()
+                    .any(|(h, _)| h.starts_with("post")),
+                "no request may reach the engine"
+            );
+            // The same pin with the allow-swap grant goes through.
+            let swap = token_of(&issue(addr, "gw-swap", &["inference", "inference:swap"]).await);
+            let r = status(addr, "POST", "/v1/chat/completions", &swap, &ask_pin).await;
+            assert_eq!(r.status, 200, "{}", r.body);
+        }
+        // A role never needs the check.
+        let r = status(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            &token,
+            &ask("auto", false),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn provider_ids_and_the_models_list_make_no_outbound_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // A provider row whose address is a listener that must never be reached.
+    let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_addr = trap.local_addr().unwrap();
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h = hits.clone();
+    tokio::spawn(async move {
+        while trap.accept().await.is_ok() {
+            h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    std::fs::write(
+        dir.path().join("shared-providers.json"),
+        json!([{"id": "qa-row", "label": "QA", "kind": "openai", "baseUrl": format!("http://{trap_addr}/v1"),
+            "enabled": true, "shared": true}])
+        .to_string(),
+    )
+    .unwrap();
+    let (engine, _seen) = stub_engine("json", 0).await;
+    let (addr, _stop, token) =
+        chat_app(dir.path(), engine, &[("NOEVIA_FEATURE_AI_PROVIDERS", "1")]).await;
+    let r = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(!r.body.contains(&trap_addr.to_string()), "{}", r.body);
+    for id in ["provider:qa-row/some-model", "provider:", "provider:../x/y"] {
+        let r = status(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            &token,
+            &ask(id, false),
+        )
+        .await;
+        assert!(
+            r.status == 400 || r.status == 501,
+            "{id}: {} {}",
+            r.status,
+            r.body
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a gateway request must never probe a provider"
+    );
+}
+
+fn write_embedding_config(dir: &Path, base: SocketAddr) {
+    std::fs::write(
+        dir.join("embedding-config.json"),
+        json!({"version": 1, "active": {"model": "qa-embed-real", "profile": "embeddinggemma-2",
+            "baseUrl": format!("http://{base}")}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn embeddings_answer_in_the_openai_shape_and_name_only_embed() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (chat_engine, chat_seen) = stub_engine("json", 0).await;
+    let (embed_engine, seen) = stub_engine("embed", 0).await;
+    write_embedding_config(dir.path(), embed_engine);
+    let (addr, _stop, token) = chat_app(dir.path(), chat_engine, &[]).await;
+    let list = status(addr, "GET", "/v1/models", &token, "").await;
+    assert!(
+        list.body.contains(r#""id":"embed""#) && list.body.contains("embeddings"),
+        "{}",
+        list.body
+    );
+    let b =
+        json!({"model": "embed", "input": ["alpha", "beta"], "input_type": "query"}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["object"], "list");
+    assert_eq!(v["model"], "embed");
+    assert_eq!(v["data"].as_array().unwrap().len(), 2);
+    assert_eq!(v["data"][1]["index"], 1);
+    assert_eq!(v["data"][1]["embedding"], json!([0.5, 1.0]));
+    assert!(!r.body.contains("qa-embed-real"), "{}", r.body);
+    // The profile's own framing was applied to what the engine saw.
+    let sent = seen.lock().unwrap().reqs.last().unwrap().1.clone();
+    let sent: Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent["input"][0], "task: search result | query: alpha");
+    assert_eq!(sent["input"][1], "task: search result | query: beta");
+    // It asked the gate for its place on the AGENT lane first (never the user lane), with its own ticket.
+    let lease = chat_seen
+        .lock()
+        .unwrap()
+        .reqs
+        .iter()
+        .find(|(h, _)| h.starts_with("post /gate/v1/leases"))
+        .cloned()
+        .expect("an embedding asks the gate for a place");
+    assert!(lease.0.contains("x-noevia-class: agent"), "{}", lease.0);
+    assert!(
+        lease
+            .0
+            .contains("x-noevia-class-token: qa-agent-lane-secret"),
+        "{}",
+        lease.0
+    );
+    assert!(
+        !lease.0.contains("qa-user-lane-secret") && !lease.0.contains("x-noevia-class: user"),
+        "{}",
+        lease.0
+    );
+    assert!(lease.0.contains("x-noevia-ticket: q"), "{}", lease.0);
+    // base64 floats.
+    let b = json!({"model": "embed", "input": "x", "encoding_format": "base64"}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.json()["data"][0]["embedding"].is_string());
+    // Bad requests never reach the engine.
+    let before = seen.lock().unwrap().reqs.len();
+    for bad in [
+        json!({"model": "embed"}),
+        json!({"model": "embed", "input": [1, 2]}),
+        json!({"model": "embed", "input": "x", "dimensions": 8}),
+    ] {
+        let r = status(addr, "POST", "/v1/embeddings", &token, &bad.to_string()).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+    }
+    let r = status(
+        addr,
+        "POST",
+        "/v1/embeddings",
+        &token,
+        &json!({"model": "fast", "input": "x"}).to_string(),
+    )
+    .await;
+    assert!(is_openai_error(&r, 404, "model_not_found"), "{}", r.body);
+    assert_eq!(seen.lock().unwrap().reqs.len(), before);
+    // No key: refused.
+    let r = send(
+        addr,
+        "POST",
+        "/v1/embeddings",
+        &["Content-Type: application/json".to_string()],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 401);
+}
+
+#[tokio::test]
+async fn without_an_embedding_model_embed_is_not_listed_and_the_call_is_a_busy_503() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, _s) = stub_engine("json", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let list = status(addr, "GET", "/v1/models", &token, "").await;
+    assert!(!list.body.contains(r#""id":"embed""#), "{}", list.body);
+    let b = json!({"model": "embed", "input": "x"}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert!(
+        is_openai_error(&r, 503, "embedding_unavailable"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert!(r.header("retry-after").is_some());
+}
+
+#[tokio::test]
+async fn a_gate_that_refuses_the_place_is_a_busy_503_and_the_engine_is_never_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (gate, _g) = stub_engine("lease503", 0).await;
+    let (embed_engine, seen) = stub_engine("embed", 0).await;
+    write_embedding_config(dir.path(), embed_engine);
+    let (addr, _stop, token) = chat_app(dir.path(), gate, &[]).await;
+    let b = json!({"model": "embed", "input": "x"}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert!(
+        is_openai_error(&r, 503, "embedding_unavailable"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert!(r.header("retry-after").is_some());
+    assert!(seen.lock().unwrap().reqs.is_empty());
+}
+
+#[tokio::test]
+async fn a_batch_with_mixed_vector_lengths_is_refused_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (gate, _g) = stub_engine("json", 0).await;
+    let (embed_engine, _seen) = stub_engine("embed_mixed", 0).await;
+    write_embedding_config(dir.path(), embed_engine);
+    let (addr, _stop, token) = chat_app(dir.path(), gate, &[]).await;
+    let b = json!({"model": "embed", "input": ["a", "b"]}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert!(
+        is_openai_error(&r, 502, "upstream_error"),
+        "{} {}",
+        r.status,
+        r.body
+    );
+    assert!(!r.body.contains("embedding\":"), "{}", r.body);
+}

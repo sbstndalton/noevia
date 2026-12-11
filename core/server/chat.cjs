@@ -262,7 +262,7 @@ async function* withIdleLimit(iterable, ms, onIdle = null) {
 }
 
 function createChatHandler({
-  stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, brainContext = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async ({ onCard } = {}) => { onCard?.(true); return true; }, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
+  stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async ({ onCard } = {}) => { onCard?.(true); return true; }, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
   // #1550: per request, whether a box Automatic may add is usable by this account (its Nextcloud connection, for one).
   automaticToolsReady = () => () => true,
   // Track R16 (R8 D19): the log-only count of what keeps turns from the native executor, names and counts only.
@@ -537,6 +537,8 @@ function createChatHandler({
     };
     const historyNote = (names) => `Earlier replies in this chat used ${names.length === 1 ? 'Skill' : 'Skills'} ${names.map((n) => JSON.stringify(n)).join(', ')}, which ${names.length === 1 ? 'is' : 'are'} now disabled or changed. ${names.length === 1 ? 'Its' : 'Their'} instructions were left out of this request.`;
     const chatUser = requestScope.getStore()?.authn?.user || null;
+    // A service token's turn (the front's marker, rust-chat-turn.cjs): no Diary box and no Diary tool call, whatever the account's setting.
+    const serviceTurn = require('./rust-chat-turn.cjs').relayedService(req);
     // The boxes resolved before anything Automatic adds (#1550): the defaults and the Project documents box.
     const automaticHead = [...DEFAULT_TOOLBOXES, require('./project-docs-default.cjs').BOX];
     // The toolbox ids this request carries, before the provider is known (the external-provider
@@ -558,7 +560,7 @@ function createChatHandler({
       }
       // Diary tools reach only accounts with the Diary add-on on, whether the project or the turn
       // asked for them (the same predicate the permitted catalogue uses to mark Diary unavailable).
-      if (!(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))) { for (let k = selectedBoxes.length - 1; k >= 0; k--) if (selectedBoxes[k] === 'diary') selectedBoxes.splice(k, 1); }
+      if (serviceTurn || !(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))) { for (let k = selectedBoxes.length - 1; k >= 0; k--) if (selectedBoxes[k] === 'diary') selectedBoxes.splice(k, 1); }
       // A sign-in server's tools reach only the accounts that signed in to it themselves.
       { const oauthIds = oauthServerIds(); for (let k = selectedBoxes.length - 1; k >= 0; k--) if (oauthIds.has(selectedBoxes[k]) && !accountReady(chatUser?.id, selectedBoxes[k])) selectedBoxes.splice(k, 1); }
       // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
@@ -787,19 +789,7 @@ function createChatHandler({
     }
     const frameBlock = steering.frameBlock(chatFrame);
     if (frameBlock) sysParts.push(frameBlock);
-    // #742 (features.brainContext): linked chats' brain summaries, as untrusted data, from the user's own
-    // workspace and lists only. Flag off, no confirmed frame or no links: nothing is added.
-    let brainBlock = '';
-    if (chatFrame && brainContext && brainContext.enabled() === true) {
-      try {
-        brainBlock = require('./chat-brain.cjs').linkedBrainBlock({ enabled: true, frame: chatFrame, chatId: body.chatId, chats: brainContext.chats(), read: brainContext.read, maxChars: brainContext.maxChars() }) || '';
-        if (brainBlock) sysParts.push(brainBlock);
-      } catch { brainBlock = ''; /* fail open: no brain context */ }
-    }
     let sys = sysParts.join('\n\n');
-    // #815: the system text without the brain block. Brains may summarise Diary-derived chats, so they
-    // stay on this box: the routing check never weighs them and an off-box provider never gets them.
-    const sysWithoutBrain = brainBlock ? sysParts.filter((part) => part !== brainBlock).join('\n\n') : sys;
     let wire = sys ? [{ role: 'system', content: sys }, ...msgs] : msgs;
 
     // A dedicated vision pass: the vision model describes the project's images,
@@ -1003,7 +993,7 @@ function createChatHandler({
         if (settings.mode === 'cloud' && !hasCloud && !hardLocal && !flags.forceLocal) {
           return json(res, 409, { error: 'Cloud routing has no cloud provider and model yet. Choose them in Settings → Models & routing.' });
         }
-        const sentText = [sysWithoutBrain, ...msgs.map((m) => (typeof m.content === 'string' ? m.content : ''))].join('\n');
+        const sentText = [sys, ...msgs.map((m) => (typeof m.content === 'string' ? m.content : ''))].join('\n');
         // #1441: the router reads what the model gets, including a free chat's attached files, which ride
         // with the user's turn rather than the system message.
         // #1644: the server's date block (about 700 characters, no user data) is left out of what the router reads; it
@@ -1014,7 +1004,7 @@ function createChatHandler({
         // G1: the chat-frame block carries the user's own chat tags (chat-frame-steering.cjs), so it is NOT app text:
         // it stays out of `app` and counts as user content (its few app-written words only make the check stricter).
         const routerSystem = rm.splitSystemByAuthor(sysParts, {
-          skip: [brainBlock, timePart, excerptPart],
+          skip: [timePart, excerptPart],
           app: [],
           split: accountPart ? new Map([[accountPart, { app: accountStyleText, user: accountSettings.text }]]) : undefined,
         });
@@ -1084,13 +1074,6 @@ function createChatHandler({
     // ChatGPT connection is private to the account that made it and needs the feature flag.
     const egress = require('./provider-egress.cjs');
     let externalProvider = egress.isExternalProvider(provider);
-    // #815: linked chats' brains never reach an external provider or a cloud route; fail closed by
-    // dropping the block before anything below reads `sys` or `wire`. Local requests are unchanged.
-    if (brainBlock && offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })) {
-      sys = sysWithoutBrain;
-      wire = sys ? [{ role: 'system', content: sys }, ...msgs] : msgs;
-      brainBlock = '';
-    }
     // #1587: a provider off this box gets the day without the server's time-zone name (where the server is).
     if (offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })) {
       const zoneless = require('./current-time-part.cjs').systemPart(undefined, undefined, { zoneName: false });
@@ -1107,7 +1090,7 @@ function createChatHandler({
     // local/default included, ahead of those external-only rules; it is off by default.
     const egressToolRefusal = (userId, name, rawArgs) => (cloudUngranted() && isPrivateTool(name)
       // #1646: backstop for the offering rules below: a private-data tool never runs for an ungranted cloud route.
-      ? `ERROR: ${name} reads private data and is not available while this chat answers through a cloud model. It was not run. Do not retry it; tell the user they can switch this chat to a local model.`
+      ? require('./rust-chat-native.cjs').privateToolRefusal(name)
       : egress.evaluateToolCall({ provider, toolName: name, rawArgs,
         storage: userId && typeof authService?.getStorage === 'function' ? authService.getStorage(userId) : null }));
     let providerFetch = fetch;
@@ -1384,8 +1367,12 @@ function createChatHandler({
     let routing = await chatToolRouter.select(selectedBoxes, message);
     // Routing ranks and may narrow the rest, but never drops a box this message asked for; the default boxes stay
     // ahead of the additions, as in requestToolboxes.
-    if (routing.routed && automaticAdded.length) {
-      const ids = toolModes.orderWithAdditions([...routing.ids, ...automaticAdded.filter((id) => !routing.ids.includes(id))], automaticAdded, automaticHead);
+    const pinned = [...automaticAdded];
+    if (selectedBoxes.includes('diary') && !pinned.includes('diary') && (toolModes.automaticBoxesFor(message).includes('diary') || (automaticLocal && toolModes.carriedPublicBoxes({ history: mappedHistory, boxes: allToolboxes() }).includes('diary')))) {
+      pinned.push('diary');
+    }
+    if (routing.routed && pinned.length) {
+      const ids = toolModes.orderWithAdditions([...routing.ids, ...pinned.filter((id) => !routing.ids.includes(id))], pinned, automaticHead);
       routing = { ...routing, ids, narrowed: ids.length < selectedBoxes.length };
     }
     // #1550: a write reachable only through a box Automatic added (not the project's, a connector's or this turn's
@@ -1399,7 +1386,7 @@ function createChatHandler({
     }
     if (routing.routed) console.log(`[tools] routed ${selectedBoxes.length} toolboxes to ${routing.ids.join(', ')}`);
     // A tool the account blocked is never offered, so the model cannot even ask for it.
-    const blocked = (name) => policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
+    const blocked = (name) => (serviceTurn && /^diary[_-]/i.test(String(name || ''))) || policyMode(chatUser?.id, name) === 'block' || (cloudUngranted() && toolModes.PRIVATE_CORE_TOOLS.has(name));
     // The ids are already this request's selection (Automatic included), so resolve exactly them: resolveTools reads
     // an Automatic project's list as the default set and would otherwise drop connectors, turn boxes and additions.
     const asSelection = (ids) => ({ ...project, toolsMode: 'manual', toolboxes: ids });
@@ -1740,8 +1727,10 @@ function createChatHandler({
     // `boxes` carries the stable ids next to the joined English text (#624), so the client words
     // the list in the interface language; `text` stays for clients that only read the string.
     const boxInfo = (id) => { const b = allToolboxes().find((x) => x.id === id); return { id, label: b?.label || id, inApp: isInAppBox(b) }; };
-    // An Automatic turn that added boxes (#1550) says so too, so the reply shows which tools it was given.
-    const scopeIds = routing.narrowed ? routing.ids : automaticAdded.length ? (routing.routed ? routing.ids : selectedBoxes) : null;
+    // An Automatic turn that added boxes (#1550) says so too, so the reply shows which tools it was given; so does a turn
+    // whose composer chips (body.turnToolboxes) added a box neither the project nor Automatic carried (noevia-web#284).
+    const chipAdded = Array.isArray(body.turnToolboxes) && (() => { const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) }); return selectedBoxes.some((id) => !base.includes(id) && !automaticAdded.includes(id) && body.turnToolboxes.includes(id)); })();
+    const scopeIds = routing.narrowed ? routing.ids : (automaticAdded.length || chipAdded) ? (routing.routed ? routing.ids : selectedBoxes) : null;
     send({ type: 'tools_scope', text: scopeIds ? scopeIds.map(boxLabel).join(', ') : '', ...(scopeIds ? { boxes: scopeIds.map(boxInfo) } : {}) });
     if (pinnedSkill) send({ type: 'skills_scope', text: pinnedSkill.record.name });
     else if (autoSkills.length) send({ type: 'skills_scope', text: autoSkills.map((s) => s.name).join(', ') });
@@ -1816,6 +1805,17 @@ function createChatHandler({
           authorized: !!upstreamHeaders?.Authorization,
           // Council p8-3: a front naming `providers` runs a plain provider row's turn itself (plainProviderRow).
           providers: handoffCaps.has('providers'),
+          // #844 PR-C: an external row or a cloud route's row is the front's when it also names the egress gate (egressRow).
+          egressGate: handoffCaps.has(native.EGRESS_CAP), routeCloud: routeTarget?.route === 'cloud' && !!routeTarget.row,
+          // noevia-core#443: and only with the turn-fence token, by which the execute bridge finds the turn's rules.
+          turnFenceCap: handoffCaps.has(native.TURN_FENCE_CAP),
+          hybridUngranted: cloudUngranted(), privateStripped: privateStripped === true,
+          // noevia-rs#922 F2: whether this row is the one the account routes to the cloud (a manual pick of it stays here,
+          // native.egressRow). Read whatever the flag says, as the front reads it; a read that throws counts as that row.
+          routingCloudRow: !!externalProvider && (() => {
+            if (!routingModes || typeof routingModes.settings !== 'function') return false;
+            try { const id = routingModes.settings(project)?.cloud?.providerId; return typeof id === 'string' && id !== '' && id === provider.id; } catch { return true; }
+          })(),
           // Council p10-1: and the sign-in row too for a front naming its token, with this server's switch on (signinRow).
           signin: handoffCaps.has(native.SIGNIN_CAP), signinSwitch: process.env[native.SIGNIN_SWITCH] === '1',
           // #1726: the retrieved images are settled above (notes, captions, parts on the last user message, the
@@ -1863,7 +1863,12 @@ function createChatHandler({
         const names = activeTools.map((t) => t.function?.name).filter((n) => typeof n === 'string');
         const providerRow = native.frontRow(refusalInput);
         if (execution.turnFenceReady) execution.turnFence = await execution.turnFenceReady;
+        // #844 PR-C: what the front's egress gate and cloud hold read (isPrivateTool, isPublicTool over allToolboxes()).
+        const catalogue = native.egressRow(refusalInput)
+          ? [...new Set(allToolboxes().flatMap((b) => (b.tools || []).map((t) => t?.function?.name)).filter((n) => typeof n === 'string'))] : null;
         frame = native.preparedTurn({
+          egress: catalogue && { routeCloud: refusalInput.routeCloud, hybridUngranted: refusalInput.hybridUngranted, privateStripped: refusalInput.privateStripped,
+            privateTools: catalogue.filter((n) => isPrivateTool(n)), publicTools: catalogue.filter((n) => isPublicTool(n)) },
           providerRow, runtimeLimit: providerRow ? require('./chat-context.cjs').hostedLimit(provider) : null,
           startedAt: exchangeStartedAt, model, role: routedRole, auto: wantsAuto,
           routeSource: require('./system-one-router.cjs').routeSource({ wantsAuto, routeTarget, classification: classified, effectiveRole: routedRole }), effort, thinkingOff: fastThinkingOff, sampling: sampling.params,
@@ -1902,6 +1907,10 @@ function createChatHandler({
         try { text = JSON.stringify(frame); } catch { text = null; }
         if (native.reservedText(text)) { why = text === null ? 'refusal-input' : 'reserved-text'; frame = null; }
         else if (native.frameTooLarge(text)) { why = 'frame-size'; frame = null; }
+        // noevia-core#443: the execute bridge runs this turn's per-call rules itself (native.egressTurns, by its
+        // turn-fence token); a turn it could not note stays here. Another turn's record is never touched.
+        else if (!native.egressTurns.note(authn?.user?.id, chatId || spaceId || null, frame.chat?.turnFence ?? null,
+          frame.egress ? { provider, facts: frame.egress } : null)) { why = 'egress-turns'; frame = null; }
       }
       // The turn stays here after all: its journal is fed and finished here, as without the hand-off.
       if (!frame && diaryJournal) { journals.release(diaryJournal); diaryJournal = null; }
@@ -2097,12 +2106,14 @@ function createChatHandler({
           return choice?.message?.content;
         };
       prepared=await context.prepare({dir:chatWorkspace.dir,id:contextId,messages:wire,tools:activeTools,limit,limitSource,model,force:body.compactOnly===true,
-        onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),summarize:summarizeContext,assertActive:assertWorkspaceActive});
+        onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),summarize:summarizeContext,assertActive:assertWorkspaceActive,
+        unansweredNote:ABANDONED_TURN_NOTE});
       send({type:'context',...prepared.meter});
     } catch(error) {
       // noevia#2115: a gate refusal (queue full or timed out, engine down) says whether trying again may help.
       const gate=error?.name==='GateError';
-      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{})});res.end();return;
+      // #3603: a message too long for the model carries its code, so the client knows the turn was refused.
+      send({type:'error',text:gate?error.publicMessage:error.message,...(gate?{code:error.code,retryable:error.retryable}:{}),...(error?.code===context.MESSAGE_TOO_LONG_CODE?{code:error.code}:{})});res.end();return;
     }
     if(body.compactOnly){send({type:'done',model});res.end();return;}
     // #1475/#1477: the local engine's thinking cap for this effort, leaving the answer its room (thinking-budget.cjs).

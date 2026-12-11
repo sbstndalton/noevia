@@ -15,6 +15,7 @@ sensitivity-service = { path = "../../crates/sensitivity-service" }
 urlopen-probe = { path = "../../crates/urlopen-probe" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
 [dev-dependencies]
+test-ports = { path = "../../crates/test-ports" }
 tempfile = "3"
 serde_json = "1"
 sha2 = "0.10"

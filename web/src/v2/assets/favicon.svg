@@ -1,10 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Noevia">
-  <!-- Noevia mark (geometry mirrors src/v2/components/NoeviaMark.tsx). A favicon cannot read the
-       app's tokens, so the two theme accents are fixed here and switched by colour scheme. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" role="img" aria-label="noevia">
   <style>
-    .n { stroke: #1f1e1d; } .s { fill: #8a2a3b; }
-    @media (prefers-color-scheme: dark) { .n { stroke: #f2f0ea; } .s { fill: #d97a8b; } }
+    .ink { fill: #1f1e1b; } .accent { fill: #8a2a3b; }
+    @media (prefers-color-scheme: dark) { .ink { fill: #f0efec; } .accent { fill: #d97a8b; } }
   </style>
-  <path class="n" d="M4.75 19.25V5.75l12.5 13.5v-5.75" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path class="s" d="M17.25 2c.35 2.45 1.8 3.9 4.25 4.25c-2.45.35-3.9 1.8-4.25 4.25c-.35-2.45-1.8-3.9-4.25-4.25c2.45-.35 3.9-1.8 4.25-4.25Z"/>
+  <path class="ink" d="M2.00 14.24V7.20A5.20 5.20 0 0 1 7.20 2.00H14.24A2.27 2.27 0 0 1 14.24 6.55H12.00A5.45 5.45 0 0 0 6.55 12.00V14.24A2.27 2.27 0 0 1 2.00 14.24Z"/>
+  <path class="ink" d="M22.00 9.76V16.80A5.20 5.20 0 0 1 16.80 22.00H9.76A2.27 2.27 0 0 1 9.76 17.45H12.00A5.45 5.45 0 0 0 17.45 12.00V9.76A2.27 2.27 0 0 1 22.00 9.76Z"/>
+  <circle class="accent" cx="12" cy="12" r="2.70"/>
 </svg>

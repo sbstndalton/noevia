@@ -291,7 +291,7 @@ impl Engine {
     }
 
     /// http.cjs `fetchJson(base + path, { headers }, timeout)`, GET.
-    async fn fetch(&self, path: String, timeout: Duration) -> Read {
+    pub(crate) async fn fetch(&self, path: String, timeout: Duration) -> Read {
         match tokio::time::timeout(timeout, self.fetch_inner(&path)).await {
             Ok(Some(read)) => read,
             _ => Read::Rejected,
@@ -357,7 +357,9 @@ fn loaded_models(listing: &Value) -> Result<Vec<Value>, Fault> {
 }
 
 /// `Promise.all` over one batch, in order.
-async fn futures_join<F: std::future::Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
+pub(crate) async fn futures_join<F: std::future::Future>(
+    futures: impl Iterator<Item = F>,
+) -> Vec<F::Output> {
     let mut pinned: Vec<std::pin::Pin<Box<F>>> = futures.map(Box::pin).collect();
     let mut out: Vec<Option<F::Output>> = pinned.iter().map(|_| None).collect();
     std::future::poll_fn(|cx| {

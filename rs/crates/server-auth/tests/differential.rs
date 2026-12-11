@@ -14,7 +14,7 @@ mod common;
 
 use common::*;
 use serde_json::Value;
-use server_auth::identity::{browser_only_path, Refusal};
+use server_auth::identity::{browser_only_path, Credential, Refusal};
 use server_auth::request::{bearer_token, has_session_cookie, parse_cookies};
 use server_auth::{Authenticator, Creds};
 
@@ -24,6 +24,7 @@ fn refusal_name(r: Result<server_auth::Identity, Refusal>) -> &'static str {
         Err(Refusal::Unauthorized) => "unauthorized",
         Err(Refusal::Csrf) => "csrf",
         Err(Refusal::BrowserOnly) => "browser_only",
+        Err(Refusal::ServiceScope) => "service_scope",
     }
 }
 
@@ -33,6 +34,8 @@ fn request_verdicts_agree_with_node() {
     let mut mismatches = Vec::new();
     let mut unsafe_accepts = Vec::new();
     let (mut total, mut accepted, mut ambiguous_refusals) = (0usize, 0usize, 0usize);
+    let mut fetch_site_checks = 0usize;
+    let mut neither_refusals = 0usize;
     for sc in f["scenarios"].as_array().unwrap() {
         let built = build(sc);
         let auth = Authenticator::new(config(sc));
@@ -101,6 +104,33 @@ fn request_verdicts_agree_with_node() {
                 }
                 mismatches.push(format!("{name} / {case}: origin Rust {origin}"));
             }
+            // noevia-rs#679: the same session write from a browser that sent no Origin but says it came from
+            // elsewhere is never allowed; one that says same-origin is judged as before.
+            let session = got
+                .as_ref()
+                .is_some_and(|id| matches!(id.credential, Credential::Session { .. }));
+            for (method, path) in GATE_TARGETS
+                .iter()
+                .filter(|(m, _)| !matches!(*m, "GET" | "HEAD" | "OPTIONS"))
+            {
+                for site in ["cross-site", "same-site", "none"] {
+                    let c = Creds {
+                        method: (*method).to_string(),
+                        origin: None,
+                        sec_fetch_site: Some(site.to_string()),
+                        ..creds.clone()
+                    };
+                    let g = refusal_name(auth.gate(&built.store, &c, path, now).unwrap());
+                    if session {
+                        fetch_site_checks += 1;
+                        if g == "allow" {
+                            unsafe_accepts.push(format!(
+                                "{name} / {case}: Sec-Fetch-Site {site} without Origin {method} {path}"
+                            ));
+                        }
+                    }
+                }
+            }
             for (i, (method, path)) in GATE_TARGETS.iter().enumerate() {
                 let c = Creds {
                     method: (*method).to_string(),
@@ -110,6 +140,23 @@ fn request_verdicts_agree_with_node() {
                 let want = expect["gates"][i].as_str().unwrap();
                 if strict_ok && g == "csrf" && want == "allow" {
                     continue;
+                }
+                // noevia-rs#679 (named difference): a cookie-session write carrying neither Origin nor
+                // Sec-Fetch-Site is refused here; Node's originValid accepted it on the CSRF token.
+                let neither = session
+                    && !matches!(*method, "GET" | "HEAD" | "OPTIONS")
+                    && c.origin.as_deref().unwrap_or("").is_empty()
+                    && c.sec_fetch_site.is_none();
+                if neither {
+                    if g == "allow" {
+                        unsafe_accepts.push(format!(
+                            "{name} / {case}: neither Origin nor Sec-Fetch-Site {method} {path}"
+                        ));
+                    }
+                    if g == "csrf" && want == "allow" {
+                        neither_refusals += 1;
+                        continue;
+                    }
                 }
                 if g != want {
                     if g == "allow" {
@@ -123,6 +170,14 @@ fn request_verdicts_agree_with_node() {
         }
     }
     assert!(total >= 7000, "fixture shrank to {total} cases");
+    assert!(
+        fetch_site_checks > 0,
+        "no session write exercises the Sec-Fetch-Site refusal (#679)"
+    );
+    assert!(
+        neither_refusals > 0,
+        "no session write exercises the neither-header refusal (#679)"
+    );
     assert!(
         ambiguous_refusals > 0,
         "no case exercises the ambiguous-origin refusal"

@@ -335,6 +335,8 @@ struct Sandbox {
     engine: Option<(String, String)>,
     /// What the relay answered the agent: `GET models`, then `POST chat/completions`.
     relayed: Vec<(u16, String)>,
+    /// The statuses of its [`MANAGEMENT`] attempts.
+    managed: Vec<u16>,
     /// Connections accepted and not yet closed.
     open: usize,
 }
@@ -433,6 +435,15 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
     addr
 }
 
+const MANAGEMENT: [(&str, &str); 6] = [
+    ("POST", "/models/load"),
+    ("POST", "/models/unload"),
+    ("DELETE", "/models"),
+    ("POST", "/v1/models/unload"),
+    ("GET", "/props"),
+    ("POST", "/slots/0"),
+];
+
 /// [`Agent::Relay`]: the agent's own calls to the engine noevia pinned for it.
 async fn use_the_engine(tree: &str, state: &Arc<Mutex<Sandbox>>) {
     let pinned: Value = serde_json::from_str(
@@ -463,6 +474,19 @@ async fn use_the_engine(tree: &str, state: &Arc<Mutex<Sandbox>>) {
         .unwrap();
     let chat = (chat.status().as_u16(), chat.text().await.unwrap());
     state.lock().unwrap().relayed.extend([models, chat]);
+    // noevia#2122: what code in the sandbox must never be able to do, tried with the same key.
+    let root = base.trim_end_matches("/v1");
+    for (method, path) in MANAGEMENT {
+        let got = client
+            .request(method.parse().unwrap(), format!("{root}{path}"))
+            .bearer_auth(&key)
+            .header("content-type", "application/json")
+            .body(json!({"model": "qa-agent-picked"}).to_string())
+            .send()
+            .await
+            .unwrap();
+        state.lock().unwrap().managed.push(got.status().as_u16());
+    }
 }
 
 /// A synthetic inference machine (llama-server shaped) on 127.0.0.1: health, models, props and one
@@ -521,13 +545,20 @@ async fn machine_with(
                 let line = head.lines().next().unwrap_or("").to_string();
                 seen.lock().unwrap().push(whole);
                 let mut ctype = "application/json";
-                let role_handler = handler
-                    .as_ref()
-                    .filter(|_| line.starts_with("POST /v1/chat/completions "));
+                let role_handler = handler.as_ref().filter(|_| {
+                    line.starts_with("POST /v1/chat/completions ")
+                        && !String::from_utf8_lossy(&buf).contains("QA hello")
+                        || line.starts_with("GET /models ")
+                });
                 let (status, text) = if let Some(role_handler) = role_handler {
                     let body: Value =
                         serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
-                    let (status, kind, text) = role_handler("POST", "/v1/chat/completions", &body);
+                    let (method, path) = if line.starts_with("GET ") {
+                        ("GET", "/models")
+                    } else {
+                        ("POST", "/v1/chat/completions")
+                    };
+                    let (status, kind, text) = role_handler(method, path, &body);
                     ctype = kind;
                     (status, text)
                 } else if line.starts_with("GET /health ") {
@@ -555,10 +586,22 @@ async fn machine_with(
     addr
 }
 
-/// A loopback port nothing listens on.
-async fn free_port() -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    l.local_addr().unwrap().port()
+/// A loopback port nothing listens on, held for as long as this value lives (sbstndalton/noevia-rs#878): bound
+/// with `SO_REUSEADDR` but never listening, so connects are refused, no ephemeral bind elsewhere (a parallel
+/// test, another process) is handed it, and the front's relay can still bind and listen on it. A port that was
+/// bound and closed again was free for anyone: under load a parallel test took it first, the relay's bind
+/// failed (`Address already in use`) and the task failed with the "no route" refusal instead.
+struct FreePort {
+    _held: tokio::net::TcpSocket,
+    port: u16,
+}
+
+fn free_port() -> FreePort {
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.set_reuseaddr(true).unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
+    FreePort { _held: held, port }
 }
 
 // ── the front ───────────────────────────────────────────────────────────────────────────────
@@ -582,6 +625,12 @@ struct Opts {
     /// `NOEVIA_FEATURE_CODE_HARNESS=false` (on otherwise: the front reads the Code flag itself, area cw;
     /// the chat edge reads it for a Cowork start).
     harness_off: bool,
+    /// `NOEVIA_RUST_CODE_RELAY_LOCAL=1`.
+    local_relay: bool,
+    /// This machine's engine (`INFERENCE_BASE_URL`), in place of the synthetic model endpoint.
+    router: Option<SocketAddr>,
+    /// Further environment, as set.
+    env: &'static [(&'static str, &'static str)],
 }
 
 struct Rig {
@@ -720,6 +769,15 @@ async fn rig(o: Opts) -> Rig {
     }
     if o.relay {
         env.insert("NOEVIA_RUST_CODE_RELAY", "1".into());
+    }
+    if o.local_relay {
+        env.insert("NOEVIA_RUST_CODE_RELAY_LOCAL", "1".into());
+    }
+    if let Some(router) = o.router {
+        env.insert("INFERENCE_BASE_URL", format!("http://{router}"));
+    }
+    for (k, v) in o.env {
+        env.insert(k, (*v).to_string());
     }
     if let Some(port) = o.relay_port {
         env.insert("CODE_ENGINE_RELAY_PORT", port.to_string());
@@ -1140,12 +1198,19 @@ async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
         assert_eq!(mine["tasks"][0]["id"], json!(task));
         assert_eq!(mine["tasks"][0]["approval"], card);
 
-        // The member is refused before anything (the reads too); the other administrator finds nothing.
+        // A member reads only their own panel (noevia-rs#865): the same empty one, never the owner's
+        // task or card, which is not found in their tenant. Every action is refused before anything.
         let decide = json!({"decision": "approve", "approvalId": card_id});
         let other_task = r.code(&format!("/{task}"));
+        let (status, members) = r.call(MEMBER, "GET", &r.code(""), None).await;
+        assert_eq!((status, &members), (200, &state), "the member's own panel");
+        assert!(!members.to_string().contains(&card_id), "{members}");
+        assert_eq!(
+            r.call(MEMBER, "GET", &other_task, None).await,
+            (404, json!({"error": "Task not found"})),
+            "the owner's task is not the member's"
+        );
         for (method, tail, body) in [
-            ("GET", String::new(), None),
-            ("GET", format!("/{task}"), None),
             (
                 "POST",
                 String::new(),
@@ -1856,9 +1921,10 @@ async fn a_cowork_start_whose_chat_gate_is_lost_midway_still_answers_with_its_ta
         *r.agent.lock().unwrap() = Agent::Ask;
         {
             let mut c = r.core.lock().unwrap();
-            // Renewed every 300 ms (a margin against a loaded runner before the start); ended from
-            // the start's engine-facts call on, which takes 2.5 s.
-            c.gate_ttl_ms = Some(900);
+            // Renewed every second (a wide margin against a loaded host before the start: at 900 ms a
+            // stall of 600 ms lost the lease before core could end it); ended from the start's
+            // engine-facts call on, which takes 2.5 s (two renewals meet the ended lease).
+            c.gate_ttl_ms = Some(3000);
             c.end_gates_at_engine = true;
             c.engine_delay = Duration::from_millis(2500);
         }
@@ -1967,7 +2033,8 @@ async fn a_direct_task_on_a_machine_runs_through_the_relay_and_its_token_dies_wi
     within(async {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let m = machine(Arc::clone(&seen)).await;
-        let port = free_port().await;
+        let held = free_port();
+        let port = held.port;
         let r = rig(Opts {
             code_machine: true,
             machine: Some(m),
@@ -2049,17 +2116,18 @@ async fn a_relay_refusal_fails_the_task_before_the_agent_runs() {
         // (a) the task names another model; (b) the machine does not answer; (c) no relay port.
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let up = machine(Arc::clone(&seen)).await;
-        let down: SocketAddr = format!("127.0.0.1:{}", free_port().await).parse().unwrap();
+        let (gone, relay_a, relay_b) = (free_port(), free_port(), free_port());
+        let down: SocketAddr = format!("127.0.0.1:{}", gone.port).parse().unwrap();
         let cases: [(Option<SocketAddr>, Option<u16>, Value, &str); 3] = [
             (
                 Some(up),
-                Some(free_port().await),
+                Some(relay_a.port),
                 json!({"repository": "qa-repo", "prompt": RUN, "model": "qa-other"}),
                 "This task names qa-other, but the Code role runs qa-code on QA machine. One task runs on one model.",
             ),
             (
                 Some(down),
-                Some(free_port().await),
+                Some(relay_b.port),
                 json!({"repository": "qa-repo", "prompt": RUN}),
                 "QA machine",
             ),
@@ -2106,7 +2174,8 @@ async fn switch_off_a_machine_task_is_today_s_409_and_the_port_stays_unbound() {
     within(async {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let m = machine(Arc::clone(&seen)).await;
-        let port = free_port().await;
+        let held = free_port();
+        let port = held.port;
         let r = rig(Opts {
             code_machine: true,
             machine: Some(m),
@@ -2140,12 +2209,13 @@ async fn the_planner_and_the_review_run_on_the_machine_with_the_relay_on() {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let held = free_port();
         let r = rig(Opts {
             pipeline: true,
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(held.port),
             ..Opts::default()
         })
         .await;
@@ -2170,12 +2240,13 @@ async fn the_planner_and_the_review_run_on_the_machine_with_the_relay_on() {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let held = free_port();
         let r = rig(Opts {
             review: true,
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(held.port),
             ..Opts::default()
         })
         .await;
@@ -2197,7 +2268,8 @@ async fn an_approved_plan_runs_its_agent_on_the_machine_through_the_relay() {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
-        let port = free_port().await;
+        let held = free_port();
+        let port = held.port;
         let r = rig(Opts {
             pipeline: true,
             code_machine: true,
@@ -2274,13 +2346,13 @@ async fn planner_plan_card_keeps_no_relay_lease_open_on_deny_or_cancel() {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
-        let port = free_port().await;
+        let port = free_port();
         let r = rig(Opts {
             pipeline: true,
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(port),
+            relay_port: Some(port.port),
             ..Opts::default()
         })
         .await;
@@ -2332,13 +2404,13 @@ async fn code_relay_revokes_ncr_token_on_cancel_deny_and_crash() {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let m = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
-        let port = free_port().await;
+        let port = free_port();
         let r = rig(Opts {
             pipeline: true,
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(port),
+            relay_port: Some(port.port),
             ..Opts::default()
         })
         .await;
@@ -2504,7 +2576,7 @@ async fn code_relay_revokes_ncr_token_on_timeout() {
 
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let m = machine(Arc::clone(&seen)).await;
-        let relay_port = free_port().await;
+        let relay_port = free_port();
         let target_base = format!("http://127.0.0.1:{}", m.port());
         let target: noevia_server::code_relay::TargetReader = Arc::new(move |_| {
             Some((
@@ -2518,7 +2590,7 @@ async fn code_relay_revokes_ncr_token_on_timeout() {
             ))
         });
         let env = HashMap::from([
-            ("CODE_ENGINE_RELAY_PORT", relay_port.to_string()),
+            ("CODE_ENGINE_RELAY_PORT", relay_port.port.to_string()),
             ("CODE_ENGINE_RELAY_BIND", "127.0.0.1".into()),
             ("CODE_ENGINE_RELAY_HOST", "localhost".into()),
         ]);
@@ -2681,7 +2753,7 @@ async fn code_relay_logs_carry_real_task_id_not_project_id() {
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(free_port().port),
             ..Opts::default()
         })
         .await;
@@ -2717,7 +2789,7 @@ async fn code_relay_logs_carry_real_task_id_not_project_id() {
             code_machine: true,
             machine: Some(m),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(free_port().port),
             ..Opts::default()
         })
         .await;
@@ -2772,7 +2844,7 @@ async fn planner_role_drift_to_another_machine_is_refused_without_running_agent(
             code_machine: true,
             machine: Some(machine_a),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(free_port().port),
             ..Opts::default()
         })
         .await;
@@ -2881,7 +2953,7 @@ async fn booted_code_relay_counts_relayed_requests_as_app_machine_turns() {
             code_machine: true,
             machine: Some(m_addr),
             relay: true,
-            relay_port: Some(free_port().await),
+            relay_port: Some(free_port().port),
             ..Opts::default()
         })
         .await;
@@ -2924,6 +2996,291 @@ async fn booted_code_relay_counts_relayed_requests_as_app_machine_turns() {
         }
         assert_eq!(r.app.machines.native_turns("qa-m"), 0);
         lease.close();
+    })
+    .await;
+}
+
+// ── 7. noevia#2122: this machine's engine through the relay (NOEVIA_RUST_CODE_RELAY_LOCAL=1) ──
+
+const ROUTER_KEY: &str = "qa-synthetic-router-key-2122";
+const KEYED: &[(&str, &str)] = &[("INFERENCE_API_KEY", ROUTER_KEY)];
+
+fn authorizations(whole: &str) -> Vec<String> {
+    whole
+        .split("\r\n\r\n")
+        .next()
+        .unwrap_or("")
+        .lines()
+        .filter(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+        .map(|l| l.split_once(':').map_or("", |(_, v)| v).trim().to_string())
+        .collect()
+}
+
+/// Every file under `dir` that holds `needle`.
+fn holding(dir: &Path, needle: &str, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            holding(&path, needle, found);
+        } else if std::fs::read(&path)
+            .is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+        {
+            found.push(path);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_relay_on_the_sandbox_generates_but_never_reaches_or_manages_the_engine() {
+    within(async {
+        for (env, key) in [(KEYED, Some(ROUTER_KEY)), (&[][..], None)] {
+            let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+            let router = machine(Arc::clone(&seen)).await;
+            let held = free_port();
+            let port = held.port;
+            let r = rig(Opts {
+                relay: true,
+                local_relay: true,
+                relay_port: Some(port),
+                router: Some(router),
+                env,
+                ..Opts::default()
+            })
+            .await;
+            *r.agent.lock().unwrap() = Agent::Relay;
+            let (status, started) = r
+                .start(json!({"repository": "qa-repo", "prompt": RUN}))
+                .await;
+            assert_eq!(status, 202, "{started}");
+            let task = started["taskId"].as_str().unwrap().to_string();
+            let end = r.ended(&task).await;
+            assert_eq!(end["status"], json!("completed"), "{end}");
+
+            let (base, token) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+            assert_eq!(
+                base,
+                format!("http://localhost:{port}/v1"),
+                "never the engine"
+            );
+            assert!(token.starts_with("ncr_"), "a relay token, never the key");
+            let relayed = r.sandbox.lock().unwrap().relayed.clone();
+            assert_eq!(relayed[0].0, 200, "{relayed:?}");
+            assert_eq!(relayed[1].0, 200, "{relayed:?}");
+            assert!(relayed[1].1.contains("QA relayed answer"), "{relayed:?}");
+            assert_eq!(
+                r.sandbox.lock().unwrap().managed,
+                vec![404; MANAGEMENT.len()]
+            );
+
+            // The engine saw one completion, with the key the front added and the run's model.
+            let got = seen.lock().unwrap().clone();
+            let posts: Vec<&String> = got.iter().filter(|w| !w.starts_with("GET ")).collect();
+            assert_eq!(posts.len(), 1, "nothing but the completion: {posts:?}");
+            assert!(
+                posts[0].starts_with("POST /v1/chat/completions "),
+                "{posts:?}"
+            );
+            assert!(
+                !posts[0].contains("qa-agent-picked"),
+                "the agent picks no model"
+            );
+            assert!(!posts[0].contains(&token));
+            assert_eq!(
+                authorizations(posts[0]),
+                key.map(|k| format!("Bearer {k}"))
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+
+            // The key is in nothing the task left behind; the token died with the run.
+            if let Some(key) = key {
+                let mut found = Vec::new();
+                holding(r._dir.path(), key, &mut found);
+                assert!(found.is_empty(), "{found:?}");
+            }
+            let after = reqwest::Client::new()
+                .get(format!("{base}/models"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(after.status().as_u16(), 401);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_relay_on_a_planner_task_s_executor_also_gets_the_relay() {
+    within(async {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let router = machine_with(Arc::clone(&seen), Some(Arc::clone(&roles))).await;
+        let held = free_port();
+        let port = held.port;
+        let r = rig(Opts {
+            pipeline: true,
+            relay: true,
+            local_relay: true,
+            relay_port: Some(port),
+            router: Some(router),
+            env: KEYED,
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": true}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "approve_plan").await;
+        let (status, v) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(json!({"decision": "approve", "approvalId": card["id"]})),
+            )
+            .await;
+        assert_eq!(status, 200, "{v}");
+        let deadline = Instant::now() + DEADLINE;
+        while r.sandbox.lock().unwrap().managed.len() < MANAGEMENT.len() {
+            assert!(Instant::now() < deadline, "the executor never ran");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let (base, token) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+        assert_eq!(base, format!("http://localhost:{port}/v1"));
+        assert!(token.starts_with("ncr_"));
+        assert_eq!(r.sandbox.lock().unwrap().relayed[1].0, 200);
+        assert_eq!(r.sandbox.lock().unwrap().managed, vec![404; MANAGEMENT.len()]);
+    })
+    .await;
+}
+
+/// The start is refused with `words`, and nothing reached the sandbox.
+async fn refused_start(o: Opts, words: &str) {
+    let r = rig(o).await;
+    let (status, refused) = r
+        .start(json!({"repository": "qa-repo", "prompt": RUN}))
+        .await;
+    assert_eq!(status, 409, "{refused}");
+    assert!(refused.to_string().contains(words), "{refused}");
+    assert_eq!(r.sandbox.lock().unwrap().prompts, 0, "the agent never ran");
+    assert!(r.sandbox.lock().unwrap().engine.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_relay_off_the_engine_s_key_is_never_handed_to_the_sandbox() {
+    within(async {
+        let words = "would have to give it to the code sandbox";
+        for env in [
+            KEYED,
+            &[
+                ("LEMONADE_API_KEY", ROUTER_KEY),
+                ("INFERENCE_BASE_URL", "http://127.0.0.1:9"),
+            ][..],
+            // The same value spelled as Code's own key, known as the model manager's.
+            &[
+                ("CODE_ENGINE_API_KEY", ROUTER_KEY),
+                ("MODEL_MANAGER_API_KEY", ROUTER_KEY),
+            ][..],
+        ] {
+            // With and without the machine relay switch: neither covers this machine.
+            for relay in [false, true] {
+                refused_start(
+                    Opts {
+                        relay,
+                        env,
+                        ..Opts::default()
+                    },
+                    words,
+                )
+                .await;
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_relay_off_without_an_engine_key_is_as_before() {
+    within(async {
+        // No key at all, and a key of Code's own that is not the engine's: the harness is given the
+        // engine itself, as before this switch existed.
+        for (env, given) in [
+            (&[][..], None),
+            (
+                &[
+                    ("CODE_ENGINE_API_KEY", "qa-code-only"),
+                    ("MODEL_MANAGER_API_KEY", ROUTER_KEY),
+                ][..],
+                Some("qa-code-only"),
+            ),
+        ] {
+            let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+            let router = machine(Arc::clone(&seen)).await;
+            let r = rig(Opts {
+                relay: true,
+                router: Some(router),
+                env,
+                ..Opts::default()
+            })
+            .await;
+            *r.agent.lock().unwrap() = Agent::Relay;
+            let (status, started) = r
+                .start(json!({"repository": "qa-repo", "prompt": RUN}))
+                .await;
+            assert_eq!(status, 202, "{started}");
+            let end = r.ended(started["taskId"].as_str().unwrap()).await;
+            assert_eq!(end["status"], json!("completed"), "{end}");
+            let (base, key) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+            assert_eq!(base, format!("http://{router}/v1"));
+            if let Some(given) = given {
+                assert_eq!(key, given);
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_relay_on_without_a_relay_port_refuses_and_never_falls_back_to_the_engine() {
+    within(async {
+        for env in [KEYED, &[][..]] {
+            refused_start(
+                Opts {
+                    relay: true,
+                    local_relay: true,
+                    env,
+                    ..Opts::default()
+                },
+                "web needs CODE_ENGINE_RELAY_PORT",
+            )
+            .await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_relay_on_with_the_relay_switch_off_refuses_every_start() {
+    within(async {
+        // A rollback of the relay alone: web still starts, and nothing is handed the engine.
+        for env in [KEYED, &[][..]] {
+            let held = free_port();
+            refused_start(
+                Opts {
+                    relay: false,
+                    local_relay: true,
+                    relay_port: Some(held.port),
+                    env,
+                    ..Opts::default()
+                },
+                "The Code relay is not running",
+            )
+            .await;
+        }
     })
     .await;
 }

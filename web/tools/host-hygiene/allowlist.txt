@@ -1,0 +1,22 @@
+# path-glob  rule-id  reason (all three required). Prefer an inline marker on the line;
+# use this file only for files that cannot carry comments (json, lock files).
+# rules that can be listed: private-ipv4 cgnat-tailnet link-local-ula local-hostname home-path
+qa/v2-s1-ui.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+qa/v2-s3a-ai-providers.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+qa/v2-s3b-providers-manage.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+qa/v2-stub-server.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+src/v2/lib/machines-view.ts private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-ai-models-paste.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-ai-pane-s3c.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-ai-pane-s4.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-ai-pane-s5.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-device.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-get-in.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-host-label-leaks.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-models-connections.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-providers-member-315.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-s1-ui-fixes.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-s3a-ai-providers.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-s3b-providers-manage.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-s3c-providers-277.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up
+tests/client/v2-small-fixes-g14.test.cjs private-ipv4 synthetic fixture value kept as-is by the host-name clean-up

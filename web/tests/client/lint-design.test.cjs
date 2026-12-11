@@ -122,11 +122,11 @@ test('border-radius reads a --radius-* token; 0, 50%, 999px and inherit are the 
   assert.deepEqual(rules('/* design-lint: allow radius-token — a deliberate case */\n.x { border-radius: 3px; }'), []);
 });
 
-test('every component stylesheet in src/ keeps its corners on the shape tokens', () => {
+test('every stylesheet in src/ keeps its corners on the shape tokens', () => {
   const fs = require('node:fs'), path = require('node:path');
   const dir = path.join(__dirname, '../../src');
   const css = fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.css'));
-  assert.ok(css.includes(path.join('styles', 'space-tiers.css')) && css.includes(path.join('styles', 'phone.css')), 'scans the tier and phone sheets');
+  assert.ok(css.length > 0 && css.some((f) => f.endsWith('tokens.css')), 'scans the v2 sheets');
   const findings = css.flatMap((f) => lint(fs.readFileSync(path.join(dir, f), 'utf8'), f)).filter((f) => f.rule === 'radius-token');
   assert.deepEqual(findings.map((f) => `${f.file}:${f.line} ${f.message}`), []);
 });
