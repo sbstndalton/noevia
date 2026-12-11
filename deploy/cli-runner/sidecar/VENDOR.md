@@ -38,3 +38,9 @@ and have the security reviewer read the diff.
 - `.github/CODEOWNERS` makes a reviewer own `vendor/`, `VENDOR.sha256` and the guard;
 - no telemetry or update check: no `fetch(`, `XMLHttpRequest`, `http.request`, `https.request`, `net.connect`,
   `dns.` or `checkForUpdate` in non-generated vendored code.
+
+## Our own glue (not vendored): `src/`, `test/`
+- `src/turn-claude.mjs`: one Claude turn through the official Claude Agent SDK (npm `@anthropic-ai/claude-agent-sdk`, exact version, integrity-pinned in `package-lock.json`, installed with `npm ci --ignore-scripts`; the unmodified Claude Code binary comes from the SDK's own platform package). The CLI's environment is a fixed list built in `turnEnv` (nothing inherited, no API key), every built-in tool is off, settings files are not read, only the one per-turn read-only MCP config file is used (passed by path with `--mcp-config`; the token is in that 0600 file, never in argv or environment), telemetry and update checks are off, no session is written. Events out are text, tool names and counts; CLI error text is replaced by fixed sentences.
+- `src/server.mjs`: the local API on a unix socket in the account's own directory (0600): `GET /health`, `GET /login/status` (passive `claude auth status`), `POST /turn` (NDJSON), `POST /turn/cancel`. One turn at a time; the token file is deleted when the turn ends.
+- `test/`: a stub CLI that records argv, the whole environment, the MCP config and every stdin line (L8's wire-level canary). Run: `npm ci --ignore-scripts && node --test "test/*.test.mjs"`.
+- Not here yet: the runner starting this process per account under that account's uid with read-only rootfs and the egress allowlist (slice 1b), login (`claude auth login` stays with the runner's terminal flow), the Rust server's client for this API, per-turn brain/Diary stripping on the Rust side (the canary asserts what reaches the CLI, not what the Rust side sends).
