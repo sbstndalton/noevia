@@ -1,0 +1,26 @@
+{
+  "description": "Only card format 1 exists.",
+  "spec": {
+    "v": 2,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_version",
+    "path": "spec.v"
+  }
+}

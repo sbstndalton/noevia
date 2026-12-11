@@ -34,8 +34,9 @@ def touch_with_flock(root):
 
 
 def workflow_seed(root):
-    workflow = (ROOT / ".github/workflows/stats.yml").read_text()
-    block = workflow.split("- name: Replay against Node directly (reference data dir)", 1)[1]
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    job = workflow.split("\n  stats-native:\n", 1)[1].split("\n  storage-reads-native:\n", 1)[0]
+    block = job.split("- name: Replay against Node directly (reference data dir)", 1)[1]
     prefix = block.split("run: |", 1)[1].split("target/debug/replay run", 1)[0]
     env = dict(os.environ, RUNNER_TEMP=str(root))
     subprocess.run(["bash", "-euc", prefix], cwd=ROOT, env=env, check=True)

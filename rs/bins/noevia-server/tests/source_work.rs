@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "support/native_catalogue.rs"]
+mod native_catalogue;
+
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-source-jobs-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
@@ -89,6 +92,8 @@ async fn front_unlocked() -> Front {
     env.insert("PUBLIC_ORIGIN", ORIGIN.into());
     env.insert("NOEVIA_START_ID", START.into());
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // The toolbox catalogue an upload or sync takes (project_catalogue.rs, noevia-rs#690).
+    native_catalogue::install(&app, &data, &["core"], &[], &["core"]);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
@@ -859,4 +864,131 @@ async fn a_wedged_document_service_neither_blocks_text_uploads_nor_holds_the_slo
     std::env::remove_var("DOCLING_BASE_URL");
     std::env::remove_var("DOCLING_LIVENESS_SECONDS");
     std::env::remove_var("DOCLING_LIVENESS_MISSES");
+}
+
+/// sbstndalton/noevia-web#356: a file attached to a free chat's composer, on an account without browsable
+/// storage, is kept in noevia alone. Taking it off before the message is sent must delete it (the chip's
+/// X) with no storage call, while nothing else in the same refusal path is loosened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pending_chat_attachment_without_storage_can_be_removed_and_nothing_else_is_loosened() {
+    let f = front().await;
+    let h = headers(&f);
+    let udir = f.data.join("users").join(&f.user);
+    let chat = "cowork-chat-context-qa-c1";
+    let diary = "cowork-chat-context-diary-qa";
+    std::fs::write(
+        udir.join("projects.json"),
+        format!(
+            r#"{{"projects":[{{"id":"{chat}","name":"Chat attachments qa-c1","files":[],"chats":[]}},{{"id":"{diary}","name":"Diary","files":[],"chats":[]}},{{"id":"p 1","name":"Synthetic","files":[],"chats":[]}}]}}"#
+        ),
+    )
+    .unwrap();
+    let enc = |id: &str| id.replace(' ', "%20");
+    for id in [chat, diary, "p 1"] {
+        let (status, body) = call(
+            f.addr,
+            "POST",
+            &format!("/api/projects/{}/upload", enc(id)),
+            &h,
+            UPLOAD,
+        )
+        .await;
+        assert_eq!(status, 200, "{id}: {body}");
+    }
+    let listed = |id: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(udir.join("projects.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let uploads_of = |id: &str| -> usize {
+        use sha2::Digest;
+        let hash: String = sha2::Sha256::digest(id.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        std::fs::read_dir(udir.join("project-uploads").join(hash))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    };
+    assert_eq!(listed(chat), vec!["notes.txt"]);
+    assert_eq!(uploads_of(chat), 1);
+    let del = |id: &str, path: &str| {
+        (
+            format!("/api/projects/{}/files", enc(id)),
+            format!(r#"{{"path":"{path}"}}"#),
+        )
+    };
+    const NOT_OWNED: &str = r#"{"error":"That file is not in any folder attached to this project, so it cannot be deleted from here."}"#;
+    // Still refused: an ordinary project's file (no storage here), the Diary's attachments project,
+    // a name the chat does not hold, a path, and a project that is not this account's.
+    for (id, path, want) in [
+        ("p 1", "notes.txt", NOT_OWNED),
+        (diary, "notes.txt", NOT_OWNED),
+        (chat, "other.txt", NOT_OWNED),
+        (chat, "../notes.txt", NOT_OWNED),
+        (chat, "sub/notes.txt", NOT_OWNED),
+        (chat, "", r#"{"error":"a path is required"}"#),
+        (
+            "cowork-chat-context-someone-elses",
+            "notes.txt",
+            r#"{"error":"no such project"}"#,
+        ),
+    ] {
+        let (p, b) = del(id, path);
+        let (status, body) = call(f.addr, "DELETE", &p, &h, &b).await;
+        assert_eq!(
+            status,
+            if want == NOT_OWNED || want.contains("path is") {
+                400
+            } else {
+                404
+            },
+            "{id} {path}: {body}"
+        );
+        assert_eq!(body, want, "{id} {path}");
+    }
+    assert_eq!(listed("p 1"), vec!["notes.txt"]);
+    assert_eq!(listed(diary), vec!["notes.txt"]);
+    assert_eq!(
+        listed(chat),
+        vec!["notes.txt"],
+        "nothing was removed by a refusal"
+    );
+    // Signed out: the gate answers.
+    let (p, b) = del(chat, "notes.txt");
+    let (status, _) = call(f.addr, "DELETE", &p, &[("origin", ORIGIN)], &b).await;
+    assert_eq!(status, 401);
+    // The chip's X: the chat's own pending file goes, its stored copy with it, and RAG is told.
+    let (p, b) = del(chat, "notes.txt");
+    let (status, body) = call(f.addr, "DELETE", &p, &h, &b).await;
+    assert_eq!(
+        (status, body.as_str()),
+        (200, r#"{"ok":true,"path":"notes.txt"}"#)
+    );
+    assert!(listed(chat).is_empty());
+    assert_eq!(uploads_of(chat), 0, "its stored original is pruned");
+    assert_eq!(
+        listed("p 1"),
+        vec!["notes.txt"],
+        "another project is untouched"
+    );
+    assert_eq!(uploads_of("p 1"), 1);
+    let jobs = server_projects::outbox::jobs(&udir).unwrap();
+    assert!(jobs.iter().any(|j| j.kind == "unindex"
+        && j.project == chat
+        && j.file.as_deref() == Some("notes.txt")));
+    // Taken twice (a second tab, a retry): the file is gone, so nothing owns it any more.
+    let (p, b) = del(chat, "notes.txt");
+    let (status, body) = call(f.addr, "DELETE", &p, &h, &b).await;
+    assert_eq!((status, body.as_str()), (400, NOT_OWNED));
 }

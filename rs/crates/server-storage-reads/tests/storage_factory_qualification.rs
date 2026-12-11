@@ -108,32 +108,37 @@ fn fixed_view_absent_property_contract_controls() -> Result<(), String> {
 }
 
 #[test]
-fn native_js_foreign_authentication_contract_controls() -> Result<(), String> {
-    let auth = json!({"error":{"name":"Error","code":null,"reason":null,"message":"Unsupported state or unable to authenticate data"}});
-    topology::assert_js_gcm_auth_failure(&auth)?;
+fn foreign_open_refusal_contract_controls() -> Result<(), String> {
+    // sbstndalton/noevia-rs#279: the module's fixed refusal, never the retired JS GCM text.
+    let refused = json!({"error":{"name":"Error","code":"secret_envelope_failed","reason":"unopenable","message":"credential could not be opened"}});
+    topology::assert_foreign_open_refused(&refused)?;
     for invalid in [
         json!(null),
         json!(false),
         json!("error"),
         json!([]),
         json!({"error":null}),
-        json!({"error":"Unsupported state or unable to authenticate data"}),
+        json!({"error":"credential could not be opened"}),
         json!({"error":{}}),
         json!({"plain":"synthetic-secret","keyUsed":"current"}),
-        json!({"error":{"name":"Error","code":null,"reason":null,"message":"unknown operational crypto fault"}}),
-        json!({"error":{"name":7,"code":null,"reason":null,"message":"Unsupported state or unable to authenticate data"}}),
-        json!({"error":{"name":"Error","code":"ERR_OSSL_EVP_BAD_DECRYPT","reason":null,"message":"Unsupported state or unable to authenticate data"}}),
-        json!({"error":{"name":"Error","code":null,"reason":"secret_envelope_failed","message":"Unsupported state or unable to authenticate data"}}),
-        json!({"error":{"name":"Error","code":null,"reason":null,"message":"Unsupported state or unable to authenticate data"},"plain":"synthetic-secret"}),
+        // The retired JS path's answer.
+        json!({"error":{"name":"Error","code":null,"reason":null,"message":"Unsupported state or unable to authenticate data"}}),
+        json!({"error":{"name":"Error","code":"secret_envelope_failed","reason":"unopenable","message":"unknown operational crypto fault"}}),
+        json!({"error":{"name":7,"code":"secret_envelope_failed","reason":"unopenable","message":"credential could not be opened"}}),
+        json!({"error":{"name":"Error","code":"ERR_OSSL_EVP_BAD_DECRYPT","reason":"unopenable","message":"credential could not be opened"}}),
+        // A module fault is not a refusal of the value.
+        json!({"error":{"name":"Error","code":"secret_envelope_failed","reason":"trap","message":"credential could not be opened"}}),
+        json!({"error":{"name":"Error","code":"secret_envelope_failed","reason":"bound","message":"credential is bound to an account"}}),
+        json!({"error":{"name":"Error","code":"secret_envelope_failed","reason":"unopenable","message":"credential could not be opened"},"plain":"synthetic-secret"}),
     ] {
-        assert!(topology::assert_js_gcm_auth_failure(&invalid).is_err());
+        assert!(topology::assert_foreign_open_refused(&invalid).is_err());
     }
-    let mut wrong_message_type = auth;
+    let mut wrong_message_type = refused;
     *wrong_message_type
         .get_mut("error")
         .and_then(|v| v.get_mut("message"))
         .ok_or("error message")? = json!(true);
-    assert!(topology::assert_js_gcm_auth_failure(&wrong_message_type).is_err());
+    assert!(topology::assert_foreign_open_refused(&wrong_message_type).is_err());
     Ok(())
 }
 

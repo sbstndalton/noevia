@@ -223,3 +223,32 @@ fn refusals_auth_redirects_and_traversal_never_reach_or_follow() {
     let e = writes::create_folder(&conn(dead_port, "pw"), "x", &mut t).unwrap_err();
     assert_eq!((e.status, e.code), (502, Some("unreachable")));
 }
+
+#[test]
+fn write_file_infers_textual_content_type_from_extension() {
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipped: the owned child runs only on Linux");
+        return;
+    }
+    let (port, dav) = server();
+    let c = conn(port, "pw");
+    let cancelled = AtomicBool::new(false);
+    let mut t = ChildTransport::new(child(), &[], &cancelled);
+
+    let cases = [
+        ("note.md", "text/markdown; charset=utf-8"),
+        ("note.txt", "text/plain; charset=utf-8"),
+        ("data.json", "application/json"),
+        ("table.csv", "text/csv; charset=utf-8"),
+        ("cfg.yml", "application/yaml"),
+        ("cfg.yaml", "application/yaml"),
+        ("page.html", "text/html; charset=utf-8"),
+        ("page.htm", "text/html; charset=utf-8"),
+        ("blob.bin", "application/octet-stream"),
+    ];
+    for (name, expected_ct) in cases {
+        writes::write_file(&c, name, b"hello", &Condition::None, &mut t).unwrap();
+        let got = dav.lock().unwrap().content_types.get(name).cloned();
+        assert_eq!(got.as_deref(), Some(expected_ct), "for {name}");
+    }
+}

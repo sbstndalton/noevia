@@ -22,6 +22,15 @@ const PAGES: &str = r#"{"total":1,"pages":[{"number":1,"text":"Synthetic total 4
 /// A service that accepts every connection. `/health` is answered at once with `health`'s status, or never;
 /// `/extract` is answered with `PAGES` after `extract_after`, or never.
 async fn service(health: Option<u16>, extract_after: Option<Duration>) -> String {
+    service_with(health, r#"{"ranges":true}"#, extract_after).await
+}
+
+/// [`service`] whose `/health` answers `health_body`.
+async fn service_with(
+    health: Option<u16>,
+    health_body: &'static str,
+    extract_after: Option<Duration>,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -72,7 +81,7 @@ async fn service(health: Option<u16>, extract_after: Option<Duration>) -> String
                         return;
                     };
                     status = code;
-                    r#"{"ranges":true}"#.to_string()
+                    health_body.to_string()
                 } else {
                     match extract_after {
                         Some(wait) => tokio::time::sleep(wait).await,
@@ -245,5 +254,52 @@ async fn docling_bearer_key_is_sent_to_deployment_host() {
                 .contains("authorization: bearer synthetic-rust-docling-key"),
             "missing bearer header: {head}"
         );
+    }
+}
+
+/// sbstndalton/noevia#2244: the service answers `/health`, but its worker heartbeat says the conversion
+/// has made no progress for longer than `DOCLING_STALL_SECONDS`: the request is given up on at the next
+/// ask, not held for the request's 65-minute deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_front_whose_worker_made_no_progress_is_given_up_on() {
+    let _env = ENV.lock().await;
+    let url = service_with(
+        Some(200),
+        r#"{"ranges":true,"worker":{"active":true,"idleMs":600000}}"#,
+        None,
+    )
+    .await;
+    std::env::set_var("DOCLING_BASE_URL", &url);
+    std::env::set_var("DOCLING_STALL_SECONDS", "1");
+    // Misses alone would take 50 asks (10 s); the stall ends it at the first ask.
+    let (started, outcome, timed_out) = read(Duration::from_millis(200), 50).await;
+    std::env::remove_var("DOCLING_STALL_SECONDS");
+    std::env::remove_var("DOCLING_BASE_URL");
+    let message = outcome.expect_err("a stalled worker is not an answer");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(timed_out, "retryable");
+    assert!(message.contains("stopped making progress"), "{message}");
+}
+
+/// A worker whose heartbeat is fresh, and one from an image without a heartbeat, are waited for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_with_a_fresh_or_no_heartbeat_is_waited_for() {
+    let _env = ENV.lock().await;
+    for body in [
+        r#"{"ranges":true,"worker":{"active":true,"idleMs":20}}"#,
+        r#"{"ranges":true,"worker":{"active":false,"idleMs":null}}"#,
+        r#"{"ranges":true}"#,
+    ] {
+        let url = service_with(Some(200), body, Some(Duration::from_millis(1500))).await;
+        std::env::set_var("DOCLING_BASE_URL", &url);
+        std::env::set_var("DOCLING_STALL_SECONDS", "1");
+        let (_, outcome, _) = read(Duration::from_millis(200), 2).await;
+        std::env::remove_var("DOCLING_STALL_SECONDS");
+        std::env::remove_var("DOCLING_BASE_URL");
+        assert_eq!(outcome, Ok(()), "{body}");
     }
 }

@@ -126,6 +126,24 @@ and win over the environment until that file is deleted.
 
 Set `DIARY_AUTH_TOKEN` before network exposure. The SQLite database contains the retrieval index and durable write journal and must live on persistent storage.
 
+## When search fails (noevia#2979)
+
+If Diary search fails, the exchange is refused: no answer and nothing saved. The reply is `contextUnavailable` with
+`saved: false` (`context_unavailable`, HTTP 503, on `/v1/chat/completions`). Failed means the search raised, the
+query could not be embedded (an embedding outage, or a vector of the wrong size), the index query failed, or there
+is no vector index for entries that are indexed or waiting to be (no vector support, or a new embedding model whose
+re-index has not started). A diary with nothing to search, and a search with no matches, are not failures.
+
+## Importing external files (noevia#2978)
+
+`POST /api/external-sources/import` skips a file whose text that date already holds exactly, saved or still waiting
+in the journal (`imported: false, duplicate: true`). Only line endings are ignored in the comparison.
+
+When the date holds other content (another entry, hand-written text or the day's editor file), the file is still
+added as a new entry and both are kept: no existing entry is changed. The new entry's header ends with
+`(differs from another entry on this date)`, and the reply says `differs: true` with `differs_from`, the ids of the
+other entries (empty when the other text has no entry id). If the diary cannot be read, nothing is imported.
+
 ## Retrieval trace (test harness only)
 
 For the synthetic Diary gate. Off unless the service environment sets `DIARY_RETRIEVAL_TRACE=1` (production never
@@ -148,7 +166,8 @@ not change retrieval or the model input.
 - `rerank`: `{"present": false}`. The diary has no reranker; selection is score order under the token budget.
 - `loaded`: the excerpts actually placed in the context (`id`, `day`, `time`, `score`, `tokens`, `chars`);
   `budget`: `max_context_tokens`, `max_context_chars`, `excerpt_char_cap`, `used_chars`, `used_tokens`.
-- `counts`; `status` (`ok`, `no_retriever`, `empty_query`, `search_failed`, `index_unavailable`, `embed_failed`, `embed_dim_mismatch`, `search_error`; only `ok` means the search ran); `direct_fallback` (`used` = it ran, `found` = it produced text, `tokens`). If tracing itself fails the chat still succeeds and the response carries no trace.
+- `counts`; `status` (`ok`, `no_retriever`, `empty_query`, `search_failed`, `index_unavailable`, `embed_failed`, `embed_dim_mismatch`, `search_error`; only `ok` means the search ran; a failed search refuses the exchange, so no
+trace is returned for it); `direct_fallback` (`used` = it ran, `found` = it produced text, `tokens`). If tracing itself fails the chat still succeeds and the response carries no trace.
 
 ## Entity focus (services#116)
 
@@ -169,6 +188,10 @@ vector pool (4x top_k) lexically, with no model call, and never reorders it:
   that no hit names in full, or in lower case (one-word names of three or more letters too: "saw marit"). A
   near spelling is kept (and labelled) while no hit names that entity in full; once one does, it is dropped
   as `near_name`. The one exception is `near_name_unmatched` below.
+- A family-group mention counts when one family member is asked about (services#159): for "Alder Brannock",
+  "Dinner with the Brannocks" is a surname-only mention, so it is kept, unlabelled, and never dropped for a name
+  or its score. Another family ("the Pennicks") does not count. Short surnames have no special rule: for "Wei Li",
+  "Wei Lis" counts as that name.
 - `near_name_unmatched` (services#145): when the asked entity is a two-word person that no hit names in full
   (its entry was deleted, or never written) and the question is not relational ("X's sister"), a hit naming
   the same given name with a near-spelled surname ("Caspian Juxton" for "Caspian Juxon") is dropped. The
@@ -212,13 +235,16 @@ vector pool (4x top_k) lexically, with no model call, and never reorders it:
   "sister-in-law", "the wife of Alder Brannock") drops nothing for not naming the asked entity.
 - An entry naming an asked person in full is labelled "names the asked person ... exactly" (services#178); a
   near spelling never gets that label. A name-less follow-up that refers back to the previous exchange ("and
-  her email?", "Is that written in my diary?") carries the person of the previous question (services#177).
+  her email?", "Is that written in my diary?", "Where did you get this?") carries the person of the previous
+  question (services#177, noevia#3511).
 - An earlier entry is labelled superseded only by an explicit correction of the same entity that replaces a
   value found in it ("..., not smoked lapsang").
 
 Accepted recall limits, each pinned by a test: an entry about the asked person that never names them (a
 pronoun only, a nickname unrelated to the name and not in the short-form table, such as "Ziggy") is dropped when it confidently names
-another person or falls below the margin; a work title read as a full name ("Moby Dick") counts as a person. When anything was dropped for not naming the asked entities, the
+another person or falls below the margin; a work title read as a full name ("Moby Dick") counts as a person; a person actually called "Jack Frost",
+"Jack Russell" or "Dawn Chorus" does not, and neither does a season before the asked surname in the plural
+("Summer Brannocks fete", services#163). When anything was dropped for not naming the asked entities, the
 note says the list may be incomplete.
 
 A short note opens the retrieved block. Messages without a name or anchor are unaffected, and

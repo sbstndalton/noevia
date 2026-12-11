@@ -17,8 +17,6 @@ process.env.MODEL_MANAGER_BASE_URL = 'http://127.0.0.1:0';
 process.env.MODEL_MANAGER_KIND = 'none';
 process.env.DIARY_BASE_URL = 'http://127.0.0.1:0';
 process.env.MODEL_LOADER_URL = '';
-process.env.COWORK_DECISION_URL = '';
-process.env.COWORK_SYSTEM_ONE_URL = '';
 process.env.MCP_SERVERS = '';
 process.on('exit', () => fs.rmSync(state, { recursive: true, force: true }));
 

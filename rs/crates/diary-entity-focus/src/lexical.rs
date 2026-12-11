@@ -540,9 +540,11 @@ pub fn classify(text: &str, entity: &Entity) -> Result<(Option<Kind>, Option<Str
         if k.len() < n && subsequence(&k, &entity.keys) {
             kinds.push(Kind::Partial);
         }
+        // services#159: "the Brannocks", also opening a sentence ("The Brannocks"), is the
+        // surname on its own and counts for one member of the family.
         if n >= 2
-            && k.len() == 1
-            && k.first()
+            && (k.len() == 1 || k.iter().rev().nth(1).is_some_and(|w| w == "the"))
+            && k.last()
                 .zip(entity.keys.last())
                 .is_some_and(|(w, s)| s.chars().count() >= 2 && *w == format!("{s}s"))
         {

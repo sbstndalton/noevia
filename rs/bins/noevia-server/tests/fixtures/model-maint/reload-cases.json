@@ -1119,11 +1119,9 @@
     "view": "[[\"A\",\"p-A\"],[\"B\",\"p-B\"]]"
    },
    "expect": {
-    "status": 409,
-    "body": "{\"error\":\"A model is loaded. Unload it to apply the new settings.\",\"loaded\":[\"A\"],\"reason\":\"unreadable\"}",
-    "router": [
-     "GET /models hold"
-    ],
+    "status": 422,
+    "body": "{\"error\":\"The presets file is invalid, so the router was not reloaded: line 11: duplicate section [A] (first at line 4)\"}",
+    "router": [],
     "gate": [
      "POST /gate/v1/maintenance {\"reason\":\"\",\"wait_ms\":0}",
      "DELETE /gate/v1/maintenance/T"

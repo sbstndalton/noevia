@@ -575,10 +575,20 @@ impl Authority {
             && state.holder.as_ref().is_some_and(|e| &e.origin == origin)
     }
 
-    /// [`Self::renew`], only for a lease `origin` holds (a Node incarnation renews only its own).
+    /// [`Self::renew`], only for a lease `origin` holds (a Node incarnation renews only its own). A Node
+    /// lease the memory watchdog preempted ([`Self::preempt`]) is answered ended (#2356); a front lease
+    /// is fenced at its own hold and keeps renewing, so it excludes until its work lets it go.
     pub fn renew_as(&self, origin: &Origin, id: &str, generation: Option<u64>) -> bool {
-        if !Self::owned_by(&self.lock(), origin, id, generation) {
-            return false;
+        {
+            let state = self.lock();
+            if !Self::owned_by(&state, origin, id, generation) {
+                return false;
+            }
+            if matches!(origin, Origin::Node { .. })
+                && state.holder.as_ref().is_some_and(|e| e.fenced)
+            {
+                return false;
+            }
         }
         self.renew(id, generation)
     }
@@ -643,6 +653,32 @@ impl Authority {
                 && now + margin < e.renewed_until
                 && now + step + margin < e.hard_at
         })
+    }
+
+    /// sbstndalton/noevia#2356: the memory watchdog preempts the current lease before its forced unload,
+    /// without waiting for its holder. The lease is fenced, as a front lease is when Node restarts: it
+    /// keeps excluding everyone else until its holder lets it go (or it expires), but it covers nothing
+    /// again, and a Node holder's next renewal is answered ended so Node's work stops. True when a lease
+    /// was held. Synchronous, under the table's lock only.
+    pub fn preempt(&self) -> bool {
+        let now = Instant::now();
+        let mut state = self.lock();
+        let ended = Self::expire(&mut state, now);
+        let held = match state.holder.as_mut() {
+            Some(e) => {
+                if !e.fenced {
+                    e.fenced = true;
+                    eprintln!("[models] the memory watchdog preempted the maintenance lease ({}); its work stops before its next step", e.reason);
+                }
+                true
+            }
+            None => false,
+        };
+        drop(state);
+        if ended {
+            self.inner.changed.notify_waiters();
+        }
+        held
     }
 
     /// Whether any lease is held now.

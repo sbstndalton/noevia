@@ -50,14 +50,11 @@ fn original_account_policy_is_live_and_revocation_fenced() -> Result<(), Box<dyn
         tombstoned: false,
     };
     store.create_chat(&binding)?;
-    let session = SessionConversations::new(
-        store,
-        writer,
-        auth,
-        auth_fixture::creds(input, "POST"),
-        "u-member".into(),
-        move || now,
-    );
+    // A browser's session write: noevia-rs#679 refuses one carrying neither Origin nor Sec-Fetch-Site.
+    let mut creds = auth_fixture::creds(input, "POST");
+    creds.sec_fetch_site = Some("same-origin".into());
+    let session =
+        SessionConversations::new(store, writer, auth, creds, "u-member".into(), move || now);
     let db = rusqlite::Connection::open(server_store::db_path(built.dir.path()))?;
     assert_eq!(
         session.tool_mode(&binding, "synthetic", false)?,

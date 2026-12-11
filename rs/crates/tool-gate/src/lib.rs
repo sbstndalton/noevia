@@ -32,6 +32,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod intent;
 pub mod re;
 
 use prompt_framing::js::{is_js_space, trim, units};
@@ -53,8 +54,13 @@ const JSON_CAP: usize = 5;
 pub const SEARCH_PREFETCH_MAX_CHARS: usize = 120;
 /// `MAX_OPTIONS`.
 pub const MAX_OPTIONS: usize = 25;
-/// `MIN_LABEL_CHARS`.
+/// `MIN_LABEL_CHARS`: the hard floor of one option label, used only when not even one tool can get
+/// [`TARGET_LABEL_CHARS`] (a tiny `maxChoiceChars`).
 pub const MIN_LABEL_CHARS: f64 = 12.0;
+/// What each option label should get: enough of the description to tell the tools apart (#3547). A
+/// 16-character label ("Search the web fo") left a small decision model choosing `none`, so the options are
+/// capped (the box-preferred tools first) until each label has this many characters.
+pub const TARGET_LABEL_CHARS: f64 = 40.0;
 /// `QUESTION`.
 pub const QUESTION: &str =
     "Which tool, if any, must the assistant call before answering this user message?";
@@ -155,6 +161,7 @@ pub struct Patterns {
     search: Re,
     diary: Re,
     diary_word: Re,
+    diary_follow: Re,
     iso: Re,
     named: Re,
     drive: Re,
@@ -225,6 +232,91 @@ impl Patterns {
             first_letters,
         );
         let diary_word = Re::new(bounded(vec![lit("diary"), lit("journal")]), first_letters);
+        // noevia-rs#920: a follow-up that asks for Diary content without naming the Diary ("And what
+        // did I write the time before that?", "What about the week before?", "List the dates you
+        // found"). It only forces a read where a Diary tool is already offered (a Diary chat or a
+        // carried Diary), and the client never sends the earlier turns' Diary reads back (#1700), so
+        // without a read the model answers from its own earlier prose.
+        // /\b(did\s+I\s+(?:write|note|log|record)|what\s+I\s+(?:wrote|noted|logged|recorded)
+        //   |(?:time|entry|entries|day|week|month|one)\s+before|(?:previous|earlier|older|prior)\s+(?:entry|entries|one|day|week)
+        //   |(?:list|which|what)\s+(?:the\s+)?dates|summari[sz]e\s+(?:both|them|those|these|that\s+day|the\s+entries)
+        //   |(?:both|all)\s+(?:entries|days))\b/i
+        let diary_follow = Re::new(
+            bounded(vec![
+                // Writing verbs only: "what did I say / mention earlier in this chat?" asks about the chat.
+                P::Cat(vec![
+                    words("did I"),
+                    ws1(),
+                    P::Alt(vec![lit("write"), lit("note"), lit("log"), lit("record")]),
+                ]),
+                P::Cat(vec![
+                    words("what I"),
+                    ws1(),
+                    P::Alt(vec![
+                        lit("wrote"),
+                        lit("noted"),
+                        lit("logged"),
+                        lit("recorded"),
+                    ]),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![
+                        lit("time"),
+                        lit("entry"),
+                        lit("entries"),
+                        lit("day"),
+                        lit("week"),
+                        lit("month"),
+                        lit("one"),
+                    ]),
+                    ws1(),
+                    lit("before"),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![
+                        lit("previous"),
+                        lit("earlier"),
+                        lit("older"),
+                        lit("prior"),
+                    ]),
+                    ws1(),
+                    P::Alt(vec![
+                        lit("entry"),
+                        lit("entries"),
+                        lit("one"),
+                        lit("day"),
+                        lit("week"),
+                    ]),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![lit("list"), lit("which"), lit("what")]),
+                    ws1(),
+                    P::Opt(Box::new(P::Cat(vec![lit("the"), ws1()]))),
+                    lit("dates"),
+                ]),
+                // PB44 r2 Q3 "Summarise both in one sentence.": the entries, not the last reply's wording.
+                P::Cat(vec![
+                    lit("summari"),
+                    P::Alt(vec![lit("s"), lit("z")]),
+                    lit("e"),
+                    ws1(),
+                    P::Alt(vec![
+                        lit("both"),
+                        lit("them"),
+                        lit("those"),
+                        lit("these"),
+                        words("that day"),
+                        words("the entries"),
+                    ]),
+                ]),
+                P::Cat(vec![
+                    P::Alt(vec![lit("both"), lit("all")]),
+                    ws1(),
+                    P::Alt(vec![lit("entries"), lit("days")]),
+                ]),
+            ]),
+            first_letters,
+        );
         // /\b(20\d{2})-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?\b/
         let iso = Re::new(
             P::Cat(vec![
@@ -349,6 +441,7 @@ impl Patterns {
             search,
             diary,
             diary_word,
+            diary_follow,
             iso,
             named,
             drive,
@@ -697,7 +790,10 @@ fn fits(tool: &Tool, key: Key, value: Vec<u16>) -> Option<Args> {
     (required_ok && keys_ok).then_some(Args::One(key, value))
 }
 
-/// `deriveArgs(kind, tool, message, now, stage)`.
+/// `deriveArgs(kind, tool, message, now, stage)`. `web_chip` (noevia-rs#995): the turn's Web chip is
+/// ON, so a search the model must write itself (an anaphoric follow-up, a thin derived query) derives
+/// nothing and the rule requires the tool instead of prefetching.
+#[allow(clippy::too_many_arguments)]
 fn derive(
     pats: &Patterns,
     kind: &str,
@@ -705,6 +801,7 @@ fn derive(
     message: &[u16],
     now: f64,
     stage: Stage,
+    web_chip: bool,
     work: &mut Work,
 ) -> R<Option<Args>> {
     work.charge(tool.required.len())?;
@@ -732,13 +829,24 @@ fn derive(
             if stage != Stage::Rule || !prefetchable(message, work)? {
                 return Ok(None);
             }
-            if tool.truthy(Key::Query) {
-                return Ok(fits(tool, Key::Query, search_query(pats, message, work)?));
+            let key = if tool.truthy(Key::Query) {
+                Key::Query
+            } else if tool.truthy(Key::Q) {
+                Key::Q
+            } else {
+                return Ok(None);
+            };
+            let query = search_query(pats, message, work)?;
+            // noevia-rs#995: "search it up" derived the query "up". With the Web chip ON, a follow-up
+            // that points back at the conversation, or a query with too few topic words, is left to
+            // the model (the rule requires the tool), which writes it from the whole conversation.
+            if web_chip {
+                work.charge(message.len().saturating_add(query.len()))?;
+                if intent::follow_up(message) || intent::weak_query(&query) {
+                    return Ok(None);
+                }
             }
-            if tool.truthy(Key::Q) {
-                return Ok(fits(tool, Key::Q, search_query(pats, message, work)?));
-            }
-            Ok(None)
+            Ok(fits(tool, key, query))
         }
         "diary" => {
             if tool.required.is_empty() && !tool.truthy(Key::Month) {
@@ -800,21 +908,53 @@ pub fn rule(
     now: f64,
     work: &mut Work,
 ) -> R<Option<(&'static str, Decision)>> {
+    rule_for(pats, message, offered, boxes, now, false, work)
+}
+
+/// [`rule`] for a turn whose composer Web chip is ON (`web_chip`, noevia-rs#995): an anaphoric
+/// follow-up ("search it up", "figure it out") also matches the search rule, and a search the model
+/// must write itself ([`intent::follow_up`], [`intent::weak_query`]) is required, never prefetched with
+/// the thin derived query. With `web_chip` false this is [`rule`] exactly: a chip-OFF turn gets nothing
+/// new on the web.
+#[allow(clippy::too_many_arguments)]
+pub fn rule_for(
+    pats: &Patterns,
+    message: &[u16],
+    offered: &Offered,
+    boxes: &Boxes,
+    now: f64,
+    web_chip: bool,
+    work: &mut Work,
+) -> R<Option<(&'static str, Decision)>> {
     let mut kinds: Vec<&'static str> = Vec::new();
     if pats.url.test(message, work)? {
         kinds.push("url");
     }
-    if pats.diary.test(message, work)? || pats.diary_word.test(message, work)? {
+    // noevia-rs#933: a request for new writing names the Diary, a journal or a date only as its topic
+    // or a tag, unless it also says the Diary is the user's own ("a poem about what I wrote in my diary").
+    let mine = pats.diary.test(message, work)?;
+    work.charge(message.len())?;
+    let creative = !mine && intent::creative_request(message);
+    if !creative
+        && (mine
+            || pats.diary_word.test(message, work)?
+            || pats.diary_follow.test(message, work)?)
+    {
         kinds.push("diary");
     }
     if pats.search.test(message, work)? {
         kinds.push("search");
+    } else if web_chip {
+        work.charge(message.len())?;
+        if intent::follow_up(message) {
+            kinds.push("search");
+        }
     }
     let named_date = match pats.named.find(message, 0, work)? {
         Some(c) => group(&c, 1).is_some() || group(&c, 3).is_some() || group(&c, 4).is_some(),
         None => false,
     };
-    if pats.iso.test(message, work)? || named_date {
+    if !creative && (pats.iso.test(message, work)? || named_date) {
         kinds.push("diary");
     }
     if pats.drive.test(message, work)? {
@@ -829,13 +969,14 @@ pub fn rule(
             if !tool.read_only {
                 continue;
             }
-            let decision = match derive(pats, kind, tool, message, now, Stage::Rule, work)? {
-                Some(args) => Decision::Prefetch {
-                    tool: name.clone(),
-                    args,
-                },
-                None => Decision::Require { tool: name.clone() },
-            };
+            let decision =
+                match derive(pats, kind, tool, message, now, Stage::Rule, web_chip, work)? {
+                    Some(args) => Decision::Prefetch {
+                        tool: name.clone(),
+                        args,
+                    },
+                    None => Decision::Require { tool: name.clone() },
+                };
             return Ok(Some((kind, decision)));
         }
     }
@@ -976,39 +1117,81 @@ pub fn options(
     let none_chars = (NONE_ID.len() + NONE_LABEL_LIMITED.len() + 2) as f64;
     let budget = limits.max_choice - question_chars as f64 - none_chars;
     let first = (limits.max_options.min(MAX_OPTIONS as f64) - 1.0).max(0.0);
-    let mut tools: Vec<&Tool> = slice_to_tools(&ordered, first);
-    loop {
-        work.charge(tools.len())?;
-        let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
-        let per = if tools.is_empty() {
-            0.0
-        } else {
-            limits
-                .max_label
-                .min(((budget - id_chars) / tools.len() as f64).floor())
-        };
-        if tools.is_empty() || per >= MIN_LABEL_CHARS {
-            let trimmed = read.len() - tools.len();
-            if tools.is_empty() {
-                return Ok((trimmed, Vec::new()));
-            }
-            let mut opts = Vec::with_capacity(tools.len() + 1);
-            for t in &tools {
-                let d = describe(t, work)?;
-                let base = if d.is_empty() { &t.name } else { &d };
-                opts.push(Opt {
-                    id: t.name.clone(),
-                    label: slice_to(base, per).to_vec(),
-                });
-            }
-            opts.push(Opt {
-                id: units(NONE_ID),
-                label: units(NONE_LABEL_LIMITED),
-            });
-            return Ok((trimmed, opts));
+    let all: Vec<&Tool> = slice_to_tools(&ordered, first);
+    // When the label target caps the list, which tools stay: the preferred boxes' tools first, then one tool of each
+    // box before a second of any (so a diary or drive tool is not crowded out by three search tools), then the rest in
+    // rank order. The `url` box counts one tool later: a URL in the message is decided by the rules before Stage 2
+    // is asked. The kept tools are listed in their rank order, as an uncapped list is.
+    let url_kind = units("url");
+    work.charge(
+        all.len()
+            .saturating_mul(boxes.len().saturating_add(known.len()).saturating_add(8)),
+    )?;
+    let mut seen_in_box = vec![0usize; boxes.len().saturating_add(1)];
+    let mut keys: Vec<(u8, usize, usize)> = Vec::with_capacity(all.len());
+    for (i, t) in all.iter().enumerate() {
+        let preferred_tool = preferred.contains(&Some(t.name.as_slice()));
+        let b = boxes
+            .iter()
+            .position(|(_, names)| {
+                names
+                    .iter()
+                    .any(|n| n.as_deref() == Some(t.name.as_slice()))
+            })
+            .unwrap_or(boxes.len());
+        let nth = seen_in_box.get(b).copied().unwrap_or(0);
+        if let Some(c) = seen_in_box.get_mut(b) {
+            *c += 1;
         }
-        tools.pop();
+        let is_url = boxes.get(b).is_some_and(|(kind, _)| *kind == url_kind);
+        let key = if preferred_tool {
+            // Preferred tools also spread one per box (a lookup frame prefers search and drive: the cap must keep a
+            // tool of each, not three search tools and no drive tool).
+            (0, nth + usize::from(is_url), i)
+        } else if b == boxes.len() {
+            (1, usize::MAX, i)
+        } else {
+            (1, nth + usize::from(is_url), i)
+        };
+        keys.push(key);
     }
+    let mut by_priority: Vec<usize> = (0..all.len()).collect();
+    by_priority.sort_by_key(|&i| keys.get(i).copied().unwrap_or((2, 0, i)));
+    // First the readable target (capped at `maxLabelChars`); only when not even one tool can get it, the old
+    // floor, so a tiny budget still offers what it can.
+    let target = TARGET_LABEL_CHARS
+        .min(limits.max_label)
+        .max(MIN_LABEL_CHARS);
+    for floor in [target, MIN_LABEL_CHARS] {
+        for k in (1..=all.len()).rev() {
+            work.charge(k)?;
+            let mut kept: Vec<usize> = by_priority.iter().take(k).copied().collect();
+            kept.sort_unstable();
+            let tools: Vec<&Tool> = kept.iter().filter_map(|&i| all.get(i).copied()).collect();
+            let id_chars: f64 = tools.iter().map(|t| (t.name.len() + 2) as f64).sum();
+            let per = limits
+                .max_label
+                .min(((budget - id_chars) / tools.len() as f64).floor());
+            if per >= floor {
+                let trimmed = read.len() - tools.len();
+                let mut opts = Vec::with_capacity(tools.len() + 1);
+                for t in &tools {
+                    let d = describe(t, work)?;
+                    let base = if d.is_empty() { &t.name } else { &d };
+                    opts.push(Opt {
+                        id: t.name.clone(),
+                        label: slice_to(base, per).to_vec(),
+                    });
+                }
+                opts.push(Opt {
+                    id: units(NONE_ID),
+                    label: units(NONE_LABEL_LIMITED),
+                });
+                return Ok((trimmed, opts));
+            }
+        }
+    }
+    Ok((read.len(), Vec::new()))
 }
 
 fn slice_to_tools<'a>(tools: &[&'a Tool], end: f64) -> Vec<&'a Tool> {
@@ -1092,7 +1275,7 @@ pub fn stage2(
         }
     }
     let args = match kind {
-        Some(k) => derive(pats, &k, tool, message, now, Stage::Decision, work)?,
+        Some(k) => derive(pats, &k, tool, message, now, Stage::Decision, false, work)?,
         None => None,
     };
     Ok(Read::Decision(match args {
@@ -1247,12 +1430,27 @@ fn run(op: u8, args: &[Value], work: &mut Work) -> R<Vec<u8>> {
     let pats = Patterns::new();
     let mut out = Vec::new();
     match (op, args) {
-        (1, [m, tools, now, boxes]) => {
+        (1, [m, tools, now, boxes, chip @ ..]) => {
+            // noevia-rs#995: an optional fifth argument, the turn's Web chip (a boolean). Core's host
+            // sends four, which is `false`: the rules as before.
+            let web_chip = match chip {
+                [] => false,
+                [Value::Bool(b)] => *b,
+                _ => return Err(Refusal::Input),
+            };
             let message = string(m)?;
             let tools = tools_of(tools, work)?;
             let offered = Offered::new(&tools, work)?;
             let boxes = boxes_from(boxes, work)?;
-            match rule(&pats, &message, &offered, &boxes, number(now)?, work)? {
+            match rule_for(
+                &pats,
+                &message,
+                &offered,
+                &boxes,
+                number(now)?,
+                web_chip,
+                work,
+            )? {
                 None => out.extend_from_slice(b"{\"rule\":null}"),
                 Some((kind, d)) => {
                     out.extend_from_slice(b"{\"rule\":");
@@ -1391,7 +1589,9 @@ fn run(op: u8, args: &[Value], work: &mut Work) -> R<Vec<u8>> {
 /// are `[[kind, [name|null, …]], …]`; a number is a JSON number, `null` (NaN) or one of
 /// `"Infinity"`, `"-Infinity"`, `"NaN"`.
 ///
-/// - op 1 `[message, tools, now, boxes]` → `{"rule":null}` or
+/// - op 1 `[message, tools, now, boxes]` or `[message, tools, now, boxes, webChip]` (noevia-rs#995:
+///   `true` runs [`rule_for`] with the Web chip ON; four arguments or `false` is [`rule`]) →
+///   `{"rule":null}` or
 ///   `{"rule":kind,"decision":{"tool","mode":"require"}|{"tool","mode":"prefetch","args":{…}}}`;
 /// - op 2 `[tools, prefer|null, hint|null, limits|null, boxes]` →
 ///   `{"trimmed":n,"options":[{"id","label"},…]}` (limits `{maxOptions, maxLabelChars,

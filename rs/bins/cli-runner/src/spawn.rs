@@ -1,0 +1,244 @@
+//! Starting an official CLI as an account (plan §D "Runner").
+//!
+//! - The environment is cleared and rebuilt from a fixed list ([`child_env`]); `ANTHROPIC_*`,
+//!   Google keys and anything else the runner was started with never reach a CLI.
+//! - Privileged (the container): the child gets the account's uid and gid (std clears the
+//!   supplementary groups when root drops to another uid), then runs through the runner's own
+//!   `__exec` wrapper, which makes it a session and process-group leader (the PTY becomes its
+//!   controlling terminal), sets `PR_SET_NO_NEW_PRIVS` and the rlimits, and only then executes the
+//!   unmodified official binary. All of it in safe Rust: std's `CommandExt::{uid,gid,exec}` and
+//!   rustix's syscall wrappers.
+//! - Unprivileged test mode (no root, `CLI_RUNNER_UNPRIVILEGED_TEST=1`): same, without the uid.
+
+use crate::config::Config;
+use cli_runner_proto::Cli;
+use rustix::fd::OwnedFd;
+use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+pub const EXEC_ARG: &str = "__exec";
+
+/// The environment a CLI runs with: nothing inherited.
+pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String, String)> {
+    let home_s = home.display().to_string();
+    let mut env = vec![
+        ("PATH".to_owned(), cfg.child_path()),
+        ("LANG".to_owned(), "C.UTF-8".to_owned()),
+        ("HOME".to_owned(), home_s.clone()),
+        ("TMPDIR".to_owned(), home.join(".tmp").display().to_string()),
+    ];
+    if tty {
+        env.push(("TERM".to_owned(), "xterm-256color".to_owned()));
+    }
+    if let Some(proxy) = &cfg.https_proxy {
+        for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+            env.push((k.to_owned(), proxy.clone()));
+        }
+        env.push(("NO_PROXY".to_owned(), "localhost,127.0.0.1".to_owned()));
+    }
+    match cli {
+        Cli::Claude => {
+            for (k, v) in [
+                ("CLAUDE_CONFIG_DIR", home_s.as_str()),
+                ("DISABLE_AUTOUPDATER", "1"),
+                ("DISABLE_TELEMETRY", "1"),
+                ("DISABLE_ERROR_REPORTING", "1"),
+                ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+                ("CLAUDE_CODE_ENTRYPOINT", "noevia"),
+                ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+            ] {
+                env.push((k.to_owned(), v.to_owned()));
+            }
+        }
+        Cli::Agy => {
+            for (k, v) in [
+                ("GEMINI_HOME", home_s.as_str()),
+                ("AGY_ACP_FORCE_FILE_STORAGE", "1"),
+                ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+                // agy keeps a separate sign-in per profile only when it believes it runs over SSH.
+                ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0"),
+                ("PYTHONUNBUFFERED", "1"),
+            ] {
+                env.push((k.to_owned(), v.to_owned()));
+            }
+        }
+        Cli::Freebuff => {}
+    }
+    env
+}
+
+/// The command that runs `cli` with `args` as `uid`, in `home`. `tty`: the child takes its stdin
+/// as its controlling terminal.
+pub fn command(
+    cfg: &Config,
+    cli: Cli,
+    uid: u32,
+    home: &Path,
+    args: &[OsString],
+    tty: bool,
+) -> Command {
+    let program = cfg.bin(cli);
+    let mut limits = cfg.limits(cli);
+    if !cfg.privileged {
+        limits.nproc = 0;
+    }
+    let mut cmd = match &cfg.exec_helper {
+        Some(helper) => {
+            let mut c = Command::new(helper);
+            c.arg(EXEC_ARG)
+                .arg(limits.address_space.to_string())
+                .arg(limits.nofile.to_string())
+                .arg(limits.nproc.to_string())
+                .arg(if tty { "1" } else { "0" })
+                .arg("--")
+                .arg(program)
+                .args(args);
+            c
+        }
+        None => {
+            let mut c = Command::new(program);
+            c.args(args).process_group(0);
+            c
+        }
+    };
+    cmd.env_clear()
+        .envs(child_env(cfg, cli, home, tty))
+        .current_dir(home);
+    if cfg.privileged {
+        cmd.uid(uid).gid(uid);
+    }
+    cmd
+}
+
+/// The `__exec` wrapper, run as the account: session, controlling terminal, no new privileges,
+/// rlimits, then the official binary in place of this process. Returns only on failure.
+pub fn exec_child(args: &[OsString]) -> i32 {
+    let text: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let (Some(as_bytes), Some(nofile), Some(nproc), Some(tty), Some(sep)) = (
+        text.first().and_then(|s| s.parse::<u64>().ok()),
+        text.get(1).and_then(|s| s.parse::<u64>().ok()),
+        text.get(2).and_then(|s| s.parse::<u64>().ok()),
+        text.get(3),
+        text.get(4),
+    ) else {
+        eprintln!("cli-runner: bad exec arguments");
+        return 2;
+    };
+    if sep != "--" {
+        eprintln!("cli-runner: bad exec arguments");
+        return 2;
+    }
+    let Some(program) = args.get(5) else {
+        eprintln!("cli-runner: bad exec arguments");
+        return 2;
+    };
+    let rest = args.get(6..).unwrap_or_default();
+    if rustix::process::setsid().is_err() {
+        eprintln!("cli-runner: setsid failed");
+        return 126;
+    }
+    if tty == "1" && rustix::process::ioctl_tiocsctty(std::io::stdin()).is_err() {
+        eprintln!("cli-runner: no controlling terminal");
+        return 126;
+    }
+    if rustix::thread::set_no_new_privs(true).is_err() {
+        eprintln!("cli-runner: no_new_privs failed");
+        return 126;
+    }
+    use rustix::process::{setrlimit, Resource, Rlimit};
+    // nproc 0: not set (the unprivileged test mode, where every account shares the test's uid and
+    // a per-uid process cap would count the test's own processes).
+    for (res, v) in [
+        (Resource::As, as_bytes),
+        (Resource::Nofile, nofile),
+        (Resource::Nproc, nproc),
+    ] {
+        if v == 0 {
+            continue;
+        }
+        if setrlimit(
+            res,
+            Rlimit {
+                current: Some(v),
+                maximum: Some(v),
+            },
+        )
+        .is_err()
+        {
+            eprintln!("cli-runner: setrlimit failed");
+            return 126;
+        }
+    }
+    let err = Command::new(program).args(rest).exec();
+    eprintln!("cli-runner: the CLI could not start ({})", err.kind());
+    127
+}
+
+/// A new PTY: (master, slave), the slave sized `cols`×`rows`.
+pub fn open_pty(cols: u16, rows: u16) -> std::io::Result<(OwnedFd, OwnedFd)> {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
+    grantpt(&master)?;
+    unlockpt(&master)?;
+    let name = ptsname(&master, Vec::new())?;
+    let slave = rustix::fs::open(
+        name.as_c_str(),
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    resize(&master, cols, rows)?;
+    Ok((master, slave))
+}
+
+pub fn resize(master: &OwnedFd, cols: u16, rows: u16) -> std::io::Result<()> {
+    rustix::termios::tcsetwinsize(
+        master,
+        rustix::termios::Winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )?;
+    Ok(())
+}
+
+/// The child's stdio on the PTY slave.
+pub fn on_pty(cmd: &mut Command, slave: OwnedFd) -> std::io::Result<()> {
+    let out = slave.try_clone()?;
+    let err = slave.try_clone()?;
+    cmd.stdin(Stdio::from(slave))
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err));
+    Ok(())
+}
+
+/// SIGKILL to a running (not yet reaped) child's process group (it leads one: setsid in the
+/// wrapper, or `process_group(0)`), and to the child itself in case it has not got that far.
+pub fn kill_group(pid: u32) {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return;
+    };
+    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+}
+
+/// After the child was reaped: SIGKILL to what is left of its process group only (a group id is
+/// not given to a new process while the group has members; the bare pid may be).
+pub fn kill_leftovers(pid: u32) {
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}

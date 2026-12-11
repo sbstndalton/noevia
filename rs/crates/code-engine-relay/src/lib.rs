@@ -9,6 +9,11 @@
 //! - `POST /v1/chat/completions` (or `/chat/completions`), forwarded to the machine through the
 //!   caller's guarded client ([`Machines::fetch`]), `model` forced to the task's, no API key.
 //!
+//! The engine on this machine (noevia#2122, [`Relay::open_local`]) is relayed the same way, with two
+//! differences: the destination is fixed when the lease opens (the operator's engine address, never
+//! anything the request says), and the caller's client adds the engine's key. The sandbox then holds a
+//! relay token only, never the key, and has no path to the engine's management routes.
+//!
 //! A request needs the task's relay token (`Authorization: Bearer ncr_…`), minted by [`Relay::open`]
 //! when the Executor starts and revoked by [`Opened::close`] when it ends. Every request re-checks
 //! that the role is still on the same machine with the same model, and the machine's health.
@@ -94,14 +99,45 @@ impl Ready {
     }
 }
 
+/// The engine on this machine's key: never printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// The key, for the one header that carries it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// A forward to the engine on this machine: its key, when it has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalEngine {
+    pub key: Option<Secret>,
+}
+
 /// One forwarded request: `POST {url}` with `Content-Type: application/json`, this `Accept` and this
-/// body, nothing else (no credentials, no relay token).
+/// body. To a machine (`local` is `None`): nothing else (no credentials, no relay token). To the
+/// engine on this machine: also `Authorization: Bearer` with [`LocalEngine::key`] when it is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forward {
     pub url: String,
     pub accept: String,
     pub body: String,
+    pub local: Option<LocalEngine>,
 }
+
+/// The [`Target::machine_id`] and name of a lease on this machine's engine.
+pub const LOCAL_ID: &str = "local";
+const LOCAL_NAME: &str = "this machine";
+/// The 502 when this machine's engine does not answer: no address, nothing of the error.
+pub const LOCAL_UNREACHABLE: &str = "The model engine on this machine did not answer.";
 
 /// The machine's answer, its body read chunk by chunk.
 pub trait Upstream: Send + 'static {
@@ -195,6 +231,8 @@ struct Lease {
     owner: String,
     target: Target,
     key: Option<String>,
+    /// `Some`: the engine on this machine; `target.base_url` is then its `/v1` address.
+    local: Option<LocalEngine>,
     active: Mutex<usize>,
     /// Cancelled when the lease closes or expires: every request in flight is cut.
     cancel: CancellationToken,
@@ -666,6 +704,75 @@ impl<M: Machines> Relay<M> {
             return Err(refusal(&code, ready.error.unwrap_or_default()));
         }
         let context_tokens = self.machines.context_tokens(&t).await;
+        self.lease(owner, task_id, t, key, None, base_url, context_tokens)
+    }
+
+    /// Open the relay for one Executor run on the engine of this machine (noevia#2122). `engine` is
+    /// its address as this process reaches it (`/v1` included), `model` the one model the run may
+    /// generate with, `api_key` the engine's key (kept here, never given to the harness). Nothing is
+    /// asked of the engine. Refuses when there is no relay, no model or no http address.
+    pub fn open_local(
+        &self,
+        owner: &str,
+        task_id: &str,
+        engine: Option<&str>,
+        model: Option<&str>,
+        api_key: Option<&str>,
+        context_tokens: Option<f64>,
+    ) -> Result<Opened, Refusal> {
+        let Some(base_url) = self.url() else {
+            return Err(refusal(
+                "localRelayOff",
+                "The sandbox has no route to the model: web needs CODE_ENGINE_RELAY_PORT (see the code-sandbox override). The task was not started.".into(),
+            ));
+        };
+        let Some(model) = model.filter(|m| !m.is_empty()) else {
+            return Err(refusal(
+                "localRelayNoModel",
+                "No model is chosen for Code. Choose one and start the task again.".into(),
+            ));
+        };
+        let engine = engine.map(|e| e.trim_end_matches('/')).unwrap_or_default();
+        if !(engine.starts_with("http://") || engine.starts_with("https://")) {
+            return Err(refusal(
+                "localRelayNoEngine",
+                "No model engine address is set for Code. The task was not started.".into(),
+            ));
+        }
+        let target = Target {
+            machine_id: LOCAL_ID.into(),
+            machine_name: LOCAL_NAME.into(),
+            base_url: engine.to_string(),
+            model: model.to_string(),
+        };
+        let local = LocalEngine {
+            key: api_key
+                .filter(|k| !k.is_empty())
+                .map(|k| Secret(k.to_string())),
+        };
+        self.lease(
+            owner,
+            task_id,
+            target,
+            None,
+            Some(local),
+            base_url,
+            context_tokens,
+        )
+    }
+
+    /// Mint the token and keep the lease.
+    #[allow(clippy::too_many_arguments)]
+    fn lease(
+        &self,
+        owner: &str,
+        task_id: &str,
+        t: Target,
+        key: Option<String>,
+        local: Option<LocalEngine>,
+        base_url: String,
+        context_tokens: Option<f64>,
+    ) -> Result<Opened, Refusal> {
         let Some(token) = mint() else {
             return Err(refusal(
                 "machineRelayOff",
@@ -679,6 +786,7 @@ impl<M: Machines> Relay<M> {
             owner: owner.to_string(),
             target: t.clone(),
             key,
+            local,
             active: Mutex::new(0),
             cancel: CancellationToken::new(),
             expires_at,
@@ -795,44 +903,55 @@ impl<M: Machines> Relay<M> {
         let JValue::Obj(mut items) = payload else {
             return error_reply(400, "The request is not a JSON object.", None);
         };
-        let t = match or_cut!(self.current(&lease.owner)) {
-            Some(t) if target_key(Some(&t)) == lease.key => t,
-            _ => {
-                self.refused(&lease, Some("model_mismatch"));
-                return error_reply(
-                    409,
-                    "The Code role moved to another machine or model during this task; one task runs on one model.",
-                    Some("model_mismatch"),
-                );
+        // This machine's engine: the destination was fixed at open; there is no machine to re-check.
+        let t = if lease.local.is_some() {
+            lease.target.clone()
+        } else {
+            let t = match or_cut!(self.current(&lease.owner)) {
+                Some(t) if target_key(Some(&t)) == lease.key => t,
+                _ => {
+                    self.refused(&lease, Some("model_mismatch"));
+                    return error_reply(
+                        409,
+                        "The Code role moved to another machine or model during this task; one task runs on one model.",
+                        Some("model_mismatch"),
+                    );
+                }
+            };
+            let ready = or_cut!(self.machines.ready(&t));
+            if !ready.ok {
+                self.refused(&lease, ready.code.as_deref());
+                return error_body(502, ready.error.as_deref(), ready.code.as_deref());
             }
+            // #1880: each forwarded request counts as a turn on the machine until its answer has been relayed.
+            slot.turn = match or_cut!(self.machines.begin_turn(&t.machine_id)) {
+                Ok(turn) => turn,
+                Err(()) => {
+                    self.refused(&lease, Some("machinesUnavailable"));
+                    return error_reply(
+                        503,
+                        "Inference machines are unavailable.",
+                        Some("machinesUnavailable"),
+                    );
+                }
+            };
+            t
         };
-        let ready = or_cut!(self.machines.ready(&t));
-        if !ready.ok {
-            self.refused(&lease, ready.code.as_deref());
-            return error_body(502, ready.error.as_deref(), ready.code.as_deref());
-        }
-        // #1880: each forwarded request counts as a turn on the machine until its answer has been relayed.
-        slot.turn = match or_cut!(self.machines.begin_turn(&t.machine_id)) {
-            Ok(turn) => turn,
-            Err(()) => {
-                self.refused(&lease, Some("machinesUnavailable"));
-                return error_reply(
-                    503,
-                    "Inference machines are unavailable.",
-                    Some("machinesUnavailable"),
-                );
-            }
-        };
-        // One task, one model: whatever the harness asked for, the machine's model is what is sent.
+        // One task, one model: whatever the harness asked for, the lease's model is what is sent.
         wtf16::set(&mut items, "model", JValue::Str(t.model.clone()));
         let accept = match req.accept.as_deref() {
             Some(a) if !a.is_empty() => a,
             _ => "application/json",
         };
         let forward = Forward {
-            url: format!("{}/v1/chat/completions", t.base_url),
+            url: if lease.local.is_some() {
+                format!("{}/chat/completions", t.base_url)
+            } else {
+                format!("{}/v1/chat/completions", t.base_url)
+            },
             accept: js_json::js_slice(accept, 200),
             body: stringify(&JValue::Obj(items)),
+            local: lease.local.clone(),
         };
         let deadline = Instant::now() + self.request_timeout;
         let fetched = or_cut!(tokio::time::timeout_at(
@@ -844,6 +963,9 @@ impl<M: Machines> Relay<M> {
             failed => {
                 self.table
                     .record(JValue::Obj(event("relay.unreachable", &lease.task_id)));
+                if lease.local.is_some() {
+                    return error_reply(502, LOCAL_UNREACHABLE, Some("engineUnreachable"));
+                }
                 let text = match &failed {
                     Ok(Err(e)) => self.machines.connect_error(&t, Some(e)),
                     _ => self.machines.connect_error(&t, None),

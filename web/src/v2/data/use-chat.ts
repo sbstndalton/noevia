@@ -1,269 +1,475 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { decideRoute, decideToolApproval, fetchChatHistoryRevision, fetchPermittedTools, saveChatHistory, streamChat } from '../../api';
-import { turnBoxesFor } from '../../tool-catalogue';
-import { notifyIfAway } from '../../components/notifications/notify';
-import { readPref } from '../lib/persist';
-import { declinedNames, editBase, modelHistory, rerunBase } from '../../applied-writes';
-import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../chat-title';
-import { STOPPED_SENDER } from '../../chat-labels';
-import { failedReply, failureCopy } from '../../failure-copy';
-import { t } from '../../i18n';
-import { planRegenerate, resendOutcome, type ResendOutcome } from '../../regenerate';
-import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from '../../tool-call-state';
-import { mergeTranscripts } from '../../transcript-merge';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { chatTurnRunning, decideRoute, decideToolApproval, fetchChatHistoryRevision, stopChatTurn } from '../../shared/api';
+import { storablePin } from '../../shared/skill-pin-store';
+import type { SkillPin } from '../../shared/api-contract';
+import { editBase, rerunBase } from '../../shared/applied-writes';
+import { canRetry } from '../lib/reply-retry';
+import { t as sharedT } from '../../shared/i18n';
+import '../i18n/chat';
+import { t } from '../i18n';
+import { planRegenerate, resendOutcome } from '../../shared/regenerate';
+import { answerInFlight, declinedOnStop } from '../../shared/stop-approvals';
+import { messageFromEntry, selectAnswer, selectBranch, withStoredAnswers } from '../../shared/transcript-variants';
+import type { HistoryEntry, Message } from '../../shared/types';
+import { setGenUiSwitch, uiAnswerable, uiAnswerRefusal, withUiAnswers, type UiAnswer } from '../../shared/genui-answer';
+import { useFeature } from './features';
+import type { ChatModelChoice } from '../lib/chat-model-choice';
+import { useOpenApprovals } from './open-approvals';
 import {
-  answersBeforeRegenerate, branchesBeforeEdit, entriesFor, messageFromEntry, selectAnswer, selectBranch, withStoredAnswers,
-  type VariantSource,
-} from '../../transcript-variants';
-import type { Message, ReplyPause, ToolCallView } from '../../types';
+  adoptChatStream,
+  clearKeptTurn,
+  ensurePageHideListener,
+  getChatStreamMessages,
+  getChatStreamSnapshot,
+  hasChatStream,
+  isChatStreaming,
+  isChatTooLong,
+  isKeptTurnPending,
+  markKeptTurnEnded,
+  keptTurnOf,
+  patchChatStreamReply,
+  persistChatStream,
+  releaseChatViewer,
+  replaceChatStreamMessages,
+  retainChatViewer,
+  setChatStreamRevision,
+  runTranscriptSave,
+  startChatStream,
+  startTaskTurn,
+  stopChatStream,
+  stopChatStreamForSteer,
+  subscribeChatStream,
+  uid,
+  watchTurnElsewhere,
+  type KeptTurn,
+  type StreamOutcome,
+  type Turn,
+} from './chat-streams';
 import type { ChatRow } from './workspace';
 import { useWorkspace } from './workspace';
 
 // Phase 2 chat: the legacy send path (POST /api/chat, SSE) and transcript store (GET/POST
 // /api/chats/:id/history), with the legacy pure helpers for Regenerate / Edit & re-run variants,
-// Retry, saved-change records and failure copy. One open chat at a time.
+// Retry, saved-change records and failure copy. In-flight streams and saves run in chat-streams.ts
+// so navigating away or switching chats never aborts or drops a reply.
 
-export const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-const TOOL_RESULT_LIMIT = 4000;
+export { uid };
 
-interface Turn { resend?: ResendOutcome; variantOf?: VariantSource }
+/** web#301: how often a chat whose kept turn is still running is read again, and how long that is waited for. */
+export const KEPT_POLL_MS = 1500;
+const KEPT_WAIT_MS = 15 * 60_000;
+const KEPT_ENDED_WAIT_MS = 30_000;
+/** web#369: how long a steer looks for the stopped reply's saved copy. The server answers a Stop a moment before it saves, so one
+ *  read straight away can come too early; past this, nothing was kept. */
+const STEER_SAVE_WAIT_MS = 2000;
+const STEER_SAVE_POLL_MS = 250;
 
-/** `chatId` is the open chat (a fresh id for a new one); `existing` says the server already has it. */
-// A reload or tab close aborts the in-flight request; that is not a network failure and must not be written into the chat as one.
-let pageUnloading = false;
-if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { pageUnloading = true; });
+/** web#301: the saved transcript does not hold the kept turn's reply yet: it still ends with that turn's message, or (#340) it
+ *  ends before that message (the page reloaded between Send and the message's save), so the reply is still to come. */
+function keptReplyMissing(history: HistoryEntry[], kept: KeptTurn): boolean {
+  // web#364: a turn followed from another tab was found in the saved chat, so its message is never still to be saved: the
+  // chat is waiting only while it ends with a message.
+  if (kept.elsewhere) return history[history.length - 1]?.role === 'user';
+  return keptMessageMissing(history, kept) || history[history.length - 1].role === 'user';
+}
 
-export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null) {
-  const { upsertChat, patchChat } = useWorkspace();
+/** The kept turn's message is not the transcript's last user message yet (#340). */
+function keptMessageMissing(entries: { role: string; content: unknown }[], kept: KeptTurn): boolean {
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].role === 'user') return entries[i].content !== kept.message;
+  return true;
+}
+
+/** The saved transcript, with the kept turn's reply so far (if any) shown as still being written, after its message when that
+ *  is not saved yet (#340). */
+function withKeptPlaceholder(messages: Message[], kept: KeptTurn): Message[] {
+  const ask: Message[] = keptMessageMissing(messages, kept) ? [{ id: uid(), role: 'user', content: kept.message }] : [];
+  return [...messages, ...ask, { id: uid(), role: 'assistant', content: kept.partial, keptRunning: true, processingStatus: t('chat.keptRunning') }];
+}
+
+/** The saved copy, keeping the ids of the messages already on screen in the same places, so they are not drawn anew. */
+function withShownIds(shown: Message[], saved: Message[]): Message[] {
+  return saved.map((m, i) => (shown[i] && shown[i].role === m.role ? { ...m, id: shown[i].id } : m));
+}
+
+/** The pin a sent message carried, in the shape `send` takes. */
+const pinOf = (m: Message): { skill?: SkillPin } => { const pin = storablePin(m.skill); return pin ? { skill: pin as SkillPin } : {}; };
+
+/** What became of a card answer: `sent` (the server took it), `locked` (the card cannot be answered any more: used, stale or not this
+ *  account's), `invalid` (the server refused the answer itself) or `failed` (it did not get through). */
+export type UiAnswerResult = 'sent' | 'locked' | 'invalid' | 'failed';
+
+/** `modelChoice` (#223) is the model chosen for this chat (a free chat, `perChatModel` on): every turn sends it and the chat's saved record keeps it. Null sends and saves nothing. */
+export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null, modelChoice: ChatModelChoice | null = null) {
+  const { upsertChat, patchChat, findChat } = useWorkspace();
   const home = chat?.projectId ?? projectId;
-  const [messages, setMessagesState] = useState<Message[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [streaming, setStreaming] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [messagesState, setMessagesState] = useState<Message[]>([]);
+  const [loadingState, setLoading] = useState(false);
+  const [saveErrorState, setSaveError] = useState<string | null>(null);
+  const [historyFailedState, setHistoryFailed] = useState(false);
+  const historyFailedRef = useRef(false);
   const ref = useRef<Message[]>([]);
-  const revision = useRef<string | null>(null);
+  const revBox = useRef<{ chatId: string; rev: string | null }>({ chatId, rev: null });
   const saves = useRef<Promise<void>>(Promise.resolve());
-  const abort = useRef<AbortController | null>(null);
   const loadedFor = useRef<string | null>(null);
-  const chatRef = useRef(chat);
-  chatRef.current = chat;
+  const choiceRef = useRef(modelChoice);
+  choiceRef.current = modelChoice;
+  // Generative UI (plan §11): the server's switch. On, cards are drawn, answered and saved with their spec; off, they are kept as text.
+  const genUi = useFeature('generativeUi').on;
+  useEffect(() => { setGenUiSwitch(genUi); }, [genUi]);
+
+  const subscribe = useCallback((listener: () => void) => subscribeChatStream(chatId, listener), [chatId]);
+  const getSnapshot = useCallback(() => getChatStreamSnapshot(chatId), [chatId]);
+  const streamSnap = useSyncExternalStore(subscribe, getSnapshot, () => null);
+  // #311: the server will not save more of this chat, so it takes no more messages.
+  const tooLong = useSyncExternalStore(subscribe, useCallback(() => isChatTooLong(chatId), [chatId]), () => false);
+  // web#301: the server kept this chat's last turn and its saved reply has not been read back yet. The chat counts as
+  // streaming meanwhile: nothing is sent or saved over the transcript the server is about to append to.
+  const keptPending = useSyncExternalStore(subscribe, useCallback(() => isKeptTurnPending(chatId), [chatId]), () => false);
+
+  const rawMessages = streamSnap ? streamSnap.messages : messagesState;
+  // Each card paired with the user turn that answers it, whether that turn was loaded, merged in or just sent.
+  const messages = useMemo(() => withUiAnswers(rawMessages), [rawMessages]);
+  const streamLive = streamSnap ? streamSnap.streaming : false;
+  const streaming = streamLive || keptPending;
+  // web#364: a turn sent from another tab: its approval card is still asked for here, as before that turn was followed.
+  const followingElsewhere = keptPending && keptTurnOf(chatId)?.elsewhere === true;
+  const saveError = streamSnap ? streamSnap.saveError : saveErrorState;
+  const loading = streamSnap ? false : loadingState;
+  const historyFailed = streamSnap ? false : historyFailedState;
+
+  useEffect(() => {
+    ensurePageHideListener();
+    retainChatViewer(chatId);
+    return () => { releaseChatViewer(chatId); };
+  }, [chatId]);
 
   const setMessages = useCallback((next: Message[] | ((prev: Message[]) => Message[])) => {
     ref.current = typeof next === 'function' ? next(ref.current) : next;
     setMessagesState(ref.current);
   }, []);
-  const patchReply = useCallback((id: string, patch: Partial<Message> | ((m: Message) => Message)) => {
+
+  const currentMessages = useCallback(() => getChatStreamMessages(chatId) ?? ref.current, [chatId]);
+
+  const patchReply = useCallback((targetChatId: string, id: string, patch: Partial<Message> | ((m: Message) => Message)) => {
+    if (hasChatStream(targetChatId)) {
+      patchChatStreamReply(targetChatId, id, patch);
+      return;
+    }
+    if (loadedFor.current !== targetChatId) return;
     setMessages((prev) => prev.map((m) => (m.id === id ? (typeof patch === 'function' ? patch(m) : { ...m, ...patch }) : m)));
   }, [setMessages]);
 
-  // Load the transcript when another chat opens. A chat created by this hook's own send keeps its messages.
+  // Load the transcript when another chat opens. A chat created by this hook's own send or with a live background stream keeps its messages.
   useEffect(() => {
     if (loadedFor.current === chatId) return;
-    abort.current?.abort();
     loadedFor.current = chatId;
-    revision.current = null;
+    const box = { chatId, rev: null as string | null };
+    revBox.current = box;
+    saves.current = Promise.resolve();
+    historyFailedRef.current = false;
+    setHistoryFailed(false);
     setSaveError(null);
-    if (!existing) { setMessages([]); return; }
+    if (hasChatStream(chatId)) {
+      setLoading(false);
+      setMessages([]);
+      return;
+    }
+    if (!existing) { setLoading(false); setMessages([]); return; }
     let live = true;
     setLoading(true);
     setMessages([]);
+    // web#364: the chat ends with a message and no reply: another tab may be having it answered right now. If the server
+    // says so, the saved reply is waited for as after a reload. If not, it may have ended since the read, so read once more.
+    // A server without the route says nothing, and the chat stays as loaded.
+    const followElsewhere = (message: string, length: number) => {
+      const stale = () => !live || hasChatStream(chatId) || keptTurnOf(chatId) !== null;
+      void chatTurnRunning(chatId).then(async ({ running }) => {
+        if (stale()) return;
+        if (running) {
+          watchTurnElsewhere(chatId, message);
+          const now = keptTurnOf(chatId);
+          if (now) setMessages((prev) => withKeptPlaceholder(prev, now));
+          return;
+        }
+        const { history, revision: rev } = await fetchChatHistoryRevision(chatId);
+        if (stale() || history.length <= length) return;
+        box.rev = rev;
+        setMessages((prev) => withShownIds(prev, withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid)));
+      }).catch(() => undefined);
+    };
     fetchChatHistoryRevision(chatId)
       .then(({ history, revision: rev }) => {
-        if (!live) return;
-        revision.current = rev;
-        setMessages(withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
+        if (!live || hasChatStream(chatId)) return;
+        box.rev = rev;
+        const loaded = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
+        const kept = keptTurnOf(chatId);
+        const pending = !!kept && keptReplyMissing(history, kept);
+        if (kept && !pending) clearKeptTurn(chatId);
+        setMessages(kept && pending ? withKeptPlaceholder(loaded, kept) : loaded);
+        const last = history[history.length - 1];
+        if (!kept && last?.role === 'user') followElsewhere(last.content, history.length);
       })
-      .catch(() => { if (live) setSaveError('This chat could not be loaded.'); })
+      // The history is unknown, so nothing may be saved over it (a send would overwrite the stored chat).
+      .catch(() => { if (live && !hasChatStream(chatId)) { historyFailedRef.current = true; setHistoryFailed(true); setSaveError(t('chat.loadFailed')); } })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
   }, [chatId, existing, setMessages]);
 
-  useEffect(() => () => abort.current?.abort(), []);
+  /** The kept turn's reply is in the saved chat: show that copy. A reply that finished here is already shown whole (with what only
+   *  this tab knows: its speed, its sources); only the saved copy's revision is taken, so the next save is not refused as stale.
+   *  Any other is shown as the server saved it. */
+  const showSavedKept = useCallback((history: HistoryEntry[], rev: string | null, kept: KeptTurn) => {
+    const restored = withShownIds(currentMessages(), withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
+    if (hasChatStream(chatId)) { if (kept.finished) setChatStreamRevision(chatId, rev); else adoptChatStream(chatId, restored, rev); }
+    else if (loadedFor.current === chatId) { revBox.current = { chatId, rev }; setMessages(restored); }
+  }, [chatId, currentMessages, setMessages]);
 
-  const persist = useCallback((id: string, msgs: Message[]) => {
-    const run = async () => {
-      let next = entriesFor(msgs);
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const result = await saveChatHistory(id, next, revision.current);
-        if (result.ok) { revision.current = result.revision; setSaveError(null); return; }
-        // Another device saved first: merge (nothing either side wrote is dropped) and save that.
-        revision.current = result.conflict.revision;
-        const merged = mergeTranscripts(result.conflict.history, next);
-        if (merged !== next) {
-          next = merged;
-          if (loadedFor.current === id) setMessages(withStoredAnswers(merged.map((h) => messageFromEntry(h, uid())), uid));
-        }
+  // web#301: a kept turn that ended here without its `done`, or ran on while this chat was away or the page reloaded: the
+  // server saves its reply (finished, or so far and marked interrupted). Its saved copy is read until it holds that reply,
+  // then shown in place of this tab's own copy, so a shorter copy from here is never what the chat keeps (rs#951).
+  useEffect(() => {
+    if (!keptPending || streamLive || loadingState) return;
+    let alive = true;
+    let timer: number | undefined;
+    let lastHistory: HistoryEntry[] | null = null;
+    // noevia-rs#1034: since when the server has said it does not have an unanswered turn.
+    let idleSince: number | null = null;
+    // The wait is timed from the turn's end when it ended here (short: the save is due at once, or there is none), otherwise
+    // from its start (long: it may still be running). The history is read before the deadline is checked, so it is always read
+    // at least once after the turn ended (#338 review).
+    const overdue = (kept: KeptTurn) => (kept.ended
+      ? Date.now() - (kept.endedAt ?? kept.since) > KEPT_ENDED_WAIT_MS
+      : Date.now() - kept.since > KEPT_WAIT_MS);
+    const giveUp = () => {
+      // The server never saved it: stop waiting, and leave what is shown (nothing more is saved from here for that turn). A turn
+      // that had not answered when the page went (noevia-rs#1034) is shown as interrupted instead, with its Retry. When even its
+      // message was never saved (#340), the chat also says it did not save.
+      const kept = keptTurnOf(chatId);
+      if (!hasChatStream(chatId)) {
+        setMessages((prev) => (kept?.unanswered
+          ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
+          : prev.filter((m) => !m.keptRunning)));
+        // web#364: a turn followed from another tab was already saved there, so this tab has nothing unsaved to report.
+        if (kept && !kept.elsewhere && loadedFor.current === chatId && lastHistory && keptMessageMissing(lastHistory, kept)) setSaveError(t('chat.saveFailed'));
       }
+      clearKeptTurn(chatId);
     };
-    saves.current = saves.current.then(run).catch(() => setSaveError('The chat did not save. Your next message saves it again.'));
+    const again = () => {
+      const kept = keptTurnOf(chatId);
+      if (!alive || !kept) return;
+      if (overdue(kept)) { giveUp(); return; }
+      timer = window.setTimeout(read, KEPT_POLL_MS);
+    };
+    const read = () => {
+      if (!alive || !keptTurnOf(chatId)) return;
+      void fetchChatHistoryRevision(chatId).then(({ history, revision: rev }) => {
+        if (!alive) return;
+        const now = keptTurnOf(chatId);
+        if (!now) return;
+        lastHistory = history;
+        if (keptReplyMissing(history, now)) {
+          if (!now.elsewhere && (!now.unanswered || !now.turn)) { again(); return; }
+          void chatTurnRunning(chatId, now.turn).then(({ running }) => {
+            if (!alive || !keptTurnOf(chatId)) return;
+            idleSince = running ? null : idleSince ?? Date.now();
+            if (idleSince !== null && Date.now() - idleSince > KEPT_ENDED_WAIT_MS) giveUp(); else again();
+          }, () => { if (alive) again(); });
+          return;
+        }
+        showSavedKept(history, rev, now);
+        clearKeptTurn(chatId);
+      }, () => { if (alive) again(); });
+    };
+    read();
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [chatId, keptPending, streamLive, loadingState, setMessages, currentMessages, showSavedKept]);
+
+  const persistLocal = useCallback((id: string, msgs: Message[]) => {
+    if (historyFailedRef.current) return;
+    if (hasChatStream(id)) { persistChatStream(id, msgs); return; }
+    const box = revBox.current;
+    saves.current = saves.current
+      .then(() => runTranscriptSave({
+        chatId: id,
+        messages: msgs,
+        getRevision: () => box.rev,
+        setRevision: (rev) => { box.rev = rev; },
+        onMerged: (merged) => { if (loadedFor.current === id) setMessages(merged); },
+        onError: (err) => { if (loadedFor.current === id) setSaveError(err); },
+      }))
+      .catch(() => { if (loadedFor.current === id) setSaveError(t('chat.saveFailed')); });
   }, [setMessages]);
 
-  const send = useCallback(async (text: string, base?: Message[], turn: Turn = {}) => {
-    if (abort.current && !abort.current.signal.aborted && streaming) return;
-    const before = base ?? ref.current;
-    const variantFields = turn.variantOf?.kind === 'answer' ? answersBeforeRegenerate(turn.variantOf.user, turn.variantOf.reply)
-      : turn.variantOf?.kind === 'branch' ? branchesBeforeEdit(turn.variantOf.user, turn.variantOf.tail) : {};
-    const userMsg: Message = { id: uid(), role: 'user', content: text, ...variantFields };
-    const history = modelHistory(before);
-    const replyId = uid();
+  const send = useCallback(async (text: string, base?: Message[], turn: Turn = {}): Promise<StreamOutcome> => {
+    // A stream in flight (its controller registered in chat-streams before any await) blocks a second send; the render-time `streaming` is stale here.
+    if (isChatStreaming(chatId)) return { started: false };
+    // A chat whose history failed to load is not sent to: a save would overwrite the stored transcript.
+    if (historyFailedRef.current) { setSaveError(t('chat.loadFailed')); return { started: false }; }
     loadedFor.current = chatId;
-    setMessages([...before, userMsg, { id: replyId, role: 'assistant', content: '', reasoning: '', toolCalls: [] }]);
-    persist(chatId, [...before, userMsg]);
-    const sentAt = Date.now();
-    const prior = ref.current;
-    await upsertChat(home, chatId, (meta) => meta
-      ? { ...meta, title: titleAfterSend(meta.title, prior, base, text), preview: text.slice(0, 200), updatedAt: sentAt }
-      : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt }).catch(() => undefined);
+    const box = revBox.current;
+    return startChatStream({
+      chatId,
+      home,
+      getChat: () => findChat(chatId),
+      modelChoice: choiceRef.current,
+      text,
+      base,
+      turn,
+      fallbackMessages: ref.current,
+      initialRevision: box.rev,
+      initialSaveQueue: saves.current,
+      getLatestInitialRevision: () => (box.chatId === chatId ? box.rev : null),
+      upsertChat,
+      patchChat,
+    });
+  }, [chatId, findChat, home, patchChat, upsertChat]);
 
-    const controller = new AbortController();
-    abort.current = controller;
-    setStreaming(true);
-    const startedAt = Date.now();
-    let acc = '';
-    let reasoning = '';
-    let settled = false;
-    const tools: ToolCallView[] = [];
-    const settle = () => {
-      if (settled) return;
-      settled = true;
-      setStreaming(false);
-      if (abort.current === controller) abort.current = null;
-      setMessages((prev) => prev.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: undefined }) : m)));
-      persist(chatId, ref.current);
-    };
-    // The composer's Web chip adds the web-search toolbox for this turn, when the server offers it to this account.
-    let turnToolboxes: string[] = [];
-    if (readPref('webSearch', false)) {
-      try { turnToolboxes = turnBoxesFor(text, (await fetchPermittedTools(home, 'chat')).boxes, ['web-search']); } catch { /* the reply still goes out without it */ }
+  /** Stop: start a deny post for each approval card the streaming reply waits on (not for one whose answer is already on its way),
+   *  mark those cards declined, then abort the stream. The posts are not waited for, and one that fails is ignored. */
+  const stop = useCallback(() => {
+    // web#301: a kept turn still running on the server with no stream here (after a reload or a dropped connection):
+    // only the server can stop it. Its saved reply so far is then read back by the wait above.
+    if (getChatStreamSnapshot(chatId)?.streaming) stopChatStream(chatId);
+    else if (isKeptTurnPending(chatId)) {
+      // Only an answered Stop ends the turn; a failed one leaves the long wait (the turn may still be running).
+      const since = keptTurnOf(chatId)?.since;
+      void stopChatTurn(chatId, keptTurnOf(chatId)?.turn).then(() => { if (since !== undefined) markKeptTurnEnded(chatId, since); }, () => undefined);
     }
-    try {
-      for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: [],
-        ...(turnToolboxes.length ? { turnToolboxes } : {}),
-        ...(turn.resend ? { resend: turn.resend } : {}) }, controller.signal)) {
-        if (settled && ev.type !== 'title') continue;
-        if (ev.type === 'status' && ev.text) patchReply(replyId, { processingStatus: ev.text });
-        else if (ev.type === 'meta' && ev.model) patchReply(replyId, { senderLabel: ev.route ? `Auto (${ev.route}) · ${ev.model}` : ev.model, routingDecision: ev.routingDecision });
-        else if (ev.type === 'route_pending' && typeof ev.id === 'string') patchReply(replyId, { routePending: { id: ev.id, flag: (typeof ev.flag === 'string' ? ev.flag : 'unavailable') as NonNullable<Message['routePending']>['flag'] } });
-        else if (ev.type === 'warning' && ev.text) patchReply(replyId, { warning: ev.text });
-        else if (ev.type === 'reasoning' && ev.text) { reasoning += ev.text; patchReply(replyId, { reasoning, processingStatus: undefined }); }
-        else if (ev.type === 'preamble' && ev.text) {
-          const at = acc.lastIndexOf(ev.text);
-          if (at >= 0) acc = acc.slice(0, at) + acc.slice(at + ev.text.length);
-          reasoning += (reasoning ? '\n\n' : '') + ev.text.trim();
-          patchReply(replyId, { content: acc.trimStart(), reasoning });
-        } else if (ev.type === 'delta' && ev.text) { acc += ev.text; patchReply(replyId, { content: acc, processingStatus: undefined }); }
-        else if (ev.type === 'tool') {
-          const at = typeof ev.index === 'number' ? ev.index : tools.length;
-          tools[at] = { name: ev.name || 'tool', args: ev.args || '', status: 'running' };
-          patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
-        } else if (ev.type === 'tool_pending') {
-          notifyIfAway('Approval needed', 'A tool is waiting for you in noevia.', `approval-${chatId}`, 'approvalNeeded');
-          const at = typeof ev.index === 'number' ? ev.index : Math.max(0, tools.length - 1);
-          tools[at] = pendingToolCall(ev);
-          patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
-        } else if (ev.type === 'tool_result' && ev.name) {
-          const done = resultSlot(tools, typeof ev.index === 'number' ? ev.index : undefined, ev.name);
-          const chip = finishedToolCall(done >= 0 ? tools[done] : undefined, { name: ev.name, text: ev.text, applied: ev.applied === true, target: ev.target, declined: ev.declined === true, notRun: ev.notRun === true, public: ev.public === true }, TOOL_RESULT_LIMIT);
-          if (done >= 0) tools[done] = chip; else tools.push(chip);
-          patchReply(replyId, { toolCalls: tools.filter(Boolean).map((c) => ({ ...c })) });
-        } else if (ev.type === 'ui' && typeof ev.uiId === 'string') patchReply(replyId, { ui: { uiId: ev.uiId, spec: ev.spec } });
-        else if (ev.type === 'sources' && Array.isArray(ev.sources)) patchReply(replyId, { sources: ev.sources });
-        else if (ev.type === 'usage') {
-          patchReply(replyId, { stats: { promptTokens: ev.promptTokens ?? undefined, completionTokens: ev.completionTokens ?? undefined, totalTokens: ev.totalTokens ?? undefined, tokensPerSecond: ev.tokensPerSecond ?? undefined, elapsedMs: Date.now() - startedAt } });
-        } else if (ev.type === 'paused') {
-          const applied = typeof ev.applied === 'number' && Number.isInteger(ev.applied) && ev.applied >= 0 ? ev.applied : 0;
-          const pause: ReplyPause = ev.reason === 'declined' ? { reason: 'declined', applied, declined: declinedNames(ev.declined) }
-            : ev.reason === 'sensitive-tool-result' ? { reason: 'sensitive', applied } : { reason: 'supervision', applied };
-          patchReply(replyId, { paused: pause });
-        } else if (ev.type === 'title' && typeof ev.title === 'string') {
-          const first = before.find((m) => m.role === 'user')?.content ?? text;
-          const generated = ev.title;
-          const row = chatRef.current;
-          if (row) {
-            const title = adoptGeneratedTitle(row.title, first, generated);
-            if (title) void patchChat(row, { title }).catch(() => undefined);
-          } else {
-            void upsertChat(home, chatId, (meta) => {
-              const title = meta ? adoptGeneratedTitle(meta.title, first, generated) : null;
-              return { ...(meta ?? { id: chatId, title: deriveChatTitle(text), updatedAt: sentAt }), ...(title ? { title } : {}) };
-            }).catch(() => undefined);
-          }
-        } else if (ev.type === 'error') {
-          throw Object.assign(new Error(ev.text || 'Generation failed'), typeof ev.code === 'string' ? { code: ev.code } : {});
-        } else if (ev.type === 'done') {
-          settle();
-          if (!controller.signal.aborted) notifyIfAway('Reply ready', 'noevia finished answering.', `reply-${chatId}`, 'replyFinished');
-        }
-      }
-    } catch (err) {
-      if (!settled) {
-        if (pageUnloading) {
-          // The page is going away mid-reply: keep the partial text and mark it cut off (Continue / Retry), not a network error.
-          patchReply(replyId, (m) => ({ ...m, interrupted: true }));
-        } else if (controller.signal.aborted) {
-          // Stop: keep what streamed in, marked stopped, never an error (#1784).
-          patchReply(replyId, (m) => (m.content ? { ...m, stopped: true } : { ...m, senderLabel: STOPPED_SENDER }));
-        } else {
-          patchReply(replyId, (m) => failedReply(m, failureCopy(err, t, Boolean(m.content.trim()))));
-          notifyIfAway('Reply failed', 'noevia could not finish answering.', `reply-${chatId}`, 'replyFinished');
-        }
-      }
-    } finally {
-      settle();
+  }, [chatId]);
+
+  /** Steer: stop the reply. A kept turn's saved copy is then read here, not waited for: when the Stop was answered and nothing was
+   *  saved, the wait ends, so that the steer is sent instead of failing. */
+  const stopForSteer = useCallback(() => stopChatStreamForSteer(chatId, async (deadline) => {
+    const since = keptTurnOf(chatId)?.since;
+    const until = Math.min(Date.now() + STEER_SAVE_WAIT_MS, deadline - 2 * STEER_SAVE_POLL_MS);
+    for (;;) {
+      const { history, revision: rev } = await fetchChatHistoryRevision(chatId);
+      const kept = keptTurnOf(chatId);
+      // Another chat is open now, the steer was given up, or the wait above has already read the reply.
+      if (loadedFor.current !== chatId || Date.now() >= deadline || !kept || kept.since !== since) return;
+      if (!keptReplyMissing(history, kept)) showSavedKept(history, rev, kept);
+      else if (Date.now() < until) { await new Promise((resolve) => window.setTimeout(resolve, STEER_SAVE_POLL_MS)); continue; }
+      else if (!hasChatStream(chatId)) setMessages((prev) => prev.filter((m) => !m.keptRunning));
+      clearKeptTurn(chatId);
+      return;
     }
-  }, [chatId, home, patchChat, patchReply, persist, setMessages, streaming, upsertChat]);
+  }), [chatId, setMessages, showSavedKept]);
 
-  const stop = useCallback(() => abort.current?.abort(), []);
+  /** C27: a Task turn. Starts a code task through /api/chat (the server guards administrator, harness switch and project) and shows it as a
+   *  task card in the reply. A refusal is a failed reply with Retry; it is never quietly run as a Chat turn. */
+  const sendTask = useCallback(async (text: string, repository: string, projectId: string, base?: Message[]) => {
+    if (isChatStreaming(chatId)) return;
+    if (historyFailedRef.current) { setSaveError(t('chat.loadFailed')); return; }
+    loadedFor.current = chatId;
+    const box = revBox.current;
+    await startTaskTurn({
+      chatId,
+      projectId,
+      text,
+      repository,
+      base,
+      fallbackMessages: ref.current,
+      initialRevision: box.rev,
+      initialSaveQueue: saves.current,
+      getLatestInitialRevision: () => (box.chatId === chatId ? box.rev : null),
+      upsertChat,
+    });
+  }, [chatId, upsertChat]);
 
-  /** Retry a failed or interrupted last reply: re-run the same user turn. */
+  /** Retry a failed, cut-off or empty last reply: re-run the same user turn. */
   const retry = useCallback((messageId: string) => {
-    const msgs = ref.current;
-    const index = msgs.findIndex((m) => m.id === messageId && (m.error || m.interrupted || m.stopped));
-    if (streaming || index !== msgs.length - 1 || index < 1 || msgs[index - 1].role !== 'user') return;
-    void send(msgs[index - 1].content, rerunBase(msgs, index), { resend: resendOutcome('retry', msgs[index]) });
-  }, [send, streaming]);
+    const msgs = currentMessages();
+    const index = msgs.findIndex((m) => m.id === messageId && canRetry(m));
+    if (isChatStreaming(chatId) || index !== msgs.length - 1 || index < 1 || msgs[index - 1].role !== 'user') return;
+    const prompt = msgs[index - 1];
+    // A task that did not start is retried as a task, never as a chat turn.
+    if (msgs[index].coworkRepository && home) { void sendTask(prompt.content, msgs[index].coworkRepository!, home, rerunBase(msgs, index)); return; }
+    void send(prompt.content, rerunBase(msgs, index), { resend: resendOutcome('retry', msgs[index]), files: prompt.files, turnImageIds: prompt.turnImageIds, ...pinOf(prompt) });
+  }, [chatId, currentMessages, home, send, sendTask]);
+
+  /** "Retry as a new task" on a task card: the same message, the same repository, a new task. */
+  const rerunTask = useCallback((text: string, repository: string) => { if (home) void sendTask(text, repository, home); }, [home, sendTask]);
 
   /** Continue a reply that was cut off (interrupted or stopped): the legacy "Continue" prompt. */
-  const continueReply = useCallback(() => { if (!streaming) void send(t('chat.interrupted.continuePrompt')); }, [send, streaming]);
+  const continueReply = useCallback(() => { if (!isChatStreaming(chatId)) void send(sharedT('chat.interrupted.continuePrompt')); }, [chatId, send]);
 
   /** Regenerate the last reply; the replaced answer stays as a stored variant. */
   const regenerate = useCallback((messageId: string) => {
-    const msgs = ref.current;
+    const msgs = currentMessages();
     const plan = planRegenerate(msgs, messageId);
-    if (streaming || !plan) return;
-    void send(plan.userText, plan.base, { resend: resendOutcome('regenerate', msgs[msgs.length - 1]), variantOf: { kind: 'answer', user: msgs[msgs.length - 2], reply: msgs[msgs.length - 1] } });
-  }, [send, streaming]);
+    if (isChatStreaming(chatId) || !plan) return;
+    void send(plan.userText, plan.base, { files: msgs[msgs.length - 2].files, turnImageIds: plan.turnImageIds, ...(plan.skill ? { skill: plan.skill as SkillPin } : {}), resend: resendOutcome('regenerate', msgs[msgs.length - 1]), variantOf: { kind: 'answer', user: msgs[msgs.length - 2], reply: msgs[msgs.length - 1] } });
+  }, [chatId, currentMessages, send]);
 
   /** Edit a sent message and re-run from there; the old version stays as a stored branch. */
   const editAndRerun = useCallback((messageId: string, nextText: string) => {
-    const msgs = ref.current;
+    const msgs = currentMessages();
     const index = msgs.findIndex((m) => m.id === messageId);
     const text = nextText.trim();
-    if (streaming || index < 0 || msgs[index].role !== 'user' || !text) return;
-    void send(text, editBase(msgs, index), { variantOf: { kind: 'branch', user: msgs[index], tail: msgs.slice(index + 1) } });
-  }, [send, streaming]);
+    if (isChatStreaming(chatId) || index < 0 || msgs[index].role !== 'user' || !text) return;
+    void send(text, editBase(msgs, index), { files: msgs[index].files, turnImageIds: msgs[index].turnImageIds, ...pinOf(msgs[index]), variantOf: { kind: 'branch', user: msgs[index], tail: msgs.slice(index + 1) } });
+  }, [chatId, currentMessages, send]);
 
   const showVariant = useCallback((pick: (msgs: Message[]) => Message[] | null) => {
-    if (streaming) return;
-    const updated = pick(ref.current);
+    if (isChatStreaming(chatId)) return;
+    const updated = pick(currentMessages());
     if (!updated) return;
-    setMessages(updated);
-    persist(chatId, updated);
-  }, [chatId, persist, setMessages, streaming]);
+    if (hasChatStream(chatId)) {
+      replaceChatStreamMessages(chatId, updated);
+      persistChatStream(chatId, updated);
+    } else {
+      setMessages(updated);
+      persistLocal(chatId, updated);
+    }
+  }, [chatId, currentMessages, persistLocal, setMessages]);
   const chooseAnswer = useCallback((userId: string, next: number) => showVariant((msgs) => { const i = msgs.findIndex((m) => m.id === userId); return i < 0 ? null : selectAnswer(msgs, i, next); }), [showVariant]);
   const chooseVersion = useCallback((userId: string, next: number) => showVariant((msgs) => { const i = msgs.findIndex((m) => m.id === userId); return i < 0 ? null : selectBranch(msgs, i, next, uid); }), [showVariant]);
 
   /** Answer a write tool's approval card in place. */
   const decideTool = useCallback(async (replyId: string, approvalId: string, decision: 'approve' | 'deny' | 'approve_all') => {
-    await decideToolApproval(approvalId, decision);
-    patchReply(replyId, (m) => ({ ...m, toolCalls: m.toolCalls?.map((c) => (c.approvalId === approvalId ? { ...c, status: decision === 'deny' ? 'denied' : 'running' } : c)) }));
-  }, [patchReply]);
+    // A card Stop declined is not answered afterwards. While an answer is on its way, Stop leaves its card alone.
+    if (declinedOnStop.has(approvalId) || answerInFlight.has(approvalId)) return;
+    const targetChatId = chatId;
+    answerInFlight.add(approvalId);
+    try { await decideToolApproval(approvalId, decision); } finally { answerInFlight.delete(approvalId); }
+    patchReply(targetChatId, replyId, (m) => ({ ...m, toolCalls: m.toolCalls?.map((c) => (c.approvalId === approvalId ? { ...c, status: decision === 'deny' ? 'denied' : 'running' } : c)) }));
+  }, [chatId, patchReply]);
+
+  /** Answer a card (plan §5): the answer is the next user turn, sent like any message with `uiAnswer` beside its readable line. It never
+   *  touches a tool approval. Only the card on the last reply, with no turn after it, can be answered (the server checks the same). */
+  const answerUi = useCallback(async (replyId: string, answer: UiAnswer, line: string): Promise<UiAnswerResult> => {
+    const msgs = withUiAnswers(currentMessages());
+    const index = msgs.findIndex((m) => m.id === replyId);
+    if (!genUi || isChatStreaming(chatId) || !uiAnswerable(msgs, index) || msgs[index].ui?.uiId !== answer.uiId) return 'locked';
+    const targetChatId = chatId;
+    const out = await send(line, undefined, { uiAnswer: answer });
+    if (!out.started) return 'failed';
+    if (!out.refused) return 'sent';
+    const refusal = uiAnswerRefusal(out.refused.code);
+    if (refusal === 'locked') patchReply(targetChatId, replyId, { uiClosed: true });
+    return refusal ?? 'failed';
+  }, [chatId, currentMessages, genUi, patchReply, send]);
 
   /** Answer the "this looks sensitive" routing question. */
   const decideRouting = useCallback(async (replyId: string, id: string, decision: 'cloud' | 'local') => {
+    const targetChatId = chatId;
     await decideRoute(id, decision, false);
-    patchReply(replyId, { routePending: undefined });
-  }, [patchReply]);
+    patchReply(targetChatId, replyId, { routePending: undefined });
+  }, [chatId, patchReply]);
 
-  return { chatId, messages, loading, streaming, saveError, send, stop, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting };
+  // C7: a question waiting for an answer after a reload, or in another tab or on another device.
+  const approvalsElsewhere = useOpenApprovals({
+    chatId, existing, streaming: streaming && !followingElsewhere, loading, messages: currentMessages,
+    adopt: useCallback((history: HistoryEntry[], rev: string | null) => {
+      const restored = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
+      if (hasChatStream(chatId)) {
+        adoptChatStream(chatId, restored, rev);
+      } else {
+        revBox.current = { chatId, rev };
+        setMessages(restored);
+      }
+    }, [chatId, setMessages]),
+  });
+
+  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
 }

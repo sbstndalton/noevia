@@ -135,6 +135,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "autorouter"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "autotune-plan"
 version = "0.1.0"
 dependencies = [
@@ -498,23 +507,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "chat-brain-build"
+name = "chat-egress"
 version = "0.1.0"
 dependencies = [
- "chat-mirror-sched",
- "chat-prepare",
- "chat-turn",
- "framing-reasoner",
  "js-json",
- "server-export",
- "server-projects",
- "tempfile",
- "tokio",
+ "prompt-framing",
+ "provider-egress",
+ "regex",
 ]
 
 [[package]]
 name = "chat-graph-pages"
 version = "0.1.0"
+
+[[package]]
+name = "chat-graph-writer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sha2",
+ "tempfile",
+]
 
 [[package]]
 name = "chat-mirror-sched"
@@ -528,9 +541,11 @@ dependencies = [
 name = "chat-prepare"
 version = "0.1.0"
 dependencies = [
+ "chat-egress",
  "chat-turn",
  "chrono",
  "chrono-tz",
+ "context-fit",
  "icu_properties",
  "js-json",
  "long-profile",
@@ -555,6 +570,8 @@ dependencies = [
 name = "chat-turn"
 version = "0.1.0"
 dependencies = [
+ "chat-egress",
+ "chat-template-caps",
  "context-fit",
  "js-json",
  "prompt-framing",
@@ -577,6 +594,7 @@ dependencies = [
  "proptest",
  "sha2",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -610,6 +628,33 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common",
  "inout",
+]
+
+[[package]]
+name = "cli-runner"
+version = "0.1.0"
+dependencies = [
+ "cli-runner-proto",
+ "rand_core 0.6.4",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cli-runner-proto"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
 ]
 
 [[package]]
@@ -715,6 +760,7 @@ dependencies = [
  "js-json",
  "rustix",
  "tempfile",
+ "test-ports",
 ]
 
 [[package]]
@@ -951,6 +997,7 @@ dependencies = [
  "http-body",
  "reqwest",
  "serde_json",
+ "test-ports",
  "tokio",
 ]
 
@@ -1189,6 +1236,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "test-ports",
  "tokio",
  "urlopen-probe",
 ]
@@ -1700,6 +1748,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
  "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "hermes-gateway"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "hmac",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand_core 0.6.4",
+ "rustix",
+ "serde_json",
+ "server-auth",
+ "server-store",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -2435,6 +2505,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tenant-assertion",
+ "test-ports",
  "tokio",
  "workspace-restore-verify",
 ]
@@ -2480,6 +2551,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "test-ports",
  "tokio",
  "urlopen-probe",
 ]
@@ -2497,10 +2569,13 @@ dependencies = [
  "futures-util",
  "gguf",
  "http-body-util",
+ "hw-baseline",
  "hyper",
  "hyper-util",
  "indexmap",
+ "llamacpp-presets",
  "model-autoconfig",
+ "model-card-settings",
  "model-files",
  "proptest",
  "regex",
@@ -2512,7 +2587,9 @@ dependencies = [
  "server-auth",
  "sha2",
  "tempfile",
+ "test-ports",
  "tokio",
+ "toml",
  "tower",
  "unicode-normalization",
 ]
@@ -2532,6 +2609,7 @@ dependencies = [
  "serde_json",
  "synthetic-pdfs",
  "tempfile",
+ "test-ports",
  "tokio",
  "tower",
 ]
@@ -2547,6 +2625,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "tempfile",
+ "test-ports",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2557,6 +2636,7 @@ name = "noevia-server"
 version = "0.1.0"
 dependencies = [
  "autoengine-link",
+ "autorouter",
  "autotune-plan",
  "autotune-runner",
  "autotune-start",
@@ -2567,10 +2647,15 @@ dependencies = [
  "browser-cdp",
  "browser-task",
  "bytes",
+ "chat-egress",
+ "chat-graph-writer",
  "chat-mirror-sched",
  "chat-prepare",
  "chat-template-caps",
  "chat-turn",
+ "chat-upstream",
+ "cli-runner",
+ "cli-runner-proto",
  "code-acp",
  "code-engine-relay",
  "code-harness",
@@ -2617,6 +2702,7 @@ dependencies = [
  "project-retrieval",
  "prompt-framing",
  "provider-egress",
+ "provider-slots",
  "rand_core 0.6.4",
  "regex",
  "reqwest",
@@ -2653,6 +2739,7 @@ dependencies = [
  "storage-tools",
  "tempfile",
  "tenant-assertion",
+ "test-ports",
  "tokio",
  "tokio-rustls",
  "toml",
@@ -3033,6 +3120,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-slots"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3271,6 +3366,7 @@ dependencies = [
  "server-projects",
  "sha2",
  "tempfile",
+ "test-ports",
 ]
 
 [[package]]
@@ -3583,6 +3679,7 @@ name = "sandbox-bridge"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "ryu-js",
  "serde_json",
 ]
 
@@ -3740,6 +3837,7 @@ name = "server-account"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "chat-graph-writer",
  "hmac",
  "icu_properties",
  "js-json",
@@ -3862,6 +3960,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tenant-assertion",
+ "test-ports",
  "tokio",
  "tokio-rustls",
  "url",
@@ -4347,6 +4446,10 @@ dependencies = [
  "tenant-assertion",
  "zeroize",
 ]
+
+[[package]]
+name = "test-ports"
+version = "0.1.0"
 
 [[package]]
 name = "thiserror"

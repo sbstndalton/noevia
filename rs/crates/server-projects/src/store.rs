@@ -15,6 +15,10 @@ pub enum StoreError {
     InvalidUser,
     /// The file is not JSON, or its `projects` is not an array: never overwritten from here.
     Corrupt,
+    /// The file is JSON that Node reads but this port cannot hold (a code point from U+10F800, or
+    /// nesting past the reader's limit): never overwritten from here. A route that can say so
+    /// answers a clear 4xx rather than a 500 (sbstndalton/noevia#2156).
+    Unsupported,
     /// The lock is held by a live writer past its wait.
     Busy,
     /// The user's directory is gone: the account was removed (core workspace.cjs `remove` deletes
@@ -276,8 +280,8 @@ pub fn serialise(projects: Vec<JValue>) -> String {
 
 /// workspace.cjs `readJson(file, fallback)` for a file Node keeps beside projects.json (the free
 /// chats, the chat tombstones): `None` where Node takes the fallback (missing, unreadable, not
-/// JSON); [`StoreError::Corrupt`] where Node would read a value this port cannot hold, so a caller
-/// never acts on less than Node would have seen.
+/// JSON); [`StoreError::Unsupported`] where Node would read a value this port cannot hold, so a
+/// caller never acts on less than Node would have seen.
 pub fn read_json(file: &Path) -> Result<Option<JValue>, StoreError> {
     let Ok(bytes) = std::fs::read(file) else {
         return Ok(None);
@@ -285,7 +289,7 @@ pub fn read_json(file: &Path) -> Result<Option<JValue>, StoreError> {
     match js_json::wtf16::parse(&String::from_utf8_lossy(&bytes)) {
         Ok(v) => Ok(Some(v)),
         Err(js_json::wtf16::Refusal::Invalid) => Ok(None),
-        Err(js_json::wtf16::Refusal::Unsupported) => Err(StoreError::Corrupt),
+        Err(js_json::wtf16::Refusal::Unsupported) => Err(StoreError::Unsupported),
     }
 }
 

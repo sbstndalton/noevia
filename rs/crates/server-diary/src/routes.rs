@@ -33,6 +33,7 @@ use js_json::{wtf16, JValue};
 use reqwest::Method;
 use server_auth::Identity;
 use server_store::Store;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -459,7 +460,11 @@ fn detail_or(body: Option<&JValue>, fallback: &str) -> JValue {
 pub struct Diary {
     sidecar: Sidecar,
     limits: Limits,
+    log: LogSink,
 }
+
+/// Where the front's diagnostic lines go; standard error unless [`Diary::with_log`] says otherwise.
+type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Diary {
     pub fn new(config: DiaryConfig) -> Result<Self, String> {
@@ -470,7 +475,18 @@ impl Diary {
         Ok(Self {
             sidecar: Sidecar::new(config)?,
             limits,
+            // Ignores a failed write: `eprintln!` would panic on a closed stderr.
+            log: Arc::new(|line| {
+                let _ = writeln!(std::io::stderr(), "{line}");
+            }),
         })
+    }
+
+    /// Send the front's diagnostic lines to `log` instead of standard error.
+    #[must_use]
+    pub fn with_log(mut self, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.log = Arc::new(log);
+        self
     }
 
     pub fn sidecar(&self) -> &Sidecar {
@@ -479,6 +495,11 @@ impl Diary {
 
     /// The tenant for this request (SQLite and files, so off the async threads).
     async fn tenant(&self, ctx: &Ctx) -> Result<Arc<Tenant>, CallError> {
+        self.own_tenant(ctx).await.map(Arc::new)
+    }
+
+    /// [`Diary::tenant`] not yet shared, so a caller can set its per-request flags.
+    async fn own_tenant(&self, ctx: &Ctx) -> Result<Tenant, CallError> {
         let identity = ctx.identity.clone();
         let store = Arc::clone(&ctx.store);
         let data_dir = ctx.data_dir.clone();
@@ -486,7 +507,6 @@ impl Diary {
         tokio::task::spawn_blocking(move || Tenant::load(&identity, &store, &data_dir, &config))
             .await
             .map_err(|_| CallError::Config)?
-            .map(Arc::new)
             .map_err(CallError::from)
     }
 
@@ -786,12 +806,26 @@ impl Diary {
         } else {
             raw
         };
-        let mut tenant = match self.tenant(&ctx).await {
+        // Owned, not shared: the retry flag is always set (sbstndalton/noevia#2372; it went through
+        // `Arc::get_mut`, which would drop it silently for a shared tenant).
+        let mut tenant = match self.own_tenant(&ctx).await {
             Ok(t) => t,
             Err(e) => return call_failed(e),
         };
-        if let Some(t) = Arc::get_mut(&mut tenant) {
-            t.storage_retry = retry && matches!(route, Route::Files | Route::File);
+        tenant.storage_retry = retry && matches!(route, Route::Files | Route::File);
+        // sbstndalton/noevia#2372 (core #1198): the line live QA reads to tell whether a Retry press
+        // got this far. Class only: the method, the route and the account id, never a path, an
+        // address or a secret.
+        if retry && matches!(route, Route::Files | Route::File) {
+            let shown = if route == Route::Files {
+                "/api/diary/files"
+            } else {
+                "/api/diary/file"
+            };
+            (self.log)(&format!(
+                "[diary] forwarding an explicit storage retry ({method} {shown}, user {})",
+                ctx.identity.user.id
+            ));
         }
         let timeout = if route == Route::ExternalSources {
             self.limits.external_timeout
@@ -821,9 +855,7 @@ impl Diary {
             Err(e) => return call_failed(e),
         };
         // The proof call is automatic; the explicit retry belongs only to the original request.
-        if let Some(t) = Arc::get_mut(&mut tenant) {
-            t.storage_retry = false;
-        }
+        tenant.storage_retry = false;
         if ok && retry && matches!(route, Route::Files | Route::File) {
             if let Ok(st) = self
                 .sidecar

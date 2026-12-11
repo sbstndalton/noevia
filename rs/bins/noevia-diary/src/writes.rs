@@ -26,6 +26,9 @@ pub(crate) const PENDING_NATIVE: &str =
 const EDIT_QUEUED: &str =
     "Correction is queued but could not be saved yet. It will retry when storage is available.";
 const MALFORMED: &str = "The entry cannot be edited safely: malformed or missing block";
+/// Why a write whose journal entry was quarantined was not saved (sbstndalton/noevia#2377),
+/// Python's `CorpusError` text: the append's 503 and the chat exchange's "error" outcome.
+pub(crate) const QUARANTINED: &str = "The entry could not be saved and was set aside";
 
 /// What a write route needs of the tenant.
 pub struct Ctx<'a> {
@@ -209,8 +212,11 @@ pub fn directory_create(c: &Ctx<'_>, body: &Map<String, Value>) -> Reply {
 // ------------------------------------------------------------------ journal application
 
 /// One journal entry this call enqueued, applied as CorpusStore.apply_pending would (the tenant
-/// had nothing else pending, or the request was declined). Ok(true) when applied.
-pub(crate) fn apply_entry(
+/// had nothing else pending, or the request was declined). Ok(true) when applied, Ok(false) when it
+/// stays pending; an entry quarantined on the way (in this apply or in the recovery pass before it)
+/// is an [`write::Error::is_quarantined`] error: never written, so never a save
+/// (sbstndalton/noevia#2377). The row stays `applied`, so replay skips it.
+pub fn apply_entry(
     c: &Ctx<'_>,
     id: &str,
     apply: impl FnOnce() -> Result<(), WriteFailure>,
@@ -221,6 +227,11 @@ pub(crate) fn apply_entry(
         .is_some_and(|entry| entry.id != id)
     {
         crate::recovery::apply_pending(c, 100)?;
+        if c.journal.is_quarantined(id)? {
+            return Err(write::Error::quarantined(
+                "the journal entry was quarantined".to_string(),
+            ));
+        }
         return c.journal.is_applied(id);
     }
     match apply() {
@@ -229,11 +240,10 @@ pub(crate) fn apply_entry(
             Ok(true)
         }
         Err(WriteFailure::Permanent(msg)) => {
-            // Quarantined (nothing later is pending for this tenant). journal.is_applied is true
-            // for a quarantined row, so Python reports it as applied: kept for parity (filed as
-            // a Python bug in the D5 design note).
+            // Quarantined (nothing later is pending for this tenant): the row is `applied` so
+            // replay skips it, but nothing was written.
             c.journal.quarantine(id, &format!("quarantined: {msg}"))?;
-            Ok(true)
+            Err(write::Error::quarantined(format!("quarantined: {msg}")))
         }
         Err(WriteFailure::Infra(e) | WriteFailure::Transient(e)) => {
             c.journal.mark_failed(id, e.message())?;
@@ -588,6 +598,8 @@ pub fn append(c: &Ctx<'_>, req: &AppendReq) -> Reply {
         Ok(true) => {}
         // NativeWriteUnavailable: 503 {"error": ...}.
         Ok(false) => return error(503, PENDING_NATIVE),
+        // Set aside, never written: not "queued" (sbstndalton/noevia#2377).
+        Err(e) if e.is_quarantined() => return error(503, QUARANTINED),
         // Row durable, its put/mark refused by the known intent: Python's log_exchange answers
         // writer_busy after the same journal commit. The row is not marked failed and replays
         // once after settlement; other failures stay 500.
@@ -920,6 +932,8 @@ pub fn edit(c: &Ctx<'_>, req: &EditReq) -> Reply {
     match applied {
         Ok(true) => {}
         Ok(false) => return error(503, EDIT_QUEUED),
+        // Its block vanished or is malformed: nothing was written (sbstndalton/noevia#2377).
+        Err(e) if e.is_quarantined() => return error(404, MALFORMED),
         Err(_) => return error(502, "edit failed"),
     }
     json_reply(
@@ -962,6 +976,27 @@ struct Imported<'a> {
     xid: &'a str,
     day: String,
     date_source: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    duplicate: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    queued: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    differs: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    differs_from: Option<&'a [String]>,
+}
+
+/// `corpus::prior_import` over the managed journal and documents. `Err`: one is unreadable, so
+/// it is unknown and nothing may be written.
+fn already_imported(c: &Ctx<'_>, day: NaiveDate, text: &str) -> Result<corpus::Prior, ()> {
+    let mut rows = Vec::new();
+    for entry in c.journal.unapplied(-1).map_err(|_| ())? {
+        if entry.kind == "exchange" {
+            rows.push(serde_json::from_str::<Value>(&entry.payload).map_err(|_| ())?);
+        }
+    }
+    let read = |path: &str| c.reader.get_text(path).map_err(|_| ());
+    corpus::prior_import(c.layout, day, text, &rows, read, || ())
 }
 
 /// `api_external_sources_import` after `_tenant_state` (the caller holds the writer slot and has
@@ -1007,6 +1042,32 @@ pub fn external_import(
     let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
         return (Reply::Decline, None);
     };
+    let date_source = if file_date.is_some() { method } else { "today" };
+    let differs_from = match already_imported(c, day, &text) {
+        Ok(corpus::Prior::Same(xid, queued)) => {
+            let reply = json_reply(
+                200,
+                &Imported {
+                    imported: false,
+                    xid: &xid,
+                    day: day.format("%Y-%m-%d").to_string(),
+                    date_source,
+                    duplicate: true,
+                    queued,
+                    differs: false,
+                    differs_from: None,
+                },
+            );
+            return (reply, Some(corpus::document_path(c.layout, day)));
+        }
+        Ok(corpus::Prior::New(differs_from)) => differs_from,
+        Err(()) => {
+            return (
+                detail(502, "import failed; check the Diary service log"),
+                None,
+            )
+        }
+    };
     // Pre-check INDEX.md capacity & path safety before any mutation/enqueue so over-capacity
     // documents decline cleanly to Python.
     let month = corpus::month_filename(c.layout, day);
@@ -1023,7 +1084,8 @@ pub fn external_import(
     }
     // Python saves at noon of the current time (`datetime.now().replace(hour=12, ...)`).
     let noon = chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default();
-    let topic = format!("Imported: {name}");
+    let note = differs_from.as_ref().map_or("", |_| corpus::DIFFERS_NOTE);
+    let topic = format!("Imported: {name}{note}");
     match crate::answer_store::log_exchange(c, day, noon, &topic, &text, "") {
         Ok(xid) => {
             let reply = json_reply(
@@ -1032,7 +1094,11 @@ pub fn external_import(
                     imported: true,
                     xid: &xid,
                     day: day.format("%Y-%m-%d").to_string(),
-                    date_source: if file_date.is_some() { method } else { "today" },
+                    date_source,
+                    duplicate: false,
+                    queued: false,
+                    differs: differs_from.is_some(),
+                    differs_from: differs_from.as_deref(),
                 },
             );
             (reply, Some(corpus::document_path(c.layout, day)))

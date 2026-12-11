@@ -653,6 +653,12 @@ const ATTRIBUTES_WALK_ENTRIES: usize = 1_000_000;
 const ATTRIBUTES_WALK_PATHS: usize = 4 * 1024 * 1024;
 /// The most a clone's `.git/config` may weigh before the release refuses it.
 const CONFIG_MAX: usize = 1024 * 1024;
+/// The most a clone's `.git/objects/info/alternates` may weigh (it names one directory).
+const ALTERNATES_MAX: u64 = 64 * 1024;
+/// The most entries of a released clone's `.git/objects` the release checks before refusing it.
+const OBJECTS_WALK_ENTRIES: usize = 1_000_000;
+/// How deep a released clone's `.git/objects` may nest (git's own layout is two levels).
+const OBJECTS_WALK_DEPTH: usize = 4;
 
 /// Node's error code for an OS error, as far as this crate names them.
 fn errno_code(e: &io::Error) -> Option<&'static str> {
@@ -1558,6 +1564,59 @@ impl Workspaces {
         ))
     }
 
+    /// Why a released clone's object store must not be fetched from, or `None`. The release's fetch
+    /// runs upload-pack as noevia over the clone's `.git/objects`, which the harness wrote: whatever
+    /// it can make that store name (an alternate, or a link or hard link to another repository's
+    /// loose object or pack) would be packed into the source repository, where a later round reads it
+    /// (sbstndalton/noevia#2540). So the whole store is checked through descriptors, never following
+    /// a link ([`object_store`]), and its only alternate may be the exact line `git clone --shared`
+    /// wrote: the source repository's objects directory as the claim named it. A quoted, relative or
+    /// otherwise spelled line that might name the same place is refused too: only the literal line
+    /// names no directory the harness could re-point.
+    fn object_store_reason(&self, record: &JValue, tree: &str, repo: &str) -> Option<String> {
+        // Sealed, every file and directory of the store is noevia's.
+        let owner = if record.get("owner").truthy() {
+            ids_of(record.get("noevia")).map(|ids| ids.uid)
+        } else {
+            None
+        };
+        let alternates = match object_store(tree, owner) {
+            Ok(a) => a,
+            Err(why) => return Some(why),
+        };
+        let text = alternates?;
+        let own = self.source_objects(repo);
+        for line in text.split(|b| *b == b'\n') {
+            if line.is_empty() || line.starts_with(b"#") {
+                continue;
+            }
+            if own.as_deref().map(str::as_bytes) != Some(line) {
+                return Some(
+                    "its .git/objects/info/alternates names objects other than the source repository\u{2019}s"
+                        .into(),
+                );
+            }
+        }
+        // What git reads from here on is what was checked, whatever a held descriptor writes.
+        replace_alternates(tree, &text).err().map(|_| {
+            "its .git/objects/info/alternates could not be replaced with the checked copy".into()
+        })
+    }
+
+    /// The alternates line `git clone --shared <repo>` writes: `<repo>/.git/objects`, or
+    /// `<repo>/objects` for a bare repository, spelled as given (`None`: another layout, which no
+    /// alternates line may then name).
+    fn source_objects(&self, repo: &str) -> Option<String> {
+        let common = self
+            .run(&hostile(&["rev-parse", "--git-common-dir"]), Some(repo))
+            .ok()?;
+        match git::js_trim(&common) {
+            ".git" => Some(format!("{repo}/.git/objects")),
+            "." => Some(format!("{repo}/objects")),
+            _ => None,
+        }
+    }
+
     /// Why a released clone must not be touched by git, or `None` when it looks inert.
     fn hostile_reason(&self, tree: &str) -> Option<String> {
         let git_dir = join(tree, ".git");
@@ -1701,7 +1760,10 @@ impl Workspaces {
                     );
                 }
             }
-            if let Some(why) = self.hostile_reason(&path) {
+            if let Some(why) = self
+                .hostile_reason(&path)
+                .or_else(|| self.object_store_reason(&record, &path, &repo))
+            {
                 return self.stuck(&record, format!("Refused to release the workspace: {why}. It was left in place for inspection."));
             }
             if let Err(e) = self.drop_pinned(&record) {
@@ -2034,6 +2096,178 @@ fn read_attributes(
     }
     *budget = budget.saturating_sub(body.len());
     Ok(Some(body))
+}
+
+/// Checks a released clone's `.git/objects` through descriptors, never following a link: every entry
+/// must be a directory or a regular file with one link, owned by `owner` when the clone was sealed
+/// (so nothing in it is another repository's object). Answers the text of `info/alternates`, read
+/// through the descriptor that was checked, or `None` without one; `Err` is the reason the release
+/// is refused. A descriptor the harness opened before the seal can still write a file's contents:
+/// the alternates file is therefore replaced after its check ([`replace_alternates`]).
+fn object_store(tree: &str, owner: Option<u32>) -> Result<Option<Vec<u8>>, String> {
+    use rustix::fs::{openat, OFlags, CWD};
+    let open_dir = |at: &rustix::fd::OwnedFd, name: &str| {
+        openat(
+            at,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+    };
+    let not_dir = |name: &str| format!("the clone\u{2019}s {name} is not a plain directory");
+    let root = openat(
+        CWD,
+        tree,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| not_dir("tree"))?;
+    let git_dir = open_dir(&root, ".git").map_err(|_| not_dir(".git"))?;
+    let objects = open_dir(&git_dir, "objects").map_err(|_| not_dir(".git/objects"))?;
+    let mut walk = ObjectWalk {
+        owner,
+        entries: 0,
+        alternates: None,
+    };
+    walk.dir(&objects, ".git/objects", 0)?;
+    Ok(walk.alternates)
+}
+
+struct ObjectWalk {
+    owner: Option<u32>,
+    entries: usize,
+    alternates: Option<Vec<u8>>,
+}
+
+impl ObjectWalk {
+    fn owned(&self, st: &rustix::fs::Stat, shown: &str) -> Result<(), String> {
+        match self.owner {
+            Some(uid) if st.st_uid != uid => Err(format!(
+                "the clone\u{2019}s {shown} was not taken back from the harness user"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn dir(&mut self, fd: &rustix::fd::OwnedFd, shown: &str, depth: usize) -> Result<(), String> {
+        use rustix::fs::{fstat, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
+        let failed = |what: &str| format!("its {what} could not be checked");
+        self.owned(&fstat(fd).map_err(|_| failed(shown))?, shown)?;
+        let mut names = Vec::new();
+        for entry in Dir::read_from(fd).map_err(|_| failed(shown))? {
+            let entry = entry.map_err(|_| failed(shown))?;
+            if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+                names.push(entry.file_name().to_owned());
+            }
+        }
+        for name in names {
+            self.entries += 1;
+            if self.entries > OBJECTS_WALK_ENTRIES {
+                return Err(format!(
+                    "the clone\u{2019}s .git/objects holds more than {OBJECTS_WALK_ENTRIES} entries"
+                ));
+            }
+            let here = format!("{shown}/{}", name.to_string_lossy());
+            let st = statat(fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|_| failed(&here))?;
+            let same = |now: &rustix::fs::Stat| now.st_dev == st.st_dev && now.st_ino == st.st_ino;
+            match FileType::from_raw_mode(st.st_mode) {
+                FileType::Directory if depth + 1 < OBJECTS_WALK_DEPTH => {
+                    let flags =
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                    let child = openat(fd, name.as_c_str(), flags, Mode::empty())
+                        .map_err(|_| failed(&here))?;
+                    let now = fstat(&child).map_err(|_| failed(&here))?;
+                    if FileType::from_raw_mode(now.st_mode) != FileType::Directory || !same(&now) {
+                        return Err(failed(&here));
+                    }
+                    self.dir(&child, &here, depth + 1)?;
+                }
+                FileType::Directory => {
+                    return Err(format!("the clone\u{2019}s {here} is nested too deeply"))
+                }
+                FileType::RegularFile if st.st_nlink == 1 => {
+                    self.owned(&st, &here)?;
+                    if here == ".git/objects/info/alternates" {
+                        self.alternates = Some(read_alternates(fd, &name, &st, &here)?);
+                    }
+                }
+                FileType::RegularFile => {
+                    return Err(format!("the clone\u{2019}s {here} is a hard link"))
+                }
+                _ => {
+                    return Err(format!(
+                        "the clone\u{2019}s {here} is not a plain file or directory"
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Replaces a checked clone's `.git/objects/info/alternates` with a fresh file holding `body`, what
+/// was checked, as [`freeze_config`] does for `.git/config`: a harness process that opened the old
+/// file for writing before the seal keeps only the old inode, which git no longer reads (review r2
+/// of sbstndalton/noevia-rs#812). The copy is made and renamed relative to the descriptor of
+/// `info`, reached without following a link; the sealed tree lets nothing else into its place.
+fn replace_alternates(tree: &str, body: &[u8]) -> io::Result<()> {
+    use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags, CWD};
+    use std::io::Write;
+    let dflags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut dir = openat(CWD, tree, dflags, Mode::empty())?;
+    for name in [".git", "objects", "info"] {
+        dir = openat(&dir, name, dflags, Mode::empty())?;
+    }
+    let name = format!("alternates.noevia-{}", std::process::id());
+    let _ = unlinkat(&dir, name.as_str(), AtFlags::empty());
+    let out = openat(
+        &dir,
+        name.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o644),
+    )?;
+    fs::File::from(out).write_all(body)?;
+    renameat(&dir, name.as_str(), &dir, "alternates")?;
+    Ok(())
+}
+
+/// The alternates file read through the descriptor of the very inode the walk looked at.
+fn read_alternates(
+    dir: &rustix::fd::OwnedFd,
+    name: &std::ffi::CStr,
+    st: &rustix::fs::Stat,
+    shown: &str,
+) -> Result<Vec<u8>, String> {
+    use rustix::fs::{fstat, openat, FileType, Mode, OFlags};
+    use std::io::Read;
+    let refused = || {
+        format!("the clone\u{2019}s {shown} is not a plain file of at most {ALTERNATES_MAX} bytes")
+    };
+    // O_NONBLOCK: an entry swapped for a fifo must not hang the release; it fails the check below.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = openat(dir, name, flags, Mode::empty()).map_err(|_| refused())?;
+    let now = fstat(&fd).map_err(|_| refused())?;
+    if FileType::from_raw_mode(now.st_mode) != FileType::RegularFile
+        || now.st_dev != st.st_dev
+        || now.st_ino != st.st_ino
+        || now.st_nlink != 1
+        || now.st_uid != st.st_uid
+        || u64::try_from(now.st_size)
+            .ok()
+            .is_none_or(|n| n > ALTERNATES_MAX)
+    {
+        return Err(refused());
+    }
+    let mut text = Vec::new();
+    std::fs::File::from(fd)
+        .take(ALTERNATES_MAX + 1)
+        .read_to_end(&mut text)
+        .map_err(|_| refused())?;
+    if text.len() as u64 > ALTERNATES_MAX {
+        return Err(refused());
+    }
+    Ok(text)
 }
 
 /// Replace the clone's `.git/config` with a copy only noevia has open (noevia-core#2529). A harness

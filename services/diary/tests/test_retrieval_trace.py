@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 import agent.app as appmod
 from agent.config import Config
 from agent.context import ContextAssembler
-from agent.retrieval import Retriever
+from agent.retrieval import Retriever, SearchUnavailable
 from agent.retrieval_trace import ENV_FLAG, HEADER, RetrievalTrace
 from agent.util import estimate_tokens
 from tests.test_retrieval_context import FakeStore, StubLLM
@@ -171,7 +171,8 @@ def test_trace_status_no_retriever_and_search_failed():
             raise RuntimeError("down")
 
     t2 = RetrievalTrace()
-    _assembler(Boom()).build(date(2026, 9, 1), "hello", trace=t2)
+    with pytest.raises(SearchUnavailable):
+        _assembler(Boom()).build(date(2026, 9, 1), "hello", trace=t2)
     assert t2.data["status"] == "search_failed"
 
 
@@ -211,11 +212,7 @@ def _break_sql(tmp_path):
 
 
 @pytest.mark.parametrize("make, status", [
-    (_break_index_unavailable, "index_unavailable"),
-    (_break_no_slot, "index_unavailable"),
-    (_break_embed_failed, "embed_failed"),
-    (_break_embed_dim, "embed_dim_mismatch"),
-    (_break_sql, "search_error"),
+    (_break_no_slot, "index_unavailable"),  # nothing to search; the failures are in test_search_fail_closed_2979
 ])
 def test_trace_status_says_why_search_came_back_empty(tmp_path, make, status):
     r = make(tmp_path)

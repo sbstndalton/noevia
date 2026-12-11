@@ -1,0 +1,100 @@
+// The workspace switcher's facts as plain functions (owner order 2026-12-09, spec §8): Noevia itself, and the two apps the gateway serves on same-origin
+// subpaths behind the person's own Noevia sign-in. A tab for an app shows only while its subpath answers a health check through this session: an app that is
+// not installed, not running or not reachable is simply not offered. No sample data, and never a link to a raw port.
+
+export type WorkspaceId = 'noevia' | 'hermes' | 'n8n';
+
+export interface Workspace {
+  id: WorkspaceId;
+  /** Product name, shown as it is in every language. */
+  name: string;
+  /** Same-origin path the gateway serves it on (absolute, with a trailing slash). */
+  path: string;
+  /** Alt + this digit opens it. */
+  key: string;
+}
+
+export const WORKSPACES: readonly Workspace[] = [
+  { id: 'noevia', name: 'Noevia', path: '/', key: '1' },
+  { id: 'hermes', name: 'Hermes', path: '/app/hermes/', key: '2' },
+  { id: 'n8n', name: 'n8n', path: '/app/n8n/', key: '3' },
+];
+
+/** The apps that need a health check (everything but Noevia). */
+export const EMBEDDED: readonly Workspace[] = WORKSPACES.filter((w) => w.id !== 'noevia');
+
+export type Health = Record<WorkspaceId, boolean>;
+/** Nothing but Noevia is up until a check says so. */
+export const NO_APPS_UP: Health = { noevia: true, hermes: false, n8n: false };
+
+/** The address of the page that shows a workspace inside Noevia (`#/workspace/hermes`); Noevia itself has none. */
+export const workspaceHash = (id: WorkspaceId): string => `#/workspace/${id}`;
+
+/** The workspace an address names, or null when it names none (every ordinary Noevia address, and a name that is not an app). */
+export function workspaceFromHash(hash: string): Exclude<WorkspaceId, 'noevia'> | null {
+  const [head = '', name = ''] = hash.replace(/^#\/?/, '').split('/');
+  if (head !== 'workspace') return null;
+  const found = EMBEDDED.find((w) => w.id === name);
+  return found ? (found.id as Exclude<WorkspaceId, 'noevia'>) : null;
+}
+
+/** True for `#/workspace/...`, a place the shell handles itself (an unknown name there reads as chat home). */
+export const isWorkspaceHash = (hash: string): boolean => /^#\/?workspace(\/|$)/.test(hash);
+
+/** The answer a health check reads: headers, and the start of the page when the app is not named by a header. */
+interface Answer { ok: boolean; status: number; redirected?: boolean; url?: string; headers?: { get(name: string): string | null }; text?: () => Promise<string> }
+type Fetcher = (input: string, init: { credentials: 'same-origin'; cache: 'no-store'; headers: Record<string, string>; signal: AbortSignal }) => Promise<Answer>;
+
+/** The marker Noevia's own page carries (ui-v2.html). A gateway that answers an app's subpath with Noevia's page itself is not serving the app. */
+export const SHELL_MARKER = 'name="noevia-shell"';
+/** The header a gateway may send to name the app that answered; when it names this app the check needs nothing more. */
+export const WORKSPACE_HEADER = 'x-noevia-workspace';
+
+/**
+ * One health check: GET the app's own subpath with the person's session. Up means a 2xx answer that is still on that subpath of this origin, and is the
+ * app: either the gateway names it in `X-Noevia-Workspace`, or the page is not Noevia's own page. An answer redirected out of the subpath (or off this origin)
+ * says the gateway does not serve the app for this person. Never throws: any failure, a timeout included, is "down".
+ */
+export async function probeWorkspace(w: Workspace, fetcher: Fetcher = fetch as unknown as Fetcher, timeoutMs = 4000, origin = typeof window === 'undefined' ? 'http://localhost' : window.location.origin): Promise<boolean> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetcher(w.path, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'text/html,application/json' }, signal: ctl.signal });
+    if (!res.ok) return false;
+    if (res.redirected && res.url) {
+      let final: URL;
+      try { final = new URL(res.url, origin); } catch { return false; }
+      if (final.origin !== new URL(origin).origin || !final.pathname.startsWith(w.path)) return false;
+    }
+    const named = res.headers?.get(WORKSPACE_HEADER);
+    if (named) return named === w.id;
+    const page = res.text ? (await res.text()).slice(0, 4096) : '';
+    return !page.includes(SHELL_MARKER);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    ctl.abort();
+  }
+}
+
+/** Every app's check, as a health map (Noevia is always up). */
+export async function probeAll(fetcher?: Fetcher, timeoutMs?: number): Promise<Health> {
+  const results = await Promise.all(EMBEDDED.map((w) => probeWorkspace(w, fetcher, timeoutMs)));
+  const health: Health = { ...NO_APPS_UP };
+  EMBEDDED.forEach((w, i) => { health[w.id] = results[i]; });
+  return health;
+}
+
+/** The tabs to show: Noevia always, an app only while it is up. With no app up the switcher has nothing to switch between, so there are none to show. */
+export function visibleWorkspaces(health: Health): Workspace[] {
+  const tabs = WORKSPACES.filter((w) => health[w.id]);
+  return tabs.length > 1 ? tabs : [];
+}
+
+/** The shortcut Alt + 1/2/3 as a workspace id, or null for any other key press. (Ctrl/Cmd + digit belongs to the browser's own tabs.) */
+export function workspaceForKey(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; code?: string; key?: string; getModifierState?: (k: string) => boolean }): WorkspaceId | null {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.getModifierState?.('AltGraph')) return null;
+  const digit = e.code?.startsWith('Digit') ? e.code.slice(5) : e.key;
+  return WORKSPACES.find((w) => w.key === digit)?.id ?? null;
+}

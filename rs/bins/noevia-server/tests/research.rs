@@ -20,6 +20,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "support/native_catalogue.rs"]
+mod native_catalogue;
+
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-research-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
@@ -228,6 +231,8 @@ async fn front_env(
     let mut app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     Arc::get_mut(&mut app).unwrap().storage_child =
         Some(env!("CARGO_BIN_EXE_noevia-server").into());
+    // The toolbox catalogue a report save takes (project_catalogue.rs, noevia-rs#690).
+    native_catalogue::install(&app, &data, &["core"], &[], &["core"]);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let kept = Arc::clone(&app);
@@ -562,6 +567,54 @@ async fn availability_comes_from_node_and_a_missing_node_refuses() {
     assert_eq!(
         v["reason"],
         "Pick a Smart model for Auto routing, or load a model, before starting research."
+    );
+}
+
+/// #2220: a project with its own (manual) model is available for research although there is no Smart role and no
+/// last loaded model; a project without one still reads as unavailable.
+#[tokio::test]
+async fn a_project_with_its_own_model_is_available_without_a_smart_role_or_a_loaded_model() {
+    let none: Responder = Arc::new(|_m, p, b| {
+        if p == "/internal/research/availability" {
+            Answer::Now(200, json!({"reason": null, "lastLoaded": null}).to_string())
+        } else {
+            node_answer(p, b)
+        }
+    });
+    let f = front(Some("true"), none, engine_saying("x")).await;
+    let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
+    assert_eq!(v["available"], false, "no model anywhere: {v}");
+    let path = f.user_dir().join("projects.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""routing":"auto""#), "{text}");
+    // On Auto a stored model is the picker's leftover, which Auto never uses (`manual_model`): still unavailable.
+    std::fs::write(
+        &path,
+        text.replace(
+            r#""routing":"auto""#,
+            r#""routing":"auto","model":"qa-project-model""#,
+        ),
+    )
+    .unwrap();
+    let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
+    assert_eq!(
+        v["available"], false,
+        "Auto's leftover model does not count: {v}"
+    );
+    // The project's own (manual) pick is what its steps run with, so research is available.
+    std::fs::write(
+        &path,
+        text.replace(
+            r#""routing":"auto""#,
+            r#""routing":"manual","model":"qa-project-model""#,
+        ),
+    )
+    .unwrap();
+    let (_, v) = f.call("GET", "/api/projects/p1/research", "").await;
+    assert_eq!(
+        (&v["available"], &v["reason"]),
+        (&json!(true), &json!(null)),
+        "the project's own model counts: {v}"
     );
 }
 

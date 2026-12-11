@@ -16,7 +16,8 @@
 //!   and not `.` or `..`.
 //!
 //! Inputs past [`MAX_INPUT_BYTES`] are refused with a typed [`Error`]; noevia-core's
-//! `STORAGE_PATH_IMPL=wasm` path fails closed on any error.
+//! storage-path module (loaded unconditionally since the `STORAGE_PATH_IMPL` switch was retired)
+//! fails closed on any error.
 #![forbid(unsafe_code)]
 
 use dav_parse::{is_js_whitespace, js_trim};

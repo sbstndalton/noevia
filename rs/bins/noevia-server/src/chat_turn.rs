@@ -31,7 +31,7 @@
 //! the client gets the frame index.cjs writes for a handler that throws mid-stream, and the end:
 //! `data: {"type":"error","text":"The request could not be completed. Please retry."}`, never half
 //! a frame.
-use crate::{chat_admission, chat_edge, chat_wire, identity, reply, serve::Conn, App};
+use crate::{chat_admission, chat_edge, chat_model, chat_wire, identity, reply, serve::Conn, App};
 use axum::{
     body::Body,
     http::{header, HeaderValue, Request, Response, StatusCode},
@@ -63,13 +63,115 @@ fn sensitive(value: &str) -> Option<HeaderValue> {
     Some(v)
 }
 
+/// A service token's chat body that asks for the Diary: a space, project, journal or toolbox of it
+/// (every duplicate of a key is read, and a value that is not readable counts as asking), or Cowork.
+fn service_chat_refused(bytes: &[u8]) -> bool {
+    use js_json::raw;
+    let Some(raw::Top::Object(fields)) = raw::read(&String::from_utf8_lossy(bytes)) else {
+        return false; // not an object: the edge answers it
+    };
+    fn mentions_diary(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => s.to_lowercase().contains("diary"),
+            serde_json::Value::Array(items) => items.iter().any(mentions_diary),
+            serde_json::Value::Object(map) => map.values().any(mentions_diary),
+            _ => false,
+        }
+    }
+    fields.iter().any(|f| {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&f.value) else {
+            return true;
+        };
+        if ["spaceId", "projectId", "turnToolboxes", "toolboxes"]
+            .iter()
+            .any(|k| raw::is_key(&f.key, k))
+        {
+            mentions_diary(&value)
+        } else if raw::is_key(&f.key, "diaryJournal") {
+            !value.is_null()
+        } else if raw::is_key(&f.key, "mode") {
+            value
+                .as_str()
+                .is_some_and(|m| m.eq_ignore_ascii_case("cowork"))
+        } else {
+            false
+        }
+    })
+}
+
+/// Core rust-chat-turn.cjs `SERVICE_HEADER`: set by this front, and only on a relayed turn of a service token.
+/// Core then offers that turn no Diary tool whatever the account's own Diary setting says (the identity this
+/// front authenticated has the Diary off; core reads the account's row). A client's copy is always removed.
+pub const SERVICE_HEADER: &str = "x-noevia-chat-service";
+
+/// How long a service token's chat body may take to arrive.
+const SERVICE_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A service token's turn, before it is served (even by the in-process executor): its own gate, then the
+/// body, which must not ask for the Diary. The body is handed on unchanged.
+async fn service_precheck(
+    app: &Arc<App>,
+    req: Request<Body>,
+    path: &str,
+) -> Result<Request<Body>, Box<Response<Body>>> {
+    let (parts, body) = req.into_parts();
+    let creds = identity::creds_of(&parts);
+    if server_auth::request::service_bearer_token(&creds).is_none() {
+        return Ok(Request::from_parts(parts, body));
+    }
+    let (layer, gate_path, now) = (
+        Arc::clone(&app.identity),
+        path.to_string(),
+        identity::now_ms(),
+    );
+    match tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &gate_path, now)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(rejection)) => return Err(Box::new(rejection.into_response())),
+        Err(_) => return Err(Box::new(identity::Rejection::Unavailable.into_response())),
+    }
+    // The same size cap as the ordinary chat read below, and a stalled upload does not hold this task: the body
+    // must arrive within SERVICE_BODY_WAIT.
+    let read = match tokio::time::timeout(
+        SERVICE_BODY_WAIT,
+        crate::account_routes::read_body(body, STORED_HISTORY_BYTES as usize),
+    )
+    .await
+    {
+        Ok(read) => read,
+        Err(_) => {
+            return Err(Box::new(reply::error(
+                StatusCode::REQUEST_TIMEOUT,
+                "the request body did not arrive in time",
+                true,
+            )))
+        }
+    };
+    let bytes = match read {
+        Ok(b) if !b.over => b.bytes,
+        failed => {
+            return Err(Box::new(match chat_edge::unread(failed.is_ok()) {
+                chat_edge::Verdict::Refuse(status, text) => reply::json_text(status, text, true),
+                _ => unavailable(),
+            }))
+        }
+    };
+    if service_chat_refused(&bytes) {
+        return Err(Box::new(identity::forbidden()));
+    }
+    Ok(Request::from_parts(parts, Body::from(bytes)))
+}
+
 /// One POST to exactly [`PATH`] (WHATWG pathname `path`).
 pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String) -> Response<Body> {
+    let req = match service_precheck(app, req, &path).await {
+        Ok(req) => req,
+        Err(answer) => return *answer,
+    };
     // An assembled native backend has no Node to relay to: its own executor answers, as before.
     if app.proxy.is_in_process() {
         return app.proxy.forward(conn.peer, req).await;
     }
-    let (mut parts, body) = req.into_parts();
+    let (parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
     let (gate_creds, gate_path) = (creds.clone(), path.clone());
     let layer = Arc::clone(&app.identity);
@@ -82,6 +184,35 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
+    // noevia-rs#1034: a native turn whose client named it runs on a task of its own from here, so a client that
+    // leaves before the answer (a reload while the turn is admitted and prepared) does not drop it. Its Stop is
+    // a request of its own (chat_detach.rs).
+    let outlives = crate::chat_detach::asked(&parts.headers)
+        && crate::chat_detach::turn_id(&parts.headers).is_some()
+        && crate::chat_native::wanted(app, &authn.user.id);
+    let rest = turn(Arc::clone(app), conn, parts, body, creds, path, authn, now);
+    if outlives {
+        crate::chat_detach::keep_running(rest)
+            .await
+            .unwrap_or_else(unavailable)
+    } else {
+        rest.await
+    }
+}
+
+/// [`serve`] once the request is authenticated.
+#[allow(clippy::too_many_arguments)]
+async fn turn(
+    app: Arc<App>,
+    conn: Conn,
+    mut parts: axum::http::request::Parts,
+    body: Body,
+    creds: server_auth::Creds,
+    path: String,
+    authn: server_auth::Identity,
+    now: i64,
+) -> Response<Body> {
+    let app = &app;
     // Node's inference gate first: a call is counted only once the gate let it in.
     let lease = match chat_admission::admit(app, chat_admission::Gate::Chat).await {
         Ok(lease) => lease,
@@ -136,6 +267,14 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         chat_edge::Verdict::Cowork => chat_edge::COWORK_PATH,
         chat_edge::Verdict::Refuse(status, text) => return reply::json_text(status, text, true),
     };
+    // Per-chat model choice (`perChatModel`, chat_model.rs): a turn's `routing` / `model` are checked
+    // here, before any path answers, so an invalid one is a 400 whoever would have prepared the turn.
+    // Off, the fields are not read at all.
+    if target == TURN_PATH && app.config.per_chat_model {
+        if let Err(chat_model::Invalid) = chat_model::from_bytes(&bytes) {
+            return chat_model::invalid_response();
+        }
+    }
     // Track R7 leftover (council p1, noevia#2671): with core saying the front owns Code, the Cowork
     // start is the front's own Code service's (code_routes.rs `cowork`); otherwise it goes to Core,
     // which refuses it (409) since it runs no Code tasks.
@@ -198,6 +337,16 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     }
     // Track R8: an account the native executor runs (chat_native.rs; NOEVIA_CHAT_EXECUTOR, off by default).
     let native = target == TURN_PATH && crate::chat_native::wanted(app, &authn.user.id);
+    // noevia-rs#918: a native turn whose client asked for it outlives the client (chat_detach.rs); the header is
+    // the front's to read, never relayed.
+    // A turn that asked and is not detached (no `chatId`, or an account core runs) says so in its stream.
+    let asked = target == TURN_PATH && crate::chat_detach::asked(&parts.headers);
+    let named = crate::chat_detach::turn_id(&parts.headers);
+    let detach = (native && asked)
+        .then(|| crate::chat_detach::Detach::start_named(&authn.user.id, &bytes, named))
+        .flatten();
+    parts.headers.remove(crate::chat_detach::HEADER);
+    parts.headers.remove(crate::chat_detach::TURN_HEADER);
     // Port worker 6: native chat turn preparation (NOEVIA_RUST_CHAT_PREPARE=1, strict opt-in).
     // Covered turns prepare and run entirely in the Rust front without calling Node; uncovered
     // turns return Defer and fall through cleanly to Core's `/internal/chat/turn`.
@@ -208,24 +357,34 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         );
     }
     if native && app.config.chat_prepare_native {
-        let preparing = crate::chat_prepare_native::try_serve(app, &authn, &bytes);
+        let preparing = crate::chat_prepare_native::try_serve(app, &authn, &bytes, detach.clone());
+        let preparing = crate::chat_detach::unless_stopped(detach.as_ref(), preparing);
         let Some(outcome) = chat_admission::until_lost(&lease, preparing).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
+        };
+        let Some(outcome) = outcome else {
+            return stopped();
         };
         // noevia-rs#681: one secret-free line per turn, the live proof of native vs deferred.
         eprintln!("{}", outcome.log_line());
         if let crate::chat_prepare_native::Outcome::Response(res) = outcome {
             return if chat_wire::is_ndjson(res.headers()) {
+                let res = not_kept(res, asked, detach.as_ref());
                 let Some((stream, completed)) =
                     chat_admission::until_lost(&lease, chat_wire::stream_with_completion(res))
                         .await
                 else {
                     return chat_admission::lost_answer(chat_admission::Gate::Chat);
                 };
-                chat_admission::hold_until_end(
-                    stream,
-                    lease,
-                    chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                let done = Arc::clone(&completed);
+                detached(
+                    chat_admission::hold_until_end(
+                        stream,
+                        lease,
+                        chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+                    ),
+                    detach,
+                    done,
                 )
             } else {
                 chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
@@ -239,10 +398,20 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // (`chat_admission`, `chat_edge`, `code_routes::cowork`, `chat_prepare_native`) serve in
     // Node-free boot without needing `NOEVIA_PROJECT_STORE_TOKEN`, while still failing closed 502
     // whenever a turn defers to Node.
+    // A turn that goes to Node carries the chat's choice with it: the body already holds `routing` /
+    // `model`, and the choice header below tells Node to read them (chat_model.rs). The one choice refused
+    // here is a model not provably served that core's routing mode could send to a cloud model (noevia#3556).
     if app.config.front_only {
         // sbstndalton/noevia#3310: do not burn the user's chat allowance when the turn 502s.
         chat_edge::refund(app, &authn.user.id, charged.window);
         return unavailable();
+    }
+    if target == TURN_PATH {
+        if let Some(held) = crate::chat_prepare_native::held_pick(app, &authn.user.id, &bytes).await
+        {
+            lease.release().await;
+            return chat_model::held_response(held);
+        }
     }
     let token = app.config.research.front_token().and_then(sensitive);
     let (Some(token), Some(user), Some(lease_id)) = (
@@ -257,10 +426,36 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // Track R8 P7a: the request body again (shared, not copied), for the native preparation in
     // shadow (logs only).
     let bytes = bytes::Bytes::from(bytes);
+    // noevia-rs#963 (privacy): core reads no Web chip, so a turn whose chip is OFF is marked here, before it
+    // is relayed, and its account's web egress tool calls (which all come back through this front) are
+    // refused until the turn's answer is done (web_chip_turns.rs).
+    // noevia-rs#983: the results this turn may mark public are of the tool runs it makes from here on.
+    let relayed = crate::web_chip_turns::begin(&authn.user.id);
+    let web_off = (target == TURN_PATH)
+        .then(|| crate::web_chip_turns::mark(&authn.user.id, &bytes))
+        .flatten();
+    // Without the front's tool calls core runs every call itself, unguarded: a `webChip: false` turn is not
+    // relayed (fail closed), and an older client's turn (no chip) goes with a loud line.
+    let web_off = match web_off {
+        Some(m) if !crate::web_chip_turns::enforced(app) => {
+            eprintln!(
+                "noevia-server: ERROR: a chat turn with Web search off reached the relay to core, but NOEVIA_RUST_MCP_CALLS is not 1, so core's web calls cannot be refused (noevia-rs#963); {}",
+                if m.chip_off() { "the turn is refused" } else { "relayed unguarded (no webChip sent)" }
+            );
+            if m.chip_off() {
+                m.end();
+                return crate::web_chip_turns::unenforceable();
+            }
+            Some(m)
+        }
+        other => other,
+    };
     let shadow =
         (native && crate::chat_prepare_shadow::wanted(app, &authn.user.id)).then(|| bytes.clone());
     crate::chat_native::strip_client_header(&mut parts.headers);
+    parts.headers.remove(SERVICE_HEADER);
     parts.headers.remove(header::TRANSFER_ENCODING);
+    set_choice_header(&mut parts.headers, target, app.config.per_chat_model);
     // The wire is the front's to ask for: a turn gets NDJSON (chat_wire.rs), anything else nothing.
     parts.headers.remove(chat_wire::WIRE_HEADER);
     // Only this front names a lease.
@@ -275,28 +470,38 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         .headers
         .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
     let req = Request::from_parts(parts, Body::from(bytes));
-    let extra = [
+    let mut extra = vec![
         (crate::project_store::TOKEN_HEADER, token),
         (USER_HEADER, user),
         (chat_admission::LEASE_HEADER, lease_id),
     ];
+    if authn.is_service() {
+        extra.push((SERVICE_HEADER, HeaderValue::from_static("1")));
+    }
     // Review P2-1: a lease lost while Core works (Node ended it, or stopped hearing its renewals)
     // stops the call: Core no longer counts it, so maintenance may begin.
     // Track R8: the native executor's answer is core's NDJSON up to its hand-off, then the native turn's
     // own lines (chat_native.rs), so everything below (the wire, the lease) is the same for both.
     let relaying = async {
         if native {
-            let user_id = authn.user.id.clone();
-            crate::chat_native::serve(app, user_id, shadow, |handoff| async move {
-                let mut extra = extra.to_vec();
-                extra.extend(crate::chat_native::handoff_headers(
-                    handoff,
-                    app.config.chat_routed_local,
-                ));
-                app.proxy
-                    .relay(conn.peer, req, target, &extra, RELAY_LIMIT)
-                    .await
-            })
+            crate::chat_native::serve(
+                app,
+                authn.clone(),
+                shadow,
+                detach.clone(),
+                |handoff| async move {
+                    let mut extra = extra.to_vec();
+                    extra.extend(crate::chat_native::handoff_headers(
+                        handoff,
+                        app.config.chat_routed_local,
+                        app.config.chat_providers,
+                        app.config.chat_egress,
+                    ));
+                    app.proxy
+                        .relay(conn.peer, req, target, &extra, RELAY_LIMIT)
+                        .await
+                },
+            )
             .await
         } else {
             app.proxy
@@ -304,33 +509,94 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 .await
         }
     };
+    let relaying = crate::chat_detach::unless_stopped(detach.as_ref(), relaying);
     let Some(res) = chat_admission::until_lost(&lease, relaying).await else {
         return chat_admission::lost_answer(chat_admission::Gate::Chat);
     };
     let Some(res) = res else {
+        return stopped();
+    };
+    let Some(res) = res else {
         return unavailable();
     };
+    let res = crate::web_chip_turns::hold(res, web_off, relayed);
     // Chat port S7 (chat_wire.rs): the turn's events come as NDJSON and the front writes the event
     // stream. A Core that writes its own event stream is not this front's pair: its answer is dropped
     // (which stops that turn) and the client gets the 502 of a Core that did not answer.
     // The lease is the call's one gate count until its answer has ended (chat_admission.rs).
     if chat_wire::is_ndjson(res.headers()) {
+        let res = not_kept(res, asked, detach.as_ref());
         // The headers wait for Core's first event; a loss before it is the gate's 503.
-        let Some((stream, completed)) =
-            chat_admission::until_lost(&lease, chat_wire::stream_with_completion(res)).await
-        else {
+        let first = crate::chat_detach::unless_stopped(
+            detach.as_ref(),
+            chat_wire::stream_with_completion(res),
+        );
+        let Some(first) = chat_admission::until_lost(&lease, first).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
         };
+        let Some((stream, completed)) = first else {
+            return stopped();
+        };
+        let done = Arc::clone(&completed);
         // #2494: a loss after the turn's `done` ends the body cleanly, with no failure event.
-        chat_admission::hold_until_end(
-            stream,
-            lease,
-            chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+        detached(
+            chat_admission::hold_until_end(
+                stream,
+                lease,
+                chat_admission::OnLoss::FrameUnless(FAILED_FRAME, completed),
+            ),
+            detach,
+            done,
         )
     } else if chat_wire::is_event_stream(res.headers()) {
         unavailable()
     } else {
         chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
+    }
+}
+
+/// A turn stopped before its answer began (noevia-rs#1034): its client has asked for that and is not waiting.
+fn stopped() -> Response<Body> {
+    reply::error(StatusCode::CONFLICT, "The turn was stopped.", true)
+}
+
+/// A detached turn's event stream, read to its end whatever its client does (chat_detach.rs, noevia-rs#918).
+/// `completed`: chat_wire.rs's, set once the turn's `done` went out.
+fn detached(
+    res: Response<Body>,
+    detach: Option<Arc<crate::chat_detach::Detach>>,
+    completed: Arc<std::sync::atomic::AtomicBool>,
+) -> Response<Body> {
+    match detach {
+        Some(d) => crate::chat_detach::drain(res, d, completed),
+        None => res,
+    }
+}
+
+/// A turn's NDJSON answer when it asked to be detached and is not (noevia-rs#918 review M1): its first line says
+/// `{"type":"detach","kept":false}`, so the client keeps saving the reply itself.
+fn not_kept(
+    res: Response<Body>,
+    asked: bool,
+    detach: Option<&Arc<crate::chat_detach::Detach>>,
+) -> Response<Body> {
+    if asked && detach.is_none() {
+        crate::chat_detach::not_kept(res)
+    } else {
+        res
+    }
+}
+
+/// Only this front tells Node to honour a model choice (chat_model.rs): a client's copy is always
+/// removed, on the turn relay and the Cowork relay alike and whatever the switch, and a turn (not a
+/// Cowork start) carries the header only with the switch on. Off, Node reads no choice, as before.
+fn set_choice_header(headers: &mut axum::http::HeaderMap, target: &str, per_chat_model: bool) {
+    headers.remove(chat_model::CHOICE_HEADER);
+    if target == TURN_PATH && per_chat_model {
+        headers.insert(
+            chat_model::CHOICE_HEADER,
+            HeaderValue::from_static(chat_model::CHOICE_HEADER_VALUE),
+        );
     }
 }
 
@@ -341,6 +607,7 @@ fn front_cowork(target: &str, harness: Option<bool>) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod front_cowork_tests {
     use super::*;
 
@@ -351,5 +618,30 @@ mod front_cowork_tests {
         assert!(!front_cowork(chat_edge::COWORK_PATH, None));
         assert!(!front_cowork(chat_edge::COWORK_PATH, Some(false)));
         assert!(!front_cowork(TURN_PATH, Some(true)));
+    }
+
+    #[test]
+    fn the_choice_header_is_the_fronts_alone() {
+        for target in [TURN_PATH, chat_edge::COWORK_PATH] {
+            for switch in [true, false] {
+                for client in [None, Some("1"), Some("spoof")] {
+                    let mut headers = axum::http::HeaderMap::new();
+                    if let Some(v) = client {
+                        headers.insert(chat_model::CHOICE_HEADER, HeaderValue::from_static(v));
+                    }
+                    set_choice_header(&mut headers, target, switch);
+                    let sent = headers
+                        .get(chat_model::CHOICE_HEADER)
+                        .map(|v| v.to_str().unwrap());
+                    // Set only on a turn, only with the switch on; a client's copy never survives.
+                    let expect = (target == TURN_PATH && switch).then_some("1");
+                    assert_eq!(sent, expect, "{target} switch {switch} client {client:?}");
+                    assert_eq!(
+                        headers.get_all(chat_model::CHOICE_HEADER).iter().count(),
+                        usize::from(expect.is_some())
+                    );
+                }
+            }
+        }
     }
 }

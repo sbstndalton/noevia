@@ -20,7 +20,7 @@ from typing import List, Optional
 
 from . import entity_focus, follow_up, score_gap, temporal_native
 from .corpus_store import CorpusStore
-from .retrieval import Retriever
+from .retrieval import Retriever, SearchUnavailable
 from .retrieval_trace import RetrievalTrace, SafeTrace
 from .util import estimate_tokens
 
@@ -214,15 +214,19 @@ class ContextAssembler:
 
         diag: dict = {}
         try:
-            if trace is None:
-                results = self.retriever.search(query, top_k=pool, min_score=min_score)
-            else:
-                results = self.retriever.search(query, top_k=pool, min_score=min_score, with_ids=True, diag=diag)
-        except Exception:  # retrieval must not make durable, readable files unreachable
-            log.warning("Semantic retrieval unavailable; using bounded direct-file fallback")
+            results = self.retriever.search(query, top_k=pool, min_score=min_score,
+                                            with_ids=trace is not None, diag=diag)
+        except Exception as exc:  # noqa: BLE001
+            # noevia#2979: never answer without Diary context. The type only: messages may carry diary text.
+            log.warning("Diary search failed (%s); the exchange is refused", type(exc).__name__)
             if trace is not None:
                 trace.set_status("search_failed")
-            return [], [], []
+            raise SearchUnavailable() from exc
+        if diag.get("failed"):
+            log.warning("Diary search failed (%s); the exchange is refused", diag.get("status"))
+            if trace is not None:
+                trace.set_status(diag.get("status"))
+            raise SearchUnavailable()
         if trace is not None:
             trace.set_status(diag.get("status", "ok"))
         focus = None

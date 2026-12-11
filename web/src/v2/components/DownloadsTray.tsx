@@ -1,0 +1,164 @@
+import { useContext, useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, X } from 'lucide-react';
+import { notifyModelsChanged } from '../../shared/models-changed';
+import { safeLocal } from '../../shared/safe-storage';
+import { Button } from './ui/button';
+import { CornerPanel } from './ui/corner-panel';
+import { Progress } from './ui/progress';
+import { cancelDownloadJob, fetchDownloadJobs, setUpDownloaded, type DownloadJob } from '../data/engine-api';
+import { useFeature } from '../data/features';
+import { DOWNLOADS_CHANGED, fetchTuneQueue, startQueuedTune, type QueuedTune } from '../data/model-catalog';
+import { isModelFile } from '../data/hf-paste';
+import { usePolled } from '../data/poll';
+import { SessionContext } from '../data/session';
+import { useT } from '../i18n';
+import { formatSizeGB } from '../i18n/format';
+import '../i18n/engine';
+import '../i18n/common';
+import { plainError } from '../lib/errors';
+import { cn } from '../lib/utils';
+
+// S5 global downloads tray (plan 2026-12-02-single-pane-models-providers A5, §5 S5): bottom-right on every page for an administrator, behind aiPane + modelCatalog.
+// Reload-safe: everything comes from the server (the model service's download jobs and the auto-tune queue), read on load and again while something runs.
+// Real bytes only: "6.1 of 17.3 GB" with a bar from those bytes, an indeterminate bar when the size is unknown, no percent and no time left. A queued auto-tune
+// waits for the Start button: nothing starts by itself.
+// Where it sits (#317): on a phone it floats above the tab bar and starts folded. From the md breakpoint up it is docked under the page (CornerPanel), so the
+// page ends above it and it never covers a row or a button. It starts folded there too unless something waits for the owner (an auto-tune waiting for
+// Start), and it unfolds when something new arrives during the visit (a download that was just started, an auto-tune that now waits), so the space it takes
+// follows what needs attention.
+
+const size = (bytes: number) => formatSizeGB(bytes / 1e9);
+const HIDDEN_KEY = 'noevia.v2.downloadsTray.hidden';
+const running = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
+/** What the owner should see unfolded: a running download, an auto-tune waiting for Start. */
+const attentionIds = (jobs: DownloadJob[], queue: QueuedTune[] | null) => [...jobs.filter(running).map((j) => j.id), ...(queue ?? []).filter((q) => q.state === 'waiting').map((q) => `tune:${q.id}`)];
+const readHidden = (): string[] => { try { const v = JSON.parse(safeLocal.get(HIDDEN_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } };
+
+export function DownloadsTray() {
+  const session = useContext(SessionContext);
+  const admin = session?.user.role === 'admin';
+  const pane = useFeature('aiPane').on;
+  const catalog = useFeature('modelCatalog').on;
+  return pane && catalog && admin ? <Tray /> : null;
+}
+
+function Tray() {
+  const t = useT();
+  const { data: jobs, reload } = usePolled(fetchDownloadJobs, 2000, (v) => v.some(running), { keepRetrying: true });
+  // The queue answer is `{ items: null }` when the server has no queue route (404); `data` itself is null only until the first answer.
+  const { data: queueAnswer, reload: readQueue } = usePolled(async () => ({ items: await fetchTuneQueue() }), 5000, (v) => !!v.items?.some((q) => q.state === 'running'), { keepRetrying: true });
+  const queue: QueuedTune[] | null = queueAnswer?.items ?? null;
+  const [hidden, setHidden] = useState<string[]>(readHidden);
+  const [failure, setFailure] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  // Folded on a phone by default, so the tray never covers the page it sits on; the header unfolds it. Elsewhere `null` until the first answers decide it.
+  const [phone] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches);
+  const [open, setOpen] = useState<boolean | null>(phone ? false : null);
+  const known = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!jobs) return;
+    const now = attentionIds(jobs, queue);
+    if (!known.current) {
+      // The first list of downloads: what was already running before this visit stays folded; an auto-tune that waits for Start needs the owner, so it
+      // shows (one the queue reports only after this counts as new, below).
+      known.current = new Set(now);
+      setOpen((o) => o ?? (queue ?? []).some((q) => q.state === 'waiting' && !hidden.includes(`tune:${q.id}`)));
+      return;
+    }
+    const fresh = now.filter((id) => !known.current!.has(id));
+    for (const id of fresh) known.current.add(id);
+    if (fresh.length && !phone) setOpen(true);
+  }, [jobs, queueAnswer]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    window.addEventListener(DOWNLOADS_CHANGED, reload);
+    return () => window.removeEventListener(DOWNLOADS_CHANGED, reload);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A download this tray watched finish: the model list changes, and the server queues its auto-tune (read the queue again). A server without the queue gets
+  // the safe starting settings the Engine page gives a finished download, as before.
+  const watching = useRef(new Set<string>());
+  useEffect(() => {
+    if (!jobs) return;
+    for (const j of jobs) {
+      if (running(j)) { watching.current.add(j.id); continue; }
+      if (!watching.current.delete(j.id) || j.status !== 'done' || !isModelFile(j.filename)) continue;
+      if (queueAnswer && queueAnswer.items === null) void setUpDownloaded(j.filename).finally(notifyModelsChanged);
+      else notifyModelsChanged();
+      readQueue();
+    }
+  }, [jobs]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const hide = (id: string) => { const next = [...hidden, id].slice(-50); setHidden(next); safeLocal.set(HIDDEN_KEY, JSON.stringify(next)); };
+  const act = (id: string, fn: () => Promise<void>, fallback: string, after: () => void) => {
+    if (busy) return;
+    setBusy(id); setFailure('');
+    fn().then(after).catch((e: unknown) => setFailure(plainError(e, fallback))).finally(() => setBusy(null));
+  };
+  const shownJobs = (jobs ?? []).filter((j) => running(j) || !hidden.includes(j.id)).slice(0, 4);
+  const shownTunes = (queue ?? []).filter((q) => !hidden.includes(`tune:${q.id}`)).slice(0, 3);
+  if (shownJobs.length === 0 && shownTunes.length === 0) return null;
+
+  const jobLine = (j: DownloadJob) => j.status === 'queued' ? t('ai.dl.waiting')
+    : j.status === 'downloading' ? (j.bytes ? t('ai.dl.progress', { done: size(j.done ?? 0), total: size(j.bytes) }) : t('ai.dl.soFar', { done: size(j.done ?? 0) }))
+      : j.status === 'done' ? t('ai.dl.done') : j.status === 'error' ? t('ai.dl.failed') : t('ai.dl.cancelled');
+  return (
+    <CornerPanel data-downloads-tray aria-label={t('ai.dl.title')} className="gap-3">
+      <h2 className="text-xs font-medium text-fg-subtle">
+        <button type="button" data-tray-toggle aria-expanded={!!open} onClick={() => setOpen((o) => !o)} className="flex min-h-touch w-full items-center justify-between gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span>{t('ai.dl.titleCount', { n: String(shownJobs.filter(running).length) })}</span>
+          {open ? <ChevronDown className="size-4" aria-hidden /> : <ChevronUp className="size-4" aria-hidden />}
+        </button>
+      </h2>
+      {open && (<>
+      {failure && <p role="alert" className="text-xs text-danger">{failure}</p>}
+      {shownJobs.map((j) => {
+        const name = j.filename.split('/').pop() || j.repo;
+        return (
+          <div key={j.id} data-tray-job={j.id} data-job-status={j.status} className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-2 text-sm">
+              <span className="min-w-0 flex-1 truncate text-fg" title={j.repo}>{name}</span>
+              {running(j) ? (
+                <Button size="sm" variant="ghost" data-tray-cancel disabled={busy !== null} aria-label={t('ai.dl.cancelName', { name })}
+                  onClick={() => act(j.id, () => cancelDownloadJob(j.id), t('ai.dl.cancelFailed'), reload)}>{t('common.cancel')}</Button>
+              ) : (
+                <Button size="icon-sm" variant="ghost" aria-label={t('ai.dl.hide', { name })} onClick={() => hide(j.id)}><X /></Button>
+              )}
+            </div>
+            <span data-tray-bytes className={cn('text-xs tabular-nums', j.status === 'error' ? 'text-danger' : 'text-fg-muted')}>{jobLine(j)}</span>
+            {j.status === 'downloading' && (j.bytes
+              ? <Progress value={Math.min(100, ((j.done ?? 0) / j.bytes) * 100)} aria-label={t('engine.dl.progressName', { name })} />
+              : <div data-indeterminate role="progressbar" aria-label={t('engine.dl.progressName', { name })} className="relative h-1.5 w-full overflow-hidden rounded-full bg-selected"><div className="absolute inset-y-0 w-1/3 animate-pulse rounded-full bg-brand" /></div>)}
+          </div>
+        );
+      })}
+      {shownTunes.map((q) => (
+        <div key={q.id} data-tray-tune={q.id} data-tune-state={q.state} className="flex flex-col gap-1.5 border-t border-border pt-3">
+          <span className="truncate text-sm text-fg" title={q.repo}>{q.model || q.file}</span>
+          <span className="text-xs text-fg-muted">{t(`ai.tune.${q.state}` as 'ai.tune.waiting')}</span>
+          <div data-tune-card className="text-xs text-fg-subtle">
+            {q.card && (Object.keys(q.card.sampling).length > 0 || q.card.kind) ? (
+              <>
+                <span className="block">{t('ai.tune.card')}</span>{' '}
+                <span className="block tabular-nums">
+                  {[...Object.entries(q.card.sampling).map(([k, v]) => `${k} ${v}`), ...(q.card.kind ? [t('ai.tune.kind', { kind: q.card.kind })] : []),
+                    ...(q.card.contextLength ? [t('ai.tune.context', { n: String(q.card.contextLength) })] : [])].join(' · ')}
+                </span>
+              </>
+            ) : t('ai.tune.cardNone')}
+          </div>
+          {q.state === 'waiting' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" data-tune-start disabled={busy !== null} onClick={() => act(`tune:${q.id}`, () => startQueuedTune(q.id), t('ai.tune.startFailed'), readQueue)}>{t('ai.tune.start')}</Button>
+              <Button size="sm" variant="ghost" onClick={() => hide(`tune:${q.id}`)}>{t('ai.tune.later')}</Button>
+              <span className="text-xs text-fg-subtle">{t('ai.tune.startNote')}</span>
+            </div>
+          )}
+          {q.state !== 'waiting' && q.state !== 'running' && (
+            <Button size="sm" variant="ghost" className="self-start" onClick={() => hide(`tune:${q.id}`)}>{t('ai.tune.hide')}</Button>
+          )}
+        </div>
+      ))}
+      </>)}
+    </CornerPanel>
+  );
+}

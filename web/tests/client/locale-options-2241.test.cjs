@@ -1,5 +1,5 @@
-// #2241 (locale item): the language choices in Settings (LOCALE_OPTIONS, src/user-preferences.ts) are 'system' plus exactly the
-// locales the interface can load (SUPPORTED, src/i18n/core.ts), in the same order. The two lists lived apart and matched only by
+// #2241 (locale item): the language choices in Settings (LOCALE_OPTIONS, src/shared/user-preferences.ts) are 'system' plus exactly the
+// locales the interface can load (SUPPORTED, src/shared/i18n/core.ts), in the same order. The two lists lived apart and matched only by
 // hand: a locale added to one and not the other would be offered with no catalogue, or have one and never be offered.
 // Both modules are loaded through Vite's SSR pipeline; synthetic environment, no network or storage.
 const test = require('node:test');
@@ -18,8 +18,8 @@ async function withServer(fn) {
 }
 
 test('LOCALE_OPTIONS is system plus SUPPORTED, in order, each with a name', () => withServer(async (server) => {
-  const { LOCALE_OPTIONS } = await server.ssrLoadModule('/src/user-preferences.ts');
-  const { SUPPORTED } = await server.ssrLoadModule('/src/i18n/core.ts');
+  const { LOCALE_OPTIONS } = await server.ssrLoadModule('/src/shared/user-preferences.ts');
+  const { SUPPORTED } = await server.ssrLoadModule('/src/shared/i18n/core.ts');
   assert.deepEqual(LOCALE_OPTIONS.map(([id]) => id), ['system', ...SUPPORTED]);
   for (const [id, label] of LOCALE_OPTIONS) assert.ok(typeof label === 'string' && label.trim(), `${id} has a visible name`);
   assert.equal(new Set(LOCALE_OPTIONS.map(([id]) => id)).size, LOCALE_OPTIONS.length, 'no locale is listed twice');

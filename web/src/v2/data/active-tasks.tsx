@@ -1,7 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { apiFetch } from '../../api';
+import { apiFetch } from '../../shared/api';
 import { useSession } from './session';
-import { parseActiveTasks, type ActiveTask } from '../../components/code/active-tasks';
+import { useFeature } from './features';
+import { parseActiveTasks, type ActiveTask } from '../../shared/code/active-tasks';
+import { latestRequestGate } from './latest-request';
+import '../i18n/shell';
+import { t } from '../i18n';
 
 // The one agent-like thing the server really runs today: code tasks (GET /api/code/active). The
 // rail badge and Agents → Tasks read it; everything else on the Agents page is sample data until
@@ -32,28 +36,39 @@ const POLL_MS = 20_000;
 export function ActiveTasksProvider({ children }: { children: ReactNode }) {
   // The server shows code tasks to administrators only; asking as a member is a 403 on every page load.
   const isAdmin = useSession().user.role === 'admin';
+  // With the code harness switched off there are no code tasks to ask about (classic asks only while it is on): no request, nothing to show.
+  const harness = useFeature('codeHarness');
+  const asks = isAdmin && harness.known && harness.on;
   const [tasks, setTasks] = useState<ActiveTask[]>([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [restricted, setRestricted] = useState(false);
 
+  // Overlapping refreshes (poll, visibility, answered event): only the newest request may write state.
+  const [gate] = useState(() => latestRequestGate());
   const refresh = useCallback(async () => {
+    const current = gate.begin();
     if (!isAdmin) { setRestricted(true); setLoaded(true); return; }
+    if (!asks) { setTasks([]); setTotal(0); setError(null); setLoaded(harness.known); return; }
     try {
       const r = await apiFetch('/api/code/active');
+      if (!current()) return;
       if (r.status === 403) { setRestricted(true); setTasks([]); setTotal(0); setError(null); return; }
-      if (!r.ok) throw new Error(`Task status unavailable (${r.status})`);
+      if (!r.ok) throw new Error('not ok');
       const parsed = parseActiveTasks(await r.json());
+      if (!current()) return;
       setTasks(parsed.tasks);
       setTotal(parsed.total);
       setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Task status unavailable');
+    } catch {
+      if (!current()) return;
+      // A fixed sentence: the server's words and the network's ("Failed to fetch", a status line) are not for a person.
+      setError(t('shell.activeTaskStatusFailed'));
     } finally {
-      setLoaded(true);
+      if (current()) setLoaded(true);
     }
-  }, [isAdmin]);
+  }, [isAdmin, asks, harness.known, gate]);
 
   const restrictedRef = useRef(false);
   restrictedRef.current = restricted;

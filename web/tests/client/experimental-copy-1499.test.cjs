@@ -31,7 +31,7 @@ test('#1499 the decision service is explained in one line, without the internal 
   const en = English();
   assert.match(en['decision.endpointHelp'], /^The decision service is a small private API that picks where each message goes\./);
   assert.doesNotMatch(en['decision.endpointHelp'], /Laya/);
-  assert.equal(en['decision.useLaya'], 'Use installed decision service');
+  assert.equal(en['decision.useInstalled'], 'Use installed decision service');
   assert.doesNotMatch(en['decision.msg.invalidUrl'], /laya/i);
 });
 

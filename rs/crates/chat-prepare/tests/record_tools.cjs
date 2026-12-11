@@ -466,6 +466,28 @@ const boxRecord = (b) => ({ id: b.id, label: b.label, source: b.source, inApp: b
   await T({ project: { id: 'qa-rt7', toolboxes: ['core', 'web-search'] }, ranked: 'down' });
   await T({ project: { id: 'qa-rt8', toolsMode: 'auto' }, message: 'what is the latest QA release', diary: false, ranked: ['diary', 'gdrive', 'web-search'] });
   await T({ project: { id: 'qa-rt9', toolboxes: ['qa-big'] }, measured: 2000, measuredMachine: 9000, provider: 'machine' });
+  // #861: the Diary pin. A Diary message pins the box the router left out (routed, then not narrowed), whatever the
+  // tools mode and route; the carry from an earlier Diary tool result pins it only on a local turn, compact or not.
+  const DIARY_SEEN = [{ role: 'user', content: 'what did I do on QA day?' }, { role: 'tool', name: 'diary_search', content: 'QA entry' },
+    { role: 'assistant', content: 'QA answer' }];
+  await T({ project: { id: 'qa-861a', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'what did I write in my diary last week?', ranked: ['core', 'web-search'] });
+  await T({ project: { id: 'qa-861b', toolsMode: 'auto', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'what did I write in my diary last week?', ranked: ['core', 'web-search'] });
+  await T({ project: { id: 'qa-861b', toolsMode: 'auto', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'what did I write in my diary last week?', route: 'cloud', ranked: ['core', 'web-search'] });
+  await T({ project: { id: 'qa-861c', toolsMode: 'manual', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'what did I write in my diary last week?', route: 'cloud', ranked: ['core', 'web-search'] });
+  await T({ project: { id: 'qa-861d', toolsMode: 'auto', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'and the day before?', history: DIARY_SEEN, ranked: ['core', 'web-search'] });
+  await T({ project: { id: 'qa-861d', toolsMode: 'auto', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'and the day before?', history: DIARY_SEEN, route: 'cloud', ranked: ['core', 'web-search'] });
+  await T({ project: { id: 'qa-861e', toolsMode: 'manual', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'and the day before?', history: DIARY_SEEN, ranked: ['core', 'web-search'] });
+  await T({ project: { id: 'qa-861e', toolsMode: 'manual', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'and the day before?', history: DIARY_SEEN, route: 'cloud', ranked: ['core', 'web-search'] });
+  await T({ project: { id: 'qa-861f', toolsMode: 'manual', toolboxes: ['diary', 'core', 'web-search'] }, diary: true, driveConnected: false,
+    message: 'and the day before?', history: DIARY_SEEN, body: { compactOnly: true }, ranked: ['core', 'web-search'] });
   // Node throws: routeNotes reaches the null tool of an offered box whose named tools are all blocked.
   await T({ project: { id: 'qa-rt10', toolboxes: ['core', 'qa-weird'] }, policy: { '𝒬𝒜_search_𝟙': 'block', [`qa_${'long_'.repeat(60)}name`]: 'block', '\ud800qa_lone': 'block' } });
   await T({ message: 'search the web for QA', policy: { web_search: 'block' } });

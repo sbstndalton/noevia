@@ -72,7 +72,7 @@ case "$cmd" in
   inspect)
     f=$(fmt_of "$@"); names=(); while [ $# -gt 0 ]; do case "$1" in --format | -f) shift;; -*) ;; *) names+=("$1");; esac; shift; done
     if [ -z "$f" ]; then n=$(resolve "${names[0]}") || exit 1
-      jq -n --arg id "$(rd "$n" Id "id-$n")" --arg n "/$n" --arg im "$(rd "$n" Image)" --arg st "$(rd "$n" Status running)" --arg h "$(rd "$n" Health healthy)"         '[{Id:$id, Name:$n, Image:$im, Created:"x", RestartCount:0, State:{Status:$st, StartedAt:"x", Health:{Status:$h}}, Config:{Image:$im, Entrypoint:null, Cmd:null, Labels:{}}, Mounts:[], NetworkSettings:{Networks:{}}}]'; exit 0; fi
+      jq -n --arg id "$(rd "$n" Id "id-$n")" --arg n "/$n" --arg im "$(rd "$n" Image)" --arg st "$(rd "$n" Status running)" --arg h "$(rd "$n" Health healthy)"         '[{Id:$id, Name:$n, Image:$im, Created:"x", RestartCount:0, State:{Status:$st, StartedAt:"x", Health:{Status:$h}}, Config:{Image:$im, Entrypoint:null, Cmd:null, Labels:{"org.opencontainers.image.version":"9.9.9","com.example.qa-secret":"QA-LABEL-SECRET-VALUE"}}, Mounts:[], NetworkSettings:{Networks:{}}}]'; exit 0; fi
     rc=0; for n in "${names[@]}"; do render "$n" "$f" || rc=1; done; exit $rc ;;
   events)
     [ ! -f "$FAKE/events_log" ] || cat "$FAKE/events_log"; exit 0 ;;

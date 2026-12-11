@@ -78,6 +78,7 @@ fn recorded_node_get_matrix() {
             &file(&input["shared"]),
             &file(&input["private"]),
             &wanted,
+            false,
         );
         if case["difference"] == "unholdable-providers" {
             differences += 1;

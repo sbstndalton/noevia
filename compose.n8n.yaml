@@ -1,0 +1,100 @@
+# n8n workflow automation — an OVERLAY, not part of the base stack. Owner only, same origin.
+#
+#   docker compose -f compose.yaml -f compose.n8n.yaml up -d
+#
+# n8n is served to the signed-in administrator at /app/n8n/ by the Noevia web server (the Rust
+# front's workspace proxy, noevia-rs workspace_proxy.rs), never directly:
+#   * NO host port. n8n listens on a private network (`n8n`) that only `web` joins, so there is no
+#     address on this machine, loopback or LAN, that reaches it without the Noevia session.
+#   * `web` is told where it is with NOEVIA_WORKSPACE_N8N_UPSTREAM; with that unset the subpath is
+#     not proxied at all. Webhook URLs therefore live under /app/n8n/ and need the owner's session too:
+#     this stack makes no n8n endpoint reachable from the public internet.
+#   * Its own encryption key (N8N_ENCRYPTION_KEY, from the release .env) protects the credentials n8n
+#     stores. Losing it makes the stored credentials unreadable; changing it needs a re-save of each one.
+#     Never print it: `docker compose config` shows it, so do not paste that output anywhere.
+#   * Pinned by digest. Move the pin only with a reviewed change (see docs/n8n.md).
+#
+# The old `n8n-spike` container (n8n:latest, its own volume and key) is left alone; retire it by hand
+# once the owner has checked nothing in it is wanted.
+
+services:
+  n8n:
+    # Version 2.49.8, the build the spike already ran. The digest is what is pulled; the tag is for people.
+    image: docker.n8n.io/n8nio/n8n:${N8N_VERSION:-2.49.8}@${N8N_IMAGE_DIGEST:-sha256:9a83f64039070a846723cdf7d95b85db9ad1e6fadb38cad1ca12eceb04e04f33}
+    restart: unless-stopped
+    init: true
+    networks: [n8n]
+    # Outbound access is intended (workflows call APIs); inbound is only from `web` on this network.
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/node/.cache  # host-hygiene: allow home-path -- container-internal path of the n8n image
+    mem_limit: ${N8N_MEM_LIMIT:-2g}
+    cpus: ${N8N_CPUS:-2.0}
+    pids_limit: 512
+    environment:
+      N8N_PORT: "5678"
+      N8N_LISTEN_ADDRESS: 0.0.0.0
+      # The editor and its API live under one subpath so they sit behind the Noevia session.
+      N8N_PATH: /app/n8n/
+      N8N_EDITOR_BASE_URL: ${PUBLIC_ORIGIN:?Set PUBLIC_ORIGIN (https origin of this Noevia)}/app/n8n/
+      WEBHOOK_URL: ${PUBLIC_ORIGIN}/app/n8n/
+      # One hop in front (the Noevia web server); it rebuilds X-Forwarded-* itself.
+      N8N_PROXY_HOPS: "1"
+      N8N_PROTOCOL: https
+      # Server-sent events, not WebSocket: the Noevia front relays plain HTTP only.
+      N8N_PUSH_BACKEND: sse
+      N8N_SECURE_COOKIE: "true"
+      N8N_SAMESITE_COOKIE: strict
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY in the release .env (openssl rand -hex 32)}
+      # Nothing phones home and nothing is installed from the internet.
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      N8N_HIRING_BANNER_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_COMMUNITY_PACKAGES_ENABLED: "false"
+      # The Noevia node (read-only mount below) is the one custom extension.
+      N8N_CUSTOM_EXTENSIONS: /opt/noevia-n8n-nodes
+      # A workflow cannot read this container's environment or run host commands.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      N8N_GIT_NODE_DISABLE_BARE_REPOS: "true"
+      NODES_EXCLUDE: '["n8n-nodes-base.executeCommand","n8n-nodes-base.ssh","n8n-nodes-base.localFileTrigger"]'
+      N8N_RESTRICT_FILE_ACCESS_TO: /home/node/.n8n-files  # host-hygiene: allow home-path -- container-internal path of the n8n image
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "336"
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+      TZ: ${TZ:-UTC}
+      N8N_LOG_LEVEL: ${N8N_LOG_LEVEL:-info}
+    volumes:
+      - n8n-data:/home/node/.n8n  # host-hygiene: allow home-path -- container-internal path of the n8n image
+      - n8n-files:/home/node/.n8n-files  # host-hygiene: allow home-path -- container-internal path of the n8n image
+      # The Noevia node package (n8n-nodes-noevia), built by the release; read-only.
+      - ${N8N_NODES_DIR:-./integrations/n8n}:/opt/noevia-n8n-nodes:ro
+    healthcheck:
+      # The image has Node and no shell tools: ask n8n's own health endpoint with fetch.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:5678/app/n8n/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  web:
+    networks: [default, ocr, laya, n8n]
+    environment:
+      NOEVIA_WORKSPACE_N8N_UPSTREAM: http://n8n:5678
+    # No depends_on: Noevia must start even when n8n is down; /app/n8n/ then answers 502.
+
+networks:
+  n8n:
+    name: ${COMPOSE_PROJECT_NAME:-noevia}_n8n
+
+volumes:
+  n8n-data:
+  n8n-files:

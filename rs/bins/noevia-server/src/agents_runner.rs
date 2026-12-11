@@ -7,16 +7,25 @@
 //!   loaded non-embedding, non-reranking model), and sends exactly that id with `?autoload=false`, so
 //!   the router cannot load or wake anything even if the model went away in between. It never names
 //!   another model, never asks for a load and never uses the model decider. Nothing loaded: the run
-//!   waits (`queued`, reason `no-model`), posts one feed `update` after 30 minutes, and fails
-//!   `no-model` after 6 hours. It holds no admission lease, so it never delays a chat at the gate.
+//!   waits (`queued`, reason `no-model`), looking again with a backoff (200 ms, doubling to 30 s),
+//!   posts one feed `update` after 3 minutes, and fails `no-model` after 10 minutes. A run that only
+//!   waits for a model does not hold the deployment's run slot: a new run ends it (`superseded`). It
+//!   holds no admission lease, so it never delays a chat at the gate.
 //! - Lowest priority, step aside: the run only calls the model while no admission lease is held in
 //!   this front ([`engine_admission::authority::global`]) and no chat turn or Diary exchange has
-//!   arrived for 60 s ([`Service::note_interactive`], fed by lib.rs `handle`). When one arrives while
+//!   arrived for 60 s ([`Service::note_interactive`], fed by lib.rs `handle`), and no model-using request
+//!   (chat, Diary exchange, framing suggestion, Code task) is still being answered
+//!   ([`Service::interactive_guard`], held until the response body ends, so a long stream counts).
+//!   When one arrives while
 //!   the completion is in flight, the request is dropped at once (the engine stops the generation
 //!   when the connection closes), a `step.yielded` event is logged and the step is retried once the
 //!   engine is quiet again.
 //! - One run at a time per deployment (server-agents `create_run`), and only in the front that holds
-//!   the `UI_DATA_DIR/agents-runner.lock` flock (two fronts during a cutover never both run).
+//!   the `UI_DATA_DIR/agents-runner.lock` flock (two fronts during a cutover never both run). The
+//!   flock is taken before the run exists and held until it ends; a front that cannot take it does
+//!   not run the restart recovery either, so it never marks the other front's live run interrupted.
+//! - Before every step the user must still be allowed (admin `enabled` + `allowedUsers`) and not
+//!   paused; the admin stop turns agents off (`enabled=false`) and cancels every run.
 //! - Budgets: 50K tokens per run, the user's daily cap (300K default) and the admin's deployment cap,
 //!   600 s of running time per run; exceeding one fails the run with its `error_code` and a feed
 //!   `update`. Paused (kill switch) is checked before every step.
@@ -145,11 +154,15 @@ pub fn pick_model(rows: &[Value], preferred: Option<&str>) -> Option<String> {
 pub struct Timing {
     /// How long after the last chat turn the engine counts as quiet (PLAN.md: 60 s).
     pub quiet: Duration,
-    /// How often a waiting or generating run looks again.
+    /// How often a waiting or generating run looks again (the first look when no model is loaded).
     pub poll: Duration,
+    /// The longest gap between looks at the router's model list (the backoff's cap).
+    pub poll_max: Duration,
     /// After this long without a loaded model, one feed `update`.
     pub no_model_notice: Duration,
-    /// After this long waiting, the run fails (`no-model` or `busy`).
+    /// After this long without a loaded model, the run fails `no-model`.
+    pub no_model_max: Duration,
+    /// After this long waiting for a quiet engine, the run fails `busy`.
     pub max_wait: Duration,
 }
 
@@ -158,7 +171,9 @@ impl Default for Timing {
         Timing {
             quiet: Duration::from_secs(60),
             poll: Duration::from_millis(200),
-            no_model_notice: Duration::from_secs(30 * 60),
+            poll_max: Duration::from_secs(30),
+            no_model_notice: Duration::from_secs(3 * 60),
+            no_model_max: Duration::from_secs(10 * 60),
             max_wait: Duration::from_secs(6 * 3600),
         }
     }
@@ -171,6 +186,8 @@ pub struct Service {
     /// The last chat turn or Diary exchange this front saw arrive (epoch ms).
     last_interactive: AtomicI64,
     interactive: Notify,
+    /// How many model-using requests are being answered right now (see [`InflightGuard`]).
+    inflight: std::sync::atomic::AtomicUsize,
     /// How many admission leases are held (any interactive inference in flight).
     held: Arc<dyn Fn() -> usize + Send + Sync>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -222,11 +239,27 @@ impl Service {
         lock: Option<PathBuf>,
     ) -> Arc<Service> {
         let now = crate::identity::now_ms();
-        match store.recover(now) {
-            Ok(n) if n > 0 => eprintln!("[agents] {n} unfinished runs marked interrupted"),
-            Ok(_) => {}
-            Err(e) => eprintln!("[agents] recover failed: {e}"),
+        // Restart recovery only when no other front holds the run lock: a front that is starting
+        // during a cutover must not end the other front's live run.
+        // The probe stays open until the recovery has run: no other front can start a run in between.
+        // The handoff lock is held meanwhile, so a create in another front is not caught half way.
+        let handoff = lock
+            .as_deref()
+            .map(|path| open_lock(&handoff_path(path), Duration::from_secs(2)));
+        let handoff_ok = handoff.as_ref().is_none_or(Result::is_ok);
+        let probe = lock.as_deref().map(|path| open_lock(path, Duration::ZERO));
+        let free = handoff_ok && probe.as_ref().is_none_or(Result::is_ok);
+        if free {
+            match store.recover(now) {
+                Ok(n) if n > 0 => eprintln!("[agents] {n} unfinished runs marked interrupted"),
+                Ok(_) => {}
+                Err(e) => eprintln!("[agents] recover failed: {e}"),
+            }
+        } else {
+            eprintln!("[agents] another front holds a run: restart recovery skipped");
         }
+        drop(probe);
+        drop(handoff);
         let _ = store.prune(now);
         Arc::new(Service {
             store,
@@ -234,6 +267,7 @@ impl Service {
             timing,
             last_interactive: AtomicI64::new(0),
             interactive: Notify::new(),
+            inflight: std::sync::atomic::AtomicUsize::new(0),
             held,
             cancels: Mutex::new(HashMap::new()),
             lock,
@@ -246,10 +280,20 @@ impl Service {
         self.interactive.notify_waiters();
     }
 
+    /// A model-using request (chat, Diary exchange, framing suggestion, Code task) started: a run in
+    /// flight steps aside now, and the engine counts as busy until the guard drops (the response
+    /// body ended, a long stream included) and then for the quiet window.
+    pub fn interactive_guard(self: &Arc<Self>) -> InflightGuard {
+        self.inflight.fetch_add(1, Ordering::SeqCst);
+        self.interactive.notify_waiters();
+        InflightGuard(Arc::clone(self), true)
+    }
+
     /// Whether interactive inference is in flight or was asked for within the quiet window.
     pub fn busy(&self, now_ms: i64) -> bool {
         let quiet = i64::try_from(self.timing.quiet.as_millis()).unwrap_or(i64::MAX);
         (self.held)() > 0
+            || self.inflight.load(Ordering::SeqCst) > 0
             || now_ms.saturating_sub(self.last_interactive.load(Ordering::SeqCst)) < quiet
     }
 
@@ -294,8 +338,113 @@ impl Service {
         );
     }
 
+    /// Creates a brief run and starts it. Blocking (the store, the lock wait): call on a blocking thread.
+    ///
+    /// With no run live anywhere (the run lock is free) every unfinished row is an orphan of a dead
+    /// front and is recovered, then the run starts holding the lock. With a live run, one that only
+    /// waits for a model makes room: in the same transaction that admits the new run (not paused, no
+    /// cap used up) it ends `superseded`, and the new run takes the lock once that run's task lets go.
+    /// `Busy` when a live run is working or waiting for a quiet engine, or the lock does not come free.
+    pub fn create(
+        self: &Arc<Self>,
+        user: &str,
+        title: &str,
+    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+        let now = crate::identity::now_ms();
+        // Serialised with every other front's create and restart recovery until the run holds the lock.
+        let _handoff = match self.lock.as_deref() {
+            None => None,
+            Some(p) => match open_lock(&handoff_path(p), Duration::from_secs(5)) {
+                Ok(f) => Some(f),
+                Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+            },
+        };
+        let Some(path) = self.lock.clone() else {
+            let made = self.store.create_run_with(
+                user,
+                "brief",
+                "manual",
+                BRIEF_CHANNEL,
+                title,
+                now,
+                true,
+                true,
+            )?;
+            return Ok(made.map(|(id, _)| {
+                self.spawn_with(user.to_owned(), id.clone(), None);
+                id
+            }));
+        };
+        match open_lock(&path, Duration::ZERO) {
+            Ok(lock) => {
+                // Nobody holds the lock: whatever is still unfinished was left by a dead front.
+                self.store.recover(now)?;
+                let made = self.store.create_run_with(
+                    user,
+                    "brief",
+                    "manual",
+                    BRIEF_CHANNEL,
+                    title,
+                    now,
+                    false,
+                    true,
+                )?;
+                Ok(made.map(|(id, _)| {
+                    self.spawn_with(user.to_owned(), id.clone(), Some(lock));
+                    id
+                }))
+            }
+            Err(Stop::Failed("other-front")) => {
+                let made = self.store.create_run_with(
+                    user,
+                    "brief",
+                    "manual",
+                    BRIEF_CHANNEL,
+                    title,
+                    now,
+                    true,
+                    true,
+                )?;
+                let (id, superseded) = match made {
+                    Ok(m) => m,
+                    Err(r) => return Ok(Err(r)),
+                };
+                for (u, sid) in superseded {
+                    self.signal(&sid);
+                    self.audit(
+                        &u,
+                        Some(&sid),
+                        "system",
+                        "run.cancel",
+                        "ok",
+                        Some("superseded"),
+                    );
+                }
+                // The ended run's task (ours, or another front's, which looks at its row every second)
+                // lets go of the lock.
+                match open_lock(&path, Duration::from_secs(3)) {
+                    Ok(lock) => {
+                        self.spawn_with(user.to_owned(), id.clone(), Some(lock));
+                        Ok(Ok(id))
+                    }
+                    Err(_) => {
+                        let _ = self
+                            .store
+                            .finish(user, &id, "cancelled", Some("other-front"), now);
+                        Ok(Err(server_agents::Refusal::Busy))
+                    }
+                }
+            }
+            Err(_) => Err(server_agents::Error::Unavailable),
+        }
+    }
+
     /// Starts a queued run's task. Called once, right after `create_run`.
     pub fn spawn(self: &Arc<Self>, user: String, run: String) {
+        self.spawn_with(user, run, None);
+    }
+
+    fn spawn_with(self: &Arc<Self>, user: String, run: String, lock: Option<std::fs::File>) {
         let (tx, rx) = watch::channel(false);
         if let Ok(mut c) = self.cancels.lock() {
             c.insert(run.clone(), tx);
@@ -303,22 +452,48 @@ impl Service {
         self.audit(&user, Some(&run), "user", "run.start", "ok", Some("brief"));
         let svc = Arc::clone(self);
         tokio::spawn(async move {
-            let outcome = svc.run_brief(&user, &run, rx).await;
+            // The run lock is kept until the terminal row is written (below), not dropped with the run.
+            let mut lock = lock;
+            let outcome = svc.run_brief(&user, &run, rx, &mut lock).await;
             let now = crate::identity::now_ms();
             match outcome {
                 Ok(()) => svc.audit(&user, Some(&run), "agent", "run.end", "done", None),
                 Err(Stop::Cancelled) => {
-                    // The cancel route or the kill switch ended the run already.
-                    let _ = svc.store.finish(&user, &run, "cancelled", None, now);
+                    // The cancel route, the kill switch or a newer run ended it already: then there is
+                    // nothing to write (a write here could wait on the store while this task still holds
+                    // the run lock). Otherwise (paused, no longer allowed) end it now.
+                    let active = svc
+                        .store
+                        .run(&user, &run)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| r.active());
+                    if active {
+                        let _ = svc.store.finish(&user, &run, "cancelled", None, now);
+                    }
                 }
                 Err(Stop::Failed(code)) => {
-                    if svc
+                    let notice = json!({"body": failure_text(code), "links": [{"id": run, "title": "Brief run"}]});
+                    // The failure and its notice in one transaction; the notice only for an account that
+                    // is still allowed and not paused.
+                    let ended = svc
                         .store
-                        .finish(&user, &run, "failed", Some(code), now)
-                        .unwrap_or(false)
-                    {
+                        .fail_with_notice(
+                            &user,
+                            &run,
+                            code,
+                            server_agents::NewFeed {
+                                run_id: Some(&run),
+                                kind: "update",
+                                channel: BRIEF_CHANNEL,
+                                title: "The brief did not finish",
+                                body: &notice,
+                            },
+                            now,
+                        )
+                        .unwrap_or(false);
+                    if ended {
                         svc.audit(&user, Some(&run), "agent", "run.end", "failed", Some(code));
-                        let _ = svc.store.add_feed(&user, server_agents::NewFeed { run_id: Some(&run), kind: "update", channel: BRIEF_CHANNEL, title: "The brief did not finish", body: &json!({"body": failure_text(code), "links": [{"id": run, "title": "Brief run"}]}) }, now);
                     }
                 }
             }
@@ -368,9 +543,17 @@ impl Service {
         Ok(n)
     }
 
-    /// The admin stop: every active run of every user cancelled (each user's audit gets a row).
+    /// The admin stop: agents turned off (`enabled=false`, kept until an administrator turns them on)
+    /// and every active run of every user cancelled (each user's audit gets a row).
     pub fn stop_all(&self, admin: &str) -> Result<usize, server_agents::Error> {
-        let n = self.cancel_all(None, "system")?;
+        // Persistent and one transaction: agents are off until an administrator turns them on again,
+        // and every active run is cancelled in the same commit (no run can be admitted or post between).
+        let ended = self.store.stop_all(crate::identity::now_ms())?;
+        for (u, id) in &ended {
+            self.signal(id);
+            self.audit(u, Some(id), "system", "run.cancel", "ok", Some("stop"));
+        }
+        let n = ended.len();
         self.audit(
             admin,
             None,
@@ -429,9 +612,13 @@ impl Service {
             .append_event(user, run, crate::identity::now_ms(), e);
     }
 
+    /// The user is paused, or the administrator no longer allows them (agents off, or their account
+    /// removed from `allowedUsers`). Checked before every step. An unreadable store counts as
+    /// stopped: the safe side.
     fn paused(&self, user: &str) -> bool {
-        // An unreadable store counts as paused: the safe side.
-        self.store.settings(user).map(|s| s.paused).unwrap_or(true)
+        let paused = self.store.settings(user).map(|s| s.paused).unwrap_or(true);
+        let allowed = self.store.admin().is_ok_and(|a| a.allows(user));
+        paused || !allowed
     }
 
     /// The tokens the user, and the deployment, may still use today: `Err(cap)` when none.
@@ -459,7 +646,9 @@ impl Service {
         }
     }
 
-    /// Waits until the engine is quiet and a chat model is loaded; the model id.
+    /// Waits until the engine is quiet and a chat model is loaded; the model id. The run's own row
+    /// (ended elsewhere? paused? no longer allowed?) is looked at every second at most, the router's
+    /// model list less and less often (backoff to `poll_max`).
     async fn wait_for_engine(
         &self,
         user: &str,
@@ -469,6 +658,10 @@ impl Service {
     ) -> Result<String, Stop> {
         let began = Instant::now();
         let mut reason = "";
+        let mut look = self.timing.poll;
+        let mut next_look = Instant::now();
+        // When the engine first had no chat model (the no-model failure counts from there).
+        let mut no_model: Option<Instant> = None;
         loop {
             if *cancel.borrow() {
                 return Err(Stop::Cancelled);
@@ -476,7 +669,7 @@ impl Service {
             if self.paused(user) {
                 return Err(Stop::Cancelled);
             }
-            // Ended elsewhere (a cancel, an admin stop, a newer front's restart recovery): stop here.
+            // Ended elsewhere (a cancel, an admin stop, a newer run, another front): stop here.
             if !self
                 .store
                 .run(user, run)
@@ -488,32 +681,56 @@ impl Service {
             }
             let now = crate::identity::now_ms();
             let next = if self.busy(now) {
+                look = self.timing.poll;
+                next_look = Instant::now();
                 "busy"
+            } else if reason == "no-model" && Instant::now() < next_look {
+                "no-model"
             } else {
-                match self.engine.as_ref() {
-                    None => "no-model",
-                    Some(e) => match e.models().await {
-                        Some(rows) => match pick_model(&rows, e.preferred().as_deref()) {
-                            Some(m) => {
-                                // Look once more: a chat turn may have arrived during the listing.
-                                if !self.busy(crate::identity::now_ms()) {
-                                    return Ok(m);
-                                }
-                                "busy"
-                            }
-                            None => "no-model",
-                        },
-                        None => "no-model",
-                    },
+                let found = match self.engine.as_ref() {
+                    None => None,
+                    Some(e) => {
+                        // A run that ended meanwhile (superseded, stopped) lets go at once: its lock
+                        // is not held for the router's timeout.
+                        let rows = tokio::select! {
+                            r = e.models() => r,
+                            _ = cancel.changed() => return Err(Stop::Cancelled),
+                            () = self.revoked(user, run) => return Err(Stop::Cancelled),
+                        };
+                        rows.and_then(|rows| pick_model(&rows, e.preferred().as_deref()))
+                    }
+                };
+                match found {
+                    Some(m) => {
+                        // Look once more: a chat turn may have arrived during the listing.
+                        if !self.busy(crate::identity::now_ms()) {
+                            return Ok(m);
+                        }
+                        "busy"
+                    }
+                    None => {
+                        next_look = Instant::now() + look;
+                        look = (look * 2).min(self.timing.poll_max);
+                        "no-model"
+                    }
                 }
             };
             if next != reason {
                 reason = next;
                 let _ = self.store.set_state(user, run, "queued", Some(reason), now);
             }
-            if reason == "no-model" && !*noticed && began.elapsed() >= self.timing.no_model_notice {
-                *noticed = true;
-                let _ = self.store.add_feed(user, server_agents::NewFeed { run_id: Some(run), kind: "update", channel: BRIEF_CHANNEL, title: "Brief delayed: no model loaded", body: &json!({"body": "The brief waits until a chat model is loaded. Noevia does not load one for it.", "links": [{"id": run, "title": "Brief run"}]}) }, now);
+            if reason == "no-model" {
+                let since = *no_model.get_or_insert_with(Instant::now);
+                if !*noticed && began.elapsed() >= self.timing.no_model_notice {
+                    *noticed = true;
+                    // Only while the run still waits for a model (it may have been superseded meanwhile).
+                    let _ = self.store.add_feed_if_waiting(user, run, server_agents::NewFeed { run_id: Some(run), kind: "update", channel: BRIEF_CHANNEL, title: "Brief delayed: no model loaded", body: &json!({"body": "The brief waits until a chat model is loaded. Noevia does not load one for it.", "links": [{"id": run, "title": "Brief run"}]}) }, now);
+                }
+                if since.elapsed() >= self.timing.no_model_max {
+                    return Err(Stop::Failed("no-model"));
+                }
+            } else {
+                no_model = None;
             }
             if began.elapsed() >= self.timing.max_wait {
                 return Err(Stop::Failed(if reason == "busy" {
@@ -522,9 +739,35 @@ impl Service {
                     "no-model"
                 }));
             }
+            let nap = if reason == "no-model" {
+                next_look
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_secs(1))
+                    .max(Duration::from_millis(1))
+            } else {
+                self.timing.poll
+            };
             tokio::select! {
                 _ = cancel.changed() => {}
-                _ = tokio::time::sleep(self.timing.poll) => {}
+                _ = tokio::time::sleep(nap) => {}
+            }
+        }
+    }
+
+    /// Resolves when the run's account is no longer allowed (or is paused) or the run ended: read
+    /// from the store, so it also sees an administrator's stop made by another front.
+    async fn revoked(&self, user: &str, run: &str) {
+        loop {
+            tokio::time::sleep(self.timing.poll).await;
+            if self.paused(user)
+                || !self
+                    .store
+                    .run(user, run)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.active())
+            {
+                return;
             }
         }
     }
@@ -543,19 +786,11 @@ impl Service {
         }
     }
 
-    fn lock_file(&self) -> Result<Option<std::fs::File>, Stop> {
-        let Some(path) = &self.lock else {
-            return Ok(None);
-        };
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path)
-            .map_err(|_| Stop::Failed("lock"))?;
-        rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map_err(|_| Stop::Failed("other-front"))?;
-        Ok(Some(f))
+    fn lock_file(&self, wait: Duration) -> Result<Option<std::fs::File>, Stop> {
+        match &self.lock {
+            None => Ok(None),
+            Some(path) => open_lock(path, wait).map(Some),
+        }
     }
 
     async fn run_brief(
@@ -563,8 +798,12 @@ impl Service {
         user: &str,
         run: &str,
         mut cancel: watch::Receiver<bool>,
+        lock: &mut Option<std::fs::File>,
     ) -> Result<(), Stop> {
-        let _lock = self.lock_file()?;
+        // The lock taken when the run was created, else (a run started by `spawn` alone) taken now.
+        if lock.is_none() {
+            *lock = self.lock_file(Duration::ZERO)?;
+        }
         // 1. budgets
         self.step(user, run, "step.started", "budgets", None);
         if self.paused(user) {
@@ -637,6 +876,7 @@ impl Service {
             let answer = tokio::select! {
                 a = engine.complete(body, left) => Some(a),
                 () = self.interactive_arrives() => None,
+                () = self.revoked(user, run) => return Err(Stop::Cancelled),
                 _ = cancel.changed() => return Err(Stop::Cancelled),
                 () = tokio::time::sleep(left) => return Err(Stop::Failed("time")),
             };
@@ -698,9 +938,13 @@ impl Service {
             }
             self.step(user, run, "step.started", "post", None);
             let now = crate::identity::now_ms();
-            self.store
-                .add_feed(
+            // The brief and the run's end in one transaction: a run that ended meanwhile (cancelled,
+            // stopped, interrupted) posts nothing.
+            let posted = self
+                .store
+                .finish_with_feed(
                     user,
+                    run,
                     server_agents::NewFeed {
                         run_id: Some(run),
                         kind: "briefing",
@@ -711,16 +955,11 @@ impl Service {
                     now,
                 )
                 .map_err(|_| Stop::Failed("store"))?;
-            self.step(user, run, "step.completed", "post", None);
-            return if self
-                .store
-                .finish(user, run, "done", None, now)
-                .map_err(|_| Stop::Failed("store"))?
-            {
-                Ok(())
-            } else {
-                Err(Stop::Cancelled)
-            };
+            if posted {
+                self.step(user, run, "step.completed", "post", None);
+                return Ok(());
+            }
+            return Err(Stop::Cancelled);
         }
     }
 
@@ -769,12 +1008,60 @@ impl Service {
     }
 }
 
+/// Takes the run lock (`flock`, exclusive, non-blocking), looking again for `wait` (blocking sleeps:
+/// only for a caller on a blocking thread, or `Duration::ZERO`).
+fn open_lock(path: &std::path::Path, wait: Duration) -> Result<std::fs::File, Stop> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|_| Stop::Failed("lock"))?;
+    let began = Instant::now();
+    loop {
+        match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(f),
+            Err(_) if began.elapsed() < wait => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => return Err(Stop::Failed("other-front")),
+        }
+    }
+}
+
+/// The handoff lock file beside the run lock: taken around restart recovery and around a run's
+/// creation up to its taking the run lock, so one never marks the other's fresh run interrupted.
+fn handoff_path(run_lock: &std::path::Path) -> PathBuf {
+    run_lock.with_file_name("agents-handoff.lock")
+}
+
+/// While alive, a model-using request is being answered (see [`Service::interactive_guard`]); on
+/// drop the quiet window starts from now.
+pub struct InflightGuard(Arc<Service>, bool);
+
+impl InflightGuard {
+    /// Whether the quiet window starts when the request ends: false for a request that was refused
+    /// (no model work happened), true by default.
+    pub fn set_quiet(&mut self, quiet: bool) {
+        self.1 = quiet;
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        // The window's start is published before the count drops, so a looking runner never sees
+        // an idle gap between the two.
+        if self.1 {
+            self.0.note_interactive(crate::identity::now_ms());
+        }
+        self.0.inflight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn failure_text(code: &str) -> &'static str {
     match code {
         "cap" => "The brief stopped: the token budget is used up.",
         "time" => "The brief stopped: it ran out of time.",
         "no-model" => {
-            "The brief stopped: no chat model was loaded. Noevia does not load one for it."
+            "The brief stopped: no chat model was loaded for 10 minutes. Noevia does not load one for it; load a chat model and run the brief again."
         }
         "busy" => "The brief stopped: the engine stayed busy with chats.",
         "model-changed" => "The brief stopped: the engine answered with another model.",

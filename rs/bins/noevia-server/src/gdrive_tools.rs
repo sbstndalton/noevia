@@ -17,6 +17,9 @@
 //! writes it: as the `\udxxx` escape in JSON, as U+FFFD bytes in a file's content, and it makes an address
 //! or a header impossible (core's `encodeURIComponent` and fetch throw: the generic text).
 //!
+//! Not core's (noevia#3573): where this server has an off-site backup, the folders of its Drive mirror and the
+//! files in them are left out of lists and searches and answer every other tool as a file that is not there.
+//!
 //! Named differences: a read cut that would split a character's two UTF-16 units leaves the character out
 //! (`drive-tools` `shape_read`); a Drive `mimeType` that names an `Object.prototype` member (`toString`,
 //! `__proto__`) is a plain unknown type here (core's lookup would find the prototype's function); a
@@ -34,8 +37,8 @@ pub const MAX_READ: usize = 64 * 1024;
 const JSON_CAP: usize = 8 * 1024 * 1024;
 const FIELDS: &str = "id,name,mimeType,size,modifiedTime,createdTime,webViewLink,trashed,version";
 const UNREACHABLE: &str = "Google Drive could not be reached.";
-const NOT_CONNECTED: &str =
-    "ERROR: Google Drive is not connected for this account. Connect it in Settings → Connectors.";
+pub(crate) const NOT_CONNECTED: &str =
+    "ERROR: Google Drive is not connected for this account. Connect it in Settings → Integrations.";
 /// core `describeTarget`'s refusal of an id that is not Drive's.
 const NOT_A_FILE_ID_TAIL: &str = " is not a Google Drive file id. The Google Drive tools only change files in the connected Google Drive; to change a file uploaded to this project, use the project file tools (project_append_file or project_replace_text)";
 /// The longest chat or exchange key taken (Node's are ids).
@@ -111,6 +114,11 @@ pub trait Backend: Send + Sync {
     /// asked right before each body-less request (a read) to Drive. A call without one has nothing to check.
     fn fence_open(&self) -> impl Future<Output = bool> + Send {
         async { true }
+    }
+    /// noevia#3573: `Some` when there is an off-site backup mirror to hide from the tools, holding the Drive
+    /// folder the backup last wrote to when it is known (core hides nothing, so the oracle's is `None`).
+    fn backup_mirror(&self) -> Option<Option<String>> {
+        None
     }
 }
 
@@ -249,6 +257,33 @@ fn textual(mime: &JValue) -> Result<bool, Fail> {
             .is_some_and(|rest| APPS.iter().any(|a| rest.starts_with(a))))
 }
 
+fn is_textual_extension(name: &str) -> bool {
+    let ext = name
+        .rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("md" | "markdown" | "txt" | "csv" | "json" | "yml" | "yaml" | "log" | "html" | "htm")
+    )
+}
+
+/// Shared helper: `true` if `mime` is textual, or `mime` is empty/`application/octet-stream`
+/// and `name` has a textual extension.
+fn is_textual_file(mime: &JValue, name: &str) -> Result<bool, Fail> {
+    if textual(mime)? {
+        return Ok(true);
+    }
+    let t = if mime.truthy() {
+        s(mime)?
+    } else {
+        String::new()
+    };
+    Ok((t.is_empty() || t == "application/octet-stream") && is_textual_extension(name))
+}
+
 /// `` `${f[k]}` `` when `f[k]` is truthy (an array may be truthy and still write as `""`).
 fn present(f: &JValue, k: &str) -> Result<Option<String>, Fail> {
     let v = f.get(k);
@@ -360,7 +395,7 @@ async fn call<B: Backend>(
     .await?;
     if !(200..300).contains(&r.status) {
         return Err(fail(if r.status == 404 {
-            "Google Drive has no such file, or noevia cannot see it.".to_string()
+            NO_SUCH_FILE.to_string()
         } else {
             format!("Google Drive answered {}.", r.status)
         }));
@@ -374,10 +409,74 @@ async fn call<B: Backend>(
     wtf16::parse(&String::from_utf8_lossy(&r.body)).map_err(|_| THROWN)
 }
 
+/// What Drive's 404 says here; a file of the backup mirror answers the same.
+const NO_SUCH_FILE: &str = "Google Drive has no such file, or noevia cannot see it.";
+
+/// noevia#3573: the ids of the folders that hold the off-site backup's mirror, as this account sees them: every
+/// `noevia-offsite[ (n)]` folder (an older store keeps its own) and the one the backup last wrote to. They and
+/// the files in them are not the person's documents, so no tool lists, reads or changes them. A lookup that
+/// fails fails the call.
+async fn backup_folders<B: Backend>(b: &B, user: &User) -> Result<Vec<String>, Fail> {
+    let Some(saved) = b.backup_mirror() else {
+        return Ok(Vec::new());
+    };
+    let q = format!(
+        "name contains '{}' and mimeType='{}'",
+        crate::offsite_mirror::FOLDER,
+        crate::offsite_mirror::FOLDER_MIME
+    );
+    let url = format!(
+        "{}/files?q={}&pageSize=100&fields={}",
+        b.api(),
+        enc(&q)?,
+        enc("files(id,name)")?
+    );
+    let found = call(b, user, "GET", url, None, None).await?;
+    let mut ids: Vec<String> = saved.into_iter().collect();
+    if let JValue::Arr(files) = found.get("files") {
+        ids.extend(files.iter().filter_map(|f| {
+            crate::offsite_mirror::folder_number(f.get("name").as_str()?)?;
+            f.get("id").as_str().map(str::to_owned)
+        }));
+    }
+    ids.retain(|id| word_id(id));
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// Whether `f` is a backup folder or sits in one.
+fn in_backup(f: &JValue, hidden: &[String]) -> bool {
+    let is_hidden = |v: &JValue| v.as_str().is_some_and(|id| hidden.iter().any(|h| h == id));
+    is_hidden(f.get("id")) || matches!(f.get("parents"), JValue::Arr(p) if p.iter().any(is_hidden))
+}
+
+/// [`FIELDS`], with `parents` when there are backup folders to tell apart.
+fn fields_for(hidden: &[String]) -> String {
+    if hidden.is_empty() {
+        FIELDS.to_owned()
+    } else {
+        format!("{FIELDS},parents")
+    }
+}
+
 async fn metadata<B: Backend>(b: &B, user: &User, id: &JValue) -> Result<JValue, Fail> {
     let id = file_id(id)?;
-    let url = format!("{}/files/{}?fields={}", b.api(), enc(&id)?, enc(FIELDS)?);
-    call(b, user, "GET", url, None, None).await
+    let hidden = backup_folders(b, user).await?;
+    if hidden.contains(&id) {
+        return Err(fail(NO_SUCH_FILE));
+    }
+    let url = format!(
+        "{}/files/{}?fields={}",
+        b.api(),
+        enc(&id)?,
+        enc(&fields_for(&hidden))?
+    );
+    let f = call(b, user, "GET", url, None, None).await?;
+    if in_backup(&f, &hidden) {
+        return Err(fail(NO_SUCH_FILE));
+    }
+    Ok(f)
 }
 
 /// core `list(q, { limit })`: the `files` of one page (`r.files || []`).
@@ -386,23 +485,36 @@ async fn list<B: Backend>(b: &B, user: &User, q: &str, limit: &JValue) -> Result
     let n = if n.is_nan() || n == 0.0 { 10.0 } else { n };
     // Not NaN by now: `Math.min(25, Math.max(1, n))`.
     let n = n.clamp(1.0, 25.0);
+    // noevia#3573: left out by the query, so the mirror's many recent chunks do not fill the page.
+    let hidden = backup_folders(b, user).await?;
+    let mut q = q.to_owned();
+    for id in &hidden {
+        q.push_str(&format!(" and not {} in parents", quote(id)));
+    }
     let url = format!(
         "{}/files?q={}&orderBy={}&pageSize={}&fields={}",
         b.api(),
-        enc(q)?,
+        enc(&q)?,
         enc("modifiedTime desc")?,
         js_json::number_to_string(n),
-        enc(&format!("files({FIELDS})"))?
+        enc(&format!("files({})", fields_for(&hidden)))?
     );
     let r = call(b, user, "GET", url, None, None).await?;
     if r.is_nullish() {
         return Err(THROWN);
     }
     let files = r.get("files");
-    Ok(if files.truthy() {
-        files.clone()
-    } else {
-        JValue::Arr(Vec::new())
+    Ok(match files {
+        // The folders themselves (and, whatever the query matched, anything in one) are dropped here.
+        JValue::Arr(items) if !hidden.is_empty() => JValue::Arr(
+            items
+                .iter()
+                .filter(|f| !in_backup(f, &hidden))
+                .cloned()
+                .collect(),
+        ),
+        _ if files.truthy() => files.clone(),
+        _ => JValue::Arr(Vec::new()),
     })
 }
 
@@ -528,19 +640,21 @@ async fn run<B: Backend>(
             if meta.is_nullish() {
                 return Err(THROWN);
             }
+            let name = s(meta.get("name"))?;
             let mime = meta.get("mimeType");
             let export = export_of(mime)?;
-            if export.is_none() && !textual(mime)? {
+            let is_mime_textual = textual(mime)?;
+            if export.is_none() && !is_textual_file(mime, &name)? {
                 let kind = if mime.truthy() {
                     s(mime)?
                 } else {
                     "a binary file".into()
                 };
                 return Err(fail(format!(
-                    "{} is {kind}; only text files and Google Docs, Sheets and Slides can be read.",
-                    s(meta.get("name"))?
+                    "{name} is {kind}; only text files and Google Docs, Sheets and Slides can be read."
                 )));
             }
+            let octet_stream_text = export.is_none() && !is_mime_textual;
             let id = s(meta.get("id"))?;
             let (url, headers) = match export {
                 Some(as_type) => (
@@ -572,8 +686,25 @@ async fn run<B: Backend>(
             if !(200..300).contains(&r.status) && r.status != 206 {
                 return Err(fail(format!("Google Drive answered {}.", r.status)));
             }
-            let text = String::from_utf8_lossy(&r.body);
-            let shaped = drive_tools::shape_read(&s(meta.get("name"))?, &text, r.capped, cap);
+            let text = if octet_stream_text {
+                if r.capped || r.body.len() > MAX_READ {
+                    return Err(fail(format!(
+                        "{name} exceeds the {MAX_READ}-byte text verification cap."
+                    )));
+                }
+                if r.body.contains(&0) {
+                    return Err(fail(format!(
+                        "{name} is binary data and cannot be read as text."
+                    )));
+                }
+                let valid = std::str::from_utf8(&r.body).map_err(|_| {
+                    fail(format!("{name} is binary data and cannot be read as text."))
+                })?;
+                std::borrow::Cow::Borrowed(valid)
+            } else {
+                String::from_utf8_lossy(&r.body)
+            };
+            let shaped = drive_tools::shape_read(&name, &text, r.capped, cap);
             remember(
                 state,
                 user,
@@ -643,11 +774,11 @@ async fn run<B: Backend>(
             if meta.is_nullish() {
                 return Err(THROWN);
             }
+            let name = s(meta.get("name"))?;
             let mime = meta.get("mimeType");
-            if export_of(mime)?.is_some() || !textual(mime)? {
+            if export_of(mime)?.is_some() || !is_textual_file(mime, &name)? {
                 return Err(fail(format!(
-                    "{} is not a plain text file, so noevia will not overwrite it.",
-                    s(meta.get("name"))?
+                    "{name} is not a plain text file, so noevia will not overwrite it."
                 )));
             }
             if let Some(expect) = expect {
@@ -666,7 +797,17 @@ async fn run<B: Backend>(
                 enc(&s(meta.get("id"))?)?,
                 enc(FIELDS)?
             );
-            let content_type = format!("{}; charset=UTF-8", s(mime)?);
+            let mime_str = if mime.truthy() {
+                s(mime)?
+            } else {
+                String::new()
+            };
+            // Intentionally differs from Node (which relabels non-textual MIME to text/plain): keep application/octet-stream.
+            let content_type = if mime_str.is_empty() {
+                "text/plain; charset=UTF-8".to_string()
+            } else {
+                format!("{mime_str}; charset=UTF-8")
+            };
             let f = call(b, user, "PATCH", url, Some(&content_type), Some(content)).await?;
             if f.is_nullish() {
                 return Err(THROWN);
@@ -687,6 +828,10 @@ async fn run<B: Backend>(
         }
         Tool::TrashFile => {
             let id = file_id(args.get("fileId"))?;
+            // noevia#3573: with a backup mirror, look first: its files are never trashed from a chat.
+            if b.backup_mirror().is_some() {
+                metadata(b, user, args.get("fileId")).await?;
+            }
             let url = format!("{}/files/{}?fields={}", b.api(), enc(&id)?, enc(FIELDS)?);
             let f = call(
                 b,
@@ -843,7 +988,7 @@ impl Backend for AppBackend {
     }
     async fn token(&self, user: &User, rejected: Option<&str>) -> Result<Session, Refusal> {
         let slot = self.slot(user).map_err(|e| refusal_of(&e))?;
-        match self.drive.token(&slot, rejected).await {
+        match self.drive.token_for_user(&user.id, &slot, rejected).await {
             Ok((access, _, generation)) => Ok(Session {
                 access: access.to_string(),
                 generation,
@@ -861,6 +1006,9 @@ impl Backend for AppBackend {
     }
     async fn fence_open(&self) -> bool {
         crate::write_fence::open(self.fence.as_ref()).await
+    }
+    fn backup_mirror(&self) -> Option<Option<String>> {
+        self.drive.backup_mirror()
     }
 }
 

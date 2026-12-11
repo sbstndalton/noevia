@@ -1,0 +1,9 @@
+{
+  "description": "Text that is cut off in the middle ({\"v\":1,) is not valid JSON.",
+  "spec_text": "{\"v\":1,",
+  "expect": {
+    "valid": false,
+    "code": "bad_json",
+    "path": "spec"
+  }
+}

@@ -1,3 +1,4 @@
+const srcPath = require('./src-path.cjs');
 // #1472: a request that never reached the server showed "TypeError: Failed to fetch" in the footer and
 // "Request failed - Failed to fetch" in the reply. The screen now gets a plain sentence; the raw exception
 // goes to the console. Loads failure-copy.ts and the real English catalogue from source (no browser).
@@ -14,7 +15,7 @@ function load(file) {
   file = path.posix.normalize(file);
   if (cache[file]) return cache[file];
   const exports_ = {}; cache[file] = exports_;
-  const code = ts.transpileModule(fs.readFileSync(path.join(SRC, file + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(file + '.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const here = path.posix.dirname(file);
   vm.runInNewContext(code, { exports: exports_, Intl, Map, Number, Object, Error, TypeError, console, Promise, TextEncoder,
     require: (m) => { if (!/^\.\.?\//.test(m)) throw Error('unexpected import ' + m); return load(path.posix.join(here, m)); } });

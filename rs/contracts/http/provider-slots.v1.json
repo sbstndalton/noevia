@@ -1,0 +1,364 @@
+{
+  "contract": "provider-slots",
+  "version": 1,
+  "plan": "agents/plans/2026-12-03-9slot-autorouter.md section 1",
+  "file": "provider-slots.json",
+  "flags": {
+    "aiProviders": {
+      "env": "NOEVIA_FEATURE_AI_PROVIDERS",
+      "gates": "every /api/providers/slots* route; off = 404 {\"error\":\"not found\"} for every method, signed-out included"
+    },
+    "aiSlots": {
+      "env": "NOEVIA_FEATURE_AI_SLOTS",
+      "gates": "routingActive only (published as flags.aiSlots); startup refuses it without aiProviders"
+    }
+  },
+  "routes": [
+    {
+      "path": "/api/providers/slots",
+      "methods": [
+        "GET",
+        "PUT",
+        "DELETE"
+      ],
+      "allow": "GET, PUT, DELETE"
+    },
+    {
+      "path": "/api/providers/slots/{slot}",
+      "methods": [
+        "PUT",
+        "DELETE"
+      ],
+      "allow": "PUT, DELETE"
+    },
+    {
+      "path": "/api/providers/slots/status",
+      "methods": [
+        "GET"
+      ],
+      "allow": "GET"
+    }
+  ],
+  "slots": [
+    {
+      "slot": "system_one",
+      "residency": [
+        "resident"
+      ],
+      "devicePin": [
+        "npu",
+        "cpu",
+        "gpu1"
+      ],
+      "seededFrom": "decision-settings model",
+      "defaultPolicy": {
+        "residency": "resident",
+        "devicePin": "npu",
+        "minComplexityThreshold": 0,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": null,
+        "overflowOrder": [],
+        "plannerDelegateSlot": null,
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    },
+    {
+      "slot": "retrieval",
+      "residency": [
+        "resident"
+      ],
+      "devicePin": [
+        "cpu",
+        "npu",
+        "gpu1"
+      ],
+      "seededFrom": "embedding settings active model",
+      "defaultPolicy": {
+        "residency": "resident",
+        "devicePin": "cpu",
+        "minComplexityThreshold": 0,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": null,
+        "overflowOrder": [],
+        "plannerDelegateSlot": null,
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    },
+    {
+      "slot": "fast_worker",
+      "residency": [
+        "resident"
+      ],
+      "devicePin": [
+        "gpu1",
+        "gpu0"
+      ],
+      "seededFrom": "auto-roles fast",
+      "defaultPolicy": {
+        "residency": "resident",
+        "devicePin": "gpu1",
+        "minComplexityThreshold": 0,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": null,
+        "overflowOrder": [],
+        "plannerDelegateSlot": null,
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    },
+    {
+      "slot": "code_rag",
+      "residency": [
+        "resident"
+      ],
+      "devicePin": [
+        "gpu0",
+        "gpu1"
+      ],
+      "seededFrom": "auto-roles code",
+      "defaultPolicy": {
+        "residency": "resident",
+        "devicePin": "gpu0",
+        "minComplexityThreshold": 0,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": null,
+        "overflowOrder": [
+          "fast_worker"
+        ],
+        "plannerDelegateSlot": null,
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    },
+    {
+      "slot": "creative",
+      "residency": [
+        "on_demand"
+      ],
+      "devicePin": [
+        "gpu0",
+        "gpu1",
+        "cloud"
+      ],
+      "seededFrom": "auto-roles creative",
+      "defaultPolicy": {
+        "residency": "on_demand",
+        "devicePin": "gpu1",
+        "minComplexityThreshold": 40,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": 600,
+        "overflowOrder": [
+          "fast_worker"
+        ],
+        "plannerDelegateSlot": null,
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    },
+    {
+      "slot": "sota_local",
+      "residency": [
+        "on_demand"
+      ],
+      "devicePin": [
+        "both",
+        "gpu0"
+      ],
+      "seededFrom": "auto-roles smart",
+      "defaultPolicy": {
+        "residency": "on_demand",
+        "devicePin": "both",
+        "minComplexityThreshold": 70,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": 600,
+        "overflowOrder": [
+          "fast_worker"
+        ],
+        "plannerDelegateSlot": "fast_worker",
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    },
+    {
+      "slot": "image_gen",
+      "residency": [
+        "job_only"
+      ],
+      "devicePin": [
+        "gpu1",
+        "gpu0",
+        "cloud"
+      ],
+      "seededFrom": null,
+      "defaultPolicy": {
+        "residency": "job_only",
+        "devicePin": "gpu1",
+        "minComplexityThreshold": 0,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": 600,
+        "overflowOrder": [],
+        "plannerDelegateSlot": null,
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    },
+    {
+      "slot": "design_3d",
+      "residency": [
+        "job_only"
+      ],
+      "devicePin": [
+        "gpu1",
+        "gpu0",
+        "cloud"
+      ],
+      "seededFrom": null,
+      "defaultPolicy": {
+        "residency": "job_only",
+        "devicePin": "gpu1",
+        "minComplexityThreshold": 0,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": 600,
+        "overflowOrder": [],
+        "plannerDelegateSlot": null,
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    },
+    {
+      "slot": "cloud_frontier",
+      "residency": [
+        "on_demand"
+      ],
+      "devicePin": [
+        "cloud"
+      ],
+      "seededFrom": null,
+      "defaultPolicy": {
+        "residency": "on_demand",
+        "devicePin": "cloud",
+        "minComplexityThreshold": 0,
+        "minPromptTokens": 0,
+        "idleTtlSeconds": 600,
+        "overflowOrder": [
+          "fast_worker"
+        ],
+        "plannerDelegateSlot": "fast_worker",
+        "allowUserOverride": true,
+        "maxSwapWaitMs": 20000
+      }
+    }
+  ],
+  "lanes": [
+    "gpu0",
+    "gpu1",
+    "both",
+    "npu",
+    "cpu",
+    "cloud"
+  ],
+  "sources": [
+    "stored",
+    "seeded",
+    "unset"
+  ],
+  "problems": [
+    "provider_missing",
+    "provider_disabled",
+    "model_missing",
+    "device_unavailable",
+    "device_conflict",
+    "cloud_hold"
+  ],
+  "states": [
+    "resident",
+    "loading",
+    "idle_unloaded",
+    "evicted",
+    "job_running",
+    "unavailable",
+    "unset",
+    "cloud"
+  ],
+  "errors": {
+    "generation_required": 400,
+    "stale_generation": 409,
+    "unknown_slot": 400,
+    "unknown_provider": 400,
+    "provider_disabled": 400,
+    "model_missing": 400,
+    "kind_mismatch": 400,
+    "residency_not_allowed": 400,
+    "device_not_allowed": 400,
+    "device_conflict": 400,
+    "device_unavailable": 400,
+    "ttl_range": 400,
+    "threshold_range": 400,
+    "overflow_invalid": 400,
+    "delegate_invalid": 400,
+    "body_too_large": 413,
+    "confirm_required": 400,
+    "invalid_body": 400,
+    "slots_damaged": 500,
+    "generation_exhausted": 500
+  },
+  "memberRowKeys": [
+    "slot",
+    "enabled",
+    "answeredBy",
+    "modelId",
+    "residency"
+  ],
+  "adminRowKeys": [
+    "slot",
+    "source",
+    "enabled",
+    "providerId",
+    "driver",
+    "modelId",
+    "modelKnown",
+    "policy",
+    "problems"
+  ],
+  "examples": {
+    "putCollection": {
+      "generation": 7,
+      "slots": {
+        "code_rag": {
+          "providerId": "default",
+          "modelId": "model-a",
+          "policy": {
+            "devicePin": "gpu0"
+          }
+        }
+      }
+    },
+    "putOne": {
+      "generation": 7,
+      "enabled": false
+    },
+    "stale": {
+      "error": "slots changed",
+      "code": "stale_generation",
+      "generation": 8
+    },
+    "refusal": {
+      "error": "another resident slot is pinned to this lane",
+      "code": "device_conflict",
+      "slot": "code_rag",
+      "field": "policy.devicePin"
+    },
+    "memberRow": {
+      "slot": "fast_worker",
+      "enabled": true,
+      "answeredBy": {
+        "kind": "local",
+        "label": "Noevia engine"
+      },
+      "modelId": "model-a",
+      "residency": "resident"
+    }
+  }
+}

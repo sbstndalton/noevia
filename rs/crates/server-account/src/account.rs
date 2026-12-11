@@ -12,9 +12,7 @@ use server_auth::{Credential, Identity};
 use server_store::rusqlite::types::Value;
 use server_store::{StoreError, WriteTx};
 
-/// auth.cjs `IDLE_MS` (seven days): a session idle longer than this can no longer sign in
-/// (`identity.rs` applies the same limit).
-const SESSION_IDLE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+use util::SESSION_IDLE_MS;
 
 fn ok_body() -> JValue {
     JValue::obj([("ok", JValue::from(true))])
@@ -279,6 +277,9 @@ pub fn account(
         }
     }
     if p.starts_with("/api/admin/") {
+        if let Some(o) = crate::service_tokens::handle(acct, req, authn, now)? {
+            return Ok(Some(o));
+        }
         return admin(acct, req, authn, now);
     }
     Ok(None)

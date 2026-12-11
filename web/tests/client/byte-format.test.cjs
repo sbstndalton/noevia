@@ -3,7 +3,7 @@
 // no longer "0.00 MB". Loads the helper from source in isolation, like number-format.test.cjs.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
-const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/number-format.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/number-format.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const ex = {}; vm.runInNewContext(code, { exports: ex, Intl, Map, Number, Math, Object });
 const { formatBytes } = ex;
 const plain = (s) => s.replace(/[  ]/g, ' ');

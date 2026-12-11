@@ -1,4 +1,5 @@
-// Pure parsing + wording for the Agents backend (noevia#3423, S1). No imports, so node tests can load it directly.
+// Pure parsing + wording for the Agents backend (noevia#3423, S1). Its only import is the language layer; the Agents surface (surfaces/Agents.tsx) registers the `agents` words, so the always-loaded availability probe does not carry them.
+import { t } from '../i18n';
 // Everything here is defensive: a malformed row is dropped, never thrown, so one bad item cannot blank the page.
 
 export type RunState = 'queued' | 'running' | 'needs-input' | 'done' | 'failed' | 'cancelled' | 'interrupted';
@@ -187,27 +188,31 @@ export function parseAudit(raw: unknown): ParsedAuditEntry[] {
   return out;
 }
 
-const ERROR_TEXT: Record<string, string> = {
-  paused: 'Agents are paused. Resume them to run a brief.',
-  busy: 'Another agent run is in progress. Try again when it finishes.',
-  cap: "Today's agent token budget is used up.",
-  active: 'That run is still active. Archive it once it has finished.',
-  bad_kind: 'The server does not know that kind of run.',
-  routines_unavailable: 'Routines are not available yet.',
-  full_auto_unavailable: 'Full auto is not available yet.',
-  bad_body: 'The server did not accept that change.',
-  bad_query: 'The server did not accept that filter.',
+const errorText = (code: string): string | undefined => {
+  switch (code) {
+    case 'paused': return t('agents.err.paused');
+    case 'busy': return t('agents.err.busy');
+    case 'cap': return t('agents.err.cap');
+    case 'active': return t('agents.err.active');
+    case 'bad_kind': return t('agents.err.badKind');
+    case 'routines_unavailable': return t('agents.err.routines');
+    case 'full_auto_unavailable': return t('agents.err.fullAuto');
+    case 'bad_body': return t('agents.err.badBody');
+    case 'bad_query': return t('agents.err.badQuery');
+    default: return undefined;
+  }
 };
 
 /** One short sentence for an agents API failure. Never shows a raw status line to the owner. */
 export function describeAgentsError(status: number, code: string | undefined, serverText: string | undefined): string {
-  if (code && ERROR_TEXT[code]) return ERROR_TEXT[code];
-  if (status === 404) return 'Agents are not available for this account.';
-  if (status === 401) return 'Your session ended. Sign in again.';
-  if (status === 403) return 'The server refused that (security check). Reload the page and try again.';
-  if (status >= 500) return 'The agents service had a problem. Try again in a moment.';
+  const known = code ? errorText(code) : undefined;
+  if (known) return known;
+  if (status === 404) return t('agents.err.notAvailable');
+  if (status === 401) return t('agents.err.session');
+  if (status === 403) return t('agents.err.forbidden');
+  if (status >= 500) return t('agents.err.server');
   if (serverText && serverText.length <= 140) return serverText;
-  return 'That did not work. Try again.';
+  return t('agents.err.generic');
 }
 
 /** The since value to send: the time the feed was last shown, if it is a sane epoch-ms number in the past. */
@@ -216,4 +221,38 @@ export function sinceToSend(stored: string | null, now: number): number | undefi
   const n = Number(stored);
   if (!Number.isFinite(n) || n <= 0 || n > now) return undefined;
   return Math.floor(n);
+}
+
+// ── Polling pace and queued-run reasons (retest 3) ─────────────────────────────────────────────
+
+export const POLL_SLOW_MS = 30_000;
+export const POLL_FAST_MS = 4_000;
+export const POLL_MAX_MS = 60_000;
+/** How long after "Run brief now" the page keeps polling fast even if the run is not listed yet. */
+export const POLL_FAST_AFTER_RUN_MS = 15_000;
+
+/** Delay before the next poll: fast while a run is queued/running (or just started), slow otherwise; doubles per consecutive failure, capped. */
+export function pollDelayMs(fast: boolean, failures: number): number {
+  const base = fast ? POLL_FAST_MS : POLL_SLOW_MS;
+  const n = Math.max(0, Math.min(10, Math.floor(failures)));
+  return Math.min(POLL_MAX_MS, base * 2 ** n);
+}
+
+/** True when a run is waiting or running on the server, so its state can change within seconds. */
+export function hasLiveRun(runs: readonly { state: string; archived?: boolean }[]): boolean {
+  return runs.some((r) => !r.archived && (r.state === 'queued' || r.state === 'running'));
+}
+
+export type QueuedReason = 'busy' | 'no-model';
+
+/** `reason` from GET /api/agents/runs/{id}: only meaningful while the run is queued. Anything else is null. */
+export function parseRunReason(raw: unknown): QueuedReason | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = (raw as Record<string, unknown>).reason;
+  return r === 'busy' || r === 'no-model' ? r : null;
+}
+
+/** Short, readable text for why a queued run is waiting. */
+export function describeQueuedReason(reason: QueuedReason): string {
+  return reason === 'no-model' ? t('agents.reason.noModel') : t('agents.reason.busy');
 }

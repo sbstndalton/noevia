@@ -1,9 +1,10 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 const GOLDEN=[["Diary/2026/today.md","today","self",0,0],["Diary/2026/plan.md","plan","both",0,-0.62],["Diary/Ideas.md","Ideas","out",0.31,-0.537],["Diary/Later.md","Later","out",0.537,-0.31],["Diary/n00.md","n00","in",0.62,0],["Diary/n01.md","n01","in",0.537,0.31],["Diary/n02.md","n02","in",0.31,0.537],["Diary/n03.md","n03","in",0,0.62],["Diary/n04.md","n04","in",-0.31,0.537],["Diary/n05.md","n05","in",-0.537,0.31],["Diary/n06.md","n06","in",-0.62,0],["Diary/n07.md","n07","in",-0.537,-0.31],["Diary/n08.md","n08","in",-0.31,-0.537],["Diary/n09.md","n09","in",0.797,-0.46],["Diary/n10.md","n10","in",0,0.92],["Diary/n11.md","n11","in",-0.797,-0.46]];
 // #741: chat organisation — tag tree, #tag search, backlinks, [[chat]] links, the chat graph — and
 // the generalised graph layout the Diary's local graph now runs on (unchanged output).
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
-const load=(file,req)=>{const mod={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src',file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:mod.exports,module:mod,require:req});return mod.exports;};
+const load=(file,req)=>{const mod={exports:{}};vm.runInNewContext(ts.transpileModule(fs.readFileSync(srcPath(file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:mod.exports,module:mod,require:req});return mod.exports;};
 const markdown=load('diary-markdown.ts',()=>{throw Error('no deps')});
 const graph=load('diary-local-graph.ts',(id)=>{if(id==='./diary-markdown')return markdown;throw Error(id);});
 const org=load('chat-organise.ts',(id)=>{if(id==='./diary-local-graph')return graph;throw Error(id);});

@@ -79,9 +79,31 @@ pub struct Identity {
     pub credential: Credential,
 }
 
+/// A device grant whose `client_name` starts with this is a service grant: the n8n node's dedicated,
+/// scoped credential (see [`service_allows`]). The restriction only narrows what a token can do, so it does
+/// not matter that a device-flow client could pick such a name.
+pub const SERVICE_CLIENT_PREFIX: &str = "service:";
+
 impl Identity {
     pub fn is_device(&self) -> bool {
         matches!(self.credential, Credential::Device { .. })
+    }
+
+    /// A service grant (`client_name` starting `service:`): it may only do what its scopes allow
+    /// ([`crate::service`]).
+    pub fn is_service(&self) -> bool {
+        matches!(&self.credential, Credential::Device { client_name, .. }
+            if client_name.starts_with(SERVICE_CLIENT_PREFIX))
+    }
+
+    /// The scopes of a service grant (empty when its name is malformed); `None` for any other credential.
+    pub fn service_scopes(&self) -> Option<Vec<crate::service::Scope>> {
+        match &self.credential {
+            Credential::Device { client_name, .. } => {
+                crate::service::parse_client_name(client_name).map(|n| n.scopes)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -185,6 +207,15 @@ impl Authenticator {
         creds: &Creds,
         now_ms: i64,
     ) -> Result<Option<Identity>, StoreError> {
+        // A service token (`nvs_…`) is honoured by its own check, whatever the nativeClientAuth switch
+        // says: its grant row exists and is unexpired. It never falls through to the session or legacy
+        // paths (fail closed), and a cookie beside it is ambiguous, so refused like a device token's.
+        if let Some(raw) = request::service_bearer_token(creds) {
+            if request::has_session_cookie(creds) {
+                return Ok(None);
+            }
+            return Ok(device(r, raw, now_ms)?.filter(Identity::is_service));
+        }
         let bearer = request::bearer_token(creds);
         if !bearer.is_empty() && self.native_client_auth(r)? {
             if request::has_session_cookie(creds) {
@@ -423,10 +454,14 @@ fn device(r: &Reader<'_>, raw: &str, now_ms: i64) -> Result<Option<Identity>, St
         return Ok(None);
     };
     // Node touches device_grants.last_used_at here (at most once a minute); read-only, it does not.
+    // A service grant never has the Diary: whatever the account's own setting, to every Rust route
+    // and tool offer its identity says the add-on is off.
+    let service = client_name.starts_with(SERVICE_CLIENT_PREFIX);
     Ok(Some(Identity {
         account_role: account.role,
         user: PublicUser {
             role: Role::Member,
+            diary_enabled: account.diary_enabled && !service,
             ..account
         },
         credential: Credential::Device {
@@ -486,9 +521,53 @@ pub fn browser_only_path(pathname: &str, method: &str) -> bool {
     })
 }
 
+/// A service identity asking for anything its scopes do not allow ([`crate::service::allows`]).
+pub fn service_denied(authn: &Identity, pathname: &str, method: &str) -> bool {
+    authn.is_service()
+        && !authn
+            .service_scopes()
+            .is_some_and(|scopes| crate::service::allows(&scopes, method, pathname))
+}
+
 /// `requestAuth.browserOnly(authn, pathname, method)`.
 pub fn browser_only(authn: &Identity, pathname: &str, method: &str) -> bool {
     authn.is_device() && browser_only_path(pathname, method)
+}
+
+/// noevia-rs#679: where a cookie-session write came from. A browser sends `Origin` on every write
+/// ([`Authenticator::origin_valid`] checks it) and `Sec-Fetch-Site` beside it. A session write must
+/// carry one of them: with no Origin it passes only on `Sec-Fetch-Site: same-origin`, and a write
+/// with neither header is refused (a stripped Origin, or a cross-site request that lost it). This
+/// drops core auth.cjs `originValid`'s acceptance of a write without an Origin for cookie sessions
+/// only: the archived macOS app (NoeviaKit), whose password session sends the cookies and the CSRF
+/// token but no Origin, can no longer write that way (it can with a device token). Device, legacy
+/// and bearer tokens are not cookies, so they are not affected.
+pub fn fetch_site_valid(creds: &Creds, authn: &Identity) -> bool {
+    if !matches!(authn.credential, Credential::Session { .. }) {
+        return true;
+    }
+    says_where_from(creds)
+}
+
+/// The browser headers #679 asks a cookie-session write for: an `Origin` ([`Authenticator::origin_valid`]
+/// judges its value), or else `Sec-Fetch-Site: same-origin`.
+fn says_where_from(creds: &Creds) -> bool {
+    !creds.origin.as_deref().unwrap_or("").is_empty()
+        || creds.sec_fetch_site.as_deref() == Some("same-origin")
+}
+
+/// noevia-rs#679 for a write the front forwards to Node, whose `originValid` still accepts a cookie
+/// write without an Origin: the same rule, judged from the headers alone before forwarding. A write
+/// (not GET/HEAD/OPTIONS) that carries a `cowork_session` cookie and no bearer token, but neither an
+/// Origin nor `Sec-Fetch-Site: same-origin`, is refused (the caller answers the CSRF 403). A request
+/// with a bearer token (device, legacy) is Node's to judge: a cross-site page cannot add one.
+pub fn forwarded_write_refused(creds: &Creds) -> bool {
+    !matches!(creds.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+        && request::bearer_token(creds).is_empty()
+        && creds
+            .cookie("cowork_session")
+            .is_some_and(|v| !v.is_empty())
+        && !says_where_from(creds)
 }
 
 /// Why core index.cjs refuses a signed-in /api/ request before any route runs.
@@ -500,12 +579,16 @@ pub enum Refusal {
     Csrf,
     /// 403 `{"error":"This needs a signed-in browser session.","code":"browser_session_required"}`.
     BrowserOnly,
+    /// 403 `{"error":"forbidden"}`: a service token outside its scopes ([`crate::service::allows`]).
+    /// One body for every denied route, with no detail.
+    ServiceScope,
 }
 
 impl Authenticator {
     /// core index.cjs handleRequestScoped's gate for an /api/ path outside `publicAuthRoutes`:
-    /// no identity is 401; a write (not GET/HEAD/OPTIONS) needs a valid origin and CSRF; a
-    /// device token is refused on browser-only paths.
+    /// no identity is 401; a write (not GET/HEAD/OPTIONS) needs a valid origin and CSRF (and, for a
+    /// cookie session without an Origin, `Sec-Fetch-Site: same-origin`, #679); a device token is
+    /// refused on browser-only paths.
     pub fn gate(
         &self,
         store: &Store,
@@ -527,8 +610,14 @@ impl Authenticator {
             return Ok(Err(Refusal::Unauthorized));
         };
         let method = creds.method.as_str();
+        // First, so a denied route answers the same whatever the request carries.
+        if service_denied(&authn, pathname, method) {
+            return Ok(Err(Refusal::ServiceScope));
+        }
         if !matches!(method, "GET" | "HEAD" | "OPTIONS")
-            && (!self.origin_valid(r, creds)? || !self.csrf_valid(creds, &authn))
+            && (!self.origin_valid(r, creds)?
+                || !self.csrf_valid(creds, &authn)
+                || !fetch_site_valid(creds, &authn))
         {
             return Ok(Err(Refusal::Csrf));
         }
@@ -536,5 +625,207 @@ impl Authenticator {
             return Ok(Err(Refusal::BrowserOnly));
         }
         Ok(Ok(authn))
+    }
+
+    /// The gate of an embedded same-origin workspace (`/app/n8n/`, noevia-rs `workspace_proxy.rs`): a
+    /// signed-in cookie session only (a device or bearer credential is `BrowserOnly`). The embedded app
+    /// cannot send Noevia's CSRF token, so that check is replaced by two: a request that says it is
+    /// cross-site (`Sec-Fetch-Site` anything but `same-origin` or `none`) is refused whatever its method,
+    /// and a write (not GET/HEAD/OPTIONS) needs a valid `Origin`, or else `Sec-Fetch-Site: same-origin`.
+    pub fn gate_embedded_in(
+        &self,
+        r: &Reader<'_>,
+        creds: &Creds,
+        now_ms: i64,
+    ) -> Result<Result<Identity, Refusal>, StoreError> {
+        let Some(authn) = self.authenticate_in(r, creds, now_ms)? else {
+            return Ok(Err(Refusal::Unauthorized));
+        };
+        if !matches!(authn.credential, Credential::Session { .. }) {
+            return Ok(Err(Refusal::BrowserOnly));
+        }
+        if !embedded_site_ok(creds) {
+            return Ok(Err(Refusal::Csrf));
+        }
+        if !matches!(creds.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+            && (!self.origin_valid(r, creds)? || !says_where_from(creds))
+        {
+            return Ok(Err(Refusal::Csrf));
+        }
+        Ok(Ok(authn))
+    }
+}
+
+/// `Sec-Fetch-Site` of an embedded-workspace request: absent (not a browser), `same-origin`, or `none`
+/// (an address typed or bookmarked). `same-site` and `cross-site` are refused.
+fn embedded_site_ok(creds: &Creds) -> bool {
+    matches!(
+        creds.sec_fetch_site.as_deref(),
+        None | Some("same-origin") | Some("none")
+    )
+}
+
+#[cfg(test)]
+mod embedded_tests {
+    use super::*;
+
+    fn creds(site: Option<&str>) -> Creds {
+        let mut h: Vec<(&str, &[u8])> = Vec::new();
+        if let Some(s) = site {
+            h.push(("sec-fetch-site", s.as_bytes()));
+        }
+        Creds::from_headers("GET", h)
+    }
+
+    #[test]
+    fn only_a_same_origin_or_typed_request_enters_an_embedded_workspace() {
+        assert!(embedded_site_ok(&creds(None)));
+        assert!(embedded_site_ok(&creds(Some("same-origin"))));
+        assert!(embedded_site_ok(&creds(Some("none"))));
+        assert!(!embedded_site_ok(&creds(Some("same-site"))));
+        assert!(!embedded_site_ok(&creds(Some("cross-site"))));
+        assert!(!embedded_site_ok(&creds(Some(""))));
+    }
+}
+
+#[cfg(test)]
+mod fetch_site_tests {
+    use super::*;
+
+    fn identity(credential: Credential) -> Identity {
+        Identity {
+            user: PublicUser {
+                id: "qa-user".into(),
+                username: "qa".into(),
+                display_name: "QA".into(),
+                role: Role::Member,
+                disabled: false,
+                diary_enabled: false,
+                onboarded: true,
+            },
+            account_role: Role::Member,
+            credential,
+        }
+    }
+
+    fn creds(origin: Option<&str>, site: Option<&str>) -> Creds {
+        Creds {
+            origin: origin.map(str::to_owned),
+            sec_fetch_site: site.map(str::to_owned),
+            method: "POST".into(),
+            ..Creds::default()
+        }
+    }
+
+    /// noevia-rs#679: a cookie-session write with no Origin passes only on `Sec-Fetch-Site:
+    /// same-origin`; with an Origin, origin_valid decides; with neither header it is refused.
+    #[test]
+    fn a_session_write_without_an_origin_needs_a_same_origin_fetch_site() {
+        let session = identity(Credential::Session {
+            id_hash: "h".into(),
+            csrf_hash: "c".into(),
+            credential_epoch: None,
+        });
+        for site in ["cross-site", "same-site", "none", "same-origin, cross-site"] {
+            assert!(
+                !fetch_site_valid(&creds(None, Some(site)), &session),
+                "{site}"
+            );
+            assert!(
+                !fetch_site_valid(&creds(Some(""), Some(site)), &session),
+                "{site}"
+            );
+        }
+        assert!(fetch_site_valid(
+            &creds(None, Some("same-origin")),
+            &session
+        ));
+        assert!(fetch_site_valid(
+            &creds(Some("https://qa.example.test"), Some("cross-site")),
+            &session
+        ));
+        assert!(fetch_site_valid(
+            &creds(Some("https://qa.example.test"), None),
+            &session
+        ));
+        assert!(
+            !fetch_site_valid(&creds(None, None), &session),
+            "neither header"
+        );
+        assert!(!fetch_site_valid(&creds(None, Some("")), &session));
+        assert!(!fetch_site_valid(&creds(Some(""), None), &session));
+    }
+
+    /// noevia-rs#679: what the front refuses before forwarding a write to Node.
+    #[test]
+    fn a_forwarded_cookie_write_needs_an_origin_or_a_same_origin_fetch_site() {
+        let c = |method: &str, headers: &[(&str, &str)]| {
+            Creds::from_headers(method, headers.iter().map(|(k, v)| (*k, v.as_bytes())))
+        };
+        let session = ("cookie", "cowork_session=s1; cowork_csrf=t1");
+        assert!(forwarded_write_refused(&c("POST", &[session])));
+        assert!(forwarded_write_refused(&c(
+            "PUT",
+            &[session, ("sec-fetch-site", "cross-site")]
+        )));
+        assert!(forwarded_write_refused(&c(
+            "DELETE",
+            &[session, ("sec-fetch-site", "")]
+        )));
+        assert!(forwarded_write_refused(&c(
+            "POST",
+            &[session, ("origin", "")]
+        )));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[session, ("origin", "https://qa.example.test")]
+        )));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[session, ("sec-fetch-site", "same-origin")]
+        )));
+        for safe in ["GET", "HEAD", "OPTIONS"] {
+            assert!(!forwarded_write_refused(&c(safe, &[session])), "{safe}");
+        }
+        // No session cookie, or a bearer token: not a cookie-session write.
+        assert!(!forwarded_write_refused(&c("POST", &[])));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[("cookie", "cowork_session=")]
+        )));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[("authorization", "Bearer nva_qa")]
+        )));
+        assert!(!forwarded_write_refused(&c(
+            "POST",
+            &[session, ("authorization", "Bearer nva_qa")]
+        )));
+    }
+
+    #[test]
+    fn device_and_legacy_tokens_are_not_affected() {
+        let device = identity(Credential::Device {
+            grant_id: "g".into(),
+            client_name: "qa".into(),
+            expires_at: 0,
+        });
+        for id in [device, identity(Credential::Legacy)] {
+            for site in [None, Some("cross-site"), Some("none")] {
+                assert!(fetch_site_valid(&creds(None, site), &id));
+            }
+        }
+    }
+
+    #[test]
+    fn the_header_is_read_case_insensitively_and_joined() {
+        let c = Creds::from_headers(
+            "POST",
+            [
+                ("Sec-Fetch-Site", b"cross-site".as_slice()),
+                ("sec-fetch-site", b"same-origin".as_slice()),
+            ],
+        );
+        assert_eq!(c.sec_fetch_site.as_deref(), Some("cross-site, same-origin"));
     }
 }

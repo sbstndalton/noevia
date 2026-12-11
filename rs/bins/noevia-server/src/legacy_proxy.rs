@@ -48,7 +48,7 @@ const HOP_BY_HOP: &[&str] = &[
     "upgrade",
 ];
 
-fn strip_hop_by_hop(h: &mut HeaderMap) {
+pub(crate) fn strip_hop_by_hop(h: &mut HeaderMap) {
     let listed: Vec<HeaderName> = h
         .get_all(header::CONNECTION)
         .iter()
@@ -99,7 +99,13 @@ pub fn client_address(trust_proxy: bool, peer: IpAddr, headers: &HeaderMap) -> S
 }
 
 /// Aborts the connection task (closing Node's socket) when dropped.
-struct AbortOnDrop(tokio::task::AbortHandle);
+pub(crate) struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl AbortOnDrop {
+    pub(crate) fn new(handle: tokio::task::AbortHandle) -> Self {
+        AbortOnDrop(handle)
+    }
+}
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -150,9 +156,15 @@ impl HttpBody for CappedBody {
 }
 
 /// Node's response body; holds the connection task alive exactly as long as the client reads.
-struct UpstreamBody {
+pub(crate) struct UpstreamBody {
     inner: hyper::body::Incoming,
     _conn: AbortOnDrop,
+}
+
+impl UpstreamBody {
+    pub(crate) fn new(inner: hyper::body::Incoming, conn: AbortOnDrop) -> Self {
+        UpstreamBody { inner, _conn: conn }
+    }
 }
 
 impl HttpBody for UpstreamBody {
@@ -228,6 +240,23 @@ impl LegacyProxy {
         mut req: Request<Body>,
         extra: &[(&'static str, HeaderValue)],
     ) -> Response<Body> {
+        // noevia-rs#679: every /api/ write this front forwards passes here. Node's originValid still
+        // accepts a cookie write without an Origin, so the front applies its own rule first: a
+        // cookie-session write with neither Origin nor `Sec-Fetch-Site: same-origin` gets the CSRF 403
+        // and never reaches Node. Bearer, device and legacy tokens are Node's to judge.
+        if req.uri().path().starts_with("/api/") {
+            let creds = server_auth::Creds::from_headers(
+                req.method().as_str(),
+                req.headers()
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_bytes())),
+            );
+            if server_auth::identity::forwarded_write_refused(&creds) {
+                return axum::response::IntoResponse::into_response(
+                    crate::identity::Rejection::Refused(server_auth::Refusal::Csrf),
+                );
+            }
+        }
         if let Some(native) = &self.native {
             for (name, value) in extra {
                 req.headers_mut().insert(*name, value.clone());

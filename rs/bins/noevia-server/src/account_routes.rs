@@ -92,7 +92,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let (parts, body) = req.into_parts();
     // The account's own preference files (chat framing; the chat vault mirror, #2190 round 3).
     let mirror = path == server_account::vault_mirror::PATH;
-    let framing = path == "/api/chat-framing/preferences" || mirror;
+    let framing = path == "/api/chat-framing/preferences"
+        || path == server_account::memory_settings::PATH
+        || mirror;
     let features = server_account::features::owns(&path);
     let forwarded = parts
         .headers
@@ -240,7 +242,51 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         );
     };
     match outcome {
-        Outcome::Reply(r) => account_response(r),
+        Outcome::Reply(r) => {
+            let r = crate::chat_model::with_flag(
+                crate::chat_model::flag_live(app.config.per_chat_model),
+                &request.method,
+                &request.path,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                crate::specialists_routes::serves_runs(),
+                &request.method,
+                &request.path,
+                "specialistRuns",
+                r,
+            );
+            let r = crate::chat_model::set_flag(&request.method, &request.path, "agents", false, r);
+            let r = crate::chat_model::with_flag_named(
+                app.config.ai_providers,
+                &request.method,
+                &request.path,
+                "aiProviders",
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                app.config.ai_slots,
+                &request.method,
+                &request.path,
+                "aiSlots",
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                app.config.ai_pane && app.config.ai_providers,
+                &request.method,
+                &request.path,
+                "aiPane",
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                app.config.memory_settings,
+                &request.method,
+                &request.path,
+                "memorySettings",
+                r,
+            );
+            account_response(r)
+        }
         Outcome::Pass => {
             if request.body.over {
                 return reply::error(
@@ -392,7 +438,7 @@ mod tests {
             })
         })?;
         let facts = BootFacts {
-            env: [None; 23],
+            env: [None; 25],
             restart: [false, false],
             browser: BrowserFact::Available,
             code: false,

@@ -1,0 +1,644 @@
+'use strict';
+// G9 storage sign-in, G10 Google Drive and Nextcloud, G12 AI services and ChatGPT (docs/qa/v2-parity-matrix-2026-11-29.md): Settings > Integrations.
+// jsdom through Vite SSR with a fetch stub that records every request (not a real browser: no layout, no real pop-up, no real sign-in).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const CODE = 'GDRV-4821-XYZ';
+const TOOLS = [
+  { name: 'drive_list', label: 'List files', write: false, mode: 'allow' },
+  { name: 'drive_read', label: 'Read a file', write: false, mode: 'ask' },
+  { name: 'drive_save', label: 'Save a file', write: true, mode: 'ask' },
+];
+
+function world(over = {}) {
+  const st = {
+    drive: { id: 'gdrive', state: 'disconnected', email: null, tools: TOOLS, backup: null }, nc: { id: 'nextcloud', state: 'connected', account: 'sam', baseUrl: 'https://cloud.example.com', boxes: [{ id: 'files', label: 'Nextcloud files', toolCount: 2 }], tools: [{ name: 'nc_list', label: 'List folders', write: false, mode: 'allow' }, { name: 'nc_write', label: 'Write a file', write: true, mode: 'ask' }] },
+    noNextcloud: false, failConnectors: false, failConnect: false, failPolicy: false,
+    storage: { kind: 'nextcloud', baseUrl: 'https://cloud.example.com/remote.php/dav', username: 'sam', corpusRoot: 'Noevia/Diary', secretConfigured: true, secretNeedsReauth: true },
+    ncPending: 2, ncStartError: null, ncPollError: null, saveError: null,
+    providers: [
+      { id: 'p-default', label: 'Local engine', baseUrl: 'http://engine:8080/v1', isDefault: true },
+      { id: 'p1', label: 'My OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…ab12', defaultModel: 'gpt-x' },
+      { id: 'p-shared', label: 'House service', baseUrl: 'http://house:9/v1', shared: true },
+      { id: 'p-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' },
+    ],
+    testError: null, flags: { chatgptOAuth: true }, gpt: { state: 'disconnected' }, gptPolls: 0, gptStartError: false, seq: 0, ...over,
+  };
+  const handler = (rel, method, body) => {
+    let m;
+    if (rel === '/api/connectors') return st.failConnectors ? json({ error: 'HTTP 500 /api/connectors' }, 500) : { connectors: [st.drive, ...(st.noNextcloud ? [] : [st.nc])] };
+    if (rel === '/api/connectors/gdrive/connect' && method === 'POST') {
+      if (st.failConnect) return json({ error: 'boom /api/connectors/gdrive/connect' }, 500);
+      st.drive = { ...st.drive, state: 'pending', userCode: CODE, verificationUrl: 'https://www.google.com/device' };
+      return st.drive;
+    }
+    if (rel === '/api/connectors/gdrive/disconnect' && method === 'POST') { st.drive = { ...st.drive, state: 'disconnected', email: null, userCode: undefined }; return st.drive; }
+    if (rel === '/api/connectors/gdrive/policy' && method === 'PUT') {
+      if (st.failPolicy) return json({ error: 'nope' }, 500);
+      st.drive = { ...st.drive, tools: st.drive.tools.map((t) => (body.tools.includes(t.name) ? { ...t, mode: body.mode } : t)) };
+      return st.drive;
+    }
+    if (rel === '/api/connectors/gdrive/backup-copy' && method === 'PUT') { st.drive = { ...st.drive, backup: { ...st.drive.backup, copyEnabled: body.enabled } }; return st.drive; }
+    if (rel === '/api/admin/offsite-backup/google/connect' && method === 'POST') { st.claims = (st.claims || 0) + 1; st.drive = { ...st.drive, backup: null }; return { configured: true, state: 'pending', userCode: 'CLAIM-7731', verificationUrl: 'https://www.google.com/device' }; }
+    if (rel === '/api/connectors/nextcloud/policy' && method === 'PUT') { st.nc = { ...st.nc, tools: st.nc.tools.map((t) => (body.tools.includes(t.name) ? { ...t, mode: body.mode } : t)) }; return st.nc; }
+    if (rel === '/api/integrations/storage' && method === 'GET') return st.storage;
+    if (rel === '/api/integrations/storage' && method === 'PUT') {
+      if (st.saveError) return json({ error: 'raw server words', code: st.saveError }, 401);
+      st.storage = { kind: body.kind, baseUrl: body.baseUrl, username: body.username, corpusRoot: body.corpusRoot, secretConfigured: !!body.secret || st.storage.secretConfigured };
+      return st.storage;
+    }
+    if (rel === '/api/integrations/storage/test' && method === 'POST') return st.saveError ? json({ error: 'HTTP 401 /api/integrations/storage/test', code: st.saveError }, 401) : { ok: true };
+    if (rel === '/api/integrations/storage/nextcloud/start' && method === 'POST') {
+      if (st.ncStartError) return json({ error: 'raw words', code: st.ncStartError.code, reason: st.ncStartError.reason, retryAfter: st.ncStartError.retryAfter }, 400);
+      return { flowId: 'flow-secret-1', loginUrl: 'https://cloud.example.com/index.php/login/flow/abc', expiresAt: Date.now() + 600000 };
+    }
+    if (rel === '/api/integrations/storage/nextcloud/poll' && method === 'POST') {
+      if (st.ncPollError) return json({ error: 'raw words', code: st.ncPollError }, 400);
+      if (st.ncPending-- > 0) return new Response('{}', { status: 202, headers: { 'content-type': 'application/json' } });
+      st.storage = { kind: 'nextcloud', baseUrl: 'https://cloud.example.com/remote.php/dav', username: 'sam', corpusRoot: body.corpusRoot || 'Noevia/Diary', secretConfigured: true };
+      return st.storage;
+    }
+    if (rel === '/api/integrations/storage/nextcloud/cancel' && method === 'POST') return { cancelled: true };
+    if (rel === '/api/features') return { flags: st.flags };
+    if (rel === '/api/providers/chatgpt' && method === 'GET') return st.gpt;
+    if (rel === '/api/providers/chatgpt' && method === 'DELETE') { st.gpt = { state: 'disconnected' }; return { ok: true }; }
+    if (rel === '/api/providers/chatgpt/models') return { models: ['gpt-a', 'gpt-b'] };
+    if (rel === '/api/providers/chatgpt/device' && method === 'POST') return st.gptStartError ? json({ error: 'HTTP 502 /api/providers/chatgpt/device' }, 502) : { loginId: 'login-1', userCode: 'ABCD-EFGH', verificationUrl: 'https://auth.openai.com/codex/device', interval: 1, expiresAt: Date.now() + 600000 };
+    if (rel === '/api/providers/chatgpt/device/poll' && method === 'POST') { if (++st.gptPolls < 2) return { state: 'pending', interval: 1 }; st.gpt = { state: 'connected', account: { email: 'sam@example.com', plan: 'Plus' } }; return { state: 'connected' }; }
+    if (rel === '/api/providers/chatgpt/device/cancel' && method === 'POST') return { ok: true };
+    if (rel === '/api/providers' && method === 'GET') return { providers: st.providers };
+    if (rel === '/api/providers/test' && method === 'POST') return st.testError ? json({ error: 'HTTP 401 /api/providers/test' }, 401) : { ok: true, models: ['m1'] };
+    if (rel === '/api/providers' && method === 'POST') { const p = { id: `p-new${++st.seq}`, label: body.label, baseUrl: body.baseUrl, shared: body.shared, defaultModel: body.defaultModel }; st.providers = [...st.providers, p]; return p; }
+    if ((m = /^\/api\/providers\/([^/]+)$/.exec(rel)) && method === 'DELETE') { st.providers = st.providers.filter((p) => p.id !== m[1]); return { ok: true }; }
+    if ((m = /^\/api\/providers\/([^/]+)$/.exec(rel)) && method === 'PUT') { st.providers = st.providers.map((p) => (p.id === m[1] ? { ...p, label: body.label, baseUrl: body.baseUrl } : p)); return st.providers.find((p) => p.id === m[1]); }
+    return undefined;
+  };
+  return { st, handler };
+}
+
+const button = (d, text) => d.qa('button').find((b) => b.textContent.trim() === text);
+const dialogButton = (d, text) => d.qa('[role="alertdialog"] button').find((b) => b.textContent.trim() === text);
+const adminCalls = (d) => d.requests.filter((r) => r.url.startsWith('/api/admin/'));
+const stored = (d) => { const out = []; for (const store of [d.w.localStorage, d.w.sessionStorage]) for (let i = 0; i < store.length; i++) out.push(store.key(i), store.getItem(store.key(i))); return out.join('\n'); };
+const fakeTab = (d) => { const tab = { opener: 'x', closed: false, location: { href: '' }, close() { this.closed = true; } }; const opened = []; d.w.open = (...a) => { opened.push(a); return tab; }; return { tab, opened }; };
+async function fresh(d) { (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); d.w.localStorage.clear(); }
+async function openConnectors(d, props = {}) { await fresh(d); const { ConnectorsSection } = await d.ssr('/src/v2/shell/ConnectorsSection.tsx'); await d.mount(d.React.createElement(ConnectorsSection, props)); await d.settle(); }
+
+// ── 1. Pure rules ────────────────────────────────────────────────────────────────────────────
+
+test('the Nextcloud sign-in address is cleaned the way classic does it, and only https is offered', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/connections-model.ts');
+  assert.equal(m.nextcloudSignInAddress('https://cloud.example.com/remote.php/dav/files/sam'), 'https://cloud.example.com');
+  assert.equal(m.nextcloudSignInAddress('https://example.com/nc/index.php/apps/files'), 'https://example.com/nc');
+  assert.equal(m.nextcloudSignInAddress('http://internal:8080/remote.php/dav'), '', 'a plain-http address starts empty');
+  assert.equal(m.nextcloudSignInAddress('https://sam:pw@cloud.example.com'), '', 'an address with a login in it is not reused');
+  assert.equal(m.nextcloudSignInAddress('nonsense'), '');
+  assert.equal(m.looksLikeNextcloud('https://x.example/remote.php/dav/files/sam'), true);
+  assert.equal(m.looksLikeNextcloud('https://x.example/dav'), false);
+  assert.equal(m.canStartSignIn('https://a.b', false, false), true);
+  assert.equal(m.canStartSignIn('', false, false), false);
+  assert.equal(m.canStartSignIn('https://a.b', true, false), false, 'a sign-in already open blocks a second');
+});
+
+test('a Nextcloud or storage failure is worded from its code, never from the server\'s text', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/connections-model.ts');
+  assert.match(m.nextcloudProblem({ code: 'nextcloudHttpsRequired' }), /https/);
+  assert.match(m.nextcloudProblem({ code: 'nextcloudUnreachable', reason: 'timeout' }), /too long/);
+  assert.match(m.nextcloudProblem({ code: 'nextcloudUnreachable', reason: 'redirect' }), /somewhere else/);
+  assert.match(m.nextcloudProblem({ code: 'nextcloudNotFound' }), /does not look like a Nextcloud/);
+  assert.match(m.nextcloudProblem({ code: 'nextcloudThrottled', retryAfter: 120 }), /2 minutes/);
+  assert.match(m.nextcloudProblem({ code: 'nextcloudFlowExpired' }), /too long/);
+  assert.match(m.nextcloudProblem(new Error('HTTP 500 /api/integrations/storage/nextcloud/start')), /did not work/);
+  assert.match(m.storageProblem({ code: 'storageLoginRejected' }, 'save'), /did not accept that username and password/);
+  assert.match(m.storageProblem(new Error('boom'), 'test'), /The test did not work/);
+  assert.match(m.savedNote({ warningCode: 'storageUnverified', reason: 'timeout' }, 'Saved.'), /took too long/);
+  assert.match(m.savedNote({ warningCode: 'storageThrottled', retryAfter: 60 }, 'Saved.'), /a minute/);
+  assert.equal(m.savedNote({}, 'Saved.'), 'Saved.');
+});
+
+test('tool choices: a write never gets Allow, groups are searchable, a shared mode is found', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/connections-model.ts');
+  assert.deepEqual(m.modesFor(true), ['ask', 'block']);
+  assert.deepEqual(m.modesFor(false), ['allow', 'ask', 'block']);
+  assert.deepEqual(m.groupTools(TOOLS).map((g) => [g.id, g.tools.length]), [['read', 2], ['write', 1]]);
+  assert.deepEqual(m.groupTools(TOOLS, 'save').map((g) => g.id), ['write']);
+  assert.equal(m.sharedMode(TOOLS.slice(0, 2)), null);
+  assert.equal(m.sharedMode([TOOLS[1], TOOLS[2]]), 'ask');
+  assert.deepEqual(m.toolCounts([...TOOLS, { name: 'x', label: 'x', write: false, mode: 'block' }]), { read: 2, write: 1, blocked: 1 });
+});
+
+test('the provider form checks itself before sending anything', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/connections-model.ts');
+  const ok = { label: 'A', baseUrl: 'https://api.example.com/v1', apiKey: '', defaultModel: '', contextTokens: '' };
+  assert.equal(m.providerProblem(ok), null);
+  assert.match(m.providerProblem({ ...ok, label: ' ' }), /name/);
+  assert.match(m.providerProblem({ ...ok, baseUrl: 'not an address' }), /web address/);
+  assert.match(m.providerProblem({ ...ok, contextTokens: '12' }), /between 2,048 and 2,000,000/);
+  assert.equal(m.parseContextInput('32 768'), 32768);
+  assert.equal(m.parseContextInput(''), null);
+  assert.equal(m.parseContextInput('abc'), 'invalid');
+  assert.match(m.providerProblem({ ...ok, baseUrl: 'https://other.example/v1' }, { baseUrl: 'https://api.example.com/v1', apiKeyMasked: 'sk-…1' }), /different server/, 'a saved key never follows a provider to another origin');
+  assert.equal(m.providerProblem({ ...ok, baseUrl: 'https://other.example/v1', apiKey: 'new' }, { baseUrl: 'https://api.example.com/v1', apiKeyMasked: 'sk-…1' }), null);
+  assert.equal(m.isNvidiaHost('https://integrate.api.nvidia.com/v1'), true);
+  assert.equal(m.isNvidiaHost('https://notnvidia.com/v1'), false);
+});
+
+// ── 2. Google Drive ──────────────────────────────────────────────────────────────────────────
+
+test('Google Drive: connect opens Google, shows the code in the page only, turns Connected by itself, and Disconnect asks first', async () => {
+  const { st, handler } = world();
+  await withDom(server, { handler }, async (d) => {
+    const { tab, opened } = fakeTab(d);
+    await openConnectors(d, { pollMs: 25 });
+    assert.match(d.text(), /Google Drive/);
+    assert.match(d.text(), /Not connected/);
+    await d.click(button(d, 'Connect Google Drive'));
+    await d.settle(10);
+    assert.equal(opened.length, 1, 'the tab is opened inside the click');
+    assert.equal(tab.location.href, 'https://www.google.com/device');
+    assert.equal(tab.opener, null);
+    assert.match(d.text(), new RegExp(CODE));
+    assert.match(d.text(), /Waiting for Google/);
+    assert.equal(d.requests.filter((r) => r.url === '/api/connectors/gdrive/connect').length, 1);
+    assert.ok(!stored(d).includes(CODE), 'the code is never written to browser storage');
+    // The person approves in Google; the page notices without a click.
+    st.drive = { ...st.drive, state: 'connected', email: 'sam@gmail.com', userCode: undefined };
+    await d.settle(120);
+    assert.match(d.text(), /Connected as sam/);
+    assert.ok(!d.text().includes(CODE), 'the code is gone once it is connected');
+    // Disconnect: nothing is sent until the confirm, and it names the consequence.
+    const before = d.requests.length;
+    await d.click(button(d, 'Disconnect'));
+    assert.match(d.q('[role="alertdialog"]').textContent, /Files already in Drive are not touched/);
+    assert.equal(d.requests.slice(before).filter((r) => r.method !== 'GET').length, 0);
+    await d.click(dialogButton(d, 'Keep it connected'));
+    assert.equal(d.requests.slice(before).filter((r) => r.url.includes('disconnect')).length, 0);
+    await d.click(button(d, 'Disconnect'));
+    await d.click(dialogButton(d, 'Disconnect'));
+    await d.settle();
+    assert.equal(d.requests.filter((r) => r.url === '/api/connectors/gdrive/disconnect').length, 1);
+    assert.match(d.text(), /Not connected/);
+  });
+});
+
+test('Google Drive: Cancel while waiting ends the sign-in; a failed start says so in a fixed sentence and closes the tab', async () => {
+  const { st, handler } = world();
+  await withDom(server, { handler }, async (d) => {
+    const { tab } = fakeTab(d);
+    await openConnectors(d, { pollMs: 60000 });
+    st.failConnect = true;
+    await d.click(button(d, 'Connect Google Drive'));
+    await d.settle();
+    assert.equal(tab.closed, true, 'the empty tab is closed again');
+    assert.match(d.q('[role="alert"]').textContent, /Google Drive could not be connected/);
+    assert.ok(!d.text().includes('/api/'), 'no route name is shown');
+    assert.ok(!d.text().includes('boom'), 'no server text is shown');
+    st.failConnect = false;
+    await d.click(button(d, 'Connect Google Drive'));
+    await d.settle();
+    await d.click(button(d, 'Cancel'));
+    await d.settle();
+    assert.equal(d.requests.filter((r) => r.url === '/api/connectors/gdrive/disconnect').length, 1);
+    assert.match(d.text(), /Not connected/);
+  });
+});
+
+test('Google Drive: tool choices send the same body as classic, a write has no Allow, and a failed save says so', async () => {
+  const { st, handler } = world({ drive: { id: 'gdrive', state: 'connected', email: 'sam@gmail.com', tools: TOOLS, backup: null } });
+  await withDom(server, { handler }, async (d) => {
+    await openConnectors(d);
+    await d.click(button(d, 'Choose what each tool may do'));
+    assert.match(d.text(), /Looking things up/);
+    assert.match(d.text(), /Changing things/);
+    const writeRow = d.qa('[role="radiogroup"]').find((g) => g.getAttribute('aria-label').includes('Save a file'));
+    assert.deepEqual([...writeRow.querySelectorAll('[role="radio"]')].map((b) => b.textContent), ['Ask me first', 'Block'], 'writes cannot be allowed outright');
+    const readRow = d.qa('[role="radiogroup"]').find((g) => g.getAttribute('aria-label').includes('Read a file'));
+    await d.click([...readRow.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Block'));
+    await d.settle();
+    const put = d.requests.find((r) => r.url === '/api/connectors/gdrive/policy');
+    assert.deepEqual(put.body, { tools: ['drive_read'], mode: 'block' });
+    assert.equal(st.drive.tools.find((t) => t.name === 'drive_read').mode, 'block');
+    st.failPolicy = true;
+    const first = d.qa('[role="radiogroup"]').find((g) => g.getAttribute('aria-label').includes('List files'));
+    await d.click([...first.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Ask me first'));
+    await d.settle();
+    assert.match(d.q('[role="alert"]').textContent, /That choice did not save/);
+    d.q('input[aria-label="Find a tool"]');
+    await d.setValue(d.q('input[aria-label="Find a tool"]'), 'save');
+    assert.ok(!d.text().includes('List files'), 'the search narrows the list');
+  });
+});
+
+test('Google Drive backup copy is the administrator\'s switch only; a member never sees it and sends no admin request', async () => {
+  const drive = { id: 'gdrive', state: 'connected', email: 'sam@gmail.com', tools: TOOLS, backup: { enabled: true, copyEnabled: false, copy: null, lastBackup: null } };
+  for (const [role, sees] of [['admin', true], ['member', false]]) {
+    const { st, handler } = world({ drive: { ...drive } });
+    await withDom(server, { role, handler }, async (d) => {
+      await openConnectors(d);
+      assert.equal(/Copy this server's backups to Drive/.test(d.text()), sees, role);
+      if (sees) {
+        await d.click(d.q('button[role="switch"][aria-label="Copy this server\'s backups to Drive"]'));
+        await d.settle();
+        assert.deepEqual(d.requests.find((r) => r.url === '/api/connectors/gdrive/backup-copy').body, { enabled: true });
+        assert.equal(st.drive.backup.copyEnabled, true);
+      }
+      assert.equal(adminCalls(d).length, 0, `${role} sends no /api/admin/*`);
+    });
+  }
+});
+
+test('Google Drive that the server has not set up says who to ask, and an unreadable list keeps the page with Try again', async () => {
+  const w = world({ drive: { id: 'gdrive', state: 'not-configured', email: null, tools: [], backup: null }, noNextcloud: true });
+  await withDom(server, { role: 'member', handler: w.handler }, async (d) => {
+    await openConnectors(d);
+    assert.match(d.text(), /Ask an administrator/);
+    assert.ok(!/GOOGLE_OAUTH|client id/i.test(d.text()), 'no setting name for a member');
+    assert.equal(d.qa('button').some((b) => b.textContent.includes('Connect Google Drive')), false);
+  });
+  const f = world({ failConnectors: true });
+  await withDom(server, { handler: f.handler }, async (d) => {
+    await openConnectors(d);
+    assert.match(d.q('[role="alert"]').textContent, /could not be loaded/);
+    assert.ok(!d.text().includes('/api/'));
+    f.st.failConnectors = false;
+    await d.click(button(d, 'Try again'));
+    await d.settle();
+    assert.match(d.text(), /Google Drive/);
+  });
+});
+
+// #189: the backup slot is the owner's full block, or flags only for another administrator, or null. A flags object is never a dead "Off" switch.
+const OWNER = { copyEnabled: false, copy: null, lastBackup: null };
+const UNCLAIMED = { unclaimed: true, unreadable: false };
+const UNREADABLE = { unclaimed: false, unreadable: true };
+const PERSONAL = (backup) => ({ id: 'gdrive', state: 'connected', email: 'sam@gmail.com', tools: TOOLS, backup });
+const SWITCH = 'button[role="switch"][aria-label="Copy this server\'s backups to Drive"]';
+const CLAIM_NOTICE = /backup Drive has no owner/;
+const UNREADABLE_LINE = /backup Drive cannot be reached/;
+const claimCalls = (d) => d.requests.filter((r) => r.url === '/api/admin/offsite-backup/google/connect' && r.method === 'POST');
+
+test('the backup slot parser keeps the owner block and the flags-only answer apart (#189)', async () => {
+  const m = await server.ssrLoadModule('/src/v2/data/connections-api.ts');
+  assert.deepEqual(m.driveBackup({ copyEnabled: true, copy: { state: 'ok', at: 5 }, lastBackup: { at: 9, uploadedBytes: 12 } }),
+    { kind: 'owner', copyEnabled: true, copy: { state: 'ok', at: 5 }, lastBackup: { at: 9, uploadedBytes: 12 } });
+  assert.deepEqual(m.driveBackup({ copyEnabled: false }), { kind: 'owner', copyEnabled: false, copy: null, lastBackup: null });
+  assert.deepEqual(m.driveBackup(UNCLAIMED), { kind: 'flags', unclaimed: true, unreadable: false }, 'flags are not read as a switch that is off');
+  assert.deepEqual(m.driveBackup(UNREADABLE), { kind: 'flags', unclaimed: false, unreadable: true });
+  assert.equal(m.driveBackup({ unclaimed: false, unreadable: false }), null, 'nothing to report is nothing shown');
+  assert.equal(m.driveBackup(null), null);
+  assert.equal(m.driveBackup('x'), null);
+});
+
+test('an administrator with a personal Drive and an ownerless backup slot sees no copy switch, the plain disconnect wording, and Claim backup (#189)', async () => {
+  const { handler } = world({ drive: PERSONAL(UNCLAIMED) });
+  await withDom(server, { handler }, async (d) => {
+    fakeTab(d);
+    await openConnectors(d);
+    assert.match(d.text(), /Connected as sam/);
+    assert.equal(!!d.q(SWITCH), false, 'no dead copy switch');
+    assert.ok(!/Off\. Backups stay where they are/.test(d.text()));
+    assert.match(d.text(), CLAIM_NOTICE);
+    assert.equal(!!button(d, 'Claim backup'), true, 'claim is offered beside a personal Drive');
+    await d.click(button(d, 'Disconnect'));
+    const body = d.q('[role="alertdialog"]').textContent;
+    assert.match(body, /Files already in Drive are not touched/);
+    assert.ok(!/backup copy to Drive also stops/.test(body), 'the backup-owner wording is not shown');
+  });
+});
+
+test('Drive not connected with an ownerless backup slot: Claim backup posts the admin connect route and shows the Google code (#189)', async () => {
+  const { st, handler } = world({ drive: { id: 'gdrive', state: 'disconnected', email: null, tools: TOOLS, backup: UNCLAIMED } });
+  await withDom(server, { handler }, async (d) => {
+    const { tab, opened } = fakeTab(d);
+    await openConnectors(d, { pollMs: 60000 });
+    assert.match(d.text(), CLAIM_NOTICE);
+    assert.equal(d.q('[data-backup-slot]').getAttribute('data-backup-slot'), 'unclaimed');
+    await d.click(button(d, 'Claim backup'));
+    await d.settle(10);
+    assert.equal(claimCalls(d).length, 1, 'one POST to the admin claim route');
+    assert.equal(st.claims, 1);
+    assert.equal(d.requests.filter((r) => r.url === '/api/connectors/gdrive/connect').length, 0, 'claiming does not start a personal Drive');
+    assert.equal(opened.length, 1, 'Google opens inside the click');
+    assert.equal(tab.location.href, 'https://www.google.com/device');
+    assert.match(d.text(), /CLAIM-7731/, 'the code stays on screen even after the server stops flagging the slot');
+    assert.ok(!stored(d).includes('CLAIM-7731'), 'the code is never written to browser storage');
+  });
+  const f = world({ drive: { id: 'gdrive', state: 'disconnected', email: null, tools: TOOLS, backup: UNCLAIMED } });
+  const failing = (rel, method, body) => (rel === '/api/admin/offsite-backup/google/connect' ? json({ error: 'boom /api/admin' }, 500) : f.handler(rel, method, body));
+  await withDom(server, { handler: failing }, async (d) => {
+    const { tab } = fakeTab(d);
+    await openConnectors(d, { pollMs: 60000 });
+    await d.click(button(d, 'Claim backup'));
+    await d.settle();
+    assert.equal(tab.closed, true);
+    const alerts = d.qa('[role="alert"]').map((n) => n.textContent).join('\n');
+    assert.match(alerts, /backup Drive could not be claimed/);
+    assert.ok(!d.text().includes('boom') && !d.text().includes('/api/'), 'no server text');
+  });
+});
+
+test('an unreadable backup slot shows an error line and the same claim action (#189)', async () => {
+  for (const drive of [{ id: 'gdrive', state: 'disconnected', email: null, tools: TOOLS, backup: UNREADABLE }, PERSONAL(UNREADABLE)]) {
+    const { handler } = world({ drive });
+    await withDom(server, { handler }, async (d) => {
+      fakeTab(d);
+      await openConnectors(d, { pollMs: 60000 });
+      const alert = d.qa('[role="alert"]').find((n) => UNREADABLE_LINE.test(n.textContent));
+      assert.equal(!!alert, true, `${drive.state}: error line`);
+      assert.equal(!!d.q(SWITCH), false);
+      await d.click(button(d, 'Claim backup'));
+      await d.settle(10);
+      assert.equal(claimCalls(d).length, 1);
+    });
+  }
+});
+
+test('the owner block still shows the copy switch and the backup disconnect wording; members and null see no slot at all (#189)', async () => {
+  const own = world({ drive: PERSONAL(OWNER) });
+  await withDom(server, { handler: own.handler }, async (d) => {
+    await openConnectors(d);
+    assert.equal(!!d.q(SWITCH), true, 'owner sees the switch');
+    assert.equal(!!d.q('[data-backup-slot]'), false);
+    assert.ok(!button(d, 'Claim backup'));
+    await d.click(button(d, 'Disconnect'));
+    assert.match(d.q('[role="alertdialog"]').textContent, /backup copy to Drive also stops/);
+  });
+  for (const [role, backup] of [['member', UNCLAIMED], ['member', null], ['admin', null]]) {
+    for (const state of ['connected', 'disconnected']) {
+      const { handler } = world({ drive: { ...PERSONAL(backup), state, email: state === 'connected' ? 'sam@gmail.com' : null } });
+      await withDom(server, { role, handler }, async (d) => {
+        await openConnectors(d);
+        const where = `${role}/${state}/${JSON.stringify(backup)}`;
+        assert.equal(!!d.q(SWITCH), false, where);
+        assert.equal(!!d.q('[data-backup-slot]'), false, where);
+        assert.ok(!CLAIM_NOTICE.test(d.text()) && !UNREADABLE_LINE.test(d.text()), where);
+        assert.ok(!button(d, 'Claim backup'), where);
+        assert.equal(adminCalls(d).length, 0, where);
+      });
+    }
+  }
+});
+
+// ── 3. Storage sign-in ───────────────────────────────────────────────────────────────────────
+
+async function openStorage(d, props = {}) { await fresh(d); const { StorageSection } = await d.ssr('/src/v2/shell/StorageSection.tsx'); await d.mount(d.React.createElement(StorageSection, props)); await d.settle(); }
+
+test('Storage: an expired Nextcloud sign-in is repaired in v2 through the same start, poll and save calls, and nothing secret is stored', async () => {
+  const { handler } = world();
+  await withDom(server, { handler }, async (d) => {
+    const { tab, opened } = fakeTab(d);
+    await openStorage(d, { pollMs: 20 });
+    assert.match(d.text(), /Nextcloud/);
+    assert.match(d.text(), /Sign in again/, 'the repair is a button, not a link to another page');
+    assert.equal(d.qa('a').filter((a) => (a.getAttribute('href') || '').startsWith('/')).length, 0, 'no link to another page');
+    await d.click(button(d, 'Sign in again'));
+    assert.equal(d.q('select[aria-label="Where to keep files"]').value, 'nextcloud');
+    assert.equal(d.q('input[type="url"]').value, 'https://cloud.example.com', 'the saved WebDAV address is cleaned for sign-in');
+    await d.click(button(d, 'Sign in again'));
+    await d.settle(10);
+    assert.deepEqual(d.requests.find((r) => r.url.endsWith('/nextcloud/start')).body, { baseUrl: 'https://cloud.example.com' });
+    assert.equal(opened.length, 1);
+    assert.equal(tab.location.href, 'https://cloud.example.com/index.php/login/flow/abc');
+    assert.match(d.text(), /Waiting|Sign in there/);
+    assert.ok(button(d, 'Cancel sign-in'));
+    await d.settle(200);
+    const polls = d.requests.filter((r) => r.url.endsWith('/nextcloud/poll'));
+    assert.ok(polls.length >= 3, 'asked until Nextcloud handed the password over');
+    assert.deepEqual(polls[0].body, { flowId: 'flow-secret-1', corpusRoot: 'Noevia/Diary' });
+    assert.match(d.text(), /Signed in to Nextcloud as sam/);
+    assert.ok(!stored(d).includes('flow-secret-1'), 'the pending sign-in is never written to browser storage');
+    assert.ok(!stored(d).includes('login/flow'));
+  });
+});
+
+test('Storage: Cancel ends the sign-in on the server; a refused start and an expired sign-in read as fixed sentences', async () => {
+  const { st, handler } = world({ ncPending: 99 });
+  await withDom(server, { handler }, async (d) => {
+    fakeTab(d);
+    await openStorage(d, { pollMs: 20 });
+    await d.click(button(d, 'Sign in again'));
+    await d.click(button(d, 'Sign in again'));
+    await d.settle(10);
+    await d.click(button(d, 'Cancel sign-in'));
+    await d.settle(40);
+    assert.deepEqual(d.requests.find((r) => r.url.endsWith('/nextcloud/cancel')).body, { flowId: 'flow-secret-1' });
+    assert.ok(button(d, 'Sign in again'));
+    st.ncStartError = { code: 'nextcloudUnreachable', reason: 'timeout' };
+    await d.click(button(d, 'Sign in again'));
+    await d.settle();
+    assert.match(d.q('[role="alert"]').textContent, /took too long to answer/);
+    assert.ok(!d.text().includes('raw words'));
+    st.ncStartError = null; st.ncPollError = 'nextcloudFlowExpired';
+    await d.click(button(d, 'Sign in again'));
+    await d.settle(80);
+    assert.match(d.q('[role="alert"]').textContent, /took too long and was closed/);
+  });
+});
+
+test('Storage: a WebDAV save sends the secret once, clears the box, and a rejected login has its own sentence', async () => {
+  const { st, handler } = world({ storage: { kind: 'webdav', baseUrl: 'https://dav.example.com/files', username: 'sam', corpusRoot: 'Notes', secretConfigured: true } });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change storage'));
+    const pw = d.q('input[type="password"]');
+    await d.setValue(pw, 'new-app-password-77');
+    await d.click(button(d, 'Test connection'));
+    await d.settle();
+    assert.equal(d.requests.find((r) => r.url === '/api/integrations/storage/test').body.secret, 'new-app-password-77');
+    assert.match(d.text(), /It works/);
+    st.saveError = 'storageLoginRejected';
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    assert.match(d.q('[role="alert"]').textContent, /did not accept that username and password/);
+    assert.ok(!d.text().includes('raw server words'));
+    st.saveError = null;
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    const put = d.requests.filter((r) => r.url === '/api/integrations/storage' && r.method === 'PUT').pop();
+    assert.equal(put.body.secret, 'new-app-password-77');
+    assert.equal(d.q('input[type="password"]').value, '', 'the box is cleared after saving');
+    assert.ok(!stored(d).includes('new-app-password-77'), 'the secret is never kept in browser storage');
+    assert.match(d.text(), /Saved\./);
+  });
+});
+
+test('Storage: with the Diary off the editor is not offered (as in classic); a member sees no server address before opening it', async () => {
+  const { handler } = world();
+  await withDom(server, { role: 'member', handler }, async (d) => {
+    await fresh(d);
+    const { StorageSection } = await d.ssr('/src/v2/shell/StorageSection.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    await d.mount(d.React.createElement(SessionContext.Provider, { value: { user: { id: 'u', username: 's', displayName: 'S', role: 'member', diaryEnabled: false }, signOut: async () => {} } }, d.React.createElement(StorageSection)));
+    await d.settle();
+    assert.match(d.text(), /Turn the Diary on under Account/);
+    assert.equal(button(d, 'Change storage'), undefined);
+    assert.ok(!d.text().includes('cloud.example.com'));
+    assert.equal(adminCalls(d).length, 0);
+  });
+});
+
+// ── 4. AI services ───────────────────────────────────────────────────────────────────────────
+
+async function openProviders(d) { await fresh(d); const { ProvidersSection } = await d.ssr('/src/v2/shell/ProvidersSection.tsx'); await d.mount(d.React.createElement(ProvidersSection)); await d.settle(); }
+const field = (d, label) => [...d.qa('label')].find((l) => l.textContent.startsWith(label))?.querySelector('input,select');
+
+test('AI services: adding one tests it first, then saves it; a refused test reads as a fixed sentence and nothing is created', async () => {
+  const { st, handler } = world();
+  await withDom(server, { handler }, async (d) => {
+    await openProviders(d);
+    assert.match(d.text(), /My OpenAI/);
+    assert.ok(!d.text().includes('chatgpt.invalid'), 'the ChatGPT row is its own card, not a service row');
+    await d.click(button(d, 'Add an AI service'));
+    await d.setValue(field(d, 'Name'), 'Home Ollama');
+    await d.setValue(field(d, 'Web address of the service'), 'http://host.docker.internal:11434/v1');
+    await d.setValue(field(d, 'Key'), 'sk-secret-key-123');
+    st.testError = true;
+    await d.click(button(d, 'Connect this service'));
+    await d.settle();
+    assert.match(d.q('[role="alert"]').textContent, /could not connect to that service/);
+    assert.ok(!d.text().includes('/api/providers'), 'no route name');
+    assert.equal(d.requests.filter((r) => r.url === '/api/providers' && r.method === 'POST').length, 0, 'nothing is created when the test fails');
+    st.testError = null;
+    await d.click(button(d, 'Connect this service'));
+    await d.settle();
+    const order = d.requests.filter((r) => r.url.startsWith('/api/providers') && r.method === 'POST').map((r) => r.url);
+    assert.deepEqual(order.slice(-2), ['/api/providers/test', '/api/providers']);
+    const created = d.requests.find((r) => r.url === '/api/providers' && r.method === 'POST');
+    assert.equal(created.body.apiKey, 'sk-secret-key-123');
+    assert.equal(created.body.shared, true === false);
+    assert.match(d.text(), /Home Ollama is connected/);
+    assert.ok(!stored(d).includes('sk-secret-key-123'), 'the key is never kept in browser storage');
+    assert.ok(!d.text().includes('sk-secret-key-123'), 'and never shown again');
+  });
+});
+
+test('AI services: only an administrator can share one; a member cannot change a shared row or see addresses; Remove asks first', async () => {
+  for (const [role, admin] of [['admin', true], ['member', false]]) {
+    const { st, handler } = world();
+    await withDom(server, { role, handler }, async (d) => {
+      await openProviders(d);
+      assert.equal(/http:\/\/house:9/.test(d.text()), admin, `${role}: addresses`);
+      assert.equal(!!d.q('button[aria-label="Change House service"]'), admin, `${role}: shared row is editable by an administrator only`);
+      assert.ok(d.q('button[aria-label="Change My OpenAI"]'), 'own rows can always be changed');
+      assert.equal(!!d.q('button[aria-label="Change Local engine"]'), false, 'the default service cannot be changed');
+      await d.click(button(d, 'Add an AI service'));
+      assert.equal(!!d.byText('label', 'Share with everyone'), admin, `${role}: share box`);
+      assert.equal(adminCalls(d).length, 0);
+      await d.click(button(d, 'Cancel'));
+      const before = d.requests.length;
+      await d.click(d.q('button[aria-label="Remove My OpenAI"]'));
+      assert.match(d.q('[role="alertdialog"]').textContent, /forget this service and its saved key/);
+      assert.equal(d.requests.slice(before).filter((r) => r.method === 'DELETE').length, 0, 'nothing is deleted before the confirm');
+      await d.click(dialogButton(d, 'Keep it'));
+      assert.equal(st.providers.some((p) => p.id === 'p1'), true);
+      await d.click(d.q('button[aria-label="Remove My OpenAI"]'));
+      await d.click(dialogButton(d, 'Remove'));
+      await d.settle();
+      assert.equal(st.providers.some((p) => p.id === 'p1'), false);
+      assert.match(d.text(), /My OpenAI was removed/);
+    });
+  }
+});
+
+test('AI services: moving a service to another server needs the key again, and the form says so before sending', async () => {
+  const { st, handler } = world();
+  await withDom(server, { handler }, async (d) => {
+    await openProviders(d);
+    await d.click(d.q('button[aria-label="Change My OpenAI"]'));
+    await d.setValue(field(d, 'Web address of the service'), 'https://elsewhere.example.com/v1');
+    await d.click(button(d, 'Save changes'));
+    await d.settle();
+    assert.match(d.q('[role="alert"]').textContent, /different server/);
+    assert.equal(d.requests.filter((r) => r.method === 'PUT').length, 0);
+    await d.setValue(field(d, 'Key'), 'sk-new');
+    await d.click(button(d, 'Save changes'));
+    await d.settle();
+    assert.ok(d.requests.some((r) => r.url === '/api/providers/test' && r.body.providerId === 'p1'));
+    assert.equal(st.providers.find((p) => p.id === 'p1').baseUrl, 'https://elsewhere.example.com/v1');
+  });
+});
+
+// ── 5. ChatGPT ───────────────────────────────────────────────────────────────────────────────
+
+async function openChatGpt(d) { await fresh(d); const { ChatGptSection } = await d.ssr('/src/v2/shell/ChatGptSection.tsx'); await d.mount(d.React.createElement(ChatGptSection)); await d.settle(); }
+const gptCalls = (d) => d.requests.filter((r) => r.url.startsWith('/api/providers/chatgpt'));
+
+test('ChatGPT: nothing is shown or asked while the server switch is off, or for a member', async () => {
+  for (const [role, flags] of [['admin', { chatgptOAuth: false }], ['admin', {}], ['member', { chatgptOAuth: true }]]) {
+    const { handler } = world({ flags });
+    await withDom(server, { role, handler }, async (d) => {
+      await openChatGpt(d);
+      assert.ok(!/ChatGPT/.test(d.text()), `${role} ${JSON.stringify(flags)}`);
+      assert.equal(gptCalls(d).length, 0, `${role} ${JSON.stringify(flags)}: zero ChatGPT requests`);
+    });
+  }
+});
+
+test('ChatGPT: sign-in shows the code and address, asks until approved, connects, and Disconnect asks first', async () => {
+  const { st, handler } = world();
+  await withDom(server, { handler }, async (d) => {
+    await openChatGpt(d);
+    assert.match(d.text(), /Not connected/);
+    assert.match(d.text(), /go to OpenAI, outside this server/);
+    await d.click(button(d, 'Sign in with ChatGPT'));
+    await d.settle(10);
+    assert.match(d.text(), /ABCD-EFGH/);
+    assert.match(d.q('a[href="https://auth.openai.com/codex/device"]').textContent, /OpenAI/);
+    assert.ok(!stored(d).includes('ABCD-EFGH'), 'the code is never written to browser storage');
+    await d.settle(2300);
+    assert.match(d.text(), /Connected/);
+    assert.match(d.text(), /sam@example.com · Plus/);
+    assert.match(d.text(), /gpt-a, gpt-b/);
+    assert.ok(!d.text().includes('ABCD-EFGH'));
+    const before = d.requests.length;
+    await d.click(button(d, 'Disconnect'));
+    assert.match(d.q('[role="alertdialog"]').textContent, /Chats that use it will stop working/);
+    assert.equal(d.requests.slice(before).filter((r) => r.method === 'DELETE').length, 0);
+    await d.click(dialogButton(d, 'Disconnect'));
+    await d.settle();
+    assert.equal(st.gpt.state, 'disconnected');
+  });
+});
+
+test('ChatGPT: a failed start reads as a fixed sentence; Cancel ends the login on the server', async () => {
+  const { st, handler } = world({ gptStartError: true });
+  await withDom(server, { handler }, async (d) => {
+    await openChatGpt(d);
+    await d.click(button(d, 'Sign in with ChatGPT'));
+    await d.settle();
+    assert.match(d.q('[role="alert"]').textContent, /ChatGPT sign-in could not start/);
+    assert.ok(!d.text().includes('/api/'));
+    st.gptStartError = false;
+    await d.click(button(d, 'Sign in with ChatGPT'));
+    await d.settle(10);
+    await d.click(button(d, 'Cancel'));
+    await d.settle();
+    assert.deepEqual(d.requests.find((r) => r.url.endsWith('/device/cancel')).body, { loginId: 'login-1' });
+  });
+});
+
+// ── 6. The whole page ────────────────────────────────────────────────────────────────────────
+
+test('Integrations as a whole page: a member sends zero /api/admin/*, sees no ChatGPT card, and every piece sits on the page', async () => {
+  const { handler } = world();
+  for (const role of ['admin', 'member']) {
+    await withDom(server, { role, handler }, async (d) => {
+      await fresh(d);
+      const { IntegrationsPane } = await d.ssr('/src/v2/shell/SettingsPanes.tsx');
+      await d.mount(d.React.createElement(IntegrationsPane));
+      await d.settle(150);
+      for (const re of [/Storage/, /Google Drive/, /AI services/]) assert.match(d.text(), re);
+      // Since 2026-12-01 the ChatGPT card and AI services live on Models & connections; Integrations only points there.
+      assert.doesNotMatch(d.text(), /ChatGPT subscription/);
+      assert.match(d.text(), /Open Models & connections/);
+      assert.equal(adminCalls(d).length, 0);
+      assert.equal(d.qa('a').filter((a) => /^\/(settings|customise)/.test(a.getAttribute('href') || '')).length, 0, 'no link out to the classic pages');
+    });
+  }
+});

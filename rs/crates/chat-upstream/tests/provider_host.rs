@@ -154,6 +154,12 @@ struct Fake {
     files: Mutex<BTreeMap<String, String>>,
     /// The idle limit each read was asked with.
     idles: Mutex<Vec<Option<u64>>>,
+    /// What `confirm_call` answers: false = the call's card was answered late and the chat has moved on.
+    stale: Mutex<bool>,
+    /// What `answer_from_prefetch` answers, negated: true = this host wants the earlier tool rounds back.
+    no_prefetch_answer: Mutex<bool>,
+    /// The `[stages]` lines `stage_log` was given.
+    stages: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -319,6 +325,16 @@ impl Host for Fake {
     async fn await_approval(&self, _r: &JValue) -> String {
         "deny".into()
     }
+    async fn confirm_call(&self) -> bool {
+        self.call("confirm_call");
+        !*self.stale.lock().unwrap()
+    }
+    fn answer_from_prefetch(&self) -> bool {
+        !*self.no_prefetch_answer.lock().unwrap()
+    }
+    fn stage_log(&self, line: &str) {
+        self.stages.lock().unwrap().push(line.to_owned());
+    }
     async fn revoke_grant(&self, _c: Option<&str>) {}
     fn audit(&self, event: &str, _d: &JValue) {
         self.call(format!("audit {event}"));
@@ -416,10 +432,12 @@ impl Rows for ScriptRows {
         a.0 += 1;
         s
     }
-    fn key(&self, provider_id: &str) -> Option<String> {
+    fn key(&self, provider_id: &str) -> Option<zeroize::Zeroizing<String>> {
         assert_eq!(provider_id, "qa-provider");
         let mut a = self.asked.lock().unwrap();
-        let k = self.keys[a.1.min(self.keys.len() - 1)].clone();
+        let k = self.keys[a.1.min(self.keys.len() - 1)]
+            .clone()
+            .map(zeroize::Zeroizing::new);
         a.1 += 1;
         k
     }
@@ -1047,4 +1065,107 @@ fn a_provider_rows_stream_has_no_local_idle_limit() {
         !seen.is_empty() && seen.iter().all(Option::is_none),
         "{seen:?}"
     );
+}
+
+/// #3001: the late-approval recheck (`Host::confirm_call`) reaches the inner host through the wrapper, both
+/// ways; the trait default (`true`) must not stand in for a host that says the call is stale.
+#[test]
+fn confirm_call_is_the_inner_hosts() {
+    let r = row("https://qa-provider.example/v1/", false);
+    let t = resolved(&r);
+    let inner = Fake::new(vec![]);
+    let rows = ScriptRows::steady(&r);
+    let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    assert!(block_on(host.confirm_call()), "a current call is confirmed");
+    *inner.stale.lock().unwrap() = true;
+    assert!(
+        !block_on(host.confirm_call()),
+        "a stale approval is not confirmed through the wrapper"
+    );
+    assert_eq!(
+        inner.calls(),
+        vec!["confirm_call".to_string(), "confirm_call".to_string()]
+    );
+}
+
+/// #838: the prefetch-answer switch and the turn's `[stages]` line (#3570) are the inner host's through the
+/// wrapper; the trait defaults (`true`, stderr) must not stand in for the front's own answer and log.
+#[test]
+fn answer_from_prefetch_and_stage_log_are_the_inner_hosts() {
+    let r = row("https://qa-provider.example/v1/", false);
+    let t = resolved(&r);
+    let inner = Fake::new(vec![]);
+    let rows = ScriptRows::steady(&r);
+    let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    assert!(host.answer_from_prefetch());
+    *inner.no_prefetch_answer.lock().unwrap() = true;
+    assert!(
+        !host.answer_from_prefetch(),
+        "a host that turned the prefetch answer off keeps it off through the wrapper"
+    );
+    host.stage_log("[stages] qa-prefetch=3ms");
+    assert_eq!(
+        *inner.stages.lock().unwrap(),
+        vec!["[stages] qa-prefetch=3ms".to_string()]
+    );
+    // A whole turn through the wrapper writes its one timing line to the inner host.
+    let inner = Fake::new(vec![stream(reply_stream(), Tail::End)]);
+    let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+    assert_eq!(run_on(&host, &frame(&t.url, false, false)), Ended::Done);
+    let stages = inner.stages.lock().unwrap().clone();
+    assert!(
+        stages.len() == 1 && stages[0].starts_with("[stages]"),
+        "{stages:?}"
+    );
+}
+
+/// The frame's `runtimeLimit` (CONTINUE 2 of council p3): a provider-row turn's context is measured against
+/// chat-context.cjs `hostedLimit` as [`chat_upstream::limit::hosted_limit`] computes it from the row, not the
+/// local 8192 fallback; without the field the fallback stays.
+#[test]
+fn a_provider_rows_turn_uses_the_hosted_limit() {
+    let r = row("https://qa-provider.example/v1/", false);
+    let t = resolved(&r);
+    let context = |f: &JValue| {
+        let inner = Fake::new(vec![stream(reply_stream(), Tail::End)]);
+        let rows = ScriptRows::steady(&r);
+        let host = ProviderHost::new(&inner, &rows, t.clone(), bound(&r, &t), DEFAULT_ID).unwrap();
+        assert_eq!(run_on(&host, f), Ended::Done);
+        let events = inner.events();
+        let c = events
+            .iter()
+            .map(|e| js_json::parse(e).unwrap())
+            .find(|v| v.get("type").as_str() == Some("context"))
+            .unwrap_or_else(|| panic!("no context event: {events:#?}"));
+        (
+            c.get("limit").as_num().unwrap(),
+            c.get("limitSource").as_str().unwrap().to_string(),
+        )
+    };
+    let plain = frame(&t.url, false, false);
+    assert_eq!(
+        context(&plain),
+        (8192.0, chat_upstream::limit::LOCAL_FALLBACK.1.to_string())
+    );
+    for stated in [js_json::JValue::Undefined, js_json::JValue::Num(65_536.0)] {
+        let mut stated_row = r.clone();
+        if let js_json::JValue::Obj(items) = &mut stated_row {
+            js_json::wtf16::set(items, "contextTokens", stated.clone());
+        }
+        let (tokens, source) = chat_upstream::limit::hosted_limit(&stated_row);
+        let mut f = plain.clone();
+        chat_turn::js::set(
+            &mut f,
+            "runtimeLimit",
+            chat_turn::js::obj([
+                ("tokens", chat_turn::js::n(tokens as f64)),
+                ("source", chat_turn::js::s(source)),
+            ]),
+        );
+        assert_eq!(
+            context(&f),
+            (tokens as f64, source.to_string()),
+            "{stated:?}"
+        );
+    }
 }

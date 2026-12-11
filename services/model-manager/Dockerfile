@@ -10,8 +10,8 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 # Merged Rust runtime dependency; checksum verified below. The inference gate (noevia#2115)
 # is built from the same source in its own cargo invocation, so its dependencies' features never
 # unify into the model manager's build.
-ARG NOEVIA_RS_REF=99c4d886aecf7f69801703ec498318c53dfd4194
-ARG NOEVIA_RS_SHA256=18211578c0723f525d13d2c939627ce21b8ebf8a4dead1bb2c3b37ebdd465ab0
+ARG NOEVIA_RS_REF=37cc9e71a811956c0211177a1333d048e343d40f
+ARG NOEVIA_RS_SHA256=cd2cbc7704b6090bf9a9474a3155149d67404205c1330832e52c28c1637ba2ba
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8
@@ -129,6 +129,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
 COPY --from=gguf-meta /src/target/release/noevia-model-manager /usr/local/bin/noevia-model-manager
+COPY --from=gguf-meta /src/target/release/noevia-model /usr/local/bin/noevia-model
 # The inference gate runs from this image as its own compose service (command override);
 # the image's default process stays the model manager.
 COPY --from=gguf-meta /src/target/release/noevia-inference-gate /usr/local/bin/noevia-inference-gate

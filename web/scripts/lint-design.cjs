@@ -43,7 +43,7 @@ function* files(target) {
   }
 }
 
-// Mirrors the --text-* tokens in src/styles/tokens.css (HIG text styles, sized for the web).
+// The px sizes a font-size may use (the classic --text-* scale; the classic stylesheets that defined it were removed, v2 sets its sizes with Tailwind and is checked by lint:v2).
 const TYPE_SCALE = new Set([11, 12, 13, 14, 15, 16, 17, 20, 22, 26, 32, 40, 52]);
 // #951: 580 is the variable-font title weight from the reference (page titles, section headings).
 const WEIGHTS = new Set(['400', '500', '580', '600', '700', 'normal', 'bold', 'inherit']);

@@ -30,7 +30,7 @@ async function withSsr(run) {
 
 test('#1474 splitUrlTail keeps sentence punctuation and unmatched brackets out of the link', async () => {
   await withSsr(async (server) => {
-    const { splitUrlTail } = await server.ssrLoadModule('/src/components/DiaryModal.tsx');
+    const { splitUrlTail } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
     assert.deepEqual(splitUrlTail('https://example.net.'), { url: 'https://example.net', tail: '.' });
     assert.deepEqual(splitUrlTail('https://example.net/x?a=1,'), { url: 'https://example.net/x?a=1', tail: ',' });
     assert.deepEqual(splitUrlTail('https://example.com/a_(b))'), { url: 'https://example.com/a_(b)', tail: ')' });
@@ -43,7 +43,7 @@ test('#1474 a bare URL becomes a safe link; the explicit link is unchanged; the 
   await withSsr(async (server) => {
     const React = require('react');
     const { renderToStaticMarkup } = require('react-dom/server');
-    const { MarkdownPreview } = await server.ssrLoadModule('/src/components/DiaryModal.tsx');
+    const { MarkdownPreview } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
     const html = renderToStaticMarkup(React.createElement(MarkdownPreview, {
       autolink: true,
       text: '4\n\n[explicit link](https://example.org)\n\nthe bare URL https://example.net. And https://example.com/a_(b).',
@@ -60,7 +60,7 @@ test('#1474 without autolink (the Diary) a bare URL stays plain text, as before'
   await withSsr(async (server) => {
     const React = require('react');
     const { renderToStaticMarkup } = require('react-dom/server');
-    const { MarkdownPreview } = await server.ssrLoadModule('/src/components/DiaryModal.tsx');
+    const { MarkdownPreview } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
     const html = renderToStaticMarkup(React.createElement(MarkdownPreview, { text: 'see https://example.net today' }));
     assert.doesNotMatch(html, /<a /);
     assert.match(html, /see https:\/\/example\.net today/);
@@ -71,7 +71,7 @@ test('#1474 only http and https become links: a javascript: or data: URL is neve
   await withSsr(async (server) => {
     const React = require('react');
     const { renderToStaticMarkup } = require('react-dom/server');
-    const { MarkdownPreview } = await server.ssrLoadModule('/src/components/DiaryModal.tsx');
+    const { MarkdownPreview } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
     const html = renderToStaticMarkup(React.createElement(MarkdownPreview, { autolink: true, text: 'try javascript:alert(1) or data:text/html,hi' }));
     assert.doesNotMatch(html, /<a /);
     assert.doesNotMatch(html, /href="javascript:|href="data:/);

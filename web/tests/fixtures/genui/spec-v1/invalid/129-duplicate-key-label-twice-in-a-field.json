@@ -1,0 +1,9 @@
+{
+  "description": "A nested duplicate: the key \"label\" twice inside a field object inside \"fields\". The path is the object that holds the repeated key. Given as raw JSON text.",
+  "spec_text": "{\"v\":1,\"root\":{\"type\":\"form\",\"id\":\"f\",\"fields\":[{\"id\":\"a\",\"kind\":\"text\",\"label\":\"A\",\"label\":\"B\"}]}}",
+  "expect": {
+    "valid": false,
+    "code": "duplicate_key",
+    "path": "spec.root.fields[0]"
+  }
+}

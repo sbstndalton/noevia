@@ -15,6 +15,8 @@
 //! variable, and a `}}` inside a string does not end the tag), and an attribute (`x.tools`) is
 //! not the variable. The input is untrusted; nothing here panics or recurses.
 
+pub mod markup;
+
 use provider_error::{classify, Kind};
 use serde_json::Value;
 

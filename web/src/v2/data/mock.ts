@@ -3,27 +3,12 @@
 
 export type Effort = 'Low' | 'Medium' | 'High' | 'Max';
 
-export interface ModelOption {
-  id: string;
-  name: string;
-  description: string;
-  where: 'local' | 'subscription';
-}
-
-export const MODELS: ModelOption[] = [
-  { id: 'qwen3.8-27b', name: 'Qwen3.8 27B', description: 'Local flagship on MS02, both B50s', where: 'local' },
-  { id: 'flash-next', name: 'Flash-Next', description: 'Fast local model for everyday chat', where: 'local' },
-  { id: 'flint', name: 'Flint', description: 'Small local model, quickest replies', where: 'local' },
-];
-
 export const EFFORTS: { id: Effort; hint: string }[] = [
   { id: 'Low', hint: 'Quick answers' },
   { id: 'Medium', hint: 'Balanced' },
   { id: 'High', hint: 'Thinks longer' },
   { id: 'Max', hint: 'Slowest; holds a GPU the longest' },
 ];
-
-export const ENGINE_DEFAULT_MODEL = 'flash-next';
 
 /** `active` marks a chat with something new or still running (Gemini-style dot in All). */
 export interface ChatSummary { id: string; title: string; when: string; project?: string; active?: boolean }
@@ -89,25 +74,11 @@ export const PROVIDERS: { id: string; name: string; state: ProviderState; note: 
   { id: 'gemini', name: 'Gemini CLI', state: 'disconnected', note: 'sign in to connect' },
   { id: 'openai', name: 'OpenAI Codex', state: 'connected', note: 'uses your plan' },
   { id: 'freebuff', name: 'Freebuff', state: 'disconnected', note: 'sign in to connect' },
-  { id: 'local-b50', name: 'Local B50', state: 'busy', note: 'MS02 · 2× Arc Pro B50' },
-];
-
-export const HARNESSES = [
-  { id: 'noevia', name: 'Noevia agent', group: 'local' as const, hint: 'Default tools and approvals' },
-  { id: 'qwen', name: 'Qwen tool harness', group: 'local' as const, hint: 'Qwen tool-call format' },
-  { id: 'deepseek', name: 'DeepSeek reasoner', group: 'local' as const, hint: 'Long reasoning, fewer tools' },
-  { id: 'opencode', name: 'OpenCode', group: 'local' as const, hint: 'Coding agent on a local model' },
-  { id: 'hermes', name: 'Hermes', group: 'local' as const, hint: 'Autonomous, skills and memory' },
-  { id: 'claude-code', name: 'Claude Code', group: 'subscription' as const, hint: 'Your Claude plan' },
-];
-
-export const NEEDS_YOU = [
-  { id: 'n1', agent: 'Researcher', what: 'Proposes 3 changes to HomeLab/pages/kv-offload.md' },
-  { id: 'n2', agent: 'Overseer', what: 'Wants to run `cargo test` in noevia-rs' },
+  { id: 'local-b50', name: 'Local B50', state: 'busy', note: 'MODELHOST · 2× Arc Pro B50' },
 ];
 
 export const PROJECTS = [
-  { id: 'homelab', name: 'HomeLab', description: 'Unraid, MS02 and the network', last: 'Edited 12 min ago' },
+  { id: 'homelab', name: 'HomeLab', description: 'Unraid, MODELHOST and the network', last: 'Edited 12 min ago' },
   { id: 'noevia', name: 'Noevia', description: 'The app itself: plans, notes, research', last: 'Edited yesterday' },
   { id: 'kitchen', name: 'Kitchen', description: 'Recipes and weekly plans', last: 'Edited last week' },
 ];
@@ -117,12 +88,12 @@ export interface VaultFile { path: string; title: string; body: string; links: s
 export const VAULT: VaultFile[] = [
   {
     path: 'pages/kv-offload.md', title: 'KV offload',
-    body: 'title:: KV offload\nproject:: [[HomeLab]]\ntags:: inference, b50\n\n- Keep KV in f16; offload to RAM before quantising.\n- See [[MS02]] for the PCIe layout.\n- Related: [[llama.cpp router]]',
-    links: ['MS02', 'llama.cpp router'],
+    body: 'title:: KV offload\nproject:: [[HomeLab]]\ntags:: inference, b50\n\n- Keep KV in f16; offload to RAM before quantising.\n- See [[MODELHOST]] for the PCIe layout.\n- Related: [[llama.cpp router]]',
+    links: ['MODELHOST', 'llama.cpp router'],
   },
   {
-    path: 'pages/MS02.md', title: 'MS02',
-    body: 'title:: MS02\n\n- 96 GB = 64 GB RAM + 2× 16 GB B50.\n- Models SSD on CPU lanes.\n- Used by [[KV offload]].',
+    path: 'pages/MODELHOST.md', title: 'MODELHOST',
+    body: 'title:: MODELHOST\n\n- 96 GB = 64 GB RAM + 2× 16 GB B50.\n- Models SSD on CPU lanes.\n- Used by [[KV offload]].',
     links: ['KV offload'],
   },
   {
@@ -138,75 +109,12 @@ export const VAULT_DIFF = {
   agent: 'Researcher',
   lines: [
     { kind: 'same' as const, text: '- Keep KV in f16; offload to RAM before quantising.' },
-    { kind: 'del' as const, text: '- See [[MS02]] for the PCIe layout.' },
-    { kind: 'add' as const, text: '- See [[MS02]] for the PCIe layout (models SSD on CPU lanes).' },
+    { kind: 'del' as const, text: '- See [[MODELHOST]] for the PCIe layout.' },
+    { kind: 'add' as const, text: '- See [[MODELHOST]] for the PCIe layout (models SSD on CPU lanes).' },
     { kind: 'add' as const, text: '- 128K is the floor for every candidate quant.' },
   ],
 };
 
-export const DIARY_MONTHS = ['November 2026', 'October 2026', 'September 2026'];
-
-export const ENGINE_MODELS = [
-  { id: 'qwen3.8-27b', name: 'Qwen3.8 27B', quant: 'Q8_0', size: '28.7 GB', ctx: '262K', roles: ['chat'], status: 'loaded' as const },
-  { id: 'flash-next', name: 'Flash-Next', quant: 'Q8_0', size: '9.1 GB', ctx: '128K', roles: ['chat', 'decision'], status: 'ready' as const },
-  { id: 'flint', name: 'Flint', quant: 'Q6_K', size: '4.2 GB', ctx: '128K', roles: ['chat'], status: 'ready' as const },
-  { id: 'embed', name: 'Embedding small', quant: 'F16', size: '0.6 GB', ctx: '8K', roles: ['embedding'], status: 'ready' as const },
-];
-
-export const CARD_DEFAULTS = [
-  { key: 'temperature', card: '0.7', override: '' },
-  { key: 'top_p', card: '0.8', override: '' },
-  { key: 'top_k', card: '20', override: '40' },
-  { key: 'min_p', card: '0.0', override: '' },
-  { key: 'ctx_size', card: '262144', override: '131072' },
-  { key: 'chat template', card: 'from GGUF', override: '' },
-];
-
-export const DOWNLOADS = [
-  { id: 'd1', name: 'unsloth/Qwen3.8-27B-GGUF · Q6_K', progress: 62, fit: 'Fits GPU0+GPU1' },
-  { id: 'd2', name: 'Flint-2 · Q8_0', progress: 8, fit: 'Fits GPU0' },
-];
-
-export const SEARCH_RESULTS = [
-  { id: 's1', name: 'unsloth/Flash-Next-GGUF · Q8_0', size: '9.1 GB', fit: 'Fits GPU0' },
-  { id: 's2', name: 'unsloth/Qwen3.8-27B-GGUF · Q8_0', size: '28.7 GB', fit: 'Fits GPU0+GPU1' },
-  { id: 's3', name: 'Ornith-122B-GGUF · Q4_K_M', size: '71 GB', fit: 'Spills to RAM' },
-];
-
-export const AUTOTUNE_STEPS = [
-  { id: 't1', label: 'Read GGUF header and hardware baseline', state: 'done' as const },
-  { id: 't2', label: 'Plan placements (1× vs 2× B50, KV on GPU then RAM)', state: 'done' as const },
-  { id: 't3', label: 'Benchmark top 3 candidates at a 48K prompt', state: 'running' as const },
-  { id: 't4', label: 'Quality gate (perplexity, smoke tests)', state: 'pending' as const },
-  { id: 't5', label: 'Seal winner into router presets', state: 'pending' as const },
-];
-
-export const MACHINES = [
-  {
-    id: 'ms02', name: 'MS02', detail: '2× Intel Arc Pro B50 · 64 GB RAM',
-    gpus: [
-      { id: 'GPU0', used: 13.1, total: 16 },
-      { id: 'GPU1', used: 11.4, total: 16 },
-    ],
-    parts: { chat: 'Qwen3.8 27B', embedding: 'Embedding small', reranker: 'none', decision: 'Flash-Next' },
-  },
-];
-
-// 7 rows (days) × 20 weeks of request counts for the usage heatmap.
-export const USAGE_GRID: number[][] = Array.from({ length: 7 }, (_, d) =>
-  Array.from({ length: 20 }, (_, w) => ((d * 7 + w * 13) % 11) % 5),
-);
-
-export const USAGE_STATS = [
-  { label: 'Messages', value: '4,812' },
-  { label: 'Tokens out', value: '6.1 M' },
-  { label: 'Active days', value: '93' },
-  { label: 'Longest streak', value: '21 days' },
-  { label: 'Agent runs', value: '318' },
-  { label: 'Avg tok/s', value: '41.2' },
-  { label: 'Top model', value: 'Qwen3.8 27B' },
-  { label: 'Local share', value: '88%' },
-];
 
 // ── Agents hub (2026-11-28): the always-on proactive agent's feed, tasks, outputs and access. ──
 
@@ -232,13 +140,13 @@ export const FEED: FeedItem[] = [
   {
     id: 'f1', kind: 'briefing', channel: 'server-management', when: '07:00', title: 'Morning briefing',
     points: [
-      'Overnight soak on MS02 held 41 tok/s at a 48K prompt; no errors in 6 h.',
-      'Appdata backup on DaServer finished at 04:31, 212 GB, verified.',
+      'Overnight soak on MODELHOST held 41 tok/s at a 48K prompt; no errors in 6 h.',
+      'Appdata backup on Apphost finished at 04:31, 212 GB, verified.',
       'Two emails need a reply today; one invoice is due Friday.',
       'Chemistry problem set 7 is due Monday 09:00.',
     ],
     links: [
-      { id: 't1', title: 'Soak test Qwen3.8 27B at 128K', state: 'running' },
+      { id: 't1', title: 'Soak test Chat 27B at 128K', state: 'running' },
       { id: 't3', title: 'Reply to the hosting renewal email', state: 'needs-input' },
     ],
   },
@@ -253,7 +161,7 @@ export const FEED: FeedItem[] = [
   },
   {
     id: 'f4', kind: 'update', channel: 'server-management', when: '08:05', title: 'Backup check passed',
-    body: 'Spot-restored 3 random files from last night’s DaServer backup; hashes match.',
+    body: 'Spot-restored 3 random files from last night’s Apphost backup; hashes match.',
     links: [{ id: 't5', title: 'Weekly backup restore drill', state: 'done' }],
   },
   {
@@ -281,7 +189,7 @@ export const AWAY = {
     { id: 'needs', label: 'need you', value: 4 },
   ],
   lines: [
-    'Overnight soak on MS02 finished clean; the report is in Outputs.',
+    'Overnight soak on MODELHOST finished clean; the report is in Outputs.',
     'Backup drill passed; nothing to do.',
     'Researcher wants to edit one vault note and needs a sign-in on the course site.',
   ],
@@ -300,7 +208,7 @@ export const RUN_FLOW: { id: string; label: string; detail: string; state: FlowS
 /** Live tool log for the selected run (Operator Console middle pane). */
 export const TOOL_LOG = [
   { id: 'l1', at: '08:28:02', tool: 'vault.read', arg: 'pages/kv-offload.md', ok: true },
-  { id: 'l2', at: '08:28:04', tool: 'vault.read', arg: 'pages/MS02.md', ok: true },
+  { id: 'l2', at: '08:28:04', tool: 'vault.read', arg: 'pages/MODELHOST.md', ok: true },
   { id: 'l3', at: '08:28:31', tool: 'web.search', arg: '"llama.cpp --fit"', ok: true },
   { id: 'l4', at: '08:29:10', tool: 'vault.diff', arg: 'pages/kv-offload.md (+2 −1)', ok: true },
   { id: 'l5', at: '08:29:12', tool: 'approval.request', arg: 'edit kv-offload.md', ok: false },
@@ -309,7 +217,7 @@ export const TOOL_LOG = [
 /** The agents' shared workspace (Operator Console right pane): folders of files with previews. */
 export interface WorkspaceFile { path: string; kind: 'md' | 'sh' | 'json' | 'log'; size: string; preview: string }
 export const WORKSPACE: WorkspaceFile[] = [
-  { path: 'HomeLab/pages/weekly-2026-48.md', kind: 'md', size: '1.3 KB', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for Flash-Next\n- Backup drill passed' },
+  { path: 'HomeLab/pages/weekly-2026-48.md', kind: 'md', size: '1.3 KB', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for the fast model\n- Backup drill passed' },
   { path: 'HomeLab/pages/kv-offload.md', kind: 'md', size: '0.6 KB', preview: VAULT[0].body },
   { path: 'HomeLab/scripts/restore-drill.sh', kind: 'sh', size: '0.4 KB', preview: '#!/usr/bin/env bash\nset -euo pipefail\n# pick 3 random files and verify hashes' },
   { path: 'runs/r1/plan.json', kind: 'json', size: '0.2 KB', preview: '{\n  "steps": ["read", "search", "draft", "approve", "write"]\n}' },
@@ -320,10 +228,12 @@ export const WORKSPACE: WorkspaceFile[] = [
 export interface AgentTask {
   id: string; title: string; channel: string; state: TaskState; elapsed: string;
   bucket: 'today' | 'earlier' | 'needs-you' | 'active' | 'finished'; archived?: boolean;
+  /** Why a queued run waits (live runs only). */
+  reason?: 'busy' | 'no-model';
 }
 
 export const TASKS: AgentTask[] = [
-  { id: 't1', title: 'Soak test Qwen3.8 27B at 128K', channel: 'server-management', state: 'running', elapsed: '2h 14m', bucket: 'today' },
+  { id: 't1', title: 'Soak test Chat 27B at 128K', channel: 'server-management', state: 'running', elapsed: '2h 14m', bucket: 'today' },
   { id: 't2', title: 'Summarise this week in HomeLab', channel: 'server-management', state: 'running', elapsed: '3m 12s', bucket: 'today' },
   { id: 't3', title: 'Reply to the hosting renewal email', channel: 'small-business', state: 'needs-input', elapsed: '41m', bucket: 'today' },
   { id: 't4', title: 'Chemistry problem set 7 study plan', channel: 'school', state: 'queued', elapsed: 'queued', bucket: 'today' },
@@ -337,8 +247,8 @@ export type OutputKind = 'page' | 'design' | 'report' | 'script';
 export interface AgentOutput { id: string; kind: OutputKind; title: string; agent: string; when: string; channel: string; preview: string }
 
 export const OUTPUTS: AgentOutput[] = [
-  { id: 'o1', kind: 'report', title: 'MS02 overnight soak report', agent: 'Overseer', when: 'Today 07:00', channel: 'server-management', preview: '6 h at a 48K prompt · 41.2 tok/s mean · 0 errors · GPU0 71 °C peak' },
-  { id: 'o2', kind: 'page', title: 'weekly-2026-48.md', agent: 'Researcher', when: 'Today 06:40', channel: 'server-management', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for Flash-Next' },
+  { id: 'o1', kind: 'report', title: 'MODELHOST overnight soak report', agent: 'Overseer', when: 'Today 07:00', channel: 'server-management', preview: '6 h at a 48K prompt · 41.2 tok/s mean · 0 errors · GPU0 71 °C peak' },
+  { id: 'o2', kind: 'page', title: 'weekly-2026-48.md', agent: 'Researcher', when: 'Today 06:40', channel: 'server-management', preview: '# Week 48\n- KV offload notes updated\n- Router presets sealed for the fast model' },
   { id: 'o3', kind: 'script', title: 'restore-drill.sh', agent: 'Overseer', when: 'Yesterday', channel: 'server-management', preview: '#!/usr/bin/env bash\nset -euo pipefail\n# pick 3 random files and verify hashes' },
   { id: 'o4', kind: 'design', title: 'Invoice template, v2', agent: 'Researcher', when: 'Tue', channel: 'small-business', preview: 'One-page A4 layout · logo top-left · totals right-aligned' },
   { id: 'o5', kind: 'report', title: 'Problem set 7 study plan', agent: 'Researcher', when: 'Today 08:24', channel: 'school', preview: 'Session 1: stoichiometry · Session 2: equilibria · Session 3: review' },
@@ -358,8 +268,8 @@ export const ACCESS: AccessGroup[] = [
   { id: 'calendar', title: 'Calendar', icon: 'calendar', items: [{ id: 'caldav', name: 'Personal calendar', scope: 'Read events; propose new ones', on: true }] },
   {
     id: 'server', title: 'Server / SSH', icon: 'server', items: [
-      { id: 'ms02', name: 'MS02', scope: 'Inference host · read logs, restart Noevia services', on: true },
-      { id: 'daserver', name: 'DaServer', scope: 'Production · read only; restarts need approval', on: true },
+      { id: 'modelhost', name: 'MODELHOST', scope: 'Inference host · read logs, restart Noevia services', on: true },
+      { id: 'apphost', name: 'Apphost', scope: 'Production · read only; restarts need approval', on: true },
     ],
   },
   {

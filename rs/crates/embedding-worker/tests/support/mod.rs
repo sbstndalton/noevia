@@ -104,34 +104,12 @@ where
     let task = tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut bytes = vec![];
-            let mut buf = [0; 8192];
             // Serial request handling makes synthetic ownership/fallback transitions deterministic.
-            loop {
-                let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
-                    .await
-                    .unwrap()
-                    .unwrap();
-                if n == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&bytes);
-                if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let size = head
-                        .lines()
-                        .find_map(|l| {
-                            l.to_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|n| n.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if body.len() >= size {
-                        break;
-                    }
-                }
-            }
-            let text = String::from_utf8(bytes).unwrap();
+            // A stray connection that is not an HTTP request (rs#669: another test binary's TLS
+            // client reached a reused port) is dropped; it must not end the fixture server.
+            let Some(text) = read_request(&mut stream).await else {
+                continue;
+            };
             let path = text
                 .lines()
                 .next()
@@ -146,6 +124,40 @@ where
         }
     });
     Server { base, task }
+}
+/// One HTTP request (head and Content-Length body) as text, or `None` for a connection that is not
+/// one: not starting with a method token, not UTF-8, idle for 5 s, or failing to read.
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut bytes = vec![];
+    let mut buf = [0; 8192];
+    loop {
+        let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        if !bytes.first().is_some_and(u8::is_ascii_uppercase) {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let size = head
+                .lines()
+                .find_map(|l| {
+                    l.to_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|n| n.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            if body.len() >= size {
+                break;
+            }
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 pub fn default_reply(path: &str) -> (u16, String) {
     if path == "/internal/embedding-worker-owner/source-changed" {

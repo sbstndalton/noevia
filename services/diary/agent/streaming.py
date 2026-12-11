@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 
 from .deadline import ExchangeTimeout
 from .llm import EMPTY_ANSWER_TEXT, LENGTH_CAP_TEXT, EmptyAnswerError, LengthCapError
+from .retrieval import SEARCH_UNAVAILABLE_TEXT, SearchUnavailable
 from .temporal_native import TemporalUnavailable, UNAVAILABLE_TEXT as TEMPORAL_UNAVAILABLE_TEXT
 
 log = logging.getLogger("diary.streaming")
@@ -53,6 +54,8 @@ def exchange_stream(work):
         except TemporalUnavailable:
             emit({"type": "error", "code": "contextUnavailable", "saved": False,
                   "text": TEMPORAL_UNAVAILABLE_TEXT})
+        except SearchUnavailable:
+            emit({"type": "error", "code": "contextUnavailable", "saved": False, "text": SEARCH_UNAVAILABLE_TEXT})
         except ExchangeTimeout as exc:
             log.error("Diary exchange failed: %s", describe_failure(exc))
             if exc.nothing_saved:

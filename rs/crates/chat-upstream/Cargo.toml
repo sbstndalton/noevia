@@ -1,7 +1,7 @@
 [package]
 name = "chat-upstream"
 version = "0.1.0"
-description = "The provider call path of a native chat turn (noevia-core chat.cjs's upstream address, provider headers, the member-origin check, ssrf.cjs endpointApproved) plus the turn-bound call binding, its per-request re-checks and the response envelope; a leaf crate nothing calls yet"
+description = "The provider call path of a native chat turn (noevia-core chat.cjs's upstream address, provider headers, the member-origin check, ssrf.cjs endpointApproved) plus the turn-bound call binding, its per-request re-checks and the response envelope; noevia-server chat_provider.rs runs it for a plain provider row's turn behind NOEVIA_RUST_CHAT_PROVIDERS"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -21,6 +21,9 @@ url = "2"
 # The binding's MAC and the key fingerprint. MIT OR Apache-2.0; both already in Cargo.lock.
 hmac = "0.12"
 sha2 = "0.10"
+# The row key as `Rows::key` hands it out is wiped on drop (noevia#2996 review R5). Same pin as
+# every other crate here; already in Cargo.lock.
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 proptest = "1"

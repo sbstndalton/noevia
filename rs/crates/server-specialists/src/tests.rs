@@ -234,11 +234,16 @@ fn page_put_revision_rule() {
         }) => assert_eq!(v, next.page.version),
         other => panic!("{other:?}"),
     }
-    // A version for a page that does not exist is 404, not a create.
+    // A version for a page that does not exist (deleted elsewhere, #2454) is stale, not a create.
+    let gone = new_id();
     assert!(matches!(
-        s.put_page(&sp, &new_id(), put("x", Some("abc")), SAVED_BY_YOU),
-        Err(Error::NotFound)
+        s.put_page(&sp, &gone, put("x", Some("abc")), SAVED_BY_YOU),
+        Err(Error::Stale {
+            revision: None,
+            version: None
+        })
     ));
+    assert!(matches!(s.get_page(&sp, &gone), Err(Error::NotFound)));
 }
 
 #[test]
@@ -305,21 +310,53 @@ fn search_is_case_folded_over_title_and_content_and_bounded() {
         .unwrap();
     s.create_page(&sp, "Third", "quick again", SAVED_BY_YOU)
         .unwrap();
-    let hit = |q: &str| s.list_pages(&sp, Some(q), None, 0).unwrap();
+    let hit = |q: &str| s.list_pages(&sp, Some(q), None, 0, None).unwrap();
     assert_eq!(hit("ALPHA").pages.len(), 1);
     assert_eq!(hit("quick").pages.len(), 2);
     assert_eq!(hit("nomatch").pages.len(), 0);
-    let all = s.list_pages(&sp, None, None, 0).unwrap();
+    let all = s.list_pages(&sp, None, None, 0, None).unwrap();
     assert_eq!((all.pages.len(), all.total, all.truncated), (3, 3, false));
-    let two = s.list_pages(&sp, Some("quick"), Some(1), 0).unwrap();
+    let two = s.list_pages(&sp, Some("quick"), Some(1), 0, None).unwrap();
     assert_eq!((two.pages.len(), two.truncated), (1, true));
-    let exact = s.list_pages(&sp, Some("quick"), Some(2), 0).unwrap();
+    let exact = s.list_pages(&sp, Some("quick"), Some(2), 0, None).unwrap();
     assert_eq!((exact.pages.len(), exact.truncated), (2, false));
-    let rest = s.list_pages(&sp, Some("quick"), Some(1), 1).unwrap();
+    let rest = s.list_pages(&sp, Some("quick"), Some(1), 1, None).unwrap();
     assert_eq!((rest.pages.len(), rest.truncated), (1, false));
-    assert!(s.list_pages(&sp, None, Some(101), 0).is_err());
-    assert!(s.list_pages(&sp, None, Some(0), 0).is_err());
-    assert!(s.list_pages(&sp, Some(&"q".repeat(201)), None, 0).is_err());
+    assert!(s.list_pages(&sp, None, Some(101), 0, None).is_err());
+    assert!(s.list_pages(&sp, None, Some(0), 0, None).is_err());
+    assert!(s
+        .list_pages(&sp, Some(&"q".repeat(201)), None, 0, None)
+        .is_err());
+}
+
+#[test]
+fn editing_a_page_deleted_elsewhere_is_stale_not_missing() {
+    // sbstndalton/noevia#2454: a PUT based on a version of a page another tab deleted is the
+    // edit-conflict answer (409 stale_revision, so the editor keeps its draft), not 404.
+    let (_t, s) = store();
+    let sp = space(&s, "QA");
+    let w = s.create_page(&sp, "p", "x", SAVED_BY_YOU).unwrap();
+    s.delete_page(&sp, &w.page.id).unwrap();
+    let e = s
+        .put_page(
+            &sp,
+            &w.page.id,
+            put("edited", Some(&w.page.version)),
+            SAVED_BY_YOU,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            Error::Stale {
+                revision: None,
+                version: None
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.code(), "stale_revision");
+    assert!(matches!(s.get_page(&sp, &w.page.id), Err(Error::NotFound)));
 }
 
 #[test]
@@ -340,8 +377,80 @@ fn search_stops_at_the_read_budget() {
         });
     }
     s.write(&s.space_dir(&sp), "index.json", &index).unwrap();
-    let r = s.list_pages(&sp, Some("zzz"), None, 0).unwrap();
+    let r = s.list_pages(&sp, Some("zzz"), None, 0, None).unwrap();
     assert!(r.truncated && r.pages.is_empty());
+}
+
+#[test]
+fn a_search_past_its_read_budget_goes_on_from_its_cursor() {
+    // sbstndalton/noevia#2453: a match only in an older page was unreachable once the newer pages
+    // spent the budget; the cursor goes on from the last row a request looked at.
+    let (_t, s) = store();
+    let sp = space(&s, "QA");
+    let ids: Vec<String> = ["first", "second", "the needle"]
+        .iter()
+        .enumerate()
+        .map(|(i, content)| {
+            s.create_page(&sp, &format!("p{i}"), content, SAVED_BY_YOU)
+                .unwrap()
+                .page
+                .id
+        })
+        .collect();
+    let mut index = s.page_index(&sp).unwrap();
+    for (age, row) in index.pages.iter_mut().enumerate() {
+        // 20 MiB each by the index, so one request reads at most one of them; p0 is the newest.
+        row.bytes = 20 * 1024 * 1024;
+        row.updated_at = 10 - i64::try_from(age).unwrap();
+    }
+    s.write(&s.space_dir(&sp), "index.json", &index).unwrap();
+    let first = s.list_pages(&sp, Some("needle"), None, 0, None).unwrap();
+    assert!(first.truncated && first.pages.is_empty());
+    let second = s
+        .list_pages(&sp, Some("needle"), None, 0, first.cursor.as_deref())
+        .unwrap();
+    assert!(second.truncated && second.pages.is_empty());
+    assert_ne!(second.cursor, first.cursor);
+    let third = s
+        .list_pages(&sp, Some("needle"), None, 0, second.cursor.as_deref())
+        .unwrap();
+    assert_eq!(third.pages.len(), 1);
+    assert_eq!(third.pages[0].id, ids[2]);
+    assert!(!third.truncated && third.cursor.is_none());
+    assert_eq!(third.total, 3);
+
+    // A list cut at its limit goes on the same way, newest first, with nothing seen twice.
+    let one = s.list_pages(&sp, None, Some(1), 0, None).unwrap();
+    assert_eq!(
+        (one.pages[0].id.as_str(), one.truncated),
+        (ids[0].as_str(), true)
+    );
+    let two = s
+        .list_pages(&sp, None, Some(1), 0, one.cursor.as_deref())
+        .unwrap();
+    assert_eq!(two.pages[0].id, ids[1]);
+    let rest = s
+        .list_pages(&sp, None, Some(5), 0, two.cursor.as_deref())
+        .unwrap();
+    assert_eq!(rest.pages.len(), 1);
+    assert_eq!(rest.pages[0].id, ids[2]);
+    assert!(rest.cursor.is_none());
+
+    for bad in [
+        "",
+        "x",
+        "10",
+        "10.not-an-id",
+        "x.00000000-0000-0000-0000-000000000000",
+    ] {
+        assert!(
+            matches!(
+                s.list_pages(&sp, None, None, 0, Some(bad)),
+                Err(Error::Invalid(_))
+            ),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -407,7 +516,7 @@ fn malformed_ids_never_reach_the_disk() {
     for bad in ["../x", "a/b", "", "A"] {
         assert!(matches!(s.get_space(bad), Err(Error::NotFound)));
         assert!(matches!(
-            s.list_pages(bad, None, None, 0),
+            s.list_pages(bad, None, None, 0, None),
             Err(Error::NotFound)
         ));
         assert!(matches!(s.get_page(bad, bad), Err(Error::NotFound)));
@@ -490,7 +599,7 @@ fn a_row_left_stale_by_a_crash_is_repaired_by_the_next_write_and_a_missing_file_
         .join(format!("{}.md", w.page.id));
     std::fs::write(&file, "two").unwrap();
     assert_eq!(
-        s.list_pages(&sp, None, None, 0).unwrap().pages[0].version,
+        s.list_pages(&sp, None, None, 0, None).unwrap().pages[0].version,
         version_of("one")
     );
     let mut same = put("two", Some(&version_of("two")));
@@ -498,7 +607,7 @@ fn a_row_left_stale_by_a_crash_is_repaired_by_the_next_write_and_a_missing_file_
     let noop = s.put_page(&sp, &w.page.id, same, SAVED_BY_YOU).unwrap();
     assert!(!noop.changed);
     assert_eq!(
-        s.list_pages(&sp, None, None, 0).unwrap().pages[0].version,
+        s.list_pages(&sp, None, None, 0, None).unwrap().pages[0].version,
         version_of("two")
     );
     // A row without its file: 404 on read and write, and it can still be deleted.
@@ -514,5 +623,50 @@ fn a_row_left_stale_by_a_crash_is_repaired_by_the_next_write_and_a_missing_file_
         Err(Error::NotFound)
     ));
     s.delete_page(&sp, &w.page.id).unwrap();
-    assert!(s.list_pages(&sp, None, None, 0).unwrap().pages.is_empty());
+    assert!(s
+        .list_pages(&sp, None, None, 0, None)
+        .unwrap()
+        .pages
+        .is_empty());
+}
+
+/// noevia-rs#854: a search reads page content after letting go of the account's lock, so a write
+/// to the account is never kept waiting by a search reading up to its budget. A page file that is
+/// a pipe holds the search mid-read for as long as the test likes.
+#[cfg(unix)]
+#[test]
+fn a_search_reads_pages_without_holding_the_account_lock() {
+    use std::io::Write as _;
+    let (_t, s) = store();
+    let sp = space(&s, "Notes");
+    let slow = s
+        .create_page(&sp, "slow", "placeholder", SAVED_BY_YOU)
+        .unwrap()
+        .page;
+    let file = s.space_dir(&sp).join(format!("{}.md", slow.id));
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let searcher = {
+        let (s, sp) = (s.clone(), sp.clone());
+        std::thread::spawn(move || s.list_pages(&sp, Some("needle"), None, 0, None))
+    };
+    // Opening the pipe to write waits until the search has opened it to read: it is reading now.
+    let mut pipe = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    let started = std::time::Instant::now();
+    let meanwhile = s.create_page(&sp, "meanwhile", "written during the search", SAVED_BY_YOU);
+    let waited = started.elapsed();
+    pipe.write_all(b"the needle is here").unwrap();
+    drop(pipe);
+    let found = searcher.join().unwrap().unwrap();
+    assert!(meanwhile.is_ok(), "a write during a search: {meanwhile:?}");
+    assert!(
+        waited < LOCK_WAIT / 2,
+        "the write waited {waited:?} for the search"
+    );
+    let ids: Vec<&str> = found.pages.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, [slow.id.as_str()]);
 }

@@ -101,8 +101,30 @@ fn replace(dir: &rustix::fd::OwnedFd, text: &str) -> Result<(), ()> {
     })();
     if done.is_err() {
         let _ = unlinkat(dir, tmp.as_str(), AtFlags::empty());
+    } else {
+        sync_dir(dir);
     }
     done
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`sync_dir`] ran on this thread (tests only).
+    static DIR_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Best effort (#2999): the rename is made durable by fsyncing the account's directory. Some
+/// filesystems refuse a directory fsync; the write has already landed, so a failure is logged and
+/// never fails the record.
+fn sync_dir(dir: &rustix::fd::OwnedFd) {
+    #[cfg(test)]
+    DIR_SYNCS.with(|c| c.set(c.get() + 1));
+    if let Err(e) = rustix::fs::fsync(dir) {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!("[usage] could not fsync the account directory after a record (the record itself landed): {e}");
+        }
+    }
 }
 
 /// Makes one record for `user` (blocking).
@@ -153,6 +175,29 @@ mod tests {
 
     fn usage() -> JValue {
         js_json::wtf16::parse(r#"{"promptTokens":3,"completionTokens":2}"#).unwrap()
+    }
+
+    /// #2999: a record is made durable by fsyncing the account's directory after the rename.
+    #[test]
+    fn a_record_fsyncs_the_account_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("users").join(USER);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = JValue::Str("qa-model".into());
+        let u = usage();
+        DIR_SYNCS.with(|c| c.set(0));
+        assert_eq!(
+            record(
+                d.path(),
+                USER,
+                Record::Reply {
+                    model: &model,
+                    usage: &u
+                }
+            ),
+            Recorded::Written
+        );
+        assert_eq!(DIR_SYNCS.with(std::cell::Cell::get), 1);
     }
 
     #[test]

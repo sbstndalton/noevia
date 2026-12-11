@@ -25,10 +25,12 @@ pub enum Feature {
     Kiwix,
     ChatgptOAuth,
     NativeClientAuth,
+    SteerQueue,
+    EngineView,
 }
 
 impl Feature {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::StepSupervision,
         Self::SystemOneRouting,
         Self::ToolGate,
@@ -52,6 +54,8 @@ impl Feature {
         Self::Kiwix,
         Self::ChatgptOAuth,
         Self::NativeClientAuth,
+        Self::SteerQueue,
+        Self::EngineView,
     ];
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -79,6 +83,8 @@ impl Feature {
             "kiwix" => Some(Self::Kiwix),
             "chatgptOAuth" => Some(Self::ChatgptOAuth),
             "nativeClientAuth" => Some(Self::NativeClientAuth),
+            "steerQueue" => Some(Self::SteerQueue),
+            "engineView" => Some(Self::EngineView),
             _ => None,
         }
     }
@@ -305,8 +311,8 @@ pub const fn spec(feature: Feature) -> Spec {
             experimental: true,
             restart: false,
             legacy: None,
-            label: "Brain context",
-            description: "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+            label: "Brain (Logseq graph)",
+            description: "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
             availability: AvailabilityKind::Static,
         },
         Feature::ProvenancePolicy => Spec {
@@ -368,6 +374,30 @@ pub const fn spec(feature: Feature) -> Spec {
             label: "Native app sign-in",
             description: "Let a native app (such as the macOS client) sign in by showing a short code that you approve in this browser. Each device gets its own token, listed with a Revoke button under Security and login. A device acts as you for chats, projects and the Diary, but never for administration or security settings. Turning this off signs every device out for good: their tokens are deleted and each device must be approved again.",
             availability: AvailabilityKind::TrustProxy,
+        },
+        Feature::SteerQueue => Spec {
+            name: "steerQueue",
+            env: "NOEVIA_FEATURE_STEER_QUEUE",
+            setting: "feature:steerQueue",
+            default: false,
+            experimental: false,
+            restart: false,
+            legacy: None,
+            label: "Steer and queue",
+            description: "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+            availability: AvailabilityKind::Static,
+        },
+        Feature::EngineView => Spec {
+            name: "engineView",
+            env: "NOEVIA_FEATURE_ENGINE_VIEW",
+            setting: "feature:engineView",
+            default: false,
+            experimental: false,
+            restart: false,
+            legacy: None,
+            label: "Engine Live",
+            description: "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+            availability: AvailabilityKind::Static,
         },
     }
 }

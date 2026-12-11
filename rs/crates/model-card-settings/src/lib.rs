@@ -5,7 +5,7 @@
 //! chat template switches thinking, the native and extended context, whether the checkpoint
 //! carries an MTP / next-n head, and the engine flags a quant repo's notes give. This crate is
 //! the pure part of that: bytes in, typed [`CardSettings`] out. It does no network or file IO;
-//! the fetch at a pinned revision lives in the server (`model_maint/evidence_live.rs`).
+//! the fetch at a pinned revision is the model manager's (`bins/noevia-model-manager/src/card.rs`).
 //!
 //! Sources, each optional ([`Inputs`]): the card README (YAML front matter + body),
 //! `generation_config.json`, `config.json`, `tokenizer_config.json`, a `chat_template.jinja`, and
@@ -42,8 +42,11 @@
 mod body;
 mod flags;
 mod frontmatter;
+mod shape;
 mod structured;
 mod template;
+
+pub use shape::{base_model, model_shape, ModelShape};
 
 use serde::Serialize;
 use std::collections::BTreeMap;

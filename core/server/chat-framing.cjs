@@ -55,8 +55,9 @@ const SETTINGS_KEY = 'framing:roles';
 const MAX_SETTINGS_CHARS = 65536;
 const SETTINGS_OWNED_REFUSAL = Object.freeze({ error: 'Framing settings are owned by the Rust front.', code: 'RUST_FRAMING_SETTINGS_OWNED' });
 const ROLE_RE = /^[A-Za-z0-9._:/@+-]{0,200}$/;
-// #742: how many characters of linked chats' brain summaries one answer may get (features.brainContext).
-// The upgrade knob for bigger hardware: raise it, nothing else is hard-wired.
+// #742: how many characters of linked chats' brain summaries one answer could get. The brains were removed
+// with the Logseq chat graph (noevia#3488), so this value does nothing now; it is kept (inert) so the settings
+// row and the front's copy of this API stay compatible.
 const BRAIN_CONTEXT_CHARS = Object.freeze({ default: 2000, min: 0, max: 200000 });
 const brainChars = (v) => (Number.isInteger(v) && v >= BRAIN_CONTEXT_CHARS.min && v <= BRAIN_CONTEXT_CHARS.max ? v : BRAIN_CONTEXT_CHARS.default);
 /** framingRouterModel / framingReasonerModel: model ids, any provider, empty = default.

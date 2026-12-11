@@ -72,7 +72,7 @@ fn world_with(native: bool, dav: server_account::DavEnv) -> World {
         source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ContextSource, Control,
         Controller, FeatureRuntime, Registration, Snapshot,
     };
-    let mut env = [None; 23];
+    let mut env = [None; 25];
     let native_index = server_features::Feature::ALL
         .iter()
         .position(|f| *f == server_features::Feature::NativeClientAuth)
@@ -132,6 +132,10 @@ struct Browser {
     session: Option<String>,
     csrf: Option<String>,
     ip: String,
+    /// Send no Origin header (a native client, or a browser whose Origin was lost).
+    no_origin: bool,
+    /// The `Sec-Fetch-Site` header, as a browser sends it.
+    fetch_site: Option<String>,
 }
 
 impl Browser {
@@ -164,8 +168,9 @@ fn call(
         creds: Creds {
             cookie: (!cookie.is_empty()).then(|| cookie.join("; ")),
             authorization: None,
-            origin: Some(ORIGIN.into()),
+            origin: (!b.no_origin).then(|| ORIGIN.into()),
             csrf: b.csrf.clone(),
+            sec_fetch_site: b.fetch_site.clone(),
             method: method.into(),
         },
         user_agent: "synthetic-test".into(),
@@ -393,6 +398,217 @@ fn profile_lists_only_sessions_that_can_still_sign_in() {
         ),
         1
     );
+}
+
+// noevia-web#231: a sign-in sweeps the account's dead sessions and keeps at most
+// `MAX_SESSIONS_PER_ACCOUNT` of them (the one it opens included).
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn add_user(w: &World, id: &str) {
+    w.node
+        .execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,?1,'member','synthetic',?2,?3,?3)",
+            (id, format!("wa-{id}"), T0),
+        )
+        .unwrap();
+}
+
+fn add_session(w: &World, hash: &str, user: &str, created: i64, seen: i64, expires: i64) {
+    w.node
+        .execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,'csrf',?3,?4,?5,'Synthetic Browser','127.0.0.1')",
+            (hash, user, created, seen, expires),
+        )
+        .unwrap();
+}
+
+fn session_exists(w: &World, hash: &str) -> bool {
+    w.node
+        .query_row(
+            "SELECT count(*) FROM sessions WHERE id_hash=?1",
+            [hash],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        == 1
+}
+
+fn password_sign_in(w: &World, ip: &str, now: i64) -> Browser {
+    let mut b = Browser::new(ip);
+    let body = format!(r#"{{"username":"owner","password":"{PASSWORD}"}}"#);
+    let (s, _, r) = call(w, &mut b, "POST", "/api/auth/login/password", &body, now);
+    assert_eq!(s, 200, "{}", r.body);
+    b
+}
+
+#[test]
+fn a_sign_in_keeps_the_newest_fifty_sessions_of_that_account_only() {
+    let w = world(false);
+    let mut owner = Browser::new("198.51.100.7");
+    let id = setup(&w, &mut owner);
+    let first = server_auth::js::digest(owner.session.as_deref().unwrap());
+    // 306 more live sessions (307 in all, as on the QA account), each used a second before the last.
+    for i in 0..306_i64 {
+        let seen = T0 - 1_000 - i * 1_000;
+        add_session(
+            &w,
+            &format!("auto-{i}"),
+            &id,
+            seen - 1_000,
+            seen,
+            T0 + 20 * DAY_MS,
+        );
+    }
+    // Another account: sixty live sessions and a dead one. None may change.
+    add_user(&w, "other-231");
+    for i in 0..60_i64 {
+        add_session(
+            &w,
+            &format!("other-live-{i}"),
+            "other-231",
+            T0 - 2 * DAY_MS,
+            T0 - 2 * DAY_MS - i,
+            T0 + 20 * DAY_MS,
+        );
+    }
+    add_session(
+        &w,
+        "other-dead",
+        "other-231",
+        T0 - 40 * DAY_MS,
+        T0 - 40 * DAY_MS,
+        T0 - 10 * DAY_MS,
+    );
+    let mine = format!("SELECT count(*) FROM sessions WHERE user_id='{id}'");
+    assert_eq!(count(&w, &mine), 307);
+
+    let b = password_sign_in(&w, "198.51.100.8", T0 + 5_000);
+    let new = server_auth::js::digest(b.session.as_deref().unwrap());
+
+    assert_eq!(count(&w, &mine), 50, "the account is held to fifty");
+    assert!(session_exists(&w, &new), "the new session stays");
+    assert!(
+        session_exists(&w, &first),
+        "the newest of the old sessions stays"
+    );
+    for i in 0..48 {
+        assert!(
+            session_exists(&w, &format!("auto-{i}")),
+            "auto-{i} is among the newest"
+        );
+    }
+    for i in [48, 49, 100, 305] {
+        assert!(
+            !session_exists(&w, &format!("auto-{i}")),
+            "auto-{i} is among the least recently used"
+        );
+    }
+    assert_eq!(
+        count(
+            &w,
+            "SELECT count(*) FROM sessions WHERE user_id='other-231'"
+        ),
+        61,
+        "another account's sessions are untouched, dead or alive"
+    );
+}
+
+#[test]
+fn the_session_a_sign_in_opens_is_never_dropped_even_when_it_is_the_oldest() {
+    let w = world(false);
+    let mut owner = Browser::new("198.51.100.7");
+    let id = setup(&w, &mut owner);
+    // Sixty sessions whose last use is later than the clock the sign-in runs at.
+    for i in 0..60_i64 {
+        let seen = T0 + DAY_MS + i * 1_000;
+        add_session(&w, &format!("later-{i}"), &id, T0, seen, T0 + 20 * DAY_MS);
+    }
+    let b = password_sign_in(&w, "198.51.100.8", T0 + 1);
+    let new = server_auth::js::digest(b.session.as_deref().unwrap());
+    assert!(session_exists(&w, &new), "the new session is kept");
+    assert_eq!(
+        count(
+            &w,
+            &format!("SELECT count(*) FROM sessions WHERE user_id='{id}'")
+        ),
+        50
+    );
+    // The 49 most recently used of the rest stay; the least recently used go.
+    assert!(session_exists(&w, "later-59"));
+    assert!(session_exists(&w, "later-11"));
+    assert!(!session_exists(&w, "later-10"));
+    assert!(!session_exists(&w, "later-0"));
+}
+
+#[test]
+fn idle_sessions_are_refused_and_swept_while_a_recently_used_one_signs_in() {
+    let w = world(false);
+    let mut owner = Browser::new("198.51.100.7");
+    let id = setup(&w, &mut owner);
+    // Used six days ago: inside the idle limit (seven days). Used eight days ago: outside it.
+    for (raw, seen) in [("raw-six", T0 - 6 * DAY_MS), ("raw-eight", T0 - 8 * DAY_MS)] {
+        add_session(
+            &w,
+            &server_auth::js::digest(raw),
+            &id,
+            seen - DAY_MS,
+            seen,
+            T0 + 20 * DAY_MS,
+        );
+    }
+    let mut six = Browser {
+        session: Some("raw-six".into()),
+        csrf: None,
+        ip: "198.51.100.9".into(),
+        ..Browser::default()
+    };
+    let mut eight = Browser {
+        session: Some("raw-eight".into()),
+        csrf: None,
+        ip: "198.51.100.9".into(),
+        ..Browser::default()
+    };
+    assert_eq!(
+        call(&w, &mut six, "GET", "/api/auth/session", "", T0).0,
+        200
+    );
+    assert_eq!(
+        call(&w, &mut eight, "GET", "/api/auth/session", "", T0).0,
+        401
+    );
+    // The next sign-in sweeps the idle row and leaves the one still in use.
+    password_sign_in(&w, "198.51.100.8", T0 + 10);
+    assert!(!session_exists(&w, &server_auth::js::digest("raw-eight")));
+    assert!(session_exists(&w, &server_auth::js::digest("raw-six")));
+    assert_eq!(
+        call(&w, &mut six, "GET", "/api/auth/session", "", T0 + 20).0,
+        200
+    );
+}
+
+#[test]
+fn the_sessions_list_marks_the_requesting_session_as_current() {
+    let w = world(false);
+    let mut a = Browser::new("198.51.100.7");
+    setup(&w, &mut a);
+    let mut b = password_sign_in(&w, "198.51.100.8", T0 + 100);
+    let a_id = server_auth::js::digest(a.session.as_deref().unwrap());
+    let b_id = server_auth::js::digest(b.session.as_deref().unwrap());
+    for (who, mine, other) in [(&mut a, &a_id, &b_id), (&mut b, &b_id, &a_id)] {
+        let (s, v, _) = call(&w, who, "GET", "/api/profile", "", T0 + 200);
+        assert_eq!(s, 200);
+        let list = v["sessions"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        for entry in list {
+            let id = entry["id"].as_str().unwrap();
+            if id == mine {
+                assert_eq!(entry["current"], true, "the caller's own entry");
+            } else {
+                assert_eq!(id, other);
+                assert_eq!(entry["current"], false, "the other caller's entry");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1360,6 +1576,97 @@ fn sign_in_with_rp(w: &World, key: &Key, signed_rp: &str, origin: &str, now: i64
 }
 
 #[test]
+fn cookie_writes_without_an_origin_need_a_same_origin_fetch_site() {
+    // noevia-rs#679. A session write whose Origin is missing is refused when Sec-Fetch-Site says it came
+    // from elsewhere, and passes when it says same-origin. A cross-site Origin is refused as before. A
+    // write with neither header (the archived NoeviaKit's password session) is refused too.
+    let w = world(true);
+    let mut owner = Browser::new("10.0.0.1");
+    setup(&w, &mut owner);
+    let write = |b: &Browser, name: &str| {
+        let mut b = b.clone();
+        let body = format!(r#"{{"displayName":"{name}"}}"#);
+        let (s, v, _) = call(&w, &mut b, "PATCH", "/api/profile", &body, T0 + 2);
+        (s, v["error"].clone())
+    };
+    for site in ["cross-site", "same-site", "none"] {
+        let b = Browser {
+            no_origin: true,
+            fetch_site: Some(site.into()),
+            ..owner.clone()
+        };
+        assert_eq!(
+            write(&b, "qa-x"),
+            (403, "invalid CSRF token".into()),
+            "{site}"
+        );
+    }
+    let same = Browser {
+        no_origin: true,
+        fetch_site: Some("same-origin".into()),
+        ..owner.clone()
+    };
+    assert_eq!(write(&same, "qa-same").0, 200);
+    let neither = Browser {
+        no_origin: true,
+        ..owner.clone()
+    };
+    assert_eq!(
+        write(&neither, "qa-neither"),
+        (403, "invalid CSRF token".into()),
+        "neither Origin nor Sec-Fetch-Site"
+    );
+    // The same refusal on an empty Sec-Fetch-Site.
+    let empty_site = Browser {
+        no_origin: true,
+        fetch_site: Some(String::new()),
+        ..owner.clone()
+    };
+    assert_eq!(write(&empty_site, "qa-empty").0, 403);
+    // A same-origin Origin alone passes.
+    assert_eq!(write(&owner, "qa-origin-only").0, 200);
+    let with_origin = Browser {
+        fetch_site: Some("same-origin".into()),
+        ..owner.clone()
+    };
+    assert_eq!(write(&with_origin, "qa-origin").0, 200);
+    // A cross-site Origin is refused whatever Sec-Fetch-Site says.
+    let mut evil = Browser {
+        fetch_site: Some("same-origin".into()),
+        ..owner.clone()
+    };
+    let req = Request {
+        method: "PATCH".into(),
+        path: "/api/profile".into(),
+        creds: Creds {
+            cookie: Some(format!(
+                "cowork_session={}; cowork_csrf={}",
+                evil.session.clone().unwrap(),
+                evil.csrf.clone().unwrap()
+            )),
+            authorization: None,
+            origin: Some("https://evil.example.test".into()),
+            csrf: evil.csrf.take(),
+            sec_fetch_site: evil.fetch_site.take(),
+            method: "PATCH".into(),
+        },
+        user_agent: "synthetic-test".into(),
+        content_type: "application/json".into(),
+        client_ip: "10.0.0.1".into(),
+        body: Body {
+            bytes: br#"{"displayName":"qa-evil"}"#.to_vec(),
+            over: false,
+        },
+    };
+    let Outcome::Reply(r) = w.acct.handle(&req, T0 + 2) else {
+        panic!("passed")
+    };
+    assert_eq!(r.status, 403);
+    let (_, v, _) = call(&w, &mut owner, "GET", "/api/profile", "", T0 + 3);
+    assert_eq!(v["user"]["displayName"], "qa-origin");
+}
+
+#[test]
 fn a_cookie_and_a_device_token_together_are_refused() {
     let w = world(true);
     let mut owner = Browser::new("10.0.0.1");
@@ -1372,6 +1679,7 @@ fn a_cookie_and_a_device_token_together_are_refused() {
             authorization: Some("Bearer nva_synthetic".into()),
             origin: None,
             csrf: None,
+            sec_fetch_site: None,
             method: "GET".into(),
         },
         user_agent: String::new(),
@@ -1713,6 +2021,7 @@ fn a_device_token_is_refused_on_sharing_and_writes_nothing() {
                 authorization: Some(format!("Bearer {token}")),
                 origin: None,
                 csrf: None,
+                sec_fetch_site: None,
                 method: method.into(),
             },
             user_agent: "synthetic-test".into(),
@@ -1790,6 +2099,7 @@ fn framing_preferences_real_device_token_reads_writes_and_respects_disablement()
             authorization: Some(format!("Bearer {token}")),
             origin: None,
             csrf: None,
+            sec_fetch_site: None,
             method: method.into(),
         },
         user_agent: "Synthetic client".into(),

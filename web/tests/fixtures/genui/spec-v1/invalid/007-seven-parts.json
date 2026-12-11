@@ -1,0 +1,146 @@
+{
+  "description": "More than 6 parts in one card.",
+  "spec": {
+    "v": 1,
+    "nodes": [
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      },
+      {
+        "type": "table",
+        "columns": [
+          {
+            "id": "a",
+            "label": "A"
+          },
+          {
+            "id": "b",
+            "label": "B"
+          }
+        ],
+        "rows": [
+          [
+            "1",
+            "2"
+          ]
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "valid": false,
+    "code": "too_many_nodes",
+    "path": "spec.nodes"
+  }
+}

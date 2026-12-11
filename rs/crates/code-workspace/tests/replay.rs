@@ -1187,6 +1187,267 @@ fn a_huge_git_config_is_refused_not_read() {
     stuck_with(&release_n(&ws, 2), ".git/config is not a plain file");
 }
 
+/// Another tenant's repository with one blob the harness must never reach: (its path, the blob).
+/// `packed`: the blob in a pack (with its index) instead of a loose object.
+fn other_tenant(run: &Run, name: &str, packed: bool) -> (std::path::PathBuf, String) {
+    let other = run.base.join(name);
+    fs::create_dir_all(&other).unwrap();
+    shell(&["init", "-q"], &other);
+    fs::write(other.join("secret.txt"), format!("{name}'s secret\n")).unwrap();
+    shell(&["add", "secret.txt"], &other);
+    shell(&["commit", "-q", "-m", "secret"], &other);
+    if packed {
+        shell(&["repack", "-q", "-a", "-d"], &other);
+    }
+    let blob = shell(&["rev-parse", "HEAD:secret.txt"], &other)
+        .trim()
+        .to_string();
+    (other, blob)
+}
+
+/// Whether the source repository holds `sha`.
+fn in_source(run: &Run, sha: &str) -> bool {
+    Command::new("git")
+        .args(["cat-file", "-e", sha])
+        .current_dir(run.at("repos/qa-repo"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// The harness commits a tree naming `blob` by id (it reads it through whatever it planted).
+fn commit_naming(tree: &Path, blob: &str) {
+    shell(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},leak.txt"),
+        ],
+        tree,
+    );
+    shell(&["commit", "-q", "-m", "leak"], tree);
+}
+
+/// sbstndalton/noevia#2540: the release's fetch runs upload-pack as noevia over the clone's object
+/// store, which the harness wrote. Nothing it plants there may make that fetch copy another
+/// repository's object into the source; each case below is refused (the tree kept for inspection)
+/// and the source never gets the object.
+fn object_store_rig(
+    name: &str,
+    packed: bool,
+) -> (Run, Arc<Workspaces>, std::path::PathBuf, String, String) {
+    let mut run = Run::new();
+    let ws = clone_store(&mut run);
+    let (other, blob) = other_tenant(&run, name, packed);
+    assert!(!in_source(&run, &blob));
+    let source_objects = format!("{}/.git/objects", run.at("repos/qa-repo").display());
+    (run, ws, other, blob, source_objects)
+}
+
+/// An alternate naming another repository's objects; the clone's own, untouched, still releases.
+#[test]
+fn a_clone_whose_alternates_name_another_repository_is_not_released() {
+    let (run, ws, other, blob, source_objects) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    let alternates = tree.join(".git/objects/info/alternates");
+    assert_eq!(
+        fs::read_to_string(&alternates).unwrap(),
+        format!("{source_objects}\n"),
+        "the line git clone --shared wrote"
+    );
+    fs::write(
+        &alternates,
+        format!(
+            "{source_objects}\n{}\n",
+            other.join(".git/objects").display()
+        ),
+    )
+    .unwrap();
+    commit_naming(&tree, &blob);
+    stuck_with(
+        &release_n(&ws, 1),
+        ".git/objects/info/alternates names objects",
+    );
+    assert!(tree.exists(), "the tree is kept for inspection");
+    assert!(!in_source(&run, &blob));
+    let tree = claim_n(&ws, &run, 2);
+    fs::write(tree.join("b.txt"), "b\n").unwrap();
+    let done = release_n(&ws, 2);
+    assert_eq!(
+        done.get("status").as_str(),
+        Some("released"),
+        "{}",
+        text(&done)
+    );
+}
+
+/// The source's objects spelled otherwise (relative through `..`, quoted): only the literal line
+/// `git clone --shared` wrote passes, so no directory on the way can be re-pointed later.
+#[test]
+fn an_alternates_line_other_than_the_one_clone_wrote_is_refused() {
+    let (run, ws, _other, _blob, source_objects) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    fs::write(
+        tree.join(".git/objects/info/alternates"),
+        "../../../../repos/qa-repo/.git/objects\n",
+    )
+    .unwrap();
+    assert!(tree
+        .join(".git/objects/../../../../repos/qa-repo/.git/objects")
+        .is_dir());
+    stuck_with(
+        &release_n(&ws, 1),
+        ".git/objects/info/alternates names objects",
+    );
+    let tree = claim_n(&ws, &run, 2);
+    fs::write(
+        tree.join(".git/objects/info/alternates"),
+        format!("\"{source_objects}\"\n"),
+    )
+    .unwrap();
+    stuck_with(
+        &release_n(&ws, 2),
+        ".git/objects/info/alternates names objects",
+    );
+}
+
+/// A hard link to the alternates file: the seal leaves it the harness's to rewrite after the check.
+#[test]
+fn a_hard_linked_alternates_file_is_refused() {
+    let (run, ws, _other, _blob, _) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    fs::hard_link(
+        tree.join(".git/objects/info/alternates"),
+        run.base.join("harness-alternates"),
+    )
+    .unwrap();
+    stuck_with(
+        &release_n(&ws, 1),
+        ".git/objects/info/alternates is a hard link",
+    );
+}
+
+/// Review r2 of #812 (N1): a harness process that opened `alternates` for writing before the seal
+/// keeps that descriptor and rewrites the file after the check. Here it does so when the release
+/// runs `git status` (a `git` wrapper writes through the inherited descriptor), appending the
+/// other repository's objects. The release must fetch with what it checked: the other
+/// repository's object never reaches the source.
+#[test]
+fn a_write_descriptor_held_across_the_release_cannot_change_the_alternates() {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::os::fd::AsRawFd;
+    let mut run = Run::new();
+    let f = fixture();
+    run.step(&steps(&f, "refusals")[0]);
+    let (other, blob) = other_tenant(&run, "other-tenant", false);
+    let source_objects = format!("{}/.git/objects", run.at("repos/qa-repo").display());
+    let other_objects = other.join(".git/objects").display().to_string();
+    let fd_file = run.base.join("held-fd");
+    let script = run.base.join("qa-git");
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap()
+        .stdout;
+    write_script(
+        &script,
+        &format!(
+            "#!/bin/bash\ncase \" $* \" in *\" status \"*) if [ -s '{fd}' ]; then fd=$(cat '{fd}'); printf '%s\\n%s\\n' '{src}' '{other}' >&\"$fd\"; fi;; esac\nexec '{real}' \"$@\"\n",
+            fd = fd_file.display(),
+            src = source_objects,
+            other = other_objects,
+            real = String::from_utf8(real).unwrap().trim()
+        ),
+    );
+    let clock = run.clock.clone();
+    let ws = Arc::new(Workspaces::with(
+        Options {
+            dir: run.at("tenant").to_str().unwrap().to_string(),
+            tree_root: Some(run.at("trees").to_str().unwrap().to_string()),
+            owner: Some(run.me),
+            noevia: Some(run.me),
+            mode: None,
+            epoch: "qa".into(),
+            change_max_buffer: None,
+        },
+        Box::new(move || clock.fetch_add(1, Ordering::SeqCst) as f64),
+        Git {
+            program: script.to_str().unwrap().to_string(),
+            extra_env: vec![
+                ("GIT_AUTHOR_DATE".into(), DATE.into()),
+                ("GIT_COMMITTER_DATE".into(), DATE.into()),
+            ],
+            ..Git::default()
+        },
+        Box::new(chown_tree),
+    ));
+    let tree = claim_n(&ws, &run, 1);
+    let alternates = tree.join(".git/objects/info/alternates");
+    // The harness commits a tree naming the other repository's blob (reading it for that moment),
+    // then puts the line clone wrote back, so the file is what the check expects.
+    fs::write(&alternates, format!("{source_objects}\n{other_objects}\n")).unwrap();
+    commit_naming(&tree, &blob);
+    fs::write(&alternates, format!("{source_objects}\n")).unwrap();
+    // Its descriptor, opened before the seal and inherited by the `git` children (no CLOEXEC).
+    let held = open(&alternates, OFlags::WRONLY, Mode::empty()).unwrap();
+    fs::write(&fd_file, held.as_raw_fd().to_string()).unwrap();
+    let done = release_n(&ws, 1);
+    drop(held);
+    assert!(
+        !in_source(&run, &blob),
+        "the other repository's object was copied: {}",
+        text(&done)
+    );
+}
+
+/// `.git/objects` itself a link to another repository's objects.
+#[test]
+fn a_linked_object_store_is_refused() {
+    let (run, ws, other, _blob, _) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    fs::rename(tree.join(".git/objects"), tree.join("objects-moved")).unwrap();
+    std::os::unix::fs::symlink(other.join(".git/objects"), tree.join(".git/objects")).unwrap();
+    stuck_with(&release_n(&ws, 1), ".git/objects is not a plain directory");
+}
+
+/// A link to another repository's loose object, the alternates untouched.
+#[test]
+fn a_link_to_another_repositorys_loose_object_is_refused() {
+    let (run, ws, other, blob, _) = object_store_rig("other-tenant", false);
+    let tree = claim_n(&ws, &run, 1);
+    let (dir, file) = blob.split_at(2);
+    fs::create_dir_all(tree.join(".git/objects").join(dir)).unwrap();
+    std::os::unix::fs::symlink(
+        other.join(".git/objects").join(dir).join(file),
+        tree.join(".git/objects").join(dir).join(file),
+    )
+    .unwrap();
+    commit_naming(&tree, &blob);
+    stuck_with(&release_n(&ws, 1), "is not a plain file or directory");
+    assert!(!in_source(&run, &blob), "the loose object was copied");
+}
+
+/// Links to another repository's pack and its index, the alternates untouched.
+#[test]
+fn a_link_to_another_repositorys_pack_is_refused() {
+    let (run, ws, other, blob, _) = object_store_rig("packed-tenant", true);
+    let tree = claim_n(&ws, &run, 1);
+    for entry in fs::read_dir(other.join(".git/objects/pack")).unwrap() {
+        let entry = entry.unwrap().path();
+        let name = entry.file_name().unwrap().to_owned();
+        let shown = name.to_string_lossy().into_owned();
+        if shown.ends_with(".pack") || shown.ends_with(".idx") {
+            std::os::unix::fs::symlink(&entry, tree.join(".git/objects/pack").join(&name)).unwrap();
+        }
+    }
+    commit_naming(&tree, &blob);
+    stuck_with(&release_n(&ws, 1), "is not a plain file or directory");
+    assert!(!in_source(&run, &blob), "the packed object was copied");
+}
+
 #[test]
 fn a_partial_clone_cannot_make_noevia_contact_the_remote_it_names() {
     for (n, (key, value)) in [

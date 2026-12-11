@@ -1,0 +1,34 @@
+{
+  "description": "Right-to-left, CJK, Greek and Cyrillic text is valid as long as it holds no direction-control characters and no word mixes Latin and Cyrillic.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "keyvalue",
+      "rows": [
+        {
+          "key": "ar",
+          "value": "مرحبا بالعالم"
+        },
+        {
+          "key": "he",
+          "value": "שלום עולם"
+        },
+        {
+          "key": "zh",
+          "value": "你好，世界"
+        },
+        {
+          "key": "el",
+          "value": "Γειά σου κόσμε"
+        },
+        {
+          "key": "ru",
+          "value": "Привет, мир"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

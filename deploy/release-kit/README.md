@@ -29,6 +29,27 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
 | `check-cli-homes.sh scan <script>... \| snapshot <file> \| verify <file>` | (none: CLI runner contract §13) | Every kit step runs `scan` over the kit's own scripts from `kit_conf` and refuses (`kit_error=cli_homes_unsafe`, naming file:line) when one would delete, recreate, move, re-format or chown the encrypted CLI homes (`cli-homes.img`, the `cli-homes` mount point, `cli-homes.key`) or remove Compose volumes; a kit without the checker refuses (`cli_homes_check_missing`). A cutover runs `scan` on itself and `snapshot` before / `verify` after its recreate (exit 1 when any of the three was removed, replaced, re-owned or re-moded). See `deploy/cli-runner/README.md` |
 
+### Encrypted release backups (noevia#3586)
+
+`seal-backup.sh <backup-dir> env|envcheck|preflight|backup|final` is the kit's side of the backup encryption
+(`deploy/backups/encrypt-lib.sh`, age to the owner's public post-quantum recipients; no key on the server). A sealed
+web cutover backup holds `env.sha256` and `release-keys.env` (only the `RELEASE_KEYS` values, refused when a name
+looks like a secret or a value is not a plain id) instead of a copy of the `.env`; its archives, databases and Compose
+files are `.age`; its records (hashes, ids, counts, identity) stay plain because the rollback and `post.sh` read them.
+`rollback-web.sh` reads both formats for good: a backup with `.env` (before #3586), or `env.sha256` +
+`release-keys.env`, where the SSD `.env.bak.before-<id>` must hash to `env.sha256` and hold the release-key values. Its
+pre-rollback copies now go to `$APPDATA/config/` (0600), never into the backup folder.
+`backup-diary.sh` encrypts its archive (it holds the `.env`); the plain copy and the manifests a rollback needs stay on
+the SSD in `DIARY_FLIPS_DIR/copies/<backup name>/`, named by `B/ssd-copy.path` (`lib.sh kit_diary_copy`); older
+backups with `state-diary/` inside are still read.
+
+`cutover.sh` and `post.sh` are not in this directory: each release renders them from the previous kit
+(`agents/gate/pb<NN>/render<NN>.sh`). `seal-render.py <kit dir>` applies the #3586 change to a rendered kit once, with
+every anchor asserted to occur exactly once (preflight before the backup starts; `seal-backup.sh env` in place of
+`cp -p $ENV $B/.env`; the backup seal between the gzip tests and `SHA256SUMS`; `envcheck` before `.attempted`; the
+final seal after a verified cutover and after an automatic rollback; `post.sh` checks `egress-control-dir.tar.gz.age`).
+Apply it only after the server install; give qualification and rehearsal sandboxes their own `CRYPT_CONF`.
+
 ### What changed against the hand-made scripts
 
 - **Web rollback keeps later flips (#2633).** Only the keys the release changed (`RELEASE_KEYS`, default
@@ -106,7 +127,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
   one that cannot be found or read refuses (exit 64, `compose_unknown` / `compose_unreadable`). `where=[KEY@source ...]` names the source
   (`env`, `env:`, `shell`, `compose:<file>`), never a value. `env_file:` entries are not followed (the live project has none).
 - **Switch dependencies (PB23/PB24).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (`NOEVIA_RUST_CHAT_BRIDGES` needs
-  `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` needs `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
+  `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` and `NOEVIA_RUST_CODE_RELAY_LOCAL` need `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
   `NOEVIA_RUST_ADMISSION_LATCH=rust` (a third column names a required value other than `1`): flip the latch first, roll the authority back first;
   `NOEVIA_RUST_CHAT_FENCE` needs `NOEVIA_RUST_TURN_FENCE=1`). A forward `switch.sh` refuses a flip that would leave the
   dependent on without the required key set to its required value (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the full single or

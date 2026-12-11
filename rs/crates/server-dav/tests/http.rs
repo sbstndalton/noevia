@@ -28,6 +28,8 @@ struct State {
     allowed: bool,
     slow: bool,
     slow_write: bool,
+    /// How long a slow write takes (default 100 ms).
+    write_ms: Option<u64>,
     fail_read: bool,
     children: usize,
     mkdir: bool,
@@ -163,7 +165,13 @@ impl Backend for Synthetic {
             let slow_write = self.0.lock().map_err(|_| Fault::Unavailable)?.slow_write;
             if slow_write {
                 self.1.notify_one();
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                let ms = self
+                    .0
+                    .lock()
+                    .map_err(|_| Fault::Unavailable)?
+                    .write_ms
+                    .unwrap_or(100);
+                tokio::time::sleep(Duration::from_millis(ms)).await;
             }
             let mut state = self.0.lock().map_err(|_| Fault::Unavailable)?;
             if !state.allowed {
@@ -874,7 +882,11 @@ async fn conditional_put_mkdir_and_symlink_boundary() -> TestResult {
 #[tokio::test]
 async fn timed_out_write_is_ambiguous_and_cancelled() -> TestResult {
     let backend = Synthetic::new();
-    backend.change(|s| s.slow_write = true);
+    // The write takes 1 s against a 20 ms deadline: a stall of this process (a loaded host) cannot let it finish first.
+    backend.change(|s| {
+        s.slow_write = true;
+        s.write_ms = Some(1000);
+    });
     let (addr, task) = serve(
         Arc::clone(&backend),
         lan()?.with_deadline(Duration::from_millis(20))?,
@@ -893,7 +905,7 @@ async fn timed_out_write_is_ambiguous_and_cancelled() -> TestResult {
         answer.headers.get("retry-after").map(String::as_str),
         Some("5")
     );
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     let has_new = backend
         .0
         .lock()
@@ -968,4 +980,48 @@ async fn revocation_during_backend_write_is_enforced_at_mutation() -> TestResult
         .contains_key("new.md"));
     task.abort();
     Ok(())
+}
+
+/// sbstndalton/noevia#2143: the served authority follows the address as it is changed, without a
+/// restart; an address that cannot serve refuses everything and a failed read keeps the last one.
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn the_served_authority_follows_the_address() {
+    let address = Arc::new(std::sync::Mutex::new(Some("http://one.test".to_owned())));
+    let read = Arc::clone(&address);
+    let service = DavService::new(
+        Synthetic::new(),
+        Config::new("http://one.test", Scope::Lan, None).unwrap(),
+    )
+    .follow_origin(Arc::new(move || {
+        let now = read.lock().unwrap().clone();
+        Box::pin(async move { now })
+    }));
+    let status = |host: &str| {
+        let request = Request::builder()
+            .uri("/dav/alice/")
+            .header("host", host)
+            .body(Body::empty())
+            .unwrap();
+        let service = &service;
+        async move {
+            service
+                .handle(request, "127.0.0.1".parse().unwrap())
+                .await
+                .status()
+                .as_u16()
+        }
+    };
+    // 401: past the authority check, asked to sign in. 421: wrong sharing authority.
+    assert_eq!(status("one.test").await, 401);
+    *address.lock().unwrap() = Some("http://two.test".into());
+    assert_eq!(status("one.test").await, 421);
+    assert_eq!(status("two.test").await, 401);
+    *address.lock().unwrap() = None;
+    assert_eq!(status("two.test").await, 401);
+    for unusable in ["", "ftp://three.test", "https://three.test"] {
+        *address.lock().unwrap() = Some(unusable.into());
+        assert_eq!(status("two.test").await, 421, "{unusable}");
+        assert_eq!(status("three.test").await, 421, "{unusable}");
+    }
 }

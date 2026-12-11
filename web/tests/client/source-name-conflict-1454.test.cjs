@@ -5,7 +5,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 const read = (file) => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
 const load = (file) => { const exports = {}; vm.runInNewContext(ts.transpileModule(read(file), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, require }); return exports; };
-const { uniqueName, uploadTakenNames, uploadUnderFreeName } = load('src/project-files.ts');
+const { uniqueName, uploadTakenNames, uploadUnderFreeName } = load('src/shared/project-files.ts');
 
 test('a free name is kept as it is', () => {
   assert.equal(uniqueName('notes.md', [{ name: 'other.md' }]), 'notes.md');
@@ -58,26 +58,8 @@ test('any other failure is thrown as it is, with no second attempt', async () =>
   assert.equal(calls, 1);
 });
 
-test('the Sources tab keeps a taken name as a copy and says so; it never sends the raw name over a taken one', () => {
-  const view = read('src/components/ProjectView.tsx');
-  assert.match(view, /import \{[^}]*uploadUnderFreeName[^}]*\} from '\.\.\/project-files';/);
-  assert.match(view, /const taken = uploadTakenNames\(project\);/);
-  assert.match(view, /uploadUnderFreeName\(file\.name, taken, \(candidate\) => uploadProjectFile\(project\.id, \{ name: candidate, dataBase64/);
-  assert.match(view, /t\('projects\.view\.savedAsCopy'/);
-  assert.doesNotMatch(view, /uploadProjectFile\(project\.id, \{ name: file\.name,/);
-});
-
-test('the chat composer keeps a taken name as a copy and reports it in its status line', () => {
-  const composer = read('src/components/ComposerActions.tsx');
-  assert.match(composer, /import \{[^}]*uploadUnderFreeName[^}]*\} from '\.\.\/project-files';/);
-  assert.match(composer, /const taken = uploadTakenNames\(project\);/);
-  assert.match(composer, /uploadUnderFreeName\(file\.name, taken, \(candidate\) => uploadProjectFile\(project\.id, \{ name: candidate, dataBase64/);
-  assert.match(composer, /t\('composer\.upload\.renamedCopy'/);
-  assert.doesNotMatch(composer, /uploadProjectFile\(project\.id, \{ name: file\.name,/);
-});
-
 test('the new notices are in the base catalogue', () => {
-  const enGB = read('src/i18n/en-GB.ts');
+  const enGB = read('src/shared/i18n/en-GB.ts');
   for (const key of ['projects.view.savedAsCopy', 'composer.upload.renamedCopy']) {
     assert.match(enGB, new RegExp(`'${key.replace(/[.]/g, '\\.')}':`), `${key} is defined`);
   }

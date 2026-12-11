@@ -13,8 +13,16 @@ async fn regression_p2_transient_batch_proof_failure_resumes_without_restart() {
     let sr = service_ready.clone();
     let once = Arc::new(AtomicBool::new(true));
     let fail = Arc::new(AtomicBool::new(false));
+    // The proof keeps failing until the test has seen the unconfirmed status: one quick retry could
+    // otherwise leave that state between two polls and the test waited out its bound (flake).
+    let seen_unconfirmed = Arc::new(AtomicBool::new(false));
     let embeds = Arc::new(AtomicUsize::new(0));
-    let (o, f, e) = (once.clone(), fail.clone(), embeds.clone());
+    let (o, f, e, seen) = (
+        once.clone(),
+        fail.clone(),
+        embeds.clone(),
+        seen_unconfirmed.clone(),
+    );
     let stub = server(move |path, _| {
         if path == "/api/v1/embedding-service" {
             sr.store(true, Ordering::SeqCst);
@@ -22,8 +30,11 @@ async fn regression_p2_transient_batch_proof_failure_resumes_without_restart() {
         if path == "/v1/models" && o.swap(false, Ordering::SeqCst) {
             f.store(true, Ordering::SeqCst);
         }
-        if path == "/internal/embedding-worker-owner" && f.swap(false, Ordering::SeqCst) {
-            return (404, "{}".into());
+        if path == "/internal/embedding-worker-owner" && f.load(Ordering::SeqCst) {
+            if !seen.load(Ordering::SeqCst) {
+                return (404, "{}".into());
+            }
+            f.store(false, Ordering::SeqCst);
         }
         if path == "/v1/embeddings" {
             e.fetch_add(1, Ordering::SeqCst);
@@ -56,6 +67,7 @@ async fn regression_p2_transient_batch_proof_failure_resumes_without_restart() {
             })
     })
     .await;
+    seen_unconfirmed.store(true, Ordering::SeqCst);
     wait_until(|| {
         verify
             .remaining(

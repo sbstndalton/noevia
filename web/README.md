@@ -1,7 +1,18 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/noevia-lockup-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/noevia-lockup-light.svg">
+  <img alt="noevia" src="docs/brand/noevia-lockup-light.svg" height="44">
+</picture>
+
 # noevia-web
 
-The noevia React client: `src/`, `public/`, `index.html`, the Vite/TypeScript config, build
-scripts, client tests (`tests/client/`) and the client QA scripts (`qa/`). `contracts/` is a pinned
+The noevia React client (UI v2; the classic client was removed): `src/v2` (the app) and `src/shared`
+(modules it uses), `ui-v2.html` (the page), `public/`, `vite.v2.config.ts`, build scripts, client tests
+(`tests/client/`) and the browser QA (`qa/`: the offline stub server and `qa/v2-smoke.cjs`).
+
+    npm run dev      # http://localhost:5174/  (also /ui-v2.html); /api goes to UI_PROXY_TARGET or :8021
+    npm run build    # dist/: ui-v2.html and the same page as index.html, assets in /v2-assets/
+    npm run preview  # serves dist/ `contracts/` is a pinned
 copy of [noevia-core](https://github.com/sbstndalton/noevia-core)'s `contracts/`.
 
 Split out of [sbstndalton/noevia](https://github.com/sbstndalton/noevia) `apps/web/` by

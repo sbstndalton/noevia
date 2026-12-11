@@ -1,6 +1,5 @@
 node_modules
 dist/
-dist-v2/
 ui-data/
 coverage/
 .vite/

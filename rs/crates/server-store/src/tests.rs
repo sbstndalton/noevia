@@ -581,7 +581,11 @@ fn feature_capability_grants_only_canonical_catalog_keys_and_exact_epoch() {
     let count: i64 = node
         .query_row("SELECT count(*) FROM settings", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(count, 24);
+    // The newest switch is in the canonical list and was granted like the others.
+    assert!(server_features::Feature::ALL
+        .iter()
+        .any(|f| server_features::spec(*f).setting == "feature:steerQueue"));
+    assert_eq!(count, 26);
 }
 
 #[test]

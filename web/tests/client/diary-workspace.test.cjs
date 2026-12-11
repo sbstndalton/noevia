@@ -1,3 +1,4 @@
+const srcPath = require('./src-path.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,10 +10,10 @@ const ts = require('typescript');
 // stub here stays a plain pass-through (no memoization) so every existing test below keeps
 // exercising exactly one network call per call site, unaffected by caching.
 function load(name, apiFetch = () => {throw Error('unexpected request');}) {
-  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src',name),'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(name),'utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   const exports = {};
   const fakeRequestCache = { cached: (_key, run) => run(), invalidateCachedPrefix: () => {} };
-  vm.runInNewContext(code,{exports,require:name=>name==='./diary-markdown'?load('diary-markdown.ts'):name==='./request-cache'?fakeRequestCache:({apiFetch}),DOMException,File,TextEncoder,window:{},Date,console});
+  vm.runInNewContext(code,{exports,require:name=>name==='./diary-markdown'?load('diary-markdown.ts'):name==='./legacy-wire-names'?load('legacy-wire-names.ts'):name==='./request-cache'?fakeRequestCache:({apiFetch}),DOMException,File,TextEncoder,window:{},Date,console});
   return exports;
 }
 const dates = load('diary-data.ts');
@@ -24,6 +25,15 @@ test('days stay separate and standing notes are not a diary day',()=>{
   const parsed=dates.splitDays('## Wednesday, July 8, 2026\nfirst\n## Thursday, July 9, 2026\nsecond\n## Open questions\nquestion');
   assert.match(parsed['2026-07-08'],/first/); assert.doesNotMatch(parsed['2026-07-08'],/second/); assert.doesNotMatch(parsed['2026-07-09'],/question/);
   assert.equal(dates.dateInText('2026-02-30'),null);
+});
+test('splitDays keeps an undated section heading inside its day (noevia-services#255 R1)',()=>{
+  const server=dates.splitDays('# 2026-12-01\n\n## Notes\nbody one\n# 2026-12-02\n\n# My Title\nbody two');
+  assert.match(server['2026-12-01'],/## Notes\nbody one/);
+  assert.match(server['2026-12-02'],/My Title\nbody two/);
+  const named=dates.splitDays('## Notes\nbody', '2026-12-03');
+  assert.match(named['2026-12-03'],/## Notes\nbody/);
+  const month=dates.splitDays('## July 9, 2026\nday\n## Open questions\nq');
+  assert.doesNotMatch(month['2026-07-09'],/q$/m, 'a same-level undated heading still ends a month-file day');
 });
 test('submission timestamp uses current local wall-clock date with offset',()=>{
   const now=new Date(2026,8,7,0,5,4);

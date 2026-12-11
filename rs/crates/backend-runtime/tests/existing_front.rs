@@ -1,6 +1,8 @@
 #![cfg(target_os = "linux")]
 #[path = "../../server-auth/tests/common/mod.rs"]
 mod auth_fixture;
+#[path = "../../../bins/noevia-server/tests/support/native_catalogue.rs"]
+mod native_catalogue;
 use backend_runtime::{
     api::Api,
     chat::{FutureResult, Model, Runtime},
@@ -167,12 +169,6 @@ async fn original_front_auth_history_and_native_execution_share_one_transcript(
         user_dir.join(server_projects::chats::FREE_CHATS_FILE),
         r#"[{"id":"chat1","title":"existing title","updatedAt":1}]"#,
     )?;
-    // The toolbox catalogue core publishes (core server/project-catalogue.cjs); without it the
-    // front's native project create answers 503 (#2191).
-    std::fs::write(
-        data.join(server_projects::lifecycle::CATALOGUE_FILE),
-        r#"{"version":1,"selectable":["core","project-docs"],"defaults":["core"],"icons":["folder"]}"#,
-    )?;
     server_projects::journal::set_start_id(START);
     let history = vec![
         js_json::wtf16::parse(r#"{"role":"user","content":"existing question"}"#)
@@ -210,6 +206,9 @@ async fn original_front_auth_history_and_native_execution_share_one_transcript(
         noevia_server::config::Config::from_lookup(lookup)?,
         api,
     )?;
+    // The toolbox catalogue the front composes (noevia-rs#690); without it the native project create
+    // answers 503 (#2191).
+    native_catalogue::install(&front, data, &["core", "project-docs"], &[], &["core"]);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let (stop, stopped) = tokio::sync::oneshot::channel();

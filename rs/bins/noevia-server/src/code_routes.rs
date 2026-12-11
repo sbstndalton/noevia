@@ -114,11 +114,15 @@ const UNAVAILABLE: &str = "Code tasks are unavailable right now. Try again short
 pub const BUDGET_UNCHECKED: &str =
     "The inference memory budget could not be checked, so no model was pinned for this task.";
 const ON_A_MACHINE: &str = "The Code role runs on an inference machine, which this server's native Code executor cannot reach yet. Move the Code role back to this machine, or ask an administrator.";
+/// noevia#2122: the sandbox would be handed the model engine's key.
+pub const KEY_NEEDS_RELAY: &str = "The model engine has a key, and this server would have to give it to the code sandbox. The task was not started. Ask an administrator to turn on the Code relay for this machine (NOEVIA_RUST_CODE_RELAY_LOCAL).";
+/// noevia#2122: the local relay is wanted but its listener never came up.
+const LOCAL_RELAY_UNAVAILABLE: &str = "The Code relay is not running, so the sandbox has no route to the model. The task was not started.";
 /// core `readJson`'s limit.
 const BODY_LIMIT: usize = 1024 * 1024;
 
 /// The deployment's Code configuration, as core index.cjs and code-acp.cjs read it.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Settings {
     pub repos: String,
     pub harness_name: Option<String>,
@@ -134,6 +138,28 @@ pub struct Settings {
     pub verify_endpoint: Option<String>,
     /// Track R11: what the front's own engine facts read of the environment (code_facts.rs).
     pub facts: crate::code_facts::Settings,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A `http://user:pass@host` sandbox or verifier address must not reach a log through Debug (#838,
+        // the class of noevia#2796).
+        let shown = |e: &Option<String>| e.clone().map(engine_facts::provider::without_userinfo);
+        f.debug_struct("Settings")
+            .field("repos", &self.repos)
+            .field("harness_name", &self.harness_name)
+            .field("harness_version", &self.harness_version)
+            .field("endpoint", &shown(&self.endpoint))
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("tree_root", &self.tree_root)
+            .field("harness_user", &self.harness_user)
+            .field("path", &self.path)
+            .field("lang", &self.lang)
+            .field("verify_endpoint", &shown(&self.verify_endpoint))
+            .field("facts", &self.facts)
+            .finish()
+    }
 }
 
 impl Settings {
@@ -553,11 +579,16 @@ pub fn role_endpoint(facts: &JValue) -> Option<role_engine::Endpoint> {
 }
 
 impl FrontPipeline {
-    /// This start's Code role engine (core's `role` fact) and its key, or `None` without one.
+    /// This start's Code role engine (core's `role` fact) and the key its leak guard looks for (the
+    /// default provider's, never the role fact's: that one is held back for an external provider,
+    /// #2631), or `None` without a role.
     fn roles(&self, resolved: &Resolved) -> Option<(EngineRoles<FrontRoles>, Option<String>)> {
         let endpoint = role_endpoint(resolved.facts.as_ref()?)?;
         let client = model_stream::client().ok()?;
-        let engine_key = endpoint.api_key.clone();
+        let engine_key = self
+            .app
+            .upgrade()
+            .and_then(|app| app.config.code.facts.guard_key());
         let engine = role_engine::RoleEngine::new(FrontRoles {
             endpoint,
             app: self.app.clone(),
@@ -858,6 +889,7 @@ async fn resolve(
     project: String,
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
+    named: Option<String>,
 ) -> Result<Resolved, Fail> {
     let down = || fail(503, UNAVAILABLE);
     // The whole native answer (registry, roles file, settings, core's tune state) has one deadline:
@@ -920,12 +952,48 @@ async fn resolve(
     native.store(true, std::sync::atomic::Ordering::Relaxed);
     let e = facts.get("engine");
     let text = |v: &JValue| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    let engine = Engine {
+    let mut engine = Engine {
         base_url: text(e.get("baseUrl")),
         api_key: text(e.get("apiKey")),
         model: text(e.get("model")),
         context_tokens: e.get("contextTokens").as_num(),
     };
+    // noevia#2122, this machine's engine. Switch on: the harness gets the relay and a per-run token in
+    // place of the engine's address and key, and nothing else is offered when the relay cannot open (never
+    // the engine itself). Switch off: as before, except that the engine's key is never handed over.
+    let mut local = None;
+    if !on_a_machine {
+        if app.config.code_relay_local {
+            let relay = app
+                .code_relay
+                .get()
+                .ok_or_else(|| fail(409, LOCAL_RELAY_UNAVAILABLE))?;
+            let opened = relay
+                .open_local(
+                    &user,
+                    &project,
+                    engine.base_url.as_deref(),
+                    // The model the task names, else the one the facts chose: pinned for the run.
+                    named.as_deref().or(engine.model.as_deref()),
+                    engine.api_key.as_deref(),
+                    engine.context_tokens,
+                )
+                .map_err(|r| fail(409, &r.message))?;
+            engine = Engine {
+                base_url: Some(opened.base_url.clone()),
+                api_key: Some(opened.token.clone()),
+                model: Some(opened.model.clone()),
+                context_tokens: opened.context_tokens,
+            };
+            local = Some(opened);
+        } else if engine
+            .api_key
+            .as_deref()
+            .is_some_and(|k| app.config.code.facts.is_engine_key(k))
+        {
+            return Err(fail(409, KEY_NEEDS_RELAY));
+        }
+    }
     let gate = FrontGate {
         paused: facts.get("paused").as_bool() == Some(true),
         model: engine.model.clone().unwrap_or_else(|| "code".into()),
@@ -933,10 +1001,18 @@ async fn resolve(
         rt: tokio::runtime::Handle::current(),
     };
     let Some(relay) = relay else {
+        // A local relay lease is held by the run's gate, as a machine's is.
+        let inference: Arc<dyn Inference> = match local {
+            Some(opened) => Arc::new(crate::code_relay::RelayGate::new(
+                Arc::new(gate),
+                Ok(opened),
+            )),
+            None => Arc::new(gate),
+        };
         return Ok(Resolved {
             engine: Some(engine),
             turn_opener: None,
-            inference: Some(Arc::new(gate)),
+            inference: Some(inference),
             context: facts.get("context").as_str().unwrap_or("").to_string(),
             facts: Some(facts),
         });
@@ -1001,6 +1077,12 @@ async fn start(
     let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
     let native = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = Arc::clone(&native);
+    // The model the task names (code-service.cjs `body.model`): the local relay pins it (noevia#2122).
+    let named = match body.get("model") {
+        JValue::Str(m) if !m.is_empty() => Some(m.clone()),
+        v if v.truthy() => wtf16::stringify(v),
+        _ => None,
+    };
     tokio::task::spawn_blocking(move || {
         let _held = permit;
         let project = Project {
@@ -1014,6 +1096,7 @@ async fn start(
                 project_id.clone(),
                 record.clone(),
                 Arc::clone(&flag),
+                named.clone(),
             ))
         };
         service.start(&dir, Some(&user), &project, &resolve, &body)
@@ -1280,6 +1363,42 @@ mod tests {
 
     const T: &str = "0123abcd-0123-4abc-8def-0123456789ab";
 
+    /// #838: the Debug of the Code settings never prints credentials in the sandbox or verifier address
+    /// (the class of noevia#2796).
+    #[test]
+    fn debug_strips_the_userinfo_of_the_endpoints() {
+        let env = std::collections::HashMap::from([
+            (
+                "CODE_HARNESS_ENDPOINT",
+                "http://qa-user:qa-secret@sandbox.test:7070/acp",
+            ),
+            (
+                "CODE_VERIFY_ENDPOINT",
+                "https://qa-verifier:qa-verify-secret@verify.test/v1",
+            ),
+        ]);
+        let settings = Settings::from_lookup(&|k: &str| env.get(k).map(|v| (*v).to_owned()));
+        let shown = format!("{settings:?}");
+        for secret in ["qa-user", "qa-secret", "qa-verifier", "qa-verify-secret"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains("sandbox.test:7070/acp"), "{shown}");
+        assert!(shown.contains("verify.test/v1"), "{shown}");
+        // The settings themselves keep the address as given: only Debug strips it.
+        assert_eq!(
+            settings.endpoint.as_deref(),
+            Some("http://qa-user:qa-secret@sandbox.test:7070/acp")
+        );
+        // A socket path or an address with no userinfo prints as it is.
+        let plain = Settings {
+            endpoint: Some("/run/qa-sandbox.sock".to_owned()),
+            verify_endpoint: Some("http://verify.test/v1".to_owned()),
+            ..Settings::default()
+        };
+        let shown = format!("{plain:?}");
+        assert!(shown.contains("/run/qa-sandbox.sock") && shown.contains("http://verify.test/v1"));
+    }
+
     #[test]
     fn the_actions_are_cores_pattern_less_the_reads() {
         let p = |m: &str, path: &str| parse(m, path);
@@ -1364,6 +1483,41 @@ mod tests {
         assert!(!bare.external && !role_engine::supports_json_schema(&bare.provider));
         let external = role_endpoint(&facts(r#"{"external":true}"#)).unwrap();
         assert!(external.external);
+    }
+
+    /// sbstndalton/noevia#2631: the role fact holds the key back when the default provider counts as
+    /// external (and on its fault path), but the Planner's leak guard still needs it: it gets the
+    /// default provider's own key, as Node's Planner gives it, whatever the role fact says.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_leak_guard_keeps_the_providers_key_when_the_provider_counts_as_external() {
+        let (_dir, app) = front(&[("INFERENCE_API_KEY", "qa-provider-key")], &[]);
+        let setup = FrontPipeline {
+            app: Arc::downgrade(&app),
+            rt: tokio::runtime::Handle::current(),
+            verify: Arc::new(code_verify::Adapter::new(None)),
+        };
+        let resolved = |role: &str| Resolved {
+            facts: Some(wtf16::parse(&format!(r#"{{"engine":null,"role":{role}}}"#)).unwrap()),
+            ..Resolved::default()
+        };
+        let external = resolved(
+            r#"{"baseUrl":"https://qa-provider.invalid/v1","apiKey":null,"model":"qa","external":true,"jsonSchema":false}"#,
+        );
+        let (_, key) = setup.roles(&external).unwrap();
+        assert_eq!(key.as_deref(), Some("qa-provider-key"));
+        let local = resolved(
+            r#"{"baseUrl":"http://qa-provider.invalid:8080/v1","apiKey":"qa-provider-key","model":"qa","external":false,"jsonSchema":false}"#,
+        );
+        let (_, key) = setup.roles(&local).unwrap();
+        assert_eq!(key.as_deref(), Some("qa-provider-key"));
+        // No key configured: none to guard.
+        let (_dir, bare) = front(&[], &[]);
+        let setup = FrontPipeline {
+            app: Arc::downgrade(&bare),
+            ..setup
+        };
+        let (_, key) = setup.roles(&external).unwrap();
+        assert_eq!(key, None);
     }
 
     #[test]

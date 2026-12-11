@@ -19,6 +19,10 @@ provider-error = { path = "../provider-error" }
 regex = "1"
 tool-exchange = { path = "../tool-exchange" }
 prompt-framing = { path = "../prompt-framing" }
+# #948: the tool-call check of a round that offers no tools.
+chat-template-caps = { path = "../chat-template-caps" }
+# #844 PR-B: the per-call egress gate and the cloud hold (workspace crate).
+chat-egress = { path = "../chat-egress" }
 
 [dev-dependencies]
 sha2 = "=0.10.9"

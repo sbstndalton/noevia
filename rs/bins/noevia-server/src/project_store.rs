@@ -51,7 +51,7 @@
 //!
 //! A chat's delete, the whole cascade in one hold of the transcript lock (sbstndalton/noevia#1071
 //! slice 6; crates/server-projects `chat_delete`): the tombstone, the list without the chat (written
-//! here, under its file's lock), then the chat's transcript, context meter, brain note and saved
+//! here, under its file's lock), then the chat's transcript, context meter, legacy brain note and saved
 //! partial reply. `kind` is `free` (free-chats.json), `project` (with `projectId`) or `unlisted`
 //! (a deleted project's chat, in no list any more); `origin` as above, absent or null `remove`:
 //!
@@ -100,7 +100,10 @@
 //! App every op is 503.
 //!
 //! `POST /v1/approvals/open { user, id, kind: "write"|"route", chat?, scope?, binding?, once? }`
-//!                                                  -> 200 `{ opened: true }`
+//!                                                  -> 200 `{ opened: true, card?: true }`
+//!   An optional `card` object on a `write` question (the turn's `tool_pending` fields, #2958) is kept
+//!   for the owner's other tab by the registry's `show` rules (`card.id` is the question id, size caps);
+//!   `card: true` says it was kept.
 //!                                                   | 409 `{ error, code: "APPROVAL_EXISTS" }`
 //!                                                   | 503 `{ error, code: "APPROVALS_FULL" }`
 //! `POST /v1/approvals/wait { user, id }`          -> 200 `{ outcome }` once answered or timed out
@@ -123,7 +126,9 @@
 
 //!
 //! Errors use Node's shapes: 503 `{ error, code: "PROJECTS_BUSY" }` (the lock was held past its
-//! wait), 410 `account no longer exists`, 400 a bad request, 413 a body over the limit, 500 else.
+//! wait), 410 `account no longer exists`, 422 a stored transcript or tombstone list this port
+//! cannot hold (`StoreError::Unsupported`, sbstndalton/noevia#2156), 400 a bad request, 413 a body
+//! over the limit, 500 else.
 //! The body limit is [`BODY_LIMIT`]; a request's file work runs on the blocking pool.
 
 use axum::body::{Body, Bytes};
@@ -142,6 +147,7 @@ use js_json::{wtf16, JValue};
 use serde_json::{json, Value};
 use server_projects::chat_delete::{self, DeleteError, Kind};
 use server_projects::chat_move::{self, Holder, MoveError};
+use server_projects::history::UNSUPPORTED_TRANSCRIPT;
 use server_projects::journal;
 use server_projects::store::StoreError;
 use server_projects::store_api::{self, StoreFile, WriteError};
@@ -210,6 +216,8 @@ fn store_error(e: &StoreError) -> Response<Body> {
         ),
         StoreError::Gone => error(StatusCode::GONE, "account no longer exists"),
         StoreError::InvalidUser => error(StatusCode::BAD_REQUEST, "invalid user"),
+        // An existing transcript this port cannot hold: 422 with the same reason as history.rs (noevia#2156).
+        StoreError::Unsupported => error(StatusCode::UNPROCESSABLE_ENTITY, UNSUPPORTED_TRANSCRIPT),
         _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
     }
 }
@@ -291,6 +299,7 @@ fn transcript_error(e: &TranscriptError) -> Response<Body> {
     match e {
         TranscriptError::InvalidChat => error(StatusCode::BAD_REQUEST, "invalid chat id"),
         TranscriptError::Unsanitisable => error(StatusCode::BAD_REQUEST, "invalid history"),
+        TranscriptError::TooLong => error(StatusCode::PAYLOAD_TOO_LARGE, transcript::TOO_LONG),
         TranscriptError::Store(e) => store_error(e),
     }
 }
@@ -518,6 +527,7 @@ fn move_error(problem: MoveError) -> Response<Body> {
             StatusCode::CONFLICT,
             &json!({"error":"the move would evict chat metadata","code":"CHAT_DESTINATION_FULL"}),
         ),
+        MoveError::TooLong => error(StatusCode::PAYLOAD_TOO_LARGE, transcript::TOO_LONG),
     }
 }
 
@@ -1210,6 +1220,17 @@ async fn approvals_op(
             };
             let binding = body.get("binding").filter(|b| !b.is_null()).cloned();
             let once = body.get("once").and_then(Value::as_bool) == Some(true);
+            // #2958: what a Node turn's card shows, for the owner's other or reloaded tab. Only a write
+            // question keeps one, and only the registry's own `show` rules decide (same owner, the card's
+            // id is the question's, the caps again); anything else is opened without it.
+            let card = (kind == Kind::Write)
+                .then(|| {
+                    body.get("card")
+                        .filter(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                })
+                .flatten()
+                .cloned();
+            let (card_user, card_id) = (user.clone(), id.clone());
             match app.approvals.open(Question {
                 id,
                 user,
@@ -1219,7 +1240,14 @@ async fn approvals_op(
                 binding,
                 once,
             }) {
-                Ok(()) => reply(StatusCode::OK, &json!({"opened":true})),
+                Ok(()) => {
+                    let kept = card.is_some_and(|c| app.approvals.show(&card_user, &card_id, &c));
+                    if kept {
+                        reply(StatusCode::OK, &json!({"opened":true,"card":true}))
+                    } else {
+                        reply(StatusCode::OK, &json!({"opened":true}))
+                    }
+                }
                 Err(OpenError::Invalid) => error(StatusCode::BAD_REQUEST, "invalid approval id"),
                 Err(OpenError::Duplicate) => reply(
                     StatusCode::CONFLICT,

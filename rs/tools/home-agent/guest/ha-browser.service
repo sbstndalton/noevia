@@ -1,0 +1,20 @@
+[Unit]
+Description=Headless Chromium for the home agent (own unprivileged user, sandbox on)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Sign-in checks and the component updater ignore the policy and flags below, so they are pointed at a dead
+# loopback port: nothing leaves the VM for them.
+User=browser
+ExecStart=/usr/bin/chromium --headless=new --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+  --user-data-dir=/home/browser/profile --proxy-server=http://10.0.2.100:3128 --no-first-run \
+  --no-default-browser-check --disable-background-networking --disable-sync --disable-gpu \
+  --disable-component-update --disable-default-apps --disable-domain-reliability --no-pings \
+  --allow-browser-signin=false --disable-features=OptimizationHints,MediaRouter,AutofillServerCommunication \
+  --gaia-url=http://127.0.0.1:9 --component-updater=url-source=http://127.0.0.1:9/ about:blank
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

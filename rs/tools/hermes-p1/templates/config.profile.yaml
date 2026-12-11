@@ -1,0 +1,32 @@
+# The account's profile (P0b tuning). Phase 1: no web, terminal, code execution or browser toolsets.
+# Web stays off until the per-turn egress plugin and its decision store exist (spec section h).
+model:
+  provider: custom
+  base_url: "@MODEL_BASE_URL@"
+  api_key: no-key-required
+  default: "@MODEL@"
+  context_length: @CONTEXT_LENGTH@
+providers: {}
+platform_toolsets:
+  api_server: [file, memory]
+agent:
+  reasoning_effort: @REASONING@
+  max_turns: 12
+  execution_guidance: false
+  tool_use_enforcement: false
+  task_completion_guidance: false
+  parallel_tool_call_guidance: false
+approvals:
+  mode: manual          # upstream default "smart" lets a model approve; here only the user approves
+tools:
+  tool_search:
+    enabled: "off"
+auxiliary:
+  title_generation:
+    enabled: false
+plugins:
+  enabled: [noevia-workspace]
+telemetry:
+  shared_metrics:
+    enabled: false
+    send: false

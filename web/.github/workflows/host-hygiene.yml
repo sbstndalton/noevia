@@ -1,0 +1,120 @@
+name: host-hygiene
+
+# Triggers are pull_request and push only. Never pull_request_target.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs the unit tests of the code under review. This job never sees the secret.
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 tools/host-hygiene/test_scan.py
+
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The change under review is data. The scanner that receives the private denylist comes
+      # from the BASE revision of a pull request, so a pull request cannot swap it out.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The scanner comes out of the git object database at the BASE commit, not from a directory
+      # of the work tree, so the change under review cannot influence which copy is chosen.
+      - name: select scanner
+        id: sel
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          s="$RUNNER_TEMP/host-hygiene-scan.py"
+          if [ "$EVENT" = pull_request ]; then
+            if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              echo "host-hygiene: FAIL the base commit is not available, so the trusted scanner cannot be chosen."
+              exit 1
+            fi
+            if git cat-file -e "$BASE_SHA:tools/host-hygiene/scan.py" 2>/dev/null; then
+              git show "$BASE_SHA:tools/host-hygiene/scan.py" > "$s"
+              echo "bootstrap=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::BOOTSTRAP: the base revision has no scanner yet, so this one pull request runs its own copy WITHOUT the private denylist (generic rules only)."
+              git show "HEAD:tools/host-hygiene/scan.py" > "$s"
+              echo "bootstrap=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            git show "HEAD:tools/host-hygiene/scan.py" > "$s"
+            echo "bootstrap=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "scanner=$s" >> "$GITHUB_OUTPUT"
+
+      # The private denylist lives in a repository secret. It goes into a mode-600 temp file,
+      # every name in it is masked in later log output, and it is never echoed (no set -x).
+      # No secret (for example a pull request from a fork) means FAIL, never a quiet pass.
+      - name: load private denylist (never printed)
+        if: steps.sel.outputs.bootstrap != 'true'
+        env:
+          HOST_DENYLIST: ${{ secrets.HOST_DENYLIST }}
+        run: |
+          set +x
+          umask 077
+          if [ -z "${HOST_DENYLIST//[[:space:]]/}" ]; then
+            echo "host-hygiene: FAIL the HOST_DENYLIST secret is not available to this run."
+            echo "Fork pull requests cannot read secrets: a maintainer must push the branch to this repository and re-run."
+            exit 1
+          fi
+          f="$RUNNER_TEMP/host-denylist"
+          printf '%s\n' "$HOST_DENYLIST" > "$f"
+          while IFS= read -r line; do
+            case "$line" in ''|'#'*) ;; *) echo "::add-mask::$line" ;; esac
+          done < "$f"
+          echo "HOST_DENYLIST_FILE=$f" >> "$GITHUB_ENV"
+
+      - name: scan every commit and message (pull request)
+        if: github.event_name == 'pull_request'
+        env:
+          SCANNER: ${{ steps.sel.outputs.scanner }}
+          BOOTSTRAP: ${{ steps.sel.outputs.bootstrap }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          REQ=--require-denylist
+          [ "$BOOTSTRAP" = true ] && REQ=
+          python3 "$SCANNER" $REQ --diff "$BASE_SHA..$HEAD_SHA"
+
+      - name: scan every pushed commit and message (push)
+        if: github.event_name == 'push'
+        env:
+          SCANNER: ${{ steps.sel.outputs.scanner }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          if [ -z "${BEFORE_SHA//0/}" ] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            echo "host-hygiene: FAIL cannot verify the pushed range (previous tip unavailable, force push?). Run the manual dispatch scan and review."
+            exit 1
+          fi
+          python3 "$SCANNER" --require-denylist --diff "$BEFORE_SHA..$AFTER_SHA"
+
+      - name: scan whole tree and history (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SCANNER: ${{ steps.sel.outputs.scanner }}
+        run: |
+          python3 "$SCANNER" --require-denylist --tree
+          python3 "$SCANNER" --require-denylist --history
+
+      - name: remove private denylist
+        if: always()
+        run: rm -f "$RUNNER_TEMP/host-denylist"

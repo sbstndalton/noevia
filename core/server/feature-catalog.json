@@ -200,8 +200,8 @@
       "experimental": true,
       "restart": false,
       "legacy": null,
-      "label": "Brain context",
-      "description": "In a chat with an accepted frame, add short summaries (\"brains\") of up to three chats it links to, so the answer can build on them without reading the whole earlier conversations. Brains are written by the framing reasoner when a mirrored chat goes idle. The total length is an admin setting. Needs Chat framing.",
+      "label": "Brain (Logseq graph)",
+      "description": "Write every chat and project as Logseq Markdown pages, plus a daily journal, in the Noevia Brain folder of your workspace, and let a chat read its linked pages, backlinks and today's journal back as context. Replaces the older short chat summaries. The pages stay yours: edit them in Logseq or any editor.",
       "availability": "none"
     },
     {
@@ -258,6 +258,28 @@
       "label": "Native app sign-in",
       "description": "Let a native app (such as the macOS client) sign in by showing a short code that you approve in this browser. Each device gets its own token, listed with a Revoke button under Security and login. A device acts as you for chats, projects and the Diary, but never for administration or security settings. Turning this off signs every device out for good: their tokens are deleted and each device must be approved again.",
       "availability": "trustProxy"
+    },
+    {
+      "id": "steerQueue",
+      "env": "NOEVIA_FEATURE_STEER_QUEUE",
+      "default": false,
+      "experimental": false,
+      "restart": false,
+      "legacy": null,
+      "label": "Steer and queue",
+      "description": "While a reply is being written, line up your next messages in a queue you can edit, or steer: stop the reply and send your message instead.",
+      "availability": "none"
+    },
+    {
+      "id": "engineView",
+      "env": "NOEVIA_FEATURE_ENGINE_VIEW",
+      "default": false,
+      "experimental": false,
+      "restart": false,
+      "legacy": null,
+      "label": "Engine Live",
+      "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
+      "availability": "none"
     }
   ]
 }

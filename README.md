@@ -1,4 +1,8 @@
-<img src="https://raw.githubusercontent.com/sbstndalton/noevia-web/main/public/icon.svg" alt="" width="44" height="44" align="left">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/noevia-lockup-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/noevia-lockup-light.svg">
+  <img alt="noevia" src="docs/brand/noevia-lockup-light.svg" height="44">
+</picture>
 
 # noevia
 

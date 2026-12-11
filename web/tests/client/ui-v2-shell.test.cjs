@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // Noevia UI v2 Phase 1 shell (src/v2): locked token contract and the ⚙ anti-bug lint rules from
 // OPUS-DESIGN-SPEC §2 and §6.
 const test = require('node:test');
@@ -9,7 +10,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
-const V2 = path.join(ROOT, 'src', 'v2');
+const V2 = srcPath('v2');
 const LINT = path.join(ROOT, 'scripts', 'lint-v2.cjs');
 const tokens = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
 
@@ -80,27 +81,27 @@ test('lint:v2 rejects literals, z-index, hand-rolled overlays and glass', () => 
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('the legacy client build is isolated from the v2 shell', () => {
-  const legacy = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf8');
-  assert.doesNotMatch(legacy, /tailwind|ui-v2/);
-  for (const file of fs.readdirSync(path.join(ROOT, 'src'))) {
-    if (!/\.tsx?$/.test(file)) continue;
-    assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'src', file), 'utf8'), /from ['"]\.\/v2\//, file);
+test('the classic client is gone: no classic entry, config or page is left, and src holds only v2 and shared', () => {
+  for (const gone of ['vite.config.ts', 'index.html', 'src/App.tsx', 'src/main.tsx', 'src/components', 'src/styles', 'public/theme.js']) {
+    assert.equal(fs.existsSync(path.join(ROOT, gone)), false, `${gone} was removed with the classic UI`);
   }
+  assert.deepEqual(fs.readdirSync(path.join(ROOT, 'src')).sort(), ['global.d.ts', 'shared', 'v2']);
 });
 
-test('the five surfaces and the mobile tab bar are fixed', () => {
+test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), and the mobile tab bar are fixed', () => {
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
-  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine'\]/);
+  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'projects', 'diary'\]/);
+  // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
+  assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
+  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'assistants', 'ai'\]/);
   assert.match(shell, /More/);
 });
 
 test('Diary carries no model chip or agent chrome', () => {
-  const diary = fs.readFileSync(path.join(V2, 'surfaces', 'Diary.tsx'), 'utf8');
+  const diary = fs.readFileSync(path.join(V2, 'surfaces', 'Diary.tsx'), 'utf8') + fs.readFileSync(path.join(V2, 'surfaces', 'DiaryEditor.tsx'), 'utf8');
   assert.doesNotMatch(diary, /ModelPicker|Composer|StatusDot/);
-  assert.match(diary, /Save entry/);
+  assert.match(diary, /diary\.ed\.saveEntry/, 'the entry editor has its Save button (its words are in the diary catalogue)');
 });
 
 test('every curated preset has a dark and a light palette that meets the contrast floors', () => {
@@ -138,11 +139,12 @@ test('Theme Studio derives roles from four picked colours and the controls map t
   assert.match(tokens, /--font-ui: var\(--ui-font\)/);
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
   assert.match(settings, /type="color"/);
-  assert.match(settings, /Reset to preset/);
-  assert.match(settings, /Low contrast/);
+  assert.match(settings, /settings\.studio\.reset/);
+  assert.match(settings, /settings\.contrast\.low/);
   const themeTs = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
   assert.match(themeTs, /usePref<Appearance>\('appearance'/, 'appearance persists in localStorage');
-  assert.match(themeTs, /root\.style\.setProperty\(`--\$\{k\}`/, 'custom colours apply on :root');
+  assert.match(themeTs, /root\.style\.setProperty\(k, v\)/, 'custom colours apply on :root');
+  for (const k of ['bg', 'surface', 'text', 'accent']) assert.match(themeTs, new RegExp(`'--${k}': ${k === 'bg' || k === 'surface' ? 'oled \\? null : ' : ''}custom\\.${k}`), `--${k} is one of the inline properties`);
 });
 
 // Settings → Layout (2026-11-28). layout-model.ts is plain TypeScript with no imports, so Node's
@@ -194,16 +196,16 @@ test('Reset UI clears appearance, layout and rail/inspector prefs and nothing el
 
 test('Reset UI to default sits in Appearance and Layout behind an AlertDialog confirmation', () => {
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
-  assert.match(settings, /'Appearance', 'Layout'/);
+  assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Appearance', 'Layout'/, 'the page list lives in lib/settings-search.ts (one list for the dialog, its search and the rail search)');
   assert.match(settings, /cat === 'Appearance' \|\| cat === 'Layout'[\s\S]*<ResetUiButton onReset=\{onResetUi\} \/>/);
   const reset = settings.slice(settings.indexOf('function ResetUiButton'), settings.indexOf('function LayoutPane'));
-  assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*Reset UI to default/);
-  assert.match(reset, /<AlertDialogCancel>Cancel<\/AlertDialogCancel>/);
-  assert.match(reset, /<AlertDialogAction[^>]*onClick=\{onReset\}>Reset UI<\/AlertDialogAction>/);
-  assert.match(reset, /theme, custom colours, fonts, glow, corner radius and the modular layout/);
+  assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*settings\.reset\.button/);
+  assert.match(reset, /<AlertDialogCancel>\{t\('common\.cancel'\)\}<\/AlertDialogCancel>/);
+  assert.match(reset, /<AlertDialogAction[^>]*onClick=\{onReset\}>\{t\('settings\.reset\.confirm'\)\}<\/AlertDialogAction>/);
+  assert.match(reset, /settings\.reset\.body/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   const fn = shell.slice(shell.indexOf('const resetUi'), shell.indexOf('};', shell.indexOf('const resetUi')));
-  for (const call of ["setTheme('system')", 'setAppearance(DEFAULT_APPEARANCE)', 'setLayout(DEFAULT_LAYOUT)', 'setRailCollapsed(false)', 'clearUiPrefs(window.localStorage)']) {
+  for (const call of ["setTheme('system')", 'setAppearance(DEFAULT_APPEARANCE)', 'setLayout(DEFAULT_LAYOUT)', 'setRailCollapsed(false)', 'clearUiPrefs(safeLocal)']) {
     assert.ok(fn.includes(call), `resetUi calls ${call}`);
   }
 });
@@ -217,17 +219,20 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   const chat = read('surfaces', 'Chat.tsx');
   assert.match(chat, /center=\{segmentInTopbar \? <ModeSegment \/> : undefined\}/);
   assert.match(chat, /layout\.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment \/>/);
-  assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label="Suggestions"/);
+  assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label=\{t\('chat\.suggestions'\)\}/);
   assert.match(read('shell', 'SurfaceLayout.tsx'), /layout\.quickPills === 'show' && <QuickToggles \/>/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
 });
 
 // Agents hub + parity pass (2026-11-28).
-test('Daily brief opens Agents → Feed and nothing in the rail links to Diary except the Diary surface', () => {
+test('the rail offers no Daily brief or Spaces entry, one desktop Settings control, and links to Diary only as the Diary surface', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   const actions = rail.slice(rail.indexOf('const TOP_ACTIONS'), rail.indexOf('];', rail.indexOf('const TOP_ACTIONS')));
-  assert.match(actions, /id: 'brief', label: 'Daily brief', icon: Sun, to: 'agents', sub: 'feed'/);
-  assert.match(actions, /id: 'scheduled', label: 'Scheduled', icon: Clock, to: 'agents', sub: 'tasks'/);
+  assert.doesNotMatch(actions, /brief/i);
+  assert.match(rail, /const ORDER: Surface\[\] = \['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'\];/);
+  assert.doesNotMatch(rail, /(go|goPath|nav)\('spaces'/, 'nothing in the rail opens Spaces');
+  assert.match(rail, /<AccountRow collapsed=\{collapsed\} onSettings=\{onSettings\} \/>/, 'the desktop rail passes no gear');
+  assert.match(actions, /id: 'scheduled', label: 'rail\.scheduled', icon: Clock, to: 'agents', sub: 'tasks'/);
   assert.doesNotMatch(actions, /'diary'/);
   assert.doesNotMatch(rail.replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);
   const diary = fs.readFileSync(path.join(V2, 'surfaces', 'Diary.tsx'), 'utf8');
@@ -240,26 +245,28 @@ test('Daily brief opens Agents → Feed and nothing in the rail links to Diary e
 test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', () => {
   const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
   assert.match(agents, /export const AGENT_TABS = \['feed', 'tasks', 'outputs', 'access'\] as const/);
-  assert.match(agents, /: 'feed';/, 'Feed is the default tab');
+  assert.match(agents, /: tabs\[0\];/, 'the first tab is the default: Feed with the switch on or the backend answering');
+  assert.match(agents, /unfinished \? AGENT_TABS/, 'Feed leads AGENT_TABS');
   for (const tab of ['feed', 'tasks', 'outputs', 'access']) assert.match(agents, new RegExp(`<TabsContent value="${tab}"`));
+  // The sample parts below show with "Show unfinished features" on (tests/client/v2-unfinished.test.cjs checks the off view).
   // Feed: channel pills, proactive cards, AG-UI approvals, inline harness chooser kept.
-  assert.match(agents, /'Everything'/);
-  assert.match(agents, /New channel/);
-  assert.match(agents, /Open in Remote Browser/);
-  assert.match(agents, />Approve<\/Button>[\s\S]*>Deny<\/Button>/);
+  assert.match(agents, /agents\.ch\.everything/);
+  assert.match(agents, /t\('agents\.ch\.new'\)/);
+  assert.match(agents, /t\('agents\.openBrowser'\)/);
+  assert.match(agents, />\{t\('agents\.approve'\)\}<\/Button>[\s\S]*>\{t\('agents\.deny'\)\}<\/Button>/);
   assert.match(agents, /<HarnessChooser/);
   // Tasks: filters, statuses with the amber half-dot, quick add.
-  for (const f of ['Today', 'All', 'Resolved', 'Archived']) assert.match(agents, new RegExp(`label: '${f}'`));
-  assert.match(agents, /running: 'Running',\s+'needs-input': 'Needs input',\s+queued: 'Queued',\s+done: 'Done',\s+failed: 'Failed',\s+cancelled: 'Cancelled'/);
+  for (const f of ['fToday', 'fAll', 'fResolved', 'fArchived']) assert.match(agents, new RegExp(`key: 'agents\\.tasks\\.${f}'`));
+  assert.match(agents, /running: 'agents\.state\.running', 'needs-input': 'agents\.state\.needsInput', queued: 'agents\.state\.queued', done: 'agents\.state\.done',\s+failed: 'agents\.state\.failed', cancelled: 'agents\.state\.cancelled'/);
   assert.match(agents, /border-warning">\s*<span className="absolute inset-y-0 left-0 w-1\/2 bg-warning"/);
-  assert.match(agents, /placeholder="Add a task\.\.\."/);
+  assert.match(agents, /placeholder=\{t\('agents\.tasks\.addPlaceholder'\)\}/);
   // Outputs open in the inspector; Access lists the vault as never in model context.
   assert.match(agents, /openInspector\('output'\)/);
-  assert.match(agents, /Never in model context/);
-  assert.match(agents, /Suggested connectors \(MCP\)/);
-  assert.match(agents, /<TabsTrigger value="desktop">Remote browser<\/TabsTrigger>/);
-  assert.match(agents, /You have control/);
-  assert.match(agents, /Snapshot/);
+  assert.match(agents, /t\('agents\.access\.vault'\)/);
+  assert.match(agents, /t\('agents\.access\.suggested'\)/);
+  assert.match(agents, /<TabsTrigger value="desktop">\{t\('agents\.insp\.browser'\)\}<\/TabsTrigger>/);
+  assert.match(agents, /t\('agents\.desktop\.youControl'\)/);
+  assert.match(agents, /t\('agents\.desktop\.snapshot'\)/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /CHANNELS = \['server-management', 'school', 'small-business'\]/);
   for (const g of ['Files & docs', 'Mail', 'Calendar', 'Server \/ SSH', 'Encrypted credentials vault', 'Remote browser container']) {
@@ -270,12 +277,13 @@ test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', 
 
 test('legacy parity: chat search, pin, rename, move, export, archive and delete; web search and connectors in the composer', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  for (const label of ["'Unpin' : 'Pin'", 'Rename', 'Export as Markdown', 'Move to project', "'Unarchive' : 'Archive'", 'Delete', 'Archived chats', 'Search chats']) {
+  for (const label of ["t('rail.unpin') : t('rail.pin')", 'rail.rename', 'rail.exportMarkdown', 'rail.moveToProject', "t('rail.unarchive') : t('rail.archive')", "t('common.delete')", 'rail.archivedChats', 'rail.searchChats']) {
     assert.ok(rail.includes(label), label);
   }
-  assert.match(rail, /<AlertDialogAction[\s\S]*?\}\}>Delete<\/AlertDialogAction>/, 'delete asks first');
+  assert.match(rail, /<AlertDialogAction[\s\S]*?\}\}>\{t\('common\.delete'\)\}<\/AlertDialogAction>/, 'delete asks first');
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
-  assert.match(composer, /usePref\('webSearch', false\)/);
+  assert.match(composer, /useWebChip\(chatId, home\)/);
+  assert.doesNotMatch(composer, /usePref\('webSearch'/);
   assert.match(composer, /Connectors \(MCP\)/);
   assert.match(composer, /Add files/);
   const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
@@ -286,36 +294,42 @@ test('legacy parity: chat search, pin, rename, move, export, archive and delete;
 
 test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream) behind the same sign-in', () => {
   const main = fs.readFileSync(path.join(V2, 'main.tsx'), 'utf8');
-  assert.match(main, /<SessionGate[\s\S]*<WorkspaceProvider>[\s\S]*<AppShell \/>/);
+  assert.match(main, /<SessionGate[\s\S]*<SignedInApp \/>/);
+  assert.match(fs.readFileSync(path.join(V2, 'shell', 'SignedIn.tsx'), 'utf8'), /<WorkspaceProvider>[\s\S]*<AppShell \/>/);
   const session = fs.readFileSync(path.join(V2, 'data', 'session.tsx'), 'utf8');
-  for (const call of ['probeSession', 'passwordLogin', 'logout', "'cowork:unauthorized'"]) assert.ok(session.includes(call), call);
+  for (const call of ['probeSession', 'passwordLogin', 'logout', "'noevia:unauthorized'"]) assert.ok(session.includes(call), call);
   const ws = fs.readFileSync(path.join(V2, 'data', 'workspace.tsx'), 'utf8');
   for (const call of ['fetchWorkspace', 'saveFreeChats', 'saveProjectChats', 'moveChatToProject', 'deleteFreeChat', 'enqueueKeyed']) assert.ok(ws.includes(call), call);
-  const chat = fs.readFileSync(path.join(V2, 'data', 'use-chat.ts'), 'utf8');
-  for (const call of ['streamChat(', 'saveChatHistory(', 'fetchChatHistoryRevision(', 'planRegenerate(', 'editBase(', 'rerunBase(', 'selectAnswer(', 'selectBranch(', 'abort.current?.abort()', "chat.interrupted.continuePrompt"]) assert.ok(chat.includes(call), call);
+  const chat = fs.readFileSync(path.join(V2, 'data', 'use-chat.ts'), 'utf8') + '\n' + fs.readFileSync(path.join(V2, 'data', 'chat-streams.ts'), 'utf8');
+  for (const call of ['streamChat(', 'saveChatHistory(', 'fetchChatHistoryRevision(', 'planRegenerate(', 'editBase(', 'rerunBase(', 'selectAnswer(', 'selectBranch(', 'entry.controller?.abort()', "chat.interrupted.continuePrompt"]) assert.ok(chat.includes(call), call);
   const view = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
-  for (const label of ['Edit and re-run', 'Save &amp; re-run', 'Regenerate', "label=\"Answer\"", "label=\"Version\"", 'chat.jumpToLatest', "t('chat.interrupted.continue')", 'Allow for this chat']) assert.ok(view.includes(label), label);
+  for (const label of ['chat.editRerun', 'chat.saveRerun', 'chat.regenerate', 'kind="answer"', 'kind="version"', 'chat.jumpToLatest', "t('chat.interrupted.continue')", 'chat.approval.allowChat']) assert.ok(view.includes(label), label);
   for (const mock of ['RECENT_CHATS', 'PINNED_PROJECTS', 'MODELS']) {
     assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8'), new RegExp(`\\b${mock}\\b`), `Rail uses no ${mock}`);
     assert.doesNotMatch(view, new RegExp(`\\b${mock}\\b`), `Chat uses no ${mock}`);
   }
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
-  assert.match(settings, /'Account', 'Integrations', 'Privacy', 'Engine'/);
-  assert.match(settings, /<AccountPane \/>[\s\S]*<IntegrationsPane \/>[\s\S]*<PrivacyPane \/>[\s\S]*<EnginePane \/>/);
+  assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Engine'/);
+  assert.match(settings, /<AccountPane \/>[\s\S]*<IntegrationsPane \/>[\s\S]*<PrivacyPane[\s\S]*<DataPane \/>[\s\S]*<EnginePane \/>/);
 });
 
 test('Phase 2: the rail lists Projects once (the surface row hides while the Projects section shows)', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  assert.match(rail, /ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\)\)/);
+  assert.match(rail, /ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\) && !\(hideChat && s === 'chat'\) && surfaceVisible\(s, facts\)\)/);
   assert.match(rail, /hideProjects=\{projectsShown\}/);
 });
 
-test('Phase 2: npm run build ships v2 beside the legacy client without touching legacy files', () => {
+test('npm run build is the v2 build only: it empties dist/ and also writes the same page as index.html', () => {
   const build = fs.readFileSync(path.join(ROOT, 'scripts', 'build.cjs'), 'utf8');
-  assert.match(build, /vite\.v2\.config\.ts[\s\S]*'--emptyOutDir', 'false'/);
+  assert.match(build, /'--config', path\.join\(__dirname, '\.\.', 'vite\.v2\.config\.ts'\)/);
+  assert.doesNotMatch(build, /emptyOutDir|NOEVIA_SKIP_V2/);
+  assert.match(build, /copyFileSync\(page, path\.join\(outDir, 'index\.html'\)\)/);
   const cfg = fs.readFileSync(path.join(ROOT, 'vite.v2.config.ts'), 'utf8');
-  assert.match(cfg, /publicDir: false/);
+  assert.match(cfg, /publicDir: resolve\(import\.meta\.dirname, 'public'\)/, 'public/ is copied beside the page (A4)');
   assert.match(cfg, /assetsDir: 'v2-assets'/);
+  assert.match(cfg, /outDir: 'dist'/);
+  assert.match(cfg, /emptyOutDir: true/);
+  assert.match(cfg, /__NOEVIA_BUILD__/);
 });
 
 // Round 2 (2026-11-28): Agent Workspace Mode, away summary, AG-UI cards, parity fixes.
@@ -334,17 +348,17 @@ test('Agent Workspace Mode: three presets, normalized, default Briefing Hub, pic
   assert.match(agents, /if \(mode === 'console'\)[\s\S]*<ConsoleView/);
   assert.match(agents, /setLayout\(\{ \.\.\.layout, agentMode: m\.id \}\)/, 'header switcher writes the same setting');
   assert.match(agents, /<BackgroundDots/);
-  for (const pane of ['Sessions', 'Workspace', 'Live tool calls']) assert.ok(agents.includes(pane), pane);
-  assert.match(agents, /Back to \{mode === 'stream' \? 'stream' : 'console'\}/, 'Tasks/Outputs/Access stay reachable in every mode');
+  for (const pane of ['agents.console.sessions', 'agents.console.workspace', 'agents.console.toolCallsHead']) assert.ok(agents.includes(`t('${pane}')`), pane);
+  assert.match(agents, /mode === 'stream' \? t\('agents\.pages\.backStream'\) : t\('agents\.pages\.backConsole'\)/, 'Tasks/Outputs/Access stay reachable in every mode');
 });
 
 test('Briefing Hub opens with what matters: away summary, approvals first, diff and gate cards', () => {
   const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
-  assert.match(agents, /While you were away/);
-  assert.match(agents, /aria-label="Needs you" role="feed"[\s\S]*aria-label="Proactive updates" role="feed"/);
+  assert.match(agents, /agents\.away\.title/);
+  assert.match(agents, /aria-label=\{t\('agents\.feed\.needsAria'\)\} role="feed"[\s\S]*aria-label=\{t\('agents\.feed\.updatesAria'\)\} role="feed"/);
   assert.match(agents, /\{item\.diff && <DiffBlock diff=\{item\.diff\} \/>\}/);
-  assert.match(agents, /\{item\.browser && <Button[^>]*>.*Open in Remote Browser/, 'remote browser only where it is needed');
-  assert.match(agents, /Open the gate/);
+  assert.match(agents, /\{item\.browser && onBrowser && <Button[^>]*>.*t\('agents\.openBrowser'\)/, 'remote browser only where it is needed (and only with the switch on)');
+  assert.match(agents, /t\('agents\.flow\.open'\)/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /state: 'gate'/);
   assert.match(mock, /diff: VAULT_DIFF/);
@@ -352,12 +366,12 @@ test('Briefing Hub opens with what matters: away summary, approvals first, diff 
 
 test('parity: Stop generating, global shortcuts, one Search chats button in the rail', () => {
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
-  assert.match(composer, /aria-label="Stop generating" onClick=\{onStop\}/);
+  assert.match(composer, /aria-label=\{t\('chat\.composer\.stop'\)\} onClick=\{onStop\}/);
   assert.match(fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8'), /streaming=\{chat\.streaming\} onStop=\{chat\.stop\}/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   assert.match(shell, /k === 'k'[\s\S]*RAIL_SEARCH_EVENT[\s\S]*k === ','[\s\S]*setSettingsOpen\(true\)[\s\S]*k === 'o' && e\.shiftKey/);
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  assert.equal(rail.match(/aria-label="Search chats"/g).length, 1);
+  assert.equal(rail.match(/aria-label=\{t\('rail\.searchChats'\)\}/g).length, 1);
 });
 
 test('QA batch: replies render Markdown, the Thinking panel folds, sample-data pages say so, and real data feeds the badge, Engine, Projects and the Web chip', () => {
@@ -366,7 +380,9 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(chat, /MarkdownPreview text=\{m\.content\} autolink/);
   assert.match(chat, /function ThinkingPanel[\s\S]*useEffect\(\(\) => \{ if \(!touched\.current\) setOpen\(noAnswer\)/);
   // Pages that still show sample data carry the Preview note; the rail badge counts real code tasks only.
-  for (const f of ['Agents.tsx', 'Diary.tsx', 'Engine.tsx', 'Projects.tsx']) assert.match(read('surfaces', f), /preview=/, `${f} must say it is a preview`);
+  for (const f of ['Agents.tsx', 'Projects.tsx']) assert.match(read('surfaces', f), /preview=/, `${f} must say it is a preview`);
+  // The Models page shows no sample data at all (2026-12-08), so it has no preview note either.
+  for (const f of ['Engine.tsx', 'EngineGet.tsx', 'AiModels.tsx']) assert.doesNotMatch(read('surfaces', f), /PreviewNote|data\/mock/, `${f} shows no sample data`);
   const rail = read('shell', 'Rail.tsx');
   assert.doesNotMatch(rail, /NEEDS_YOU_COUNT/);
   assert.match(rail, /useActiveTasks\(\)/);
@@ -379,14 +395,21 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(projects, /deleteProject\(/);
   assert.doesNotMatch(projects, /PROJECTS\b/);
   // The Web chip adds the web-search toolbox to the turn; the + menu has no inert items.
-  assert.match(read('data', 'use-chat.ts'), /readPref\('webSearch'[\s\S]*turnBoxesFor\(text,[\s\S]*\['web-search'\]/);
-  assert.match(read('components', 'Composer.tsx'), /disabled title="Attach files in the classic chat for now"/);
-  assert.match(chat, /The reply ended without any answer text/);
+  assert.match(read('data', 'chat-streams.ts'), /chosenWebChip\(chatId\) \?\? webSaved\(boxes\)[\s\S]*turnBoxesFor\(text, boxes, \[WEB_BOX\]\)[\s\S]*webChip,/);
+  // "Add files" is real inside a project (it uploads into the project); the disabled entries remain only for the unfinished switch.
+  assert.match(read('components', 'Composer.tsx'), /chat\.composer\.addToProject/);
+  assert.doesNotMatch(read('components', 'Composer.tsx'), /Attach files in the classic chat for now/);
+  assert.match(chat, /chat\.noAnswer/);
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
   assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
   // Sample cards cannot be answered, and a project page starts a chat inside its project.
-  assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setSampleDecided\('approved'\)\}/);
-  assert.match(read('surfaces', 'Agents.tsx'), /disabled title="Sample card: no agent is connected yet" onClick=\{\(\) => setSampleDecided\('denied'\)\}/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<Button size="sm" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.approve'\)\}<\/Button>/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<Button size="sm" variant="ghost" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.deny'\)\}<\/Button>/);
+  assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /setSampleDecided/, 'a sample card has no answered state (#328: the dead Approved/Denied/Undo branch is gone)');
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
-  assert.match(read('surfaces', 'Chat.tsx'), /useChat\(chatId, row, !!sub && !started, started\?\.projectId \?\? null\)/);
+  // The open chat's own project wins; a chat that has no row yet is filed where it was started (looked up for the chat open now).
+  assert.match(read('surfaces', 'Chat.tsx'), /const started = peekProjectChat\(chatId\);/);
+  // #223: the chat's home is worked out once and handed to useChat (and to the model choice, which only a free chat holds).
+  assert.match(read('surfaces', 'Chat.tsx'), /const chatHome = row \? row\.projectId \?\? null : started\?\.projectId \?\? freshHere\?\.projectId \?\? null;/);
+  assert.match(read('surfaces', 'Chat.tsx'), /useChat\(chatId, row, !!sub && !started, chatHome, /);
 });

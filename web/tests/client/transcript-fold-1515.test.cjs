@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/transcript-merge.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/shared/transcript-merge.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 const mod = { exports: {} };
 vm.runInNewContext(code, { exports: mod.exports, require: () => ({}) });
 const { mergeTranscripts, foldDeferredMerge } = mod.exports;
@@ -67,26 +67,4 @@ test('#1516 an equal, shorter or diverged saved copy is not adopted (the next sa
   assert.equal(savedCopyExtends([u('q1'), a('ans1')], [u('q1'), a('ans1')]), false);
   assert.equal(savedCopyExtends([u('q1'), a('ans1'), u('mine')], [u('q1'), a('ans1')]), false);
   assert.equal(savedCopyExtends([u('q1'), a('mine')], [u('q1'), a('ans1'), u('other')]), false);
-});
-
-// The wiring in App.tsx: the held merge is folded (not re-merged), and the sync check runs only while idle and visible.
-const appSrc = fs.readFileSync(path.join(__dirname, '../../src/App.tsx'), 'utf8');
-test('#1515 App folds a held merge with foldDeferredMerge, and keeps the turns it was built from', () => {
-  assert.match(appSrc, /const deferredMerges = useRef<Record<string, DeferredMerge>>\(\{\}\);/);
-  assert.match(appSrc, /const folded = foldDeferredMerge\(deferred, next\);/);
-  assert.doesNotMatch(appSrc, /mergeTranscripts\(deferred, next\)/, 'the held copy is no longer merged again with the current transcript');
-  assert.match(appSrc, /const show = \(merged: HistoryEntry\[\], ours: HistoryEntry\[\]\) => \{/);
-  assert.match(appSrc, /deferredMerges\.current\[chatId\] = \{ merged, ours \};/);
-});
-
-test('#1516 App checks the saved revision of an open chat every 15 s, only while visible and idle', () => {
-  assert.match(appSrc, /const CHAT_SYNC_MS = 15_000;/);
-  const effect = appSrc.slice(appSrc.indexOf('  const chatViewId = view.kind'), appSrc.indexOf('  // Lazily load a chat\'s persisted history'));
-  assert.match(effect, /window\.setInterval\(check, CHAT_SYNC_MS\)/);
-  assert.match(effect, /document\.visibilityState === 'hidden' \|\| busy\(\)/);
-  assert.match(effect, /const busy = \(\) => sendingChats\.current\.has\(chatId\) \|\| \(savesInFlight\.current\[chatId\] \?\? 0\) > 0;/);
-  // #2580: the one other copy adopted is a written reply in place of a blank one, only for a chat this tab saw waiting for an
-  // approval in another tab (tests/client/web-gaps-2478-2580.test.cjs).
-  assert.match(effect, /const fills = \(fillReplyUntil\.current\[chatId\] \?\? 0\) > Date\.now\(\) && savedCopyFillsReply\(local, history\);/);
-  assert.match(effect, /if \(!savedCopyExtends\(local, history\) && !fills\) return;/);
 });

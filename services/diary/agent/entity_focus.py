@@ -16,7 +16,9 @@ detail as competing with another's. This module needs no model call.
     match     names the entity in full; the surname of a name of two or more words may carry a trailing
               "s" or a possessive ("Alder Brannocks boat", "Alder Brannock's", services#148);
     extended  names it with a middle name or initial, or in reverse order ("Alder J. Brannock");
-    partial   names only part of a multi-word name on its own ("Alder called", "Dr. Brannock");
+    partial   names only part of a multi-word name on its own ("Alder called", "Dr. Brannock"). A family-group
+              mention ("the Brannocks") is such a surname-only mention and counts when one member is asked about
+              (services#159): it is kept, unlabelled, and never dropped for a name or its score;
     near      names a similar but different spelling (every word equal or within a small edit distance);
     variant   names a possible short form or initial ("Al", "A. Brannock", "Will" for "William", "Jan" for
               "Janet" from a small explicit table): never a different person. A short form that is also an
@@ -35,7 +37,9 @@ detail as competing with another's. This module needs no model call.
                   only with person evidence (services#160): a known given name first ("Tom Hardy fixed the
                   boat."), or the given name or surname (plain or with a trailing "s") of an asked person
                   ("Wren Brannocks fixed it"); a capitalised opener such as "Harbour Lights", "New Year" or
-                  "Bank Holiday" has none and is kept, and so is a bold speaker label ("**Bryony
+                  "Bank Holiday" has none and is kept, and so are a set phrase such as "Jack Frost" or "Dawn Chorus"
+                  and a season before the asked surname in the plural ("Summer Brannocks fete", services#163),
+                  and so is a bold speaker label ("**Bryony
                   Castellow:** went"). The asked surname alone is evidence only for a two-word run. Known
                   limit: a capitalised verb before another person ("Met Tom Hardy.") still reads as an opener
                   and is kept. Otherwise the full name may be anywhere and must not look like a place,
@@ -332,11 +336,20 @@ _EXPLETIVE_IT = re.compile(r"\b(?:it\s+(?:is|was|seems?|seemed)|(?:is|was)\s+it)
                            r"\s+that\b(?=\s+(?:" + _SUBJECT + r"|(?:the|a|an|my|our|his|her|their|its|your)\b))", re.I)
 
 
+# noevia#3511: a short question that is wholly about where the previous answer came from, or whether it is right.
+# The whole message must match, so the words removed for services#184 count nowhere else ("Did I get it right?").
+_PROVENANCE = re.compile(
+    r"^\W*(?:but\s+)?(?:where\s+(?:did|do|have)\s+you\s+(?:get|got|find|found)\s+(?:this|it)(?:\s+from)?"
+    r"|(?:is|was)\s+(?:this|it)\s+(?:(?:really|actually)\s+)?(?:right|(?:in|from)\s+(?:my|the)\s+diary)"
+    r"|(?:which|what)\s+(?:diary\s+)?entry\s+(?:is|was)\s+(?:this|it)\s+(?:from|in))\W*$", re.I)
+
+
 def refers_back(message: str) -> bool:
     """The message is worded as a follow-up to the previous exchange: an opener such as "and" or "what
-    about", a personal pronoun, or a demonstrative such as "that" or "it" that is not a time phrase."""
+    about", a personal pronoun, a demonstrative such as "that" or "it" that is not a time phrase, or a short
+    question about the previous answer's source ("Where did you get this?")."""
     text = _norm(message)
-    if _FOLLOW_UP.search(text):
+    if _FOLLOW_UP.search(text) or _PROVENANCE.match(text):
         return True
     # services#184: a conjunction "that" and an expletive "it" refer to nothing; drop them before the cues.
     text = _CONJ_THAT.sub(lambda m: m.group(0).replace("that", " "), _EXPLETIVE_IT.sub(" ", text))
@@ -524,8 +537,9 @@ def classify(text: str, entity: Entity) -> Tuple[Optional[str], Optional[str]]:
         if len(keys) < n and _subsequence(keys, e):
             kinds.append("partial")  # "Alder called", "Dr. Brannock": part of a longer name on its own
         windows = [keys[i:i + n] for i in range(len(keys) - n + 1)]
-        if n >= 2 and len(keys) == 1 and _plural_of(keys[0], e[-1]):
-            kinds.append("partial")  # "the Brannocks": the surname on its own with a trailing "s" (#148)
+        if n >= 2 and _plural_of(keys[-1], e[-1]) and (len(keys) == 1 or keys[-2] == "the"):
+            # "the Brannocks", also opening a sentence ("The Brannocks"): the surname on its own (#148, #159)
+            kinds.append("partial")
         elif n >= 2 and len(keys) == 1 and len(keys[0]) > 1:  # a lone word (not a lone letter) vs each name
             rel = [_relation(keys[0], e[0]), _relation(keys[0], e[-1])]
             if "near" in rel:
@@ -590,6 +604,12 @@ PLACE_PHRASES = {
     ("greenwich", "park"), ("richmond", "park"), ("holland", "park"), ("battersea", "park"),
     ("finsbury", "park"), ("hampstead", "heath"),
 }
+
+# services#163: set phrases that start with a given name and name nobody. Whole phrases only, never one word, and
+# only for other people in an entry (a question may still ask about "Jack Russell"). Accepted trade-off: a real
+# person of that name is not counted as another person, so the entry is kept.
+NAME_IDIOMS = {("jack", "frost"), ("dawn", "chorus"), ("jack", "russell")}
+_SEASONS = {"spring", "summer", "autumn", "winter"}
 
 # Endings in _NOT_PERSON_LAST that are also real surnames ("Elena Bank"). They mark an institution only when
 # the run clearly names one (see _institutional): the other endings in the list ("Maps", "Labs", "Software",
@@ -719,6 +739,13 @@ def _person_word(keys: Sequence[str], asked: Sequence[Entity]) -> bool:
     return False
 
 
+def _family_season(keys: Sequence[str], asked: Sequence[Entity]) -> bool:
+    """services#163: a season and an asked surname in the plural ("Summer Brannocks fete") is the family's event,
+    not another person. Any other first word keeps the possessive reading of services#148 ("Wren Brannocks")."""
+    return (len(keys) == 2 and keys[0] in _SEASONS
+            and any(len(e.keys) >= 2 and _plural_of(keys[1], e.keys[-1]) for e in asked))
+
+
 _LABEL_AFTER = re.compile(r"[*_]*\s*:")  # "**Bryony Castellow:** went": a speaker label, not a mention
 
 
@@ -753,7 +780,7 @@ def identified_people(text: str, asked: Optional[Sequence[Entity]] = None) -> Li
             continue
         before = re.search(r"([^\W\d_]+)[ \t]+$", text[:run[0][1]])  # the word right before the run, same line
         keys = _person_keys(words, _key(before.group(1)) if before else "")
-        if keys and keys not in out:
+        if keys and keys not in out and keys not in NAME_IDIOMS and not _family_season(keys, asked or ()):
             out.append(keys)
     return out
 

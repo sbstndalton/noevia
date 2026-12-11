@@ -46,6 +46,7 @@ use diary_answer::embedder::HttpEmbedder;
 use diary_answer::exchange::{Exchange, ExchangeError};
 use diary_answer::model::{Client, Config as ClientConfig};
 use diary_answer::search::{IndexSearch, Shared};
+use diary_core::assembler::ContextError;
 use diary_core::assembler::{Assembler, Store, StoreError};
 use diary_core::llm::LlmError;
 use diary_core::pipeline::{Failed, Journal as ExchangeJournal, Pipeline};
@@ -548,6 +549,12 @@ pub(crate) fn failure_response(e: &ExchangeError) -> Response<Body> {
         ExchangeError::NativeWriteUnavailable => {
             error_response(503, "diary write transform unavailable", "api_error", None)
         }
+        ExchangeError::Context(ContextError::SearchUnavailable) => error_response(
+            503,
+            diary_core::streaming::SEARCH_UNAVAILABLE_TEXT,
+            "api_error",
+            Some("context_unavailable"),
+        ),
         ExchangeError::Model(_) | ExchangeError::Context(_) => {
             error_response(502, "model error", "api_error", None)
         }
@@ -561,6 +568,7 @@ pub(crate) fn failure_event(e: &ExchangeError) -> Value {
             nothing_saved: *nothing_saved,
         },
         ExchangeError::Model(m) => Failure::from(m),
+        ExchangeError::Context(ContextError::SearchUnavailable) => Failure::SearchUnavailable,
         ExchangeError::Context(_) | ExchangeError::NativeWriteUnavailable => Failure::Other,
     };
     streaming::error_event(failure)
@@ -670,8 +678,9 @@ impl ExchangeJournal for SlotJournal<'_> {
                 answer_store::log_exchange(&ctx, day, self.now, sub_header, me_text, claude_text)
             })
             .unwrap_or_else(|_| Err((false, "the tenant's writer slot is busy".to_string())));
-        // A row was journaled (applied or pending): the child hears of it as of a native write.
-        if matches!(saved, Ok(_) | Err((true, _))) {
+        // A row was journaled (applied, pending or set aside): the child hears of it as of a
+        // native write.
+        if answer_store::row_journaled(&saved) {
             app.writers.note_native_write(uid);
         }
         saved
@@ -950,7 +959,7 @@ impl Run {
                 ..Options::default()
             },
         )
-        .map_err(|_| ExchangeError::Model(LlmError::Llm("index unavailable".into())))?;
+        .map_err(|_| ExchangeError::Context(ContextError::SearchUnavailable))?;
         let search = IndexSearch {
             retriever: Mutex::new(retriever),
         };
@@ -1136,6 +1145,16 @@ pub fn trace_requested(headers: &axum::http::HeaderMap) -> bool {
 mod tests {
     use super::*;
     use crate::config;
+
+    /// noevia#2979: both replies say why, and the event says nothing was saved.
+    #[test]
+    fn a_failed_search_is_named_to_the_caller() {
+        let failed = ExchangeError::Context(ContextError::SearchUnavailable);
+        assert_eq!(failure_response(&failed).status().as_u16(), 503);
+        let event = failure_event(&failed);
+        assert_eq!(event["code"], "contextUnavailable");
+        assert_eq!(event["saved"], false);
+    }
     use rusqlite::Connection;
     use serde_json::json;
     use tempfile::TempDir;

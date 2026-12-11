@@ -4,7 +4,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const ts = require('typescript');
-const source = fs.readFileSync(path.join(__dirname, '../../src/diary-markdown.ts'), 'utf8').replace(/export /g, '');
+const source = fs.readFileSync(path.join(__dirname, '../../src/shared/diary-markdown.ts'), 'utf8').replace(/export /g, '');
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const ctx = {}; vm.createContext(ctx); vm.runInContext(js, ctx);
 // The module runs in a VM, so its arrays are not reference-equal to ours; compare values.

@@ -44,6 +44,13 @@ pub trait Embed: Sync {
             }
         })
     }
+    /// Holds the vectors of a batch that could not be published because ownership was not
+    /// confirmed, so the retry does not embed it again (sbstndalton/noevia#2363).
+    fn keep(&self, _target: &Target, _input: &[Vec<u16>], _vectors: Vec<Vec<f32>>) {}
+    /// Takes the kept vectors of exactly this target and input.
+    fn take_kept(&self, _target: &Target, _input: &[Vec<u16>]) -> Option<Vec<Vec<f32>>> {
+        None
+    }
     /// Already framed UTF-16 input. HTTP adapter must preserve JS JSON surrogate
     /// semantics, send only to the target endpoint, and never forward inference
     /// credentials to an explicit base URL. It owns ordered/empty-batch fallback
@@ -78,7 +85,10 @@ impl<S: Store, E: Embed> Filler<S, E> {
             .map(|row| embedding_input::frame(profile, Kind::Document, &row.text, None))
             .collect();
         self.embedder.authorize(control).await?;
-        let vectors = self.embedder.embed(target, &input, control).await?;
+        let vectors = match self.embedder.take_kept(target, &input) {
+            Some(vectors) => vectors,
+            None => self.embedder.embed(target, &input, control).await?,
+        };
         if control.stopped() || !self.store.current(version, control) {
             return Ok(0);
         }
@@ -89,9 +99,16 @@ impl<S: Store, E: Embed> Filler<S, E> {
         {
             return Err("invalidVectors".into());
         }
-        self.embedder.authorize(control).await?;
-        self.store
-            .publish(index, target, rows, &vectors, version, control)
+        let published = match self.embedder.authorize(control).await {
+            Ok(()) => self
+                .store
+                .publish(index, target, rows, &vectors, version, control),
+            Err(error) => Err(error),
+        };
+        if published.is_err() && control.suspended() && !control.stopped() {
+            self.embedder.keep(target, &input, vectors);
+        }
+        published
     }
     pub async fn fill(
         &self,

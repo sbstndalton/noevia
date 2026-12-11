@@ -326,6 +326,17 @@ fn plan_matches_engine_facts_headers() {
     assert_eq!(m.headers.len(), 1);
     assert_eq!(m.deadline_ms, Some(300_000));
     assert_eq!(Call::Summary.deadline_ms(), Some(180_000));
+    // sbstndalton/noevia-rs#843 R-c: the values (the bearer among them) are wiped in place.
+    let mut h = plan::request(
+        &target(KeyUse::RowKey, Fetch::Direct),
+        Call::Round,
+        Some("qa-wiped-key"),
+    )
+    .headers
+    .clone();
+    assert!(h.iter().any(|(_, v)| v == "Bearer qa-wiped-key"));
+    plan::wipe_values(&mut h);
+    assert!(h.iter().all(|(k, v)| !k.is_empty() && v.is_empty()));
     // The key never shows in a debug print.
     let r = plan::request(
         &target(KeyUse::RowKey, Fetch::Direct),

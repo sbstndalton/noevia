@@ -1,0 +1,36 @@
+[Unit]
+Description=Diary embedder (text stays in memory; only vectors leave)
+Requires=home-agent-walls.service
+After=home-agent-walls.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=ha-embed
+LoadCredential=embed.key:/etc/home-agent/embed.key
+ExecStart=/usr/local/lib/home-agent-embed/llama-server -m /var/lib/home-agent-embed/model.gguf @FLAGS@ --host @LISTEN@ --port @PORT@ --api-key-file %d/embed.key --no-slots --no-ui --log-disable
+# Nothing the server prints is kept, nothing can be written, no memory goes to swap, and a crash leaves no dump.
+StandardOutput=null
+StandardError=null
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+MemorySwapMax=0
+MemoryMax=1500M
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 @LISTEN@/32 @CLIENT@/32
+CPUAffinity=@CPUS@
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

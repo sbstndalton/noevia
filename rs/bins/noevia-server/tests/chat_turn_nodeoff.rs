@@ -26,6 +26,9 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "support/native_catalogue.rs"]
+mod native_catalogue;
+
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-nodeoff-chat-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
@@ -71,7 +74,12 @@ async fn sentinel_node() -> Arc<SentinelNode> {
                         ))
                     }
                 });
+                // No keep-alive (sbstndalton/noevia-rs#878): the process-wide admission latch's clients
+                // reach this stand-in from every test's own runtime; a kept-alive connection belongs to
+                // the runtime that opened it and dies with that test ("runtime dropped the dispatch
+                // task"), and the next test's lease on it failed the turn as engine_unavailable.
                 let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
                     .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                     .await;
             });
@@ -166,7 +174,12 @@ async fn mock_engine() -> Arc<MockEngine> {
                         Ok(json_res(404, r#"{"error":"not found"}"#.to_owned()))
                     }
                 });
+                // No keep-alive (sbstndalton/noevia-rs#878): the process-wide admission latch's clients
+                // reach this stand-in from every test's own runtime; a kept-alive connection belongs to
+                // the runtime that opened it and dies with that test ("runtime dropped the dispatch
+                // task"), and the next test's lease on it failed the turn as engine_unavailable.
                 let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
                     .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                     .await;
             });
@@ -256,6 +269,7 @@ fn ensure_nodeoff_latch() {
 }
 
 struct TestFront {
+    app: Arc<noevia_server::App>,
     _dir: tempfile::TempDir,
     data: std::path::PathBuf,
     user_dir: std::path::PathBuf,
@@ -290,7 +304,21 @@ async fn spawn_front(prepare_on: bool, overrides: &[(&'static str, Option<&str>)
             }
         }
     }
-    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // The build host's own processes are not this front's container: any `node` process on the host (a CI
+    // runner, an n8n container) would read as Node being present and keep the revoke pending for ever. The
+    // sampler reads an empty process table, so only the dead address speaks (as chat_fence_inprocess.rs does).
+    let procs = data.join("empty-proc");
+    std::fs::create_dir_all(&procs).unwrap();
+    let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+    let authority = config.node_presence.authority().to_owned();
+    let config = config.with_node_presence(Arc::new(
+        noevia_server::node_presence::NodePresence::with_settle(
+            &authority,
+            noevia_server::node_presence::SETTLE,
+            &procs,
+        ),
+    ));
+    let app = noevia_server::App::new(config);
     // As main.rs does at boot: a no-op unless NOEVIA_RUST_NODE_PRESENCE_EAGER=1 and a reader is on.
     app.start_node_presence();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -333,6 +361,7 @@ async fn spawn_front(prepare_on: bool, overrides: &[(&'static str, Option<&str>)
     );
     node.hits.lock().unwrap().clear();
     TestFront {
+        app,
         _dir: dir,
         data,
         user_dir,
@@ -724,13 +753,9 @@ async fn nodeoff_project_chat_turn_and_first_chat_delete_succeed_with_node_stopp
         ],
     )
     .await;
-    // The toolbox catalogue an earlier Node run published (project creates read it; NOEVIA_RUST_PROJECT_CATALOGUE
-    // is not set here).
-    std::fs::write(
-        f.data.join("project-catalogue.json"),
-        r#"{"version":1,"selectable":["core"],"defaults":["core"],"icons":[],"known":["core"]}"#,
-    )
-    .unwrap();
+    // The toolbox catalogue project creates read: since noevia-rs#944 (#690 retired) the front composes it
+    // itself (chat facts + MCP discovery); core's project-catalogue.json is no longer read.
+    native_catalogue::install(&f.app, &f.data, &["core"], &[], &["core"]);
 
     let (status, _, body) = send_json(
         f.addr,

@@ -221,6 +221,14 @@ pub fn js_number(s: &str) -> f64 {
 /// auth.cjs ABSOLUTE_MS / 1000, the cookies' Max-Age.
 pub const ABSOLUTE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
+/// auth.cjs `IDLE_MS` (seven days): a session idle longer than this can no longer sign in
+/// (`server_auth::identity::IDLE_MS` applies the same limit).
+pub const SESSION_IDLE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The most live sessions one account keeps (noevia-web#231): a new sign-in drops the least
+/// recently used ones beyond this, counting the session it opens.
+pub const MAX_SESSIONS_PER_ACCOUNT: i64 = 50;
+
 /// The two Set-Cookie values of auth.cjs `issueSession`.
 pub fn session_cookies(raw: &str, csrf: &str, secure: bool) -> Vec<String> {
     let s = if secure { "; Secure" } else { "" };

@@ -1,0 +1,28 @@
+{
+  "description": "Up to 4 combining accents in a row are valid.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "table",
+      "columns": [
+        {
+          "id": "a",
+          "label": "A"
+        },
+        {
+          "id": "b",
+          "label": "B"
+        }
+      ],
+      "rows": [
+        [
+          "á́́́",
+          "2"
+        ]
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

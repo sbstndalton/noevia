@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // Shared loader for the batch-4 copy tests: reads the real catalogue modules from source (TypeScript
 // transpiled, no build, no browser) so the assertions are about the strings a person sees in each
 // locale. Only the catalogue files are loaded; each test file says which keys it checks.
@@ -14,7 +15,7 @@ function load(file) {
   if (cache[file]) return cache[file];
   const exports_ = {};
   cache[file] = exports_;
-  const code = ts.transpileModule(fs.readFileSync(path.join(SRC, `${file}.ts`), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const code = ts.transpileModule(fs.readFileSync(srcPath(`${file}.ts`), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const here = path.posix.dirname(file);
   vm.runInNewContext(code, {
     exports: exports_, Intl, Object, Array, Error, Promise, setTimeout, clearTimeout, AbortController,

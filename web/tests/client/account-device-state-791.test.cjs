@@ -1,4 +1,5 @@
 'use strict';
+const srcPath = require('./src-path.cjs');
 // #791: unsent drafts (keyed by chat id only) and the last place (which names a chat) are this
 // account's. Sign-out removes them; a sign-in by anyone else drops them before the app renders.
 const test = require('node:test');
@@ -17,11 +18,13 @@ function fakeLocalStorage() {
   };
 }
 
-const src = (name) => path.join(__dirname, '../../src', name);
+const src = (name) => srcPath(name);
+const { safeStorageModule } = require('./src-path.cjs');
 function load(name, requireMap, extra = {}) {
   const exports_ = {};
   const code = ts.transpileModule(fs.readFileSync(src(name), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  vm.runInNewContext(code, { exports: exports_, require: (id) => requireMap[id], localStorage: global.localStorage, JSON, Date, Object, ...extra });
+  const globals = { localStorage: global.localStorage, ...extra };
+  vm.runInNewContext(code, { exports: exports_, require: (id) => (id === './safe-storage' ? safeStorageModule(globals) : id === './legacy-wire-names' && !(id in requireMap) ? load('legacy-wire-names.ts', {}) : requireMap[id]), ...globals, JSON, Date, Object });
   return exports_;
 }
 // #905: sign-in and sign-out also claim and clear the cached account preferences.
@@ -99,33 +102,12 @@ test('drafts saved before owners were recorded are kept only for the account the
   assert.equal(s.lastView.readLastPlace(), null, 'a place with no recorded account is not reopened for anyone');
 });
 
-test('a place is never written before the account is known, so a reload keeps this account\'s own', () => {
-  const { lastView, device } = fresh();
-  device.claimDeviceState('user-a');
-  lastView.writeLastPlace(place('user-a', 'chat-of-a'));
-  // App mounts and renders before /api/profile resolves: its first write has no account yet.
-  lastView.writeLastPlace(place(null, 'fresh-chat'));
-  assert.equal(lastView.readLastPlace().user, 'user-a', 'the null-account write did not replace it');
-  device.claimDeviceState('user-a');
-  assert.equal(lastView.readLastPlace()?.view.chatId, 'chat-of-a', 'the same account reopens its own last chat');
-  const app = fs.readFileSync(src('App.tsx'), 'utf8');
-  assert.match(app, /if \(view\.kind === 'preview'\) return;\s*\n(?:\s*\/\/.*\n)*\s*if \(!accountId\) return;/, 'App\'s last-place effect waits for the account');
-});
-
 test('storage being unavailable never throws out of sign-in or sign-out', () => {
   global.localStorage = { getItem: () => { throw Error('blocked'); }, setItem: () => { throw Error('blocked'); }, removeItem: () => { throw Error('blocked'); } };
   const drafts = load('chat-drafts.ts', {}), lastView = load('last-view.ts', {});
   const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}) });
   assert.doesNotThrow(() => device.claimDeviceState('user-a'));
   assert.doesNotThrow(() => device.clearDeviceState());
-});
-
-test('sign-out and every sign-in path are wired to the device state', () => {
-  const api = fs.readFileSync(src('api.ts'), 'utf8');
-  assert.match(api, /export const logout = \(\) => postJson<[^>]+>\('\/api\/auth\/logout', \{\}\)\.then\(\(v\) => \{[^}]*clearDeviceState\(\)/);
-  const gate = fs.readFileSync(src('components/AuthGate.tsx'), 'utf8');
-  // Probe, password and passkey: each claims before the app can render for the user.
-  assert.equal((gate.match(/claimDeviceState\((?:user|session\.user)\.id\);\s*\n\s*setOnboardingUser/g) || []).length, 3);
 });
 
 test('sign-out also removes the unsaved text of Space pages (#2446)', () => {
