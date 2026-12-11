@@ -724,6 +724,7 @@ export const EN_GB_ENGINE = {
   "ai.slots.chooseLane": "Choose where it runs",
   "ai.slots.chooseProvider": "Choose a provider",
   "ai.engine.notMeasured": "Not measured yet",
+  "ai.engine.memNotReported": "Not reported by this card’s driver",
   "ai.engine.memUsed": "{used} of {total}",
   "ai.engine.on": "On {machine}",
   "ai.engine.regionAria": "Engine health on {machine}",

@@ -725,6 +725,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.slots.chooseLane": "Välj var den körs",
   "ai.slots.chooseProvider": "Välj en leverantör",
   "ai.engine.notMeasured": "Inte uppmätt än",
+  "ai.engine.memNotReported": "Rapporteras inte av kortets drivrutin",
   "ai.engine.memUsed": "{used} av {total}",
   "ai.engine.on": "På {machine}",
   "ai.engine.regionAria": "Motorns hälsa på {machine}",
