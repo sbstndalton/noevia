@@ -94,6 +94,7 @@ const RESEARCH = process.env.QA_RESEARCH || '';
 const BROWSER = process.env.QA_BROWSER || '';
 const ENGINE_VIEW = process.env.QA_ENGINE_VIEW === '1';
 const PER_CHAT_MODEL = process.env.QA_PER_CHAT_MODEL === '1';
+const MEMORY_SETTINGS = process.env.QA_MEMORY_SETTINGS === '1';
 const STEER_QUEUE = process.env.QA_STEER_QUEUE === '1';
 const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
 /** What a saved chat keeps of a model choice (noevia-rs B2): `routing` only auto or manual, `model` only a string (at most 400 characters) beside manual; a key sent as null clears it. Without the feature neither field is kept. */
@@ -1044,7 +1045,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: qaSessions(now) });
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1427,6 +1428,13 @@ http.createServer(async (req, res) => {
   // Review B4: classic's saved appearance for the account (QA_APPEARANCE=light|dark|system), else nothing saved.
   if (p === '/api/profile/appearance') { if (req.method === 'GET') { state.appearanceCalls = (state.appearanceCalls || 0) + 1; return process.env.QA_APPEARANCE ? json({ theme: process.env.QA_APPEARANCE, light: 'warm', dark: 'cool' }) : json(null); } return json(b); }
   if (p === '/api/qa-appearance-count') return json({ count: state.appearanceCalls || 0 });
+  // Brain memory switches (PB71): each account's own record; a PUT changes only the keys it names and answers the whole record.
+  if (MEMORY_SETTINGS && p === '/api/memory/settings') {
+    const rec = (state.brainMemory = state.brainMemory || {});
+    const mineB = (rec[USER.username] = rec[USER.username] || { master: false, paused: false, chats: false, projects: false, agents: false, cloudOk: false, diary: false, brainContextChars: 12000, projectSettings: {} });
+    if (req.method === 'PUT') { for (const k of ['master', 'paused', 'chats', 'projects', 'agents', 'cloudOk', 'diary']) if (typeof b[k] === 'boolean') mineB[k] = b[k]; }
+    return json(mineB);
+  }
   // G3 Memory: the signed-in person's own lines (both accounts, never an admin route).
   const mine = (state.mine[USER.username] = state.mine[USER.username] || { memories: ['QA lives in Oslo', 'QA prefers metric units'], useProjectMemories: true });
   if (p === '/api/account/memory') {
