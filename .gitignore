@@ -36,3 +36,7 @@ local-test/
 /services/*/rs-pins/
 /core/code-sandbox/rs-pins/
 /deploy/egress-proxy/rs-pins/
+
+# macOS resource-fork junk (never vendor it)
+._*
+.DS_Store
