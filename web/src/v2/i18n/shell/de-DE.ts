@@ -113,4 +113,13 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "shell.signOutFailed": "Abmeldung nicht möglich. Bitte erneut versuchen.",
   "rail.searchChatsFailed": "Chats konnten nicht durchsucht werden. Versuche es erneut.",
   "shell.nav.ai": "KI",
+  "settingsPage.providers": "Anbieter",
+  "settingsPage.environments": "Umgebungen",
+  "settings.group.general": "Allgemein",
+  "settings.group.agents": "Agenten",
+  "settings.group.connections": "Verbindungen",
+  "settings.group.admin": "Verwaltung",
+  "settings.crumb": "Einstellungen",
+  "settings.restoreDefaults": "Standardwerte wiederherstellen",
+  "settings.resetRow": "{name} auf Standard zurücksetzen",
 };

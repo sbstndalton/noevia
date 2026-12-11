@@ -113,4 +113,13 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.signOutFailed": "Non è stato possibile uscire. Riprova.",
   "rail.searchChatsFailed": "Impossibile cercare nelle chat. Riprova.",
   "shell.nav.ai": "IA",
+  "settingsPage.providers": "Provider",
+  "settingsPage.environments": "Ambienti",
+  "settings.group.general": "Generale",
+  "settings.group.agents": "Agenti",
+  "settings.group.connections": "Connessioni",
+  "settings.group.admin": "Amministrazione",
+  "settings.crumb": "Impostazioni",
+  "settings.restoreDefaults": "Ripristina predefiniti",
+  "settings.resetRow": "Ripristina {name} al predefinito",
 };

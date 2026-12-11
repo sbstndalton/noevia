@@ -113,4 +113,13 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.signOutFailed": "No se pudo cerrar sesión. Vuelve a intentarlo.",
   "rail.searchChatsFailed": "No se pudieron buscar los chats. Inténtalo de nuevo.",
   "shell.nav.ai": "IA",
+  "settingsPage.providers": "Proveedores",
+  "settingsPage.environments": "Entornos",
+  "settings.group.general": "General",
+  "settings.group.agents": "Agentes",
+  "settings.group.connections": "Conexiones",
+  "settings.group.admin": "Administración",
+  "settings.crumb": "Ajustes",
+  "settings.restoreDefaults": "Restaurar valores predeterminados",
+  "settings.resetRow": "Restablecer {name} al valor predeterminado",
 };
