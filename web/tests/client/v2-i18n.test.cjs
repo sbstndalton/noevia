@@ -334,12 +334,12 @@ test('the shell and the chat home are written in the account language, the langu
       assert.ok(d.byText('li', 'Erkläre mir etwas einfach'), 'a starter, in German');
       assert.deepEqual(rawKeys(d), [], 'no raw key in German');
 
-      // Settings opens in German, and the language chooser is on the Account page.
+      // Settings opens in German, and the language chooser is on the General page.
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Einstellungsseiten"]'), 'Settings in German');
       assert.ok(d.byText('nav button', 'Darstellung'), 'Appearance is Darstellung');
       assert.ok(d.byText('button', 'Hell'), 'the Light button');
-      await d.click(d.byText('nav button', 'Konto'));
+      await d.click(d.byText('nav button', 'Allgemein'));
       await until(d, () => d.q('select[aria-label="Sprache der Oberfläche"]'), 'the language chooser');
       const select = d.q('select[aria-label="Sprache der Oberfläche"]');
       assert.ok(select, 'the language chooser');
@@ -380,7 +380,7 @@ test('a language that cannot be saved goes back to the previous one', async () =
       await d.settle(300);
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Settings pages"]'), 'Settings');
-      await d.click(d.byText('nav button', 'Account'));
+      await d.click(d.byText('nav button', 'General'));
       await until(d, () => d.q('select[aria-label="Interface language"]'), 'the language chooser');
       const select = d.q('select[aria-label="Interface language"]');
       await lang.reg.whenReady('fr-FR', 8000);

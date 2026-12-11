@@ -91,7 +91,7 @@ async function walk(browser, size, scheme, user) {
   check((await dlg.locator('[data-restore-defaults]').count()) === 1, `${at}: Restore defaults is in the header`);
   if (size === 'desktop') {
     const groups = await dlg.locator('[data-settings-group]').evaluateAll((e) => e.map((x) => x.getAttribute('data-settings-group')));
-    check(groups.join(',') === (admin ? 'general,agents,connections,admin' : 'general,agents,connections'), `${at}: left list is grouped (${groups.join(',')})`);
+    check(groups.join(',') === (admin ? 'general,agents,connections,admin,more' : 'general,agents,connections,more'), `${at}: left list is grouped (${groups.join(',')})`);
     await p.keyboard.press('/');
     check(await p.evaluate(() => document.activeElement?.hasAttribute('data-settings-search') === true), `${at}: "/" focuses the search`);
     await p.locator('[data-settings-search]:visible').first().fill(''); // the key may also type its character in the test browser
