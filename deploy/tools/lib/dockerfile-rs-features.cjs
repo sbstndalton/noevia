@@ -266,7 +266,8 @@ function proveBuild(all, source, cargo) {
 
 function proveFeatures(text,cargo) {
   const all = stages(text), final = all[all.length-1], chain = chainOf(all,final);
-  if (chain[0].base !== 'node:22-bookworm') fail('unsupported runtime base');
+  // The runtime base may be pinned by digest (build/web.Dockerfile, release builds); the tag must still be node:22-bookworm.
+  if (!/^node:22-bookworm(?:@sha256:[0-9a-f]{64})?$/.test(chain[0].base)) fail('unsupported runtime base');
   let workdir = '/', hit = null, count = 0;
   for (const st of chain) {
     for (const ins of st.ins) {

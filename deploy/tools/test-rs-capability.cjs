@@ -23,6 +23,8 @@ const derived = deriveFeatures(build,cargo);
 const featureCases = [
   ['actual production features', derived instanceof Set && derived.has('rust-storage-reads') && derived.has('rust-project-chats') && !derived.has('absent')],
   ['current production build', deriveFeatures(fs.readFileSync(path.join(__dirname,'../../build/web.Dockerfile'),'utf8'),cargo)?.has('rust-storage-reads')],
+  ['digest-pinned runtime base still derives', deriveFeatures(build.replace('FROM node:22-bookworm','FROM node:22-bookworm@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),cargo)?.has('rust-storage-reads')],
+  ['malformed digest refuses', deriveFeatures(build.replace('FROM node:22-bookworm','FROM node:22-bookworm@sha256:zz'),cargo) === null],
   ['no default flag excludes default', deriveFeatures(build.replace('cargo build --release','cargo build --no-default-features --release'),cargo) instanceof Set && !deriveFeatures(build.replace('cargo build --release','cargo build --no-default-features --release'),cargo).has('default')],
   ['all features flag refuses', deriveFeatures(build.replace('cargo build --release','cargo build --all-features --release'),cargo) === null],
   ['unknown selector refuses', deriveFeatures(build.replace('features=rust-reasoning-settings','features=$CUSTOM'),cargo) === null],
