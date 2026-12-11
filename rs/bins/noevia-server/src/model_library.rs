@@ -290,6 +290,16 @@ impl Walk<'_> {
             self.add(dir, depth);
             return;
         }
+        // A specialist model folder (`specialists/<class>/<sub-class>/<model>`) with no weights of its own is one model whose
+        // parts live below it (`split_files/diffusion_models`, `text_encoders`, `vae`): list the model folder once with the
+        // total size and the parts count, never each part folder as a model.
+        if depth > 0 && self.is_specialist_model_folder(dir) {
+            let m = self.measure(dir);
+            if !m.3.is_empty() {
+                self.add_measured(dir, m);
+                return;
+            }
+        }
         if !direct.is_empty() && depth == 0 {
             // Loose model files directly in a root: each its own model.
             for e in &kids {
@@ -333,8 +343,27 @@ impl Walk<'_> {
         }
     }
 
+    /// True for `specialists/<class>/<sub-class>/<model>` in an archive (three folders under the storage wrapper).
+    fn is_specialist_model_folder(&self, dir: &Path) -> bool {
+        if self.location != Location::Archive {
+            return false;
+        }
+        let rel = self.rel(dir);
+        let segs: Vec<&str> = rel.split('/').collect();
+        segs.len() == 4
+            && segs
+                .first()
+                .is_some_and(|s| ARCHIVE_WRAPPERS.iter().any(|w| s.eq_ignore_ascii_case(w)))
+    }
+
     fn add(&mut self, dir: &Path, depth: usize) {
-        let (size, files, newest, model_files) = self.measure(dir);
+        let m = self.measure(dir);
+        let _ = depth;
+        self.add_measured(dir, m);
+    }
+
+    fn add_measured(&mut self, dir: &Path, measured: (u64, usize, i64, Vec<String>)) {
+        let (size, files, newest, model_files) = measured;
         let rel = self.rel(dir);
         let mut segs: Vec<&str> = rel.split('/').collect();
         if self.location == Location::Archive
@@ -379,7 +408,6 @@ impl Walk<'_> {
         } else {
             (type_name, specialty)
         };
-        let _ = depth;
         self.out.push(Model {
             name,
             path: rel,
@@ -1014,6 +1042,56 @@ mod tests {
     }
 
     #[test]
+    fn a_split_files_model_is_one_model_with_its_parts_counted() {
+        let arch = tempfile::tempdir().unwrap();
+        let z = "specialists/image/generation/z_image_turbo/split_files";
+        touch(
+            &arch
+                .path()
+                .join(format!("{z}/diffusion_models/z.safetensors")),
+            10,
+        );
+        touch(
+            &arch.path().join(format!("{z}/text_encoders/q.safetensors")),
+            20,
+        );
+        touch(&arch.path().join(format!("{z}/vae/ae.safetensors")), 5);
+        let k = "specialists/image/generation/FLUX.2-klein-4B";
+        touch(
+            &arch.path().join(format!("{k}/transformer/t.safetensors")),
+            7,
+        );
+        touch(
+            &arch.path().join(format!("{k}/text_encoder/e.safetensors")),
+            3,
+        );
+        touch(&arch.path().join(format!("{k}/vae/v.safetensors")), 2);
+        touch(
+            &arch.path().join("specialists/image/generation/Flat/f.gguf"),
+            4,
+        );
+        let s = scan(&Source {
+            archive: Some(arch.path().to_owned()),
+            ..Source::default()
+        });
+        let mut names: Vec<&str> = s.models.iter().map(|m| m.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["FLUX.2-klein-4B", "Flat", "z_image_turbo"]);
+        let z = s.models.iter().find(|m| m.name == "z_image_turbo").unwrap();
+        assert_eq!((z.size_bytes, z.files), (35, 3));
+        assert_eq!(
+            (z.type_name.as_str(), z.specialty.as_str()),
+            ("image", "generation")
+        );
+        let k = s
+            .models
+            .iter()
+            .find(|m| m.name == "FLUX.2-klein-4B")
+            .unwrap();
+        assert_eq!((k.size_bytes, k.files), (12, 3));
+    }
+
+    #[test]
     fn a_folder_past_the_depth_cap_does_not_hide_its_later_siblings() {
         let arch = tempfile::tempdir().unwrap();
         // Depth 6 (split_files layout) is a model; depth 10 is too deep and skipped; later siblings still list.
@@ -1046,7 +1124,7 @@ mod tests {
             ..Source::default()
         });
         let names: Vec<&str> = s.models.iter().map(|m| m.name.as_str()).collect();
-        assert!(names.contains(&"diffusion_models"), "{names:?}");
+        assert!(names.contains(&"Z-Turbo"), "{names:?}");
         assert!(names.contains(&"Synth-Edit-1"), "{names:?}");
         assert!(names.contains(&"Synth-Video"), "{names:?}");
         assert!(!names.contains(&"f"), "past the cap is skipped");
