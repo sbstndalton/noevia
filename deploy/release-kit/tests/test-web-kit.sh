@@ -119,6 +119,20 @@ check "a process that only mentions cutover.sh in its command line does not" '[ 
 setup s2; at 2026-11-20T08:30:00Z
 run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
 check "forward runs refuse 08:00-09:30Z" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+at 2026-11-20T08:30:00Z
+IB="$S/inbox.md"; : >"$IB"
+run env DRY=1 KIT_WINDOW_INBOX="$IB" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "window override: no inbox line -> refuse" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+echo "2026-11-19T06:00:00Z Overseer: QUIET WINDOW LIFTED 2026-11-19" >"$IB"
+run env DRY=1 KIT_WINDOW_INBOX="$IB" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "window override: yesterday date -> refuse" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+echo "2026-11-20T06:00:00Z L2 -> L5: Overseer: QUIET WINDOW LIFTED 2026-11-20" >"$IB"
+echo "2026-11-20T06:00:00Z L5: QUIET WINDOW LIFTED 2026-11-20" >>"$IB"
+run env DRY=1 KIT_WINDOW_INBOX="$IB" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "window override: non-Overseer author -> refuse" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+echo "2026-11-20T06:01:00Z Overseer: QUIET WINDOW LIFTED 2026-11-20" >>"$IB"
+run env DRY=1 KIT_WINDOW_INBOX="$IB" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "window override: Overseer line with today date -> allowed and logged" '[ $rc = 0 ] && grep -q "window override: inbox line 3" <<<"$out"'
 at 2026-11-20T09:10:00Z
 run env DRY=1 ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS - 1
 check "every step refuses inside the 04:00-04:30 New York backup window" '[ $rc != 0 ] && grep -q window_new_york_0410 <<<"$out"'

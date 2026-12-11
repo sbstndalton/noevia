@@ -99,6 +99,19 @@ kit_conf() {
   return 0
 }
 
+# kit_window_override: true only when KIT_WINDOW_INBOX (the agents inbox; default ~/noevia-work/agents/inbox.md) holds a line that
+# starts with a timestamp and then exactly "Overseer: QUIET WINDOW LIFTED <today UTC date>" (today only; any other author
+# prefix or date does not count). Logs "window override: inbox line <n>" and returns 0; otherwise returns 1.
+kit_window_override() {
+  local f=${KIT_WINDOW_INBOX:-$HOME/noevia-work/agents/inbox.md} d n
+  [ -r "$f" ] || return 1
+  d=$(date -u +%Y-%m-%d)
+  n=$(grep -nE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z Overseer: QUIET WINDOW LIFTED $d\$" "$f" | tail -1 | cut -d: -f1)
+  [ -n "$n" ] || return 1
+  echo "window override: inbox line $n"
+  return 0
+}
+
 # kit_clock <forward|rollback>: no kit step inside the nightly backup window (04:00-04:30 America/New_York); forward
 # steps also never 08:00-09:30Z (the host's maintenance window). Prints <prefix>_error=... and returns 1 inside one.
 kit_clock() {
@@ -107,7 +120,10 @@ kit_clock() {
   if ((10#$hm >= 400 && 10#$hm < 430)); then echo "${KIT_PREFIX:-kit}_error=window_new_york_$hm"; return 1; fi
   [ "$1" = rollback ] && return 0
   u=$(date -u +%H%M)
-  if ((10#$u >= 800 && 10#$u < 930)); then echo "${KIT_PREFIX:-kit}_error=window_utc_$u"; return 1; fi
+  if ((10#$u >= 800 && 10#$u < 930)); then
+    kit_window_override && return 0
+    echo "${KIT_PREFIX:-kit}_error=window_utc_$u"; return 1
+  fi
   return 0
 }
 
