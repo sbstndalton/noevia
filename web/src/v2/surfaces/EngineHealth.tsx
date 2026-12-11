@@ -31,7 +31,12 @@ function MemoryLine({ d, label }: { d: DeviceReading; label: string }) {
   const t = useT();
   const locale = activeLocale();
   const fig = memoryFigure(d.memUsedBytes, d.memTotalBytes);
-  if (!fig || d.memUsedBytes == null || d.memTotalBytes == null) return <span className="text-xs"><NotYet /></span>;
+  if (!fig || d.memUsedBytes == null || d.memTotalBytes == null) {
+    // A graphics card whose power or busy figure is read but never its memory: the driver does not report it (the Intel `xe` driver has no
+    // memory-in-use file), so "Not measured yet" would promise a figure that never comes.
+    const read = d.kind !== 'ram' && d.kind !== 'cpu' && Object.values(d.readouts).some((v) => v != null);
+    return <span className="text-xs">{read ? <span data-mem-not-reported className="text-fg-muted">{t('ai.engine.memNotReported')}</span> : <NotYet />}</span>;
+  }
   // One unit for every line (a small card in MiB under a big one in GiB reads as a different scale).
   const gib = (bytes: number) => formatBinaryUnit(bytes / 2 ** 30, 'GiB', locale, { max: 1 });
   const used = gib(d.memUsedBytes), total = gib(d.memTotalBytes);
@@ -45,7 +50,7 @@ function MemoryLine({ d, label }: { d: DeviceReading; label: string }) {
 }
 
 /** A gauge the server named: its figure, or "Not measured yet" when it sent null. A gauge it left out (a member's reduced answer) is not drawn. */
-function Gauge({ d, id, label, format }: { d: DeviceReading; id: 'power' | 'util'; label: string; format: (n: number) => string }) {
+function Gauge({ d, id, label, format }: { d: DeviceReading; id: 'power' | 'util' | 'temp'; label: string; format: (n: number) => string }) {
   if (!(id in d.readouts)) return null;
   const v = d.readouts[id];
   return (
@@ -66,6 +71,7 @@ function GpuRow({ d, role }: { d: DeviceReading; /** What the server says the ca
       <span className="flex flex-wrap gap-x-4 gap-y-0.5">
         <Gauge d={d} id="power" label={t('engine.dev.power')} format={(n) => t('engine.dev.unit.w', { n: formatCount(n, locale, 0) })} />
         <Gauge d={d} id="util" label={t('engine.dev.util')} format={(n) => formatPct(n, locale, 0)} />
+        <Gauge d={d} id="temp" label={t('engine.dev.temp')} format={(n) => t('engine.dev.unit.c', { n: formatCount(n, locale, 0) })} />
       </span>
     </li>
   );

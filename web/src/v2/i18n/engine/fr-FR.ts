@@ -725,6 +725,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "ai.slots.chooseLane": "Choisir où il s’exécute",
   "ai.slots.chooseProvider": "Choisir un fournisseur",
   "ai.engine.notMeasured": "Pas encore mesuré",
+  "ai.engine.memNotReported": "Non fourni par le pilote de cette carte",
   "ai.engine.memUsed": "{used} sur {total}",
   "ai.engine.on": "Sur {machine}",
   "ai.engine.regionAria": "État du moteur sur {machine}",

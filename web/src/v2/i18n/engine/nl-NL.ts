@@ -725,6 +725,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.slots.chooseLane": "Kies waar het draait",
   "ai.slots.chooseProvider": "Kies een provider",
   "ai.engine.notMeasured": "Nog niet gemeten",
+  "ai.engine.memNotReported": "Niet gemeld door het stuurprogramma van deze kaart",
   "ai.engine.memUsed": "{used} van {total}",
   "ai.engine.on": "Op {machine}",
   "ai.engine.regionAria": "Toestand van de engine op {machine}",

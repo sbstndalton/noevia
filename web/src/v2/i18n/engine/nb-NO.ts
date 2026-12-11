@@ -725,6 +725,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "ai.slots.chooseLane": "Velg hvor den kjører",
   "ai.slots.chooseProvider": "Velg en leverandør",
   "ai.engine.notMeasured": "Ikke målt ennå",
+  "ai.engine.memNotReported": "Ikke oppgitt av driveren til dette kortet",
   "ai.engine.memUsed": "{used} av {total}",
   "ai.engine.on": "På {machine}",
   "ai.engine.regionAria": "Motorens tilstand på {machine}",
