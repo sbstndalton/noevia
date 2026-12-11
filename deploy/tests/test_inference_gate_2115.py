@@ -69,6 +69,10 @@ def environment(block):
     return env
 
 
+LANE_KEYS = ('INFERENCE_GATE_AGENT_TOKEN', 'INFERENCE_GATE_USER_TOKEN', 'INFERENCE_GATE_DEFAULT_CLASS', 'INFERENCE_GATE_SLOTS',
+             'INFERENCE_GATE_MAX_BACKGROUND_WAIT_S')
+
+
 def gate_problems(text):
     """What is wrong with one copy's inference-gate service, as messages."""
     found = []
@@ -82,12 +86,13 @@ def gate_problems(text):
         found.append(f"GATE_UPSTREAM is {env.get('GATE_UPSTREAM')!r}")
     if env.get('GATE_ADMIN_TOKEN') != '${INFERENCE_GATE_ADMIN_TOKEN:-}':
         found.append('GATE_ADMIN_TOKEN is not the shared INFERENCE_GATE_ADMIN_TOKEN, blank by default')
-    if env.get('INFERENCE_GATE_AGENT_TOKEN') != '${INFERENCE_GATE_AGENT_TOKEN:-}':
-        found.append('INFERENCE_GATE_AGENT_TOKEN is not passed through with a blank default (name only, never a value)')
+    for lane_key in LANE_KEYS:
+        if env.get(lane_key) != '${%s:-}' % lane_key:
+            found.append('%s is not passed through with a blank default (name only, never a value)' % lane_key)
     for key in GATE_LIMITS:
         if env.get(key) != '${%s:-}' % key:
             found.append(f'{key} is not passed through with a blank default: {env.get(key)!r}')
-    extra = sorted(set(env) - set(GATE_LIMITS) - {'GATE_UPSTREAM', 'GATE_ADMIN_TOKEN', 'INFERENCE_GATE_AGENT_TOKEN'})
+    extra = sorted(set(env) - set(GATE_LIMITS) - {'GATE_UPSTREAM', 'GATE_ADMIN_TOKEN', *LANE_KEYS})
     if extra:
         found.append(f'unexpected gate settings: {extra}')
     for needle, why in [('docker.sock', 'holds the Docker socket'), ('volumes:', 'mounts a volume'),

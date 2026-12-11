@@ -42,6 +42,12 @@ services:
       GATE_ADMIN_TOKEN: ${INFERENCE_GATE_ADMIN_TOKEN:-}
       # The agent-lane secret (a different one from the user lane): blank = the gate has no agent lane; name only, never a value.
       INFERENCE_GATE_AGENT_TOKEN: ${INFERENCE_GATE_AGENT_TOKEN:-}
+      # Lane settings (names only, blank = the gate default): the user-lane secret (must differ from the agent one), the class a request
+      # without a class header gets (blank = background, NOT user), the slot cap (0-64) and the longest a background request waits (seconds).
+      INFERENCE_GATE_USER_TOKEN: ${INFERENCE_GATE_USER_TOKEN:-}
+      INFERENCE_GATE_DEFAULT_CLASS: ${INFERENCE_GATE_DEFAULT_CLASS:-}
+      INFERENCE_GATE_SLOTS: ${INFERENCE_GATE_SLOTS:-}
+      INFERENCE_GATE_MAX_BACKGROUND_WAIT_S: ${INFERENCE_GATE_MAX_BACKGROUND_WAIT_S:-}
       GATE_CHAT_SLOTS: ${GATE_CHAT_SLOTS:-}
       GATE_EXEMPT_MODELS: ${GATE_EXEMPT_MODELS:-}
       GATE_MAX_WAIT_SECONDS: ${GATE_MAX_WAIT_SECONDS:-}
