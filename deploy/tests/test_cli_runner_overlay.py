@@ -55,3 +55,12 @@ class CliRunnerOverlay(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PinsEnvTracked(unittest.TestCase):
+    def test_pins_env_is_not_ignored(self):
+        # .gitignore has *.env; the Dockerfile COPYs pins.env, so it must be tracked (not silently dropped).
+        import subprocess, pathlib
+        root = pathlib.Path(__file__).resolve().parents[2]
+        r = subprocess.run(["git", "check-ignore", "-q", "deploy/cli-runner/pins.env"], cwd=root)
+        self.assertEqual(r.returncode, 1, "deploy/cli-runner/pins.env is gitignored")
