@@ -8,6 +8,12 @@ const { Readable } = require('node:stream');
 const { EventEmitter } = require('node:events');
 const { createModelRoutes, STATS_REFUSAL, AUTO_ROLES_REFUSAL } = require('./models.cjs');
 const { createModelService } = require('../models.cjs');
+const modelSystem = require('../model-system.cjs');
+
+// Owner order 2026-12-01: the system model is the section whose role says so, never one whose name does. These
+// tests use the former routing model's name and a router section for it, so they mark both by role.
+test.beforeEach(() => modelSystem.rememberSectionRoles(JSON.stringify({ laya_multilingual_f16: 'system-routing', 'laya-router-section': 'system-routing' })));
+test.afterEach(() => modelSystem.rememberSectionRoles(''));
 
 // A workspace-shaped test double (autoRoles + saveAutoRoles), for tests that pass
 // `otherWorkspaces` to check clearRoleReferences fixes every workspace it can see.

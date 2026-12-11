@@ -6,9 +6,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { Readable } = require('node:stream');
 const { createModelRoutes } = require('../../server/routes/models.cjs');
+const modelSystem = require('../../server/model-system.cjs');
 
-const LAYA_KEY = 'files/laya_multilingual_f16.gguf';
-const SCAN = { models: [{ key: LAYA_KEY, modelId: 'laya_multilingual_f16', sections: [] }, { key: 'files/other.gguf', modelId: 'other', sections: [] }] };
+// The system-one model is marked by its role in models.roles.json, never by its name or file (owner order 2026-12-01).
+const SYSTEM_KEY = 'files/syn-system-one.gguf';
+const SCAN = { models: [{ key: SYSTEM_KEY, modelId: 'syn-system-one', sections: [] }, { key: 'files/other.gguf', modelId: 'other', sections: [] }] };
+test.beforeEach(() => { modelSystem.useRolesBeside(null); modelSystem.rememberSectionRoles(JSON.stringify({ 'syn-system-one': 'system-routing', 'router-a': 'system-routing' })); });
+test.afterEach(() => { modelSystem.useRolesBeside(null); modelSystem.rememberSectionRoles(''); });
 
 function routes({ manager = {}, loader = async () => ({ ok: true, status: 200, body: SCAN }) } = {}) {
   const sent = [], fetched = [], scan = new Map();
@@ -34,18 +38,18 @@ function routes({ manager = {}, loader = async () => ({ ok: true, status: 200, b
   return { call, sent, fetched, scan };
 }
 
-test('model-manager delete of Laya is refused even when the scan cache was just cleared', async () => {
+test('model-manager delete of the system-one model is refused even when the scan cache was just cleared', async () => {
   const f = routes();
   await f.call('POST', '/api/models/unload', { name: 'x' }); // any /api/models write clears the cache
   assert.equal(f.scan.size, 0);
-  await f.call('POST', '/api/model-manager/models/delete', { models: [LAYA_KEY] });
+  await f.call('POST', '/api/model-manager/models/delete', { models: [SYSTEM_KEY] });
   assert.deepEqual(f.sent.pop(), { status: 400, body: { error: 'System routing model — not deleted', errorId: 'systemModel', service: 'decision' } });
   assert.deepEqual(f.fetched.map(x => x.method), ['GET'], 'scanned first, never forwarded the delete');
 });
 
 test('model-manager delete refuses with 409 when the scan cannot be read', async () => {
   const f = routes({ loader: async () => null });
-  await f.call('POST', '/api/model-manager/models/delete', { models: [LAYA_KEY] });
+  await f.call('POST', '/api/model-manager/models/delete', { models: [SYSTEM_KEY] });
   assert.equal(f.sent.pop().status, 409);
   assert.equal(f.fetched.length, 1);
 });
@@ -57,22 +61,22 @@ test('model-manager delete of a non-system file still goes through after a fresh
   assert.deepEqual(f.fetched.map(x => x.method), ['GET', 'POST']);
 });
 
-test('/api/models/delete refuses a neutral id whose --model path is Laya', async () => {
+test('/api/models/delete refuses the router entry with the system routing role; a file name decides nothing', async () => {
   let deleted = 0;
   const f = routes({ manager: {
-    request: async () => ({ ok: true, body: { data: [{ id: 'router-a', status: { args: ['--model', '/models/laya_multilingual_f16.gguf'] } }, { id: 'plain', status: { args: ['-m', '/models/plain.gguf'] } }] } }),
+    request: async () => ({ ok: true, body: { data: [{ id: 'router-a', status: { args: ['--model', '/models/syn-a.gguf'] } }, { id: 'plain', status: { args: ['-m', '/models/laya_multilingual_f16.gguf'] } }] } }),
     deleteModel: async () => { deleted++; return { ok: true }; },
   } });
   await f.call('POST', '/api/models/delete', { name: 'router-a' });
   assert.deepEqual(f.sent.pop(), { status: 400, body: { error: 'System routing model — not deleted', errorId: 'systemModel', service: 'decision' } });
   await f.call('POST', '/api/models/delete', { name: 'plain' });
-  assert.equal(f.sent.pop().status, 200);
+  assert.equal(f.sent.pop().status, 200, 'a former routing model file name without a role is an ordinary model');
   assert.equal(deleted, 1);
 });
 
 test('/api/models/delete refuses with 409 when the router listing is unavailable', async () => {
   const f = routes({ manager: { request: async () => { throw Error('down'); } } });
-  await f.call('POST', '/api/models/delete', { name: 'router-a' });
+  await f.call('POST', '/api/models/delete', { name: 'router-b' });
   assert.equal(f.sent.pop().status, 409);
 });
 

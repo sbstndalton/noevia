@@ -1,6 +1,6 @@
 'use strict';
 // Which served models can answer a chat-generation prompt. Embedding and reranking models
-// return vectors or scores, and Laya is the internal routing model: a prompt suite of coding,
+// return vectors or scores, and the system-one model (marked by its role) routes: a prompt suite of coding,
 // writing and reasoning prompts sent to any of them measures nothing (#206).
 // Mirrors src/model-kind.ts, which filters the same models out of the picker.
 const { isSystemModel } = require('./model-system.cjs');

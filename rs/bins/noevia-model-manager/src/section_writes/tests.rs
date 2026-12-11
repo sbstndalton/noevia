@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::cfg::*;
 use super::*;
+use crate::sections::role::LEGACY_SYSTEM_ROUTING_ROLE as LEGACY_ROLE;
 use proptest::prelude::*;
 
 #[test]
@@ -120,28 +121,15 @@ proptest! {
 }
 
 #[test]
-fn system_routing_name_rule_matches_python() {
-    // `re.match(r"^<role>(?:[_.-]|$)", part, re.I)` for the system routing role.
-    let role = LEGACY_ROLE;
-    let upper = role.to_uppercase();
-    let short = &role[..role.len() - 1];
-    for (part, want) in [
-        (role.to_owned(), true),
-        (upper.clone(), true),
-        (format!("{upper}_x"), true),
-        (format!("{role}.gguf"), true),
-        (format!("{role}-"), true),
-        (format!("{role}\n"), true),
-        (format!("{role}\nnext"), false),
-        (format!("{role}b"), false),
-        (short.to_owned(), false),
-        (format!("x{role}"), false),
-        (String::new(), false),
-        (format!("{short}\u{e4}"), false),
-        (format!("{role} \u{e4}"), false),
-    ] {
-        assert_eq!(system_routing_name(&part), want, "{part:?}");
-    }
+fn a_section_named_for_the_legacy_role_is_not_a_system_section_without_the_role() {
+    // Owner order 2026-12-01: no model names in logic. The name (or model path) decides nothing; only a
+    // role in models.roles.json marks a system-one section.
+    let cp = parse("[laya_router]\nmodel = /models/laya/x.gguf\n[other]\n").unwrap();
+    assert!(!system_routing_section(&cp, "laya_router", &[]));
+    assert!(!system_routing_section(&cp, "other", &[]));
+    let marked = [("laya_router".to_owned(), "system-routing".to_owned())];
+    assert!(system_routing_section(&cp, "laya_router", &marked));
+    assert!(!system_routing_section(&cp, "other", &marked));
 }
 
 fn migration_dir(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -203,13 +191,23 @@ async fn startup_migration_holds_the_write_lock_across_the_write() {
 #[tokio::test]
 async fn startup_migration_is_idempotent_and_writes_nothing_when_nothing_changes() {
     let (dir, ini) = migration_dir(&format!("[chat]\n\n[my-embed]\n\n[{LEGACY_ROLE}_router]\n"));
+    // The router section is the system one by its role (not by its name): the migration leaves it alone.
+    std::fs::write(
+        dir.path().join("models.roles.json"),
+        format!(r#"{{"{LEGACY_ROLE}_router": "system-routing"}}"#),
+    )
+    .unwrap();
     let writes = Arc::new(SectionWrites::new(&ini, (512, 2048)));
     assert_eq!(
         writes.clone().migrate_cache_ram_at_startup().await.unwrap(),
         ["chat", "my-embed"]
     );
     let after = files(dir.path());
-    assert_eq!(after.len(), 2, "models.ini and one rotating backup");
+    assert_eq!(
+        after.len(),
+        3,
+        "models.ini, models.roles.json and one rotating backup"
+    );
     assert!(writes
         .clone()
         .migrate_cache_ram_at_startup()
