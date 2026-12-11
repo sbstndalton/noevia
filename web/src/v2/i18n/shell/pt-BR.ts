@@ -120,4 +120,9 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Atalhos de teclado",
   "settingsPage.about": "Sobre",
   "settingsPage.archive": "Arquivo",
+  "settingsPage.scheduledTasks": "Tarefas agendadas",
+  "settingsPage.browser": "Navegador",
+  "settingsPage.projects": "Projetos",
+  "settingsPage.sharing": "Compartilhamento e acesso",
+  "settingsPage.maintenance": "Manutenção",
 };

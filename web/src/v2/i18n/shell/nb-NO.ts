@@ -120,4 +120,9 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Hurtigtaster",
   "settingsPage.about": "Om",
   "settingsPage.archive": "Arkiv",
+  "settingsPage.scheduledTasks": "Planlagte oppgaver",
+  "settingsPage.browser": "Nettleser",
+  "settingsPage.projects": "Prosjekter",
+  "settingsPage.sharing": "Deling og tilgang",
+  "settingsPage.maintenance": "Vedlikehold",
 };

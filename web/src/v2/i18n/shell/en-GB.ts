@@ -119,5 +119,10 @@ export const EN_GB_SHELL = {
   "settingsPage.keybindings": "Keybindings",
   "settingsPage.about": "About",
   "settingsPage.archive": "Archive",
+  "settingsPage.scheduledTasks": "Scheduled tasks",
+  "settingsPage.browser": "Browser",
+  "settingsPage.projects": "Projects",
+  "settingsPage.sharing": "Sharing and access",
+  "settingsPage.maintenance": "Maintenance",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

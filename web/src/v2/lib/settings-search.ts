@@ -3,14 +3,15 @@
 // that matched only by a task word says which word, so a person sees why it is in the list.
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
-export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'General', 'Chat', 'Keybindings', 'About', 'Archive'] as const;
+export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Scheduled tasks', 'Browser', 'Projects', 'Sharing', 'Maintenance'] as const;
 /** The left list is grouped: each heading and the pages under it (a page the person is not offered is left out, and a group with none is not drawn). */
-export const SETTINGS_GROUPS: readonly { id: 'general' | 'agents' | 'connections' | 'admin' | 'more'; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
+export const SETTINGS_GROUPS: readonly { id: 'general' | 'agents' | 'connections' | 'workspaces' | 'admin' | 'more'; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
   { id: 'general', pages: ['General', 'Appearance', 'Layout', 'Chat', 'Keybindings', 'Account', 'Assistant', 'Memory', 'Privacy', 'Your data'] },
-  { id: 'agents', pages: ['Providers', 'Engine', 'Integrations'] },
-  { id: 'connections', pages: ['Environments', 'Devices', 'Web address'] },
+  { id: 'agents', pages: ['Providers', 'Engine', 'Scheduled tasks', 'Browser', 'Integrations'] },
+  { id: 'workspaces', pages: ['Projects'] },
+  { id: 'connections', pages: ['Environments', 'Sharing', 'Devices', 'Web address'] },
   { id: 'admin', pages: ['Members', 'Features', 'Backups', 'Advanced'] },
-  { id: 'more', pages: ['Archive', 'About'] },
+  { id: 'more', pages: ['Maintenance', 'Archive', 'About'] },
 ];
 export const SETTINGS_ADMIN_ONLY = ['Members', 'Features', 'Backups', 'Web address', 'Advanced'] as const;
 
@@ -25,6 +26,11 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud',
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
   'Your data': 'export import download retention delete archived chats conversations history keep',
+  'Scheduled tasks': 'schedule scheduled recurring timer agents background run token cap pause limit',
+  Browser: 'browser isolated container web pages agent executor',
+  Projects: 'projects workspaces pinned overview',
+  Sharing: 'sharing access members people invite web address devices sessions authorized clients',
+  Maintenance: 'maintenance backup storage cleanup health diagnostics data engine',
   General: 'language locale region notifications notify alerts sound sidebar order rail time format date',
   Chat: 'send enter key newline shift response style tone length accessibility screen reader motion reduce tool calls steps',
   Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search',

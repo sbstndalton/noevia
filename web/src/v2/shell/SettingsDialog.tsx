@@ -33,6 +33,11 @@ const WebAddressPane = lazyNamed(() => import('./WebAddressPane'), 'WebAddressPa
 const AssistantPane = lazyNamed(() => import('./AssistantPane'), 'AssistantPane');
 const DataPane = lazyNamed(() => import('./DataPane'), 'DataPane');
 const MemoryPane = lazyNamed(() => import('./MemoryPane'), 'MemoryPane');
+const ScheduledTasksPane = lazyNamed(() => import('./WorkPanes'), 'ScheduledTasksPane');
+const BrowserPane = lazyNamed(() => import('./WorkPanes'), 'BrowserPane');
+const ProjectsPane = lazyNamed(() => import('./WorkPanes'), 'ProjectsPane');
+const SharingPane = lazyNamed(() => import('./WorkPanes'), 'SharingPane');
+const MaintenancePane = lazyNamed(() => import('./WorkPanes'), 'MaintenancePane');
 const GeneralPane = lazyNamed(() => import('./MorePanes'), 'GeneralPane');
 const ChatPane = lazyNamed(() => import('./MorePanes'), 'ChatPane');
 const KeybindingsPane = lazyNamed(() => import('./MorePanes'), 'KeybindingsPane');
@@ -618,6 +623,11 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
               : cat === 'Memory' ? <MemoryPane />
               : cat === 'General' ? <GeneralPane onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
               : cat === 'Chat' ? <ChatPane appearance={themeState.appearance} setAppearance={themeState.setAppearance} onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
+              : cat === 'Scheduled tasks' ? <ScheduledTasksPane />
+              : cat === 'Browser' ? <BrowserPane />
+              : cat === 'Projects' ? <ProjectsPane onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
+              : cat === 'Sharing' ? <SharingPane onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
+              : cat === 'Maintenance' ? <MaintenancePane onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
               : cat === 'Keybindings' ? <KeybindingsPane />
               : cat === 'About' ? <AboutPane />
               : cat === 'Archive' ? <ArchivePane />

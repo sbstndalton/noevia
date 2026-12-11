@@ -120,4 +120,9 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Kortkommandon",
   "settingsPage.about": "Om",
   "settingsPage.archive": "Arkiv",
+  "settingsPage.scheduledTasks": "Schemalagda uppgifter",
+  "settingsPage.browser": "Webbläsare",
+  "settingsPage.projects": "Projekt",
+  "settingsPage.sharing": "Delning och åtkomst",
+  "settingsPage.maintenance": "Underhåll",
 };

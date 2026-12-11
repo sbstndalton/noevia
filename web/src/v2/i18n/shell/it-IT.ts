@@ -120,4 +120,9 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Scorciatoie da tastiera",
   "settingsPage.about": "Informazioni",
   "settingsPage.archive": "Archivio",
+  "settingsPage.scheduledTasks": "Attività pianificate",
+  "settingsPage.browser": "Browser",
+  "settingsPage.projects": "Progetti",
+  "settingsPage.sharing": "Condivisione e accesso",
+  "settingsPage.maintenance": "Manutenzione",
 };

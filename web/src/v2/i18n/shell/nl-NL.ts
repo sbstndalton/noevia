@@ -120,4 +120,9 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Sneltoetsen",
   "settingsPage.about": "Over",
   "settingsPage.archive": "Archief",
+  "settingsPage.scheduledTasks": "Geplande taken",
+  "settingsPage.browser": "Browser",
+  "settingsPage.projects": "Projecten",
+  "settingsPage.sharing": "Delen en toegang",
+  "settingsPage.maintenance": "Onderhoud",
 };
