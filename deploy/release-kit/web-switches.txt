@@ -84,3 +84,29 @@ NOEVIA_RUST_BUDGET_AUTO ^(shadow|1)$ front
 NOEVIA_FEATURE_AI_PANE ^1$ front
 NOEVIA_FEATURE_MEMORY_SETTINGS ^1$ front
 NOEVIA_GATEWAY ^1$ front
+# Env switches that were not in this table (noevia#3741 follow-up, owner order "all work switched on", 2026-12-11), so switch.sh refused them.
+# All default OFF; each is read at web start (a recreate). Strict ^1$ unless the reader takes another value (checked: config.rs STRICT_ONE_SWITCHES
+# or the key's own parser). NOT here on purpose: NOEVIA_RUST_CHAT_PROVIDERS and NOEVIA_RUST_CHAT_EGRESS (HARD HOLD while brainContext is on),
+# NOEVIA_RUST_REASONER_COMPLETION (nothing reads it), NOEVIA_RUST_PROVIDER_KEY_SEAL and NOEVIA_RUST_SIGNIN_TRANSPORT (provider keys / sign-in egress: L8's),
+# NOEVIA_RUST_COWORK (no code reads it) and the keys #1071 retired (config.rs RETIRED_SWITCHES).
+NOEVIA_RUST_CHAT_GRAPH ^1$ front
+NOEVIA_RUST_CHAT_SAVES ^1$ front
+NOEVIA_RUST_CHAT_ROUTED_LOCAL ^1$ front
+NOEVIA_RUST_STORAGE_TOOLS ^1$ both
+NOEVIA_RUST_DOC_WORKERS ^1$ front
+NOEVIA_RUST_DECISION_STATE ^1$ front
+NOEVIA_RUST_EMBED_CONFIG_STATE ^rust$ front
+NOEVIA_RUST_FILES_CONTEXT ^(shadow|on)$ core
+NOEVIA_RUST_FRAMING_SUGGEST ^1$ front
+NOEVIA_RUST_RERANK_READ ^1$ front
+NOEVIA_RUST_TASK_FACTS ^1$ front
+NOEVIA_RUST_INAPP_SEARCH ^1$ core
+NOEVIA_RUST_INAPP_WRITES ^1$ front
+NOEVIA_RUST_BROWSER ^1$ both
+NOEVIA_RUST_CURRENT_TIME ^1$ front
+NOEVIA_RUST_KIWIX_TOOLS ^1$ both
+NOEVIA_FEATURE_AI_PROVIDERS ^1$ front
+NOEVIA_FEATURE_AI_SLOTS ^1$ front
+NOEVIA_FEATURE_CLI_SIGN_IN ^1$ front
+NOEVIA_FEATURE_PER_CHAT_MODEL ^1$ front
+NOEVIA_FEATURE_RAG_RERANK ^1$ both
