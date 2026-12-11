@@ -221,7 +221,7 @@ cp "$bk/encrypt-lib.sh" "$H/"; mkset "$SET2"; finish "$SET2"; touch -d '-20 minu
 mon; check "monitor: a finished set with no recorded sweep (post-run not set) is an alert" '[ $rc = 1 ] && grep -q "set $SET2 finished but its encryption sweep is not recorded" "$D/notify.log"'
 
 # ================= release kit: seal-backup.sh and seal-render.py =================
-env_ r1; K=$D/kit; mkdir -p "$K"; cp "$kit/lib.sh" "$kit/seal-backup.sh" "$bk/encrypt-lib.sh" "$K/"
+env_ r1; K=$D/kit; mkdir -p "$K"; cp "$kit/lib.sh" "$kit/check-cli-homes.sh" "$kit/seal-backup.sh" "$bk/encrypt-lib.sh" "$K/"
 V40=$(printf '1%.0s' {1..40})
 printf 'APPDATA=%s\nRELEASE_KEYS=COWORK_VERSION,DIARY_VERSION\n' "$D/a" >"$K/kit.conf"
 printf 'COWORK_VERSION=%s\nQA_TOKEN=%s\nDIARY_VERSION=1.4.2\n' "$V40" "$MARK" >"$D/env"
@@ -254,7 +254,7 @@ echo "$MARK" >"$B/late.log"; run bash "$K/seal-backup.sh" "$B" final
 check "seal final with the setup broken: exit 1, plaintext kept" '[ $rc = 1 ] && [ -f "$B/late.log" ]'
 mv "$D/bin/age.off" "$D/bin/age"
 # seal-render.py on a synthetic rendered kit carrying the anchors of the PB53 kit
-RK=$D/rk; mkdir -p "$RK"; cp "$kit/lib.sh" "$RK/"; : >"$RK/kit.conf"; REPO=$(dirname "$(dirname "$kit")")
+RK=$D/rk; mkdir -p "$RK"; cp "$kit/lib.sh" "$kit/check-cli-homes.sh" "$RK/"; : >"$RK/kit.conf"; REPO=$(dirname "$(dirname "$kit")")
 cat >"$RK/cutover.sh" <<'CUT'
 #!/bin/bash
 rollback() {

@@ -96,6 +96,20 @@ kit_conf() {
     seen="$seen$k "
     printf -v "CONF_$k" '%s' "$v"
   done <"$file"
+  kit_homes_guard || return 1
+  return 0
+}
+
+# kit_homes_guard (contract §13 of the CLI runner): before any kit step, the kit's own scripts are scanned; a script
+# that would delete, recreate, re-format or chown the encrypted CLI homes (image, mount point, key), or remove Compose
+# volumes, refuses the run (kit_error=cli_homes_unsafe, naming file:line). The scanner ships beside lib.sh; a kit
+# without it refuses too.
+kit_homes_guard() {
+  local d out f files=()
+  d=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || { echo "kit_error=cli_homes_guard_dir"; return 1; }
+  [ -f "$d/check-cli-homes.sh" ] || { echo "kit_error=cli_homes_check_missing"; return 1; }
+  for f in "$d"/*.sh; do [ "${f##*/}" = check-cli-homes.sh ] || files+=("$f"); done
+  out=$(bash "$d/check-cli-homes.sh" scan "${files[@]}") || { echo "kit_error=cli_homes_unsafe"; grep '^cli_homes_unsafe=' <<<"$out"; return 1; }
   return 0
 }
 
