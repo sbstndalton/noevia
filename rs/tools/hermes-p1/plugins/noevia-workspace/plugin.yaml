@@ -1,7 +1,0 @@
-name: noevia-workspace
-version: "0.2.0"
-description: "Noevia P0b policy: file tools only inside NOEVIA_WORKSPACE (default /workspace), .env refused; per-turn web budget (2 web calls: max 2 searches, max 1 fetch; answer-now note on the last). Config/plugin only; no Hermes core edits."
-author: "Noevia (P0b gate)"
-provides_hooks:
-  - pre_tool_call
-  - transform_tool_result

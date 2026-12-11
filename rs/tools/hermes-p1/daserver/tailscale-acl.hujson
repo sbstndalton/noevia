@@ -1,9 +1,0 @@
-// Fragment for the tailnet policy file: only the owner's own devices reach the phone-app listener.
-// The tag name and the owner group are placeholders; merge by hand and remove any broader allow-all rule's effect
-// on this port.
-{
-  "tagOwners": { "tag:noevia-server": ["autogroup:admin"] },
-  "acls": [
-    { "action": "accept", "src": ["autogroup:owner"], "dst": ["tag:noevia-server:8643"] },
-  ],
-}

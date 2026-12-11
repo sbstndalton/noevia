@@ -1,6 +1,6 @@
 //! Which ids a Hermes response hands to the client, so they can be recorded as the account's own
 //! before the client sees them. Shapes as the pinned Hermes returns them (v1.0.0, `2e0157dd`;
-//! captured by `tools/hermes-p1/check-workspace-policy.sh`).
+//! captured by the private hermes-p1 tools' `check-workspace-policy.sh`).
 //!
 //! Only fixed, structural places are read. Model output sits inside JSON strings, whose newlines are
 //! escaped, so it cannot add an event or a field of its own.

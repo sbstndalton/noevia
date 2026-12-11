@@ -125,7 +125,7 @@ if [ -n "$PS_FILE" ]; then
     if [ -z "$hits" ]; then pass "5  captured process list has no node/python outside declared engines"
     else fail "5  node/python processes: $(echo "$hits" | head -3 | cut -c1-120 | tr '\n' ';')"; fi
   else fail "5  --ps-file not readable"; fi
-else skip "5  no --ps-file (operator capture on the N5 and MS02 required)"; fi
+else skip "5  no --ps-file (operator capture on the N5 and the inference host required)"; fi
 
 # 6. No Rust code calls a Node /internal/ bridge.
 ints=$(g "$RS" grep -c '/internal/' "$REF" -- bins/noevia-server/src | awk -F: '{s+=$NF} END {print s+0}')

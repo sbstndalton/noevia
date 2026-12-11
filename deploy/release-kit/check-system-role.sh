@@ -8,7 +8,7 @@
 #   exit 0  system_role=present sections=[a,b]   or   system_role=none   (a host that runs no system-one model needs no entry)
 #   exit 3  system_role=unknown reason=<invalid_json|not_an_object|unreadable|no_jq>   (the runtime would see no roles; do not read this as "none")
 #   exit 64 system_role_error=usage | roles_file_missing
-# Needs jq (present on MS-02 and DaServer).
+# Needs jq (present on both hosts).
 set -uo pipefail
 [ $# -ge 1 ] || { echo system_role_error=usage; exit 64; }
 F=$1

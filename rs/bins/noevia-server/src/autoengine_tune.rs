@@ -80,7 +80,7 @@ impl Settings {
         Settings {
             bin: path("NOEVIA_RUST_AUTOENGINE_PLAN")
                 .unwrap_or_else(|| PathBuf::from("/opt/autoengine/ae-plan")),
-            hw: path("NOEVIA_RUST_AUTOENGINE_HW").or_else(|| shared("ms02-hw-gpu0.json")),
+            hw: path("NOEVIA_RUST_AUTOENGINE_HW").or_else(|| shared("planner-hw-gpu0.json")),
             rules: path("NOEVIA_RUST_AUTOENGINE_RULES").or_else(|| shared("rules.json")),
             images: get("NOEVIA_RUST_AUTOENGINE_IMAGES")
                 .unwrap_or_else(|| "prod".into())

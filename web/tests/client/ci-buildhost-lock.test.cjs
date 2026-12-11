@@ -1,9 +1,9 @@
 'use strict';
-// qa/ci-dapc.sh lays out and installs every run into the same MS02/DaPC directory; two runs at once deleted node_modules
+// qa/ci-buildhost.sh lays out and installs every run into the same directory on the build host; two runs at once deleted node_modules
 // under each other (2026-12-02). The remote part must take one lock before it touches that directory, and hold it.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
-const src = fs.readFileSync(path.join(__dirname, '../../qa/ci-dapc.sh'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '../../qa/ci-buildhost.sh'), 'utf8');
 const remote = src.slice(src.indexOf("<<'REMOTE_EOF'"), src.indexOf('\nREMOTE_EOF'));
 
 test('the remote stage takes the shared-directory lock before stage 1 touches it', () => {

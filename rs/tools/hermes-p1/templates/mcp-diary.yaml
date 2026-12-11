@@ -1,8 +1,0 @@
-# Phase 2 only (appended when NOEVIA_HERMES_DIARY_MCP_URL is set). The scope is read from the profile .env, so it
-# stays out of config.yaml and out of backups.
-mcp_servers:
-  noevia_diary:
-    url: "@DIARY_MCP_URL@"
-    headers:
-      X-Noevia-MCP-Scope: "${NOEVIA_MCP_SCOPE}"
-    timeout: 30
