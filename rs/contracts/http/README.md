@@ -2126,6 +2126,6 @@ database, the host's own panels): a member could then send requests to it.
 `memory-settings.json`: `master` (off), `paused` (off), `chats` (on), `projects` (on), `agents` (off), `cloudOk` (off), `diary` (off),
 `brainContextChars` (12000; whole number 0 to 200000, 0 = off) and `projectSettings.<projectId>` with `memoryOn` (on),
 `includeGlobal` (on), `learningLogs` (off). A PUT changes only the keys it names (a project's entry set to `null` is forgotten) and answers the whole record; a stored value of the wrong type makes the whole file unreadable; a bad value is a
-400 and nothing is written. A missing file is the all-off default; a file that cannot be read answers the defaults with
+400 and nothing is written. `diary` and `cloudOk` cannot be turned on yet: a save of `true` is a 400, and a stored `true` is read as off (the gate always sees `cloud_ok: false`). A missing file is the all-off default; a file that cannot be read answers the defaults with
 `unreadable: true`, and the Brain gate treats it as a denial. It maps onto `chat_graph_writer::scope::Settings`
 (`server_account::memory_settings::gate_settings`). No other account can read or change it.

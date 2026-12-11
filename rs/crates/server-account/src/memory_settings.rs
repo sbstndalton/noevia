@@ -27,6 +27,11 @@ const MAX_ID: usize = 128;
 const INVALID: &str = "Invalid memory settings";
 const CONTEXT_MESSAGE: &str = "brainContextChars must be a whole number from 0 to 200000.";
 
+/// Switches that cannot be turned on yet: the Diary is sealed from Brain memory, and cloud/external models get no Brain
+/// context while the provider and egress switches are held. A save of `true` is refused (400); a stored `true` (from an
+/// older build or a hand edit) is never read as on: the record answers `false` and the gate sees `cloud_ok: false`.
+const LOCKED: [&str; 2] = ["diary", "cloudOk"];
+
 /// Account switches: name, default.
 const FLAGS: [(&str, bool); 7] = [
     ("master", false),
@@ -119,7 +124,8 @@ fn project_record(map: &Map<String, Value>, id: &str) -> Map<String, Value> {
 fn full_record(map: &Map<String, Value>) -> Value {
     let mut out = Map::new();
     for (key, default) in FLAGS {
-        out.insert(key.into(), Value::Bool(flag(map, key, default)));
+        let on = flag(map, key, default) && !LOCKED.contains(&key);
+        out.insert(key.into(), Value::Bool(on));
     }
     out.insert("brainContextChars".into(), context_chars(map).into());
     let mut projects = Map::new();
@@ -153,7 +159,8 @@ pub fn gate_settings(dir: &Path, project: Option<&str>) -> Option<Settings> {
         chats: flag(&map, "chats", true),
         projects: flag(&map, "projects", true),
         agents: flag(&map, "agents", false),
-        cloud_ok: flag(&map, "cloudOk", false),
+        // Inert for now: see LOCKED. Never read from the file.
+        cloud_ok: false,
         project_on,
         include_global,
     })
@@ -190,6 +197,9 @@ fn merge(base: Map<String, Value>, body: &Value) -> Result<Map<String, Value>, F
         if let Some(value) = given.get(key) {
             if !value.is_boolean() {
                 return Err(bad(&format!("{key} must be true or false")));
+            }
+            if LOCKED.contains(&key) && value.as_bool() == Some(true) {
+                return Err(bad(&format!("{key} cannot be turned on yet")));
             }
             out.insert(key.into(), value.clone());
             changed = true;
@@ -458,6 +468,38 @@ mod tests {
             std::fs::write(dir.path().join(FILE), text).unwrap();
             assert_eq!(gate_settings(dir.path(), Some("p1")), None, "{text}");
         }
+    }
+
+    #[test]
+    fn diary_and_cloud_cannot_be_turned_on_and_a_stored_true_is_inert() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(put(dir.path(), json!({"diary": true})).is_err());
+        assert!(put(dir.path(), json!({"cloudOk": true})).is_err());
+        assert!(put(dir.path(), json!({"master": true, "cloudOk": true})).is_err());
+        assert!(
+            !dir.path().join(FILE).exists(),
+            "a refused save writes nothing"
+        );
+        // Turning them off is fine.
+        put(
+            dir.path(),
+            json!({"master": true, "diary": false, "cloudOk": false}),
+        )
+        .unwrap();
+        // A stored true (hand edit / older build) is never read as on.
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"master":true,"cloudOk":true,"diary":true}"#,
+        )
+        .unwrap();
+        let s = gate_settings(dir.path(), None).unwrap();
+        assert!(s.master && !s.cloud_ok);
+        let Stored::Record(map) = load(dir.path()) else {
+            panic!("record")
+        };
+        let record = full_record(&map);
+        assert_eq!(record["cloudOk"], json!(false));
+        assert_eq!(record["diary"], json!(false));
     }
 
     #[test]
