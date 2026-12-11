@@ -154,6 +154,9 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/release-kit/tests/test-web-kit.sh
+      - name: Release kit env-retire-mcp
+        if: env.RUN_JOB == 'true'
+        run: bash deploy/release-kit/tests/test-env-retire-mcp.sh
       # Release kit Diary scripts: switch (and rollback after an image rollback), image rollback, stop-backup and
       # manifest comparison, against synthetic QA data in a temporary directory.
       - name: Release kit Diary scripts
