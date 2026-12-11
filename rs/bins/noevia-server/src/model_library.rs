@@ -371,24 +371,26 @@ impl Walk<'_> {
                 l.ends_with(".gguf") && !l.contains("mmproj") && !l.contains("-of-")
             })
             .collect();
-        let mut quants: Vec<(String, u64, i64)> = Vec::new();
+        let mut quants: Vec<(String, u64, i64, &String)> = Vec::new();
         for f in &ggufs {
             let (Some(q), Ok(m)) = (quant_of(f), std::fs::metadata(dir.join(f))) else {
                 return;
             };
-            if quants.iter().any(|(x, _, _)| *x == q) {
+            if quants.iter().any(|(x, _, _, _)| *x == q) {
                 return;
             }
-            quants.push((q, m.len(), m.modified().map(ms_of).unwrap_or(0)));
+            quants.push((q, m.len(), m.modified().map(ms_of).unwrap_or(0), f));
         }
         if quants.len() < 2 || quants.len() != ggufs.len() {
             return;
         }
         let Some(base) = self.out.pop() else { return };
         quants.sort();
-        for (q, size, mtime) in quants {
+        for (q, size, mtime, file) in quants {
             self.out.push(Model {
                 name: format!("{} {q}", base.name),
+                // The file's own path: the web keys Library rows by location + path, so two quants must differ.
+                path: format!("{}/{file}", base.path),
                 quant: Some(q),
                 size_bytes: size,
                 files: 1,
@@ -1152,6 +1154,16 @@ mod tests {
             archive: Some(arch.path().to_owned()),
             ..Source::default()
         });
+        let mut paths: Vec<&str> = s.models.iter().map(|m| m.path.as_str()).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        assert_eq!(paths.len(), 3, "every variant has its own path: {paths:?}");
+        for m in &s.models {
+            if m.name.starts_with("Ideogram") {
+                let file = format!("ideogram_4.6-{}.gguf", m.quant.as_deref().unwrap());
+                assert!(m.path.ends_with(&format!("/{file}")), "{}", m.path);
+            }
+        }
         let mut v: Vec<(&str, Option<&str>, u64)> = s
             .models
             .iter()
