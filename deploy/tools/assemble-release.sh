@@ -208,6 +208,7 @@ END {
       if (t in allowed) { seen[t]++; continue }
       if (kw == "ENV") { check_env(trim(substr(t, 4))); continue }
       if (kw == "LABEL" || kw == "EXPOSE") continue
+      if (kw == "ARG" && trim(substr(t, 4)) ~ /^OCI_(REVISION|SOURCE|VERSION|CREATED)(=.*)?$/) continue
       if (kw == "USER" || kw == "WORKDIR" || kw == "HEALTHCHECK" || kw == "CMD" || kw == "ENTRYPOINT") { nr++; rt[nr] = t; continue }
       bad("an instruction the final stage does not allow: " substr(t, 1, 80))
     }

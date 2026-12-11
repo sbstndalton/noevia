@@ -1,20 +1,18 @@
 'use strict';
-// Some router entries are internal system routing models, not chat models a person configures
-// or tunes — Laya (the multilingual detector the Auto route consults) is the only one today.
+// Some router entries are internal system-one models (the system routing role the Auto route consults),
+// not chat models a person configures or tunes. Whichever model fills that role is marked by its role,
+// never by its name (owner order 2026-12-01: no model names in logic).
 // #1179/#1596: the marker is an entry in noevia's own roles file beside models.ini
 // (models.roles.json: {"<section>": "system-routing"}). It is NOT a key in models.ini: llama-server reads that
-// file too and its preset loader throws on an option it does not know. The name/path rule below is only
-// a deprecated fallback for a section that has no role; it is logged once per id.
+// file too and its preset loader throws on an option it does not know. A section with no role is a chat
+// model, whatever its name or file path (the former name/path fallback is gone).
 const fs = require('node:fs');
 const path = require('node:path');
-const LAYA_PREFIX = /^laya(?:[_.-]|$)/i;
 // noevia#2093 phase 1: a roles file may name the role ("system-routing") or still carry the legacy role
 // key. Readers accept both; the legacy key is accepted until phase 3 of that migration. Writers, the
 // oracle generators and the files on disk do not change in phase 1.
 const SYSTEM_ROUTING_ROLE = 'system-routing';
 const LEGACY_SYSTEM_ROUTING_ROLES = Object.freeze(['laya']);
-/** @deprecated the legacy role key; use isSystemRoutingRole (kept so an importer of the old name still works). */
-const LAYA_ROLE = LEGACY_SYSTEM_ROUTING_ROLES[0];
 const ROLES_FILENAME = 'models.roles.json';
 
 /** True when `role` (a roles-file value, as sectionRolesOf returns it: trimmed and lower-cased) is the system routing role, spelled by name or by the legacy key. */
@@ -22,14 +20,9 @@ function isSystemRoutingRole(role) {
   return role === SYSTEM_ROUTING_ROLE || LEGACY_SYSTEM_ROUTING_ROLES.includes(role);
 }
 
-function isLayaToken(value) {
-  return LAYA_PREFIX.test(String(value || '').trim());
-}
-
 // Section name -> lower-cased role, as the roles file last read it. Routers name a preset by its
 // section, so a router id is the section name.
 const sectionRoles = new Map();
-const nameRuleLogged = new Set();
 let rolesFile = null;      // absolute path of the roles file, once a preset store has named models.ini
 let rolesStamp = null;     // "mtimeMs:size:ino" of the file as last read ('' = missing)
 let rolesBadLogged = null;
@@ -93,34 +86,16 @@ function modelPathFromArgs(args) {
   return i >= 0 && typeof args[i + 1] === 'string' ? args[i + 1] : '';
 }
 
-// The deprecated fallback, for a section with no role key: logged once per name.
-function fallbackLaya(token, where) {
-  if (!nameRuleLogged.has(token)) {
-    nameRuleLogged.add(token);
-    console.warn(`[model-system] ${token} is treated as Laya by the deprecated ${where} rule; mark it in ${ROLES_FILENAME} beside models.ini ({"${token}": "laya"}), not in models.ini, which llama.cpp also reads (#1179, #1596)`);
-  }
-  return true;
-}
-
 /**
- * True when `id` (a router/preset model id) or `modelPath` (a "--model" argument or preset file
- * path) identifies Laya, noevia's internal multilingual routing model. Laya is never offered for
- * tuning or manual configuration: it fits the system rather than a person tuning it. An explicit
- * system routing role for the id in models.roles.json ("system-routing", or the legacy role key
- * until phase 3 of noevia#2093) decides; only without one does the name/path rule apply.
+ * True when `id` (a router/preset model id) is a system-one model: its section has the system routing
+ * role in models.roles.json ("system-routing", or the legacy role key until phase 3 of noevia#2093).
+ * A system-one model is never offered for tuning or manual configuration. `modelPath` is accepted for
+ * the callers' signature and not used: a file name or path never makes a model a system model.
  */
-function isSystemModel(id, modelPath) {
+function isSystemModel(id, modelPath) { // eslint-disable-line no-unused-vars
   const key = id === undefined || id === null ? '' : String(id).trim();
   refreshRoles();
-  if (key && sectionRoles.has(key)) return isSystemRoutingRole(sectionRoles.get(key));
-  if (isLayaToken(key)) return fallbackLaya(key, 'name');
-  const path = String(modelPath || '');
-  if (!path) return false;
-  const segments = path.split(/[\\/]/).filter(Boolean);
-  return segments.some(seg => {
-    const token = seg.replace(/\.gguf$/i, '');
-    return isLayaToken(token) && fallbackLaya(token, 'path');
-  });
+  return !!key && sectionRoles.has(key) && isSystemRoutingRole(sectionRoles.get(key));
 }
 
 const SYSTEM_MODEL_REASON = 'System routing model — not tuned';
@@ -208,7 +183,7 @@ const MISSING_MODEL_FILE_REASON = 'This preset points at a model file that is no
 
 module.exports = {
   SYSTEM_MODEL_LOAD_REASON, SIDECAR_MODEL_LOAD_REASON, MISSING_MODEL_FILE_REASON,
-  isSystemModel, modelPathFromArgs, SYSTEM_MODEL_REASON, SYSTEM_MODEL_DELETE_REASON, sectionRolesOf, rememberSectionRoles, useRolesBeside, refreshRoles, rolesFileFor, ROLES_FILENAME, LAYA_ROLE,
+  isSystemModel, modelPathFromArgs, SYSTEM_MODEL_REASON, SYSTEM_MODEL_DELETE_REASON, sectionRolesOf, rememberSectionRoles, useRolesBeside, refreshRoles, rolesFileFor, ROLES_FILENAME,
   SYSTEM_ROUTING_ROLE, LEGACY_SYSTEM_ROUTING_ROLES, isSystemRoutingRole,
   sidecarModelNames, rerankModelNames, isSidecarModel, SIDECAR_MODEL_DELETE_REASON,
 };

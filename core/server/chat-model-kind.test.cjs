@@ -2,6 +2,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { isChatGenerationModel, nonChatAliases } = require('./chat-model-kind.cjs');
+const modelSystem = require('./model-system.cjs');
+
+// The system-one model is marked by its role, never by its name (owner order 2026-12-01).
+test.beforeEach(() => { modelSystem.useRolesBeside(null); modelSystem.rememberSectionRoles(JSON.stringify({ 'syn-system-one': 'system-routing' })); });
+test.afterEach(() => { modelSystem.useRolesBeside(null); modelSystem.rememberSectionRoles(''); });
 
 test('chat models pass; embedding, reranking and routing models do not (#206)', () => {
   assert.equal(isChatGenerationModel('synthetic-chat-7b', []), true);
@@ -10,13 +15,14 @@ test('chat models pass; embedding, reranking and routing models do not (#206)', 
   assert.equal(isChatGenerationModel('synthetic-b', ['reranking']), false, 'by label');
   assert.equal(isChatGenerationModel('nomic-embed-text-v1', []), false, 'by name');
   assert.equal(isChatGenerationModel('qwen3-reranker-0.6b-q8_0', []), false, 'by name');
-  assert.equal(isChatGenerationModel('laya_multilingual_f16', []), false, 'system routing model');
+  assert.equal(isChatGenerationModel('syn-system-one', []), false, 'the model with the system routing role');
+  assert.equal(isChatGenerationModel('laya_multilingual_f16', []), true, 'a name alone never makes a system model');
   assert.equal(isChatGenerationModel('', []), false);
 });
 
 test('nonChatAliases uses catalogue labels and falls back to names when the catalogue is unreadable', () => {
   const cat = [{ name: 'chat-x', labels: [] }, { name: 'vec-y', labels: ['embedding'] }];
-  assert.deepEqual(nonChatAliases(['chat-x', 'vec-y', 'laya_multilingual_f16'], cat), ['vec-y', 'laya_multilingual_f16']);
+  assert.deepEqual(nonChatAliases(['chat-x', 'vec-y', 'syn-system-one'], cat), ['vec-y', 'syn-system-one']);
   assert.deepEqual(nonChatAliases(['chat-x', 'nomic-embed-text-v1'], null), ['nomic-embed-text-v1']);
   assert.deepEqual(nonChatAliases(undefined, cat), []);
 });

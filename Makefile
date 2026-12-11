@@ -20,6 +20,7 @@ test-deploy:
 	bash deploy/tools/test-check-services-rs-pins.sh
 	bash deploy/tools/test-assemble-release.sh
 	bash deploy/tools/test-web-supervisor.sh
+	bash deploy/release-kit/tests/test-cli-homes.sh
 	bash deploy/tools/test-sidecar-restart-alert.sh
 	bash deploy/tools/test-flags.sh
 	@if command -v php >/dev/null 2>&1; then php deploy/preflight/test_check.php; else echo "php not installed; skipping deploy/preflight/test_check.php"; fi
@@ -64,4 +65,4 @@ compose-check:
 	CODE_EGRESS_CONTROL_KEY_DIR=/tmp/noevia-compose-check-native-key docker compose $(COMPOSE_ENV) --profile code -f compose.yaml -f deploy/examples/code-sandbox.override.yml -f deploy/examples/code-egress-rust.override.yml config --quiet
 	# #2115: on a separate inference machine the gate takes over the router's published port (synthetic machine stub).
 	MODEL_MANAGER_VERSION=stub INFERENCE_GATE_PUBLISH=192.0.2.10:18000 docker compose $(COMPOSE_ENV) -f deploy/tests/fixtures/inference-machine.stub.yml -f deploy/examples/inference-gate.override.yml config --format json \
-		| jq -e '(.services.llama.ports // []) == [] and .services["inference-gate"].ports[0].published == "18000" and .services["inference-gate"].command == ["noevia-inference-gate"]' >/dev/null
+		| jq -e '(.services.llama.ports // []) == [] and .services["inference-gate"].ports[0].published == "18000" and .services["inference-gate"].command == ["noevia-inference-gate"] and (.services["inference-gate"].environment | has("INFERENCE_GATE_AGENT_TOKEN"))' >/dev/null

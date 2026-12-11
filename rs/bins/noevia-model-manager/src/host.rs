@@ -530,7 +530,10 @@ mod tests {
 
     #[test]
     fn hostname_sanitization_and_detection_precedence() {
-        assert_eq!(sanitize_hostname("  modelhost \n"), Some("modelhost".into()));
+        assert_eq!(
+            sanitize_hostname("  modelhost \n"),
+            Some("modelhost".into())
+        );
         assert_eq!(sanitize_hostname("MODELHOST"), Some("MODELHOST".into()));
         assert_eq!(sanitize_hostname(""), None);
         assert_eq!(sanitize_hostname("4f8a9c1e2b3d"), None);

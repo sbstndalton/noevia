@@ -254,8 +254,10 @@ test('calibration raw listing identifies system id/path without model work',asyn
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'calibration-laya-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const ini=path.join(dir,'models.ini'),stateFile=path.join(dir,'state.json');
   fs.writeFileSync(ini,'version = 1\n[laya_multilingual_f16]\nmodel = /models/laya_multilingual_f16.gguf\nctx-size = 8192\n[router_a]\nmodel = /models/laya_multilingual_f16.gguf\nctx-size = 8192\n[synthetic]\nmodel = /models/s.gguf\nctx-size = 8192\n');
+  // The role marks the system-one model (the persisted legacy value and the role name both work); a file name never does.
+  fs.writeFileSync(path.join(dir,'models.roles.json'),JSON.stringify({laya_multilingual_f16:'laya',router_a:'system-routing'}));
   const status={laya_multilingual_f16:'unloaded',router_a:'unloaded',synthetic:'unloaded'};
-  const args={laya_multilingual_f16:[],router_a:['--model','/models/laya_multilingual_f16.gguf'],synthetic:[]};
+  const args={laya_multilingual_f16:[],router_a:['--model','/models/laya_multilingual_f16.gguf'],synthetic:['--model','/models/laya_multilingual_f16.gguf']};
   let unloadCalls=0;
   const fetchJson=async(url,opts={})=>{
     const u=new URL(url),body=opts.body?JSON.parse(opts.body):{};
@@ -267,6 +269,7 @@ test('calibration raw listing identifies system id/path without model work',asyn
   const {token}=manager.calibration.stateFacts();
   assert.equal((await manager.calibration.listingFacts('laya_multilingual_f16',token)).system,true);
   assert.equal((await manager.calibration.listingFacts('router_a',token)).system,true);
+  assert.equal((await manager.calibration.listingFacts('synthetic',token)).system,false,'no role: the --model path decides nothing');
   assert.equal(unloadCalls,0);
   assert.equal(manager.calibration.stateFacts().job,null);
   assert.equal(fs.readFileSync(ini,'utf8'),'version = 1\n[laya_multilingual_f16]\nmodel = /models/laya_multilingual_f16.gguf\nctx-size = 8192\n[router_a]\nmodel = /models/laya_multilingual_f16.gguf\nctx-size = 8192\n[synthetic]\nmodel = /models/s.gguf\nctx-size = 8192\n');

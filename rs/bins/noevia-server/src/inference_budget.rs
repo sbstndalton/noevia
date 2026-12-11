@@ -1157,7 +1157,8 @@ mod tests {
 
     #[test]
     fn auto_off_is_todays_answer_and_never_asks_the_machine() {
-        let (r, asked, logs, _dir) = auto_reader(Switch::Off, Stored::Missing, vec![Some(modelhost())]);
+        let (r, asked, logs, _dir) =
+            auto_reader(Switch::Off, Stored::Missing, vec![Some(modelhost())]);
         let json = futures_block(r.get_json_async()).unwrap();
         let today = r.get().unwrap().to_json();
         assert_eq!(
@@ -1195,7 +1196,8 @@ mod tests {
 
     #[test]
     fn auto_on_enforces_69_8_and_an_admin_number_wins() {
-        let (r, _asked, logs, _dir) = auto_reader(Switch::On, Stored::Missing, vec![Some(modelhost())]);
+        let (r, _asked, logs, _dir) =
+            auto_reader(Switch::On, Stored::Missing, vec![Some(modelhost())]);
         let json = futures_block(r.get_json_async()).unwrap();
         assert_eq!(num(&json, "budgetGib"), Some(69.8));
         assert!(matches!(json.get("mode"), JValue::Str(s) if s == "auto"));
@@ -1241,7 +1243,8 @@ mod tests {
         );
         assert_eq!(futures_block(r.budget_gib()), Some(60.0));
         // Read once, then unreadable: the last good Auto stands.
-        let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(modelhost()), None]);
+        let (r, asked, _l, _d) =
+            auto_reader(Switch::On, Stored::Missing, vec![Some(modelhost()), None]);
         assert_eq!(futures_block(r.budget_gib()), Some(69.8));
         r.auto.lock().unwrap().asked = None;
         assert_eq!(futures_block(r.budget_gib()), Some(69.8));

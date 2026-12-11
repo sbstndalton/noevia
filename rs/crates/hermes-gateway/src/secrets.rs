@@ -5,7 +5,7 @@
 //! (for secrets) has any group or other permission bit. Errors name the path and the problem only.
 //!
 //! Keeping the secrets out of backups is a deployment rule the process cannot enforce: see
-//! `tools/hermes-p1/daserver/appdata-backup-excludes.txt` and `check-backup-secrets.sh`.
+//! the private hermes-p1 tools' `appdata-backup-excludes.txt` and `check-backup-secrets.sh` (moved out of this repository).
 
 use crate::identity::ScopeSecret;
 use std::fs::OpenOptions;

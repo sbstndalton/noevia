@@ -113,4 +113,11 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.signOutFailed": "Kon niet uitloggen. Probeer het opnieuw.",
   "rail.searchChatsFailed": "Chats konden niet worden doorzocht. Probeer het opnieuw.",
   "shell.nav.ai": "AI",
+  "settingsPage.providers": "Providers",
+  "settingsPage.environments": "Omgevingen",
+  "settingsPage.general": "Algemeen",
+  "settingsPage.chat": "Chat",
+  "settingsPage.keybindings": "Sneltoetsen",
+  "settingsPage.about": "Over",
+  "settingsPage.archive": "Archief",
 };

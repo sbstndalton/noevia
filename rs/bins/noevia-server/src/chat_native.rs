@@ -865,6 +865,11 @@ async fn drive_prepared(
             crate::chat_provider::Setup::Provider(turn) => Some(turn),
         }
     };
+    // Whether the turn runs on the front's own engine: a build without the provider store has no provider turn.
+    #[cfg(feature = "rust-storage-reads")]
+    let no_provider = provider.is_none();
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let no_provider = true;
     // noevia-rs#937: a turn with egress facts or an egress gate sends every tool call to core's execute bridge.
     #[cfg(feature = "rust-storage-reads")]
     let egress = turn_egress(
@@ -939,11 +944,7 @@ async fn drive_prepared(
                 p.diary_journal.is_some(),
                 !p.record,
                 // A provider row's turn leaves the box, and so does an egress turn; only the front's own engine is local.
-                chat_graph::turn_may_read_brain(
-                    provider.is_none(),
-                    egress,
-                    p.provider.local_engine,
-                ),
+                chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
             );
             (
                 chat_graph::permit(&user, &caller, chat_graph::Action::Read, mem),
@@ -1011,11 +1012,7 @@ async fn drive_prepared(
         turn_fence: p.turn_fence.clone(),
         approved_at: AtomicI64::new(0),
         egress,
-        local_turn: chat_graph::turn_may_read_brain(
-            provider.is_none(),
-            egress,
-            p.provider.local_engine,
-        ),
+        local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
         detach: detach.clone(),
         first_token: Arc::new(AtomicBool::new(false)),
     });
@@ -2219,23 +2216,49 @@ impl Host for FrontHost {
     }
 
     async fn load(&self, model: &str) -> bool {
-        let lease = self.lease_token.lock().ok().and_then(|t| t.clone());
-        if self.engine_native() {
-            return crate::chat_prepare_native::engine_load(&self.app, model, lease.as_deref())
+        // 2026-12-11: a load refused while another request holds the engine ("model limit reached") is a wait, not a
+        // failure: the turn queues for up to 90 s with a visible status, then tries again (load_wait.rs). A load that
+        // fails on an idle engine is refused at once, as before.
+        let once = || async {
+            let lease = self.lease_token.lock().ok().and_then(|t| t.clone());
+            if self.engine_native() {
+                return crate::chat_prepare_native::engine_load(&self.app, model, lease.as_deref())
+                    .await;
+            }
+            let r = self
+                .core(
+                    "/internal/chat/native/load",
+                    &js::obj([
+                        ("user", js::s(self.user.clone())),
+                        ("model", js::s(model)),
+                        ("lease", lease.map_or(JValue::Null, js::s)),
+                    ]),
+                    Duration::from_secs(600),
+                )
                 .await;
-        }
-        let r = self
-            .core(
-                "/internal/chat/native/load",
-                &js::obj([
-                    ("user", js::s(self.user.clone())),
-                    ("model", js::s(model)),
-                    ("lease", lease.map_or(JValue::Null, js::s)),
-                ]),
-                Duration::from_secs(600),
-            )
-            .await;
-        r.is_some_and(|(s, v)| s == 200 && v.get("ok") == &JValue::Bool(true))
+            r.is_some_and(|(s, v)| s == 200 && v.get("ok") == &JValue::Bool(true))
+        };
+        crate::load_wait::retry_while_busy(
+            once,
+            || self.engine_busy(),
+            |secs| {
+                let text = if secs == 0 {
+                    "Waiting for the engine\u{2026} another request is using it. Your message goes through as soon as it is free.".to_string()
+                } else {
+                    format!("Waiting for the engine\u{2026} {secs} s so far. Your message goes through as soon as it is free.")
+                };
+                self.emit(&js::obj([
+                    ("type", js::s("status")),
+                    ("text", js::s(text)),
+                    ("id", js::s("waitingEngine")),
+                    ("detail", js::obj([("model", js::s(model))])),
+                ]));
+            },
+            || self.left(),
+            crate::load_wait::WAIT,
+            crate::load_wait::POLL,
+        )
+        .await
     }
 
     async fn template_allows_tools(&self, model: &str) -> bool {

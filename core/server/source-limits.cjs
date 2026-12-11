@@ -37,10 +37,10 @@ function limits(env = process.env) {
 //                                 range workers read in place, and one such document at a time process-wide
 //                                 (large-document-lock.cjs). 96 MiB is nearly four times the old 25 MiB gate
 //                                 and stays within the PDF reader's pending-bytes bound (MAX_PENDING_BYTES,
-//                                 100 MiB). On DaServer (#697: no swap, the iGPU takes its memory from system
+//                                 100 MiB). On the server (#697: no swap, the iGPU takes its memory from system
 //                                 RAM) the measured peak growth for a 90 MiB PDF is in noevia-core#149.
 //   PROJECT_DOCUMENT_PAGE_LIMIT   pages read per document (default 1000). Docling's measured worst case is
-//                                 10.9 s per table-heavy page and 3.4 s per scanned page on DaServer's 2
+//                                 10.9 s per table-heavy page and 3.4 s per scanned page on the server's 2
 //                                 CPUs, so 1000 pages is ~1 to 3 hours of one slot; past that the document
 //                                 is partial, "stopped at page 1000 (page limit)".
 //   PROJECT_DOCUMENT_TEXT_LIMIT   characters kept in the page store (default 8,000,000, four times the old

@@ -268,7 +268,24 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
     // Subscription sign-in slice 1: the account's CLI sign-ins and homes (the runner's `wipe`).
     let cli = async {
         if app.config.cli_runner.is_some() {
-            retry(|| crate::cli_provider_routes::wipe(app, id)).await;
+            // SEC-1 R2: three failed tries are not the end: the id is remembered and the sweep (cli_wipe_pending.rs)
+            // asks again at start and every minute until the runner acknowledges.
+            let mut done = false;
+            for wait in [0u64, 200, 1000] {
+                if wait > 0 {
+                    tokio::time::sleep(Duration::from_millis(wait)).await;
+                }
+                if crate::cli_provider_routes::wipe(app, id).await.is_ok() {
+                    done = true;
+                    break;
+                }
+            }
+            if !done {
+                match crate::cli_wipe_pending::record(data_dir, id) {
+                    Ok(()) => eprintln!("noevia-server: a deleted account's CLI sign-ins are not wiped yet; the sweep asks the runner again"),
+                    Err(e) => eprintln!("noevia-server: a deleted account's CLI sign-ins were not wiped and could not be remembered ({e}); check the runner by hand"),
+                }
+            }
         }
     };
     let (folder, (), (), (), (), ()) = tokio::join!(folder, drive, mcp, chatgpt, diary, cli);

@@ -27,6 +27,7 @@ temporary directory with a fake `docker`, `curl`, `up.sh` and clock (`tests/fake
 | `check-diary-legacy.sh [--conf <kit.conf>] [--env <.env>]` | (none: #3515) | Run before releasing a standalone Diary image (`-standalone`, which runs `noevia-diary --standalone` whatever `DIARY_RUST_STANDALONE` says) and in preflight: the legacy-owner count of `diary-switch.sh` (#3483), printed as `diary_legacy_owners=<count>` (never an id); exit 0 none, 2 some (release the hybrid image or move them to app-managed storage first), 3 unknown (unreadable web users directory or .env), 64 usage |
 | `check-env-held.sh <env-file> [compose-file ...]` | (none: #3200) | `bash check-env-held.sh <the .env a cutover or host check is about to deploy>` (#3214: run it in the shell that runs Compose); exit 0 clean, 1 when it carries a held switch (named, never its value), 64 unusable input. `switch.sh` runs the same check itself |
 | `stamp.sh <file> <KIND> [--append] < body` | hand-written times in GATE/GO/LIVE files | `printf '%s\n' "…" \| bash stamp.sh agents/<name>.GATE GATE`; `bash stamp.sh --check <file>` names a first-line time more than 120 s off the file's write time |
+| `check-cli-homes.sh scan <script>... \| snapshot <file> \| verify <file>` | (none: CLI runner contract §13) | Every kit step runs `scan` over the kit's own scripts from `kit_conf` and refuses (`kit_error=cli_homes_unsafe`, naming file:line) when one would delete, recreate, move, re-format or chown the encrypted CLI homes (`cli-homes.img`, the `cli-homes` mount point, `cli-homes.key`) or remove Compose volumes; a kit without the checker refuses (`cli_homes_check_missing`). A cutover runs `scan` on itself and `snapshot` before / `verify` after its recreate (exit 1 when any of the three was removed, replaced, re-owned or re-moded). See `deploy/cli-runner/README.md` |
 
 ### Encrypted release backups (noevia#3586)
 
@@ -128,10 +129,18 @@ Apply it only after the server install; give qualification and rehearsal sandbox
 - **Switch dependencies (PB23/PB24).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (`NOEVIA_RUST_CHAT_BRIDGES` needs
   `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` and `NOEVIA_RUST_CODE_RELAY_LOCAL` need `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
   `NOEVIA_RUST_ADMISSION_LATCH=rust` (a third column names a required value other than `1`): flip the latch first, roll the authority back first;
-  `NOEVIA_RUST_CHAT_FENCE` needs `NOEVIA_RUST_TURN_FENCE=1`). A forward `switch.sh` refuses a flip that would leave the
+  `NOEVIA_RUST_CHAT_FENCE` needs `NOEVIA_RUST_TURN_FENCE=1`; `NOEVIA_RUST_STORAGE_TOOLS` needs `NOEVIA_RUST_MCP_CALLS=1`; `NOEVIA_FEATURE_AI_SLOTS` needs `NOEVIA_FEATURE_AI_PROVIDERS=1`; `NOEVIA_RUST_FILES_CONTEXT` needs `NOEVIA_RUST_RETRIEVAL` set (shadow or on); `NOEVIA_GATEWAY` needs `MODEL_MANAGER_KIND=llamacpp` and `INFERENCE_GATE_AGENT_TOKEN`
+  set to any non-blank value (a required value of `*`: the key is proven SET, its value never read or printed), because the front refuses to start without them). A forward `switch.sh` refuses a flip that would leave the
   dependent on without the required key set to its required value (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the full single or
   paired flip leaves it), and `check-env-values.sh` refuses such a `.env` for a cutover or host check (`env_values=REFUSED dependencies=[...]`).
   Rollbacks are never blocked (a single-key rollback that leaves a dependent key set prints a `WARN remaining_dependency_gap:` line).
+- **System model by role (owner order 2026-12-01).** A model is the system-one model by its role alone: `models.roles.json` beside `models.ini`
+  holds `"<section>": "system-routing"` (or the persisted legacy value `laya`). No model or file name decides it any more (core `model-system.cjs`,
+  the front's `model_kind.rs`, role-engine, chat-prepare, the model manager). **Before this ships, each host that runs a system-one model needs such an
+  entry**; a host with no entry simply has no system model (its picker, tuning and load/delete guards then treat every section as an ordinary model).
+  `check-system-role.sh <models.roles.json>` is the read-only look (it needs `jq` and reads the file as the runtime does): `system_role=present sections=[...]`
+  or `system_role=none` (exit 0); `system_role=unknown reason=<invalid_json|not_an_object|unreadable|no_jq>` (exit 3: do not read it as none);
+  `system_role_error=usage|roles_file_missing` (exit 64). Section names only.
 - **Paired multi-key flips (PB24).** `switch.sh KEY1 NEW1 OLD1 --pair KEY2 NEW2 OLD2 [...]` edits all `.env` and `override.yml` lines, validates the
   composed diff for exactly those keys, and recreates `web` **once** (restoring all files on failure). `rollback-switch.sh KEY1 KEY2 [...]` removes
   all present keys (including partial or override-only states) in **one** recreate. Both scripts answer `pair_mode=supported` to `--supports-pair`.

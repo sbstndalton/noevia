@@ -33,11 +33,19 @@ const WebAddressPane = lazyNamed(() => import('./WebAddressPane'), 'WebAddressPa
 const AssistantPane = lazyNamed(() => import('./AssistantPane'), 'AssistantPane');
 const DataPane = lazyNamed(() => import('./DataPane'), 'DataPane');
 const MemoryPane = lazyNamed(() => import('./MemoryPane'), 'MemoryPane');
+const GeneralPane = lazyNamed(() => import('./MorePanes'), 'GeneralPane');
+const ChatPane = lazyNamed(() => import('./MorePanes'), 'ChatPane');
+const KeybindingsPane = lazyNamed(() => import('./MorePanes'), 'KeybindingsPane');
+const AboutPane = lazyNamed(() => import('./MorePanes'), 'AboutPane');
+const ArchivePane = lazyNamed(() => import('./MorePanes'), 'ArchivePane');
+const ProvidersPane = lazyNamed(() => import('./ProvidersPane'), 'ProvidersPane');
+const EnvironmentsPane = lazyNamed(() => import('./EnvironmentsPane'), 'EnvironmentsPane');
 import { useSession } from '../data/session';
 import { useShowUnfinished } from '../lib/unfinished';
 import { surfaceListHint } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
-import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST, searchSettings } from '../lib/settings-search';
+import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_PAGE_LIST, searchSettings } from '../lib/settings-search';
+import { SettingCard, SettingRow } from './settings-ui';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
@@ -278,49 +286,39 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
         <Segmented label={t('settings.surface.radius')} options={RADII.map((o) => ({ id: o.id, label: t(`settings.radius.${o.id}` as V2Key) }))} value={appearance.radius} onChange={(v) => set('radius', v)} />
       </Section>
 
-      <label className="flex min-h-touch cursor-pointer items-center justify-between gap-4 text-sm">
-        <span>
-          {t('settings.motion.title')}
-          <span className="block text-xs text-fg-subtle">{t('settings.motion.hint')}</span>
-        </span>
-        <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
-      </label>
-
-      <label className="flex min-h-touch cursor-pointer items-center justify-between gap-4 text-sm">
-        <span>
-          {t('settings.oled.title')}
-          <span className="block text-xs text-fg-subtle">{t('settings.oled.hint')}</span>
-        </span>
-        <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} checked={appearance.trueBlack} onCheckedChange={(v) => set('trueBlack', v)} />
-      </label>
+      <SettingCard>
+        <SettingRow label={t('settings.motion.title')} hint={t('settings.motion.hint')} isDefault={!appearance.reduceMotion} onReset={() => set('reduceMotion', false)}>
+          <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
+        </SettingRow>
+        <SettingRow label={t('settings.oled.title')} hint={t('settings.oled.hint')} isDefault={!appearance.trueBlack} onReset={() => set('trueBlack', false)}>
+          <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} checked={appearance.trueBlack} onCheckedChange={(v) => set('trueBlack', v)} />
+        </SettingRow>
+      </SettingCard>
     </>
   );
 }
 
-/** Always-visible way back to stock: confirms first, then resets theme, appearance and layout. */
+/** "Restore defaults" in the page header: confirms first, then resets theme, appearance and layout. */
 function ResetUiButton({ onReset }: { onReset: () => void }) {
   const t = useT();
   return (
-    <div className="flex flex-col gap-2 border-t border-border pt-4">
-      <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <Button variant="outline" className="self-start text-danger hover:bg-hover bg-danger/10">
-            <RotateCcw strokeWidth={1.75} /> {t('settings.reset.button')}
-          </Button>
-        </AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('settings.reset.title')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('settings.reset.body')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={onReset}>{t('settings.reset.confirm')}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-      <p className="text-xs text-fg-subtle">{t('settings.reset.note')}</p>
-    </div>
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button variant="outline" size="sm" data-restore-defaults="" className="text-danger hover:bg-hover bg-danger/10">
+          <RotateCcw strokeWidth={1.75} /> {t('settings.restoreDefaults')}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('settings.reset.title')}</AlertDialogTitle>
+          <AlertDialogDescription>{t('settings.reset.body')} {t('settings.reset.note')}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+          <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={onReset}>{t('settings.reset.confirm')}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -514,7 +512,10 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
   const [query, setQuery] = useState('');
   // A page is found by its name in the interface language as well as by its English name and task words.
   const findPages = (q: string) => searchSettings(categories, q).concat(q.trim() ? categories.filter((c) => settingsPageLabel(t, c).toLowerCase().includes(q.trim().toLowerCase()) && !searchSettings(categories, q).some((m) => m.id === c)).map((id) => ({ id, via: null })) : []);
-  const matches = findPages(query);
+  // One order for the grouped list and the phone's select: the groups' order, then anything the groups do not name.
+  const groupOrder = SETTINGS_GROUPS.flatMap((g) => g.pages.map(String));
+  const rank = (id: string) => { const i = groupOrder.indexOf(id); return i < 0 ? groupOrder.length : i; };
+  const matches = findPages(query).slice().sort((a, b) => rank(a.id) - rank(b.id));
   const noMatch = !!query.trim() && matches.length === 0;
   // Typing that hides the open page opens the first match, so the page on screen is always one the list shows.
   const searchFor = (next: string) => {
@@ -523,6 +524,19 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
     if (next.trim() && found.length && !found.some((m) => m.id === cat)) setCat(found[0].id as (typeof CATEGORIES)[number]);
   };
   useEffect(() => { if (!open) setQuery(''); }, [open]);
+  // "/" jumps to the search box (as long as the person is not already typing somewhere).
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
+      const box = [...document.querySelectorAll<HTMLInputElement>('[data-settings-search]')].find((x) => x.offsetParent !== null);
+      if (box) { e.preventDefault(); box.focus(); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
   const search = (
     <div className="relative">
       <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-fg-subtle" strokeWidth={1.75} />
@@ -531,6 +545,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
         aria-label={t('settings.search')}
         placeholder={t('settings.search')}
         value={query}
+        data-settings-search=""
         className="pl-8"
         onChange={(e) => searchFor(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && matches[0]) { e.preventDefault(); setCat(matches[0].id as (typeof CATEGORIES)[number]); } }}
@@ -539,7 +554,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
   );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-sheet max-w-3xl gap-0 overflow-hidden p-0 h-dialog">
+      <DialogContent className="max-h-sheet max-w-5xl gap-0 overflow-hidden p-0 h-dialog">
         <div className="flex min-h-0 flex-1 flex-col md:min-h-96 md:flex-row">
           {/* Phones: one labelled list of every page (native, so touch and keyboard both reach all of them) with room kept
               on the right for the dialog's Close button. Wider screens: the vertical page list. */}
@@ -558,24 +573,36 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
               </select>
             </label>
           </div>
-          <nav aria-label={t('settings.pagesNav')} className="hidden shrink-0 flex-col gap-0.5 overflow-y-auto bg-surface p-2 md:flex md:w-48">
+          <nav aria-label={t('settings.pagesNav')} className="hidden shrink-0 flex-col gap-0.5 overflow-y-auto bg-surface p-2 md:flex md:w-56">
             <div className="pb-1.5">{search}</div>
-            {matches.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => setCat(m.id as (typeof CATEGORIES)[number])}
-                aria-current={cat === m.id ? 'page' : undefined}
-                aria-describedby={m.via ? `settings-match-${m.id}` : undefined}
-                className={cn('flex min-h-row flex-col justify-center rounded-md px-2 py-1 text-left text-sm text-fg-muted hover:bg-hover hover:text-fg', cat === m.id && 'bg-selected font-medium text-fg')}
-              >
-                {settingsPageLabel(t, m.id)}
-                {m.via && <span id={`settings-match-${m.id}`} aria-hidden className="text-xs font-normal text-fg-subtle">{t('rail.matchesWord', { word: m.via })}</span>}
-              </button>
-            ))}
+            {[...SETTINGS_GROUPS.map((g) => ({ id: g.id as string, pages: g.pages.map(String) })), { id: 'other', pages: matches.map((m) => m.id).filter((id) => !SETTINGS_GROUPS.some((g) => (g.pages as readonly string[]).includes(id))) }].map((g) => {
+              const items = matches.filter((m) => g.pages.includes(m.id));
+              if (!items.length) return null;
+              return (
+                <div key={g.id} role="group" aria-label={g.id === 'other' ? undefined : t(`settings.group.${g.id}` as V2Key)} data-settings-group={g.id} className="flex flex-col gap-0.5 pb-2">
+                  {g.id !== 'other' && <h2 className="px-2 pb-0.5 pt-1.5 text-xs font-medium text-fg-subtle">{t(`settings.group.${g.id}` as V2Key)}</h2>}
+                  {items.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setCat(m.id as (typeof CATEGORIES)[number])}
+                      aria-current={cat === m.id ? 'page' : undefined}
+                      aria-describedby={m.via ? `settings-match-${m.id}` : undefined}
+                      className={cn('flex min-h-row flex-col justify-center rounded-md px-2 py-1 text-left text-sm text-fg-muted hover:bg-hover hover:text-fg', cat === m.id && 'bg-selected font-medium text-fg')}
+                    >
+                      {settingsPageLabel(t, m.id)}
+                      {m.via && <span id={`settings-match-${m.id}`} aria-hidden className="text-xs font-normal text-fg-subtle">{t('rail.matchesWord', { word: m.via })}</span>}
+                    </button>
+                  ))}
+                </div>
+              );
+            })}
           </nav>
           <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
-            <DialogTitle asChild className={noMatch ? 'sr-only' : undefined}><h1>{settingsPageLabel(t, cat)}</h1></DialogTitle>
+            <div className={cn('flex flex-wrap items-center justify-between gap-2 pr-8', noMatch && 'sr-only')}>
+              <div className="flex items-baseline gap-2 text-lg"><span aria-hidden data-settings-crumb="" className="text-fg-subtle">{t('settings.crumb')} /</span><DialogTitle asChild><h1 className="font-medium">{settingsPageLabel(t, cat)}</h1></DialogTitle></div>
+              {(cat === 'Appearance' || cat === 'Layout') && !noMatch && <ResetUiButton onReset={onResetUi} />}
+            </div>
             <DialogDescription className="sr-only">{t('settings.pageDescription', { page: settingsPageLabel(t, cat) })}</DialogDescription>
             {/* A search that finds nothing hides the page behind it, so what is on screen always matches the list. */}
             {noMatch ? (
@@ -584,14 +611,18 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
                 <Button size="sm" variant="outline" onClick={() => setQuery('')}>{t('settings.clearSearch')}</Button>
               </div>
             ) : cat === 'Appearance' || cat === 'Layout' ? (
-              <>
-                {cat === 'Appearance' ? <AppearancePane themeState={themeState} /> : <LayoutPane layoutState={layoutState} />}
-                <ResetUiButton onReset={onResetUi} />
-              </>
+              cat === 'Appearance' ? <AppearancePane themeState={themeState} /> : <LayoutPane layoutState={layoutState} />
             ) : <Later>{cat === 'Account' ? <AccountPane />
               : cat === 'Devices' ? <DevicesPane />
               : cat === 'Assistant' ? <AssistantPane />
               : cat === 'Memory' ? <MemoryPane />
+              : cat === 'General' ? <GeneralPane onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
+              : cat === 'Chat' ? <ChatPane appearance={themeState.appearance} setAppearance={themeState.setAppearance} onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
+              : cat === 'Keybindings' ? <KeybindingsPane />
+              : cat === 'About' ? <AboutPane />
+              : cat === 'Archive' ? <ArchivePane />
+              : cat === 'Providers' ? <ProvidersPane />
+              : cat === 'Environments' ? <EnvironmentsPane />
               : cat === 'Integrations' ? <IntegrationsPane />
               : cat === 'Privacy' ? <PrivacyPane onOpenData={() => setCat('Your data')} />
               : cat === 'Your data' ? <DataPane />

@@ -288,7 +288,18 @@ impl Walk<'_> {
             .collect();
         if !direct.is_empty() && depth > 0 {
             self.add(dir, depth);
+            self.split_quant_variants(dir, &direct);
             return;
+        }
+        // A specialist model folder (`specialists/<class>/<sub-class>/<model>`) with no weights of its own is one model whose
+        // parts live below it (`split_files/diffusion_models`, `text_encoders`, `vae`): list the model folder once with the
+        // total size and the parts count, never each part folder as a model.
+        if depth > 0 && self.is_specialist_model_folder(dir) {
+            let m = self.measure(dir);
+            if !m.3.is_empty() {
+                self.add_measured(dir, m);
+                return;
+            }
         }
         if !direct.is_empty() && depth == 0 {
             // Loose model files directly in a root: each its own model.
@@ -333,8 +344,70 @@ impl Walk<'_> {
         }
     }
 
+    /// True for `specialists/<class>/<sub-class>/<model>` in an archive (three folders under the storage wrapper).
+    fn is_specialist_model_folder(&self, dir: &Path) -> bool {
+        if self.location != Location::Archive {
+            return false;
+        }
+        let rel = self.rel(dir);
+        let segs: Vec<&str> = rel.split('/').collect();
+        segs.len() == 4
+            && segs
+                .first()
+                .is_some_and(|s| ARCHIVE_WRAPPERS.iter().any(|w| s.eq_ignore_ascii_case(w)))
+    }
+
+    /// A specialist folder holding several single-file quants of one model (`ideogram-Q4_K_M.gguf`, `ideogram-Q8_0.gguf`)
+    /// lists each quant as its own variant, so the entry says which quants exist and what each weighs. Sharded files
+    /// (`-00001-of-00003`) are one model and stay as they are.
+    fn split_quant_variants(&mut self, dir: &Path, direct: &[String]) {
+        if !self.is_specialist_model_folder(dir) {
+            return;
+        }
+        let ggufs: Vec<&String> = direct
+            .iter()
+            .filter(|f| {
+                let l = f.to_ascii_lowercase();
+                l.ends_with(".gguf") && !l.contains("mmproj") && !l.contains("-of-")
+            })
+            .collect();
+        let mut quants: Vec<(String, u64, i64, &String)> = Vec::new();
+        for f in &ggufs {
+            let (Some(q), Ok(m)) = (quant_of(f), std::fs::metadata(dir.join(f))) else {
+                return;
+            };
+            if quants.iter().any(|(x, _, _, _)| *x == q) {
+                return;
+            }
+            quants.push((q, m.len(), m.modified().map(ms_of).unwrap_or(0), f));
+        }
+        if quants.len() < 2 || quants.len() != ggufs.len() {
+            return;
+        }
+        let Some(base) = self.out.pop() else { return };
+        quants.sort();
+        for (q, size, mtime, file) in quants {
+            self.out.push(Model {
+                name: format!("{} {q}", base.name),
+                // The file's own path: the web keys Library rows by location + path, so two quants must differ.
+                path: format!("{}/{file}", base.path),
+                quant: Some(q),
+                size_bytes: size,
+                files: 1,
+                modified_ms: mtime,
+                ..base.clone()
+            });
+        }
+    }
+
     fn add(&mut self, dir: &Path, depth: usize) {
-        let (size, files, newest, model_files) = self.measure(dir);
+        let m = self.measure(dir);
+        let _ = depth;
+        self.add_measured(dir, m);
+    }
+
+    fn add_measured(&mut self, dir: &Path, measured: (u64, usize, i64, Vec<String>)) {
+        let (size, files, newest, model_files) = measured;
         let rel = self.rel(dir);
         let mut segs: Vec<&str> = rel.split('/').collect();
         if self.location == Location::Archive
@@ -379,7 +452,6 @@ impl Walk<'_> {
         } else {
             (type_name, specialty)
         };
-        let _ = depth;
         self.out.push(Model {
             name,
             path: rel,
@@ -1014,6 +1086,105 @@ mod tests {
     }
 
     #[test]
+    fn a_split_files_model_is_one_model_with_its_parts_counted() {
+        let arch = tempfile::tempdir().unwrap();
+        let z = "specialists/image/generation/z_image_turbo/split_files";
+        touch(
+            &arch
+                .path()
+                .join(format!("{z}/diffusion_models/z.safetensors")),
+            10,
+        );
+        touch(
+            &arch.path().join(format!("{z}/text_encoders/q.safetensors")),
+            20,
+        );
+        touch(&arch.path().join(format!("{z}/vae/ae.safetensors")), 5);
+        let k = "specialists/image/generation/FLUX.2-klein-4B";
+        touch(
+            &arch.path().join(format!("{k}/transformer/t.safetensors")),
+            7,
+        );
+        touch(
+            &arch.path().join(format!("{k}/text_encoder/e.safetensors")),
+            3,
+        );
+        touch(&arch.path().join(format!("{k}/vae/v.safetensors")), 2);
+        touch(
+            &arch.path().join("specialists/image/generation/Flat/f.gguf"),
+            4,
+        );
+        let s = scan(&Source {
+            archive: Some(arch.path().to_owned()),
+            ..Source::default()
+        });
+        let mut names: Vec<&str> = s.models.iter().map(|m| m.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["FLUX.2-klein-4B", "Flat", "z_image_turbo"]);
+        let z = s.models.iter().find(|m| m.name == "z_image_turbo").unwrap();
+        assert_eq!((z.size_bytes, z.files), (35, 3));
+        assert_eq!(
+            (z.type_name.as_str(), z.specialty.as_str()),
+            ("image", "generation")
+        );
+        let k = s
+            .models
+            .iter()
+            .find(|m| m.name == "FLUX.2-klein-4B")
+            .unwrap();
+        assert_eq!((k.size_bytes, k.files), (12, 3));
+    }
+
+    #[test]
+    fn several_quants_in_a_specialist_folder_list_as_variants() {
+        let arch = tempfile::tempdir().unwrap();
+        let d = "specialists/image/generation/Ideogram-4.6-dev";
+        touch(
+            &arch.path().join(format!("{d}/ideogram_4.6-Q4_K_M.gguf")),
+            12,
+        );
+        touch(&arch.path().join(format!("{d}/ideogram_4.6-Q8_0.gguf")), 20);
+        touch(
+            &arch
+                .path()
+                .join("specialists/image/generation/One/one-Q4_K_M.gguf"),
+            5,
+        );
+        let s = scan(&Source {
+            archive: Some(arch.path().to_owned()),
+            ..Source::default()
+        });
+        let mut paths: Vec<&str> = s.models.iter().map(|m| m.path.as_str()).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        assert_eq!(paths.len(), 3, "every variant has its own path: {paths:?}");
+        for m in &s.models {
+            if m.name.starts_with("Ideogram") {
+                let file = format!("ideogram_4.6-{}.gguf", m.quant.as_deref().unwrap());
+                assert!(m.path.ends_with(&format!("/{file}")), "{}", m.path);
+            }
+        }
+        let mut v: Vec<(&str, Option<&str>, u64)> = s
+            .models
+            .iter()
+            .map(|m| (m.name.as_str(), m.quant.as_deref(), m.size_bytes))
+            .collect();
+        v.sort_unstable();
+        assert_eq!(
+            v,
+            [
+                ("Ideogram-4.6-dev Q4_K_M", Some("Q4_K_M"), 12),
+                ("Ideogram-4.6-dev Q8_0", Some("Q8_0"), 20),
+                ("One", Some("Q4_K_M"), 5),
+            ]
+        );
+        assert!(s
+            .models
+            .iter()
+            .all(|m| m.type_name == "image" && m.specialty == "generation"));
+    }
+
+    #[test]
     fn a_folder_past_the_depth_cap_does_not_hide_its_later_siblings() {
         let arch = tempfile::tempdir().unwrap();
         // Depth 6 (split_files layout) is a model; depth 10 is too deep and skipped; later siblings still list.
@@ -1046,7 +1217,7 @@ mod tests {
             ..Source::default()
         });
         let names: Vec<&str> = s.models.iter().map(|m| m.name.as_str()).collect();
-        assert!(names.contains(&"diffusion_models"), "{names:?}");
+        assert!(names.contains(&"Z-Turbo"), "{names:?}");
         assert!(names.contains(&"Synth-Edit-1"), "{names:?}");
         assert!(names.contains(&"Synth-Video"), "{names:?}");
         assert!(!names.contains(&"f"), "past the cap is skipped");

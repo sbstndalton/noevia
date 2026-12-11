@@ -379,6 +379,10 @@ test('a project explicitly set to auto routing is unaffected (unchanged pre-exis
 // completions request to it; it refuses with a clear 409 instead of a garbled/system reply.
 test('a stored manual project model that is Laya (stale data) is refused with a 409, never sent upstream', async (t) => {
   const project = { id: 'p1', model: 'laya_multilingual_f16', routing: 'manual', toolboxes: [], files: [] };
+  // The system model is the section whose role says so (owner order 2026-12-01), whatever its name.
+  const modelSystem = require('./model-system.cjs');
+  modelSystem.rememberSectionRoles(JSON.stringify({ laya_multilingual_f16: 'system-routing' }));
+  t.after(() => modelSystem.rememberSectionRoles(''));
   const { events, requests, jsonReplies } = await runFreeChat(t, { project, rolesConfigured: true });
   assert.equal(requests.length, 0, 'the non-chat model must never reach the provider');
   assert.equal(events.length, 0);

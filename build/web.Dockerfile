@@ -10,7 +10,7 @@
 # history: deploy/tools/assemble-release.sh checks it is an ancestor of the released commit and exports it with
 # git archive into the tree's rs-pins/<ref>/ (the tree's .dockerignore names every other snapshot, so only this one is in the context).
 # Nothing is downloaded and no read token or BuildKit secret is needed.
-FROM node:22-alpine AS dav-parse-src
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS dav-parse-src
 COPY core/server/dav-parse.lock /lock
 COPY rs-pins/ /pins/
 RUN set -e; eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' /lock)"; \
@@ -65,10 +65,10 @@ RUN set -e; mkdir -p /opt/autoengine/share; \
       (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
       cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
       cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; \
-      cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/ms02-hw-gpu0.json /opt/autoengine/share/; \
+      cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/planner-hw-gpu0.json /opt/autoengine/share/; \
     fi
 
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 WORKDIR /app
 # COWORK_VERSION stays the noevia (integration repo) sha; it must match the assembled tree's
 # release-refs NOEVIA_SHA. Optional here: the tree already names its sha.
@@ -101,12 +101,12 @@ RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA"
     node -e 'const fs=require("fs");const f="dist/version.json";const v=JSON.parse(fs.readFileSync(f,"utf8"));if(v.version!==process.env.STAMP_VERSION){console.error("version.json not stamped with "+process.env.STAMP_VERSION);process.exit(1)}fs.writeFileSync(f,JSON.stringify({version:v.version,web:process.env.NOEVIA_WEB_SHA,core:process.env.NOEVIA_CORE_SHA})+"\n")'
 
 # Sanitize source independently of the test stage, which may itself create runtime state.
-FROM node:22-alpine AS server-source
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS server-source
 COPY core/server /server
 RUN rm -rf /server/ui-data
 
 # Runtime (glibc for sqlite-vec / better-sqlite3).
-FROM node:22-bookworm
+FROM node:22-bookworm@sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844
 WORKDIR /app
 # tini (Debian bookworm 0.19.0-1+b3, MIT; the init behind docker run --init): PID 1 for the native supervisor
 # only (NOEVIA_RUST_SUPERVISOR=1, build/web-supervisor.sh, sbstndalton/noevia#2702). The default start never runs it.
@@ -133,6 +133,14 @@ COPY --from=build /app/tests/reference ./tests/reference
 COPY --from=front /out/ /usr/local/bin/
 COPY --from=planner /opt/autoengine/ /opt/autoengine/
 COPY noevia/build/web-supervisor.sh /app/web-supervisor.sh
+ARG OCI_REVISION=""
+ARG OCI_SOURCE="https://github.com/sbstndalton/noevia"
+ARG OCI_VERSION=""
+ARG OCI_CREATED=""
+LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
+      org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.version="${OCI_VERSION}" \
+      org.opencontainers.image.created="${OCI_CREATED}"
 ENV UI_PORT=8021 NOEVIA_FRONT=rust NOEVIA_WEB_DIST=/app/dist
 EXPOSE 8021
 # The same GET /api/setup/status probe as before (node fetch, 5 s); with NOEVIA_RUST_SUPERVISOR=1 or no node, curl.

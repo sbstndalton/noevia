@@ -256,7 +256,7 @@ services:
     labels:
       net.unraid.docker.managed: composeman
       # Web binds to 127.0.0.1 (tunnel-only); the old http://[IP]:[PORT] link would be dead.
-      net.unraid.docker.webui: https://noevia.daserver.work
+      net.unraid.docker.webui: https://noevia.example.com
       net.unraid.docker.shell: sh
 
   ocr:

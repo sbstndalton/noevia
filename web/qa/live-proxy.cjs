@@ -14,7 +14,7 @@ const https = require('node:https');
 const { execFileSync } = require('node:child_process');
 
 const PORT = Number(process.argv[2] || 31530);
-const ORIGIN = new URL(process.env.LIVE_ORIGIN || 'https://noevia.daserver.work');
+const ORIGIN = new URL(process.env.LIVE_ORIGIN || 'https://noevia.example.com');
 const ROLE = (process.env.LIVE_QA_ROLE || 'member').toUpperCase() === 'ADMIN' ? 'ADMIN' : 'MEMBER';
 const ENV_FILE = '~/noevia-work/handoff/security/qa-live-accounts.env';
 

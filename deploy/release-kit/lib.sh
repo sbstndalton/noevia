@@ -96,6 +96,33 @@ kit_conf() {
     seen="$seen$k "
     printf -v "CONF_$k" '%s' "$v"
   done <"$file"
+  kit_homes_guard || return 1
+  return 0
+}
+
+# kit_homes_guard (contract §13 of the CLI runner): before any kit step, the kit's own scripts are scanned; a script
+# that would delete, recreate, re-format or chown the encrypted CLI homes (image, mount point, key), or remove Compose
+# volumes, refuses the run (kit_error=cli_homes_unsafe, naming file:line). The scanner ships beside lib.sh; a kit
+# without it refuses too.
+kit_homes_guard() {
+  local d out f files=()
+  d=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || { echo "kit_error=cli_homes_guard_dir"; return 1; }
+  [ -f "$d/check-cli-homes.sh" ] || { echo "kit_error=cli_homes_check_missing"; return 1; }
+  for f in "$d"/*.sh; do [ "${f##*/}" = check-cli-homes.sh ] || files+=("$f"); done
+  out=$(bash "$d/check-cli-homes.sh" scan "${files[@]}") || { echo "kit_error=cli_homes_unsafe"; grep '^cli_homes_unsafe=' <<<"$out"; return 1; }
+  return 0
+}
+
+# kit_window_override: true only when KIT_WINDOW_INBOX (the agents inbox; default ~/noevia-work/agents/inbox.md) holds a line that
+# starts with a timestamp and then exactly "Overseer: QUIET WINDOW LIFTED <today UTC date>" (today only; any other author
+# prefix or date does not count). Logs "window override: inbox line <n>" and returns 0; otherwise returns 1.
+kit_window_override() {
+  local f=${KIT_WINDOW_INBOX:-$HOME/noevia-work/agents/inbox.md} d n
+  [ -r "$f" ] || return 1
+  d=$(date -u +%Y-%m-%d)
+  n=$(grep -nE "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z Overseer: QUIET WINDOW LIFTED $d\$" "$f" | tail -1 | cut -d: -f1)
+  [ -n "$n" ] || return 1
+  echo "window override: inbox line $n"
   return 0
 }
 
@@ -107,7 +134,10 @@ kit_clock() {
   if ((10#$hm >= 400 && 10#$hm < 430)); then echo "${KIT_PREFIX:-kit}_error=window_new_york_$hm"; return 1; fi
   [ "$1" = rollback ] && return 0
   u=$(date -u +%H%M)
-  if ((10#$u >= 800 && 10#$u < 930)); then echo "${KIT_PREFIX:-kit}_error=window_utc_$u"; return 1; fi
+  if ((10#$u >= 800 && 10#$u < 930)); then
+    kit_window_override && return 0
+    echo "${KIT_PREFIX:-kit}_error=window_utc_$u"; return 1
+  fi
   return 0
 }
 
@@ -345,6 +375,9 @@ _kit_bad_values() {
 #   NOEVIA_RUST_ADMISSION_AUTHORITY (rs#732, #3295) decides admission on the Rust latch: it is only proven with NOEVIA_RUST_ADMISSION_LATCH=rust
 #   already on (flip the latch first; roll the authority back first).
 #   NOEVIA_RUST_CHAT_FENCE (rs#727 + core#430) moves fence ownership: only with NOEVIA_RUST_TURN_FENCE=1 (web-switches.txt PB23 note).
+#   NOEVIA_GATEWAY=1 (config.rs, gateway.rs): the front refuses to start without the inference gate (MODEL_MANAGER_KIND=llamacpp) and the agent
+#   lane secret INFERENCE_GATE_AGENT_TOKEN (the 2026-12-11 canary died in 1 s on web_up_failed). A required value of `*` means any non-blank
+#   value: the row proves the key is SET, never reads or prints it (names only).
 kit_switch_requires() {
   printf '%s\n' \
     "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES" \
@@ -352,7 +385,12 @@ kit_switch_requires() {
     "NOEVIA_RUST_CODE_RELAY_LOCAL NOEVIA_RUST_CODE_RELAY" \
     "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_ADMISSION_LATCH rust" \
     "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE" \
-    "NOEVIA_RUST_BUDGET_AUTO NOEVIA_RUST_INFERENCE_BUDGET"
+    "NOEVIA_RUST_BUDGET_AUTO NOEVIA_RUST_INFERENCE_BUDGET" \
+    "NOEVIA_GATEWAY MODEL_MANAGER_KIND llamacpp" \
+    "NOEVIA_GATEWAY INFERENCE_GATE_AGENT_TOKEN *" \
+    "NOEVIA_RUST_STORAGE_TOOLS NOEVIA_RUST_MCP_CALLS" \
+    "NOEVIA_FEATURE_AI_SLOTS NOEVIA_FEATURE_AI_PROVIDERS" \
+    "NOEVIA_RUST_FILES_CONTEXT NOEVIA_RUST_RETRIEVAL *"
 }
 # Coupled rollback pairs (sbstndalton/noevia#3333): rolling back either key via rollback-switch.sh
 # automatically adds the partner when present in .env or web override so a coupled port-only state
@@ -387,7 +425,7 @@ kit_env_dep_gaps() {
       i=$((i + 2))
     done
     case "$dv" in '' | 0) continue ;; esac
-    [ "$rv" = "${want:-1}" ] || out="$out$d>$r "
+    if [ "${want:-1}" = "*" ]; then [ -n "$rv" ] || out="$out$d>$r "; else [ "$rv" = "${want:-1}" ] || out="$out$d>$r "; fi
   done < <(kit_switch_requires)
   echo "${out% }"
 }

@@ -119,6 +119,20 @@ check "a process that only mentions cutover.sh in its command line does not" '[ 
 setup s2; at 2026-11-20T08:30:00Z
 run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
 check "forward runs refuse 08:00-09:30Z" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+at 2026-11-20T08:30:00Z
+IB="$S/inbox.md"; : >"$IB"
+run env DRY=1 KIT_WINDOW_INBOX="$IB" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "window override: no inbox line -> refuse" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+echo "2026-11-19T06:00:00Z Overseer: QUIET WINDOW LIFTED 2026-11-19" >"$IB"
+run env DRY=1 KIT_WINDOW_INBOX="$IB" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "window override: yesterday date -> refuse" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+echo "2026-11-20T06:00:00Z L2 -> L5: Overseer: QUIET WINDOW LIFTED 2026-11-20" >"$IB"
+echo "2026-11-20T06:00:00Z L5: QUIET WINDOW LIFTED 2026-11-20" >>"$IB"
+run env DRY=1 KIT_WINDOW_INBOX="$IB" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "window override: non-Overseer author -> refuse" '[ $rc != 0 ] && grep -q window_utc_0830 <<<"$out"'
+echo "2026-11-20T06:01:00Z Overseer: QUIET WINDOW LIFTED 2026-11-20" >>"$IB"
+run env DRY=1 KIT_WINDOW_INBOX="$IB" bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS 1 -
+check "window override: Overseer line with today date -> allowed and logged" '[ $rc = 0 ] && grep -q "window override: inbox line 3" <<<"$out"'
 at 2026-11-20T09:10:00Z
 run env DRY=1 ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_MCP_CALLS - 1
 check "every step refuses inside the 04:00-04:30 New York backup window" '[ $rc != 0 ] && grep -q window_new_york_0410 <<<"$out"'
@@ -478,7 +492,7 @@ HV=qa-held-value-9
 # PB22: the shipped table releases SUPERVISOR and ACK and keeps NODE held. The mechanism tests below run on the historical three-key
 # table (held3) so they keep proving what a held key does; the shipped table has its own checks (setup h0).
 held3() { printf '%s\n' '# fixture: the three-key table of the #3200 release (tests the mechanism, not the shipped table)' NOEVIA_RUST_SUPERVISOR NOEVIA_RUST_SUPERVISOR_ACK NOEVIA_RUST_SUPERVISOR_NODE >"$K/held-switches.txt"; }
-setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps only NODE held" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps NODE held, plus CLI_SIGN_IN and BROWSER (held until L8 / the exfiltration test clear them, #3754)" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_FEATURE_CLI_SIGN_IN NOEVIA_RUST_BROWSER NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
   check "PB22: with the shipped table [${line%%=*}] is no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
@@ -636,6 +650,70 @@ printf 'NOEVIA_RUST_USAGE_WRITES=1\n' >>"$A/config/.env"; run env DRY=1 bash "$K
 check "PB23 dep: with USAGE_WRITES=1 live switch.sh plans CHAT_BRIDGES (DRY)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_CHAT_BRIDGES=\[1\]" <<<"$out" && ! grep -q env_dependency_missing <<<"$out"'
 setup d3; printf 'NOEVIA_RUST_CHAT_BRIDGES=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_BRIDGES - 1
 check "PB23 dep: a rollback is never blocked by the dependency check" '! grep -q env_dependency_missing <<<"$out"'
+# ---------------- NOEVIA_GATEWAY needs the inference gate and its agent secret (2026-12-11 canary web_up_failed) ----------------
+setup g1; cp "$A/config/.env" "$S/env.keep"
+printf 'NOEVIA_GATEWAY=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: GATEWAY=1 without MODEL_MANAGER_KIND and the agent secret is refused, names only" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>MODEL_MANAGER_KIND NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN]" <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
+printf 'MODEL_MANAGER_KIND=llamacpp\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: with the gate kind but no agent secret it is still refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN]" <<<"$out"'
+printf 'INFERENCE_GATE_AGENT_TOKEN=\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: an empty agent secret does not satisfy it" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN]" <<<"$out"'
+printf 'INFERENCE_GATE_AGENT_TOKEN="  "\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: a blank (spaces) agent secret does not satisfy it" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN]" <<<"$out"'
+printf 'INFERENCE_GATE_AGENT_TOKEN=%s\n' "$SECRET" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: a set agent secret plus llamacpp passes and the value is never printed" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
+sed -i 's/^MODEL_MANAGER_KIND=llamacpp$/MODEL_MANAGER_KIND=none/' "$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: another MODEL_MANAGER_KIND is refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>MODEL_MANAGER_KIND]" <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; printf 'NOEVIA_GATEWAY=0\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: GATEWAY=0 (off) needs nothing" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; printf 'INFERENCE_GATE_AGENT_TOKEN=%s\nMODEL_MANAGER_KIND=llamacpp\n' "$SECRET" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: the gate keys alone (gateway off) pass (one-way)" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+setup g2; before=$(h "$A/config/.env" "$C/docker-compose.override.yml"); run env DRY=1 bash "$K/switch.sh" NOEVIA_GATEWAY 1 -
+check "gateway dep: switch.sh refuses GATEWAY=1 without the gate keys, nothing changed, no value printed" '[ $rc != 0 ] && grep -qF "env_dependency_missing:NOEVIA_GATEWAY>MODEL_MANAGER_KIND NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
+setup g3; printf 'NOEVIA_GATEWAY=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_GATEWAY - 1
+check "gateway dep: a rollback is never blocked by it" '! grep -q env_dependency_missing <<<"$out"'
+# ---------------- env switches added to the table (all-on inventory): rows are accepted, strict values, three dependencies ----------------
+setup e1; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_GRAPH 1 -
+check "env rows: a table switch that switch.sh refused before (CHAT_GRAPH=1) is accepted: rc 0, the DRY plan names the key" '[ $rc = 0 ] && grep -qF "DRY: compose resolves web" <<<"$out" && grep -qF "NOEVIA_RUST_CHAT_GRAPH=1" <<<"$out"'
+for k in NOEVIA_RUST_CHAT_PROVIDERS NOEVIA_RUST_CHAT_EGRESS NOEVIA_RUST_REASONER_COMPLETION NOEVIA_RUST_PROVIDER_KEY_SEAL NOEVIA_RUST_SIGNIN_TRANSPORT; do
+  setup e2; run env DRY=1 bash "$K/switch.sh" "$k" 1 -
+  check "env rows: $k stays out of the table (held / dead / L8): switch.sh refuses it" '[ $rc != 0 ]'
+done
+for k in NOEVIA_FEATURE_CLI_SIGN_IN NOEVIA_RUST_BROWSER; do
+  check "held: $k is a row in held-switches.txt (until its reviewer clears it)" 'grep -qx "'$k'" "$kit/held-switches.txt"'
+  setup e2h; run env DRY=1 bash "$K/switch.sh" "$k" 1 -
+  check "held: switch.sh refuses to set $k" '[ $rc != 0 ] && grep -qF held_switch_refused <<<"$out"'
+done
+setup e3; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_GRAPH true -
+check "env rows: a non-strict value (true) is refused" '[ $rc != 0 ]'
+setup e4; printf 'NOEVIA_RUST_STORAGE_TOOLS=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: STORAGE_TOOLS without MCP_CALLS is refused, names only" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_RUST_STORAGE_TOOLS>NOEVIA_RUST_MCP_CALLS]" <<<"$out"'
+printf 'NOEVIA_RUST_MCP_CALLS=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: STORAGE_TOOLS with MCP_CALLS passes" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+setup e5; printf 'NOEVIA_FEATURE_AI_SLOTS=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: AI_SLOTS without AI_PROVIDERS is refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_FEATURE_AI_SLOTS>NOEVIA_FEATURE_AI_PROVIDERS]" <<<"$out"'
+printf 'NOEVIA_FEATURE_AI_PROVIDERS=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: AI_SLOTS with AI_PROVIDERS passes" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+setup e6; printf 'NOEVIA_RUST_FILES_CONTEXT=on\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: FILES_CONTEXT without RETRIEVAL is refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_RUST_FILES_CONTEXT>NOEVIA_RUST_RETRIEVAL]" <<<"$out"'
+printf 'NOEVIA_RUST_RETRIEVAL=shadow\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: FILES_CONTEXT with RETRIEVAL (shadow) passes" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+setup e7; printf 'NOEVIA_RUST_STORAGE_TOOLS=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_STORAGE_TOOLS - 1
+check "env deps: a rollback is never blocked by them" '! grep -q env_dependency_missing <<<"$out"'
+# ---------------- the system model is marked by role alone (owner order 2026-12-01): check-system-role.sh ----------------
+setup r1
+printf '{"routing-x":" System-Routing ","old":"laya","plain":"chat","laya-named":"chat","*":"laya"," pad ":"laya","n":5}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: a roles file names its system sections (role name or legacy value), by section name only; the defaults row, a padded key, a non-string value and a laya-named chat do not count" '[ $rc = 0 ] && grep -qx "system_role=present sections=\[routing-x,old\]" <<<"$out"'
+printf '{"plain":"chat","laya-named":"chat"}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: a roles file with no system section answers none (a name decides nothing)" '[ $rc = 0 ] && grep -qx system_role=none <<<"$out"'
+printf '{"a":"laya",}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: invalid JSON is unknown (exit 3), never present or none: every runtime reader sees no roles" '[ $rc = 3 ] && grep -qx "system_role=unknown reason=invalid_json" <<<"$out"'
+printf '["laya"]' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: a non-object file is unknown (exit 3)" '[ $rc = 3 ] && grep -qx "system_role=unknown reason=not_an_object" <<<"$out"'
+run bash "$K/check-system-role.sh" "$S/none.json"
+check "system role: a missing roles file is refused, exit 64" '[ $rc = 64 ] && grep -qx system_role_error=roles_file_missing <<<"$out"'
+run bash "$K/check-system-role.sh"
+check "system role: no argument is a usage error, exit 64" '[ $rc = 64 ] && grep -qx system_role_error=usage <<<"$out"'
 setup d4; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MODEL_STATE_FORGET 1 -
 check "unhold: switch.sh plans [NOEVIA_RUST_MODEL_STATE_FORGET] (DRY; #3301 closed by #3380)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'
 before_d4=$(h "$A/config/.env" "$C/docker-compose.override.yml")

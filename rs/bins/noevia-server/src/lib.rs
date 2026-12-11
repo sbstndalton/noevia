@@ -64,6 +64,7 @@ pub mod chatgpt_oauth_routes;
 #[cfg(feature = "rust-chatgpt-status")]
 pub mod chatgpt_status_routes;
 pub mod cli_provider_routes;
+pub mod cli_wipe_pending;
 pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
@@ -106,6 +107,7 @@ pub mod legacy_proxy;
 #[cfg(feature = "rust-storage-reads")]
 pub mod legacy_webdav;
 pub mod load_model;
+pub mod load_wait;
 pub mod loop_adapter;
 pub mod machine_probes_native;
 pub mod machine_service;
