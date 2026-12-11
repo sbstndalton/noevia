@@ -1,0 +1,75 @@
+# CLI runner (subscription sign-in slice 1) — an OVERLAY with its own profile, OFF by default.
+#
+#   docker compose -f compose.yaml -f compose.cli-runner.yaml --profile cli-runner up -d cli-runner web
+#
+# Without `--profile cli-runner` the service is never created, and without this file nothing in the
+# stack changes. It runs the unmodified official CLIs (claude, agy, freebuff), each Noevia account's
+# under its own uid and home, for the AI pane's "Sign in" (noevia-rs bins/cli-runner;
+# docs: deploy/cli-runner/README.md). Web reaches it only through the socket volume below.
+#
+# The homes are a host bind mount of the ENCRYPTED volume (deploy/cli-runner/cli-homes.sh), mounted
+# into this service only, never into web. The release kit refuses any step that would delete,
+# recreate or chown that path or its key (deploy/release-kit/check-cli-homes.sh).
+
+services:
+  cli-runner:
+    profiles: [cli-runner]
+    build:
+      # The assembled release tree (#952): rs-pins/ and cli-pins/ are staged into this context by
+      # deploy/tools/stage-rs-pins.sh and deploy/cli-runner/stage-cli-pins.sh.
+      context: ${COWORK_SOURCE_DIR:-..}/noevia/deploy/cli-runner
+    image: cowork-cli-runner:${CLI_RUNNER_VERSION:-dev}
+    # tini reaps every CLI the runner starts.
+    init: true
+    restart: unless-stopped
+    read_only: true
+    # Root inside, with only what giving each account its own uid needs: SETUID/SETGID (spawn as the
+    # account), CHOWN and DAC_OVERRIDE (make and delete homes owned by those uids), KILL (end an
+    # account's sign-in). no-new-privileges: nothing it starts can gain privileges by exec.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 3g
+    pids_limit: 512
+    cpus: 2.0
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    environment:
+      CLI_RUNNER_HOMES: /homes
+      CLI_RUNNER_RUN_DIR: /run/noevia-cli
+      # The runner refuses to start unless this file is in /homes: the encrypted volume carries it,
+      # an unmounted mount point (an empty directory on the array) does not.
+      CLI_RUNNER_HOMES_MARKER: .noevia-cli-homes
+      # The web container's uid (root today: build/web.Dockerfile has no USER): the capability key
+      # and the socket are given to it alone; an account's CLI (uid 20001+) can neither read the key
+      # nor connect.
+      CLI_RUNNER_PEER_UID: ${CLI_RUNNER_PEER_UID:-0}
+      # The admission rule's container limit (the cgroup's memory.max is read first).
+      CLI_RUNNER_MEM_LIMIT_BYTES: "3221225472"
+      # HTTPS for the CLIs goes only through the egress proxy (plan §E3); empty = no egress at all.
+      CLI_RUNNER_HTTPS_PROXY: ${CLI_RUNNER_HTTPS_PROXY:-}
+    volumes:
+      - type: bind
+        source: ${COWORK_CLI_HOMES:-/mnt/docker/appdata/cowork/cli-homes}
+        target: /homes
+        bind:
+          create_host_path: false
+      - cli-run:/run/noevia-cli
+    networks: [cli]
+
+  web:
+    environment:
+      NOEVIA_FEATURE_CLI_SIGN_IN: ${NOEVIA_FEATURE_CLI_SIGN_IN:-}
+      NOEVIA_CLI_RUNNER_SOCKET: /run/noevia-cli/runner.sock
+    volumes:
+      # The socket and the capability key file only; never the homes.
+      - cli-run:/run/noevia-cli:ro
+
+networks:
+  # No route anywhere but the egress proxy an operator attaches (plan §E3).
+  cli:
+    internal: true
+
+volumes:
+  cli-run:

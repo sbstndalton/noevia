@@ -1,0 +1,57 @@
+"""compose.cli-runner.yaml (subscription sign-in slice 1): the profile is off by default, the encrypted homes are
+mounted into cli-runner only (never web), the limits and capabilities are the plan's, and the base stack is unchanged."""
+import pathlib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+OVERLAY = (ROOT / 'compose.cli-runner.yaml').read_text()
+BASE = (ROOT / 'compose.yaml').read_text()
+
+
+def block(text, name, indent=2):
+    """The lines of the mapping `name:` at `indent` spaces, up to the next key at that indent or less."""
+    lines = text.splitlines()
+    head = ' ' * indent + name + ':'
+    start = next(i for i, l in enumerate(lines) if l.rstrip() == head)
+    out = []
+    for l in lines[start + 1:]:
+        if l.strip() and not l.startswith(' ' * (indent + 1)) and not l.lstrip().startswith('#'):
+            break
+        out.append(l)
+    return '\n' + '\n'.join(l for l in out if not l.lstrip().startswith('#'))
+
+
+class CliRunnerOverlay(unittest.TestCase):
+    def test_profile_is_off_by_default(self):
+        runner = block(OVERLAY, 'cli-runner')
+        self.assertRegex(runner, r'\n    profiles: \[cli-runner\]')
+        self.assertNotIn('cli-runner', BASE, 'the base stack does not name the runner')
+
+    def test_homes_are_a_bind_into_the_runner_only(self):
+        runner = block(OVERLAY, 'cli-runner')
+        web = block(OVERLAY, 'web')
+        self.assertIn('source: ${COWORK_CLI_HOMES:-/mnt/docker/appdata/cowork/cli-homes}', runner)
+        self.assertIn('target: /homes', runner)
+        self.assertIn('create_host_path: false', runner)
+        self.assertNotIn('homes', web.replace('cli-run:/run/noevia-cli:ro', ''))
+        self.assertIn('- cli-run:/run/noevia-cli:ro', web)
+        self.assertIn('CLI_RUNNER_HOMES_MARKER: .noevia-cli-homes', runner)
+
+    def test_limits_capabilities_and_isolation(self):
+        runner = block(OVERLAY, 'cli-runner')
+        for line in ('mem_limit: 3g', 'pids_limit: 512', 'cpus: 2.0', 'read_only: true', 'init: true',
+                     'cap_drop: [ALL]', 'cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL]',
+                     'security_opt: [no-new-privileges:true]', 'networks: [cli]'):
+            self.assertIn('\n    ' + line, runner, line)
+        self.assertRegex(OVERLAY, r'networks:\n  # [^\n]*\n  cli:\n    internal: true')
+        self.assertNotRegex(runner, r'privileged|/var/run/docker.sock|network_mode')
+
+    def test_no_secret_or_key_in_the_compose_file(self):
+        self.assertNotRegex(OVERLAY, r'(?i)cli-homes\.key|luks|passphrase|sk-ant-|ya29\.')
+
+    def test_the_flag_defaults_off(self):
+        self.assertIn('NOEVIA_FEATURE_CLI_SIGN_IN: ${NOEVIA_FEATURE_CLI_SIGN_IN:-}', block(OVERLAY, 'web'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1.7
+# noevia CLI runner (subscription sign-in slice 1): `cli-runner` from the noevia-rs tree, pinned to one
+# noevia-rs commit of this repo's history and staged into rs-pins/ by deploy/tools/stage-rs-pins.sh (sha256
+# checked before anything is built), plus the official CLIs staged into cli-pins/ by stage-cli-pins.sh from
+# pins.env (each file's sha256/sha512 checked again here). Nothing is downloaded at run time: no npx, no
+# installer, auto-update off (the runner also sets DISABLE_AUTOUPDATER and AGY_CLI_DISABLE_AUTO_UPDATE).
+# A CLI whose pin is empty is simply not in the image (its row reads "Not installed").
+FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
+# Set to the noevia-rs commit that carries bins/cli-runner when the rs half merges (pin pull request).
+ARG NOEVIA_RS_REF=0000000000000000000000000000000000000000
+ARG NOEVIA_RS_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
+WORKDIR /src
+RUN --mount=type=bind,source=rs-pins,target=/pins \
+    echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
+ && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
+ && cargo build --release --locked -p cli-runner
+
+FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS clis
+WORKDIR /stage
+# pins.env and the staged files: every file named there must be present and match its digest.
+COPY pins.env /stage/pins.env
+RUN --mount=type=bind,source=cli-pins,target=/cli-pins \
+    set -eu; . /stage/pins.env; mkdir -p /opt/noevia-cli/bin /opt/noevia-cli/agy; \
+    if [ -n "${CLAUDE_VERSION}" ]; then \
+      echo "${CLAUDE_SHA256}  /cli-pins/claude-${CLAUDE_VERSION}" | sha256sum -c -; \
+      install -m 0755 "/cli-pins/claude-${CLAUDE_VERSION}" /opt/noevia-cli/bin/claude; fi; \
+    if [ -n "${AGY_VERSION}" ]; then \
+      echo "${AGY_SHA512}  /cli-pins/agy-${AGY_VERSION}.tar.gz" | sha512sum -c -; \
+      tar -xzf "/cli-pins/agy-${AGY_VERSION}.tar.gz" -C /opt/noevia-cli/agy; \
+      ln -s "../agy/$(cd /opt/noevia-cli/agy && find . -type f -name antigravity -perm -u+x | head -n 1)" /opt/noevia-cli/bin/agy; \
+      test -x /opt/noevia-cli/bin/agy; fi; \
+    if [ -n "${FREEBUFF_VERSION}" ]; then \
+      echo "${FREEBUFF_SHA256}  /cli-pins/freebuff-${FREEBUFF_VERSION}" | sha256sum -c -; \
+      install -m 0755 "/cli-pins/freebuff-${FREEBUFF_VERSION}" /opt/noevia-cli/bin/freebuff; fi
+
+FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/cli-runner /usr/local/bin/cli-runner
+COPY --from=clis /opt/noevia-cli /opt/noevia-cli
+# Root with only the capabilities compose.cli-runner.yaml adds; every CLI runs as its account's uid.
+USER 0:0
+ENTRYPOINT ["/usr/local/bin/cli-runner"]
