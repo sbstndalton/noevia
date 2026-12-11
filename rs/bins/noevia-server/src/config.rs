@@ -25,6 +25,8 @@ pub const AI_PROVIDERS: &str = "NOEVIA_FEATURE_AI_PROVIDERS";
 pub const AI_SLOTS: &str = "NOEVIA_FEATURE_AI_SLOTS";
 /// The `aiPane` flag (see [`Config::ai_pane`]): the single AI surface in the web client. Operator switch only, default off.
 pub const AI_PANE: &str = "NOEVIA_FEATURE_AI_PANE";
+/// The `memorySettings` flag (see [`Config::memory_settings`]): the Brain memory settings page in the web client. Operator switch only, default off.
+pub const MEMORY_SETTINGS: &str = "NOEVIA_FEATURE_MEMORY_SETTINGS";
 /// The `cliSignIn` flag (subscription sign-in slice 1, see [`Config::cli_sign_in`]): not one of the
 /// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
 /// registry), so like `aiProviders` it is this operator switch only.
@@ -119,6 +121,9 @@ pub struct Config {
     /// `NOEVIA_FEATURE_AI_PANE` (the `aiPane` flag, default off): published as `flags.aiPane` only. The web client
     /// shows the single AI surface when `aiPane` and `aiProviders` are both on; the server publishes `aiPane && aiProviders` and only warns when `aiPane` is on without `aiProviders`.
     pub ai_pane: bool,
+    /// `NOEVIA_FEATURE_MEMORY_SETTINGS` (the `memorySettings` flag, default off): published as `flags.memorySettings` only. The
+    /// web client shows the Brain memory page when it is on; `/api/memory/settings` itself is always served (every switch in it is off by default).
+    pub memory_settings: bool,
     /// `NOEVIA_GATEWAY` (default off): the inbound OpenAI-compatible `/v1/*` gateway (gateway.rs).
     pub gateway: bool,
     /// `NOEVIA_GATEWAY_RPM`: requests a minute per service token (gateway.rs).
@@ -875,6 +880,9 @@ impl Config {
         let ai_pane = server_features::parse_env(get(AI_PANE).as_deref())
             .map_err(|e| format!("{AI_PANE}: {e}"))?
             .unwrap_or(false);
+        let memory_settings = server_features::parse_env(get(MEMORY_SETTINGS).as_deref())
+            .map_err(|e| format!("{MEMORY_SETTINGS}: {e}"))?
+            .unwrap_or(false);
         let gateway = crate::gateway::parse_switch(get(crate::gateway::SWITCH).as_deref())?;
         // The rate is read only when the gateway is on: a bad value must not stop a front that does not use it.
         let gateway_rpm = if gateway {
@@ -943,6 +951,7 @@ impl Config {
             ai_providers,
             ai_slots,
             ai_pane,
+            memory_settings,
             gateway,
             gateway_rpm,
             gateway_max_wait_s,

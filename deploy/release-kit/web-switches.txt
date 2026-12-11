@@ -81,3 +81,5 @@ NOEVIA_UI_V2_DEFAULT ^1$ front
 # "Automatic" enforce it (front only; needs NOEVIA_RUST_INFERENCE_BUDGET=1, lib.sh kit_switch_requires; off by default). A saved
 # number still wins at 1: save a number again BEFORE rolling this switch back, or the row keeps the last Auto figure.
 NOEVIA_RUST_BUDGET_AUTO ^(shadow|1)$ front
+NOEVIA_FEATURE_AI_PANE ^1$ front
+NOEVIA_FEATURE_MEMORY_SETTINGS ^1$ front
