@@ -194,6 +194,10 @@ services:
       # noevia#2115: the inference gate's admin token (the same secret as the gate's). Blank: an
       # administrator cannot unload a model that is answering a request.
       INFERENCE_GATE_ADMIN_TOKEN: ${INFERENCE_GATE_ADMIN_TOKEN:-}
+      # noevia#2115: the gate's lane secrets. The web server holds the user lane (chat turns) and the agent lane (background);
+      # blank = the gate is not in front of the router, so nothing changes.
+      INFERENCE_GATE_USER_TOKEN: ${INFERENCE_GATE_USER_TOKEN:-}
+      INFERENCE_GATE_AGENT_TOKEN: ${INFERENCE_GATE_AGENT_TOKEN:-}
       LLAMACPP_PRESET_PATH: ${LLAMACPP_PRESET_PATH:-}
       # Optional MCP server. Empty = no MCP toolboxes, which is a healthy state,
       # not a degraded one. These six keys are easy to leave out when this file
