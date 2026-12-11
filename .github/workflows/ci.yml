@@ -132,6 +132,7 @@ jobs:
       - run: bash deploy/tools/test-code-actions-qualification.sh
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-build-web-release.sh
+        if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-oci-labels.sh
         if: env.RUN_JOB == 'true'
       # Live QA turn reader: a short Diary answer arrives as one `answer` event (sbstndalton/noevia#2942).
