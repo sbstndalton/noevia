@@ -7,7 +7,7 @@
 //! | scope        | allows                                   |
 //! |--------------|------------------------------------------|
 //! | `chat`       | `POST /api/chat`                         |
-//! | `agent`      | `POST /api/agents/runs`                  |
+//! | `agent`      | `POST /api/agents/runs`, `GET /api/inference/queue` (counts only) |
 //! | `brain_read` | `GET /api/brain/pages/<name>`            |
 //! | `inference`  | reserved: nothing generic (see below)    |
 //!
@@ -112,7 +112,7 @@ pub fn parse_client_name(name: &str) -> Option<ServiceName> {
     })
 }
 
-/// The scope a generic route needs: `POST /api/chat`, `POST /api/agents/runs`,
+/// The scope a generic route needs: `POST /api/chat`, `POST /api/agents/runs`, `GET /api/inference/queue`,
 /// `GET /api/brain/pages/<name>`. `pathname` is the WHATWG-parsed path Node routes on; the match is
 /// exact (no prefix, no trailing slash, no other method: HEAD is not GET here), and a page name must not
 /// carry a `.`/`..`/empty segment, a backslash, or a percent-encoded slash, backslash or dot-segment.
@@ -124,10 +124,14 @@ pub fn route_scope(method: &str, pathname: &str) -> Option<Scope> {
             "/api/agents/runs" => Some(Scope::Agent),
             _ => None,
         },
-        "GET" => pathname
-            .strip_prefix("/api/brain/pages/")
-            .filter(|name| brain_page_ok(name))
-            .map(|_| Scope::BrainRead),
+        "GET" => match pathname {
+            // The gate queue as global counts: agents poll it to yield to people.
+            "/api/inference/queue" => Some(Scope::Agent),
+            _ => pathname
+                .strip_prefix("/api/brain/pages/")
+                .filter(|name| brain_page_ok(name))
+                .map(|_| Scope::BrainRead),
+        },
         _ => None,
     }
 }
@@ -457,11 +461,34 @@ mod tests {
     }
 
     #[test]
+    fn the_queue_read_is_get_only_exact_and_agent_scoped() {
+        assert_eq!(
+            route_scope("GET", "/api/inference/queue"),
+            Some(Scope::Agent)
+        );
+        for (m, p) in [
+            ("POST", "/api/inference/queue"),
+            ("HEAD", "/api/inference/queue"),
+            ("GET", "/api/inference/queue/"),
+            ("GET", "/api/inference/queue/x"),
+            ("GET", "/api/inference/Queue"),
+            ("GET", "/api/inference"),
+        ] {
+            assert_eq!(route_scope(m, p), None, "{m} {p}");
+        }
+        assert!(allows(&[Scope::Agent], "GET", "/api/inference/queue"));
+        for held in [Scope::Chat, Scope::BrainRead, Scope::Inference] {
+            assert!(!allows(&[held], "GET", "/api/inference/queue"), "{held:?}");
+        }
+    }
+
+    #[test]
     fn each_route_needs_exactly_its_own_scope() {
         use Scope::*;
         let routes = [
             ("POST", "/api/chat", Chat),
             ("POST", "/api/agents/runs", Agent),
+            ("GET", "/api/inference/queue", Agent),
             ("GET", "/api/brain/pages/Garden", BrainRead),
             ("GET", "/api/brain/pages/Plants/Tomato%20beds", BrainRead),
         ];
@@ -757,6 +784,7 @@ mod tests {
             let calls = [
                 ("POST", "/api/chat", Scope::Chat),
                 ("POST", "/api/agents/runs", Scope::Agent),
+                ("GET", "/api/inference/queue", Scope::Agent),
                 ("GET", "/api/brain/pages/Garden", Scope::BrainRead),
             ];
             for (token, held) in [
