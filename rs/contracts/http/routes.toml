@@ -85,6 +85,28 @@ owner = "rust"
 # Engine Live: the engine machine's device readings and model activity (bins/noevia-server
 # engine_devices_routes.rs): signed-in accounts, 404 while the engineView switch is off. Node never
 # had it.
+# Brain Handover + Mode 1<->2 + Bounded Mind harness read-only admin views (bins/noevia-server
+# brain_harness.rs): administrator-only, 404 while NOEVIA_BRAIN_HANDOVER_V1 is off.
+[[route]]
+path = "/api/brain/harness/now"
+owner = "rust"
+
+[[route]]
+path = "/api/brain/harness/feed"
+owner = "rust"
+
+[[route]]
+path = "/api/brain/harness/mind"
+owner = "rust"
+
+[[route]]
+path = "/api/brain/harness/memories"
+owner = "rust"
+
+[[route]]
+path = "/api/brain/harness/who"
+owner = "rust"
+
 [[route]]
 path = "/api/engine/devices"
 owner = "rust"

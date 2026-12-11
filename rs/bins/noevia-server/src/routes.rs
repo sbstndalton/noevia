@@ -86,6 +86,8 @@ pub enum Native {
     /// The Brain (Logseq graph) status line and activity (brain_routes.rs).
     Brain,
     /// Engine Live's device readings and activity (engine_devices_routes.rs).
+    /// Brain Handover + Mode 1<->2 + Bounded Mind harness read-only admin views (brain_harness.rs).
+    BrainHarness,
     EngineDevices,
     /// The Diary routes the web client names (sbstndalton/noevia#2185, #2206, and the local
     /// exchange): crates/server-diary. The others stay Node's (contracts/http/README.md).
@@ -535,6 +537,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         {
             return Some(Native::Brain)
         }
+        p if auth && crate::brain_harness::PATHS.contains(&p) => return Some(Native::BrainHarness),
         p if auth && p == crate::engine_devices_routes::PATH => return Some(Native::EngineDevices),
         p if auth && p == crate::reranker_routes::PATH => return Some(Native::Models),
         p if auth && p == crate::model_manager_scan::PATH => return Some(Native::Models),
@@ -975,6 +978,7 @@ mod tests {
                 Some(Native::Brain)
                     if crate::brain_routes::PATHS.contains(&r.path)
                         || r.path == crate::brain_routes::PAGES_ROUTE => {}
+                Some(Native::BrainHarness) if crate::brain_harness::PATHS.contains(&r.path) => {}
                 Some(Native::EngineDevices) if r.path == crate::engine_devices_routes::PATH => {}
                 Some(_) => assert!(!is_account_path(r.path), "{} is an account path", r.path),
                 other @ None => assert!(
@@ -2143,6 +2147,8 @@ mod tests {
                 "/api/brain/pages/Plants/Tomato%20beds",
                 Native::Brain,
             ),
+            ("GET", "/api/brain/harness/now", Native::BrainHarness),
+            ("GET", "/api/brain/harness/who", Native::BrainHarness),
             ("GET", "/api/engine/devices", Native::EngineDevices),
             ("GET", "/api/providers/chatgpt", Native::ChatgptStatus),
             ("GET", "/api/integrations/storage", Native::StorageMetadata),
