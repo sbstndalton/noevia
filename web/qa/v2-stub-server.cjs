@@ -1694,6 +1694,14 @@ http.createServer(async (req, res) => {
       costs: { currency: 'USD', configured: false, allTime: cost(1000), last7: cost(500), last30: cost(1000) },
       ...(p === '/api/usage/aggregate' ? { aggregate: { accounts: 1, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
   }
+  // QA_AGENT=1 serves GET /api/agent/status (administrators): the always-online agent's counts-only status, schemaVersion 1, synthetic. Unset: the route does not exist (404).
+  if (p === '/api/agent/status' && req.method === 'GET' && process.env.QA_AGENT) {
+    const now = Date.now();
+    return json({ schemaVersion: 1, service: 'qa-agent', localOnly: true, state: 'idle', updatedAtUtc: new Date(now).toISOString(), lastTickUtc: new Date(now - 20000).toISOString(), lastTickOutcome: 'user_recent_activity', tickCount: 8,
+      queue: { source: 'gate_status', waiting: 0, userWaiting: 0, running: 0, swapping: false, etaS: 0 },
+      counts: { activeItems: 2, shortTermMemories: 0, longTermMemories: 5, verifiedMethods: 5, toolsBuilt: 7, diaryLaneEnabled: false, diaryProfileEntries: 0 },
+      recentActions: [{ tsUtcMs: now - 120000, kind: 'wake_skipped', reasonCode: 'user_recent_activity', ok: true }, { tsUtcMs: now - 60000, kind: 'rest_consolidated', reasonCode: 'short_to_long_promoted', ok: true }, { tsUtcMs: now - 30000, kind: 'error', reasonCode: 'llm_call_failed', ok: false }] });
+  }
   // QA_QUEUE: how many turns wait for the model right now (see streamReply). Unset: the route does not exist (404).
   if (p === '/api/inference/queue' && req.method === 'GET' && process.env.QA_QUEUE) return json({ waiting: Date.now() < queueDemo.until ? 2 : 0, running: 1, swapping: false, etaS: null, updatedAt: Date.now() });
   // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (administrators; a member gets 403): the model library tree, synthetic names only. Unset: the route does not

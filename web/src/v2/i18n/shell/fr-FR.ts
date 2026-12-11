@@ -115,6 +115,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.nav.ai": "IA",
   "settingsPage.providers": "Fournisseurs",
   "settingsPage.environments": "Environnements",
+  "settingsPage.agent": "Agent",
   "settingsPage.general": "Général",
   "settingsPage.chat": "Chat",
   "settingsPage.keybindings": "Raccourcis clavier",

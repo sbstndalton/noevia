@@ -114,6 +114,7 @@ export const EN_GB_SHELL = {
   "shell.nav.ai": "AI",
   "settingsPage.providers": "Providers",
   "settingsPage.environments": "Environments",
+  "settingsPage.agent": "Agent",
   "settingsPage.general": "General",
   "settingsPage.chat": "Chat",
   "settingsPage.keybindings": "Keybindings",

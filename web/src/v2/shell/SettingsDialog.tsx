@@ -40,6 +40,7 @@ const AboutPane = lazyNamed(() => import('./MorePanes'), 'AboutPane');
 const ArchivePane = lazyNamed(() => import('./MorePanes'), 'ArchivePane');
 const ProvidersPane = lazyNamed(() => import('./ProvidersPane'), 'ProvidersPane');
 const EnvironmentsPane = lazyNamed(() => import('./EnvironmentsPane'), 'EnvironmentsPane');
+const AgentPane = lazyNamed(() => import('./AgentPane'), 'AgentPane');
 import { useSession } from '../data/session';
 import { useShowUnfinished } from '../lib/unfinished';
 import { surfaceListHint } from '../lib/unfinished-model';
@@ -623,6 +624,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
               : cat === 'Archive' ? <ArchivePane />
               : cat === 'Providers' ? <ProvidersPane />
               : cat === 'Environments' ? <EnvironmentsPane />
+              : cat === 'Agent' ? <AgentPane />
               : cat === 'Integrations' ? <IntegrationsPane />
               : cat === 'Privacy' ? <PrivacyPane onOpenData={() => setCat('Your data')} />
               : cat === 'Your data' ? <DataPane />

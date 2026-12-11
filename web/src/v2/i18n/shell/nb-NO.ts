@@ -115,6 +115,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.nav.ai": "KI",
   "settingsPage.providers": "Leverandører",
   "settingsPage.environments": "Miljøer",
+  "settingsPage.agent": "Agent",
   "settingsPage.general": "Generelt",
   "settingsPage.chat": "Chat",
   "settingsPage.keybindings": "Hurtigtaster",
