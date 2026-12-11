@@ -278,6 +278,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "aiPane",
                 r,
             );
+            let r = crate::chat_model::with_flag_named(
+                app.config.memory_settings,
+                &request.method,
+                &request.path,
+                "memorySettings",
+                r,
+            );
             account_response(r)
         }
         Outcome::Pass => {

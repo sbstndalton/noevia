@@ -18,8 +18,11 @@ use std::{
 
 pub const PATH: &str = "/api/model-library";
 
-const MAX_DEPTH: usize = 5;
-const MAX_ENTRIES: usize = 60_000;
+/// Deepest folder read: `specialists/image/generation/z_image_turbo/split_files/diffusion_models` is depth 6 from the root.
+const MAX_DEPTH: usize = 7;
+/// Entries (files and folders inside model folders) one root may cost. The archive has 200k+ entries to depth 6, so a
+/// low cap starved whatever sorted last (`specialists/image/image-edit` went unlisted, PB72); the 8 s deadline is the real bound.
+const MAX_ENTRIES: usize = 2_000_000;
 /// One root's scan stops here and answers what it has (`error: "partial"`), so a huge or slow tree never stalls.
 const SCAN_BUDGET: Duration = Duration::from_secs(8);
 /// A cached scan is reused this long without looking at the disk at all.
@@ -254,7 +257,12 @@ impl Walk<'_> {
     }
 
     fn visit(&mut self, dir: &Path, depth: usize) {
-        if depth > MAX_DEPTH || self.budget == 0 || Instant::now() > self.deadline {
+        // A folder deeper than the cap is skipped on its own; it must not end the walk for its siblings (PB72: a depth-6
+        // folder under image/generation hid image-edit, upscaling, routing and video).
+        if depth > MAX_DEPTH {
+            return;
+        }
+        if self.budget == 0 || Instant::now() > self.deadline {
             self.budget = 0;
             return;
         }
@@ -262,7 +270,16 @@ impl Walk<'_> {
             return;
         };
         let mut kids: Vec<_> = rd.flatten().collect();
-        kids.sort_by_key(|e| e.file_name());
+        // The storage wrappers (`specialists`) first at an archive root: the model kinds live there, so a root with huge
+        // unrelated folders can never use up the budget before they are read.
+        let wrapper_first = |e: &std::fs::DirEntry| {
+            !(depth == 0
+                && self.location == Location::Archive
+                && ARCHIVE_WRAPPERS
+                    .iter()
+                    .any(|w| e.file_name().to_string_lossy().eq_ignore_ascii_case(w)))
+        };
+        kids.sort_by_key(|e| (wrapper_first(e), e.file_name()));
         let direct: Vec<String> = kids
             .iter()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -407,6 +424,10 @@ fn kind_place(kind: Option<crate::model_header_kind::ModelKind>, name: &str) -> 
 }
 
 fn scan_root(root: &Path, location: Location) -> (Vec<Model>, SourceStatus) {
+    scan_root_with(root, location, MAX_ENTRIES)
+}
+
+fn scan_root_with(root: &Path, location: Location, budget: usize) -> (Vec<Model>, SourceStatus) {
     let id = location.as_str();
     let status = |ok: bool, error: Option<&'static str>, models: usize| SourceStatus {
         id,
@@ -428,7 +449,7 @@ fn scan_root(root: &Path, location: Location) -> (Vec<Model>, SourceStatus) {
     let mut w = Walk {
         root,
         location,
-        budget: MAX_ENTRIES,
+        budget,
         deadline: Instant::now() + SCAN_BUDGET,
         out: Vec::new(),
     };
@@ -962,6 +983,101 @@ mod tests {
         assert!(stale, "second read inside the fresh window is cached");
         assert_ne!(signature(t.path()), 0);
         let _ = a;
+    }
+
+    #[test]
+    fn every_specialist_subfolder_is_listed_including_image_edit() {
+        let arch = tempfile::tempdir().unwrap();
+        touch(
+            &arch
+                .path()
+                .join("specialists/image/image-edit/Synth-Edit-1/synth_edit-Q4_K_M.gguf"),
+            3,
+        );
+        touch(
+            &arch
+                .path()
+                .join("specialists/image/generation/Synth-Gen/g.safetensors"),
+            3,
+        );
+        let s = scan(&Source {
+            archive: Some(arch.path().to_owned()),
+            ..Source::default()
+        });
+        let edit = s.models.iter().find(|m| m.name == "Synth-Edit-1").unwrap();
+        assert_eq!(
+            (edit.type_name.as_str(), edit.specialty.as_str()),
+            ("image", "image-edit")
+        );
+        assert_eq!(edit.quant.as_deref(), Some("Q4_K_M"));
+        assert_eq!(s.models.len(), 2);
+    }
+
+    #[test]
+    fn a_folder_past_the_depth_cap_does_not_hide_its_later_siblings() {
+        let arch = tempfile::tempdir().unwrap();
+        // Depth 6 (split_files layout) is a model; depth 10 is too deep and skipped; later siblings still list.
+        touch(
+            &arch.path().join(
+                "specialists/image/generation/Z-Turbo/split_files/diffusion_models/d.safetensors",
+            ),
+            3,
+        );
+        touch(
+            &arch
+                .path()
+                .join("specialists/image/generation/Z-Deep/a/b/c/d/e/f/deep.gguf"),
+            3,
+        );
+        touch(
+            &arch
+                .path()
+                .join("specialists/image/image-edit/Synth-Edit-1/e.gguf"),
+            3,
+        );
+        touch(
+            &arch
+                .path()
+                .join("specialists/video/generation/Synth-Video/v.safetensors"),
+            3,
+        );
+        let s = scan(&Source {
+            archive: Some(arch.path().to_owned()),
+            ..Source::default()
+        });
+        let names: Vec<&str> = s.models.iter().map(|m| m.name.as_str()).collect();
+        assert!(names.contains(&"diffusion_models"), "{names:?}");
+        assert!(names.contains(&"Synth-Edit-1"), "{names:?}");
+        assert!(names.contains(&"Synth-Video"), "{names:?}");
+        assert!(!names.contains(&"f"), "past the cap is skipped");
+        assert!(
+            s.sources.iter().all(|x| x.error.is_none()),
+            "a skipped deep folder is not a partial scan"
+        );
+    }
+
+    #[test]
+    fn huge_unrelated_folders_cannot_starve_the_specialist_folders() {
+        // Several model folders with many files, sorted before `specialists`, and a budget far smaller than they cost.
+        let arch = tempfile::tempdir().unwrap();
+        for d in ["aaa-src", "hf-downloads-big", "models-src"] {
+            for m in 0..3 {
+                for f in 0..40 {
+                    touch(&arch.path().join(format!("{d}/m{m}/f{f}.bin")), 1);
+                }
+            }
+        }
+        touch(
+            &arch
+                .path()
+                .join("specialists/image/image-edit/Synth-Edit-1/e.gguf"),
+            3,
+        );
+        let (models, _) = scan_root_with(arch.path(), Location::Archive, 100);
+        assert!(
+            models.iter().any(|m| m.name == "Synth-Edit-1"),
+            "the specialist model is read first"
+        );
     }
 
     #[test]

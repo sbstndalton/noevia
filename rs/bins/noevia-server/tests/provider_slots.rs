@@ -352,6 +352,40 @@ async fn the_ai_pane_flag_is_published_default_off_and_only_with_ai_providers() 
 }
 
 #[tokio::test]
+async fn the_memory_settings_flag_is_published_default_off() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let on = front_with(
+        dir.path(),
+        false,
+        false,
+        &[("NOEVIA_FEATURE_MEMORY_SETTINGS", "1")],
+    )
+    .await;
+    for cookie in [ADMIN, MEMBER] {
+        let features = get(&on, "/api/features", cookie).await;
+        assert_eq!(
+            features.body["flags"]["memorySettings"], true,
+            "{}",
+            features.body
+        );
+    }
+    let dir2 = tempfile::tempdir().unwrap();
+    seed(dir2.path());
+    let off = front(dir2.path(), false, false).await;
+    assert_ne!(
+        get(&off, "/api/features", MEMBER).await.body["flags"]["memorySettings"],
+        true
+    );
+    let addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let mut env = env_map(dir.path(), addr, false, false);
+    assert!(Config::from_lookup(|k| env.get(k).cloned()).is_ok());
+    env.insert("NOEVIA_FEATURE_MEMORY_SETTINGS", "maybe".to_string());
+    let bad = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
+    assert!(bad.contains("NOEVIA_FEATURE_MEMORY_SETTINGS"), "{bad}");
+}
+
+#[tokio::test]
 async fn auth_and_methods() {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
