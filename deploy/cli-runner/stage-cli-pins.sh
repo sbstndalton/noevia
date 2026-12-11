@@ -17,7 +17,7 @@ fetch() { # fetch <url> <allowed-prefix> <out> <sha-cmd> <digest>
   case "$url" in "$prefix"*) ;; *) echo "stage-cli-pins: $url is not under $prefix" >&2; exit 1;; esac
   [ -n "$digest" ] || { echo "stage-cli-pins: no digest for $url" >&2; exit 1; }
   tmp=$(mktemp "$ctx/cli-pins/.part.XXXXXX")
-  curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp" "$url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$tmp" "$url"
   echo "$digest  $tmp" | "$cmd" -c - >/dev/null || { rm -f "$tmp"; echo "stage-cli-pins: digest mismatch for $url" >&2; exit 1; }
   mv "$tmp" "$out"
 }
@@ -26,5 +26,6 @@ v=$(val CLAUDE_VERSION); if [ -n "$v" ]; then
 v=$(val AGY_VERSION); if [ -n "$v" ]; then
   fetch "$(val AGY_URL)" "https://storage.googleapis.com/antigravity-public/antigravity-cli/$v-" "$ctx/cli-pins/agy-$v.tar.gz" sha512sum "$(val AGY_SHA512)"; fi
 v=$(val FREEBUFF_VERSION); if [ -n "$v" ]; then
-  fetch "$(val FREEBUFF_URL)" "https://" "$ctx/cli-pins/freebuff-$v" sha256sum "$(val FREEBUFF_SHA256)"; fi
+  fp=$(val FREEBUFF_URL_PREFIX); case "$fp" in https://?*/*) ;; *) echo "stage-cli-pins: FREEBUFF_URL_PREFIX must be an https:// URL on the official host, with a path" >&2; exit 1;; esac
+  fetch "$(val FREEBUFF_URL)" "$fp" "$ctx/cli-pins/freebuff-$v" sha256sum "$(val FREEBUFF_SHA256)"; fi
 echo "stage-cli-pins: staged into $ctx/cli-pins"
