@@ -9,8 +9,15 @@ on:
       - services/model-manager/**
       - deploy/tools/lib/context-pins.sh
       - deploy/tools/stage-rs-pins.sh
+      - deploy/tools/oci-build-args.sh
+      - deploy/tools/check-oci-labels.sh
+      - .github/scripts/docker-hub-mirror.sh
       - .github/workflows/model-manager-image.yml
   workflow_dispatch:
+
+concurrency:
+  group: model-manager-image-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -21,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Docker Hub pull-through mirror
@@ -31,6 +38,8 @@ jobs:
       - name: Stage pins and build
         run: |
           set -euo pipefail
+          git --version
+          git fetch --no-tags origin main:refs/remotes/origin/main 2>/dev/null || true
           ctx="$RUNNER_TEMP/mm-ctx"; rm -rf "$ctx"; cp -R services/model-manager "$ctx"
           bash deploy/tools/stage-rs-pins.sh "$ctx"
           oci_args=()

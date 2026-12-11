@@ -96,12 +96,21 @@ subtree_tree "$B" "$A" "$SA"; sed -i.bak 's/^ARG NOEVIA_RS_SUBTREE=.*/ARG NOEVIA
 check "monorepo: a subtree other than rs fails" 1 "NOEVIA_RS_SUBTREE must be rs" "$work/tree" "$work/m"
 subtree_tree "$B" "$A" "$SA"; printf 'ARG NOEVIA_RS_SUBTREE=rs\n' >> "$work/tree/services/model-manager/Dockerfile"
 check "monorepo: a second NOEVIA_RS_SUBTREE line fails" 1 "exactly one ARG NOEVIA_RS_SUBTREE= line" "$work/tree" "$work/m"
-NOEVIA_REPO="$work/h"; subtree_tree "$both" "$both" "$SA"
+ NOEVIA_REPO="$work/h"; NOEVIA_PIN_MAIN="$both"; export NOEVIA_PIN_MAIN; subtree_tree "$both" "$both" "$SA"
 check "monorepo: a subtree pin with rs/Cargo.toml in the history passes" 0 - "$work/tree" "$work/m"
-NOEVIA_REPO="$work/h2"; subtree_tree "$rootonly" "$rootonly" "$SA"
+NOEVIA_REPO="$work/h2"; NOEVIA_PIN_MAIN="$rootonly"; subtree_tree "$rootonly" "$rootonly" "$SA"
 check "monorepo: a subtree pin without rs/Cargo.toml fails" 1 "has no rs/Cargo.toml" "$work/tree" "$work/m"
-NOEVIA_REPO="$work/h"; subtree_tree "$A" "$both" "$SA"
-check "monorepo: a subtree pin outside the history fails" 1 "subtree pin $A is not in this repo's history" "$work/tree" "$work/m"
+NOEVIA_REPO="$work/h"; NOEVIA_PIN_MAIN="$both"; subtree_tree "$A" "$both" "$SA"
+check "monorepo: a subtree pin outside the history fails" 1 "subtree pin $A is not in this repo's history\|subtree pin $A is not in the history of" "$work/tree" "$work/m"
+# ...and it must be on main, not merely in the history of the commit being built (a PR must not pin its own branch)
+git -C "$work/h" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m later; later="$(git -C "$work/h" rev-parse HEAD)"
+NOEVIA_PIN_MAIN="$both"; subtree_tree "$later" "$later" "$SA"
+check "monorepo: a subtree pin newer than main fails" 1 "is not in the history of $both" "$work/tree" "$work/m"
+subtree_tree "$both" "$both" "$SA"
+check "monorepo: a subtree pin on main passes" 0 - "$work/tree" "$work/m"
+NOEVIA_PIN_MAIN=no-such-ref
+check "monorepo: no main ref to check against fails closed" 1 "no no-such-ref to check" "$work/tree" "$work/m"
+unset NOEVIA_PIN_MAIN
 unset NOEVIA_REPO
 
 # #2894: a later empty ARG line resets the pin the image builds with; the check must not read past it.

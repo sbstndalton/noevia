@@ -253,6 +253,9 @@ jobs:
             # then carries rs/Cargo.toml instead of a root Cargo.toml. check-services-rs-pins.sh refuses it elsewhere.
             if [ "${pair%%:*}" = model-manager ] && grep -q '^ARG NOEVIA_RS_SUBTREE=rs$' services/model-manager/Dockerfile; then
               git cat-file -e "$ref:rs/Cargo.toml" || { echo "::error::model-manager subtree pin $ref has no rs/Cargo.toml"; exit 1; }
+              # ...and a commit already on main: HEAD alone would let a PR pin its own branch commit, gone after the squash merge.
+              git rev-parse --verify --quiet origin/main >/dev/null || { echo "::error::no origin/main to check the subtree pin against"; exit 1; }
+              git merge-base --is-ancestor "$ref" origin/main || { echo "::error::model-manager subtree pin $ref is not in origin/main's history"; exit 1; }
             else
               git cat-file -e "$ref:Cargo.toml" || { echo "::error::${pair%%:*} pin $ref is not a noevia-rs commit"; exit 1; }
             fi

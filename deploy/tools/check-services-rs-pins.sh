@@ -52,6 +52,11 @@ if [ "$(val NOEVIA_LAYOUT "$lock")" = monorepo ]; then
   repo="${NOEVIA_REPO:-.}"
   if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
     for sp in $subtree_pins; do
+      main="${NOEVIA_PIN_MAIN:-origin/main}"
+      git -C "$repo" rev-parse --verify --quiet "$main^{commit}" >/dev/null \
+        || fail "no $main to check the model manager's rs/ subtree pin $sp against (fetch main, or set NOEVIA_PIN_MAIN)"
+      git -C "$repo" merge-base --is-ancestor "$sp" "$main" 2>/dev/null \
+        || fail "the model manager's rs/ subtree pin $sp is not in the history of $main (pin a commit that is already on main)"
       git -C "$repo" merge-base --is-ancestor "$sp" HEAD 2>/dev/null \
         || fail "the model manager's rs/ subtree pin $sp is not in this repo's history (fetch with full history)"
       git -C "$repo" cat-file -e "$sp:rs/Cargo.toml" 2>/dev/null \

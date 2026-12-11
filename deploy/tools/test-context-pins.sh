@@ -16,6 +16,7 @@ git init -q "$work/repo"
 echo root > "$work/repo/Cargo.toml"; g add -A; g commit -q -m c1; c1="$(g rev-parse HEAD)"
 mkdir -p "$work/repo/rs/bins/x"; echo '[workspace]' > "$work/repo/rs/Cargo.toml"; echo code > "$work/repo/rs/bins/x/main.rs"
 echo outside > "$work/repo/other.txt"; rm "$work/repo/Cargo.toml"; g add -A; g commit -q -m c2; c2="$(g rev-parse HEAD)"
+g branch -f main "$c2"; export NOEVIA_PIN_MAIN=main
 g checkout -q -b side "$c1"; mkdir -p "$work/repo/rs"; echo '[workspace]' > "$work/repo/rs/Cargo.toml"; g add -A; g commit -q -m side
 side="$(g rev-parse HEAD)"; g checkout -q -; head="$c2"
 
@@ -53,5 +54,23 @@ ctx e4 "$side" "$(tar_sha "$side" "$side:rs")" "ARG NOEVIA_RS_SUBTREE=rs"
 ! stage e4 && grep -q "not in the history" "$work/err-e4" && ok "a subtree pin outside the build commit's history is refused" || bad "outside history refused" "$(cat "$work/err-e4")"
 ctx e5 "$c2" "$want"
 ! stage e5 && grep -q "not a noevia-rs commit" "$work/err-e5" && ok "without the SUBTREE line the monorepo commit is still refused as a root pin" || bad "root pin on monorepo commit refused" "$(cat "$work/err-e5")"
+
+# 4. the subtree pin must be on main, not just in the history of the commit being built (a PR must not pin its own branch)
+g checkout -q -b feature "$c2"; echo more > "$work/repo/rs/bins/x/more.rs"; g add -A; g commit -q -m feature; feat="$(g rev-parse HEAD)"; g checkout -q -
+ctx e6 "$feat" "$(tar_sha "$feat" "$feat:rs")" "ARG NOEVIA_RS_SUBTREE=rs"
+head_save="$head"; head="$feat"
+! stage e6 && grep -q "not in the history of main" "$work/err-e6" && ok "a subtree pin in the build commit's history but not on main is refused" || bad "pin off main refused" "$(cat "$work/err-e6")"
+head="$head_save"
+NOEVIA_PIN_MAIN=no-such-ref
+ctx e7 "$c2" "$want" "ARG NOEVIA_RS_SUBTREE=rs"
+! stage e7 && grep -q "no no-such-ref to check" "$work/err-e7" && ok "a missing main ref refuses the subtree pin (fail closed)" || bad "missing main refused" "$(cat "$work/err-e7")"
+export NOEVIA_PIN_MAIN=main
+# 5. an old git is refused with a clear error (a PATH shim answers --version only)
+mkdir -p "$work/oldgit"; real_git="$(command -v git)"
+printf '#!/bin/sh\nif [ "$1" = --version ]; then echo "git version 2.40.1"; exit 0; fi\nexec %s "$@"\n' "$real_git" > "$work/oldgit/git"; chmod +x "$work/oldgit/git"
+ctx e8 "$c2" "$want" "ARG NOEVIA_RS_SUBTREE=rs"
+! PATH="$work/oldgit:$PATH" stage e8 && grep -q "needs git 2.42 or newer" "$work/err-e8" && ok "git older than 2.42 refuses the subtree pin" || bad "old git refused" "$(cat "$work/err-e8")"
+# the same context with the real git still stages
+stage e8 && ok "...and stages with the real git" || bad "e8 with real git" "$(cat "$work/err-e8")"
 
 echo "$passes passed, $fails failed"; [ "$fails" = 0 ]

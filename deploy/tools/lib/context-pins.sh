@@ -22,6 +22,23 @@
 #
 # A context whose Dockerfile does not mention rs-pins (the bind mount) is left alone (an older commit that still downloads its pins).
 
+# ctx_pins_subtree_ok <repo> <ref> <what>: the extra conditions of an rs/ subtree pin (stderr + return 1 on a miss).
+#  - git must be new enough for `git archive --mtime` (2.42); older ones would stamp the current time, so the sha256 would differ per run
+#  - the ref must be in the history of the MAIN branch (NOEVIA_PIN_MAIN, default origin/main), not just of the commit being built:
+#    otherwise a PR could pin its own branch commit, which no longer exists once the PR is squash-merged
+ctx_pins_subtree_ok() {
+  local repo="$1" ref="$2" what="$3" main="${NOEVIA_PIN_MAIN:-origin/main}" v maj min
+  v="$(git --version 2>/dev/null | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')"
+  read -r maj min <<<"$v"
+  if [ -z "${maj:-}" ] || [ "$maj" -lt 2 ] || { [ "$maj" -eq 2 ] && [ "$min" -lt 42 ]; }; then
+    echo "context pins: $what: an rs/ subtree pin needs git 2.42 or newer (git archive --mtime), found '$(git --version 2>&1 | head -1)'" >&2; return 1
+  fi
+  git -C "$repo" rev-parse --verify --quiet "$main^{commit}" >/dev/null \
+    || { echo "context pins: $what: no $main to check the rs/ subtree pin $ref against (fetch main, or set NOEVIA_PIN_MAIN)" >&2; return 1; }
+  git -C "$repo" merge-base --is-ancestor "$ref" "$main" 2>/dev/null \
+    || { echo "context pins: $what: the rs/ subtree pin $ref is not in the history of $main (pin a commit that is already on main)" >&2; return 1; }
+}
+
 ctx_pins_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -91,6 +108,7 @@ ctx_pins_stage() {
     if [ "$sub" != - ] && { [ "$name" != noevia-rs ] || [ "$kind" != tar ]; }; then
       echo "context pins: $ctx $what: a subtree pin is only for a noevia-rs tar" >&2; return 1
     fi
+    if [ "$sub" != - ]; then ctx_pins_subtree_ok "$repo" "$ref" "$ctx $what" || return 1; fi
     case "$name" in
       noevia-rs) root=Cargo.toml; [ "$sub" = - ] || root="$sub/Cargo.toml" ;;
       noevia-services) root=model-manager ;;
