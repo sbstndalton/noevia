@@ -115,4 +115,9 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "shell.nav.ai": "KI",
   "settingsPage.providers": "Anbieter",
   "settingsPage.environments": "Umgebungen",
+  "settingsPage.general": "Allgemein",
+  "settingsPage.chat": "Chat",
+  "settingsPage.keybindings": "Tastenkürzel",
+  "settingsPage.about": "Info",
+  "settingsPage.archive": "Archiv",
 };

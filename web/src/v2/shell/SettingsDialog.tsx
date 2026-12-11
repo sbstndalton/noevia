@@ -33,6 +33,11 @@ const WebAddressPane = lazyNamed(() => import('./WebAddressPane'), 'WebAddressPa
 const AssistantPane = lazyNamed(() => import('./AssistantPane'), 'AssistantPane');
 const DataPane = lazyNamed(() => import('./DataPane'), 'DataPane');
 const MemoryPane = lazyNamed(() => import('./MemoryPane'), 'MemoryPane');
+const GeneralPane = lazyNamed(() => import('./MorePanes'), 'GeneralPane');
+const ChatPane = lazyNamed(() => import('./MorePanes'), 'ChatPane');
+const KeybindingsPane = lazyNamed(() => import('./MorePanes'), 'KeybindingsPane');
+const AboutPane = lazyNamed(() => import('./MorePanes'), 'AboutPane');
+const ArchivePane = lazyNamed(() => import('./MorePanes'), 'ArchivePane');
 const ProvidersPane = lazyNamed(() => import('./ProvidersPane'), 'ProvidersPane');
 const EnvironmentsPane = lazyNamed(() => import('./EnvironmentsPane'), 'EnvironmentsPane');
 import { useSession } from '../data/session';
@@ -611,6 +616,11 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
               : cat === 'Devices' ? <DevicesPane />
               : cat === 'Assistant' ? <AssistantPane />
               : cat === 'Memory' ? <MemoryPane />
+              : cat === 'General' ? <GeneralPane onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
+              : cat === 'Chat' ? <ChatPane appearance={themeState.appearance} setAppearance={themeState.setAppearance} onOpenPage={(p) => setCat(p as (typeof CATEGORIES)[number])} />
+              : cat === 'Keybindings' ? <KeybindingsPane />
+              : cat === 'About' ? <AboutPane />
+              : cat === 'Archive' ? <ArchivePane />
               : cat === 'Providers' ? <ProvidersPane />
               : cat === 'Environments' ? <EnvironmentsPane />
               : cat === 'Integrations' ? <IntegrationsPane />

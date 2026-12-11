@@ -137,6 +137,36 @@ async function walk(browser, size, scheme, user) {
     check(true, `${at}: a member is told the machines are for administrators`);
   }
   await shot(p, `settings-${user}-${size}-${scheme}-environments`);
+  // General, Chat, Keybindings, About, Archive
+  await goPage(p, 'General');
+  await p.locator('[data-general-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  check((await p.locator('[data-general-pane] select').count()) === 1 && (await p.locator('[data-general-pane] [data-restore-defaults]').count()) === 1, `${at}: General has the language, notifications and Restore defaults`);
+  await shot(p, `settings-${user}-${size}-${scheme}-general`);
+  await goPage(p, 'Chat');
+  await p.locator('[data-chat-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  const modEnter = p.locator('[data-chat-pane] [role=radio]').nth(1);
+  await modEnter.click(); await p.waitForTimeout(1200);
+  check((await p.locator('[data-chat-pane] [data-setting-reset]').count()) >= 1, `${at}: a changed send key shows its reset icon`);
+  await p.locator('[data-chat-pane] [data-setting-reset]').first().click(); await p.waitForTimeout(1200);
+  check((await p.locator('[data-chat-pane] [role=radio]').first().getAttribute('aria-checked')) === 'true', `${at}: the reset icon puts the send key back to Enter`);
+  await shot(p, `settings-${user}-${size}-${scheme}-chat`);
+  await goPage(p, 'Keybindings');
+  await p.locator('[data-keybindings-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  const keys = await p.locator('[data-keys]').allInnerTexts();
+  check(keys.includes('Enter') && keys.includes('Esc') && keys.includes('/'), `${at}: Keybindings lists Enter, Esc and / (${keys.join(' ')})`);
+  await goPage(p, 'About');
+  await p.locator('[data-about-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  check((await p.locator('[data-notices] li').count()) >= 5 && /T3 Tools Inc\./.test(await p.locator('[data-about-pane]').innerText().then(async (x) => x + (await p.locator('[data-t3-licence]').textContent()))), `${at}: About lists the notices and keeps the T3 Code MIT notice`);
+  await shot(p, `settings-${user}-${size}-${scheme}-about`);
+  await goPage(p, 'Archive');
+  await p.locator('[data-archive-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  await p.waitForTimeout(800);
+  const before = await p.locator('[data-archived-chat]').count();
+  if (before > 0) {
+    await p.locator('[data-archived-chat] button').first().click(); await p.waitForTimeout(1500);
+    check((await p.locator('[data-archived-chat]').count()) === before - 1, `${at}: Restore takes a chat out of the archive list (${before} -> ${before - 1})`);
+  } else check(await p.locator('[data-archive-empty]').isVisible(), `${at}: an empty archive says so`);
+  await shot(p, `settings-${user}-${size}-${scheme}-archive`);
   check(await overflow(p) <= 0, `${at}: no sideways scroll`);
   check(seen.errors.length === 0, `${at}: no page errors (${seen.errors.join('; ')})`);
   await ctx.close();

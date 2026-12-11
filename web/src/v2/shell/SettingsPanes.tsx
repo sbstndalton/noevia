@@ -93,7 +93,7 @@ function DeviceRow({ label, seen, action, actionLabel, onAction }: { label: stri
 }
 
 /** Send key and notifications: the account's choices (shared with the classic UI) plus this device's permission. */
-function PreferencesSection({ act }: { act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean> }) {
+export function PreferencesSection({ act, part }: { act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean>; part: 'send' | 'notify' }) {
   const t = useT();
   const prefs = useAccountPreferences();
   const supported = typeof window !== 'undefined' && 'Notification' in window;
@@ -105,9 +105,10 @@ function PreferencesSection({ act }: { act: (fn: () => Promise<unknown>, done: s
     setPermission(result);
     if (result === 'granted') { setNotificationsEnabled(true); setDevice(true); }
   };
-  return (
-    <Section title={t('settings.prefs.title')} hint={t('settings.prefs.hint')}>
-      <Row label={t('settings.prefs.sendWith')} hint={prefs.sendKey === 'enter' ? t('settings.prefs.sendEnter') : t('settings.prefs.sendMod')}>
+  if (part === 'send') {
+    return (
+      <Section title={t('settings.chat.sendTitle')} hint={t('settings.prefs.hint')}>
+      <Row label={t('settings.prefs.sendWith')} isDefault={prefs.sendKey === 'enter'} onReset={() => void act(() => savePreferences({ sendKey: 'enter' }), t('settings.prefs.sendSaved'))} hint={prefs.sendKey === 'enter' ? t('settings.prefs.sendEnter') : t('settings.prefs.sendMod')}>
         <span role="radiogroup" aria-label={t('settings.prefs.sendWith')} className="inline-flex rounded-md p-0.5 text-sm bg-field">
           {([['enter', 'Enter'], ['mod-enter', '⌘/Ctrl+Enter']] as const).map(([id, label]) => (
             <button key={id} type="button" role="radio" aria-checked={prefs.sendKey === id} onClick={() => void act(() => savePreferences({ sendKey: id }), t('settings.prefs.sendSaved'))}
@@ -115,11 +116,16 @@ function PreferencesSection({ act }: { act: (fn: () => Promise<unknown>, done: s
           ))}
         </span>
       </Row>
+      </Section>
+    );
+  }
+  return (
+    <Section title={t('settings.general.notifyTitle')} hint={t('settings.prefs.hint')}>
       <Row label={t('settings.prefs.notifyDevice')} hint={permission === 'denied' ? t('settings.prefs.notifyBlocked') : permission === 'unsupported' ? t('settings.prefs.notifyUnsupported') : t('settings.prefs.notifyBackground')}>
         <Switch aria-label={t('settings.prefs.notifyDevice')} checked={device} disabled={!supported || permission === 'denied'} onCheckedChange={(v) => void turnDevice(v)} />
       </Row>
       {NOTIFICATION_EVENTS.map((ev) => (
-        <Row key={ev.id} label={t(`settings.prefs.${ev.id}` as V2Key)} hint={t(`settings.prefs.${ev.id}Hint` as V2Key)}>
+        <Row key={ev.id} label={t(`settings.prefs.${ev.id}` as V2Key)} isDefault={prefs.notifications[ev.id as NotificationEvent]} onReset={() => void act(() => savePreferences({ notifications: { [ev.id]: true } }), t('settings.prefs.notifySaved'))} hint={t(`settings.prefs.${ev.id}Hint` as V2Key)}>
           <Switch aria-label={t(`settings.prefs.${ev.id}` as V2Key)} checked={prefs.notifications[ev.id as NotificationEvent]} onCheckedChange={(v) => void act(() => savePreferences({ notifications: { [ev.id]: v } }), t('settings.prefs.notifySaved'))} />
         </Row>
       ))}
@@ -129,7 +135,7 @@ function PreferencesSection({ act }: { act: (fn: () => Promise<unknown>, done: s
 
 /** The interface language and the format of dates and numbers: the account's `locale` preference (shared with the classic UI). It applies the moment it is picked, and
  *  is saved to the account; a save that fails puts the previous language back. */
-function LanguageSection({ act }: { act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean> }) {
+export function LanguageSection({ act }: { act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean> }) {
   const t = useT();
   const prefs = useAccountPreferences();
   const choose = (locale: string) => {
@@ -140,7 +146,7 @@ function LanguageSection({ act }: { act: (fn: () => Promise<unknown>, done: stri
   };
   return (
     <Section title={t('settings.language.title')} hint={t('settings.language.hint')}>
-      <Row label={t('settings.language.label')}>
+      <Row label={t('settings.language.label')} isDefault={prefs.locale === 'system'} onReset={() => choose('system')}>
         <select aria-label={t('settings.language.label')} value={prefs.locale} onChange={(e) => choose(e.currentTarget.value)}
           className="min-h-touch max-w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
           {LOCALE_OPTIONS.map(([id, label]) => <option key={id} value={id}>{id === 'system' ? t('settings.language.system') : label}</option>)}
@@ -221,8 +227,6 @@ export function AccountPane() {
           <Switch aria-label={t('settings.account.diary')} checked={diary} onCheckedChange={(v) => void act(async () => { const saved = await updateFeatures(v); setDiaryEnabled(saved.diaryEnabled); }, v ? t('settings.account.diaryOn') : t('settings.account.diaryOff'))} />
         </Row>
       </Section>
-      <LanguageSection act={act} />
-      <PreferencesSection act={act} />
       <PasskeysSection passkeys={passkeys} act={act} />
       <Section title={t('settings.devices.title')}>
         <ul className="flex flex-col gap-3">
