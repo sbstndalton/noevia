@@ -2,8 +2,6 @@
 import re
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[2]
 
 NATIVE_CAPABILITIES = (
@@ -155,13 +153,3 @@ def test_native_search_shipping_base_is_pinned():
     assert re.search(
         r"^FROM debian:bookworm-slim@sha256:[0-9a-f]{64} AS runtime$", runtime, re.M
     )
-
-
-def test_native_search_unicode_oracle_matches_the_pinned_database():
-    # The differential fixtures reference the native search's pinned Unicode 15.0 behaviour. The
-    # test interpreter's own database varies with its Python version (3.12 -> 15.0, 3.14 -> 16.0),
-    # so the check only means something on an interpreter that carries the pinned version.
-    import unicodedata
-
-    if unicodedata.unidata_version != "15.0.0":
-        pytest.skip(f"host Python's unicodedata is {unicodedata.unidata_version}, not the pinned 15.0.0")
