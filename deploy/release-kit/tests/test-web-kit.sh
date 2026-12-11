@@ -492,7 +492,7 @@ HV=qa-held-value-9
 # PB22: the shipped table releases SUPERVISOR and ACK and keeps NODE held. The mechanism tests below run on the historical three-key
 # table (held3) so they keep proving what a held key does; the shipped table has its own checks (setup h0).
 held3() { printf '%s\n' '# fixture: the three-key table of the #3200 release (tests the mechanism, not the shipped table)' NOEVIA_RUST_SUPERVISOR NOEVIA_RUST_SUPERVISOR_ACK NOEVIA_RUST_SUPERVISOR_NODE >"$K/held-switches.txt"; }
-setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps only NODE held" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps NODE held, plus CLI_SIGN_IN and BROWSER (held until L8 / the exfiltration test clear them, #3754)" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_FEATURE_CLI_SIGN_IN NOEVIA_RUST_BROWSER NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
   check "PB22: with the shipped table [${line%%=*}] is no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
@@ -674,10 +674,15 @@ setup g3; printf 'NOEVIA_GATEWAY=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bas
 check "gateway dep: a rollback is never blocked by it" '! grep -q env_dependency_missing <<<"$out"'
 # ---------------- env switches added to the table (all-on inventory): rows are accepted, strict values, three dependencies ----------------
 setup e1; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_GRAPH 1 -
-check "env rows: a table switch that switch.sh refused before (CHAT_GRAPH=1) is accepted" '! grep -qE "not_a_switch|unknown_switch|refused" <<<"$out" || [ $rc = 0 ]'
+check "env rows: a table switch that switch.sh refused before (CHAT_GRAPH=1) is accepted: rc 0, the DRY plan names the key" '[ $rc = 0 ] && grep -qF "DRY: compose resolves web" <<<"$out" && grep -qF "NOEVIA_RUST_CHAT_GRAPH=1" <<<"$out"'
 for k in NOEVIA_RUST_CHAT_PROVIDERS NOEVIA_RUST_CHAT_EGRESS NOEVIA_RUST_REASONER_COMPLETION NOEVIA_RUST_PROVIDER_KEY_SEAL NOEVIA_RUST_SIGNIN_TRANSPORT; do
   setup e2; run env DRY=1 bash "$K/switch.sh" "$k" 1 -
   check "env rows: $k stays out of the table (held / dead / L8): switch.sh refuses it" '[ $rc != 0 ]'
+done
+for k in NOEVIA_FEATURE_CLI_SIGN_IN NOEVIA_RUST_BROWSER; do
+  check "held: $k is a row in held-switches.txt (until its reviewer clears it)" 'grep -qx "'$k'" "$kit/held-switches.txt"'
+  setup e2h; run env DRY=1 bash "$K/switch.sh" "$k" 1 -
+  check "held: switch.sh refuses to set $k" '[ $rc != 0 ] && grep -qF held_switch_refused <<<"$out"'
 done
 setup e3; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_GRAPH true -
 check "env rows: a non-strict value (true) is refused" '[ $rc != 0 ]'
