@@ -1,0 +1,9 @@
+recipients_file=recipients.txt sha256=e60c6b431c71ab24ef9f7c7b24caf6fae6df2adfa08a92b6a654f53e9a0cc7c7 public_lines=2
+PASS recipients file: only comments and age1pq1 public lines
+PASS recipients file sha256 equals the bundle SHA256SUMS line
+PASS encrypted 20 MB synthetic file with age -R <that recipients file>
+PASS header: one post-quantum stanza per recipient (2)
+PASS decrypted with the identity: sha256 identical (7aff3f1d815f7de2ee3142f9c2eef53b3bfd22f9ac2059fc60ce5a6686fb207b)
+PASS tar -I zstd -tf on the decrypted archive lists 4 entries, equal to the original
+PASS a wrong identity fails (rc 1) and writes nothing
+proof=OK

@@ -330,10 +330,14 @@ impl Maint {
             None
         };
         let gate = if llama {
-            Some(Arc::new(gate::Gate::new(
-                engine.base(),
-                get("INFERENCE_GATE_ADMIN_TOKEN").as_deref(),
-            )?))
+            Some(Arc::new(
+                gate::Gate::new(engine.base(), get("INFERENCE_GATE_ADMIN_TOKEN").as_deref())?
+                    .with_lane_tokens(
+                        get("INFERENCE_GATE_USER_TOKEN").as_deref(),
+                        get("INFERENCE_GATE_AGENT_TOKEN").as_deref(),
+                    )
+                    .with_api_key(key.as_deref()),
+            ))
         } else {
             None
         };

@@ -1,6 +1,8 @@
 #!/bin/bash
 # manifest-compare.sh <backup dir B> : compares the Diary data now with B/manifest-stop.sha (taken right after the Diary
-# stopped for that backup: cutover-diary.sh or backup-diary.sh). Prints file NAMES only (never content), classified:
+# stopped for that backup: cutover-diary.sh or backup-diary.sh). Since noevia#3586 a backup-diary.sh backup keeps its
+# manifests and plain copy on the SSD (B/ssd-copy.path, lib.sh kit_diary_copy); both layouts are read.
+# Prints file NAMES only (never content), classified:
 #   expected    changed users/<id>/managed-index.db: every managed tenant's first request after a start marks its
 #               Markdown files dirty and reindexes them (an index, rebuilt from the diary)
 #               changed users/<id>/managed-diary.db whose rows differ from the backup's copy ONLY in the `backups`
@@ -22,22 +24,23 @@ HERE=$(cd -- "$(dirname -- "$0")" && pwd); . "$HERE/lib.sh"
 B=${1:?backup dir}
 kit_conf "${KIT_CONF:-$HERE/kit.conf}" || exit 1
 state=${CONF_DIARY_STATE:-${CONF_APPDATA:-/mnt/docker/appdata/cowork}/state/diary}
-[ -f "$B/manifest-stop.sha" ] || { echo "manifest_error=no_manifest-stop.sha_in_backup"; exit 1; }
+F=${CONF_FLIPS_DIR:-${CONF_APPDATA:-/mnt/docker/appdata/cowork}/release-prep/flips}; DF=${CONF_DIARY_FLIPS_DIR:-$F/diary}
+M=$(kit_diary_copy "$B" "$DF") || { echo "manifest_error=no_manifest-stop.sha_in_backup"; exit 1; }
 now=$(mktemp -d); trap 'rm -rf "$now"' EXIT
 [ -d "$state" ] || { echo "manifest_error=no_state_dir"; exit 1; }
 (cd "$state" && find . -type f ! -name '*.db-journal' ! -name '*.db-wal' ! -name '*.db-shm' -print0 | LC_ALL=C sort -z | xargs -0r sha256sum) >"$now/sha" \
   || { echo "manifest_error=hashing_failed (a file vanished or is unreadable: run it again)"; exit 1; }
 names() { sed -E 's/^[0-9a-f]{64}  \.\///' "$1" | LC_ALL=C sort; }
-names "$B/manifest-stop.sha" >"$now/before.names"; names "$now/sha" >"$now/after.names"
+names "$M/manifest-stop.sha" >"$now/before.names"; names "$now/sha" >"$now/after.names"
 sum_of() { awk -v n="./$2" 'substr($0, 67) == n { print substr($0, 1, 64) }' "$1"; }
 changed=$(LC_ALL=C comm -12 "$now/before.names" "$now/after.names" | while IFS= read -r n; do
-  [ "$(sum_of "$B/manifest-stop.sha" "$n")" = "$(sum_of "$now/sha" "$n")" ] || echo "$n"; done)
+  [ "$(sum_of "$M/manifest-stop.sha" "$n")" = "$(sum_of "$now/sha" "$n")" ] || echo "$n"; done)
 added=$(LC_ALL=C comm -13 "$now/before.names" "$now/after.names")
 removed=$(LC_ALL=C comm -23 "$now/before.names" "$now/after.names")
 unexplained=0; saved=0
 # rows_only_backups <name>: true when the live database and the backup's copy dump to the same rows outside `backups`.
 rows_only_backups() {
-  local live="$state/$1" copy="$B/state-diary/$1" a b
+  local live="$state/$1" copy="$M/state-diary/$1" a b
   [ -f "$copy" ] && command -v sqlite3 >/dev/null 2>&1 || return 1
   a=$(sqlite3 -readonly "$copy" .dump | grep -vE '^INSERT INTO "?backups"? ' | sha256sum) || return 1
   b=$(sqlite3 -readonly "$live" .dump | grep -vE '^INSERT INTO "?backups"? ' | sha256sum) || return 1

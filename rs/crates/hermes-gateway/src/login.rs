@@ -83,7 +83,9 @@ impl Login {
             Ok(Ok(identity)) => identity,
             Ok(Err(Refusal::Unauthorized)) => return Err(LoginRefusal::Unauthorized),
             Ok(Err(Refusal::Csrf)) => return Err(LoginRefusal::Csrf),
-            Ok(Err(Refusal::BrowserOnly)) => return Err(LoginRefusal::BrowserOnly),
+            Ok(Err(Refusal::BrowserOnly | Refusal::ServiceScope)) => {
+                return Err(LoginRefusal::BrowserOnly)
+            }
             Err(_) => return Err(LoginRefusal::Unavailable),
         };
         let (via, session) = match identity.credential {

@@ -92,7 +92,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let (parts, body) = req.into_parts();
     // The account's own preference files (chat framing; the chat vault mirror, #2190 round 3).
     let mirror = path == server_account::vault_mirror::PATH;
-    let framing = path == "/api/chat-framing/preferences" || mirror;
+    let framing = path == "/api/chat-framing/preferences"
+        || path == server_account::memory_settings::PATH
+        || mirror;
     let features = server_account::features::owns(&path);
     let forwarded = parts
         .headers
@@ -267,6 +269,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 &request.method,
                 &request.path,
                 "aiSlots",
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                app.config.ai_pane && app.config.ai_providers,
+                &request.method,
+                &request.path,
+                "aiPane",
                 r,
             );
             account_response(r)

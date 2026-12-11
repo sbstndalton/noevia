@@ -23,6 +23,8 @@ pub const FRONT_ONLY: &str = "NOEVIA_FRONT_ONLY";
 pub const PER_CHAT_MODEL: &str = "NOEVIA_FEATURE_PER_CHAT_MODEL";
 pub const AI_PROVIDERS: &str = "NOEVIA_FEATURE_AI_PROVIDERS";
 pub const AI_SLOTS: &str = "NOEVIA_FEATURE_AI_SLOTS";
+/// The `aiPane` flag (see [`Config::ai_pane`]): the single AI surface in the web client. Operator switch only, default off.
+pub const AI_PANE: &str = "NOEVIA_FEATURE_AI_PANE";
 /// The `cliSignIn` flag (subscription sign-in slice 1, see [`Config::cli_sign_in`]): not one of the
 /// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
 /// registry), so like `aiProviders` it is this operator switch only.
@@ -85,6 +87,9 @@ pub struct Config {
     pub model_library: crate::model_library::Handle,
     /// Brain v2 (`NOEVIA_MEMORY_V2`, strict, off by default): per-project brain folders and the memory policy gate.
     pub memory_v2: bool,
+    /// Autorouter v2.1 shadow mode (`NOEVIA_AUTOROUTER_V2_SHADOW`, strict, off by default):
+    /// fire-and-forget counts-only comparison beside v1 (skips Diary/journal and temporary chats).
+    pub autorouter_v2_shadow: bool,
     /// NOEVIA_RUST_FRAMING_SUGGEST=1 (Node-off area A, sbstndalton/noevia#3518): POST
     /// /api/chat-framing/suggest makes the suggestion in this process (chat_framing_suggest_native.rs)
     /// instead of asking core's bridge. Strict: unset, empty or `0` off; `1` on; else no start.
@@ -111,6 +116,25 @@ pub struct Config {
     /// 9-slot configuration. Parsed and published as `flags.aiSlots` only (9-slot PR1); needs
     /// `aiProviders`, which gates `/api/providers/slots*`.
     pub ai_slots: bool,
+    /// `NOEVIA_FEATURE_AI_PANE` (the `aiPane` flag, default off): published as `flags.aiPane` only. The web client
+    /// shows the single AI surface when `aiPane` and `aiProviders` are both on; the server publishes `aiPane && aiProviders` and only warns when `aiPane` is on without `aiProviders`.
+    pub ai_pane: bool,
+    /// `NOEVIA_GATEWAY` (default off): the inbound OpenAI-compatible `/v1/*` gateway (gateway.rs).
+    pub gateway: bool,
+    /// `NOEVIA_GATEWAY_RPM`: requests a minute per service token (gateway.rs).
+    pub gateway_rpm: u32,
+    /// `NOEVIA_GATEWAY_MAX_WAIT_S`: how long a gateway chat may wait for the model (queue, swap) before a 503.
+    pub gateway_max_wait_s: u64,
+    /// `NOEVIA_GATEWAY_KEEPALIVE_MS`: how often a streaming gateway chat sends a keep-alive comment while it waits.
+    pub gateway_keepalive_ms: u64,
+    /// `NOEVIA_GATEWAY_STREAMS`: requests one account may have running at once.
+    pub gateway_streams: u32,
+    /// `NOEVIA_GATEWAY_ACCOUNT_RPM`: chat requests a minute per account, across all its tokens.
+    pub gateway_account_rpm: u32,
+    /// `NOEVIA_GATEWAY_TOTAL_S`: longest one gateway chat may run, streamed or not.
+    pub gateway_total_s: u64,
+    /// `NOEVIA_GATEWAY_IDLE_S`: longest silence from the engine inside a stream.
+    pub gateway_idle_s: u64,
     /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
     /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
     pub cli_sign_in: bool,
@@ -753,6 +777,10 @@ impl Config {
             crate::chat_graph::MEMORY_V2_SWITCH,
             get(crate::chat_graph::MEMORY_V2_SWITCH).as_deref(),
         )?;
+        let autorouter_v2_shadow = crate::node_presence::parse_strict(
+            crate::autorouter_shadow::SWITCH,
+            get(crate::autorouter_shadow::SWITCH).as_deref(),
+        )?;
         let thinking_off_roles = parse_role_list(
             "NOEVIA_THINKING_OFF_ROLES",
             get("NOEVIA_THINKING_OFF_ROLES").as_deref(),
@@ -844,6 +872,32 @@ impl Config {
         let ai_slots = server_features::parse_env(get(AI_SLOTS).as_deref())
             .map_err(|e| format!("{AI_SLOTS}: {e}"))?
             .unwrap_or(false);
+        let ai_pane = server_features::parse_env(get(AI_PANE).as_deref())
+            .map_err(|e| format!("{AI_PANE}: {e}"))?
+            .unwrap_or(false);
+        let gateway = crate::gateway::parse_switch(get(crate::gateway::SWITCH).as_deref())?;
+        // The rate is read only when the gateway is on: a bad value must not stop a front that does not use it.
+        let gateway_rpm = if gateway {
+            crate::gateway::parse_rpm(get(crate::gateway::RPM).as_deref())?
+        } else {
+            crate::gateway::DEFAULT_RPM
+        };
+        let (gateway_max_wait_s, gateway_keepalive_ms, gateway_streams, gateway_account_rpm) =
+            if gateway {
+                crate::gateway::parse_chat_limits(&get)?
+            } else {
+                crate::gateway::default_chat_limits()
+            };
+        let (gateway_total_s, gateway_idle_s) = if gateway {
+            crate::gateway::parse_deadlines(&get)?
+        } else {
+            (1800, 120)
+        };
+        // The gateway sends only on the agent lane, with that lane's own secret, to the inference gate (the
+        // router address the front already uses): without both it would reach the engine in the default class.
+        if gateway && !maint.gate.as_ref().is_some_and(|g| g.has_agent_token()) {
+            return Err("NOEVIA_GATEWAY=1 needs the inference gate (MODEL_MANAGER_KIND=llamacpp) and INFERENCE_GATE_AGENT_TOKEN".into());
+        }
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);
@@ -860,6 +914,10 @@ impl Config {
         };
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
+        }
+        // Not an error: rolling aiProviders back must never stop the front from starting. The flag then publishes off.
+        if ai_pane && !ai_providers {
+            eprintln!("{AI_PANE}=1 without {AI_PROVIDERS}=1: the aiPane flag is published off");
         }
         let provider_status_interval_secs = match get(PROVIDER_STATUS_INTERVAL_SECS)
             .map(|v| v.trim().to_owned())
@@ -884,6 +942,15 @@ impl Config {
             per_chat_model,
             ai_providers,
             ai_slots,
+            ai_pane,
+            gateway,
+            gateway_rpm,
+            gateway_max_wait_s,
+            gateway_keepalive_ms,
+            gateway_streams,
+            gateway_account_rpm,
+            gateway_total_s,
+            gateway_idle_s,
             cli_sign_in,
             cli_runner,
             workspace_n8n,
@@ -927,6 +994,7 @@ impl Config {
             thinking_off_roles,
             model_library,
             memory_v2,
+            autorouter_v2_shadow,
             framing_suggest_native,
             node_presence,
             turn_fence_node: (
@@ -2301,6 +2369,24 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().memory_v2);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn autorouter_v2_shadow_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().autorouter_v2_shadow);
+        let key = crate::autorouter_shadow::SWITCH;
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().autorouter_v2_shadow);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));

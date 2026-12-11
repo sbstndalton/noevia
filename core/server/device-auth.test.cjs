@@ -140,3 +140,17 @@ test('browser credentials do not consult unavailable native feature context; dev
   assert.throws(() => requestAuth.authenticate({ headers: { authorization: 'Bearer nva_synthetic' } }), { status: 503 });
   assert.equal(checks, 1); assert.equal(browsers, 3);
 });
+
+test("serviceIdentity: the relayed service turn's user as a member device, never for an unknown or disabled account", (t) => {
+  const f = fixture(t);
+  const got = f.deviceAuth.serviceIdentity(f.userId);
+  assert.equal(got.user.id, f.userId);
+  assert.equal(got.user.role, "member");
+  assert.ok(got.device && !got.session);
+  assert.equal(f.deviceAuth.serviceIdentity("no-such-user"), null);
+  assert.equal(f.deviceAuth.serviceIdentity(""), null);
+  assert.equal(f.deviceAuth.serviceIdentity(undefined), null);
+  const db = new Database(path.join(f.root, "cowork.db"));
+  try { db.prepare("UPDATE users SET disabled_at=? WHERE id=?").run(Date.now(), f.userId); } finally { db.close(); }
+  assert.equal(f.deviceAuth.serviceIdentity(f.userId), null);
+});

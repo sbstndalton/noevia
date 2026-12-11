@@ -47,6 +47,7 @@ import {
 } from '../lib/provider-status';
 import { cn } from '../lib/utils';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
+import { useLibraryAvailable } from '../data/ai-availability';
 import { go, useSubroute } from '../shell/routes';
 import { AddProviderDialog, type AddProviderPrefill } from './AddProviderDialog';
 import { AiModels } from './AiModels';
@@ -102,6 +103,7 @@ export function AiSurface() {
   const aiProviders = useFeature('aiProviders');
   const liveOn = useFeature('engineView').on;
   const catalogOn = useFeature('modelCatalog').on;
+  const libraryAvailable = useLibraryAvailable();
 
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [drivers, setDrivers] = useState<ProviderDriver[]>([]);
@@ -291,7 +293,22 @@ export function AiSurface() {
     setWizardOpen(true);
   }, []);
 
-  if (!enabled || hiddenBy404) return null;
+  // The providers routes are missing (or switched off) on this server, but the model folder can still be read: the page is then the Library alone, with a quiet note that
+  // providers are not set up here. The Library, On <machine> and Available tabs of the Models view work without them.
+  if (!enabled || hiddenBy404) {
+    if (!libraryAvailable) return null;
+    return (
+      <SurfaceLayout title={t('ai.tab.models')}>
+        <Column width="page" className="flex flex-col gap-6 py-10">
+          <header className="flex flex-col gap-2">
+            <h1 className="font-display text-display">{t('ai.tab.models')}</h1>
+            <p data-providers-off className="max-w-prose text-sm text-fg-muted">{t('ai.libraryOnly.note')}</p>
+          </header>
+          <AiModels admin={isAdmin} catalogOn={catalogOn} machine={null} />
+        </Column>
+      </SurfaceLayout>
+    );
+  }
 
   const { webHost, engineHost } = resolveScopeHosts(machines);
   const allRows = providers ?? [];

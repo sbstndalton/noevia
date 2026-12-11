@@ -1321,9 +1321,11 @@ async function handleRequestInner(req, res) {
   if (require('./rust-chat-search.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (require('./rust-chat-export.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   await readyFeatures();
-  const preAuth = requestAuth.authenticate(req);
+  const chatTurn = require('./rust-chat-turn.cjs');
+  const relayUser = chatTurn.relayedUser(req);
+  // A service token's turn ('nvs_') is authenticated by the front, which Node cannot re-check: it takes the front's user.
+  const preAuth = requestAuth.authenticate(req) || (relayUser && chatTurn.relayedService(req) ? requestAuth.serviceIdentity(relayUser) : null);
   // A relayed turn's credentials must still be those of the user the front authenticated, or it is signed out.
-  const relayUser = require('./rust-chat-turn.cjs').relayedUser(req);
   if (relayUser && (!preAuth || preAuth.user.id !== relayUser)) return unauthorized(res);
   // accountRole: a device token acts as a member, but its account's workspace is the same one.
   const workspace = preAuth ? workspaceStore.get(preAuth.user.id, {
@@ -1370,7 +1372,11 @@ async function handleRequestScoped(req, res) {
     if (await deviceRoutes.open(req, res, { path: p })) return;
     if (await readyRoutes(req, res, { path: p })) return;
 
-    const authn = p.startsWith('/api/') ? requestAuth.authenticate(req) : null;
+    // A relayed service-token turn ('nvs_') has no credential Node can re-check: it keeps the identity the front's
+    // marked relay was given above (never admin), for a turn the front deferred (no message, a pinned skill, ...).
+    const authn = p.startsWith('/api/')
+      ? (requestAuth.authenticate(req) || require('./rust-chat-turn.cjs').relayedServiceAuthn(req, requestScope.getStore()?.authn))
+      : null;
     if (p.startsWith('/api/') && !publicAuthRoutes.has(p) && !authn) return unauthorized(res);
     if (authn && !['GET', 'HEAD', 'OPTIONS'].includes(req.method || 'GET') && (!authService.originValid(req) || !requestAuth.csrfValid(req, authn))) {
       return json(res, 403, { error: 'invalid CSRF token' });

@@ -17,6 +17,7 @@
 pub mod cost_model;
 pub mod decider;
 pub mod route_table;
+pub mod shadow;
 pub mod telemetry;
 pub mod types;
 pub mod watchdog;

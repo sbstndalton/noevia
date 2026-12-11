@@ -59,6 +59,8 @@ struct DeadNode {
 struct Relayed {
     path: String,
     choice_header: Option<String>,
+    /// The `x-noevia-chat-service` header: set by the front on a service token's turn only.
+    service_header: Option<String>,
     body: serde_json::Value,
 }
 
@@ -101,10 +103,16 @@ async fn dead_node() -> Arc<DeadNode> {
                             .get("x-noevia-chat-choice")
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_owned);
+                        let service_header = req
+                            .headers()
+                            .get("x-noevia-chat-service")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned);
                         let raw = req.into_body().collect().await.unwrap().to_bytes();
                         n.relays.lock().unwrap().push(Relayed {
                             path,
                             choice_header,
+                            service_header,
                             body: serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null),
                         });
                         n.hits.lock().unwrap().push(line);
@@ -4209,4 +4217,113 @@ async fn a_kept_turn_refused_as_too_long_keeps_the_refusal_and_leaves_the_chat_u
     let asked = f.engine.chat_requests.lock().unwrap();
     assert!(!asked.is_empty(), "{sse}");
     assert!(!format!("{:?}", *asked).contains("filler sentence"));
+}
+
+/// The owner mints an n8n-style service token (admin session) and returns it.
+async fn mint_service_token(f: &TestFront, scopes: &[&str]) -> String {
+    let body = serde_json::json!({"label": "n8n", "scopes": scopes}).to_string();
+    let mut s = TcpStream::connect(f.addr).await.unwrap();
+    let req = format!(
+        "POST /api/admin/service-tokens HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncookie: {}\r\nx-csrf-token: {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        f.jar,
+        f.csrf,
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("HTTP/1.1 201"), "{text}");
+    let json: serde_json::Value =
+        serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+    json["token"].as_str().unwrap().to_owned()
+}
+
+/// A front shaped like production (native executor, native prepare ON) whose owner uses the Diary.
+async fn prod_front_with_diary() -> TestFront {
+    let f = spawn_front(true, true, true, &[]).await;
+    let db = Connection::open(server_store::db_path(f._dir.path())).unwrap();
+    let rows = db
+        .execute(
+            "UPDATE user_features SET diary_enabled=1 WHERE user_id=?1",
+            [&f.user],
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "the owner's feature row exists");
+    f
+}
+
+/// The n8n node's plain chat turn (a service token, `chat` scope) for an account that uses the Diary is
+/// served in the front, in process: not refused, not relayed to Node. (Production: executor native, prepare on.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_token_chat_turn_is_served_in_process_for_an_account_that_uses_the_diary() {
+    let f = prod_front_with_diary().await;
+    let token = mint_service_token(&f, &["chat"]).await;
+    f.node.hits.lock().unwrap().clear();
+    let auth = format!("Bearer {token}");
+    let (st, sse) = post_chat_with(
+        f.addr,
+        None,
+        None,
+        &[("authorization", auth.as_str())],
+        r#"{"message":"hi","spaceId":"chat"}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains("Hello from native prepare."), "{sse}");
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "served in process, never relayed: {:?}",
+        *f.node.hits.lock().unwrap()
+    );
+    // The Diary stays closed to the token even here: its space is refused, with the same plain 403.
+    let (st, body) = post_chat_with(
+        f.addr,
+        None,
+        None,
+        &[("authorization", auth.as_str())],
+        r#"{"message":"hi","spaceId":"diary"}"#,
+    )
+    .await;
+    assert_eq!(st, 403, "{body}");
+    assert_eq!(body, r#"{"error":"forbidden"}"#);
+    assert!(f.node.hits.lock().unwrap().is_empty());
+}
+
+/// A service token's turn that the front defers to Node (here a pinned skill makes it defer) is relayed with
+/// the front's marker, so Node offers no Diary tool for it; an ordinary turn carries no marker and a marker a
+/// client sends is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_token_turn_that_goes_to_node_carries_the_front_s_marker_and_nobody_else_s_does()
+{
+    let f = prod_front_with_diary().await;
+    let token = mint_service_token(&f, &["chat"]).await;
+    let auth = format!("Bearer {token}");
+    let body = r#"{"message":"hi","spaceId":"chat","skillId":"s1"}"#;
+    f.node.relays.lock().unwrap().clear();
+    let (st, text) = post_chat_with(
+        f.addr,
+        None,
+        None,
+        &[("authorization", auth.as_str())],
+        body,
+    )
+    .await;
+    // The stand-in core answers 503: the turn was relayed, not refused with the Diary account's 403.
+    assert_eq!(st, 503, "{text}");
+    let relay = last_relay(&f);
+    assert_eq!(relay.path, "/internal/chat/turn");
+    assert_eq!(relay.service_header.as_deref(), Some("1"));
+    // The owner's own session turn, with a marker of the client's making: relayed without any.
+    f.node.relays.lock().unwrap().clear();
+    let (st, text) = post_chat_with(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        &[("x-noevia-chat-service", "1")],
+        body,
+    )
+    .await;
+    assert_eq!(st, 503, "{text}");
+    assert_eq!(last_relay(&f).service_header, None);
 }

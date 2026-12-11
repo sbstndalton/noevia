@@ -35,9 +35,11 @@ pub fn device_route(path: &str) -> bool {
 }
 mod files;
 mod framing_preferences;
+pub mod memory_settings;
 mod open;
 pub mod operator;
 mod passkeys;
+mod service_tokens;
 mod sharing;
 mod users;
 pub mod vault_mirror;
@@ -347,6 +349,11 @@ impl Account {
             return Ok(Outcome::Pass);
         };
         let method = req.method.as_str();
+        // A service token reaches nothing but what its scopes allow (server-auth `service::allows`); the
+        // same 403 body as the front's own check, before any write check.
+        if server_auth::identity::service_denied(&authn, &req.path, method) {
+            return Ok(Reply::error(403, "forbidden").into());
+        }
         if !matches!(method, "GET" | "HEAD" | "OPTIONS") {
             let origin_ok = self
                 .writer
@@ -378,6 +385,9 @@ impl Account {
             return Ok(o);
         }
         if let Some(o) = framing_preferences::handle(self, req, &authn, current)? {
+            return Ok(o);
+        }
+        if let Some(o) = memory_settings::handle(self, req, &authn, current)? {
             return Ok(o);
         }
         if let Some(o) = vault_mirror::handle(self, req, &authn, current)? {

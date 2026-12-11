@@ -16,6 +16,7 @@ import { RouteWhy } from '../components/RouteWhy';
 import { RouteBadge } from '../components/RouteBadge';
 import { RouteFallbackNote } from '../components/RouteFallbackNote';
 import { toolScopeText } from '../../shared/chat-labels';
+import { replyWaitLine } from '../lib/queue-words';
 import { toolLabel } from '../../shared/tool-copy';
 import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT } from '../../shared/i18n';
@@ -334,7 +335,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !m.content && !m.reasoning && <p data-kept-running={m.keptRunning ? 'true' : undefined} className="text-sm text-fg-subtle animate-pulse">{m.processingStatus || t('chat.waitingModel')}</p>}
+      {live && !m.content && !m.reasoning && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
       {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle animate-pulse">{t('chat.keptRunning')}</p>}

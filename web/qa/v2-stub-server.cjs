@@ -656,9 +656,26 @@ function genuiCheck(chatId, a) {
 }
 
 if (process.env.QA_SYNC === '1') state.projects[0].sourceFolders = ['QA/Docs'];
+// QA_QUEUE=1 makes a chat turn wait for the model first, as the router will tell it: a `queue` event with place 2 and about 40 s, then place 1 and about 18 s, then a model
+// switch (about 8 s), then the reply; GET /api/inference/queue says two are waiting meanwhile. QA_QUEUE=status sends the older `waitingForModel` status (place 2, waited 12 s)
+// for 3.6 s instead. QA_QUEUE=noeta sends a place with no wait. Unset: no queue events and no /api/inference/queue route.
+const queueDemo = { until: 0 };
 function streamReply(res, text, opts = {}) {
+  const mode = process.env.QA_QUEUE;
+  if (!mode || opts.detach || opts.noQueue) return streamReplyNow(res, text, opts);
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
+  const steps = mode === 'status' ? [[0, { type: 'status', text: 'Waiting for another chat to finish with the local model…', id: 'waitingForModel', detail: { model: 'Synthetic-27B', position: 2, waitedSeconds: 12 } }]]
+    : mode === 'noeta' ? [[0, { type: 'queue', state: 'queued', position: 3 }]]
+    : [[0, { type: 'queue', state: 'queued', position: 2, etaS: 40 }], [1800, { type: 'queue', state: 'queued', position: 1, etaS: 18 }], [3600, { type: 'queue', state: 'swapping', position: 1, etaS: 8 }]];
+  const hold = mode === 'status' || mode === 'noeta' ? 3600 : 5400;
+  queueDemo.until = Date.now() + hold;
+  for (const [at, ev] of steps) setTimeout(() => send(ev), at);
+  setTimeout(() => { if (!res.destroyed) streamReplyNow(res, text, { ...opts, headersSent: true }); }, hold);
+}
+function streamReplyNow(res, text, opts = {}) {
   const kept = opts.detach?.kept === true;
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(kept ? { 'x-noevia-detached': '1' } : {}) });
+  if (!opts.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(kept ? { 'x-noevia-detached': '1' } : {}) });
   // web#301: a kept turn goes on writing nothing once its client has gone.
   const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
   if (opts.detach) send({ type: 'detach', kept });
@@ -667,7 +684,7 @@ function streamReply(res, text, opts = {}) {
   const fb = process.env.QA_ROLE_FALLBACK;
   const fallbacks = fb ? [{ role: 'smart', was: 'Synthetic-Gone-Smart', now: 'Synthetic-27B', why: 'model_gone' }] : null;
   const decision = fallbacks && fb !== 'bare' ? { offered: [{ id: 'fast', label: 'Fast' }, { id: 'smart', label: 'Smart' }], scores: { fast: 0.2, smart: 0.8 }, selectedRole: 'smart', effectiveRole: 'smart', backend: 'decision-service', model: null, calibrated: false, latencyMs: 40, status: 'accepted', fallbackReason: null, fallbacks } : null;
-  send({ type: 'meta', model: opts.model || 'Synthetic-27B', ...(opts.review ? { routing: { route: 'local', reason: 'force-local' } } : {}), ...(decision ? { routingDecision: decision } : {}), ...(fallbacks ? { fallbacks } : {}) });
+  send({ type: 'meta', model: opts.model || 'Synthetic-27B', ...(opts.brainOff ? { brain: 'off', brainOffReason: 'cloud_model' } : {}), ...(opts.review ? { routing: { route: 'local', reason: 'force-local' } } : {}), ...(decision ? { routingDecision: decision } : {}), ...(fallbacks ? { fallbacks } : {}) });
   if (opts.answeredBy) send({ type: 'answered_by', answeredBy: opts.answeredBy });
   if (opts.overflow) send({ type: 'overflow', ...opts.overflow });
   if (opts.review) {
@@ -1213,7 +1230,7 @@ http.createServer(async (req, res) => {
     state.chatCalls += 1;
     state.lastChat = b;
     // #223: a request that names a model (`routing` 'manual') is answered by that model, and the reply text says which two fields arrived, so a test can read them.
-    const choiceNote = PER_CHAT_MODEL && (b.routing !== undefined || b.model !== undefined) ? ` [routing=${b.routing ?? '-'} model=${b.model ?? '-'}]` : '';
+    const choiceNote = PER_CHAT_MODEL && (b.routing !== undefined || b.model !== undefined) ? ` [routing=${b.routing ?? '-'} model=${b.model ?? '-'}${b.role !== undefined ? ` role=${b.role}` : ''}]` : '';
     const choiceModel = PER_CHAT_MODEL && b.routing === 'manual' && typeof b.model === 'string' ? b.model : undefined;
     // C15 Compact: the chat's memory reads lower afterwards.
     if (b.compactOnly) { state.ctxUsed = 3000; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
@@ -1273,7 +1290,7 @@ http.createServer(async (req, res) => {
     if (STEER_QUEUE && msg.includes('holdstream')) return streamReply(res, 'Working on your synthetic request', { holdStream: String(b.chatId || 'default') });
     if (msg.includes('slow')) return streamReply(res, 'A slow synthetic reply that keeps going so Stop can be pressed while it streams word by word for a while yet', { slow: true, detach: kept });
     if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
-    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
+    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, brainOff: typeof choiceModel === 'string' && choiceModel.startsWith('provider:'), tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
   }
   // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), so its Web chip starts ON.
   // Every chat body (with its `webChip`) is kept in state.lastChat and read back at /api/qa-last-chat.
@@ -1669,6 +1686,8 @@ http.createServer(async (req, res) => {
       costs: { currency: 'USD', configured: false, allTime: cost(1000), last7: cost(500), last30: cost(1000) },
       ...(p === '/api/usage/aggregate' ? { aggregate: { accounts: 1, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
   }
+  // QA_QUEUE: how many turns wait for the model right now (see streamReply). Unset: the route does not exist (404).
+  if (p === '/api/inference/queue' && req.method === 'GET' && process.env.QA_QUEUE) return json({ waiting: Date.now() < queueDemo.until ? 2 : 0, running: 1, swapping: false, etaS: null, updatedAt: Date.now() });
   // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (administrators; a member gets 403): the model library tree, synthetic names only. Unset: the route does not
   // exist (404), as on a server that has not got it yet. archive-down: the archive root is unreachable (ok false, its models absent); fail: 500; empty: nothing in the library.
   if (p === '/api/model-library' && req.method === 'GET' && process.env.QA_LIBRARY) {
@@ -1893,6 +1912,8 @@ http.createServer(async (req, res) => {
     state.slots.stored = { ...state.slots.stored, code_rag: { ...r, policy: { ...r.policy, devicePin: 'gpu1' } } };
     return json({ ok: true });
   }
+  // QA_PROVIDERS_404=1: the providers routes are missing, as on a server where they are not set up (aiPane stays on): the AI page is then the Library alone.
+  if (process.env.QA_PROVIDERS_404 === '1' && (p === '/api/providers/drivers' || p === '/api/providers/status' || p === '/api/providers')) return json({ error: 'not found' }, 404);
   if (AI_PANE && p === '/api/providers/drivers') return json({ drivers: [{ id: 'noevia-engine', label: 'Noevia engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }, { id: 'openai', label: 'OpenAI', icon: 'cloud', featured: true, defaultBaseUrl: 'https://api.openai.com/v1', defaultPort: null, fields: [], keyRequired: true }, { id: 'openai-compatible', label: 'OpenAI-compatible address', icon: 'server', featured: true, defaultBaseUrl: null, defaultPort: 8000, fields: [], keyRequired: false }] });
   if (AI_PANE && p === '/api/providers/status') return json({ providers: [{ id: 'qa-prov-default', status: 'ready', checkedAt: now, version: '5f60181', versionAdvisory: 'A newer engine build is available on MODELHOST.', models: AI_PANE_ENGINE_MODELS }, { id: 'qa-prov', status: 'ready', checkedAt: now, models: [{ id: 'qa-cloud-chat', kind: 'chat' }] }, { id: 'qa-prov-lan', status: 'warning', checkedAt: now, error: 'Slow response from 10.0.0.42', models: [{ id: 'qa-lan-chat', kind: 'chat' }] }] });
   if (SLOTS && p === '/api/providers/drivers') return json({ drivers: [{ id: 'noevia-engine', label: 'Noevia engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }, { id: 'openai', label: 'OpenAI-compatible cloud', icon: 'cloud', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: true }] });

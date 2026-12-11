@@ -52,7 +52,25 @@ impl Default for RouteTable {
     }
 }
 
+/// Embedded shadow-only empirical route table draft (OFF by default; not used by `Default`).
+///
+/// Preliminary data (`n=2`/category, `<= 2.0 pts` cheapest-tier rule) for shadow comparison only;
+/// to be refreshed from the `>= 8`/category 95%-CI eval before PR5 switch-on.
+pub const SHADOW_EMPIRICAL_DRAFT_JSON: &str =
+    include_str!("../config/empirical-route-table.shadow.json");
+
 impl RouteTable {
+    /// Parse a config-driven `RouteTable` from JSON (zero hard-coded model names).
+    pub fn from_json_str(raw: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(raw)
+    }
+
+    /// Load the shadow-only empirical draft table (falls back to `v2_1_default` if parsing fails).
+    #[must_use]
+    pub fn shadow_empirical_draft() -> Self {
+        Self::from_json_str(SHADOW_EMPIRICAL_DRAFT_JSON).unwrap_or_else(|_| Self::v2_1_default())
+    }
+
     /// Look up the entry for a category, falling back to `QuickFact` defaults if missing.
     #[must_use]
     pub fn get(&self, category: Category) -> CategoryRouteEntry {

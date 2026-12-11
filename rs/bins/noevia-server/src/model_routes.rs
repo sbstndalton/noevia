@@ -68,6 +68,7 @@ pub const ROUTES: &[&str] = &[
     crate::model_assignments::PATH,
     crate::model_downloads_read::PATH,
     crate::model_library::PATH,
+    crate::inference_queue::PATH,
 ];
 
 /// What the model reads answer from: the keys core index.cjs read at startup.
@@ -343,6 +344,10 @@ pub async fn serve(
     }
     if path == crate::model_library::PATH {
         return crate::model_library::serve(app, id.user.role == Role::Admin).await;
+    }
+    // Any signed-in user: the gate's counts for every lane, nothing about models or other people's turns.
+    if path == crate::inference_queue::PATH {
+        return crate::inference_queue::serve(app).await;
     }
     if path == crate::preset_read_routes::PATH {
         return crate::preset_read_routes::serve(app, id.user.role == Role::Admin, model).await;

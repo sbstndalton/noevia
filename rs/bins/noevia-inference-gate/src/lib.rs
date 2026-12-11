@@ -17,6 +17,12 @@
 //! - `GET /gate/v1/health`, `GET /gate/v1/status` (model ids, counts and times; never request
 //!   content), `GET /gate/v1/metrics` (text exposition format);
 //! - `POST /gate/v1/leases` `{model, holder?, max_wait_ms?}` and `DELETE /gate/v1/leases/{lease}`;
+//! - `GET /internal/queue` (global counts for every lane) and `GET /internal/queue?ticket=<id>` (one
+//!   waiting request: `state`, `position`, `etaS`), the same on `GET /gate/v1/queue`; see `queue.rs`
+//!   for the request class (`X-Noevia-Class`) and ticket (`X-Noevia-Ticket`) headers. Waiting work
+//!   is served by class, `user > agent > background`, then in arrival order; a running generation is
+//!   never cancelled. Agents and background jobs yield to people by polling the web server's
+//!   `GET /api/inference/queue`: `waiting > 0` means somebody is queued, so pause between steps;
 //! - the maintenance hold (sbstndalton/noevia#2187), admin only: `POST /gate/v1/maintenance`
 //!   `{reason?, wait_ms?, idle_ttl_ms?}`, `POST /gate/v1/maintenance/{hold}/renew` `{reason?}` and
 //!   `DELETE /gate/v1/maintenance/{hold}` (see leases.rs).
@@ -51,6 +57,7 @@
 pub mod env;
 mod forward;
 mod leases;
+mod queue;
 mod respond;
 
 use axum::body::Body;
@@ -61,16 +68,23 @@ use axum::Router;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use inference_admission::{
-    Action, Arrival, Config, Grant, HoldKey, LeaseKey, Refusal, Scheduler, Ticket, UnloadOutcome,
-    WaitKind, WaiterKey,
+    Action, Arrival, ArrivalMeta, Config, Grant, HoldKey, LeaseKey, Priority, QueuePolicy, Refusal,
+    Scheduler, Ticket, UnloadOutcome, WaitKind, WaiterKey,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify, Semaphore};
+
+/// How long after an accepted stop a router that has no row for the session is believed to have
+/// stopped it.
+const STOP_GRACE: Duration = Duration::from_secs(1);
+
+/// Seconds between the gate's lookups of its detached sessions.
+pub const SESSION_CHECK_SECONDS: u64 = 5;
 
 /// The gate's configuration.
 #[derive(Clone)]
@@ -110,6 +124,19 @@ pub struct GateConfig {
     /// A maintenance hold ends this long after its holder last renewed or used it, unless the
     /// holder asked for another limit (1 s to 10 min).
     pub maintenance_idle: Duration,
+    /// The class of a request that names none (or none it may use): `background` unless set
+    /// (`INFERENCE_GATE_DEFAULT_CLASS`).
+    pub default_class: Priority,
+    /// Credentials bound to a lane. `user` is honoured only with the user token
+    /// (`INFERENCE_GATE_USER_TOKEN`, held by the web server for chat turns); `agent` with the agent
+    /// token (`INFERENCE_GATE_AGENT_TOKEN`, for agents) or the user token. A lane whose token is not
+    /// set cannot be asked for in a header at all: such a request is served as the default class.
+    /// Neither is ever logged.
+    pub user_token: Option<String>,
+    pub agent_token: Option<String>,
+    /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
+    /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
+    pub policy: QueuePolicy,
 }
 
 impl std::fmt::Debug for GateConfig {
@@ -144,8 +171,12 @@ impl GateConfig {
             header_read_timeout: Duration::from_secs(30),
             max_connections: 512,
             reload_timeout: Duration::from_secs(120),
-            session_check_interval: Duration::from_secs(5),
+            session_check_interval: Duration::from_secs(SESSION_CHECK_SECONDS),
             maintenance_idle: Duration::from_secs(60),
+            default_class: Priority::Background,
+            user_token: None,
+            agent_token: None,
+            policy: QueuePolicy::default(),
         }
     }
 }
@@ -191,6 +222,9 @@ struct Inner {
     /// Requests and lease requests waiting out another client's maintenance hold (outside the
     /// scheduler's queue, so counted here against its waiter limit).
     hold_waiters: usize,
+    /// Tickets of admitted requests whose answer has not started yet (the model is loading or
+    /// reading the prompt).
+    prefill: HashSet<String>,
 }
 
 /// Most conversation ids remembered.
@@ -262,7 +296,11 @@ impl Gate {
             .clamp(1, Semaphore::MAX_PERMITS);
         Arc::new(Self {
             inner: Mutex::new(Inner {
-                sched: Scheduler::new(cfg.admission.clone()),
+                sched: {
+                    let mut sched = Scheduler::new(cfg.admission.clone());
+                    sched.set_policy(cfg.policy);
+                    sched
+                },
                 waiters: HashMap::new(),
                 lease_by_hash: HashMap::new(),
                 hash_by_lease: HashMap::new(),
@@ -272,6 +310,7 @@ impl Gate {
                 queued_kib: 0,
                 hold: None,
                 hold_waiters: 0,
+                prefill: HashSet::new(),
             }),
             cfg,
             start: Instant::now(),
@@ -429,6 +468,36 @@ impl Gate {
         self.kick.notify_one();
     }
 
+    /// Asks the router about the sessions `ids` (one answer for each, in order): `None` when it could
+    /// not be asked or did not answer as expected.
+    async fn lookup_states(self: &Arc<Self>, ids: &[String]) -> Option<Vec<SessionState>> {
+        let body = serde_json::json!({ "conversation_ids": ids }).to_string();
+        let request = axum::http::Request::builder()
+            .method(Method::POST)
+            .uri(format!("{}/v1/streams/lookup", self.cfg.upstream))
+            .header("content-type", "application/json")
+            .body(Body::from(body));
+        let Ok(request) = request else {
+            return None;
+        };
+        let Ok(Ok(response)) =
+            tokio::time::timeout(Duration::from_secs(5), self.client.request(request)).await
+        else {
+            return None;
+        };
+        if !response.status().is_success() {
+            return None;
+        }
+        use http_body_util::BodyExt;
+        let limited = http_body_util::Limited::new(response.into_body(), 1024 * 1024);
+        let Ok(Ok(collected)) =
+            tokio::time::timeout(Duration::from_secs(5), limited.collect()).await
+        else {
+            return None;
+        };
+        session_states(&collected.to_bytes(), ids)
+    }
+
     /// Asks the router which held detached session generations still run. Only an explicit
     /// answer counts: a generation reported running has its hold renewed, one reported done
     /// (`is_done: true`, which the router keeps listed for minutes) releases its hold. An id the
@@ -446,31 +515,7 @@ impl Gate {
             return;
         }
         let ids: Vec<String> = held.iter().map(|(c, _)| c.clone()).collect();
-        let body = serde_json::json!({ "conversation_ids": ids }).to_string();
-        let request = axum::http::Request::builder()
-            .method(Method::POST)
-            .uri(format!("{}/v1/streams/lookup", self.cfg.upstream))
-            .header("content-type", "application/json")
-            .body(Body::from(body));
-        let Ok(request) = request else {
-            return;
-        };
-        let Ok(Ok(response)) =
-            tokio::time::timeout(Duration::from_secs(5), self.client.request(request)).await
-        else {
-            return;
-        };
-        if !response.status().is_success() {
-            return;
-        }
-        use http_body_util::BodyExt;
-        let limited = http_body_util::Limited::new(response.into_body(), 1024 * 1024);
-        let Ok(Ok(collected)) =
-            tokio::time::timeout(Duration::from_secs(5), limited.collect()).await
-        else {
-            return;
-        };
-        let Some(states) = session_states(&collected.to_bytes(), &ids) else {
+        let Some(states) = self.lookup_states(&ids).await else {
             return;
         };
         let mut released = Vec::new();
@@ -501,6 +546,43 @@ impl Gate {
     }
 
     /// The session `conv_id` was stopped or its generation ended: its hold ends now.
+    /// After the router accepted a stop: the session keeps its slot until the router says the
+    /// generation ended (the cancel is asynchronous). Asks about that session every quarter second:
+    /// `done` ends the hold at once; a router that has forgotten the stopped session (no row) or cannot be asked is taken
+    /// to have stopped it after [`STOP_GRACE`]; one that says `running` keeps the hold. Whatever
+    /// this does not settle in ten seconds, the regular check (or the hold running out) does.
+    pub(crate) async fn confirm_stopped(self: &Arc<Self>, conv_id: &str) {
+        let started = tokio::time::Instant::now();
+        let ids = [conv_id.to_owned()];
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let still = {
+                let now = self.now();
+                self.lock()
+                    .sched
+                    .held_sessions(now)
+                    .iter()
+                    .any(|(c, _)| c == conv_id)
+            };
+            if !still {
+                return;
+            }
+            let state = self
+                .lookup_states(&ids)
+                .await
+                .and_then(|states| states.first().copied());
+            match state {
+                Some(SessionState::Done) => {}
+                // No row, or a router that cannot be asked: the accepted stop is believed after
+                // the grace. Only an explicit `running` keeps the hold.
+                Some(SessionState::Unknown) | None if started.elapsed() >= STOP_GRACE => {}
+                _ => continue,
+            }
+            self.end_session(conv_id, "stopped");
+            return;
+        }
+    }
+
     pub(crate) fn end_session(self: &Arc<Self>, conv_id: &str, why: &'static str) {
         let model = self.with(|inner, _| {
             if inner.sched.release_session(conv_id) {
@@ -689,6 +771,10 @@ pub(crate) fn log(event: &str, fields: &[(&str, serde_json::Value)]) {
 pub(crate) struct InflightGuard {
     gate: Arc<Gate>,
     ticket: Option<Ticket>,
+    /// The request's class and ticket id, and when it was admitted (the gate's clock).
+    class: Priority,
+    ticket_id: Option<String>,
+    admitted_at: u64,
     /// The conversation id of a session generation.
     session: Option<String>,
     /// The conversation id of a resume: its end means the generation ended.
@@ -698,12 +784,34 @@ pub(crate) struct InflightGuard {
 
 impl InflightGuard {
     pub(crate) fn new(gate: Arc<Gate>, ticket: Ticket) -> Self {
+        let admitted_at = gate.now();
         Self {
             gate,
             ticket: Some(ticket),
+            class: Priority::default(),
+            ticket_id: None,
+            admitted_at,
             session: None,
             resume_of: None,
             completed: false,
+        }
+    }
+
+    /// Records the request's class and ticket id: its service time feeds the wait estimates, and
+    /// its ticket reads `prefill` until its answer starts.
+    pub(crate) fn with_meta(mut self, meta: ArrivalMeta) -> Self {
+        self.class = meta.class;
+        if let Some(id) = meta.ticket {
+            self.gate.lock().prefill.insert(id.clone());
+            self.ticket_id = Some(id);
+        }
+        self
+    }
+
+    /// The router answered: the request is no longer in its prefill.
+    pub(crate) fn mark_streaming(&mut self) {
+        if let Some(id) = self.ticket_id.as_deref() {
+            self.gate.lock().prefill.remove(id);
         }
     }
 
@@ -745,6 +853,14 @@ impl Drop for InflightGuard {
             };
             self.gate.with(|inner, now| {
                 inner.sched.finish(now, &ticket);
+                if let Some(id) = &self.ticket_id {
+                    inner.prefill.remove(id);
+                }
+                if self.completed {
+                    inner
+                        .sched
+                        .record_service(self.class, now.saturating_sub(self.admitted_at));
+                }
                 if let Some(conv_id) = &detached {
                     inner.sched.hold_session(now, conv_id, &ticket.model);
                 }
@@ -869,6 +985,10 @@ pub async fn run(
             ("fair_hold_ms", gate.cfg.admission.fair_hold_ms.into()),
             ("max_waiters", gate.cfg.admission.max_waiters.into()),
             ("admin", gate.cfg.admin_token.is_some().into()),
+            ("default_class", gate.cfg.default_class.as_str().into()),
+            ("user_token", gate.cfg.user_token.is_some().into()),
+            ("agent_token", gate.cfg.agent_token.is_some().into()),
+            ("slots", gate.cfg.policy.slots.into()),
         ],
     );
     let app = Router::new().fallback(handle).with_state(Arc::clone(&gate));
@@ -926,6 +1046,9 @@ async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
     if path == "/gate/v1" || path.starts_with("/gate/v1/") {
         return leases::gate_endpoint(gate, request).await;
     }
+    if path == "/internal/queue" && request.method() == Method::GET {
+        return queue::queue_endpoint(&gate, request.headers(), request.uri().query());
+    }
     forward::proxy(gate, request).await
 }
 
@@ -942,6 +1065,15 @@ impl Drop for QueuedBytes {
     }
 }
 
+/// The class of an admitted request with the ticket the scheduler gave it (`None` when the ticket it
+/// named was not free: such a request is not tracked by it).
+fn claimed_meta(meta: &ArrivalMeta, ticket: &inference_admission::Ticket) -> ArrivalMeta {
+    ArrivalMeta {
+        class: meta.class,
+        ticket: ticket.claimed.clone(),
+    }
+}
+
 /// Admits a request that may load or run on `model` (waiting if it must), or refuses it.
 /// `Ok(None)`: it cannot load or use the slot and is forwarded without being counted.
 /// `body_kib` is its buffered body: waiting requests may hold at most half of the gate's body
@@ -955,6 +1087,7 @@ pub(crate) async fn admit_request(
     max_wait_ms: u64,
     body_kib: usize,
     by_hold: Option<HoldKey>,
+    meta: ArrivalMeta,
 ) -> Result<Option<InflightGuard>, Refusal> {
     if !gate.known(model).await {
         return Err(Refusal::ModelNotFound);
@@ -968,13 +1101,19 @@ pub(crate) async fn admit_request(
         let left = max_wait_ms.saturating_sub(waited).max(1);
         let attempt = gate.with(|inner, now| {
             let mut arrival = if autoload {
-                inner
-                    .sched
-                    .arrive_by(now, model, WaitKind::Request, lease, left, by_hold)
+                inner.sched.arrive_meta(
+                    now,
+                    model,
+                    WaitKind::Request,
+                    lease,
+                    left,
+                    by_hold,
+                    meta.clone(),
+                )
             } else {
                 inner
                     .sched
-                    .arrive_without_autoload_by(now, model, lease, left, by_hold)
+                    .arrive_without_autoload_meta(now, model, lease, left, by_hold, &meta)
             };
             let mut queued_bytes = None;
             // The current hold's own requests are not counted against the queued share: other
@@ -1020,7 +1159,10 @@ pub(crate) async fn admit_request(
     match arrival {
         Arrival::Pass => Ok(None),
         Arrival::Admitted(inference_admission::Admission::Request(ticket)) => {
-            Ok(Some(InflightGuard::new(Arc::clone(gate), ticket)))
+            let meta = claimed_meta(&meta, &ticket);
+            Ok(Some(
+                InflightGuard::new(Arc::clone(gate), ticket).with_meta(meta),
+            ))
         }
         Arrival::Admitted(inference_admission::Admission::Lease(_)) => Err(Refusal::InvalidLease),
         Arrival::Refused(refusal) => Err(refusal),
@@ -1041,7 +1183,10 @@ pub(crate) async fn admit_request(
                 + Duration::from_secs(1);
             match guard.wait(limit).await {
                 Some(Outcome::Granted(Grant::Request(ticket), _)) => {
-                    Ok(Some(InflightGuard::new(Arc::clone(gate), ticket)))
+                    let meta = claimed_meta(&meta, &ticket);
+                    Ok(Some(
+                        InflightGuard::new(Arc::clone(gate), ticket).with_meta(meta),
+                    ))
                 }
                 Some(Outcome::Granted(Grant::Lease(lease), _)) => {
                     gate.with(|inner, _| {

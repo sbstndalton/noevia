@@ -124,9 +124,9 @@ test('feature on, a new chat: Auto first, the installed chat models after; a pic
     assert.doesNotMatch(pop(d).textContent, /Free chats use your routing default/);
     assert.match(pop(d).textContent, /This choice applies to this chat only\./);
     assert.equal(pop(d).querySelector('[role="menu"]').getAttribute('aria-label'), 'Model');
-    assert.deepEqual(rows(d).map(rowText), ['Auto', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
+    assert.deepEqual(rows(d).map(rowText), ['Auto', 'Fast', 'Smart', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
     assert.ok(rows(d).every((r) => !r.disabled), 'every row is live');
-    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false'], 'a chat with no choice reads as Auto');
+    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'false'], 'a chat with no choice reads as Auto');
     assert.match(rowNamed(d, 'Synthetic-Chat-A').textContent, /Loaded/);
     await d.click(rowNamed(d, 'Synthetic-Chat-B'));
     await d.settle(250);
@@ -148,7 +148,7 @@ test('feature on, a new chat: Auto first, the installed chat models after; a pic
     await send(d, 'And Saturday');
     assert.equal(chatBodies(d)[1].model, 'Synthetic-Chat-B');
     await openList(d);
-    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'true']);
+    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false', 'false', 'true']);
     await d.click(rowNamed(d, 'Auto'));
     await d.settle(300);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto');
@@ -184,7 +184,7 @@ test('a saved chat on a model: the chip and the checked row come back after a re
     await screen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-A', 'restored from the saved chat');
     await openList(d);
-    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'true', 'false']);
+    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false', 'true', 'false']);
     await d.click(rowNamed(d, 'Synthetic-Chat-B'));
     await d.settle(300);
     const saved = lastSave(w).find((c) => c.id === 'c1');
@@ -208,13 +208,13 @@ test('a chat saved on Auto reads as Auto after a reload; a stored model that is 
     await screen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto');
     await openList(d);
-    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false']);
+    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'false']);
   });
   await withDom(server, { hash: '#/chat/c2', handler: w.handler }, async (d) => {
     await screen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto', 'a model that is no longer installed reads as Auto: the server answers it with Auto (#223 R2)');
     await openList(d);
-    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false'], 'no listed model is marked');
+    assert.deepEqual(rows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false', 'false', 'false'], 'no listed model is marked');
     await d.click(rowNamed(d, 'Auto'));
     await d.settle(300);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto');
@@ -252,7 +252,7 @@ test('keyboard: arrows, Home and End move between rows, Enter or a click picks, 
     chip(d).focus();
     await openList(d);
     const items = rows(d);
-    assert.deepEqual(items.map((r) => r.tabIndex), [-1, -1, 0], 'one stop for Tab: the checked row');
+    assert.deepEqual(items.map((r) => r.tabIndex), [-1, -1, -1, -1, 0], 'one stop for Tab: the checked row');
     assert.ok(items.every((r) => r.tagName === 'BUTTON'), 'rows are real buttons');
     assert.ok(items.every((r) => r.getAttribute('aria-checked') !== null), 'the choice is not colour alone');
     const menu = pop(d).querySelector('[role="menu"]');
@@ -260,11 +260,11 @@ test('keyboard: arrows, Home and End move between rows, Enter or a click picks, 
     await key(d, menu, 'ArrowDown');
     assert.equal(d.w.document.activeElement, items[1]);
     await key(d, menu, 'End');
-    assert.equal(d.w.document.activeElement, items[2]);
+    assert.equal(d.w.document.activeElement, items[4]);
     await key(d, menu, 'ArrowDown');
     assert.equal(d.w.document.activeElement, items[0], 'wraps round');
     await key(d, menu, 'ArrowUp');
-    assert.equal(d.w.document.activeElement, items[2]);
+    assert.equal(d.w.document.activeElement, items[4]);
     await key(d, menu, 'Home');
     assert.equal(d.w.document.activeElement, items[0]);
     await d.act(async () => { d.w.document.activeElement.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
@@ -285,9 +285,9 @@ test('on a phone the same list is a bottom sheet with the same rows', async () =
     assert.ok(sheet, 'a sheet, not a popover');
     assert.equal(pop(d), null);
     const items = [...sheet.querySelectorAll('[role="menuitemradio"]')];
-    assert.deepEqual(items.map(rowText), ['Auto', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
+    assert.deepEqual(items.map(rowText), ['Auto', 'Fast', 'Smart', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
     assert.ok(items.every((r) => /min-h-11/.test(r.className)), 'rows are at least 44 px tall');
-    await d.click(items[2]);
+    await d.click(items[4]);
     await d.settle(300);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-B');
   });

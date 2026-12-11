@@ -331,6 +331,38 @@ check "rollback-web.sh waits for no flip: it refuses while a flip holds the lock
 cutover r9; rm -rf "$A/releases/$OV/rs"; rbw "$B"
 check "an unreadable target tree is refused" '[ $rc != 0 ] && grep -q target_tree_unreadable <<<"$out"'
 
+# ---------------- noevia#3586: the sealed backup format (no .env copy in the backup) ----------------
+# cutover_new <name>: as cutover, but the backup is what a sealed cutover writes: env.sha256 + release-keys.env from
+# seal-backup.sh env (no .env), SHA256SUMS over the records. The pre-cutover .env exists only on the SSD (.env.bak.before-<id>).
+cutover_new() {
+  cutover "$1"; cp "$(dirname "$kit")/backups/encrypt-lib.sh" "$K/"
+  mv "$B/.env" "$S/pre.env"; bash "$K/seal-backup.sh" "$B" env "$S/pre.env" >/dev/null || return 1
+  (cd "$B" && sha256sum env.sha256 release-keys.env key-before.sha256 >SHA256SUMS)
+}
+bls() { (cd "$B" && ls -1A | LC_ALL=C sort | tr '\n' ' '); }
+cutover_new s86n1; run bash "$K/seal-backup.sh" "$B" envcheck "$A/config/.env.bak.before-${V:0:7}"
+check "#3586: the SSD .env.bak.before-<id> is the .env env.sha256 names (what the cutover's envcheck asserts)" '[ $rc = 0 ]'
+check "#3586: the sealed backup holds no .env and no value but the release key" '[ "$(bls)" = "SHA256SUMS env.sha256 key-before.sha256 release-keys.env " ] && [ "$(cat "$B/release-keys.env")" = "COWORK_VERSION=$OV" ] && ! grep -rqF "$SECRET" "$B"'
+rbw "$B"
+check "#3586: rollback-web.sh reads the new format: verified, .env byte-identical to the SSD copy, no value printed" '[ $rc = 0 ] && grep -qx backup_format=env_hash <<<"$out" && grep -q "^rollback=verified" <<<"$out" && cmp -s "$A/config/.env" "$A/config/.env.bak.before-${V:0:7}" && ! grep -qF "$SECRET" <<<"$out"'
+check "#3586: the rollback wrote nothing into the backup; its pre-rollback copies are on the SSD, 0600" '[ "$(bls)" = "SHA256SUMS env.sha256 key-before.sha256 release-keys.env " ] && [ "$(stat -c %a "$A/config/.env.pre-rollback-${V:0:7}")" = 600 ] && [ -f "$A/config/override.pre-rollback-${V:0:7}.yml" ]'
+cutover s86old; rbw "$B"
+check "#3586: the old format (a .env copy in the backup) is still read" '[ $rc = 0 ] && grep -qx backup_format=env_copy <<<"$out" && grep -q "^rollback=verified" <<<"$out"'
+cutover_new s86n2; later NOEVIA_RUST_MCP_CALLS 1 web; rbw "$B"
+check "#3586: new format: later flips are kept and named, only the release key goes back" '[ $rc = 0 ] && grep -qF "rollback_env_keeps_later_changes=[NOEVIA_RUST_MCP_CALLS ]" <<<"$out" && grep -qx "COWORK_VERSION=$OV" "$A/config/.env" && grep -qx "NOEVIA_RUST_MCP_CALLS=1" "$A/config/.env"'
+cutover_new s86n3; echo QA_LATE=1 >>"$A/config/.env.bak.before-${V:0:7}"; eh=$(h "$A/config/.env" "$C/docker-compose.override.yml"); : >"$FAKE/events"; rbw "$B"
+check "#3586: an SSD .env copy that does not hash to env.sha256 is refused before anything changes" '[ $rc != 0 ] && grep -q rollback_error=env_bak_mismatch <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$eh" ] && ! grep -q "^up" "$FAKE/events"'
+cutover_new s86n4; printf 'COWORK_VERSION=%s\n' "$V" >"$B/release-keys.env"; (cd "$B" && sha256sum env.sha256 release-keys.env key-before.sha256 >SHA256SUMS); eh=$(h "$A/config/.env"); rbw "$B"
+check "#3586: release-keys.env that disagrees with the SSD copy is refused by key name" '[ $rc != 0 ] && grep -q "rollback_error=release_keys_mismatch:COWORK_VERSION" <<<"$out" && [ "$(h "$A/config/.env")" = "$eh" ]'
+cutover_new s86n5; mv "$A/config/.env.bak.before-${V:0:7}" "$S/gone.env"; eh=$(h "$A/config/.env"); rbw "$B"
+check "#3586: with the SSD copy missing the new format cannot roll back: refused, nothing changed" '[ $rc != 0 ] && grep -q rollback_error=missing_bak <<<"$out" && [ "$(h "$A/config/.env")" = "$eh" ]'
+cutover_new s86n6; mv "$B/env.sha256" "$S/"; (cd "$B" && sha256sum release-keys.env key-before.sha256 >SHA256SUMS); rbw "$B"
+check "#3586: a backup with neither a .env copy nor env.sha256 is refused by name" '[ $rc != 0 ] && grep -q rollback_error=backup_has_no_env_record <<<"$out"'
+cutover_new s86n7; echo tampered >>"$B/release-keys.env"; rbw "$B"
+check "#3586: the new-format records are covered by SHA256SUMS" '[ $rc != 0 ] && grep -q rollback_error=backup_checksums <<<"$out"'
+cutover_new s86n8; touch "$FAKE/up_fail"; rbw "$B"; rm -f "$FAKE/up_fail"; echo "2026-01-01T09:09:09Z" >"$FAKE/c/cowork-egress-rs-1/Started"; rbw "$B"
+check "#3586: new format: an interrupted rollback resumes and verifies; still nothing written into the backup" '[ $rc = 0 ] && grep -q "resuming the rollback committed earlier" <<<"$out" && grep -q "^rollback=verified" <<<"$out" && [ "$(bls)" = "SHA256SUMS env.sha256 key-before.sha256 release-keys.env " ]'
+
 # ---------------- check-switch-rows.sh (#2808) ----------------
 # tree <name>: a release tree whose front reads "NOEVIA_QA_FRONT" and whose Core reads NOEVIA_QA_CORE and NOEVIA_QA_BOTH.
 tree() { S=$work/$1; R=$S/tree; mkdir -p "$R/rs/bins/noevia-server/src" "$R/rs/crates/qa/src" "$R/core/server"
@@ -446,7 +478,7 @@ HV=qa-held-value-9
 # PB22: the shipped table releases SUPERVISOR and ACK and keeps NODE held. The mechanism tests below run on the historical three-key
 # table (held3) so they keep proving what a held key does; the shipped table has its own checks (setup h0).
 held3() { printf '%s\n' '# fixture: the three-key table of the #3200 release (tests the mechanism, not the shipped table)' NOEVIA_RUST_SUPERVISOR NOEVIA_RUST_SUPERVISOR_ACK NOEVIA_RUST_SUPERVISOR_NODE >"$K/held-switches.txt"; }
-setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps only NODE (and the new Agents S1 switch) held" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_AGENTS_FEED NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps only NODE held" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_SUPERVISOR_NODE " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
   check "PB22: with the shipped table [${line%%=*}] is no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
@@ -459,12 +491,21 @@ cp "$S/env.keep" "$A/config/.env"; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST
 check "PB22: with the shipped table switch.sh may now plan SUPERVISOR (DRY, nothing committed)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_SUPERVISOR=\[1\]" <<<"$out" && ! grep -q switch_error=held_switch_refused <<<"$out"'
 run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_SUPERVISOR_NODE 1 -
 check "PB22: with the shipped table switch.sh still refuses the NODE key (held, and no row)" '[ $rc = 64 ] && grep -qE "switch_error=(held_switch_refused|key_refused)" <<<"$out"'
-check "Agents S1: NOEVIA_AGENTS_FEED has its ^1\$ front row and its config.rs code row once, and is held" '[ "$(grep -cxF "NOEVIA_AGENTS_FEED ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_AGENTS_FEED " "$kit/switch-code.txt")" = 1 ] && grep -qx NOEVIA_AGENTS_FEED "$kit/held-switches.txt"'
-run env DRY=1 bash "$K/switch.sh" NOEVIA_AGENTS_FEED 1 -
-check "Agents S1: with the shipped table switch.sh refuses to set NOEVIA_AGENTS_FEED (held)" '[ $rc = 64 ] && grep -q "switch_error=held_switch_refused" <<<"$out"'
+check "Agents S1: NOEVIA_AGENTS_FEED has its ^1\$ front row and its config.rs code row once, and is no longer held" '[ "$(grep -cxF "NOEVIA_AGENTS_FEED ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_AGENTS_FEED " "$kit/switch-code.txt")" = 1 ] && ! grep -qx NOEVIA_AGENTS_FEED "$kit/held-switches.txt"'
 cp "$A/config/.env" "$S/env.keep"; printf 'NOEVIA_AGENTS_FEED=1\n' >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
-check "Agents S1: a .env carrying NOEVIA_AGENTS_FEED is refused as held, named, value never echoed" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_AGENTS_FEED]" <<<"$out"'
+check "Agents S1: a .env carrying NOEVIA_AGENTS_FEED=1 is no longer refused as held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "Agents S1: NOEVIA_AGENTS_FEED=1 passes the strict value check" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+run bash "$K/check-env-values.sh" "$A/config/.env"; sed -i 's/^NOEVIA_AGENTS_FEED=1$/NOEVIA_AGENTS_FEED=true/' "$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "Agents S1: NOEVIA_AGENTS_FEED=true is refused by the strict value check" '[ $rc != 0 ] && ! grep -qx env_values=ok <<<"$out"'
 cp "$S/env.keep" "$A/config/.env"
+# The flip and its rollback, end to end on the fixture (what the PB runbook does): DRY, confirmed flip, rollback to byte-identical files.
+setup ag; agbefore=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/switch.sh" NOEVIA_AGENTS_FEED 1 -; agdg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
+check "Agents S1: switch.sh plans NOEVIA_AGENTS_FEED=1 (DRY, nothing changed)" '[ $rc = 0 ] && grep -q "^> NOEVIA_AGENTS_FEED=1" <<<"$out" && [ -n "$agdg" ] && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$agbefore" ]'
+tick 61; run env CONFIRM_DRY=$agdg bash "$K/switch.sh" NOEVIA_AGENTS_FEED 1 -
+check "Agents S1: the confirmed flip verifies and the container sees NOEVIA_AGENTS_FEED=1" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_AGENTS_FEED=\[1\]" <<<"$out" && [ "$(cenv NOEVIA_AGENTS_FEED)" = 1 ]'
+run bash "$K/rollback-switch.sh" NOEVIA_AGENTS_FEED
+check "Agents S1: rollback-switch.sh removes it and both files are byte-identical to before the flip" '[ $rc = 0 ] && grep -q "^switch=verified NOEVIA_AGENTS_FEED=\[-\]" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$agbefore" ] && [ "$(cenv NOEVIA_AGENTS_FEED)" = - ]'
 setup h1; held3; check "#3200: the held table fixture carries the supervisor keys and check-env-held.sh is executable" '[ -f "$K/held-switches.txt" ] && grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
 run bash "$K/check-env-held.sh" "$A/config/.env"
 check "#3200: check-env-held.sh passes a .env without a held key" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'

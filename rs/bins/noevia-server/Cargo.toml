@@ -71,6 +71,7 @@ chat-egress = { path = "../../crates/chat-egress" }
 # NOEVIA_RUST_CHAT_PROVIDERS, off by default).
 chat-upstream = { path = "../../crates/chat-upstream" }
 # Track R8 P7a: the native preparation in shadow (chat_prepare_shadow.rs; workspace crate).
+autorouter = { path = "../../crates/autorouter" }
 chat-prepare = { path = "../../crates/chat-prepare" }
 chat-template-caps = { path = "../../crates/chat-template-caps" }
 # The model decider beside core's pick, observed only (model_decider.rs, NOEVIA_RUST_MODEL_DECIDER; workspace crate).

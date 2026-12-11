@@ -20,6 +20,5 @@ NOEVIA_RUST_SUPERVISOR_NODE
 #               NOEVIA_RUST_ADMISSION_AUTHORITY=1 is flipped (kit_switch_requires refuses it otherwise); roll AUTHORITY back before the latch.
 #   MODEL_STATE_FORGET (rs#733): #3301 CLOSED by #3380 (caa932f9: FORGET=1 no longer leaves Node's LAST_LOADED_MODEL set while Node is live).
 # NOEVIA_RUST_SUPERVISOR_NODE (above) stays held: turning Node off remains an explicitly gated step, and the table is never empty.
-# Agents S1 (agents/gate/agents-backend/PLAN.md section 5): held until its review, the QA-only live proof and the owner's yes. Release the
-# hold in the PR that approves the flip (delete this row there).
-NOEVIA_AGENTS_FEED
+# Agents S1 (NOEVIA_AGENTS_FEED): released for the owner-only run (owner order 2026-12-10): #3424 items 2-6 closed by #3711; the account list
+# (PUT /api/admin/agents allowedUsers=[owner]) is the second gate, and the item-1 live proof follows the cutover. Row deleted here.

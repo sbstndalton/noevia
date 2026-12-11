@@ -401,3 +401,16 @@ fn system_routing_section_follows_the_roles_not_the_other_spelling() {
     assert!(!system_routing_section(&cp, "b", &roles("system-routing")));
     assert!(!system_routing_section(&cp, "*", &roles("system-routing")));
 }
+
+#[test]
+fn the_loaders_models_ini_write_refuses_a_duplicate_key_the_lenient_parse_folds() {
+    let body = |text: &str| Json::Obj(vec![("text".into(), Json::Str(text.into()))]);
+    let bad = models_ini_body(&body("[a]\nmodel = x\nctx-size = 4096\nctx-size = 8192\n"));
+    assert!(bad.is_err(), "a duplicate key must not be written");
+    assert!(models_ini_body(&body("[a]\nmodel = x\nctx-size = 4096\n")).is_ok());
+    // A key whose second spelling is empty is still a duplicate.
+    assert!(models_ini_body(&body("[a]\nmodel = x\nctx-size = 4096\nctx-size =\n")).is_err());
+    // Odd header text is never echoed, however many other problems come first.
+    let out = models_ini_body(&body("x=1\ny=2\nz=3\n[odd name]\n[odd name]\n")).unwrap_err();
+    assert!(!format!("{out:?}").contains("odd name"));
+}

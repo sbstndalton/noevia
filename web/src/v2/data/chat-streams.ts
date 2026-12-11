@@ -9,7 +9,8 @@ import type { SkillPin } from '../../shared/api-contract';
 import { notifyIfAway } from '../../shared/notify';
 import { declinedNames, modelHistory } from '../../shared/applied-writes';
 import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../shared/chat-title';
-import { STOPPED_SENDER, CODE_TASK_SENDER } from '../../shared/chat-labels';
+import { STOPPED_SENDER, CODE_TASK_SENDER, statusDetail } from '../../shared/chat-labels';
+import { parseQueueEvent } from './inference-queue';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { codeTaskStartFailure, failedReply, failureCopy, isChatModelRefusal } from '../../shared/failure-copy';
 import { startFailureText } from '../lib/task-start-failure';
@@ -516,7 +517,7 @@ export async function startChatStream(opts: {
     const leftUnanswered = pageUnloading && !run.answered && !turn.uiAnswer;
     if (leftUnanswered) forgetKeptTurn(chatId);
     else dropUnanswered(chatId, run.turnId);
-    entry.messages = entry.messages.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: undefined }) : m.id === userMsg.id && m.uiAnswerPending ? { ...m, uiAnswerPending: undefined } : m));
+    entry.messages = entry.messages.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: undefined, queue: undefined }) : m.id === userMsg.id && m.uiAnswerPending ? { ...m, uiAnswerPending: undefined } : m));
     emitEntry(entry);
     // web#301: a kept turn's reply is the server's to save, finished or not; this tab saving its own copy could land
     // first and keep the server's from being appended (rs#951). The chat reads the saved copy back (use-chat).
@@ -575,8 +576,10 @@ export async function startChatStream(opts: {
         patchEntryReply(entry, replyId, { routeTarget: { route: ev.routing.route, reason: ev.routing.reason, ...(typeof ev.routing.detail === 'string' ? { detail: ev.routing.detail } : {}) }, routePending: undefined });
       }
       // Plan 2026-12-03 §2.3: the reply's own `answeredBy` may also ride on its meta event.
+      if (ev.type === 'meta' && ev.brain === 'off') patchEntryReply(entry, replyId, { warning: t('chat.cloud.brainOff') });
       if (ev.type === 'meta' && ev.answeredBy !== undefined) { const by = parseAnsweredBy(ev.answeredBy); if (by) patchEntryReply(entry, replyId, { answeredBy: by }); }
-      if (ev.type === 'status' && ev.text) patchEntryReply(entry, replyId, { processingStatus: ev.text });
+      if (ev.type === 'status' && ev.text) patchEntryReply(entry, replyId, { processingStatus: ev.text, processingStatusId: typeof ev.id === 'string' ? ev.id : undefined, processingStatusDetail: statusDetail(ev.detail) });
+      else if (ev.type === 'queue') { const queue = parseQueueEvent(ev); if (queue) patchEntryReply(entry, replyId, { queue }); }
       else if (ev.type === 'meta' && ev.model) {
         // #3505: roles whose saved model is gone answered with another model; read defensively (an older server sends none).
         const fallbacks = fallbacksFromMeta(ev);
@@ -584,13 +587,13 @@ export async function startChatStream(opts: {
       }
       else if (ev.type === 'route_pending' && typeof ev.id === 'string') patchEntryReply(entry, replyId, { routePending: { id: ev.id, flag: (typeof ev.flag === 'string' ? ev.flag : 'unavailable') as NonNullable<Message['routePending']>['flag'] } });
       else if (ev.type === 'warning' && ev.text) patchEntryReply(entry, replyId, { warning: ev.text });
-      else if (ev.type === 'reasoning' && ev.text) { reasoning += ev.text; patchEntryReply(entry, replyId, { reasoning, processingStatus: undefined }); }
+      else if (ev.type === 'reasoning' && ev.text) { reasoning += ev.text; patchEntryReply(entry, replyId, { reasoning, processingStatus: undefined, queue: undefined }); }
       else if (ev.type === 'preamble' && ev.text) {
         const at = acc.lastIndexOf(ev.text);
         if (at >= 0) acc = acc.slice(0, at) + acc.slice(at + ev.text.length);
         reasoning += (reasoning ? '\n\n' : '') + ev.text.trim();
         patchEntryReply(entry, replyId, { content: acc.trimStart(), reasoning });
-      } else if (ev.type === 'delta' && ev.text) { acc += ev.text; patchEntryReply(entry, replyId, { content: acc, processingStatus: undefined }); }
+      } else if (ev.type === 'delta' && ev.text) { acc += ev.text; patchEntryReply(entry, replyId, { content: acc, processingStatus: undefined, queue: undefined }); }
       else if (ev.type === 'tool') {
         const at = typeof ev.index === 'number' ? ev.index : tools.length;
         tools[at] = { name: ev.name || 'tool', args: ev.args || '', status: 'running' };
@@ -753,7 +756,7 @@ function stopChatStreamInternal(chatId: string): Promise<boolean> {
       if (m.uiAnswerPending) return { ...m, uiAnswerPending: undefined };
       if (m.id !== replyId) return m;
       const stopped = m.content ? { ...m, stopped: true } : { ...m, stopped: true, senderLabel: STOPPED_SENDER };
-      return settleReply({ ...stopped, processingStatus: undefined });
+      return settleReply({ ...stopped, processingStatus: undefined, queue: undefined });
     });
   }
   emitEntry(entry);

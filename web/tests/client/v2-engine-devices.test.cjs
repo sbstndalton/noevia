@@ -507,14 +507,16 @@ test('R3: no measuredAt, or one that cannot be read, shows nothing about age and
 });
 
 test('R3: the age moves on by itself and crosses into stale without a new poll', async () => {
-  const reading = FULL(); reading.measuredAt = ago(29.85);
+  // #387: the age ticks every `age` ms and each tick re-renders the whole section. At 40 ms a loaded machine never finished one render before the next tick, so React's act()
+  // queue never drained (a livelock that grew to GBs). 250 ms leaves time for a render and still crosses the 30 s line well inside the wait below; the assertions are unchanged.
+  const reading = FULL(); reading.measuredAt = ago(29.6);
   const st = world({ devices: reading });
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler }, async (d) => {
-    await live(d, st, { devices: 600_000, age: 40 });
+    await live(d, st, { devices: 600_000, age: 250 });
     await d.settle(20);
     assert.ok(dev(server_(d), 'igpu0'));
     assert.equal(d.q('[data-devices-stale]'), null, 'live at first');
-    await d.settle(400);
+    await d.waitFor(() => d.q('[data-devices-stale]'), { timeout: 8000, what: 'the age to cross into stale' });
     assert.ok(d.q('[data-devices-stale]'), 'stale a moment later, with the server asked only once');
     assert.equal(count(d), 1);
     assert.equal(fillOf(d).getAttribute('data-stale'), 'true');

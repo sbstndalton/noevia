@@ -774,6 +774,8 @@ export async function* streamChat(
     skill?: SkillPin;
     /** #223: the model choice made for this chat (`routing` 'manual' with its `model`, or 'auto'). Sent only when the chat holds one, so a server that predates it sees the body it always did. */
     routing?: 'auto' | 'manual'; model?: string;
+    /** The role row (Fast, Smart…) the model was picked through; sent only for such a pick, never for Auto or a plain model. The server turns thinking off only for a role it lists, and only when `model` is the one that role holds. */
+    role?: string;
     /** #682: this turn re-runs the last one (text-free outcome record). */
     resend?: import('./regenerate').ResendOutcome;
     /** Generative UI: this turn answers a card (B6). `message` is then the readable line; the server rebuilds the model's text from this. */
@@ -831,6 +833,8 @@ export async function* streamChat(
   boxes?: { id: string; label: string; inApp?: boolean }[];
   /** 'answered_by' (plan 2026-12-03 §2.3 step 4): who answered this reply, `{ kind, label }`. Untrusted: read with parseAnsweredBy. */
   answeredBy?: unknown;
+  /** A cloud model's reply: the server turns brain context off and says so (`brain: 'off'`). */
+  brain?: unknown;
   /** 'overflow' (§2.3 step 5): the slot or job that held the usual lane, and the label of what answered instead. Read with parseOverflow. */
   busyWith?: unknown;
   label?: unknown;

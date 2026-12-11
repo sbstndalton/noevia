@@ -29,14 +29,27 @@ pub fn selected(reader: &Reader<'_>, feature: Feature) -> Result<Option<bool>, S
 /// Delete pending/approved codes even when no grant exists. Audit failures propagate
 /// so the enclosing Writer rolls every delete and setting change back together.
 pub fn revoke_all(tx: &WriteTx<'_>, actor: Option<&str>, now: i64) -> Result<(), StoreError> {
-    let affected = tx.reader().rows(
-        "SELECT user_id,count(*) FROM device_grants GROUP BY user_id ORDER BY user_id",
+    // A real service grant (the n8n node's token: `server_auth::service::REAL_GRANT_SQL`) is not a native-client
+    // sign-in: it stays, its own check honours it whatever this switch says, and only revoking it (or disabling
+    // the account) ends it. A device-flow grant that merely names itself `service:…` has a refresh token and goes.
+    let doomed = tx.reader().rows(
+        &format!(
+            "SELECT id,user_id FROM device_grants WHERE NOT {} ORDER BY user_id",
+            server_auth::service::REAL_GRANT_SQL
+        ),
         [],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
     )?;
     tx.execute("DELETE FROM device_authorizations", [])?;
-    tx.execute("DELETE FROM device_tokens", [])?;
-    tx.execute("DELETE FROM device_grants", [])?;
+    let mut affected: Vec<(String, i64)> = Vec::new();
+    for (grant, user) in &doomed {
+        tx.execute("DELETE FROM device_tokens WHERE grant_id=?1", [grant])?;
+        tx.execute("DELETE FROM device_grants WHERE id=?1", [grant])?;
+        match affected.last_mut() {
+            Some((last, count)) if last == user => *count += 1,
+            _ => affected.push((user.clone(), 1)),
+        }
+    }
     for (user, count) in affected {
         audit(
             tx,

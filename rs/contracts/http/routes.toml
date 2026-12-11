@@ -200,6 +200,20 @@ owner = "rust"
 methods = ["POST"]
 client = false
 
+# The n8n node's service token: an administrator issues, lists and revokes it (crates/server-account
+# service_tokens.rs). No web client names these.
+[[route]]
+path = "/api/admin/service-tokens"
+owner = "rust"
+methods = ["GET", "POST"]
+client = false
+
+[[route]]
+path = "/api/admin/service-tokens/{id}"
+owner = "rust"
+methods = ["DELETE"]
+client = false
+
 [[route]]
 path = "/api/instance"
 owner = "rust"
@@ -368,6 +382,11 @@ executor = "node"
 
 [[route]]
 path = "/api/chat-framing/preferences"
+owner = "rust"
+
+# Brain v2 PR 4: the account's Brain memory switches (GET and PUT; each other method answers its own 405).
+[[route]]
+path = "/api/memory/settings"
 owner = "rust"
 
 # Chat port S4: every method of exactly this path is the front's (bins/noevia-server
@@ -723,6 +742,13 @@ methods = ["GET"]
 # model_library.rs). New path: Node has no route for it.
 [[route]]
 path = "/api/model-library"
+owner = "rust"
+methods = ["GET"]
+
+# The inference gate's queue as global counts (waiting, running, swapping, etaS, updatedAt), any signed-in
+# user (bins/noevia-server inference_queue.rs). New path: Node has no route for it.
+[[route]]
+path = "/api/inference/queue"
 owner = "rust"
 methods = ["GET"]
 

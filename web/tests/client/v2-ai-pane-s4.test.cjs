@@ -27,9 +27,10 @@ const GPU_A = { id: 'gpu0', kind: 'gpu', name: 'Synth card A', inference: true, 
 const GPU_B = { id: 'gpu1', kind: 'gpu', name: 'Synth card B', inference: false, memTotalBytes: 16 * GIB, memUsedBytes: 0.4 * GIB, utilPct: 2, powerW: null, tempC: 40 };
 const RAM = { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: 64 * GIB, memUsedBytes: 22 * GIB };
 const reduced = (d) => ({ id: d.id, kind: d.kind, name: d.name, memTotalBytes: d.memTotalBytes, memUsedBytes: d.memUsedBytes, sharesMemoryWith: null, inference: d.inference });
-const devicesAnswer = (member) => ({ measuredAt: new Date().toISOString(), machines: [
+const noMem = (g) => ({ ...g, memTotalBytes: null, memUsedBytes: null });
+const devicesAnswer = (member, gpuMemory = true) => ({ measuredAt: new Date().toISOString(), machines: [
   { machineId: 'server', name: 'Web host', kind: 'server', source: 'local', reason: null, devices: [{ id: 'igpu0', kind: 'igpu', name: 'Synth web graphics', memTotalBytes: 8 * GIB, memUsedBytes: GIB }] },
-  { machineId: 'modelhost', name: 'MODELHOST', kind: 'engine', source: 'agent', reason: null, devices: member ? [GPU_A, GPU_B, RAM].map(reduced) : [GPU_A, GPU_B, RAM] },
+  { machineId: 'modelhost', name: 'MODELHOST', kind: 'engine', source: 'agent', reason: null, devices: member ? [GPU_A, GPU_B, RAM].map(reduced) : [gpuMemory ? GPU_A : noMem(GPU_A), gpuMemory ? GPU_B : noMem(GPU_B), RAM] },
 ] });
 const BUDGET = { budgetGib: 24, source: 'deployment', defaultGib: 24, minGib: 4, maxGib: 96, auto: { gib: 71.8, vramGib: 31.8, ramTotalGib: 61.5, reserveGib: 8, otherServicesGib: 10.5, engineLimitGib: 40 } };
 const INSTALLED = [
@@ -38,7 +39,7 @@ const INSTALLED = [
   { name: 'synth-cold-8b', sizeGB: 5, loaded: false, labels: [], maxContext: 8192, suggested: false },
 ];
 
-function fixture({ role = 'admin', engineView = true, devices = 'full', budget = BUDGET } = {}) {
+function fixture({ role = 'admin', engineView = true, devices = 'full', budget = BUDGET, gpuMemory = true } = {}) {
   const member = role !== 'admin';
   const providers = [
     { id: 'p-engine', label: 'Primary engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
@@ -53,7 +54,7 @@ function fixture({ role = 'admin', engineView = true, devices = 'full', budget =
     if (p === '/api/models/machines') return member ? json({ error: 'Administrator access is required.' }, 403) : MACHINES;
     if (p === '/api/models/installed') return INSTALLED;
     if (p === '/api/models/inference-budget') return member ? json({ error: 'Administrator access is required.' }, 403) : budget;
-    if (p === '/api/engine/devices' && engineView) return devices === 'missing' ? undefined : devicesAnswer(member);
+    if (p === '/api/engine/devices' && engineView) return devices === 'missing' ? undefined : devicesAnswer(member, gpuMemory);
     return undefined;
   };
 }
@@ -126,6 +127,18 @@ test('admin: the engine Status block names MODELHOST and shows each card (bar, p
     assert.equal(textOf(block.querySelector('[data-engine-part="loaded"] ul')), 'synth-chat-26b', 'only models holding their weights now');
     assert.equal(textOf(block.querySelector('[data-engine-budget]')), 'Memory for models: 71.8 GiB (VRAM 31.8 GiB + RAM 40 GiB)');
     assert.doesNotMatch(textOf(block), /—|This machine|This server|Web host|Synth web graphics|10\.250/, 'no dash, no web host readings, no address');
+  });
+});
+
+test('admin: a card whose driver never reports memory says so (with its temperature), not "Not measured yet"', async () => {
+  await withDom(server, { role: 'admin', hash: '#/ai', handler: fixture({ gpuMemory: false }) }, async (d) => {
+    await open(d);
+    assert.equal(await health(d), true);
+    const a = d.q('[data-engine-health] [data-engine-gpu="gpu0"]');
+    assert.equal(textOf(a.querySelector('[data-mem-not-reported]')), 'Not reported by this card\u2019s driver');
+    assert.equal(a.querySelector('[data-not-measured]') !== null, false, 'no "Not measured yet" on a card that is being read');
+    assert.match(textOf(a.querySelector('[data-gauge="temp"]')), /Temperature 58 \u00b0C/);
+    assert.match(textOf(a.querySelector('[data-gauge="power"]')), /Power 41 W/);
   });
 });
 

@@ -353,7 +353,7 @@ async fn a_failed_stop_leaves_the_hold() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-async fn a_stop_answered_before_the_generation_stops_still_releases_the_hold() {
+async fn a_stop_answered_before_the_generation_stops_releases_the_hold_once_it_has() {
     // The router accepts the stop at once and cancels afterwards: a switch right after may cut
     // the last moments of the stopped generation, which is accepted.
     let (router, gate) = setup(

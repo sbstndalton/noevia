@@ -98,6 +98,12 @@ pub struct Gate {
     client: reqwest::Client,
     base: String,
     token: Option<String>,
+    /// `INFERENCE_GATE_USER_TOKEN` and `INFERENCE_GATE_AGENT_TOKEN`: the secrets the gate wants
+    /// beside a `user` or an `agent` class. A lane is sent only with its own secret.
+    user_token: Option<String>,
+    agent_token: Option<String>,
+    /// The engine key, sent as the bearer on gateway chat calls (never logged).
+    api_key: Option<String>,
     absent_at: Mutex<Option<Instant>>,
 }
 
@@ -106,6 +112,8 @@ impl std::fmt::Debug for Gate {
         f.debug_struct("Gate")
             .field("base", &self.base)
             .field("admin", &self.token.is_some())
+            .field("user_token", &self.user_token.is_some())
+            .field("agent_token", &self.agent_token.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -142,8 +150,143 @@ impl Gate {
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned),
+            user_token: None,
+            agent_token: None,
+            api_key: None,
             absent_at: Mutex::new(None),
         })
+    }
+
+    /// The gate's lane secrets (`INFERENCE_GATE_USER_TOKEN`, `INFERENCE_GATE_AGENT_TOKEN`), each
+    /// sent only beside its own lane. Blank is none. Never logged or shown.
+    #[must_use]
+    pub fn with_lane_tokens(mut self, user: Option<&str>, agent: Option<&str>) -> Self {
+        let clean = |t: Option<&str>| {
+            t.map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+        };
+        self.user_token = clean(user);
+        self.agent_token = clean(agent);
+        self
+    }
+
+    /// Whether the agent lane's own secret is set (a gateway request never goes out without it).
+    pub fn has_agent_token(&self) -> bool {
+        self.agent_token.is_some()
+    }
+
+    /// The engine key sent as the bearer of [`Gate::chat_completions`]. Blank is none.
+    #[must_use]
+    pub fn with_api_key(mut self, key: Option<&str>) -> Self {
+        self.api_key = key
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_owned);
+        self
+    }
+
+    /// One `POST /v1/chat/completions` through the gate on the AGENT lane (the lane of work for a caller outside
+    /// the app: it yields to a person waiting; it never takes the user lane), with its own ticket. There is no
+    /// overall timeout: the reply may wait in the queue or for a swap, and a caller that drops this future leaves
+    /// the queue. Returns the response when its headers arrive.
+    pub async fn chat_completions(
+        &self,
+        body: Vec<u8>,
+        ticket: &str,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let mut req = self
+            .client
+            .post(format!("{}/v1/chat/completions", self.base))
+            .header(CONTENT_TYPE, "application/json")
+            .header(CLIENT_HEADER, "front")
+            .header("x-noevia-class", "agent");
+        if let Ok(t) = HeaderValue::from_str(ticket) {
+            req = req.header("x-noevia-ticket", t);
+        }
+        if let Some(mut t) = self
+            .agent_token
+            .as_deref()
+            .and_then(|t| HeaderValue::from_str(t).ok())
+        {
+            t.set_sensitive(true);
+            req = req.header("x-noevia-class-token", t);
+        }
+        if let Some(mut k) = self
+            .api_key
+            .as_deref()
+            .and_then(|k| HeaderValue::from_str(&format!("Bearer {k}")).ok())
+        {
+            k.set_sensitive(true);
+            req = req.header(reqwest::header::AUTHORIZATION, k);
+        }
+        req.body(body).send().await
+    }
+
+    /// The class headers of the request being made in this task, if it set a lane
+    /// (`inference_queue::QUEUED`): class, ticket and, when one is configured, the class secret.
+    fn queue_headers(&self) -> Vec<(&'static str, HeaderValue)> {
+        let Ok(queued) = crate::inference_queue::QUEUED.try_with(Clone::clone) else {
+            return Vec::new();
+        };
+        let mut out = vec![(
+            "x-noevia-class",
+            HeaderValue::from_static(queued.lane.as_str()),
+        )];
+        let secret = match queued.lane {
+            crate::inference_queue::Lane::User => self.user_token.as_deref(),
+            crate::inference_queue::Lane::Agent => self.agent_token.as_deref(),
+            crate::inference_queue::Lane::Background => None,
+        };
+        if let Some(token) = secret.and_then(|t| HeaderValue::from_str(t).ok()) {
+            let mut token = token;
+            token.set_sensitive(true);
+            out.push(("x-noevia-class-token", token));
+        }
+        if let Ok(ticket) = HeaderValue::from_str(&queued.ticket) {
+            out.push(("x-noevia-ticket", ticket));
+        }
+        out
+    }
+
+    /// One read of a gate route that answers JSON: the body of a 200, `None` for anything else (no
+    /// such route, an error, no answer, an oversized or non-JSON body).
+    async fn read_json(&self, path_and_query: &str) -> Option<Value> {
+        let mut request = self
+            .client
+            .get(format!("{}{path_and_query}", self.base))
+            .header(CLIENT_HEADER, "front")
+            .timeout(CALL_TIMEOUT);
+        // The queue routes want the gate's service token.
+        if let Some((name, value)) = self.admin_header() {
+            request = request.header(name, value);
+        }
+        let mut res = request.send().await.ok()?;
+        if res.status().as_u16() != 200 {
+            return None;
+        }
+        let bytes = read_capped(&mut res, 16 * 1024).await?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// `GET /internal/queue?ticket=<id>`: where one waiting request stands. `None`: the gate has no
+    /// such route, does not know the ticket (it runs or is done) or does not answer.
+    pub async fn queue_ticket(&self, ticket: &str) -> Option<Value> {
+        let ok = !ticket.is_empty()
+            && ticket.len() <= 64
+            && ticket
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !ok {
+            return None;
+        }
+        self.read_json(&format!("/internal/queue?ticket={ticket}"))
+            .await
+    }
+
+    /// `GET /internal/queue`: the gate's counts for every lane. `None`: no such route or no answer.
+    pub async fn queue_global(&self) -> Option<Value> {
+        self.read_json("/internal/queue").await
     }
 
     /// Whether this process can ask for holds at all (an admin token is set).
@@ -410,11 +553,15 @@ impl Gate {
     /// address (404 without a refusal), so the work runs without a lease. Dropping this future leaves the queue (the
     /// stream is closed), which is how a client that goes away starts no switch.
     pub async fn lease(self: &Arc<Self>, model: &str) -> Result<Option<Lease>, LeaseRefusal> {
-        let mut res = self
+        let mut asking = self
             .client
             .post(format!("{}/gate/v1/leases", self.base))
             .header(CONTENT_TYPE, "application/json")
-            .header(CLIENT_HEADER, "front")
+            .header(CLIENT_HEADER, "front");
+        for (name, value) in self.queue_headers() {
+            asking = asking.header(name, value);
+        }
+        let mut res = asking
             .timeout(LEASE_WAIT)
             .body(serde_json::json!({ "model": model, "holder": "front" }).to_string())
             .send()
@@ -2343,4 +2490,166 @@ mod tests {
         assert_eq!(load_refusal_at(&base).await, LoadDecision::Unavailable);
     }
     // NO_GATE_404_TESTS_END
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod queue_tests {
+    use super::*;
+
+    type Seen = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+    use crate::inference_queue::{Lane, Queued, QUEUED};
+    use axum::{
+        body::Body,
+        http::{Request, Response},
+    };
+
+    /// A gate that records the headers of the lease request and answers the queue routes.
+    async fn fake_gate(queue_status: u16) -> (String, Seen) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let shared = Arc::clone(&seen);
+        let app = axum::Router::new().fallback(move |r: Request<Body>| {
+            let seen = Arc::clone(&shared);
+            async move {
+                let path = r.uri().path().to_owned();
+                if path == "/gate/v1/leases" {
+                    let headers = r
+                        .headers()
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
+                        .collect();
+                    seen.lock().unwrap().push(headers);
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(
+                            "event: granted\ndata: {\"lease\":\"0123456789abcdef0123456789abcdef\",\"model\":\"model-a\"}\n\n",
+                        ))
+                        .unwrap();
+                }
+                if path == "/internal/queue" && queue_status == 200 {
+                    let body = if r.uri().query() == Some("ticket=t-1") {
+                        r#"{"state":"queued","position":2,"etaS":9,"lane":"user","updatedAt":1}"#
+                    } else {
+                        r#"{"waiting":3,"userWaiting":1,"running":1,"swapping":false,"etaS":null,"updatedAt":5}"#
+                    };
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap();
+                }
+                Response::builder().status(404).body(Body::empty()).unwrap()
+            }
+        });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (base, seen)
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[tokio::test]
+    async fn a_lease_request_names_its_class_and_ticket_and_carries_its_lanes_secret() {
+        let (base, seen) = fake_gate(200).await;
+        let gate = Arc::new(
+            Gate::new(&base, None)
+                .unwrap()
+                .with_lane_tokens(Some("  synthetic-secret "), Some("agent-secret")),
+        );
+        let queued = Queued {
+            lane: Lane::User,
+            ticket: "t-1".into(),
+        };
+        let lease = QUEUED
+            .scope(queued, gate.lease("model-a"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lease.model(), Some("model-a"));
+        let seen = seen.lock().unwrap();
+        let h = &seen[0];
+        assert_eq!(header(h, "x-noevia-class"), Some("user"));
+        assert_eq!(header(h, "x-noevia-ticket"), Some("t-1"));
+        assert_eq!(header(h, "x-noevia-class-token"), Some("synthetic-secret"));
+    }
+
+    #[tokio::test]
+    async fn an_agent_lease_request_carries_the_agent_secret_never_the_user_one() {
+        let (base, seen) = fake_gate(200).await;
+        let gate = Arc::new(
+            Gate::new(&base, None)
+                .unwrap()
+                .with_lane_tokens(Some("user-secret"), Some("agent-secret")),
+        );
+        let queued = Queued {
+            lane: Lane::Agent,
+            ticket: "t-3".into(),
+        };
+        let _ = QUEUED.scope(queued, gate.lease("model-a")).await;
+        let seen = seen.lock().unwrap();
+        assert_eq!(header(&seen[0], "x-noevia-class"), Some("agent"));
+        assert_eq!(
+            header(&seen[0], "x-noevia-class-token"),
+            Some("agent-secret")
+        );
+    }
+
+    #[tokio::test]
+    async fn work_that_names_no_lane_sends_no_class() {
+        let (base, seen) = fake_gate(200).await;
+        let gate = Arc::new(
+            Gate::new(&base, None)
+                .unwrap()
+                .with_lane_tokens(Some("s"), Some("a")),
+        );
+        let _ = gate.lease("model-a").await.unwrap().unwrap();
+        let seen = seen.lock().unwrap();
+        for name in ["x-noevia-class", "x-noevia-class-token", "x-noevia-ticket"] {
+            assert_eq!(header(&seen[0], name), None, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_secret_is_sent_when_none_is_configured() {
+        let (base, seen) = fake_gate(200).await;
+        let gate = Arc::new(Gate::new(&base, None).unwrap());
+        let queued = Queued {
+            lane: Lane::Agent,
+            ticket: "t-2".into(),
+        };
+        let _ = QUEUED.scope(queued, gate.lease("model-a")).await;
+        let seen = seen.lock().unwrap();
+        assert_eq!(header(&seen[0], "x-noevia-class"), Some("agent"));
+        assert_eq!(header(&seen[0], "x-noevia-class-token"), None);
+    }
+
+    #[tokio::test]
+    async fn the_queue_reads_answer_json_or_nothing() {
+        let (base, _seen) = fake_gate(200).await;
+        let gate = Gate::new(&base, None).unwrap();
+        let t = gate.queue_ticket("t-1").await.unwrap();
+        assert_eq!(t["position"], 2);
+        let g = gate.queue_global().await.unwrap();
+        assert_eq!(g["waiting"], 3);
+        // An invalid ticket is never sent.
+        assert!(gate.queue_ticket("bad ticket").await.is_none());
+        assert!(gate.queue_ticket("").await.is_none());
+        // No such route (404): silently nothing.
+        let (base, _seen) = fake_gate(404).await;
+        let gate = Gate::new(&base, None).unwrap();
+        assert!(gate.queue_ticket("t-1").await.is_none());
+        assert!(gate.queue_global().await.is_none());
+        // Nobody there: nothing, not an error.
+        let gate = Gate::new("http://127.0.0.1:1", None).unwrap();
+        assert!(gate.queue_global().await.is_none());
+    }
 }

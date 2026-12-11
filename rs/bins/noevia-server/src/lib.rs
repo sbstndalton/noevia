@@ -12,6 +12,7 @@ pub mod approval_registry;
 pub mod approval_revocation;
 pub mod auto_roles_routes;
 pub mod autoengine_tune;
+pub mod autorouter_shadow;
 pub mod autotune_cancel_routes;
 pub mod autotune_clear_routes;
 pub mod autotune_queue_routes;
@@ -25,6 +26,9 @@ pub mod browser_routes;
 pub mod calibration_cancel_routes;
 pub mod calibration_routes;
 pub mod chat_activity;
+pub mod gateway;
+pub mod gateway_chat;
+pub mod gateway_embed;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
 pub mod bearer;
 pub mod chat_admission;
@@ -94,6 +98,7 @@ pub mod idle_unload_read;
 pub mod inapp_writes;
 pub mod inference_budget;
 pub mod inference_machines;
+pub mod inference_queue;
 pub mod js_pow;
 pub mod kiwix_tools;
 pub mod legacy_proxy;
@@ -132,9 +137,9 @@ pub mod model_assignments_native;
 pub mod model_decider;
 pub mod model_downloads_native;
 pub mod model_downloads_read;
-pub mod model_library;
 pub mod model_facts_native;
 pub(crate) mod model_files_fit;
+pub mod model_library;
 pub mod workspace_proxy;
 /// Seams for the integration tests of noevia#3551 only.
 #[doc(hidden)]
@@ -710,6 +715,7 @@ pub const FEATURES: &[&str] = &[
     "rust-inference-machines",
     "rust-model-downloads-read",
     "rust-model-library",
+    "rust-inference-queue",
     "rust-autotune-resume",
     "rust-budget-watch-v3",
     #[cfg(feature = "rust-storage-reads")]
@@ -773,6 +779,8 @@ pub struct App {
     pub approvals: Arc<approval_registry::Registry>,
     /// In-memory AG-UI specialist runs registry (single owner).
     pub specialist_runs: Arc<specialist_runs::RunRegistry>,
+    /// The inbound gateway's rate windows and running-request counts (gateway.rs).
+    pub gateway: gateway::State,
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
     /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
@@ -1010,6 +1018,7 @@ impl App {
             code_relay: std::sync::OnceLock::new(),
             machines: Arc::new(machine_service::Service::default()),
             specialist_runs: Arc::new(specialist_runs::RunRegistry::new()),
+            gateway: gateway::State::default(),
             demand: Arc::new(snapshot::Demand::default()),
             retrieval_health: retrieval_health::State::default(),
             drive,
@@ -1119,11 +1128,106 @@ fn hidden_project_path(path: &str) -> bool {
 /// the sign-in callback that spends its one-time code). HEAD must be safe, so there it stays HEAD,
 /// a method the route does not answer, and nothing is spent. Both spellings of the path are
 /// checked, as dispatch matches both.
+/// Whether a request of this method and path makes the model work for a user (a chat turn, a Diary
+/// exchange, a framing suggestion, a Code task): a running agent steps aside while one is answered.
+fn uses_model(method: &axum::http::Method, path: &str) -> bool {
+    if method != axum::http::Method::POST {
+        return false;
+    }
+    if matches!(
+        path,
+        "/api/chat" | "/api/diary/local-exchange" | "/api/chat-framing/suggest"
+    ) {
+        return true;
+    }
+    // POST /api/projects/<id>/code, /code/approve, /code/<task>/approve, /code/<task>/cancel
+    path.strip_prefix("/api/projects/").is_some_and(|rest| {
+        let mut it = rest.split('/');
+        it.next().is_some_and(|id| !id.is_empty()) && it.next() == Some("code")
+    })
+}
+
+/// A response body that keeps an [`agents_runner::InflightGuard`] alive until the body is dropped
+/// (its end, an error, or the client going away), and otherwise is the body: frames (trailers
+/// included), size hint and end-of-stream are the inner body's.
+struct Guarded {
+    inner: Body,
+    _guard: agents_runner::InflightGuard,
+}
+
+impl http_body::Body for Guarded {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// `handle`, with Agents S1's step-aside around it: a model-using request counts as in flight until
+/// its response body ends (a long chat stream included), not only while it arrives. A refused
+/// request (status 400 or more) does not start the quiet window.
 async fn handle(
+    State(app): State<Arc<App>>,
+    ConnectInfo(conn): ConnectInfo<serve::Conn>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let guard = app.agents.as_ref().and_then(|agents| {
+        let whatwg = identity::whatwg_pathname_of(req.uri());
+        let path = whatwg.as_deref().unwrap_or_else(|| req.uri().path());
+        uses_model(req.method(), path).then(|| agents.interactive_guard())
+    });
+    let res = handle_request(State(app), ConnectInfo(conn), req).await;
+    match guard {
+        None => res,
+        Some(mut guard) => {
+            guard.set_quiet(res.status().as_u16() < 400);
+            let (parts, body) = res.into_parts();
+            Response::from_parts(
+                parts,
+                Body::new(Guarded {
+                    inner: body,
+                    _guard: guard,
+                }),
+            )
+        }
+    }
+}
+
+async fn handle_request(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
     mut req: Request<Body>,
 ) -> Response<Body> {
+    // A service token (the n8n node's) reaches only its three operations; first of all, so that HEAD
+    // below is still HEAD here, and so no route (the front's, Node's, a workspace) is ever reached.
+    // (The request's body is not `Sync`: only owned parts of it cross the await.)
+    // The inbound gateway (`NOEVIA_GATEWAY=1`) does its own bearer check, in `answer` after the code-network
+    // guard, so the service-scope gate (which would 403 a token outside its three operations) skips it.
+    if !gateway::owns(&app, req.uri().path()) {
+        match identity::service_scope_pre(&req) {
+            identity::Pre::Pass => {}
+            identity::Pre::Deny => return identity::forbidden(),
+            identity::Pre::Check(creds, path, method) => {
+                if let Some(refused) =
+                    identity::service_scope_check(&app, creds, path, method).await
+                {
+                    return refused;
+                }
+            }
+        }
+    }
     if req.method() == Method::HEAD
         && routes::head_is_get(req.uri().path())
         && identity::whatwg_pathname_of(req.uri())
@@ -1146,6 +1250,30 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         if refused {
             return app.code_net.deny();
         }
+    }
+    // The inbound OpenAI-compatible gateway, after the code-network guard above. It takes the request's
+    // owned parts only: the body is not `Sync` and must not cross an await.
+    if gateway::owns(&app, req.uri().path()) {
+        let (method, path, bearer) = (
+            req.method().clone(),
+            req.uri().path().to_owned(),
+            gateway::bearer_of(&req),
+        );
+        // The key and the rate come first, so a body is read only for a caller let in.
+        let info = match gateway::admit(&app, bearer).await {
+            Ok(info) => info,
+            Err(res) => return *res,
+        };
+        let body = if gateway::wants_body(&method, &path) {
+            match axum::body::to_bytes(req.into_body(), gateway_chat::MAX_BODY).await {
+                Ok(b) => b,
+                Err(_) => return gateway::too_large(),
+            }
+        } else {
+            drop(req);
+            bytes::Bytes::new()
+        };
+        return gateway::serve(&app, &info, method, path, body).await;
     }
     // Embedded workspaces (`/app/n8n/`, owner only): answered whole by workspace_proxy.rs when the
     // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
@@ -1174,18 +1302,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     // Node routes on the WHATWG pathname (`new URL(req.url, base)`): a Rust-owned switched route
     // is matched on it too, so "/api/x/../auth/session" is the same route as "/api/auth/session".
     let whatwg = identity::whatwg_pathname_of(req.uri());
-    // Agents S1 (NOEVIA_AGENTS_FEED=1 only): a chat turn or Diary exchange arriving makes a running
-    // agent step aside (agents_runner.rs). Off, `app.agents` is None and nothing is recorded.
-    if let Some(agents) = app.agents.as_ref() {
-        if req.method() == axum::http::Method::POST
-            && matches!(
-                whatwg.as_deref().unwrap_or(&path),
-                "/api/chat" | "/api/diary/local-exchange"
-            )
-        {
-            agents.note_interactive(identity::now_ms());
-        }
-    }
     if let Some(w) = whatwg.as_deref().filter(|w| *w != path) {
         let on_whatwg = routes::dispatch_under(req.method().as_str(), w, switches);
         if matches!(
@@ -1887,5 +2003,36 @@ mod feature_literal_compatibility_tests {
         assert!(
             super::FEATURES.contains(&server_projects::research_jobs::RESEARCH_JOBS_STORE_MARKER)
         );
+    }
+}
+
+#[cfg(test)]
+mod uses_model_tests {
+    use super::uses_model;
+    use axum::http::Method;
+
+    #[test]
+    fn the_model_using_posts_are_named_and_nothing_else() {
+        for p in [
+            "/api/chat",
+            "/api/diary/local-exchange",
+            "/api/chat-framing/suggest",
+            "/api/projects/p1/code",
+            "/api/projects/p1/code/approve",
+            "/api/projects/p1/code/0123abcd/cancel",
+        ] {
+            assert!(uses_model(&Method::POST, p), "{p}");
+            assert!(!uses_model(&Method::GET, p), "GET {p}");
+        }
+        for p in [
+            "/api/chats/search",
+            "/api/projects//code",
+            "/api/projects/p1/codes",
+            "/api/projects/p1/files",
+            "/api/agents/runs",
+            "/api/chat-framing/preferences",
+        ] {
+            assert!(!uses_model(&Method::POST, p), "{p}");
+        }
     }
 }

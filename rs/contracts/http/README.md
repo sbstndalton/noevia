@@ -523,6 +523,11 @@ removing it, and a browser keeps a permanent redirect). A file of the build stil
 `/manifest.webmanifest` are unchanged, and `/api/*`, `/dav*`, `/remote.php`, `/.well-known` and every other row are never
 redirected. A build without `ui-v2.html` behaves as with the switch off. `GET /version.json` is no-store in both states.
 
+The download's body is crates/server-export `markdown::render_as_node`: an ignored chat or message field of
+any depth does not refuse it, and `updatedAt` is `new Date(x).toISOString()` for every value Node takes
+(extended years, date-only and legacy strings; see the crate README). The workspace export keeps its own
+stricter admission.
+
 ### Agents S1 (`NOEVIA_AGENTS_FEED`, off by default and held in the release kit)
 
 `/api/agents/{feed,feed/{id}/read,feed/{id}/dismiss,summary,runs,runs/{id},runs/{id}/cancel,runs/{id}/archive,settings,stop,audit}`
@@ -533,10 +538,28 @@ off, they are proxied like any unlisted path, so routes.toml lists them as Node'
 then 404 for an account the administrator has not allowed and for another account's ids; `/api/admin/agents*` is for
 administrators only. Request and response examples: agents/gate/agents-s1/EVIDENCE.md (planning root).
 
-The download's body is crates/server-export `markdown::render_as_node`: an ignored chat or message field of
-any depth does not refuse it, and `updatedAt` is `new Date(x).toISOString()` for every value Node takes
-(extended years, date-only and legacy strings; see the crate README). The workspace export keeps its own
-stricter admission.
+How the owner turns it on (nothing else is needed, and nothing is on for anyone by default):
+
+1. Set `NOEVIA_AGENTS_FEED=1` in the front's environment and restart it (the release kit holds the switch: `switch.sh`
+   refuses it until the owner's PB step releases it). The front needs `UI_DATA_DIR` and, for the brief to write, the
+   model router (`MODEL_MANAGER_KIND=llamacpp`); without a router the run waits for a model and fails `no-model`.
+2. As an administrator, `PUT /api/admin/agents` with `{"enabled": true, "allowedUsers": ["<account id>"]}` (up to 64 ids).
+   Everyone else keeps getting 404 on every agents path. `GET /api/admin/agents` shows the state.
+3. The account then runs `POST /api/agents/runs {"kind":"brief"}` (the "Run brief now" button).
+4. Rollback: `POST /api/admin/agents/stop` (cancels every run and turns agents off, kept until an administrator sets
+   `enabled` true again), or `PUT /api/admin/agents {"enabled": false}`, or unset the switch and restart.
+
+Runner rules (agents_runner.rs): the brief uses only the chat model the engine already has loaded and never loads one; with
+none loaded it asks the router's model list with a backoff (200 ms doubling to 30 s), posts one notice after 3 minutes and
+fails `no-model` after 10 minutes, and a run that only waits for a model does not hold the one run slot (a new run ends it,
+`superseded`). It steps aside for every model use of this front: a chat turn, Diary exchange, framing suggestion or Code task
+counts as in flight until its response ends (a long stream included) and for 60 s after. Before every step the account must
+still be allowed and not paused. The runner lock (`UI_DATA_DIR/agents-runner.lock`) is taken before a run exists and held until
+it ends; a front that starts while another front's run is live does not run the restart recovery, so it never marks that run
+interrupted, and a brief is posted in the same transaction that ends the run, so an interrupted run posts none.
+Rolling cutover: the run lock and a second `agents-handoff.lock` (recovery and run creation) are a protocol both fronts must run.
+Agents are off in every deployed build before this one (the switch is held), so no front can have an agent run when the first build
+with this code starts; only two builds that both have it may overlap.
 
 ## M6: ChatGPT connection status (`NOEVIA_RUST_CHATGPT_STATUS`, sbstndalton/noevia#1373)
 
@@ -2096,3 +2119,13 @@ provider or storage address, and loopback and private addresses pass the address
 loopback origins (`http://127.0.0.1:…`, `http://localhost:…`) or the origin of any service meant for
 administrators only (the model loader, the inference engine's admin port, the Diary sidecar, the
 database, the host's own panels): a member could then send requests to it.
+
+## Brain memory settings (Brain v2 PR 4)
+
+`GET` and `PUT /api/memory/settings` (owner = rust, any signed-in account; other methods 405 with `Allow: GET, PUT`; the front answers `HEAD` as `GET`). The account\x27s own
+`memory-settings.json`: `master` (off), `paused` (off), `chats` (on), `projects` (on), `agents` (off), `cloudOk` (off), `diary` (off),
+`brainContextChars` (12000; whole number 0 to 200000, 0 = off) and `projectSettings.<projectId>` with `memoryOn` (on),
+`includeGlobal` (on), `learningLogs` (off). A PUT changes only the keys it names (a project's entry set to `null` is forgotten) and answers the whole record; a stored value of the wrong type makes the whole file unreadable; a bad value is a
+400 and nothing is written. A missing file is the all-off default; a file that cannot be read answers the defaults with
+`unreadable: true`, and the Brain gate treats it as a denial. It maps onto `chat_graph_writer::scope::Settings`
+(`server_account::memory_settings::gate_settings`). No other account can read or change it.

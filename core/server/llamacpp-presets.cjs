@@ -150,6 +150,8 @@ function createPresetStore(file,{writer=null,cacheRam=null,backupKeep=BACKUP_KEE
   // The web writer skips its copy; Model Loader gets the same hint (older sidecars ignore it).
   async function commit(candidate,{backup=true}={}) {
     if(read().revision!==candidate.baseRevision)throw error(409,'Presets changed while applying. Reload before retrying.');
+    // A duplicate section or key, a malformed line: refused before any backup or write (same rules as the Rust guard).
+    require('./models-ini-guard.cjs').assertSound(candidate.text);
     // Single-writer mode: the sidecar does the revision check, backup and atomic rename.
     if(writer){await writer.write({baseRevision:candidate.baseRevision,text:candidate.text,...(backup===false?{backup:false}:{})});return;}
     // Web writer on a read-only mount: an explicit 503 before the backup, not a raw EROFS (#269).

@@ -161,6 +161,7 @@ pub(crate) fn refusal(why: server_auth::identity::Refusal) -> Outcome {
             ]),
         )
         .into(),
+        Refusal::ServiceScope => Reply::error(403, "forbidden").into(),
     }
 }
 

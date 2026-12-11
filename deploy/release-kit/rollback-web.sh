@@ -5,7 +5,9 @@
 # key (current.key) or the issuer state.
 #
 # .env (#2633): only the keys the release changed (RELEASE_KEYS in kit.conf, default COWORK_VERSION) go back to their
-# pre-cutover values from <backup-dir>/.env (= .env.bak.before-<RELEASE_ID>). Every other difference from that backup (a
+# pre-cutover values from the pre-cutover .env: <backup-dir>/.env in a backup made before noevia#3586, else (#3586:
+# the backup holds no .env, only env.sha256 and release-keys.env) the SSD copy $A/config/.env.bak.before-<RELEASE_ID>,
+# used only when it hashes to env.sha256 and holds the release-keys.env values. Both formats are read for good. Every other difference from that backup (a
 # switch flipped or a Diary key set after the cutover) is KEPT and its key name printed, never a value. With no other
 # difference the result is byte-identical to the backup (asserted).
 # Switches (#2638, #2639): every web switch (web-switches.txt) still set after that must be one the target release can
@@ -19,6 +21,8 @@
 # .env does not name the release. Resumable: once the files are committed it records that in FLIPS_DIR; if anything
 # after that fails (the recreate, a check, a dropped session: HUP is ignored and the run is logged in FLIPS_DIR), the
 # same command run again finds the committed files unchanged and finishes the recreate and the checks.
+# #3586: the pre-rollback copies of the live .env and override go to $A/config/ on the SSD (0600), never into the backup
+# folder (it holds only ciphertext and name/hash records); a resume still finds one an older run left in the backup.
 # Every time it prints comes from the clock.
 # #3081/#3085: with KIT_CUTOVER_PID, accepts the parent cutover.sh's held shared lock on its fd 7 without inheriting
 # lock fds (fds 7/8 must be closed) and allows exactly that one cutover.sh to run. Every runtime call is bounded by
@@ -81,16 +85,31 @@ trap 'XRC=$?; after_commit $XRC; [ -z "${W:-}" ] || rm -rf "$W"; rm -f "${KIT_BO
 [ "$(kit_running cutover.sh)" = "$NCUT" ] && [ "$(kit_running cutover-diary.sh rollback-diary.sh backup-diary.sh)" = 0 ] || die release_step_running
 [ "$(_rb_bound 15 docker image inspect --format '{{.Id}}' "cowork-web:$OV")" = "$OID" ] || die old_image
 (cd "$B" && sha256sum -c --quiet SHA256SUMS) || die backup_checksums
-[ -f "$ENV.bak.before-$KID" ] || die missing_bak; cmp -s "$ENV.bak.before-$KID" "$B/.env" || die env_bak_mismatch
+[ -f "$ENV.bak.before-$KID" ] || die missing_bak
+# #3586: two backup formats. Old: <B>/.env, byte-identical to the SSD .env.bak.before-<id>. New: <B>/env.sha256 (the hash
+# of that .env) and <B>/release-keys.env (the RELEASE_KEYS values it held); the SSD copy is then the pre-cutover .env.
+if [ -f "$B/.env" ]; then
+  BFMT=env_copy; BENV=$B/.env; cmp -s "$ENV.bak.before-$KID" "$B/.env" || die env_bak_mismatch
+elif [ -f "$B/env.sha256" ] && [ -f "$B/release-keys.env" ]; then
+  BFMT=env_hash; BENV=$ENV.bak.before-$KID
+  [ "$(sha256sum <"$BENV" | cut -c1-64)" = "$(cut -c1-64 "$B/env.sha256")" ] || die env_bak_mismatch
+  while IFS= read -r l || [ -n "$l" ]; do
+    [[ "$l" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || die release_keys_unreadable
+    [ "$(env_get "$BENV" "${BASH_REMATCH[1]}")" = "${BASH_REMATCH[2]}" ] || die "release_keys_mismatch:${BASH_REMATCH[1]}"
+  done <"$B/release-keys.env"
+else die backup_has_no_env_record; fi
+echo "backup_format=$BFMT"
+PRE=$A/config/.env.pre-rollback-$KID; PREO=$A/config/override.pre-rollback-$KID.yml
 for f in ${PFILES//,/ }; do [[ "$f" =~ ^[A-Za-z0-9_.-]+$ ]] && [ -f "$PF.bak.before-$KID/$f" ] || die "missing_pf_bak:$f"; done
 # A run that committed its files and then stopped: the same command resumes when the files are still the committed ones.
 RESUME=0
 if [ -f "$MARK" ] && [ "$(env_get "$ENV" COWORK_VERSION)" = "$OV" ]; then
-  [ "$(sed -n 1p "$MARK")" = "$(kit_digest "$ENV")" ] || die "committed_env_changed_since_the_interrupted_run (compare with $B/.env.pre-rollback by hand; after a recovery by hand delete $MARK*)"
+  [ "$(sed -n 1p "$MARK")" = "$(kit_digest "$ENV")" ] || die "committed_env_changed_since_the_interrupted_run (compare with $PRE (or $B/.env.pre-rollback from an older run) by hand; after a recovery by hand delete $MARK*)"
   if [ "$(sed -n 2p "$MARK")" != "$(kit_digest "$OVR")" ]; then
     # Interrupted between the two moves: the override is still the pre-rollback one; its move is finished below.
-    cmp -s "$OVR" "$B/override.pre-rollback.yml" && [ -f "$MARK.ovr" ] && [ "$(kit_digest "$MARK.ovr")" = "$(sed -n 2p "$MARK")" ] \
-      || die "committed_override_changed_since_the_interrupted_run (compare with $B/override.pre-rollback.yml by hand)"
+    po=$PREO; [ -f "$po" ] || po=$B/override.pre-rollback.yml
+    cmp -s "$OVR" "$po" && [ -f "$MARK.ovr" ] && [ "$(kit_digest "$MARK.ovr")" = "$(sed -n 2p "$MARK")" ] \
+      || die "committed_override_changed_since_the_interrupted_run (compare with $po by hand)"
     RESUME=2
   else RESUME=1; fi
   if [ "${DRY:-0}" = 1 ]; then echo "DRY: would resume the rollback committed earlier ($MARK): $([ $RESUME = 2 ] && echo "finish the override edit, ")preflight files, current, recreate and checks; nothing changed $(kit_now)"; exit 0; fi
@@ -104,10 +123,10 @@ if [ $RESUME = 0 ]; then
 # ---- the new .env: the live one with the release keys put back ----
 W=$(mktemp -d)
 cp "$ENV" "$W/env"
-for k in ${RKEYS//,/ }; do [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] || die release_key_unreadable; env_put "$W/env" "$k" "$(env_get "$B/.env" "$k")" >"$W/env.n"; mv "$W/env.n" "$W/env"; done
-later=$(env_keys_differing "$B/.env" "$W/env" | tr '\n' ' ')
+for k in ${RKEYS//,/ }; do [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] || die release_key_unreadable; env_put "$W/env" "$k" "$(env_get "$BENV" "$k")" >"$W/env.n"; mv "$W/env.n" "$W/env"; done
+later=$(env_keys_differing "$BENV" "$W/env" | tr '\n' ' ')
 [ -z "$later" ] || echo "rollback_env_keeps_later_changes=[$later] (set or changed after the cutover; kept as live)"
-[ -n "$later" ] || cmp -s "$W/env" "$B/.env" || die env_differs_from_backup
+[ -n "$later" ] || cmp -s "$W/env" "$BENV" || die env_differs_from_backup
 
 # ---- switches the target cannot run ----
 # The side(s) web-switches.txt names read the key in the target's code lines, and its switch-code.txt rows hold (lib.sh).
@@ -123,7 +142,7 @@ while read -r k _ side _ || [ -n "$k" ]; do
   # noevia#3173: a key the pre-cutover .env already held with this value ran on the target before the cutover; putting the
   # pre-cutover state back cannot make it unsupported (the live 4097695 web ran NOEVIA_RUST_USAGE_WRITES=1).
   kit_reads "$TT" "$k" "${side:-}" && kit_row_holds "$TT" "$HERE/switch-code.txt" "$k" && continue
-  if [ "$(env_get "$B/.env" "$k")" = "$v" ]; then pre="$pre$k "; continue; fi
+  if [ "$(env_get "$BENV" "$k")" = "$v" ]; then pre="$pre$k "; continue; fi
   unsup="$unsup$k "
   if [ $DROP = 1 ]; then env_put "$W/env" "$k" - >"$W/env.n"; mv "$W/env.n" "$W/env"; ovr_drop "$W/ovr" web "$k" >"$W/ovr.n"; mv "$W/ovr.n" "$W/ovr"; fi
 done <"$HERE/web-switches.txt"
@@ -151,7 +170,7 @@ kit_quiet "$PROJ" web "$qs" 180 || die forward_not_quiescent
 
 # ---- commit (the marker first, with the bytes about to be written, so an interrupted run can be resumed) ----
 ego=$(eg_obs) || die egress_inspect_failed_before_commit
-cp -p "$ENV" "$B/.env.pre-rollback"; cp -p "$OVR" "$B/override.pre-rollback.yml"
+cp -p "$ENV" "$PRE"; cp -p "$OVR" "$PREO"; chmod 0600 "$PRE" "$PREO"
 printf '%s\n' "$ego" >"$MARK.egress"
 printf '%s\n' "$later" >"$MARK.later"; [ $DROP = 1 ] && printf '%s\n' "$unsup" >"$MARK.dropped" || : >"$MARK.dropped"; cp "$W/ovr" "$MARK.ovr"
 { kit_digest "$W/env"; kit_digest "$W/ovr"; } >"$MARK"
