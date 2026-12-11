@@ -626,8 +626,8 @@ export const EN_GB_ACCOUNT = {
   "account.brain.agents": "Agents",
   "account.brain.agentsHint": "Let your agents use the Brain and add to it.",
   "account.brain.diary": "Diary",
-  "account.brain.diaryHint": "Let your Diary notes be used by the Brain.",
+  "account.brain.diaryHint": "Always off: Diary notes are sealed and the Brain never reads them.",
   "account.brain.cloudOk": "Cloud models",
-  "account.brain.cloudOkHint": "Cloud models never get your brain or Diary notes.",
+  "account.brain.cloudOkHint": "Always off: cloud models never get your brain or Diary notes.",
 };
 export type AccountKey = keyof typeof EN_GB_ACCOUNT;

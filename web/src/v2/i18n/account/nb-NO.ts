@@ -627,7 +627,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.brain.agents": "Agenter",
   "account.brain.agentsHint": "La agentene dine bruke Brain og legge til i det.",
   "account.brain.diary": "Dagbok",
-  "account.brain.diaryHint": "La Brain bruke dagboknotatene dine.",
+  "account.brain.diaryHint": "Alltid av: dagboknotater er forseglet, og Brain leser dem aldri.",
   "account.brain.cloudOk": "Skymodeller",
-  "account.brain.cloudOkHint": "Skymodeller får aldri Brain eller dagboknotatene dine.",
+  "account.brain.cloudOkHint": "Alltid av: skymodeller får aldri Brain eller dagboknotatene dine.",
 };

@@ -627,7 +627,7 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.brain.agents": "Agentes",
   "account.brain.agentsHint": "Deja que tus agentes usen el Brain y le añadan notas.",
   "account.brain.diary": "Diario",
-  "account.brain.diaryHint": "Deja que el Brain use las notas de tu Diario.",
+  "account.brain.diaryHint": "Siempre apagado: las notas del Diario están selladas y el Brain nunca las lee.",
   "account.brain.cloudOk": "Modelos en la nube",
-  "account.brain.cloudOkHint": "Los modelos en la nube nunca reciben tu Brain ni las notas de tu Diario.",
+  "account.brain.cloudOkHint": "Siempre apagado: los modelos en la nube nunca reciben tu Brain ni las notas de tu Diario.",
 };
