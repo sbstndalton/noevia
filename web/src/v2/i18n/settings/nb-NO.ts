@@ -248,7 +248,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.roles.errRejectedRoles": "Valgene ble ikke godtatt, så ingenting ble lagret. Sjekk disse rollene og prøv igjen: {roles}.",
   "settings.prov.hint": "Hvor svarene kan komme fra, og kontoene du er logget inn på.",
   "settings.prov.listAria": "Leverandører",
-  "settings.prov.local": "Lokal motor",
+  "settings.prov.localEngine": "Lokal motor",
   "settings.prov.localVia": "Kjører på dine egne maskiner",
   "settings.prov.localUp": "Tilgjengelig",
   "settings.prov.localDown": "Utilgjengelig",

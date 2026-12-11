@@ -248,7 +248,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.roles.errRejectedRoles": "Deze keuzes zijn niet geaccepteerd, dus er is niets opgeslagen. Controleer deze rollen en probeer het opnieuw: {roles}.",
   "settings.prov.hint": "Waar antwoorden vandaan kunnen komen en bij welke accounts je bent ingelogd.",
   "settings.prov.listAria": "Providers",
-  "settings.prov.local": "Lokale engine",
+  "settings.prov.localEngine": "Lokale engine",
   "settings.prov.localVia": "Draait op je eigen machines",
   "settings.prov.localUp": "Beschikbaar",
   "settings.prov.localDown": "Niet bereikbaar",

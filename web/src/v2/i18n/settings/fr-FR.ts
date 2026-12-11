@@ -248,7 +248,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.roles.errRejectedRoles": "Ces choix n’ont pas été acceptés, donc rien n’a été enregistré. Vérifiez ces rôles et réessayez : {roles}.",
   "settings.prov.hint": "D'où peuvent venir les réponses, et les comptes auxquels tu es connecté.",
   "settings.prov.listAria": "Fournisseurs",
-  "settings.prov.local": "Moteur local",
+  "settings.prov.localEngine": "Moteur local",
   "settings.prov.localVia": "Fonctionne sur tes propres machines",
   "settings.prov.localUp": "Disponible",
   "settings.prov.localDown": "Injoignable",

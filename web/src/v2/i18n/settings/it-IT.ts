@@ -248,7 +248,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.roles.errRejectedRoles": "Queste scelte non sono state accettate, quindi non è stato salvato nulla. Controlla questi ruoli e riprova: {roles}.",
   "settings.prov.hint": "Da dove possono arrivare le risposte e gli account a cui hai effettuato l’accesso.",
   "settings.prov.listAria": "Provider",
-  "settings.prov.local": "Motore locale",
+  "settings.prov.localEngine": "Motore locale",
   "settings.prov.localVia": "Gira sulle tue macchine",
   "settings.prov.localUp": "Disponibile",
   "settings.prov.localDown": "Non raggiungibile",

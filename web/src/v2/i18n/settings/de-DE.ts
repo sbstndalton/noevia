@@ -248,7 +248,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.roles.errRejectedRoles": "Diese Auswahl wurde nicht akzeptiert, deshalb wurde nichts gespeichert. Prüfe diese Rollen und versuche es erneut: {roles}.",
   "settings.prov.hint": "Woher Antworten kommen können und bei welchen Konten du angemeldet bist.",
   "settings.prov.listAria": "Anbieter",
-  "settings.prov.local": "Lokale Engine",
+  "settings.prov.localEngine": "Lokale Engine",
   "settings.prov.localVia": "Läuft auf deinen eigenen Rechnern",
   "settings.prov.localUp": "Verfügbar",
   "settings.prov.localDown": "Nicht erreichbar",

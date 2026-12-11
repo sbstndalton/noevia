@@ -71,7 +71,7 @@ export function ProvidersPane() {
           >
             <Server aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-muted" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium text-fg">{t('settings.prov.local')}</span>
+              <span className="block truncate text-sm font-medium text-fg">{t('settings.prov.localEngine')}</span>
               <span className="mt-1 block text-xs text-fg-muted">{localUp === null ? t('settings.prov.localVia') : localUp ? t('settings.prov.localUp') : t('settings.prov.localDown')}</span>
             </span>
           </button>
@@ -82,7 +82,7 @@ export function ProvidersPane() {
             <CliProviderDetail provider={selectedCli} onProvider={cli.update} reload={cli.reload} onGone={() => { cli.hide(); setPick('local'); }} />
           ) : (
             <div className="flex flex-col gap-3">
-              <h2 className="text-base font-medium text-fg">{t('settings.prov.local')}</h2>
+              <h2 className="text-base font-medium text-fg">{t('settings.prov.localEngine')}</h2>
               <SettingCard>
                 <SettingRow label={t('settings.prov.status')}><span className="text-sm text-fg-muted">{localUp === null ? t('settings.prov.localVia') : localUp ? t('settings.prov.localUp') : t('settings.prov.localDown')}</span></SettingRow>
                 <SettingRow label={t('settings.prov.environment')} hint={t('settings.prov.environmentHint')}>

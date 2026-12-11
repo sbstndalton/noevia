@@ -247,7 +247,7 @@ export const EN_GB_SETTINGS = {
   "settings.engine.roles.errRejectedRoles": "These choices were not accepted, so nothing was saved. Check these roles and try again: {roles}.",
   "settings.prov.hint": "Where answers can come from, and the accounts you have signed in to.",
   "settings.prov.listAria": "Providers",
-  "settings.prov.local": "Local engine",
+  "settings.prov.localEngine": "Local engine",
   "settings.prov.localVia": "Runs on your own machines",
   "settings.prov.localUp": "Available",
   "settings.prov.localDown": "Not reachable",

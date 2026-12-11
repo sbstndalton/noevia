@@ -248,7 +248,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.engine.roles.errRejectedRoles": "Valen godtogs inte, så inget sparades. Kontrollera dessa roller och försök igen: {roles}.",
   "settings.prov.hint": "Varifrån svar kan komma och vilka konton du är inloggad på.",
   "settings.prov.listAria": "Leverantörer",
-  "settings.prov.local": "Lokal motor",
+  "settings.prov.localEngine": "Lokal motor",
   "settings.prov.localVia": "Körs på dina egna maskiner",
   "settings.prov.localUp": "Tillgänglig",
   "settings.prov.localDown": "Onåbar",
