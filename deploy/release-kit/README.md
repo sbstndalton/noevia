@@ -128,7 +128,8 @@ Apply it only after the server install; give qualification and rehearsal sandbox
 - **Switch dependencies (PB23/PB24).** `lib.sh kit_switch_requires` lists pairs `<dependent> <required>` (`NOEVIA_RUST_CHAT_BRIDGES` needs
   `NOEVIA_RUST_USAGE_WRITES=1`; `CODE_ENGINE_RELAY_PORT` and `NOEVIA_RUST_CODE_RELAY_LOCAL` need `NOEVIA_RUST_CODE_RELAY=1`; `NOEVIA_RUST_ADMISSION_AUTHORITY` needs
   `NOEVIA_RUST_ADMISSION_LATCH=rust` (a third column names a required value other than `1`): flip the latch first, roll the authority back first;
-  `NOEVIA_RUST_CHAT_FENCE` needs `NOEVIA_RUST_TURN_FENCE=1`). A forward `switch.sh` refuses a flip that would leave the
+  `NOEVIA_RUST_CHAT_FENCE` needs `NOEVIA_RUST_TURN_FENCE=1`; `NOEVIA_GATEWAY` needs `MODEL_MANAGER_KIND=llamacpp` and `INFERENCE_GATE_AGENT_TOKEN`
+  set to any non-blank value (a required value of `*`: the key is proven SET, its value never read or printed), because the front refuses to start without them). A forward `switch.sh` refuses a flip that would leave the
   dependent on without the required key set to its required value (`env_dependency_missing:<dependent>><required>`, judged on the `.env` as the full single or
   paired flip leaves it), and `check-env-values.sh` refuses such a `.env` for a cutover or host check (`env_values=REFUSED dependencies=[...]`).
   Rollbacks are never blocked (a single-key rollback that leaves a dependent key set prints a `WARN remaining_dependency_gap:` line).

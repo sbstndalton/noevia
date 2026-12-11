@@ -345,6 +345,9 @@ _kit_bad_values() {
 #   NOEVIA_RUST_ADMISSION_AUTHORITY (rs#732, #3295) decides admission on the Rust latch: it is only proven with NOEVIA_RUST_ADMISSION_LATCH=rust
 #   already on (flip the latch first; roll the authority back first).
 #   NOEVIA_RUST_CHAT_FENCE (rs#727 + core#430) moves fence ownership: only with NOEVIA_RUST_TURN_FENCE=1 (web-switches.txt PB23 note).
+#   NOEVIA_GATEWAY=1 (config.rs, gateway.rs): the front refuses to start without the inference gate (MODEL_MANAGER_KIND=llamacpp) and the agent
+#   lane secret INFERENCE_GATE_AGENT_TOKEN (the 2026-12-11 canary died in 1 s on web_up_failed). A required value of `*` means any non-blank
+#   value: the row proves the key is SET, never reads or prints it (names only).
 kit_switch_requires() {
   printf '%s\n' \
     "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES" \
@@ -352,7 +355,9 @@ kit_switch_requires() {
     "NOEVIA_RUST_CODE_RELAY_LOCAL NOEVIA_RUST_CODE_RELAY" \
     "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_ADMISSION_LATCH rust" \
     "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE" \
-    "NOEVIA_RUST_BUDGET_AUTO NOEVIA_RUST_INFERENCE_BUDGET"
+    "NOEVIA_RUST_BUDGET_AUTO NOEVIA_RUST_INFERENCE_BUDGET" \
+    "NOEVIA_GATEWAY MODEL_MANAGER_KIND llamacpp" \
+    "NOEVIA_GATEWAY INFERENCE_GATE_AGENT_TOKEN *"
 }
 # Coupled rollback pairs (sbstndalton/noevia#3333): rolling back either key via rollback-switch.sh
 # automatically adds the partner when present in .env or web override so a coupled port-only state
@@ -387,7 +392,7 @@ kit_env_dep_gaps() {
       i=$((i + 2))
     done
     case "$dv" in '' | 0) continue ;; esac
-    [ "$rv" = "${want:-1}" ] || out="$out$d>$r "
+    if [ "${want:-1}" = "*" ]; then [ -n "$rv" ] || out="$out$d>$r "; else [ "$rv" = "${want:-1}" ] || out="$out$d>$r "; fi
   done < <(kit_switch_requires)
   echo "${out% }"
 }
