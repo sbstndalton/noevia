@@ -38,6 +38,8 @@ services:
       # answering; see docs/deployment.md "Inference gate". Blank values take the gate's defaults.
       GATE_UPSTREAM: http://llama:8080
       GATE_ADMIN_TOKEN: ${INFERENCE_GATE_ADMIN_TOKEN:-}
+      # The agent-lane secret (a different one from the user lane): blank = the gate has no agent lane; name only, never a value.
+      INFERENCE_GATE_AGENT_TOKEN: ${INFERENCE_GATE_AGENT_TOKEN:-}
       GATE_CHAT_SLOTS: ${GATE_CHAT_SLOTS:-}
       GATE_EXEMPT_MODELS: ${GATE_EXEMPT_MODELS:-}
       GATE_MAX_WAIT_SECONDS: ${GATE_MAX_WAIT_SECONDS:-}
