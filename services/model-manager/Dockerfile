@@ -143,7 +143,18 @@ EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["noevia-model-manager", "--healthcheck"]
 CMD ["noevia-model-manager"]
 
+# OCI image metadata (deploy/tools/oci-build-args.sh passes the values; the CI image build checks them).
+ARG OCI_REVISION=""
+ARG OCI_SOURCE="https://github.com/sbstndalton/noevia"
+ARG OCI_VERSION=""
+ARG OCI_CREATED=""
+LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
+      org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.version="${OCI_VERSION}" \
+      org.opencontainers.image.created="${OCI_CREATED}"
+
 # Compile the exact shipping-process contract against the same verified source.
+
 FROM gguf-meta AS native-qualification-builder
 RUN set -eu; \
     cargo test --release --locked -p noevia-model-manager --features native-routing --test native_service --no-run; \

@@ -8,6 +8,8 @@ on:
     paths:
       - services/model-manager/**
       - deploy/tools/lib/context-pins.sh
+      - deploy/tools/oci-build-args.sh
+      - deploy/tools/check-oci-labels.sh
       - deploy/tools/stage-rs-pins.sh
       - .github/scripts/docker-hub-mirror.sh
       - .github/workflows/model-manager-image.yml
@@ -40,7 +42,10 @@ jobs:
           git fetch --no-tags origin main:refs/remotes/origin/main 2>/dev/null || true
           ctx="$RUNNER_TEMP/mm-ctx"; rm -rf "$ctx"; cp -R services/model-manager "$ctx"
           bash deploy/tools/stage-rs-pins.sh "$ctx"
-          docker build -t "cowork-model-loader:${{ github.sha }}" "$ctx"
+          oci_args=()
+          while IFS= read -r line; do oci_args+=("$line"); done < <(bash deploy/tools/oci-build-args.sh "${{ github.sha }}")
+          docker build "${oci_args[@]}" -t "cowork-model-loader:${{ github.sha }}" "$ctx"
+          bash deploy/tools/check-oci-labels.sh "cowork-model-loader:${{ github.sha }}"
       # The gate must read both lane secrets and refuse two equal ones (env.rs); the values here are throwaway literals.
       - name: The gate in the image has the agent lane
         run: |
