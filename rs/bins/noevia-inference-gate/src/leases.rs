@@ -58,6 +58,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
         (Method::GET, "/gate/v1/queue") => {
             crate::queue::queue_endpoint(&gate, request.headers(), request.uri().query())
         }
+        (Method::GET, crate::agent_status::PATH) => {
+            crate::agent_status::serve(&gate, request.headers()).await
+        }
         (Method::GET, "/gate/v1/metrics") => metrics(&gate),
         (Method::POST, "/gate/v1/leases") => acquire(gate, request).await,
         (Method::DELETE, p) if p.starts_with("/gate/v1/leases/") => {

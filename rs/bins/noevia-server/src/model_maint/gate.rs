@@ -289,6 +289,37 @@ impl Gate {
         self.read_json("/internal/queue").await
     }
 
+    /// `GET /gate/v1/agent-status`: the always-online agent's status as the gate rebuilt it (admin
+    /// token). `Absent`: no admin token here to ask with, or the gate has no such route (404, or
+    /// 403 on a gate that is told not to serve it); `Unavailable`: the route is there but gave no
+    /// usable body.
+    pub async fn agent_status(&self) -> crate::agent_status_routes::Read {
+        use crate::agent_status_routes::Read;
+        let Some((name, value)) = self.admin_header() else {
+            return Read::Absent;
+        };
+        let sent = self
+            .client
+            .get(format!("{}/gate/v1/agent-status", self.base))
+            .header(CLIENT_HEADER, "front")
+            .header(name, value)
+            .timeout(CALL_TIMEOUT)
+            .send()
+            .await;
+        let Ok(mut res) = sent else {
+            return Read::Unavailable;
+        };
+        match res.status().as_u16() {
+            200 => {}
+            404 => return Read::Absent,
+            _ => return Read::Unavailable,
+        }
+        let Some(bytes) = read_capped(&mut res, agent_status::MAX_DOCUMENT_BYTES).await else {
+            return Read::Unavailable;
+        };
+        serde_json::from_slice(&bytes).map_or(Read::Unavailable, Read::Body)
+    }
+
     /// Whether this process can ask for holds at all (an admin token is set).
     pub fn has_admin(&self) -> bool {
         self.token.is_some()
@@ -2529,6 +2560,26 @@ mod queue_tests {
                         ))
                         .unwrap();
                 }
+                if path == "/gate/v1/agent-status" {
+                    let admin = r
+                        .headers()
+                        .get("x-noevia-gate-admin")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let (status, body) = match (queue_status, admin.as_deref()) {
+                        (200, Some("admin-token-0123456789")) => {
+                            (200, r#"{"schemaVersion":1,"state":"idle"}"#)
+                        }
+                        (200, _) => (403, r#"{"error":{"code":"admin_required"}}"#),
+                        (503, _) => (503, r#"{"error":{"code":"agent_status_unavailable"}}"#),
+                        _ => (404, ""),
+                    };
+                    return Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap();
+                }
                 if path == "/internal/queue" && queue_status == 200 {
                     let body = if r.uri().query() == Some("ticket=t-1") {
                         r#"{"state":"queued","position":2,"etaS":9,"lane":"user","updatedAt":1}"#
@@ -2630,6 +2681,35 @@ mod queue_tests {
         let seen = seen.lock().unwrap();
         assert_eq!(header(&seen[0], "x-noevia-class"), Some("agent"));
         assert_eq!(header(&seen[0], "x-noevia-class-token"), None);
+    }
+
+    #[tokio::test]
+    async fn the_agent_status_read_tells_absent_from_unavailable() {
+        use crate::agent_status_routes::Read;
+        // No admin token to ask with: nothing to read, and nothing is sent.
+        let (base, _seen) = fake_gate(200).await;
+        let gate = Gate::new(&base, None).unwrap();
+        assert_eq!(gate.agent_status().await, Read::Absent);
+        // The right token: the body.
+        let gate = Gate::new(&base, Some("admin-token-0123456789")).unwrap();
+        assert_eq!(
+            gate.agent_status().await,
+            Read::Body(serde_json::json!({"schemaVersion": 1, "state": "idle"}))
+        );
+        // A wrong token is the gate's 403: the route is there but gives nothing.
+        let gate = Gate::new(&base, Some("another-token-0123456789")).unwrap();
+        assert_eq!(gate.agent_status().await, Read::Unavailable);
+        // A gate with the route and no status file yet.
+        let (base, _seen) = fake_gate(503).await;
+        let gate = Gate::new(&base, Some("admin-token-0123456789")).unwrap();
+        assert_eq!(gate.agent_status().await, Read::Unavailable);
+        // A gate that does not serve it.
+        let (base, _seen) = fake_gate(404).await;
+        let gate = Gate::new(&base, Some("admin-token-0123456789")).unwrap();
+        assert_eq!(gate.agent_status().await, Read::Absent);
+        // Nobody there.
+        let gate = Gate::new("http://127.0.0.1:1", Some("admin-token-0123456789")).unwrap();
+        assert_eq!(gate.agent_status().await, Read::Unavailable);
     }
 
     #[tokio::test]

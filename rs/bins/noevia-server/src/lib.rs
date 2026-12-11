@@ -100,6 +100,7 @@ pub mod idle_unload_read;
 pub mod inapp_writes;
 pub mod inference_budget;
 pub mod inference_machines;
+pub mod agent_status_routes;
 pub mod inference_queue;
 pub mod js_pow;
 pub mod kiwix_tools;

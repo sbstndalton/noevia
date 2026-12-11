@@ -774,6 +774,14 @@ path = "/api/inference/queue"
 owner = "rust"
 methods = ["GET"]
 
+# The always-online agent's status (counts only, schemaVersion 1), administrators only, read from the
+# inference gate and rebuilt (bins/noevia-server agent_status_routes.rs, crates/agent-status). New path:
+# Node has no route for it.
+[[route]]
+path = "/api/agent/status"
+owner = "rust"
+methods = ["GET"]
+
 # sbstndalton/noevia#2189: the read-only sizing reads, the front's (bins/noevia-server
 # model_sizing.rs); Node refuses the GET (core rust-model-sizing.cjs). Other methods stay Node's.
 [[route]]
