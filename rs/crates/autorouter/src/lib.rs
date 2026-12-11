@@ -16,6 +16,9 @@
 
 pub mod cost_model;
 pub mod decider;
+pub mod handover;
+pub mod mind;
+pub mod mode_switch;
 pub mod route_table;
 pub mod shadow;
 pub mod telemetry;
