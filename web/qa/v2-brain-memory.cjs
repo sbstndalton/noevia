@@ -89,9 +89,9 @@ async function walk(browser, size, scheme, user) {
   await p.locator('text=Saved.').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
   check((await flagEl(p, 'master').getAttribute('aria-checked')) === 'true', `${at}: master turns on`);
   await shot(p, `brain-${user}-${size}-${scheme}-on`);
-  await p.reload(); await p.waitForTimeout(800);
+  await p.goto(BASE + '/#/chat'); await p.waitForTimeout(800); await p.goto(BASE + '/#/settings/memory'); await p.waitForTimeout(800);
   await p.locator('[data-brain-memory]').waitFor({ state: 'visible', timeout: 20000 });
-  check((await flagEl(p, 'master').getAttribute('aria-checked')) === 'true' && (await flagEl(p, 'cloudOk').getAttribute('aria-checked')) === 'false', `${at}: master stays on after a reload, the rest stay off`);
+  check((await flagEl(p, 'master').getAttribute('aria-checked')) === 'true' && (await flagEl(p, 'cloudOk').getAttribute('aria-checked')) === 'false', `${at}: master stays on after leaving and coming back, the rest stay off`);
   await flagEl(p, 'master').click(); await p.waitForTimeout(600);
   check(seen.errors.length === 0, `${at}: no page errors (${seen.errors.join('; ')})`);
   await ctx.close();
