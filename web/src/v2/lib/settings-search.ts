@@ -3,7 +3,14 @@
 // that matched only by a task word says which word, so a person sees why it is in the list.
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
-export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Engine', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'] as const;
+export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'] as const;
+/** The left list is grouped: each heading and the pages under it (a page the person is not offered is left out, and a group with none is not drawn). */
+export const SETTINGS_GROUPS: readonly { id: 'general' | 'agents' | 'connections' | 'admin'; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
+  { id: 'general', pages: ['Appearance', 'Layout', 'Account', 'Assistant', 'Memory', 'Privacy', 'Your data'] },
+  { id: 'agents', pages: ['Providers', 'Engine', 'Integrations'] },
+  { id: 'connections', pages: ['Environments', 'Devices', 'Web address'] },
+  { id: 'admin', pages: ['Members', 'Features', 'Backups', 'Advanced'] },
+];
 export const SETTINGS_ADMIN_ONLY = ['Members', 'Features', 'Backups', 'Web address', 'Advanced'] as const;
 
 export const SETTINGS_KEYWORDS: Record<string, string> = {
@@ -17,6 +24,8 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud',
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
   'Your data': 'export import download retention delete archived chats conversations history keep',
+  Providers: 'provider providers account sign in sign out subscription claude gemini google chatgpt codex local engine binary runtime status',
+  Environments: 'environment environments machine machines map list link online offline standby host server inference ssh',
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download',
   Members: 'users people invite invitation recovery link add remove accounts disable',
   Features: 'switches experimental feature flags server deployment',

@@ -1,4 +1,7 @@
 import type { ReactNode } from 'react';
+import { RotateCcw } from 'lucide-react';
+import '../i18n/settings';
+import { useT } from '../i18n';
 
 // The small building blocks every Settings page shares (a titled section, a row, a segmented choice). They live here, not in
 // SettingsPanes.tsx, so the pages that SettingsPanes composes can use them without importing it back.
@@ -42,5 +45,43 @@ export function Choice<T extends string>({ label, options, value, onChange, disa
         ))}
       </div>
     </div>
+  );
+}
+
+/** A row of a settings card: title and a one-line hint on the left, the control on the right, and (when `onReset` is given) a small icon that sets the row
+ *  back to its stock value. The icon shows only while the value differs from the stock one (`isDefault` false), so a row that is already stock stays quiet. */
+export function SettingRow({ label, hint, children, isDefault = true, onReset }: { label: string; hint?: string; children: ReactNode; isDefault?: boolean; onReset?: () => void }) {
+  const t = useT();
+  return (
+    <div data-setting-row="" className="flex min-h-touch items-center gap-3 px-4 py-3">
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-center gap-1.5 text-sm text-fg">
+          {label}
+          {onReset && !isDefault && (
+            <button type="button" data-setting-reset="" aria-label={t('settings.resetRow', { name: label })} title={t('settings.resetRow', { name: label })} onClick={onReset}
+              className="inline-flex size-6 items-center justify-center rounded-md text-fg-subtle hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-brand">
+              <RotateCcw aria-hidden className="size-3.5" strokeWidth={1.75} />
+            </button>
+          )}
+        </span>
+        {hint && <span className="break-words text-xs text-fg-subtle">{hint}</span>}
+      </span>
+      <span className="flex shrink-0 items-center gap-2">{children}</span>
+    </div>
+  );
+}
+
+/** A card of rows: one rounded panel with a hairline between rows. */
+export function SettingCard({ title, hint, children }: { title?: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-2">
+      {title && (
+        <div>
+          <h3 className="text-sm font-medium text-fg">{title}</h3>
+          {hint && <p className="text-xs text-fg-subtle">{hint}</p>}
+        </div>
+      )}
+      <div data-setting-card="" className="flex flex-col divide-y divide-border overflow-hidden rounded-lg bg-surface">{children}</div>
+    </section>
   );
 }
