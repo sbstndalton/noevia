@@ -87,6 +87,7 @@ async function walk(browser, size, scheme, user) {
     check(groups.join(',') === (admin ? 'general,agents,connections,admin' : 'general,agents,connections'), `${at}: left list is grouped (${groups.join(',')})`);
     await p.keyboard.press('/');
     check(await p.evaluate(() => document.activeElement?.hasAttribute('data-settings-search') === true), `${at}: "/" focuses the search`);
+    await p.locator('[data-settings-search]:visible').first().fill(''); // the key may also type its character in the test browser
     await dlg.locator('h1').click(); // leave the box without closing the dialog
   }
   // per-row reset
