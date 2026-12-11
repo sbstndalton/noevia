@@ -137,9 +137,7 @@ mod tests {
                 Some("/models/laya_x.gguf")
             ));
         }
-        for not in [""] {
-            assert!(!is_chat_generation_model(&none, not, None), "{not:?}");
-        }
+        assert!(!is_chat_generation_model(&none, "", None));
         let labelled = vec!["embeddings".to_string()];
         assert!(!is_chat_generation_model(
             &none,

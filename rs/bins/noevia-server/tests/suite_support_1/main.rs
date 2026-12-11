@@ -6,7 +6,6 @@
     clippy::panic
 )]
 
-
 #[path = "../support/approval_front.rs"]
 mod approval_front;
 #[path = "../calibration_support/mod.rs"]

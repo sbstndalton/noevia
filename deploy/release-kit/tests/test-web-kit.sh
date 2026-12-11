@@ -658,6 +658,14 @@ setup g2; before=$(h "$A/config/.env" "$C/docker-compose.override.yml"); run env
 check "gateway dep: switch.sh refuses GATEWAY=1 without the gate keys, nothing changed, no value printed" '[ $rc != 0 ] && grep -qF "env_dependency_missing:NOEVIA_GATEWAY>MODEL_MANAGER_KIND NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
 setup g3; printf 'NOEVIA_GATEWAY=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_GATEWAY - 1
 check "gateway dep: a rollback is never blocked by it" '! grep -q env_dependency_missing <<<"$out"'
+# ---------------- the system model is marked by role alone (owner order 2026-12-01): check-system-role.sh ----------------
+setup r1
+printf '{"routing-x":" System-Routing ","old":"laya","plain":"chat","laya-named":"chat","*":"laya","n":5}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: a roles file names its system sections (role name or legacy value), by section name only, never the defaults row or a laya-named chat" '[ $rc = 0 ] && grep -qx "system_role=present sections=\[routing-x,old\]" <<<"$out"'
+printf '{"plain":"chat","laya-named":"chat"}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: a roles file with no system section answers none (a name decides nothing)" '[ $rc = 0 ] && grep -qx system_role=none <<<"$out"'
+run bash "$K/check-system-role.sh" "$S/none.json"
+check "system role: a missing roles file is refused, exit 64" '[ $rc = 64 ] && grep -qx system_role_error=roles_file_missing <<<"$out"'
 setup d4; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MODEL_STATE_FORGET 1 -
 check "unhold: switch.sh plans [NOEVIA_RUST_MODEL_STATE_FORGET] (DRY; #3301 closed by #3380)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'
 before_d4=$(h "$A/config/.env" "$C/docker-compose.override.yml")
