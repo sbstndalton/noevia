@@ -91,7 +91,7 @@ async function walk(browser, size, scheme, user) {
   check((await dlg.locator('[data-restore-defaults]').count()) === 1, `${at}: Restore defaults is in the header`);
   if (size === 'desktop') {
     const groups = await dlg.locator('[data-settings-group]').evaluateAll((e) => e.map((x) => x.getAttribute('data-settings-group')));
-    check(groups.join(',') === (admin ? 'general,agents,connections,admin,more' : 'general,agents,connections,more'), `${at}: left list is grouped (${groups.join(',')})`);
+    check(groups.join(',') === (admin ? 'general,agents,workspaces,connections,admin,more' : 'general,agents,workspaces,connections,more'), `${at}: left list is grouped (${groups.join(',')})`);
     await p.keyboard.press('/');
     check(await p.evaluate(() => document.activeElement?.hasAttribute('data-settings-search') === true), `${at}: "/" focuses the search`);
     await p.locator('[data-settings-search]:visible').first().fill(''); // the key may also type its character in the test browser
@@ -167,6 +167,29 @@ async function walk(browser, size, scheme, user) {
     check((await p.locator('[data-archived-chat]').count()) === before - 1, `${at}: Restore takes a chat out of the archive list (${before} -> ${before - 1})`);
   } else check(await p.locator('[data-archive-empty]').isVisible(), `${at}: an empty archive says so`);
   await shot(p, `settings-${user}-${size}-${scheme}-archive`);
+  await goPage(p, 'Scheduled tasks');
+  await p.locator('[data-sched-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  check((await p.locator('[data-sched-pane] [role=switch]').count()) === 1 && (await p.locator('[data-sched-used]').count()) === 1, `${at}: Scheduled tasks shows the pause switch and tokens used today`);
+  await shot(p, `settings-${user}-${size}-${scheme}-scheduled`);
+  await goPage(p, 'Browser');
+  await p.locator('[data-browser-pane] [data-browser-state]').waitFor({ state: 'visible', timeout: 15000 });
+  check(true, `${at}: Browser shows the server's isolated-browser state (${await p.locator('[data-browser-state]').getAttribute('data-browser-state')})`);
+  await goPage(p, 'Projects');
+  await p.locator('[data-projects-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  check(true, `${at}: Projects lists the person's projects (${await p.locator('[data-project-row]').count()})`);
+  await shot(p, `settings-${user}-${size}-${scheme}-projects`);
+  await goPage(p, 'Sharing');
+  await p.locator('[data-sharing-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  const shareLinks = await p.locator('[data-sharing-pane] [data-open-page]').evaluateAll((e) => e.map((x) => x.getAttribute('data-open-page')));
+  check(admin ? shareLinks.includes('Members') && shareLinks.includes('Web address') : !shareLinks.includes('Members') && !shareLinks.includes('Web address') && shareLinks.includes('Devices'), `${at}: Sharing offers ${shareLinks.join(',')}`);
+  await shot(p, `settings-${user}-${size}-${scheme}-sharing`);
+  await goPage(p, 'Maintenance');
+  await p.locator('[data-maintenance-pane]').waitFor({ state: 'visible', timeout: 15000 });
+  const mLinks = await p.locator('[data-maintenance-pane] [data-open-page]').evaluateAll((e) => e.map((x) => x.getAttribute('data-open-page')));
+  check(admin === mLinks.includes('Backups'), `${at}: Maintenance links ${mLinks.join(',')}`);
+  await p.locator('[data-maintenance-pane] [data-open-page="Your data"]').click();
+  await p.locator('[data-yourdata-pane], [data-data-pane]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  await shot(p, `settings-${user}-${size}-${scheme}-maintenance`);
   check(await overflow(p) <= 0, `${at}: no sideways scroll`);
   check(seen.errors.length === 0, `${at}: no page errors (${seen.errors.join('; ')})`);
   await ctx.close();
@@ -179,7 +202,7 @@ async function walk(browser, size, scheme, user) {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : { channel: 'chrome' });
     // The stub keeps one signed-in account at a time, so each account gets its own stub.
     for (const user of ['qa-v2', 'qa-member']) {
-      const server = await startStub({ QA_AI_PANE: '1', QA_CLI_RUNNER: '1' });
+      const server = await startStub({ QA_AI_PANE: '1', QA_CLI_RUNNER: '1', AGENTS_BACKEND: '1' });
       try { for (const size of ['desktop', 'phone']) for (const scheme of ['light', 'dark']) await walk(browser, size, scheme, user); } finally { await stopStub(server); }
     }
   } catch (e) { failed++; console.log(`FAIL: ${e.message}`); }
