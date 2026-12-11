@@ -57,8 +57,9 @@ if [ "$mode" = run ]; then
   exec 7>>"$CRYPT_STATE/sweep.lock" || { echo "cannot open the sweep lock"; exit 1; }
   flock -n 7 || { echo "stopped: a sweep holds the sweep lock"; exit 0; }
 fi
-# CRYPT_FAKE_NOW=<epoch> pins the clock (tests only; unset in production), so the 07:20-09:30Z window check is testable at any hour.
-now_s() { echo "${CRYPT_FAKE_NOW:-$(date -u +%s)}"; }
+# CRYPT_FAKE_NOW=<epoch> pins the clock (tests only: honoured only with CRYPT_TEST=1, prints FAKE CLOCK to stderr), so the 07:20-09:30Z window check is testable at any hour.
+FAKE_OK=0; if [ -n "${CRYPT_FAKE_NOW:-}" ] && [ "${CRYPT_TEST:-}" = 1 ]; then FAKE_OK=1; echo "FAKE CLOCK" >&2; fi
+now_s() { if [ "$FAKE_OK" = 1 ]; then echo "$CRYPT_FAKE_NOW"; else date -u +%s; fi; }
 secs_to_window() {  # seconds until the next 07:20Z
   local n t; n=$(now_s); t=$(date -u -d "$(date -u -d "@$n" +%F) 07:20" +%s); [ "$t" -gt "$n" ] || t=$((t + 86400)); echo $((t - n))
 }
