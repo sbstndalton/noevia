@@ -124,7 +124,7 @@ async function walk(browser, size, scheme, user) {
   await goPage(p, 'Environments');
   if (admin) {
     await p.locator('[data-environments-pane]').waitFor({ state: 'visible', timeout: 20000 });
-    await p.locator('[data-env-machine]').first().waitFor({ state: 'visible', timeout: 15000 });
+    await p.locator('[data-env-machine]:visible').first().waitFor({ state: 'visible', timeout: 15000 });
     const states = await p.locator('[data-env-machine]').evaluateAll((e) => e.filter((x) => x.getBoundingClientRect().width > 0).map((x) => x.getAttribute('data-env-state')));
     check(states.length >= 2 && states.every((x) => x === 'online'), `${at}: machines show their online state (${states.join(',')})`);
     if (size === 'desktop') check(await p.locator('[data-env-map]').isVisible(), `${at}: the map is drawn`);
