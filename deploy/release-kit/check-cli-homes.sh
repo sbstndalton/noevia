@@ -29,6 +29,9 @@ scan() {
     n=0
     while IFS= read -r line || [ -n "$line" ]; do
       n=$((n + 1))
+      # A kit-internal line may carry `# cli-homes: allow -- <reason>` (the reason is required): QA sandbox teardown of its own
+      # throw-away Compose project. The marker never applies to a line that names the homes, their image or their key.
+      if [[ "$line" =~ \#[[:space:]]*cli-homes:[[:space:]]*allow[[:space:]]+--[[:space:]]+[^[:space:]] ]] && ! [[ "${line%%#*}" =~ $NAMES ]]; then continue; fi
       code=${line%%#*}
       [[ "$code" =~ ^[[:space:]]*$ ]] && continue
       if [[ "$code" =~ $NAMES ]] && [[ "$code" =~ $VERBS ]]; then

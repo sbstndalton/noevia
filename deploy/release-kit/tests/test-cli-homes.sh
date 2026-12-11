@@ -15,6 +15,14 @@ CH="$kit/check-cli-homes.sh"
 kitfiles=(); for f in "$kit"/*.sh; do [ "${f##*/}" = check-cli-homes.sh ] || kitfiles+=("$f"); done
 run bash "$CH" scan "${kitfiles[@]}" "$repo/deploy/cli-runner/release-hooks.sh"
 check "this kit's scripts and the release hooks pass the scan" '[ $rc = 0 ] && grep -q "^cli_homes_scan=ok" <<<"$out"'
+# allow marker: only with a reason, never on a line that names the homes
+am=$(mktemp -d); printf '%s\n' '#!/bin/bash' 'docker compose -p qa-sandbox down -v   # cli-homes: allow -- QA sandbox project teardown' > "$am/ok.sh"
+run bash "$CH" scan "$am/ok.sh"; check "a down -v line with an allow marker and a reason passes" '[ $rc = 0 ]'
+printf '%s\n' '#!/bin/bash' 'docker compose -p qa-sandbox down -v   # cli-homes: allow --' > "$am/noreason.sh"
+run bash "$CH" scan "$am/noreason.sh"; check "the marker without a reason does not" '[ $rc = 1 ]'
+printf '%s\n' '#!/bin/bash' 'rm -rf /mnt/docker/appdata/cowork/cli-homes   # cli-homes: allow -- nope' > "$am/homes.sh"
+run bash "$CH" scan "$am/homes.sh"; check "and it never lets a line that names the homes through" '[ $rc = 1 ]'
+rm -rf "$am"
 bad=(
   'rm -rf /mnt/docker/appdata/cowork/cli-homes'
   'rm -f "$A/cli-homes.img"'
