@@ -87,7 +87,7 @@ async function walk(browser, size, scheme, user) {
     check(groups.join(',') === (admin ? 'general,agents,connections,admin' : 'general,agents,connections'), `${at}: left list is grouped (${groups.join(',')})`);
     await p.keyboard.press('/');
     check(await p.evaluate(() => document.activeElement?.hasAttribute('data-settings-search') === true), `${at}: "/" focuses the search`);
-    await p.keyboard.press('Escape'); // leaves the box, not the dialog
+    await dlg.locator('h1').click(); // leave the box without closing the dialog
   }
   // per-row reset
   const motion = dlg.getByRole('switch', { name: /reduce motion|motion/i }).first();

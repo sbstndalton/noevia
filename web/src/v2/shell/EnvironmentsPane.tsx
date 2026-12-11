@@ -111,7 +111,7 @@ export function EnvironmentsPane() {
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-fg-subtle">
             <span className="flex items-center gap-1.5"><span aria-hidden className="h-0.5 w-5 bg-success" />{t('env.legendInUse')}</span>
             <span className="flex items-center gap-1.5"><span aria-hidden className="h-0.5 w-5 bg-fg-subtle" />{t('env.standby')}</span>
-            <span className="flex items-center gap-1.5"><span aria-hidden className="w-5 border-t border-dashed border-fg-subtle" />{t('env.offline')}</span>
+            <span className="flex items-center gap-1.5"><span aria-hidden className="h-0.5 w-5 bg-fg-subtle opacity-50" />{t('env.offline')}</span>
           </div>
         </div>
       )}

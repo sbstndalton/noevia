@@ -507,7 +507,10 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
   const [query, setQuery] = useState('');
   // A page is found by its name in the interface language as well as by its English name and task words.
   const findPages = (q: string) => searchSettings(categories, q).concat(q.trim() ? categories.filter((c) => settingsPageLabel(t, c).toLowerCase().includes(q.trim().toLowerCase()) && !searchSettings(categories, q).some((m) => m.id === c)).map((id) => ({ id, via: null })) : []);
-  const matches = findPages(query);
+  // One order for the grouped list and the phone's select: the groups' order, then anything the groups do not name.
+  const groupOrder = SETTINGS_GROUPS.flatMap((g) => g.pages.map(String));
+  const rank = (id: string) => { const i = groupOrder.indexOf(id); return i < 0 ? groupOrder.length : i; };
+  const matches = findPages(query).slice().sort((a, b) => rank(a.id) - rank(b.id));
   const noMatch = !!query.trim() && matches.length === 0;
   // Typing that hides the open page opens the first match, so the page on screen is always one the list shows.
   const searchFor = (next: string) => {
@@ -592,7 +595,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
           </nav>
           <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
             <div className={cn('flex flex-wrap items-center justify-between gap-2 pr-8', noMatch && 'sr-only')}>
-              <DialogTitle asChild><h1 className="text-lg font-medium"><span aria-hidden data-settings-crumb="" className="font-normal text-fg-subtle">{t('settings.crumb')} / </span>{settingsPageLabel(t, cat)}</h1></DialogTitle>
+              <div className="flex items-baseline gap-2 text-lg"><span aria-hidden data-settings-crumb="" className="text-fg-subtle">{t('settings.crumb')} /</span><DialogTitle asChild><h1 className="font-medium">{settingsPageLabel(t, cat)}</h1></DialogTitle></div>
               {(cat === 'Appearance' || cat === 'Layout') && !noMatch && <ResetUiButton onReset={onResetUi} />}
             </div>
             <DialogDescription className="sr-only">{t('settings.pageDescription', { page: settingsPageLabel(t, cat) })}</DialogDescription>
