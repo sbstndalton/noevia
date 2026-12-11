@@ -865,6 +865,11 @@ async fn drive_prepared(
             crate::chat_provider::Setup::Provider(turn) => Some(turn),
         }
     };
+    // Whether the turn runs on the front's own engine: a build without the provider store has no provider turn.
+    #[cfg(feature = "rust-storage-reads")]
+    let no_provider = provider.is_none();
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let no_provider = true;
     // noevia-rs#937: a turn with egress facts or an egress gate sends every tool call to core's execute bridge.
     #[cfg(feature = "rust-storage-reads")]
     let egress = turn_egress(
@@ -939,11 +944,7 @@ async fn drive_prepared(
                 p.diary_journal.is_some(),
                 !p.record,
                 // A provider row's turn leaves the box, and so does an egress turn; only the front's own engine is local.
-                chat_graph::turn_may_read_brain(
-                    provider.is_none(),
-                    egress,
-                    p.provider.local_engine,
-                ),
+                chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
             );
             (
                 chat_graph::permit(&user, &caller, chat_graph::Action::Read, mem),
@@ -1011,11 +1012,7 @@ async fn drive_prepared(
         turn_fence: p.turn_fence.clone(),
         approved_at: AtomicI64::new(0),
         egress,
-        local_turn: chat_graph::turn_may_read_brain(
-            provider.is_none(),
-            egress,
-            p.provider.local_engine,
-        ),
+        local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
         detach: detach.clone(),
         first_token: Arc::new(AtomicBool::new(false)),
     });

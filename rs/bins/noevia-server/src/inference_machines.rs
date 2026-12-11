@@ -1185,7 +1185,10 @@ mod host_identity_tests {
             "embedding",
             "reranker",
         ] {
-            assert!(ms02_svcs.contains(&expected), "missing {expected}: {modelhost}");
+            assert!(
+                ms02_svcs.contains(&expected),
+                "missing {expected}: {modelhost}"
+            );
         }
 
         let svc = |name: &str| {
