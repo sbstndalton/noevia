@@ -74,6 +74,45 @@ tree "$A" "$SA"
 check "monorepo: a pin outside the history fails" 1 "not in this repo's history" "$work/tree" "$work/m"
 unset NOEVIA_REPO
 
+# The model manager alone may pin the rs/ subtree of this repo's own history (ARG NOEVIA_RS_SUBTREE=rs).
+git init -q "$work/h" && mkdir -p "$work/h/rs" && : > "$work/h/Cargo.toml" && : > "$work/h/rs/Cargo.toml" \
+  && git -C "$work/h" add -A && git -C "$work/h" -c user.name=t -c user.email=t@example.invalid commit -q -m both
+both="$(git -C "$work/h" rev-parse HEAD)"
+git init -q "$work/h2" && mkdir -p "$work/h2/rs" && : > "$work/h2/Cargo.toml" && git -C "$work/h2" add -A \
+  && git -C "$work/h2" -c user.name=t -c user.email=t@example.invalid commit -q -m rootonly
+rootonly="$(git -C "$work/h2" rev-parse HEAD)"
+subtree_tree() { # <model-manager-ref> <others-ref> <others-sha>
+  tree "$2" "$3"
+  printf 'FROM rust\nARG NOEVIA_RS_REF=%s\nARG NOEVIA_RS_SHA256=%s\nARG NOEVIA_RS_SUBTREE=rs\n' "$1" "$SB" > "$work/tree/services/model-manager/Dockerfile"
+}
+NOEVIA_REPO="$work/nogit"; export NOEVIA_REPO
+subtree_tree "$B" "$A" "$SA"
+check "monorepo: model-manager on an rs/ subtree pin and the other four agreeing pass" 0 - "$work/tree" "$work/m"
+subtree_tree "$B" "$A" "$SA"; sed -i.bak "s/^ARG NOEVIA_RS_REF=.*/ARG NOEVIA_RS_REF=$C/" "$work/tree/services/ocr/Dockerfile"
+check "monorepo: with a subtree model-manager the other four must still agree" 1 "differs from the other sidecars" "$work/tree" "$work/m"
+subtree_tree "$B" "$A" "$SA"; printf 'ARG NOEVIA_RS_SUBTREE=rs\n' >> "$work/tree/services/ocr/Dockerfile"
+check "monorepo: another sidecar with NOEVIA_RS_SUBTREE fails" 1 "only model-manager may pin an rs/ subtree" "$work/tree" "$work/m"
+subtree_tree "$B" "$A" "$SA"; sed -i.bak 's/^ARG NOEVIA_RS_SUBTREE=.*/ARG NOEVIA_RS_SUBTREE=bins/' "$work/tree/services/model-manager/Dockerfile"
+check "monorepo: a subtree other than rs fails" 1 "NOEVIA_RS_SUBTREE must be rs" "$work/tree" "$work/m"
+subtree_tree "$B" "$A" "$SA"; printf 'ARG NOEVIA_RS_SUBTREE=rs\n' >> "$work/tree/services/model-manager/Dockerfile"
+check "monorepo: a second NOEVIA_RS_SUBTREE line fails" 1 "exactly one ARG NOEVIA_RS_SUBTREE= line" "$work/tree" "$work/m"
+ NOEVIA_REPO="$work/h"; NOEVIA_PIN_MAIN="$both"; export NOEVIA_PIN_MAIN; subtree_tree "$both" "$both" "$SA"
+check "monorepo: a subtree pin with rs/Cargo.toml in the history passes" 0 - "$work/tree" "$work/m"
+NOEVIA_REPO="$work/h2"; NOEVIA_PIN_MAIN="$rootonly"; subtree_tree "$rootonly" "$rootonly" "$SA"
+check "monorepo: a subtree pin without rs/Cargo.toml fails" 1 "has no rs/Cargo.toml" "$work/tree" "$work/m"
+NOEVIA_REPO="$work/h"; NOEVIA_PIN_MAIN="$both"; subtree_tree "$A" "$both" "$SA"
+check "monorepo: a subtree pin outside the history fails" 1 "subtree pin $A is not in this repo's history\|subtree pin $A is not in the history of" "$work/tree" "$work/m"
+# ...and it must be on main, not merely in the history of the commit being built (a PR must not pin its own branch)
+git -C "$work/h" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m later; later="$(git -C "$work/h" rev-parse HEAD)"
+NOEVIA_PIN_MAIN="$both"; subtree_tree "$later" "$later" "$SA"
+check "monorepo: a subtree pin newer than main fails" 1 "is not in the history of $both" "$work/tree" "$work/m"
+subtree_tree "$both" "$both" "$SA"
+check "monorepo: a subtree pin on main passes" 0 - "$work/tree" "$work/m"
+NOEVIA_PIN_MAIN=no-such-ref
+check "monorepo: no main ref to check against fails closed" 1 "no no-such-ref to check" "$work/tree" "$work/m"
+unset NOEVIA_PIN_MAIN
+unset NOEVIA_REPO
+
 # #2894: a later empty ARG line resets the pin the image builds with; the check must not read past it.
 NOEVIA_REPO="$work/nogit"; export NOEVIA_REPO
 for k in NOEVIA_RS_REF NOEVIA_RS_SHA256; do

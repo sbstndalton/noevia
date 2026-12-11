@@ -171,6 +171,8 @@ jobs:
       # Release lock vs sidecar Dockerfile rs pins, with and without NOEVIA_SERVICES_RS_REF/SHA256.
       - run: bash deploy/tools/test-check-services-rs-pins.sh
         if: env.RUN_JOB == 'true'
+      - run: bash deploy/tools/test-context-pins.sh
+        if: env.RUN_JOB == 'true'
       # #2597: does a release have to rebuild the egress image (its Dockerfile's rs ref moved)? Synthetic git repo.
       - run: bash deploy/tools/test-check-egress-ref.sh
         if: env.RUN_JOB == 'true'
@@ -247,7 +249,16 @@ jobs:
             ref=${pair#*:}
             [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::${pair%%:*} noevia-rs pin '$ref' is not a 40-char SHA"; exit 1; }
             git merge-base --is-ancestor "$ref" HEAD || { echo "::error::${pair%%:*} noevia-rs pin $ref is not in this repo's history"; exit 1; }
-            git cat-file -e "$ref:Cargo.toml" || { echo "::error::${pair%%:*} pin $ref is not a noevia-rs commit"; exit 1; }
+            # The model manager alone may pin a subtree of this repo's own history (ARG NOEVIA_RS_SUBTREE=rs): the commit
+            # then carries rs/Cargo.toml instead of a root Cargo.toml. check-services-rs-pins.sh refuses it elsewhere.
+            if [ "${pair%%:*}" = model-manager ] && grep -q '^ARG NOEVIA_RS_SUBTREE=rs$' services/model-manager/Dockerfile; then
+              git cat-file -e "$ref:rs/Cargo.toml" || { echo "::error::model-manager subtree pin $ref has no rs/Cargo.toml"; exit 1; }
+              # ...and a commit already on main: HEAD alone would let a PR pin its own branch commit, gone after the squash merge.
+              git rev-parse --verify --quiet origin/main >/dev/null || { echo "::error::no origin/main to check the subtree pin against"; exit 1; }
+              git merge-base --is-ancestor "$ref" origin/main || { echo "::error::model-manager subtree pin $ref is not in origin/main's history"; exit 1; }
+            else
+              git cat-file -e "$ref:Cargo.toml" || { echo "::error::${pair%%:*} pin $ref is not a noevia-rs commit"; exit 1; }
+            fi
             echo "ok: ${pair%%:*} -> $ref"
           done
       - name: egress-rs Compose profile
