@@ -293,6 +293,7 @@ pub async fn cleanup(app: &Arc<App>, data_dir: &std::path::Path, id: &str) -> Le
 }
 
 /// Asks again (twice more, after 200 ms and 1 s) when a broker could not do it.
+#[cfg(any(feature = "rust-storage-reads", feature = "rust-chatgpt-status"))]
 async fn retry<F, Fut, E>(mut call: F)
 where
     F: FnMut() -> Fut,
