@@ -288,6 +288,7 @@ impl Walk<'_> {
             .collect();
         if !direct.is_empty() && depth > 0 {
             self.add(dir, depth);
+            self.split_quant_variants(dir, &direct);
             return;
         }
         // A specialist model folder (`specialists/<class>/<sub-class>/<model>`) with no weights of its own is one model whose
@@ -354,6 +355,47 @@ impl Walk<'_> {
             && segs
                 .first()
                 .is_some_and(|s| ARCHIVE_WRAPPERS.iter().any(|w| s.eq_ignore_ascii_case(w)))
+    }
+
+    /// A specialist folder holding several single-file quants of one model (`ideogram-Q4_K_M.gguf`, `ideogram-Q8_0.gguf`)
+    /// lists each quant as its own variant, so the entry says which quants exist and what each weighs. Sharded files
+    /// (`-00001-of-00003`) are one model and stay as they are.
+    fn split_quant_variants(&mut self, dir: &Path, direct: &[String]) {
+        if !self.is_specialist_model_folder(dir) {
+            return;
+        }
+        let ggufs: Vec<&String> = direct
+            .iter()
+            .filter(|f| {
+                let l = f.to_ascii_lowercase();
+                l.ends_with(".gguf") && !l.contains("mmproj") && !l.contains("-of-")
+            })
+            .collect();
+        let mut quants: Vec<(String, u64, i64)> = Vec::new();
+        for f in &ggufs {
+            let (Some(q), Ok(m)) = (quant_of(f), std::fs::metadata(dir.join(f))) else {
+                return;
+            };
+            if quants.iter().any(|(x, _, _)| *x == q) {
+                return;
+            }
+            quants.push((q, m.len(), m.modified().map(ms_of).unwrap_or(0)));
+        }
+        if quants.len() < 2 || quants.len() != ggufs.len() {
+            return;
+        }
+        let Some(base) = self.out.pop() else { return };
+        quants.sort();
+        for (q, size, mtime) in quants {
+            self.out.push(Model {
+                name: format!("{} {q}", base.name),
+                quant: Some(q),
+                size_bytes: size,
+                files: 1,
+                modified_ms: mtime,
+                ..base.clone()
+            });
+        }
     }
 
     fn add(&mut self, dir: &Path, depth: usize) {
@@ -1089,6 +1131,45 @@ mod tests {
             .find(|m| m.name == "FLUX.2-klein-4B")
             .unwrap();
         assert_eq!((k.size_bytes, k.files), (12, 3));
+    }
+
+    #[test]
+    fn several_quants_in_a_specialist_folder_list_as_variants() {
+        let arch = tempfile::tempdir().unwrap();
+        let d = "specialists/image/generation/Ideogram-4.6-dev";
+        touch(
+            &arch.path().join(format!("{d}/ideogram_4.6-Q4_K_M.gguf")),
+            12,
+        );
+        touch(&arch.path().join(format!("{d}/ideogram_4.6-Q8_0.gguf")), 20);
+        touch(
+            &arch
+                .path()
+                .join("specialists/image/generation/One/one-Q4_K_M.gguf"),
+            5,
+        );
+        let s = scan(&Source {
+            archive: Some(arch.path().to_owned()),
+            ..Source::default()
+        });
+        let mut v: Vec<(&str, Option<&str>, u64)> = s
+            .models
+            .iter()
+            .map(|m| (m.name.as_str(), m.quant.as_deref(), m.size_bytes))
+            .collect();
+        v.sort_unstable();
+        assert_eq!(
+            v,
+            [
+                ("Ideogram-4.6-dev Q4_K_M", Some("Q4_K_M"), 12),
+                ("Ideogram-4.6-dev Q8_0", Some("Q8_0"), 20),
+                ("One", Some("Q4_K_M"), 5),
+            ]
+        );
+        assert!(s
+            .models
+            .iter()
+            .all(|m| m.type_name == "image" && m.specialty == "generation"));
     }
 
     #[test]
