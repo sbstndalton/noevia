@@ -137,8 +137,9 @@ Apply it only after the server install; give qualification and rehearsal sandbox
   holds `"<section>": "system-routing"` (or the persisted legacy value `laya`). No model or file name decides it any more (core `model-system.cjs`,
   the front's `model_kind.rs`, role-engine, chat-prepare, the model manager). **Before this ships, each host that runs a system-one model needs such an
   entry**; a host with no entry simply has no system model (its picker, tuning and load/delete guards then treat every section as an ordinary model).
-  `check-system-role.sh <models.roles.json>` is the read-only look: `system_role=present sections=[...]`, `system_role=none`, or
-  `system_role_error=roles_file_missing` (exit 64); section names only.
+  `check-system-role.sh <models.roles.json>` is the read-only look (it needs `jq` and reads the file as the runtime does): `system_role=present sections=[...]`
+  or `system_role=none` (exit 0); `system_role=unknown reason=<invalid_json|not_an_object|unreadable|no_jq>` (exit 3: do not read it as none);
+  `system_role_error=usage|roles_file_missing` (exit 64). Section names only.
 - **Paired multi-key flips (PB24).** `switch.sh KEY1 NEW1 OLD1 --pair KEY2 NEW2 OLD2 [...]` edits all `.env` and `override.yml` lines, validates the
   composed diff for exactly those keys, and recreates `web` **once** (restoring all files on failure). `rollback-switch.sh KEY1 KEY2 [...]` removes
   all present keys (including partial or override-only states) in **one** recreate. Both scripts answer `pair_mode=supported` to `--supports-pair`.

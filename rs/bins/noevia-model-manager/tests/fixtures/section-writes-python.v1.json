@@ -1627,13 +1627,13 @@
      "models.ini.bak-before-upgrade",
      "models.roles.json"
     ],
-    "roles": "{\"laya-by-role-chat\": \"chat\", \"by-role\": \" LAYA \"}"
+    "roles": "{\"laya-by-role-chat\": \"chat\", \"by-role\": \" LAYA \", \"laya_router\": \"laya\", \"routed-by-path\": \"laya\", \"routed-by-m\": \"laya\"}"
    },
    "hard": 2048,
    "id": "migrate-rules",
    "impl": "rust",
    "ini": "version = 1\n\n# synthetic presets\n[chat-a]\n; keep this comment\nmodel = /models/chat-a.gguf\nctx-size = 8192\n\n[chat-alias]\nmodel = /models/b.gguf\nLLAMA_ARG_CACHE_RAM = 8192\ncram = 100\n\n[chat-neg]\n--cache-ram = -1\n\n[chat-ok]\nmodel = /models/c.gguf\ncache-ram = 1024\n\n[chat-text]\ncache-ram = lots\n\n[chat-padded]\ncache-ram = 0042\n\n[cased]\nCache-RAM = 77\n\n[my-embed]\nmodel = /models/e.gguf\n\n[flagged]\nmodel = /models/f.gguf\nreranking = ON\n\n[embed-explicit]\ncache-ram = 300\n\n[Rerank-Big]\n\n[laya_router]\nmodel = /models/x.gguf\n\n[routed-by-path]\nmodel = /models/LAYA-v2/w.gguf\n\n[routed-by-m]\nm = C:\\models\\laya.gguf\n\n[layabout]\nmodel = /models/l.gguf\n\n[multi-line]\nmodel = /a/laya\n  next\n\n[laya-by-role-chat]\nmodel = /models/laya-q.gguf\n\n[by-role]\nmodel = /models/r.gguf\n",
-   "roles": "{\"laya-by-role-chat\": \"chat\", \"by-role\": \" LAYA \"}",
+   "roles": "{\"laya-by-role-chat\": \"chat\", \"by-role\": \" LAYA \", \"laya_router\": \"laya\", \"routed-by-path\": \"laya\", \"routed-by-m\": \"laya\"}",
    "steps": [
     {
      "body": null,
@@ -1843,15 +1843,16 @@
    "final": {
     "ini": "[a]\ncache-ram = 100\n\n[e-embed]\ncache-ram = 0\n\n[laya]\n",
     "listing": [
-     "models.ini"
+     "models.ini",
+     "models.roles.json"
     ],
-    "roles": null
+    "roles": "{\"laya\": \"laya\"}"
    },
    "hard": 2048,
    "id": "migrate-nothing-to-do",
    "impl": "rust",
    "ini": "[a]\ncache-ram = 100\n\n[e-embed]\ncache-ram = 0\n\n[laya]\n",
-   "roles": null,
+   "roles": "{\"laya\": \"laya\"}",
    "steps": [
     {
      "body": null,
@@ -1954,7 +1955,7 @@
   {
    "answers": [
     {
-     "body": "[\"lay\"]",
+     "body": "[\"laya\",\"Laya.X\",\"laya-\",\"lay\"]",
      "content_type": null,
      "plan": null,
      "status": 200
@@ -1969,7 +1970,7 @@
    "cap": 1024,
    "files": [],
    "final": {
-    "ini": "[laya]\n\n[Laya.X]\n\n[laya-]\n\n[lay]\ncache-ram = 1024\n",
+    "ini": "[laya]\ncache-ram = 1024\n\n[Laya.X]\ncache-ram = 1024\n\n[laya-]\ncache-ram = 1024\n\n[lay]\ncache-ram = 1024\n",
     "listing": [
      "models.ini",
      "models.ini.bak-20261016-120000",
@@ -2094,7 +2095,7 @@
   {
    "answers": [
     {
-     "body": "[\"other\",\"x\"]",
+     "body": "[\"laya-x\",\"laya_y\",\"laya-w\",\"laya-v\",\"laya-o\",\"other\",\"x\"]",
      "content_type": null,
      "plan": null,
      "status": 200
@@ -2109,7 +2110,7 @@
    "cap": 1024,
    "files": [],
    "final": {
-    "ini": "[laya-x]\n\n[laya_y]\n\n[laya.z]\n\n[laya-w]\n\n[laya-v]\n\n[laya-o]\n\n[other]\ncache-ram = 1024\n\n[x]\ncache-ram = 1024\n",
+    "ini": "[laya-x]\ncache-ram = 1024\n\n[laya_y]\ncache-ram = 1024\n\n[laya.z]\n\n[laya-w]\ncache-ram = 1024\n\n[laya-v]\ncache-ram = 1024\n\n[laya-o]\ncache-ram = 1024\n\n[other]\ncache-ram = 1024\n\n[x]\ncache-ram = 1024\n",
     "listing": [
      "models.ini",
      "models.ini.bak-20261016-120000",

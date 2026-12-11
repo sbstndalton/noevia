@@ -660,12 +660,18 @@ setup g3; printf 'NOEVIA_GATEWAY=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bas
 check "gateway dep: a rollback is never blocked by it" '! grep -q env_dependency_missing <<<"$out"'
 # ---------------- the system model is marked by role alone (owner order 2026-12-01): check-system-role.sh ----------------
 setup r1
-printf '{"routing-x":" System-Routing ","old":"laya","plain":"chat","laya-named":"chat","*":"laya","n":5}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
-check "system role: a roles file names its system sections (role name or legacy value), by section name only, never the defaults row or a laya-named chat" '[ $rc = 0 ] && grep -qx "system_role=present sections=\[routing-x,old\]" <<<"$out"'
+printf '{"routing-x":" System-Routing ","old":"laya","plain":"chat","laya-named":"chat","*":"laya"," pad ":"laya","n":5}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: a roles file names its system sections (role name or legacy value), by section name only; the defaults row, a padded key, a non-string value and a laya-named chat do not count" '[ $rc = 0 ] && grep -qx "system_role=present sections=\[routing-x,old\]" <<<"$out"'
 printf '{"plain":"chat","laya-named":"chat"}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
 check "system role: a roles file with no system section answers none (a name decides nothing)" '[ $rc = 0 ] && grep -qx system_role=none <<<"$out"'
+printf '{"a":"laya",}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: invalid JSON is unknown (exit 3), never present or none: every runtime reader sees no roles" '[ $rc = 3 ] && grep -qx "system_role=unknown reason=invalid_json" <<<"$out"'
+printf '["laya"]' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
+check "system role: a non-object file is unknown (exit 3)" '[ $rc = 3 ] && grep -qx "system_role=unknown reason=not_an_object" <<<"$out"'
 run bash "$K/check-system-role.sh" "$S/none.json"
 check "system role: a missing roles file is refused, exit 64" '[ $rc = 64 ] && grep -qx system_role_error=roles_file_missing <<<"$out"'
+run bash "$K/check-system-role.sh"
+check "system role: no argument is a usage error, exit 64" '[ $rc = 64 ] && grep -qx system_role_error=usage <<<"$out"'
 setup d4; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MODEL_STATE_FORGET 1 -
 check "unhold: switch.sh plans [NOEVIA_RUST_MODEL_STATE_FORGET] (DRY; #3301 closed by #3380)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'
 before_d4=$(h "$A/config/.env" "$C/docker-compose.override.yml")
