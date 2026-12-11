@@ -10,8 +10,13 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 # Merged Rust runtime dependency; checksum verified below. The inference gate (noevia#2115)
 # is built from the same source in its own cargo invocation, so its dependencies' features never
 # unify into the model manager's build.
-ARG NOEVIA_RS_REF=37cc9e71a811956c0211177a1333d048e343d40f
-ARG NOEVIA_RS_SHA256=cd2cbc7704b6090bf9a9474a3155149d67404205c1330832e52c28c1637ba2ba
+# This image needs rs/ code newer than the last imported noevia-rs commit (the gate agent lane, noevia#3738/#3739), so
+# its pin is a commit of THIS repo and the tar is the rs/ subtree of it: git archive <ref>:rs with the
+# commit time as mtime (stage-rs-pins.sh reads ARG NOEVIA_RS_SUBTREE). The sha256 below is that tar's, checked before anything is built. The other four
+# sidecars stay on their imported noevia-rs pin.
+ARG NOEVIA_RS_REF=c78aa4d5a823b3aecd76a25a32e2164a9afc04e5
+ARG NOEVIA_RS_SHA256=41439be66153caf01bd7e04d84513b6bd2d485417766c79a1bf3cb256a42710c
+ARG NOEVIA_RS_SUBTREE=rs
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=8

@@ -30,17 +30,33 @@ if [ "$(val NOEVIA_LAYOUT "$lock")" = monorepo ]; then
   for k in NOEVIA_RS_REF NOEVIA_RS_SHA256 NOEVIA_SERVICES_RS_REF NOEVIA_SERVICES_RS_SHA256; do
     [ -z "$(val "$k" "$lock")" ] || fail "monorepo layout: release/versions.lock must not pin $k"
   done
-  want_ref=""; want_sum=""
+  want_ref=""; want_sum=""; subtree_pins=""
   for svc in model-manager ocr diary docling laya; do
     df="$tree/services/$svc/Dockerfile"
     [ -f "$df" ] || fail "services/$svc/Dockerfile missing from the assembled tree"
     arg NOEVIA_RS_REF "$df"; r="$ARGV"; arg NOEVIA_RS_SHA256 "$df"; s="$ARGV"
     [[ "$r" =~ ^[0-9a-f]{40}$ && "$s" =~ ^[0-9a-f]{64}$ ]] || fail "services/$svc/Dockerfile has no 40-hex NOEVIA_RS_REF and 64-hex NOEVIA_RS_SHA256"
+    # Only the model manager may pin a subtree of THIS repo (a commit of its own history, tar = git archive <ref>:rs)
+    # instead of the shared imported noevia-rs commit; it is checked below against rs/Cargo.toml and leaves the
+    # agreement of the other four unchanged. Any other sidecar with the line is refused.
+    if grep -q "^ARG NOEVIA_RS_SUBTREE=" "$df"; then
+      [ "$svc" = model-manager ] || fail "services/$svc/Dockerfile: only model-manager may pin an rs/ subtree (ARG NOEVIA_RS_SUBTREE)"
+      arg NOEVIA_RS_SUBTREE "$df"
+      [ "$ARGV" = rs ] || fail "services/$svc/Dockerfile: NOEVIA_RS_SUBTREE must be rs"
+      subtree_pins="$subtree_pins $r"
+      continue
+    fi
     [ -n "$want_ref" ] || { want_ref="$r"; want_sum="$s"; }
     [ "$r" = "$want_ref" ] && [ "$s" = "$want_sum" ] || fail "services/$svc/Dockerfile noevia-rs pin differs from the other sidecars ($want_ref)"
   done
   repo="${NOEVIA_REPO:-.}"
   if git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+    for sp in $subtree_pins; do
+      git -C "$repo" merge-base --is-ancestor "$sp" HEAD 2>/dev/null \
+        || fail "the model manager's rs/ subtree pin $sp is not in this repo's history (fetch with full history)"
+      git -C "$repo" cat-file -e "$sp:rs/Cargo.toml" 2>/dev/null \
+        || fail "the model manager's rs/ subtree pin $sp has no rs/Cargo.toml"
+    done
     git -C "$repo" merge-base --is-ancestor "$want_ref" HEAD 2>/dev/null \
       || fail "the sidecars' noevia-rs pin $want_ref is not in this repo's history (fetch with full history)"
     git -C "$repo" cat-file -e "$want_ref:Cargo.toml" 2>/dev/null \

@@ -133,13 +133,18 @@ def test_services_share_a_verified_rust_source_pin():
         source = (ROOT / service / "Dockerfile").read_text()
         ref = re.findall(r"^ARG NOEVIA_RS_REF=([0-9a-f]{40})$", source, re.M)
         digest = re.findall(r"^ARG NOEVIA_RS_SHA256=([0-9a-f]{64})$", source, re.M)
+        subtree = re.findall(r"^ARG NOEVIA_RS_SUBTREE=(.*)$", source, re.M)
         assert len(ref) == len(digest) == 1
+        # Only the model manager pins the rs/ subtree of this repo (a monorepo commit, tar = git archive <ref>:rs);
+        # the other four share one imported noevia-rs commit.
+        assert subtree == (["rs"] if service == "model-manager" else [])
         # The snapshot is staged from this repo's history (deploy/tools/stage-rs-pins.sh), never downloaded.
         assert 'echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c -' in source
         assert "RUN --mount=type=bind,source=rs-pins,target=/pins \\" in source
         assert "codeload.github.com" not in source and "gh_read" not in source
-        pins.append((ref[0], digest[0]))
-    assert len(set(pins)) == 1
+        if not subtree:
+            pins.append((ref[0], digest[0]))
+    assert len(pins) == 4 and len(set(pins)) == 1
 
 
 def test_native_search_unicode_oracle_and_shipping_base_are_pinned():

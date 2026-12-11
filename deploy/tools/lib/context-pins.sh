@@ -12,6 +12,9 @@
 # The pins a context declares (an explicit list; any other ARG is ignored):
 #   Dockerfile          ARG NOEVIA_RS_REF / LEGACY_ORACLE_REF / NATIVE_SUPERVISOR_RS_REF=<40 hex>, each with its
 #                       ARG <same prefix>_SHA256=<64 hex>: noevia-rs, sha256 of the tar
+#                       Optional ARG NOEVIA_RS_SUBTREE=rs next to NOEVIA_RS_REF: the ref is then a commit of THIS repo
+#                       (its main) and the tar is `git archive <ref>:rs` (the rs/ directory as the tar root), for a
+#                       build that needs rs/ code newer than the last imported noevia-rs commit. Only `rs` is allowed.
 #                       ARG NATIVE_VERIFIER_RS_REF with ARG NATIVE_VERIFIER_SOURCE_SHA256: noevia-rs, content digest
 #                       (computed by the context's own verify-native-source.py)
 #   sandbox-bridge.lock NOEVIA_RS_REF / NOEVIA_RS_SHA256: noevia-rs, sha256 of the tar
@@ -29,7 +32,8 @@ ctx_pins_uses_rs_pins() {
   [ -f "$1" ] && grep -Eq '^[[:space:]]*RUN[[:space:]].*--mount=[^[:space:]]*source=rs-pins(,|[[:space:]]|$)' "$1"
 }
 
-# ctx_pins_list <context-dir>: one "<ref> <kind> <want> <repo-name> <declared-by>" line per pin (kind: tar|digest).
+# ctx_pins_list <context-dir>: one "<ref> <kind> <want> <repo-name> <declared-by> <subtree>" line per pin (kind: tar|digest;
+# subtree: "-" or "rs").
 ctx_pins_list() {
   local ctx="$1" df="$1/Dockerfile" var ref want
   if [ -f "$df" ]; then
@@ -37,18 +41,22 @@ ctx_pins_list() {
       ref="$(sed -n "s/^ARG ${var}_REF=//p" "$df" | head -1)"
       [ -n "$ref" ] || continue
       want="$(sed -n "s/^ARG ${var}_SHA256=//p" "$df" | head -1)"
-      printf '%s tar %s noevia-rs Dockerfile:%s_REF\n' "$ref" "${want:-none}" "$var"
+      sub=-
+      if [ "$var" = NOEVIA_RS ]; then
+        sub="$(sed -n 's/^ARG NOEVIA_RS_SUBTREE=//p' "$df" | head -1)"; sub="${sub:--}"
+      fi
+      printf '%s tar %s noevia-rs Dockerfile:%s_REF %s\n' "$ref" "${want:-none}" "$var" "$sub"
     done
     ref="$(sed -n 's/^ARG NATIVE_VERIFIER_RS_REF=//p' "$df" | head -1)"
     if [ -n "$ref" ]; then
       want="$(sed -n 's/^ARG NATIVE_VERIFIER_SOURCE_SHA256=//p' "$df" | head -1)"
-      printf '%s digest %s noevia-rs Dockerfile:NATIVE_VERIFIER_RS_REF\n' "$ref" "${want:-none}"
+      printf '%s digest %s noevia-rs Dockerfile:NATIVE_VERIFIER_RS_REF -\n' "$ref" "${want:-none}"
     fi
   fi
   if [ -f "$ctx/sandbox-bridge.lock" ]; then
     ref="$(sed -n 's/^NOEVIA_RS_REF=//p' "$ctx/sandbox-bridge.lock" | tail -1)"
     want="$(sed -n 's/^NOEVIA_RS_SHA256=//p' "$ctx/sandbox-bridge.lock" | tail -1)"
-    printf '%s tar %s noevia-rs sandbox-bridge.lock\n' "${ref:-none}" "${want:-none}"
+    printf '%s tar %s noevia-rs sandbox-bridge.lock -\n' "${ref:-none}" "${want:-none}"
   fi
   if [ -f "$ctx/qualification/python-oracle.json" ]; then
     python3 -I -c 'import json, sys
@@ -56,36 +64,49 @@ m = json.load(open(sys.argv[1]))
 ref, want = m.get("ref"), m.get("sha256")
 if not isinstance(ref, str) or not isinstance(want, str) or " " in ref + want or not ref or not want:
     sys.exit("qualification/python-oracle.json has no ref and sha256")
-print(ref, "tar", want, "noevia-services", "qualification/python-oracle.json")' "$ctx/qualification/python-oracle.json" || return 1
+print(ref, "tar", want, "noevia-services", "qualification/python-oracle.json", "-")' "$ctx/qualification/python-oracle.json" || return 1
   fi
 }
 
 # ctx_pins_stage <repo> <commit> <cache-dir> <context-dir>: stage every pin of one context; prints
 # "staged <context>/rs-pins/<ref>.tar (<declared-by>)" per pin, or the reason on stderr and returns 1.
 ctx_pins_stage() {
-  local repo="$1" commit="$2" cache="$3" ctx="$4" list ref kind want name what root tar got
+  local repo="$1" commit="$2" cache="$3" ctx="$4" list ref kind want name what sub root tar got
   [ -f "$ctx/Dockerfile" ] || { echo "context pins: $ctx has no Dockerfile" >&2; return 1; }
   ctx_pins_uses_rs_pins "$ctx/Dockerfile" || return 0
   list="$(ctx_pins_list "$ctx")" || { echo "context pins: could not read the pins of $ctx" >&2; return 1; }
   [ -n "$list" ] || { echo "context pins: $ctx/Dockerfile builds from rs-pins/ but declares no pin" >&2; return 1; }
   mkdir -p "$cache" "$ctx/rs-pins" || return 1
-  while read -r ref kind want name what; do
+  while read -r ref kind want name what sub; do
     [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "context pins: $ctx $what is '$ref', not a 40-char lowercase sha" >&2; return 1; }
     [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "context pins: $ctx $what $ref has no 64-hex sha256 beside it" >&2; return 1; }
     [ "$(git -C "$repo" cat-file -t "$ref" 2>/dev/null)" = commit ] \
       || { echo "context pins: $ctx $what pins $ref, which is not a commit in this repo (fetch with full history)" >&2; return 1; }
     git -C "$repo" merge-base --is-ancestor "$ref" "$commit" 2>/dev/null \
       || { echo "context pins: $ctx $what pins $ref, which is not in the history of $commit" >&2; return 1; }
+    case "$sub" in
+      -|rs) ;;
+      *) echo "context pins: $ctx $what has NOEVIA_RS_SUBTREE '$sub'; only rs is allowed" >&2; return 1 ;;
+    esac
+    if [ "$sub" != - ] && { [ "$name" != noevia-rs ] || [ "$kind" != tar ]; }; then
+      echo "context pins: $ctx $what: a subtree pin is only for a noevia-rs tar" >&2; return 1
+    fi
     case "$name" in
-      noevia-rs) root=Cargo.toml ;;
+      noevia-rs) root=Cargo.toml; [ "$sub" = - ] || root="$sub/Cargo.toml" ;;
       noevia-services) root=model-manager ;;
       *) echo "context pins: unknown snapshot repo $name" >&2; return 1 ;;
     esac
     git -C "$repo" cat-file -e "$ref:$root" 2>/dev/null \
       || { echo "context pins: $ctx $what pins $ref, which is not a $name commit (no $root at its root)" >&2; return 1; }
-    tar="$cache/$name-$ref.tar"
+    # A tree-ish (<ref>:rs) has no commit time, so git stamps the entries with the current time and the tar would differ on
+    # every run: a subtree archive is pinned to the commit's own committer time (needs a git whose archive has --mtime).
+    tar="$cache/$name-$ref.tar"; treeish="$ref"; mtime=()
+    if [ "$sub" != - ]; then
+      treeish="$ref:$sub"; mtime=(--mtime="$(git -C "$repo" show -s --format=%cI "$ref")")
+      [ -n "${mtime[0]#--mtime=}" ] || { echo "context pins: no commit time for $ref" >&2; return 1; }
+    fi
     if [ ! -f "$tar" ]; then
-      git -C "$repo" -c tar.umask=0002 archive --format=tar --prefix="$name-$ref/" "$ref" > "$tar.partial" \
+      git -C "$repo" -c tar.umask=0002 archive --format=tar "${mtime[@]+"${mtime[@]}"}" --prefix="$name-$ref/" "$treeish" > "$tar.partial" \
         && mv -f "$tar.partial" "$tar" \
         || { rm -f "$tar.partial"; echo "context pins: git archive of $ref failed" >&2; return 1; }
     fi

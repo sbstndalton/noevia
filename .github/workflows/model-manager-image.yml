@@ -1,0 +1,52 @@
+name: model-manager image
+
+# Builds the model-manager image (it also carries noevia-inference-gate) from this commit, tags it
+# cowork-model-loader:<sha> on the runner and checks the gate binary reads the agent lane. Nothing is pushed or
+# deployed: the image lives only for this job. Runs when the image's sources, pins or staging tool change.
+on:
+  pull_request:
+    paths:
+      - services/model-manager/**
+      - deploy/tools/lib/context-pins.sh
+      - deploy/tools/stage-rs-pins.sh
+      - .github/workflows/model-manager-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build model-manager image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Docker Hub pull-through mirror
+        run: .github/scripts/docker-hub-mirror.sh
+      # The context is a copy of services/model-manager with its pinned snapshots staged from this repo's history:
+      # the rs/ subtree of the pinned commit (ARG NOEVIA_RS_SUBTREE) and the legacy oracle tars. No token or download.
+      - name: Stage pins and build
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/mm-ctx"; rm -rf "$ctx"; cp -R services/model-manager "$ctx"
+          bash deploy/tools/stage-rs-pins.sh "$ctx"
+          oci_args=()
+          while IFS= read -r line; do oci_args+=("$line"); done < <(bash deploy/tools/oci-build-args.sh "${{ github.sha }}")
+          docker build "${oci_args[@]}" -t "cowork-model-loader:${{ github.sha }}" "$ctx"
+          bash deploy/tools/check-oci-labels.sh "cowork-model-loader:${{ github.sha }}"
+      # The gate must read both lane secrets and refuse two equal ones (env.rs); the values here are throwaway literals.
+      - name: The gate in the image has the agent lane
+        run: |
+          set -euo pipefail
+          img="cowork-model-loader:${{ github.sha }}"
+          set +e
+          out=$(docker run --rm --pull never --network none --entrypoint noevia-inference-gate \
+            -e GATE_UPSTREAM=http://upstream.invalid:1 -e INFERENCE_GATE_USER_TOKEN=throwaway-same-value \
+            -e INFERENCE_GATE_AGENT_TOKEN=throwaway-same-value "$img" 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          [ "$code" != 0 ] && grep -q "INFERENCE_GATE_USER_TOKEN and INFERENCE_GATE_AGENT_TOKEN must be different secrets" <<<"$out"
