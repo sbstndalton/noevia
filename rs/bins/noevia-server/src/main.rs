@@ -323,6 +323,8 @@ async fn server_main() -> ExitCode {
         noevia_server::secrets_rotate_routes::remember_start_keys(dir);
     }
     noevia_server::extraction::spawn(&app);
+    // SEC-1 R2: deleted accounts whose CLI sign-ins the runner has not wiped yet.
+    noevia_server::cli_wipe_pending::spawn(&app);
     // Council p17-1: a sweep that outlived a restart, only with NOEVIA_RUST_SWEEP_GUARD (off).
     noevia_server::sweep_host::start(&app);
     // sbstndalton/noevia#2153: every chat change journal entry carries this start.
