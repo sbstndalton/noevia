@@ -35,6 +35,10 @@ jobs:
             echo "::error::clients/macos/ must not exist in this repo. The macOS client lives in https://github.com/sbstndalton/noevia-macos (#900); make the change there."
             exit 1
           fi
+      # Vendored upstream code in the cli-runner sidecar: licence line kept, files unchanged, no upstream brand, no
+      # token/credential/usage readers, no network or update checks (deploy/cli-runner/sidecar/VENDOR.md).
+      - name: Guard the vendored sidecar code
+        run: bash deploy/cli-runner/sidecar/check-vendor.sh
       # The repo split (#952): the client, server and sidecars live in their own repos. This covers
       # all of apps/web, so the retired apps/web/Dockerfile cannot return either.
       # Since the monorepo consolidation (2026-11-28) the client, server, sidecars and Rust workspace are back here, at
