@@ -147,8 +147,11 @@ async function walk(browser, size, scheme, user) {
   let browser;
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : { channel: 'chrome' });
-    const server = await startStub({ QA_AI_PANE: '1', QA_CLI_RUNNER: '1' });
-    try { for (const user of ['qa-v2', 'qa-member']) for (const size of ['desktop', 'phone']) for (const scheme of ['light', 'dark']) await walk(browser, size, scheme, user); } finally { await stopStub(server); }
+    // The stub keeps one signed-in account at a time, so each account gets its own stub.
+    for (const user of ['qa-v2', 'qa-member']) {
+      const server = await startStub({ QA_AI_PANE: '1', QA_CLI_RUNNER: '1' });
+      try { for (const size of ['desktop', 'phone']) for (const scheme of ['light', 'dark']) await walk(browser, size, scheme, user); } finally { await stopStub(server); }
+    }
   } catch (e) { failed++; console.log(`FAIL: ${e.message}`); }
   finally { if (browser) await browser.close(); }
   console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
