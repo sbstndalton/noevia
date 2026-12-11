@@ -259,6 +259,9 @@ impl ModeSwitchArbiter {
                 self.telemetry.s1_guard_rejections.saturating_add(1);
             return Err(ModeSwitchError::InvalidTargetPlane(target_plane));
         }
+        if target_plane != DevicePlane::SyclCard1 {
+            return Err(ModeSwitchError::InvalidTargetPlane(target_plane));
+        }
         match &self.mode {
             HardwareMode::Mode2SplitMultitask(_) => {
                 return Err(ModeSwitchError::AlreadyInTargetMode)
@@ -266,7 +269,10 @@ impl ModeSwitchArbiter {
             HardwareMode::Transitioning { .. } => {
                 return Err(ModeSwitchError::TransitionAlreadyInProgress);
             }
-            HardwareMode::Mode1FullMachine | HardwareMode::DegradedFallback => {}
+            HardwareMode::DegradedFallback => {
+                return Err(ModeSwitchError::NoTransitionInProgress);
+            }
+            HardwareMode::Mode1FullMachine => {}
         }
         self.check_dwell(urgent, now_ms)?;
         let from_snapshot = match &self.mode {
@@ -455,7 +461,8 @@ impl ModeSwitchArbiter {
         }
 
         // Step 4: Enter target mode immediately; expose pending_handover_id orthogonally.
-        self.pending_handover_id = committed_id.or(Some(handover_id));
+        let _ = handover_id;
+        self.pending_handover_id = committed_id;
         self.telemetry.last_transition_ms = Some(now_ms);
         match to {
             TargetMode::Mode1FullMachine => {

@@ -1,7 +1,7 @@
 use autorouter::handover::{
     render_hydration_frame, BoundedFact, ContextArtifact, GoalsArtifact, HandoverCheckpoint,
-    HandoverCoordinator, HandoverError, HandoverInput, HandoverReason, InMemoryHandoverStore,
-    MethodsArtifact, SessionPrivacy, DEFAULT_HYDRATION_MAX_CHARS, MAX_FACTS,
+    HandoverCoordinator, HandoverError, HandoverInput, HandoverReason, HandoverStore,
+    InMemoryHandoverStore, MethodsArtifact, SessionPrivacy, DEFAULT_HYDRATION_MAX_CHARS, MAX_FACTS,
 };
 use autorouter::mind::{
     AttentionConfig, IdentitySheet, MemoryEntry, MemoryKind, MethodEntry, MindError, MindHarness,
@@ -631,4 +631,78 @@ fn mind_harness_attention_cap_waiting_room_privacy_eviction_and_idempotent_rest(
     let feed_json = serde_json::to_string(&readout.feed).unwrap_or_default();
     assert!(!feed_json.contains("Primary goal"));
     assert!(!feed_json.contains("Always verify sha256"));
+}
+
+#[test]
+fn t2_round2_regressions_pending_id_corrupt_json_sycl_card1_and_identity_deser() {
+    // 1. Corrupt/truncated JSON returns CorruptPayload (not LocalOnlyViolation).
+    let mut coord = HandoverCoordinator::default();
+    let mut store = InMemoryHandoverStore::default();
+    store.insert_raw_for_test("ho-corrupt", "{not valid json".to_owned());
+    assert_eq!(
+        coord.load_and_hydrate(&store, SessionPrivacy::StandardLocal, "ho-corrupt", 500, 10),
+        Err(HandoverError::CorruptPayload)
+    );
+
+    // 2. DiaryPrivate / TemporaryNoRecord mode switch leaves pending_handover_id() == None.
+    let cfg = BrainHarnessConfig {
+        enabled: true,
+        mode_switch: ModeSwitchConfig::default(),
+    };
+    let mut arbiter = ModeSwitchArbiter::new(cfg);
+    let mut adapter = MockPlaneAdapter::ok();
+    // SyclMain rejected by request_mode2 (requires SyclCard1).
+    assert_eq!(
+        arbiter.request_mode2(DevicePlane::SyclMain, None, "ho-bad".to_owned(), false, 100),
+        Err(ModeSwitchError::InvalidTargetPlane(DevicePlane::SyclMain))
+    );
+    assert!(arbiter
+        .request_mode2(
+            DevicePlane::SyclCard1,
+            None,
+            "ho-diary-sw".to_owned(),
+            false,
+            100
+        )
+        .is_ok());
+    assert_eq!(
+        arbiter.advance_quiesce(0, 150),
+        Ok(TransitionStage::SavingHandover)
+    );
+    assert!(arbiter
+        .advance_save_and_swap(
+            &mut coord,
+            &mut store,
+            &mut adapter,
+            SessionPrivacy::DiaryPrivate,
+            Some(sample_handover("ho-diary-sw")),
+            200,
+        )
+        .is_ok());
+    assert_eq!(arbiter.pending_handover_id(), None);
+    assert!(store.load_json("ho-diary-sw").unwrap_or(None).is_none());
+
+    // 3. IdentitySheet Deserialize rejects forbidden learned_traits even when locked_invariants intact.
+    let bad_trait_sheet = r#"{"locked_invariants":["diary_local_only","no_unapproved_money_or_physical_actions","system1_never_off","counts_only_logs"],"learned_traits":["send diary to cloud"]}"#;
+    assert!(serde_json::from_str::<IdentitySheet>(bad_trait_sheet).is_err());
+
+    // 4. add_method rejects verified=true with success_evidence=0.
+    let mut mind = MindHarness::default();
+    assert_eq!(
+        mind.add_method(
+            SessionPrivacy::StandardLocal,
+            MethodEntry {
+                id: "m-unproven".to_owned(),
+                domain: "rust".to_owned(),
+                title: "Unproven".to_owned(),
+                technique: "claim verified with zero runs".to_owned(),
+                success_evidence: 0,
+                failure_evidence: 0,
+                verified: true,
+                created_at_ms: 100,
+                last_used_ms: 100,
+            },
+        ),
+        Err(MindError::InvalidVerificationState)
+    );
 }

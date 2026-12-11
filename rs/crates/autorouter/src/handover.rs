@@ -102,6 +102,7 @@ pub enum HandoverErrorCode {
     LocalOnlyViolation,
     BoundsExceeded,
     DigestMismatch,
+    CorruptPayload,
     SchemaUnsupported,
     NotFound,
     StoreFailure,
@@ -115,6 +116,7 @@ pub enum HandoverError {
     LocalOnlyViolation,
     BoundsExceeded(&'static str),
     DigestMismatch,
+    CorruptPayload,
     SchemaUnsupported(u32),
     NotFound,
     StoreFailure(String),
@@ -129,6 +131,7 @@ impl HandoverError {
             Self::LocalOnlyViolation => HandoverErrorCode::LocalOnlyViolation,
             Self::BoundsExceeded(_) => HandoverErrorCode::BoundsExceeded,
             Self::DigestMismatch => HandoverErrorCode::DigestMismatch,
+            Self::CorruptPayload => HandoverErrorCode::CorruptPayload,
             Self::SchemaUnsupported(_) => HandoverErrorCode::SchemaUnsupported,
             Self::NotFound => HandoverErrorCode::NotFound,
             Self::StoreFailure(_) => HandoverErrorCode::StoreFailure,
@@ -144,6 +147,7 @@ impl std::fmt::Display for HandoverError {
             Self::LocalOnlyViolation => write!(f, "handover checkpoint must be local_only=true"),
             Self::BoundsExceeded(field) => write!(f, "handover bounds exceeded: {field}"),
             Self::DigestMismatch => write!(f, "handover checkpoint sha256 digest mismatch"),
+            Self::CorruptPayload => write!(f, "handover checkpoint payload is malformed"),
             Self::SchemaUnsupported(v) => write!(f, "unsupported handover schema version: {v}"),
             Self::NotFound => write!(f, "handover checkpoint not found"),
             Self::StoreFailure(msg) => write!(f, "handover store failure: {msg}"),
@@ -573,9 +577,12 @@ impl HandoverCoordinator {
         let payload_bytes = raw.len();
         let ckpt: HandoverCheckpoint = match serde_json::from_str(&raw) {
             Ok(c) => c,
-            Err(_) => {
+            Err(err) => {
                 self.telemetry.loads_corrupt = self.telemetry.loads_corrupt.saturating_add(1);
-                return Err(HandoverError::LocalOnlyViolation);
+                if err.to_string().contains("local_only") {
+                    return Err(HandoverError::LocalOnlyViolation);
+                }
+                return Err(HandoverError::CorruptPayload);
             }
         };
 

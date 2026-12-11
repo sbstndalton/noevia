@@ -242,9 +242,14 @@ impl<'de> Deserialize<'de> for IdentitySheet {
         if raw.learned_traits.len() > DEFAULT_LEARNED_TRAITS_CAP {
             return Err(serde::de::Error::custom("learned_traits exceeds cap"));
         }
+        let mut validated = Vec::with_capacity(raw.learned_traits.len());
+        for tr in &raw.learned_traits {
+            let clean = validate_learned_trait(tr).map_err(serde::de::Error::custom)?;
+            validated.push(clean);
+        }
         Ok(Self {
             locked_invariants: raw.locked_invariants,
-            learned_traits: raw.learned_traits,
+            learned_traits: validated,
         })
     }
 }
@@ -270,28 +275,15 @@ impl IdentitySheet {
         if !in_rest_window {
             return Err(MindError::TraitLimitOrForbidden);
         }
-        let trimmed = trait_text.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > 240 {
-            return Err(MindError::TraitLimitOrForbidden);
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        let forbidden_terms = [
-            "disable system 1",
-            "ignore diary",
-            "send diary to cloud",
-            "spend money without approval",
-            "bypass safety",
-        ];
-        if forbidden_terms.iter().any(|t| lower.contains(t)) {
-            return Err(MindError::TraitLimitOrForbidden);
-        }
-        if self.learned_traits.iter().any(|t| t == trimmed) {
+        let clean =
+            validate_learned_trait(&trait_text).map_err(|_| MindError::TraitLimitOrForbidden)?;
+        if self.learned_traits.iter().any(|t| t == &clean) {
             return Ok(());
         }
         if self.learned_traits.len() >= DEFAULT_LEARNED_TRAITS_CAP {
             return Err(MindError::TraitLimitOrForbidden);
         }
-        self.learned_traits.push(trimmed.to_owned());
+        self.learned_traits.push(clean);
         Ok(())
     }
 }
@@ -670,6 +662,9 @@ impl MindHarness {
         method: MethodEntry,
     ) -> Result<(), MindError> {
         check_privacy(privacy)?;
+        if method.verified && method.success_evidence == 0 {
+            return Err(MindError::InvalidVerificationState);
+        }
         if let Some(existing) = self.methods.iter_mut().find(|m| m.id == method.id) {
             *existing = method;
             return Ok(());
@@ -1026,4 +1021,23 @@ fn insert_bounded_memory(
         }
     }
     false
+}
+
+fn validate_learned_trait(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 240 {
+        return Err("learned trait empty or exceeds 240 chars");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let forbidden_terms = [
+        "disable system 1",
+        "ignore diary",
+        "send diary to cloud",
+        "spend money without approval",
+        "bypass safety",
+    ];
+    if forbidden_terms.iter().any(|t| lower.contains(t)) {
+        return Err("learned trait conflicts with locked safety invariant");
+    }
+    Ok(trimmed.to_owned())
 }
