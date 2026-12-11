@@ -22,3 +22,8 @@ NOEVIA_RUST_SUPERVISOR_NODE
 # NOEVIA_RUST_SUPERVISOR_NODE (above) stays held: turning Node off remains an explicitly gated step, and the table is never empty.
 # Agents S1 (NOEVIA_AGENTS_FEED): released for the owner-only run (owner order 2026-12-10): #3424 items 2-6 closed by #3711; the account list
 # (PUT /api/admin/agents allowedUsers=[owner]) is the second gate, and the item-1 live proof follows the cutover. Row deleted here.
+# Sign-in and browser (Assistant, 2026-12-11): held until their reviewers clear them; the Overseer lifts each hold by deleting its row.
+#   NOEVIA_FEATURE_CLI_SIGN_IN: subscription sign-in, until L8 clears the SEC-1 items (backup/key placement, cutover patch, live agy login check, egress allowlist + pins, durable wipe).
+#   NOEVIA_RUST_BROWSER: until the exfiltration test passes.
+NOEVIA_FEATURE_CLI_SIGN_IN
+NOEVIA_RUST_BROWSER
