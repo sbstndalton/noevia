@@ -24,7 +24,7 @@ function account() {
   return { root, home, tmp, cwd };
 }
 async function collect(it) { const out = []; for await (const e of it) out.push(e); return out; }
-const record = (a) => JSON.parse(readFileSync(join(a.home, "stub-record.json"), "utf8"));
+const record = (a) => JSON.parse(readFileSync(join(a["home"], "stub-record.json"), "utf8"));
 
 test("a turn streams text, ends with counts, and the CLI sees a fixed environment only", async () => {
   const a = account();
@@ -45,7 +45,7 @@ test("a turn streams text, ends with counts, and the CLI sees a fixed environmen
     "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE"]);
   const stray = Object.keys(r.env).filter((k) => !allowed.has(k));
   assert.deepEqual(stray, [], `unexpected environment variables reached the CLI: ${stray}`);
-  assert.equal(r.env.HOME, a.home);
+  assert.equal(r.env["HOME"], a["home"]);
   assert.ok(!JSON.stringify(r.env).includes("canary"), "an ambient secret reached the CLI environment");
   // argv: built-ins off, no settings, only our MCP config, no token anywhere in argv/env/stdin
   const argv = r.argv.join(" ");
@@ -70,7 +70,7 @@ test("brain or Diary text that is not in the prompt is not on the wire; the prom
 
 test("a usage limit is a fixed sentence with the reset time; the CLI's own text is not passed on", async () => {
   const a = account();
-  writeFileSync(join(a.home, "stub-mode"), "limit");
+  writeFileSync(join(a["home"], "stub-mode"), "limit");
   const events = await collect(runTurn({ prompt: "hi", ...a, executable: stub }));
   const err = events.at(-1);
   assert.equal(err.type, "error");

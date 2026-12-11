@@ -4,7 +4,7 @@
 import { appendFileSync, writeFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const home = process.env.HOME;
+const home = process.env["HOME"];
 const rec = `${home}/stub-record.json`;
 const record = { argv: process.argv.slice(2), env: { ...process.env }, stdin: [], mcpConfig: null };
 const save = () => writeFileSync(rec, JSON.stringify(record));
