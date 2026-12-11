@@ -65,7 +65,7 @@ RUN set -e; mkdir -p /opt/autoengine/share; \
       (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
       cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
       cp vendor/ae-plan/target/release/ae-plan /opt/autoengine/ae-plan; \
-      cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/ms02-hw-gpu0.json /opt/autoengine/share/; \
+      cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/planner-hw-gpu0.json /opt/autoengine/share/; \
     fi
 
 FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build

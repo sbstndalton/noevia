@@ -1,4 +1,4 @@
-# CI on DaPC (`qa/ci-dapc.sh`)
+# CI on the build host (`qa/ci-buildhost.sh`)
 
 GitHub Actions is not usable for the private Noevia repos (no paid minutes), so the checks in `.github/workflows/ci.yml`
 (job `client`) and, on request, `.github/workflows/qa-browser.yml` run on **Buildhost**, the owner's desktop PC (WSL Ubuntu,
@@ -7,9 +7,9 @@ Node 22.23.3), through `pcrun` from MODELHOST. One command, one table.
 ## Run it
 
 ```
-qa/ci-dapc.sh <git-ref-or-branch> [--browser]
-qa/ci-dapc.sh v2-agents-s1-fixes             # the ci.yml client job
-qa/ci-dapc.sh main --browser                  # plus the browser QA scripts
+qa/ci-buildhost.sh <git-ref-or-branch> [--browser]
+qa/ci-buildhost.sh v2-agents-s1-fixes             # the ci.yml client job
+qa/ci-buildhost.sh main --browser                  # plus the browser QA scripts
 ```
 
 Run it from the Mac checkout (it ssh's to `modelhost`) or on MODELHOST itself (it detects `~/bin/pcrun`). The ref is fetched from

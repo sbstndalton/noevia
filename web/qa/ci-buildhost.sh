@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run this repo's CI (.github/workflows/ci.yml job "client", and with --browser the qa-browser.yml job) on Buildhost, the
-# owner's desktop build host, through pcrun on MS02. GitHub Actions is not used. See docs/qa/ci-dapc.md.
+# owner's desktop build host, through pcrun on the inference host. GitHub Actions is not used. See docs/qa/ci-buildhost.md.
 #
-#   qa/ci-dapc.sh <git-ref-or-branch> [--browser]
+#   qa/ci-buildhost.sh <git-ref-or-branch> [--browser]
 #
 # The ref is fetched from GitHub (private repo, read-only token file on MODELHOST), laid out in the same noevia-shaped
 # workspace the workflow builds, and the steps run on Buildhost. Prints a PASS/FAIL/SKIP table; the full log goes to
@@ -16,16 +16,17 @@ for a in "$@"; do
   case "$a" in
     --browser) browser=1 ;;
     -h|--help) usage ;;
-    -*) echo "ci-dapc: unknown option $a" >&2; usage ;;
-    *) [ -z "$ref" ] && ref=$a || { echo "ci-dapc: only one ref" >&2; usage; } ;;
+    -*) echo "ci-buildhost: unknown option $a" >&2; usage ;;
+    *) [ -z "$ref" ] && ref=$a || { echo "ci-buildhost: only one ref" >&2; usage; } ;;
   esac
 done
 [ -n "$ref" ] || usage
-[[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/+-]*$ ]] || { echo "ci-dapc: '$ref' is not a branch, tag or SHA" >&2; exit 2; }
+[[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/+-]*$ ]] || { echo "ci-buildhost: '$ref' is not a branch, tag or SHA" >&2; exit 2; }
 
+# CI_SSH_HOST: the ssh name of the machine that runs pcrun; only used when pcrun is not on this machine.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ts=$(date -u +%Y%m%dT%H%M%SZ)
-logdir="$here/scratch-v2-qa/ci-dapc"; mkdir -p "$logdir"
+logdir="$here/scratch-v2-qa/ci-buildhost"; mkdir -p "$logdir"
 log="$logdir/${ref//\//_}-$ts.log"
 
 # ---- stage 1 + 2 + 3: runs on MODELHOST (layout there, steps on Buildhost through pcrun) ---------------------------------------
@@ -40,13 +41,13 @@ now() { date +%s; }
 # script exits; a second run waits for it (up to an hour) instead of clobbering the first.
 mkdir -p "$H/locks"; exec 9>"$H/locks/noevia-web-ci.lock"
 if ! flock -n 9; then
-  echo "ci-dapc: another run is using $D; waiting for it to finish"
-  flock -w 3600 9 || { echo "ci-dapc: still busy after an hour"; mark "lock (MS02)" FAIL 3600; exit 1; }
+  echo "ci-buildhost: another run is using $D; waiting for it to finish"
+  flock -w 3600 9 || { echo "ci-buildhost: still busy after an hour"; mark "lock (the inference host)" FAIL 3600; exit 1; }
 fi
 
 # --- Stage 1: fetch the four repos from GitHub and lay out the noevia-shaped workspace (same as ci.yml's step) -------
 t0=$(now)
-[ -r "$TOKF" ] || { echo "ci-dapc: no read token file $TOKF on MS02"; mark "layout (MS02)" FAIL 0; exit 1; }
+[ -r "$TOKF" ] || { echo "ci-buildhost: no read token file $TOKF on the inference host"; mark "layout (the inference host)" FAIL 0; exit 1; }
 # The token reaches git through the environment (http extraheader), never an argument or the log.
 b64=$(printf 'x-access-token:%s' "$(tr -d '\r\n' <"$TOKF")" | base64 | tr -d '\n')
 export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
@@ -76,7 +77,7 @@ fetch() { # repo ref -> checks the commit out clean in the cache clone
 }
 for spec in "noevia main" "noevia-core main" "noevia-services main" "noevia-web $REF"; do
   set -- $spec
-  fetch "$1" "$2" || { echo "ci-dapc: could not fetch $1 $2 from GitHub"; mark "layout (MS02)" FAIL $(( $(now) - t0 )); exit 1; }
+  fetch "$1" "$2" || { echo "ci-buildhost: could not fetch $1 $2 from GitHub"; mark "layout (the inference host)" FAIL $(( $(now) - t0 )); exit 1; }
 done
 SELF=noevia-web
 cd "$D" && rm -rf ws qa self && mkdir ws self || exit 1
@@ -108,7 +109,7 @@ fi
 set +e
 echo "noevia $(git -C "$C/noevia" rev-parse HEAD), noevia-core $(git -C "$C/noevia-core" rev-parse HEAD), noevia-services $(git -C "$C/noevia-services" rev-parse HEAD), $SELF $(git -C "$C/noevia-web" rev-parse HEAD)"
 echo "@@SHA ${REF_SHA:-$(git -C "$C/noevia-web" rev-parse --short=9 HEAD)}"
-mark "fetch + layout (MS02)" PASS $(( $(now) - t0 ))
+mark "fetch + layout (the inference host)" PASS $(( $(now) - t0 ))
 
 # --- the Buildhost scripts -------------------------------------------------------------------------------------------------
 read -r -d '' PRELUDE <<'P_EOF'
@@ -199,27 +200,28 @@ REMOTE_EOF
 
 hdr=$(printf 'REF=%q\nBROWSER=%q\n' "$ref" "$browser")
 payload="$hdr"$'\n'"$REMOTE"
-echo "ci-dapc: ref=$ref browser=$browser log=$log"
+echo "ci-buildhost: ref=$ref browser=$browser log=$log"
 t_start=$(date +%s)
-show='^(@@STEP |ci-dapc|pcrun|noevia )' # the console shows progress only; the log has everything
+show='^(@@STEP |ci-buildhost|pcrun|noevia )' # the console shows progress only; the log has everything
 if [ -x "$HOME/bin/pcrun" ] && [ -d "$HOME/noevia-work/wt" ]; then
   bash -s <<<"$payload" 2>&1 | tee "$log" | grep --line-buffered -E "$show"; rc=${PIPESTATUS[0]}
 else
-  ssh -o BatchMode=yes -o ConnectTimeout=15 ms02 'bash -s' <<<"$payload" 2>&1 | tee "$log" | grep --line-buffered -E "$show"; rc=${PIPESTATUS[0]}
+  : "${CI_SSH_HOST:?set CI_SSH_HOST to the ssh name of the machine that runs pcrun}"
+  ssh -o BatchMode=yes -o ConnectTimeout=15 "$CI_SSH_HOST" 'bash -s' <<<"$payload" 2>&1 | tee "$log" | grep --line-buffered -E "$show"; rc=${PIPESTATUS[0]}
 fi
 total=$(( $(date +%s) - t_start ))
 
 # ---- the table --------------------------------------------------------------------------------------------------------
 sha=$(sed -n 's/^@@SHA //p' "$log" | head -n 1)
-echo; echo "=== ci-dapc: $ref${sha:+ @ $sha}  (DaPC via pcrun; web-image job skipped: needs Docker) ==="
+echo; echo "=== ci-buildhost: $ref${sha:+ @ $sha}  (the build host via pcrun; web-image job skipped: needs Docker) ==="
 printf '%-40s %-6s %6s\n' STEP RESULT SECS
 awk '/^@@STEP /{ s=$NF; r=$(NF-1); n=$0; sub(/^@@STEP /,"",n); sub(/ (PASS|FAIL|SKIP) [0-9]+$/,"",n); printf "%-40s %-6s %6s\n", n, r, s }' "$log" 
 sed -n 's/^@@QAFAIL //p' "$log" | sed 's/^/  qa failure: /'
 if grep -q '^@@REFUSED' "$log" || [ "$rc" = 75 ]; then
-  echo "ci-dapc: DaPC REFUSED the run (pcrun exit 75): the PC is off, paused (/srv/noevia-build/PAUSE), low on memory or its egress filter is missing. Wait and rerun; no GitHub fallback." >&2
+  echo "ci-buildhost: the build host REFUSED the run (pcrun exit 75): the PC is off, paused (/srv/noevia-build/PAUSE), low on memory or its egress filter is missing. Wait and rerun; no GitHub fallback." >&2
   exit 75
 fi
-if [ "$rc" = 255 ]; then echo "ci-dapc: ssh to MS02 failed" >&2; exit 2; fi
+if [ "$rc" = 255 ]; then echo "ci-buildhost: ssh to $CI_SSH_HOST failed" >&2; exit 2; fi
 fails=$(grep -c '^@@STEP .* FAIL [0-9]*$' "$log")
 if grep -q '^@@DONE 0' "$log" && [ "$fails" = 0 ]; then echo "RESULT: PASS  (${total}s total)"; exit 0; fi
 echo "RESULT: FAIL  (${total}s total, $fails failed step(s); full log: $log)"; exit 1

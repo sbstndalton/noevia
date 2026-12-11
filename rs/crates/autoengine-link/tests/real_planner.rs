@@ -45,7 +45,7 @@ fn the_vendored_planner_plans_a_synthetic_model_with_the_production_documents() 
     let cmd = PlanCommand {
         bin: std::fs::canonicalize(bin).unwrap(),
         gguf: "qa/synthetic.gguf".into(),
-        hw: Some(share("ms02-hw-gpu0.json")),
+        hw: Some(share("planner-hw-gpu0.json")),
         rules: Some(share("rules.json")),
         images: vec!["prod".into()],
         ctx: None,
