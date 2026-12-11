@@ -636,6 +636,28 @@ printf 'NOEVIA_RUST_USAGE_WRITES=1\n' >>"$A/config/.env"; run env DRY=1 bash "$K
 check "PB23 dep: with USAGE_WRITES=1 live switch.sh plans CHAT_BRIDGES (DRY)" '[ $rc = 0 ] && grep -q "^DRY: compose resolves web NOEVIA_RUST_CHAT_BRIDGES=\[1\]" <<<"$out" && ! grep -q env_dependency_missing <<<"$out"'
 setup d3; printf 'NOEVIA_RUST_CHAT_BRIDGES=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_BRIDGES - 1
 check "PB23 dep: a rollback is never blocked by the dependency check" '! grep -q env_dependency_missing <<<"$out"'
+# ---------------- NOEVIA_GATEWAY needs the inference gate and its agent secret (2026-12-11 canary web_up_failed) ----------------
+setup g1; cp "$A/config/.env" "$S/env.keep"
+printf 'NOEVIA_GATEWAY=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: GATEWAY=1 without MODEL_MANAGER_KIND and the agent secret is refused, names only" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>MODEL_MANAGER_KIND NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN]" <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
+printf 'MODEL_MANAGER_KIND=llamacpp\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: with the gate kind but no agent secret it is still refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN]" <<<"$out"'
+printf 'INFERENCE_GATE_AGENT_TOKEN=\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: an empty agent secret does not satisfy it" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN]" <<<"$out"'
+printf 'INFERENCE_GATE_AGENT_TOKEN="  "\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: a blank (spaces) agent secret does not satisfy it" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN]" <<<"$out"'
+printf 'INFERENCE_GATE_AGENT_TOKEN=%s\n' "$SECRET" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: a set agent secret plus llamacpp passes and the value is never printed" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
+sed -i 's/^MODEL_MANAGER_KIND=llamacpp$/MODEL_MANAGER_KIND=none/' "$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: another MODEL_MANAGER_KIND is refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_GATEWAY>MODEL_MANAGER_KIND]" <<<"$out" && ! grep -qF "$SECRET" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; printf 'NOEVIA_GATEWAY=0\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: GATEWAY=0 (off) needs nothing" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"; printf 'INFERENCE_GATE_AGENT_TOKEN=%s\nMODEL_MANAGER_KIND=llamacpp\n' "$SECRET" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "gateway dep: the gate keys alone (gateway off) pass (one-way)" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+setup g2; before=$(h "$A/config/.env" "$C/docker-compose.override.yml"); run env DRY=1 bash "$K/switch.sh" NOEVIA_GATEWAY 1 -
+check "gateway dep: switch.sh refuses GATEWAY=1 without the gate keys, nothing changed, no value printed" '[ $rc != 0 ] && grep -qF "env_dependency_missing:NOEVIA_GATEWAY>MODEL_MANAGER_KIND NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
+setup g3; printf 'NOEVIA_GATEWAY=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_GATEWAY - 1
+check "gateway dep: a rollback is never blocked by it" '! grep -q env_dependency_missing <<<"$out"'
 setup d4; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_MODEL_STATE_FORGET 1 -
 check "unhold: switch.sh plans [NOEVIA_RUST_MODEL_STATE_FORGET] (DRY; #3301 closed by #3380)" '[ $rc = 0 ] && ! grep -q held_switch_refused <<<"$out"'
 before_d4=$(h "$A/config/.env" "$C/docker-compose.override.yml")
