@@ -373,7 +373,10 @@ kit_switch_requires() {
     "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE" \
     "NOEVIA_RUST_BUDGET_AUTO NOEVIA_RUST_INFERENCE_BUDGET" \
     "NOEVIA_GATEWAY MODEL_MANAGER_KIND llamacpp" \
-    "NOEVIA_GATEWAY INFERENCE_GATE_AGENT_TOKEN *"
+    "NOEVIA_GATEWAY INFERENCE_GATE_AGENT_TOKEN *" \
+    "NOEVIA_RUST_STORAGE_TOOLS NOEVIA_RUST_MCP_CALLS" \
+    "NOEVIA_FEATURE_AI_SLOTS NOEVIA_FEATURE_AI_PROVIDERS" \
+    "NOEVIA_RUST_FILES_CONTEXT NOEVIA_RUST_RETRIEVAL *"
 }
 # Coupled rollback pairs (sbstndalton/noevia#3333): rolling back either key via rollback-switch.sh
 # automatically adds the partner when present in .env or web override so a coupled port-only state

@@ -672,6 +672,29 @@ setup g2; before=$(h "$A/config/.env" "$C/docker-compose.override.yml"); run env
 check "gateway dep: switch.sh refuses GATEWAY=1 without the gate keys, nothing changed, no value printed" '[ $rc != 0 ] && grep -qF "env_dependency_missing:NOEVIA_GATEWAY>MODEL_MANAGER_KIND NOEVIA_GATEWAY>INFERENCE_GATE_AGENT_TOKEN" <<<"$out" && [ "$before" = "$(h "$A/config/.env" "$C/docker-compose.override.yml")" ]'
 setup g3; printf 'NOEVIA_GATEWAY=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_GATEWAY - 1
 check "gateway dep: a rollback is never blocked by it" '! grep -q env_dependency_missing <<<"$out"'
+# ---------------- env switches added to the table (all-on inventory): rows are accepted, strict values, three dependencies ----------------
+setup e1; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_GRAPH 1 -
+check "env rows: a table switch that switch.sh refused before (CHAT_GRAPH=1) is accepted" '! grep -qE "not_a_switch|unknown_switch|refused" <<<"$out" || [ $rc = 0 ]'
+for k in NOEVIA_RUST_CHAT_PROVIDERS NOEVIA_RUST_CHAT_EGRESS NOEVIA_RUST_REASONER_COMPLETION NOEVIA_RUST_PROVIDER_KEY_SEAL NOEVIA_RUST_SIGNIN_TRANSPORT; do
+  setup e2; run env DRY=1 bash "$K/switch.sh" "$k" 1 -
+  check "env rows: $k stays out of the table (held / dead / L8): switch.sh refuses it" '[ $rc != 0 ]'
+done
+setup e3; run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_CHAT_GRAPH true -
+check "env rows: a non-strict value (true) is refused" '[ $rc != 0 ]'
+setup e4; printf 'NOEVIA_RUST_STORAGE_TOOLS=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: STORAGE_TOOLS without MCP_CALLS is refused, names only" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_RUST_STORAGE_TOOLS>NOEVIA_RUST_MCP_CALLS]" <<<"$out"'
+printf 'NOEVIA_RUST_MCP_CALLS=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: STORAGE_TOOLS with MCP_CALLS passes" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+setup e5; printf 'NOEVIA_FEATURE_AI_SLOTS=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: AI_SLOTS without AI_PROVIDERS is refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_FEATURE_AI_SLOTS>NOEVIA_FEATURE_AI_PROVIDERS]" <<<"$out"'
+printf 'NOEVIA_FEATURE_AI_PROVIDERS=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: AI_SLOTS with AI_PROVIDERS passes" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+setup e6; printf 'NOEVIA_RUST_FILES_CONTEXT=on\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: FILES_CONTEXT without RETRIEVAL is refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_RUST_FILES_CONTEXT>NOEVIA_RUST_RETRIEVAL]" <<<"$out"'
+printf 'NOEVIA_RUST_RETRIEVAL=shadow\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "env deps: FILES_CONTEXT with RETRIEVAL (shadow) passes" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+setup e7; printf 'NOEVIA_RUST_STORAGE_TOOLS=1\n' >>"$A/config/.env"; run env ROLLBACK=1 bash "$K/switch.sh" NOEVIA_RUST_STORAGE_TOOLS - 1
+check "env deps: a rollback is never blocked by them" '! grep -q env_dependency_missing <<<"$out"'
 # ---------------- the system model is marked by role alone (owner order 2026-12-01): check-system-role.sh ----------------
 setup r1
 printf '{"routing-x":" System-Routing ","old":"laya","plain":"chat","laya-named":"chat","*":"laya"," pad ":"laya","n":5}' >"$S/roles.json"; run bash "$K/check-system-role.sh" "$S/roles.json"
