@@ -792,7 +792,10 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
         .iter()
         .find(|m| m["id"] == "engine")
         .unwrap();
-    assert_eq!(eng["name"], "modelhost-loader", "loader hostname must win: {b2}");
+    assert_eq!(
+        eng["name"], "modelhost-loader",
+        "loader hostname must win: {b2}"
+    );
     assert_eq!(eng["address"], "http://10.250.0.133");
     assert_eq!(eng["kind"], "engine");
 }

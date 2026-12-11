@@ -243,9 +243,13 @@ pub async fn catalog(app: &Arc<App>, info: &ServiceTokenInfo) -> Catalog {
         .collect();
     out.served.sort();
     out.served.dedup();
+    #[cfg(feature = "rust-storage-reads")]
     if info.scopes.contains(&Scope::Inference) && app.config.ai_providers {
         out.providers = cached_provider_models(app, data, &info.user_id).await;
     }
+    // A build without the provider store has no provider models to list.
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let _ = info;
     out
 }
 
@@ -273,6 +277,7 @@ pub fn parse_provider_id(rest: &str) -> Option<(&str, &str)> {
 }
 
 /// The chat models of one provider row's CACHED status: ready, chat kind, not failed, plain ids.
+#[cfg(feature = "rust-storage-reads")]
 pub fn models_of(
     row_id: &str,
     status: &crate::provider_status::CachedStatus,
@@ -290,6 +295,7 @@ pub fn models_of(
 
 /// Provider models from what the front already knows: the account's rows and the status cache. It NEVER probes a
 /// provider; a row that has no cached status is simply not listed (the app's own providers page fills the cache).
+#[cfg(feature = "rust-storage-reads")]
 async fn cached_provider_models(
     app: &Arc<App>,
     data: std::path::PathBuf,
@@ -780,6 +786,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "rust-storage-reads")]
     #[test]
     fn only_a_ready_cached_status_lists_its_chat_models() {
         use crate::provider_status::{CachedStatus, ModelStatus};
