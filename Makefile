@@ -1,10 +1,18 @@
-.PHONY: test test-deploy assemble compose-check rs-metadata
+.PHONY: test test-deploy assemble compose-check rs-metadata self-knowledge self-knowledge-check
 
 # Since the monorepo consolidation (docs/monorepo-consolidation.md) the client, server, sidecars and Rust
 # workspace are this repo's web/, core/, services/ and rs/. Their own suites still run from those
 # directories (their former CI files are kept, inactive, under <dir>/.github/ until they are ported to the
 # root workflows); `make rs-metadata` checks that the Rust workspace resolves from its lockfile offline.
 test: test-deploy
+
+# The model self-knowledge pack (tools/self-knowledge/README.md): regenerate on every PB; the check fails when it is stale.
+self-knowledge:
+	python3 tools/self-knowledge/gen.py
+
+self-knowledge-check:
+	python3 tools/self-knowledge/gen.py --check
+	python3 -m unittest discover -s tools/self-knowledge -p 'test_*.py'
 
 rs-metadata:
 	cargo metadata --locked --offline --format-version 1 --manifest-path rs/Cargo.toml > /dev/null
