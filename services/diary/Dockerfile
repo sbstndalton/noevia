@@ -84,6 +84,14 @@ RUN python scripts/smoke_diary_leaves.py --all
 
 # Bind-mounted state must be writable by the image's runtime user.
 
+ARG OCI_REVISION=""
+ARG OCI_SOURCE="https://github.com/sbstndalton/noevia"
+ARG OCI_VERSION=""
+ARG OCI_CREATED=""
+LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
+      org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.version="${OCI_VERSION}" \
+      org.opencontainers.image.created="${OCI_CREATED}"
 EXPOSE 8010
 # Authed probe: /api/health returns 401 once DIARY_AUTH_TOKEN is set (same fix as
 # the compose healthcheck and the cowork sidecar's override). Exec form - Docker

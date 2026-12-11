@@ -128,6 +128,7 @@ jobs:
       - run: bash deploy/tools/test-code-actions-qualification.sh
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-build-web-release.sh
+      - run: bash deploy/tools/test-oci-labels.sh
         if: env.RUN_JOB == 'true'
       # Live QA turn reader: a short Diary answer arrives as one `answer` event (sbstndalton/noevia#2942).
       - run: node deploy/tools/test-chat-turn-events.cjs
@@ -271,7 +272,12 @@ jobs:
           set -euo pipefail
           ctx="$RUNNER_TEMP/egress-ctx"; rm -rf "$ctx"; cp -R deploy/egress-proxy "$ctx"
           bash deploy/tools/stage-rs-pins.sh "$ctx"
-          docker build -t noevia-egress-rs:ci "$ctx"
+          oci_args=()
+          while IFS= read -r line; do
+            oci_args+=("$line")
+          done < <(bash deploy/tools/oci-build-args.sh "${{ github.sha }}")
+          docker build "${oci_args[@]}" -t noevia-egress-rs:ci "$ctx"
+          bash deploy/tools/check-oci-labels.sh noevia-egress-rs:ci
           # Refuses to start without grants or a key (exit 2), proving the binary runs on the base.
           set +e; docker run --rm noevia-egress-rs:ci > /tmp/egress.out 2>&1; code=$?; set -e
           cat /tmp/egress.out
@@ -439,6 +445,11 @@ jobs:
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
         run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
+      - name: Verify OCI revision labels on built web image
+        if: env.RUN_JOB == 'true'
+        env:
+          SHA: ${{ steps.assemble.outputs.sha }}
+        run: bash deploy/tools/check-oci-labels.sh "cowork-web:$SHA"
       # #2077, #2078: the shipping runtime must include and execute the complete
       # native-claim qualification, including account seeding and synthetic shims.
       - name: Required native legacy claim and provider migration in the web image
@@ -579,7 +590,12 @@ jobs:
           TREE: ${{ steps.assemble.outputs.tree }}
         run: |
           set -euo pipefail
-          docker build -t noevia-code-sandbox:ci "$TREE/core/code-sandbox"
+          oci_args=()
+          while IFS= read -r line; do
+            oci_args+=("$line")
+          done < <(bash "$TREE/noevia/deploy/tools/oci-build-args.sh" "${{ steps.assemble.outputs.sha }}")
+          docker build "${oci_args[@]}" -t noevia-code-sandbox:ci "$TREE/core/code-sandbox"
+          bash "$TREE/noevia/deploy/tools/check-oci-labels.sh" noevia-code-sandbox:ci
           bash "$TREE/core/code-sandbox/tests/check-image-interpreters.sh" noevia-code-sandbox:ci
 
   # #2707/#2782: the code-sandbox entrypoint selector (CODE_SANDBOX_SUPERVISOR_IMPL, fail closed, no fallback)

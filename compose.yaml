@@ -30,7 +30,13 @@ services:
     networks: [laya]
 
   diary:
-    build: ${COWORK_SOURCE_DIR:-..}/services/diary
+    build:
+      context: ${COWORK_SOURCE_DIR:-..}/services/diary
+      args:
+        OCI_REVISION: ${OCI_REVISION:-}
+        OCI_SOURCE: ${OCI_SOURCE:-https://github.com/sbstndalton/noevia}
+        OCI_VERSION: ${OCI_VERSION:-}
+        OCI_CREATED: ${OCI_CREATED:-}
     image: cowork-diary:${DIARY_VERSION:?Set DIARY_VERSION to the built Diary image tag}
     restart: unless-stopped
     expose:
@@ -114,6 +120,10 @@ services:
       # file built the same untagged bundle and the cache never refreshed.
       args:
         COWORK_VERSION: ${COWORK_VERSION:-dev}
+        OCI_REVISION: ${OCI_REVISION:-}
+        OCI_SOURCE: ${OCI_SOURCE:-https://github.com/sbstndalton/noevia}
+        OCI_VERSION: ${OCI_VERSION:-}
+        OCI_CREATED: ${OCI_CREATED:-}
     image: cowork-web:${COWORK_VERSION:-dev}
     restart: unless-stopped
     ports:
