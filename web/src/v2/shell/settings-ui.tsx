@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { RotateCcw } from 'lucide-react';
-import '../i18n/shell';
+import '../i18n/settings';
 import { useT } from '../i18n';
 
 // The small building blocks every Settings page shares (a titled section, a row, a segmented choice). They live here, not in

@@ -73,6 +73,13 @@ const overflow = (p) => p.evaluate(() => document.documentElement.scrollWidth - 
 
 
 
+// Opens a Settings page from inside the open dialog: the phone's select, or the wide list's button.
+async function goPage(p, name) {
+  const sel = p.locator('select[aria-label="Settings page"]');
+  if (await sel.isVisible()) await sel.selectOption({ label: name });
+  else await p.locator('nav[aria-label="Settings pages"]').getByRole('button', { name, exact: true }).click();
+  await p.waitForTimeout(800);
+}
 async function walk(browser, size, scheme, user) {
   const at = `${user} ${size} ${scheme}`;
   const admin = user === 'qa-v2';
@@ -100,7 +107,7 @@ async function walk(browser, size, scheme, user) {
   } else check(false, `${at}: motion switch found`);
   await shot(p, `settings-${user}-${size}-${scheme}-appearance`);
   // Providers
-  await p.goto(BASE + '/#/settings/providers'); await p.waitForTimeout(1200);
+  await goPage(p, 'Providers');
   await p.locator('[data-providers-pane]').waitFor({ state: 'visible', timeout: 20000 });
   await p.locator('[data-cli-row]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => undefined);
   const rows = await p.locator('[data-provider-row], [data-cli-row]').count();
@@ -114,7 +121,7 @@ async function walk(browser, size, scheme, user) {
   check(/Checked just now/.test(await p.locator('[data-checked]').innerText()), `${at}: "Checked just now"`);
   await shot(p, `settings-${user}-${size}-${scheme}-providers`);
   // Environments
-  await p.goto(BASE + '/#/settings/environments'); await p.waitForTimeout(1200);
+  await goPage(p, 'Environments');
   if (admin) {
     await p.locator('[data-environments-pane]').waitFor({ state: 'visible', timeout: 20000 });
     await p.locator('[data-env-machine]').first().waitFor({ state: 'visible', timeout: 15000 });

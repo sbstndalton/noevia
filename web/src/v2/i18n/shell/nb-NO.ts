@@ -115,11 +115,4 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.nav.ai": "KI",
   "settingsPage.providers": "Leverandører",
   "settingsPage.environments": "Miljøer",
-  "settings.group.general": "Generelt",
-  "settings.group.agents": "Agenter",
-  "settings.group.connections": "Tilkoblinger",
-  "settings.group.admin": "Administrasjon",
-  "settings.crumb": "Innstillinger",
-  "settings.restoreDefaults": "Gjenopprett standardverdier",
-  "settings.resetRow": "Tilbakestill {name} til standard",
 };

@@ -115,11 +115,4 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "shell.nav.ai": "KI",
   "settingsPage.providers": "Anbieter",
   "settingsPage.environments": "Umgebungen",
-  "settings.group.general": "Allgemein",
-  "settings.group.agents": "Agenten",
-  "settings.group.connections": "Verbindungen",
-  "settings.group.admin": "Verwaltung",
-  "settings.crumb": "Einstellungen",
-  "settings.restoreDefaults": "Standardwerte wiederherstellen",
-  "settings.resetRow": "{name} auf Standard zurücksetzen",
 };

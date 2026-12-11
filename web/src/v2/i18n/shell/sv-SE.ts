@@ -115,11 +115,4 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.nav.ai": "AI",
   "settingsPage.providers": "Leverantörer",
   "settingsPage.environments": "Miljöer",
-  "settings.group.general": "Allmänt",
-  "settings.group.agents": "Agenter",
-  "settings.group.connections": "Anslutningar",
-  "settings.group.admin": "Administration",
-  "settings.crumb": "Inställningar",
-  "settings.restoreDefaults": "Återställ standardvärden",
-  "settings.resetRow": "Återställ {name} till standard",
 };

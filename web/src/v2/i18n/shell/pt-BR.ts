@@ -115,11 +115,4 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.nav.ai": "IA",
   "settingsPage.providers": "Provedores",
   "settingsPage.environments": "Ambientes",
-  "settings.group.general": "Geral",
-  "settings.group.agents": "Agentes",
-  "settings.group.connections": "Conexões",
-  "settings.group.admin": "Administração",
-  "settings.crumb": "Configurações",
-  "settings.restoreDefaults": "Restaurar padrões",
-  "settings.resetRow": "Redefinir {name} para o padrão",
 };
