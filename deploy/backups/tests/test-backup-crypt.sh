@@ -15,6 +15,8 @@ run() { out=$("$@" 2>&1); rc=$?; }
 del() { local p; for p in "$@"; do [ -n "$p" ] && [ "$p" != / ] && rm -rf -- "${p:?}"; done; }
 crypt_fixture_tools || { echo "test-backup-crypt: age not found"; exit 1; }
 export TMPDIR="$work/tmp"; mkdir -p "$TMPDIR"
+# Pin the migrate clock to 12:00Z (outside the 07:20-09:30Z window) so CI at any hour is stable; the window cases below pin their own.
+export CRYPT_FAKE_NOW=1796990400
 MARK=qa-plaintext-marker-never-on-disk-unencrypted
 SET1=ab_20261208_041000; SET2=ab_20261209_041000
 
@@ -391,6 +393,8 @@ for e in release_aaa_20261001T000000Z diary_bbb_20261002T000000Z; do mkdir -m 70
 printf '# baseline\nrelease_aaa_20261001T000000Z\ndiary_bbb_20261002T000000Z\n' >"$ST/baseline.txt"
 run bash "$H/backup-crypt-migrate.sh" list;  check "migrate list shows names and sizes, changes nothing" '[ $rc = 0 ] && grep -q release_aaa <<<"$out" && ! grep -q "$MARK" <<<"$out" && [ -z "$(find "$R" -name "*.age")" ]'
 run bash "$H/backup-crypt-migrate.sh" dry;   check "migrate dry changes nothing" '[ $rc = 0 ] && grep -q "nothing changed" <<<"$out" && [ -z "$(find "$R" -name "*.age")" ]'
+run env CRYPT_FAKE_NOW=1796977800 bash "$H/backup-crypt-migrate.sh" run --reserve-gib 0 --budget 120
+check "migrate refuses inside the 07:20-09:30Z window (08:30Z): nothing written" 'grep -q "stopped: 07:20-09:30Z window" <<<"$out" && [ -z "$(find "$R" -name "*.age")" ]'
 run bash "$H/backup-crypt-migrate.sh" run --reserve-gib 0 --budget 120
 check "migrate run: a verified .age copy of every file, originals untouched even with DELETE=1" '[ $rc = 0 ] && grep -q "originals untouched" <<<"$out" && [ "$(find "$R" -name "*.age" | wc -l)" = 4 ] && [ -f "$R/release_aaa_20261001T000000Z/data.tar" ] && [ -f "$R/diary_bbb_20261002T000000Z/.env.copy" ]'
 ok=1; for f in "$R"/release_aaa_20261001T000000Z/data.tar "$R"/diary_bbb_20261002T000000Z/data.tar; do
