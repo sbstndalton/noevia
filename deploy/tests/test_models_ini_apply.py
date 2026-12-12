@@ -238,5 +238,30 @@ class ApplyGuard(unittest.TestCase):
             self.assertEqual(live.read_bytes(), before)
             self.assertEqual([p.name for p in pathlib.Path(d).iterdir() if ".bak-" in p.name], [])
 
+
+class Qwen4CacheRamSection(unittest.TestCase):
+    def test_qwen4_131k_section_is_valid_and_sets_cache_ram_8192(self):
+        sec = pathlib.Path(__file__).resolve().parents[1] / "models.d" / "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini"
+        self.assertTrue(sec.exists(), str(sec))
+        kv = {}
+        for line in sec.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or line.startswith("["):
+                continue
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+        self.assertEqual(apply.header_of(sec.read_text()), "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL")
+        self.assertEqual(kv["ctx-size"], "131072")
+        self.assertEqual(kv["parallel"], "1")
+        self.assertEqual(kv["cache-ram"], "8192")
+        self.assertEqual((kv["cache-type-k"], kv["cache-type-v"]), ("f16", "f16"))
+        with tempfile.TemporaryDirectory() as d:
+            live = pathlib.Path(d, "models.ini")
+            live.write_text("version = 1\n\n[Qwen4-35B-A3B-abliterated-UD-Q4_K_XL]\ncache-ram = 0\n")
+            rc, _ = run("--ini", str(live), "--section", str(sec), "--apply")
+            self.assertEqual(rc, 0)
+            self.assertIn("cache-ram = 8192", live.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
