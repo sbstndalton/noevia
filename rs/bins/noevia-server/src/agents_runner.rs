@@ -1037,7 +1037,8 @@ fn handoff_path(run_lock: &std::path::Path) -> PathBuf {
 /// if `agents.db` already exists in `data_dir` and no other front holds the run lock, recover any
 /// unfinished runs (`queued`/`running`/`needs-input`) so restored runs are held immediately.
 pub fn try_reconcile_store(data_dir: &std::path::Path, now: i64) -> Result<usize, String> {
-    if !data_dir.join(server_agents::FILE).is_file() {
+    let db_path = data_dir.join(server_agents::FILE);
+    if !std::fs::symlink_metadata(&db_path).is_ok_and(|m| m.file_type().is_file()) {
         return Ok(0);
     }
     let lock = data_dir.join(LOCK_FILE);

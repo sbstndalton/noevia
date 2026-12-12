@@ -1130,24 +1130,166 @@ fn recover_reconcile_flags_tool_active_and_waiting_tasks_as_needs_reconcile() {
 
     let j_tool = s.get(&tool_id).unwrap().unwrap();
     assert_eq!(j_tool.status.as_str(), Some("interrupted"));
-    assert!(j_tool
-        .error
-        .as_str()
-        .is_some_and(|e| e.contains("needs_reconcile")));
+    assert!(j_tool.needs_reconcile);
+    assert_eq!(
+        j_tool.error.as_str(),
+        Some(server_projects::task_store::NEEDS_RECONCILE_TOOL_REASON)
+    );
+    let j_tool_view = server_projects::task_journals::code_view(&j_tool, &JValue::Null);
+    assert_eq!(j_tool_view.get("needsReconcile"), &JValue::Bool(true));
 
     let j_wait = s.get(&wait_id).unwrap().unwrap();
     assert_eq!(j_wait.status.as_str(), Some("interrupted"));
-    assert!(j_wait
-        .error
-        .as_str()
-        .is_some_and(|e| e.contains("needs_reconcile")));
+    assert!(j_wait.needs_reconcile);
+    assert_eq!(
+        j_wait.error.as_str(),
+        Some(server_projects::task_store::NEEDS_RECONCILE_APPROVAL_REASON)
+    );
 
     let j_plain = s.get(&plain_id).unwrap().unwrap();
     assert_eq!(j_plain.status.as_str(), Some("interrupted"));
+    assert!(!j_plain.needs_reconcile);
+    let j_plain_view = server_projects::task_journals::code_view(&j_plain, &JValue::Null);
+    assert_eq!(j_plain_view.get("needsReconcile"), &JValue::Undefined);
 
     let j_done = s.get(&done_id).unwrap().unwrap();
     assert_eq!(j_done.status.as_str(), Some("completed"));
 
     assert!(s.get(&corrupt_id).unwrap_err().is_unreadable());
     assert_eq!(s.recover_reconcile(&|_| false).unwrap(), 0);
+}
+
+#[test]
+fn recover_reconcile_handles_tool_started_only_tool_uncertain_raw_payload_and_plain_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(dir.path(), Options::default());
+
+    // 1. tool.started ONLY (no tool.completed) — kills M3.
+    let started_id = s
+        .create(NewJob {
+            kind: "code",
+            project_id: Some("p-1"),
+            parent_id: None,
+            capabilities: &[],
+        })
+        .unwrap();
+    s.append(&started_id, "job.started", JValue::Undefined)
+        .unwrap();
+    s.append(
+        &started_id,
+        "tool.started",
+        JValue::obj([("tool", JValue::Str("external_hook".into()))]),
+    )
+    .unwrap();
+
+    // 2. tool.uncertain ONLY — kills M3.
+    let uncertain_id = s
+        .create(NewJob {
+            kind: "browser",
+            project_id: Some("p-1"),
+            parent_id: None,
+            capabilities: &[],
+        })
+        .unwrap();
+    s.append(&uncertain_id, "job.started", JValue::Undefined)
+        .unwrap();
+    s.append(
+        &uncertain_id,
+        "tool.uncertain",
+        JValue::obj([("tool", JValue::Str("submit_form".into()))]),
+    )
+    .unwrap();
+
+    assert_eq!(s.recover_reconcile(&|_| false).unwrap(), 2);
+
+    // Check raw JSONL event data (kills M4), derived Job.needs_reconcile, and view JSON.
+    for (id, is_browser) in [(&started_id, false), (&uncertain_id, true)] {
+        let raw = fs::read_to_string(dir.path().join("jobs").join(format!("{id}.jsonl"))).unwrap();
+        let last_line = raw.lines().last().unwrap();
+        let last = js_json::wtf16::parse(last_line).unwrap();
+        assert_eq!(last.get("type").as_str(), Some("job.interrupted"));
+        assert_eq!(
+            last.get("data").get("needsReconcile"),
+            &JValue::Bool(true),
+            "raw job.interrupted event for {id} must persist needsReconcile: true"
+        );
+        let job = s.get(id).unwrap().unwrap();
+        assert!(job.needs_reconcile);
+        assert_eq!(
+            job.error.as_str(),
+            Some(server_projects::task_store::NEEDS_RECONCILE_TOOL_REASON)
+        );
+        let view = if is_browser {
+            server_projects::task_journals::browser_view(&job, &JValue::Null)
+        } else {
+            server_projects::task_journals::code_view(&job, &JValue::Null)
+        };
+        assert_eq!(view.get("needsReconcile"), &JValue::Bool(true));
+    }
+
+    // Both user-facing reason strings satisfy web/src/v2/lib/errors.ts plainError:
+    // capitalised, at least three words, ending with sentence punctuation, <= 160 chars.
+    for msg in [
+        server_projects::task_store::NEEDS_RECONCILE_TOOL_REASON,
+        server_projects::task_store::NEEDS_RECONCILE_APPROVAL_REASON,
+    ] {
+        assert!(msg.len() <= 160);
+        assert!(msg.starts_with(|c: char| c.is_ascii_uppercase()));
+        assert!(msg.ends_with('.') || msg.ends_with('!') || msg.ends_with('?'));
+        assert!(msg.split_whitespace().count() >= 3);
+        assert!(msg.contains("verify before retrying"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recover_reconcile_skips_single_journal_io_error_and_continues() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(dir.path(), Options::default());
+
+    let first_id = s
+        .create(NewJob {
+            kind: "code",
+            project_id: Some("p-1"),
+            parent_id: None,
+            capabilities: &[],
+        })
+        .unwrap();
+    s.append(&first_id, "job.started", JValue::Undefined)
+        .unwrap();
+
+    let second_id = s
+        .create(NewJob {
+            kind: "code",
+            project_id: Some("p-1"),
+            parent_id: None,
+            capabilities: &[],
+        })
+        .unwrap();
+    s.append(&second_id, "job.started", JValue::Undefined)
+        .unwrap();
+
+    let ro_path = dir.path().join("jobs").join(format!("{first_id}.jsonl"));
+    fs::set_permissions(&ro_path, fs::Permissions::from_mode(0o400)).unwrap();
+    // Root / CAP_DAC_OVERRIDE ignores chmod 0400; skip only if write open still succeeds.
+    if fs::OpenOptions::new().append(true).open(&ro_path).is_ok() {
+        let _ = fs::set_permissions(&ro_path, fs::Permissions::from_mode(0o600));
+        return;
+    }
+
+    let count = s.recover_reconcile(&|_| false).unwrap();
+    // Restore permissions before assertions so tempdir cleanup always succeeds.
+    let _ = fs::set_permissions(&ro_path, fs::Permissions::from_mode(0o600));
+
+    assert_eq!(count, 1);
+    assert_eq!(
+        s.get(&first_id).unwrap().unwrap().status.as_str(),
+        Some("running")
+    );
+    assert_eq!(
+        s.get(&second_id).unwrap().unwrap().status.as_str(),
+        Some("interrupted")
+    );
 }

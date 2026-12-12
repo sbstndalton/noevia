@@ -47,10 +47,20 @@ run_drill() {
 }
 status_of() { awk -F'\t' -v id="$2" '$1 == id {print $2}' "$work/r-$1/results.tsv"; }
 
-# 1. Healthy run
-run_drill base REAL_FAULT=none
-check "healthy real-app restore passes every check" '[ $rc = 0 ] && ! grep -q "^FAIL " <<<"$out" && grep -q "^real-app-restore PASS" <<<"$out"'
-for id in backup.encrypt restore.decrypt key.recovery.second key.wrong_age \
+# 1. Healthy run (also proves env -i blocks poisoned caller env vars & unset protects inherited FIX_ID_DIR)
+mkdir -p "$work/decoy-id-dir"
+printf 'keep-me\n' >"$work/decoy-id-dir/sentinel"
+run_drill base REAL_FAULT=none \
+  NOEVIA_PROJECT_STORE_PORT=not-a-port \
+  COWORK_DAV_PORT=not-a-port \
+  MCP_INTERNAL_PORT=not-a-port \
+  SECRETS_KEY_PREVIOUS=/nonexistent/live.key \
+  FIX_ID_DIR="$work/decoy-id-dir" \
+  FIX_ID1="$work/decoy-id-dir/bad1" \
+  CRYPT_CONF=/etc/nonexistent-crypt.conf
+check "healthy real-app restore passes every check even with poisoned caller env" '[ $rc = 0 ] && ! grep -q "^FAIL " <<<"$out" && grep -q "^real-app-restore PASS" <<<"$out"'
+check "inherited FIX_ID_DIR is unset and never deleted on EXIT" '[ -f "$work/decoy-id-dir/sentinel" ] && [ "$(cat "$work/decoy-id-dir/sentinel")" = "keep-me" ]'
+for id in key.shm backup.encrypt restore.decrypt key.recovery.second key.wrong_age \
           perms.files index.db_integrity app.ready app.setup_status app.health \
           reconcile.agents.runs reconcile.agents.audit reconcile.tasks.code reconcile.tasks.browser reconcile.no_replay \
           workflow.n8n_import workflow.app_import index.workspace index.project_search index.chat_search \
@@ -80,6 +90,52 @@ check "fault replay_external: drill FAILS on reconcile.no_replay while reconcile
 run_drill cjournal REAL_FAULT=corrupt_journal
 check "fault corrupt_journal: drill FAILS on perms.files and reconcile.tasks.code (409 unreadable journal)" \
   '[ $rc != 0 ] && [ "$(status_of cjournal perms.files)" = FAIL ] && [ "$(status_of cjournal reconcile.tasks.code)" = FAIL ] && [ "$(status_of cjournal app.ready)" = PASS ]'
+
+# 6. Negative guard tests (F3): live-path prefixes, unsafe characters, symlinks, and /dev/shm key assertion
+for bad_dir in /var/lib/noevia/drill-test /var/lib/noevia-extra/drill /mnt/docker/appdata/drill /mnt/disk3/noevia-backups/drill /etc/noevia-drill /srv/noevia-drill; do
+  out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$bad_dir" 2>&1)"
+  rc=$?
+  check "guard refuses live/system --workdir $bad_dir" '[ $rc = 2 ] && grep -q "refuses live/system path" <<<"$out"'
+done
+
+for bad_rep in /var/lib/noevia/rep-test /etc/noevia-rep /srv/noevia-rep; do
+  out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/w-rep-ok" --report "$bad_rep" 2>&1)"
+  rc=$?
+  check "guard refuses live/system --report $bad_rep" '[ $rc = 2 ] && grep -q "refuses live/system path" <<<"$out"'
+done
+
+out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/dir with space" 2>&1)"
+rc=$?
+check "guard refuses spaces in --workdir" '[ $rc = 2 ] && grep -q "unsafe characters" <<<"$out"'
+
+out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/dir;semi" 2>&1)"
+rc=$?
+check "guard refuses shell metacharacters in --workdir" '[ $rc = 2 ] && grep -q "unsafe characters" <<<"$out"'
+
+out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/w-rep-ok2" --report "$work/rep with space" 2>&1)"
+rc=$?
+check "guard refuses spaces in --report" '[ $rc = 2 ] && grep -q "unsafe characters" <<<"$out"'
+
+mkdir -p "$work/sym-target"
+ln -s "$work/sym-target" "$work/sym-work"
+out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/sym-work" 2>&1)"
+rc=$?
+check "guard refuses symlink --workdir" '[ $rc = 2 ] && grep -q "must not be a symlink" <<<"$out"'
+
+# Assert /dev/shm key guard rejects non-/dev/shm paths and symlinks pointing outside /dev/shm
+mkdir -p "$work/disk-keys"
+touch "$work/disk-keys/k1" "$work/disk-keys/k2" "$work/disk-keys/k3"
+shm_check_fn="$(awk '/^assert_shm_keys\(\) \{/{flag=1} flag{print} flag && /^\}$/{flag=0}' "$bk/restore-real-app.sh")"
+out="$(bash -c "PY=python3; $shm_check_fn; FIX_ID_DIR='$work/disk-keys' FIX_ID1='$work/disk-keys/k1' FIX_ID2='$work/disk-keys/k2' FIX_ID3='$work/disk-keys/k3' assert_shm_keys" 2>&1)"
+rc=$?
+check "guard assert_shm_keys refuses keys on disk outside /dev/shm" '[ $rc != 0 ]'
+
+shm_link="/dev/shm/noevia-test-shmlink-$$"
+ln -s "$work/disk-keys" "$shm_link"
+out="$(bash -c "PY=python3; $shm_check_fn; FIX_ID_DIR='$shm_link' FIX_ID1='$shm_link/k1' FIX_ID2='$shm_link/k2' FIX_ID3='$shm_link/k3' assert_shm_keys" 2>&1)"
+rc=$?
+rm -f "$shm_link"
+check "guard assert_shm_keys refuses symlink under /dev/shm pointing to disk" '[ $rc != 0 ]'
 
 echo "restore-real-app tests: $passes passed, $fails failed"
 [ "$fails" = 0 ]

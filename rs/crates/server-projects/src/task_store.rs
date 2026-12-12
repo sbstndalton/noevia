@@ -118,9 +118,9 @@ const WAITING_REASON: &str =
     "The server restarted while waiting for approval; start again to be asked again.";
 const RESTART_REASON: &str = "The server restarted before this finished.";
 pub const NEEDS_RECONCILE_TOOL_REASON: &str =
-    "needs_reconcile: server restarted after external tool activity; verify before retrying.";
+    "The server restarted after external tool activity; verify before retrying.";
 pub const NEEDS_RECONCILE_APPROVAL_REASON: &str =
-    "needs_reconcile: server restarted while waiting for approval; verify before retrying.";
+    "The server restarted while waiting for approval; verify before retrying.";
 const UNREADABLE: &str = "Unreadable job journal; review required";
 
 /// A refused operation: jobs.cjs's `Error`, with its `status` (`None`: an error without one,
@@ -724,10 +724,9 @@ impl Store {
             let _held = self.guard();
             let mut out = Vec::new();
             for id in self.ids() {
-                if let Some(job) = self.readable(&id)? {
-                    if !finished(&job) && self.of_kind(&job) {
-                        out.push(id);
-                    }
+                match self.readable(&id) {
+                    Ok(Some(job)) if !finished(&job) && self.of_kind(&job) => out.push(id),
+                    Ok(_) | Err(_) => continue,
                 }
             }
             out
@@ -738,9 +737,7 @@ impl Store {
         for id in idle {
             let journal = match self.read(&id) {
                 Ok(j) if !j.rows.is_empty() => j,
-                Ok(_) => continue,
-                Err(e) if e.is_unreadable() => continue,
-                Err(e) => return Err(e),
+                Ok(_) | Err(_) => continue,
             };
             let job = journals::derive(&journal.rows);
             if finished(&job) || !self.of_kind(&job) {
@@ -769,8 +766,7 @@ impl Store {
             };
             match self.append_unlocked(&id, "job.interrupted", data, false) {
                 Ok(_) => count += 1,
-                Err(e) if e.status == Some(409) => {}
-                Err(e) => return Err(e),
+                Err(_) => continue,
             }
         }
         Ok(count)

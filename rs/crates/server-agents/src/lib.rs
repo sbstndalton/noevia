@@ -196,7 +196,7 @@ impl Run {
     }
     /// The list row (v2 `AgentTask`).
     pub fn summary_json(&self, now: i64) -> Value {
-        json!({
+        let mut v = json!({
             "id": self.id,
             "title": self.title,
             "channel": self.channel,
@@ -207,7 +207,11 @@ impl Run {
             "kind": self.kind,
             "createdAt": self.created_at,
             "archived": self.archived,
-        })
+        });
+        if let (Some(o), Some(r)) = (v.as_object_mut(), &self.reason) {
+            o.insert("reason".into(), json!(r));
+        }
+        v
     }
     pub fn detail_json(&self, now: i64) -> Value {
         let mut v = self.summary_json(now);

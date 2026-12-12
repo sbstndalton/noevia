@@ -715,3 +715,126 @@ fn restart_marks_run_with_tool_activity_as_needs_reconcile_and_audits_held() {
 
     assert_eq!(s.recover(103).unwrap(), 0);
 }
+
+#[test]
+fn recover_flags_needs_reconcile_on_events_without_counter_and_counter_without_events() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open(d.path()).unwrap();
+
+    // Case 1 (kills M1): tool.completed event in run_events while runs.tool_calls stays 0.
+    let ev_only = s
+        .create_run(A, "brief", "manual", "brief", "event-only", 1)
+        .unwrap()
+        .unwrap();
+    assert!(s.set_state(A, &ev_only, "running", None, 2).unwrap());
+    s.append_event(
+        A,
+        &ev_only,
+        3,
+        NewEvent {
+            event: "tool.completed",
+            step: Some("act"),
+            tool: Some("external_send"),
+            arg: Some("idem-ev"),
+            ok: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(s.run(A, &ev_only).unwrap().unwrap().tool_calls, 0);
+    assert_eq!(s.recover(10).unwrap(), 1);
+    let r_ev = s.run(A, &ev_only).unwrap().unwrap();
+    assert_eq!(r_ev.state, "interrupted");
+    assert_eq!(r_ev.reason.as_deref(), Some("needs_reconcile"));
+    assert_eq!(
+        r_ev.summary_json(11).get("reason").and_then(|v| v.as_str()),
+        Some("needs_reconcile")
+    );
+    assert_eq!(
+        s.audit_entries(A, None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some("needs_reconcile")
+    );
+
+    // Case 2 (kills M2): runs.tool_calls > 0 with zero rows in run_events.
+    let counter_only = s
+        .create_run(B, "brief", "manual", "brief", "counter-only", 20)
+        .unwrap()
+        .unwrap();
+    assert!(s.set_state(B, &counter_only, "running", None, 21).unwrap());
+    s.with(|c| {
+        c.execute(
+            "UPDATE runs SET tool_calls=2 WHERE user_id=?1 AND id=?2",
+            params![B, &counter_only],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.events(B, &counter_only).unwrap().is_empty());
+    assert_eq!(s.recover(30).unwrap(), 1);
+    let r_cnt = s.run(B, &counter_only).unwrap().unwrap();
+    assert_eq!(r_cnt.state, "interrupted");
+    assert_eq!(r_cnt.reason.as_deref(), Some("needs_reconcile"));
+    assert_eq!(
+        r_cnt
+            .summary_json(31)
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("needs_reconcile")
+    );
+    assert_eq!(
+        s.audit_entries(B, None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some("needs_reconcile")
+    );
+
+    // Case 3: tool.started alone (no tool.completed).
+    let started_only = s
+        .create_run("c", "brief", "manual", "brief", "started-only", 40)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("c", &started_only, "running", None, 41)
+        .unwrap());
+    s.append_event(
+        "c",
+        &started_only,
+        42,
+        NewEvent {
+            event: "tool.started",
+            step: Some("act"),
+            tool: Some("external_send"),
+            arg: Some("idem-start"),
+            ok: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(s.recover(50).unwrap(), 1);
+    let r_start = s.run("c", &started_only).unwrap().unwrap();
+    assert_eq!(r_start.state, "interrupted");
+    assert_eq!(r_start.reason.as_deref(), Some("needs_reconcile"));
+    assert_eq!(
+        r_start
+            .summary_json(51)
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("needs_reconcile")
+    );
+    assert_eq!(
+        s.audit_entries("c", None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some("needs_reconcile")
+    );
+
+    // A plain run with reason=None omits "reason" from summary_json.
+    let plain = s
+        .create_run("d", "brief", "manual", "brief", "plain", 61)
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.recover(62).unwrap(), 1);
+    let r_plain = s.run("d", &plain).unwrap().unwrap();
+    assert_eq!(r_plain.reason, None);
+    assert!(r_plain.summary_json(63).get("reason").is_none());
+}

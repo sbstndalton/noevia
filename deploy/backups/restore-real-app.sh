@@ -53,6 +53,7 @@ case "$FAULT" in
   *) echo "restore-real-app: unsupported REAL_FAULT '$FAULT'" >&2; exit 2 ;;
 esac
 
+unset FIX_ID_DIR FIX_ID1 FIX_ID2 FIX_ID3 CRYPT_CONF
 . "$HERE/tests/crypt-fixture.sh"
 
 # Locate noevia-server binary if not explicitly provided.
@@ -112,13 +113,59 @@ zextract() {
 ms() { "$PY" -c 'import time; print(int(time.time()*1000))'; }
 hex() { "$PY" -c "import secrets; print(secrets.token_hex($1))"; }
 
+validate_safe_path() {
+  local label=$1 raw=$2 canon
+  if [ -z "$raw" ] || ! [[ "$raw" =~ ^[A-Za-z0-9_./:@+,=%-]+$ ]]; then
+    echo "restore-real-app: $label contains unsafe characters (allowed: [A-Za-z0-9_./:@+,=%-])" >&2
+    exit 2
+  fi
+  if [ -L "$raw" ]; then
+    echo "restore-real-app: $label must not be a symlink" >&2
+    exit 2
+  fi
+  canon="$("$PY" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$raw")" || {
+    echo "restore-real-app: failed to canonicalize $label" >&2
+    exit 2
+  }
+  if [ -z "$canon" ] || ! [[ "$canon" =~ ^[A-Za-z0-9_./:@+,=%-]+$ ]]; then
+    echo "restore-real-app: canonical $label contains unsafe characters" >&2
+    exit 2
+  fi
+  case "$canon" in
+    /|/var/lib/noevia|/var/lib/noevia/*|/var/lib/noevia-*|    /var/run/noevia|/var/run/noevia/*|    /mnt/disk3/noevia-backups|/mnt/disk3/noevia-backups/*|    /mnt/docker/appdata|/mnt/docker/appdata/*|    /boot|/boot/*|/etc|/etc/*|/srv|/srv/*|/usr|/usr/*|    /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/root|/root/*)
+      echo "restore-real-app: $label refuses live/system path '$canon'" >&2
+      exit 2
+      ;;
+  esac
+}
+
+assert_shm_keys() {
+  local p canon
+  [ -n "${FIX_ID_DIR:-}" ] && [ -d "$FIX_ID_DIR" ] && [ ! -L "$FIX_ID_DIR" ] || return 1
+  for p in "$FIX_ID_DIR" "${FIX_ID1:-}" "${FIX_ID2:-}" "${FIX_ID3:-}"; do
+    [ -n "$p" ] && [ ! -L "$p" ] || return 1
+    canon="$("$PY" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$p")" || return 1
+    case "$canon" in
+      /dev/shm/*) ;;
+      *) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+if [ -n "$REPORT" ]; then
+  validate_safe_path "--report" "$REPORT"
+fi
 if [ -z "$WORK" ]; then
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/restore-real-app.XXXXXX")"
+  validate_safe_path "--workdir" "$WORK"
 else
+  validate_safe_path "--workdir" "$WORK"
   [ ! -e "$WORK" ] || { [ -d "$WORK" ] && [ -z "$(ls -A "$WORK")" ]; } || { echo "restore-real-app: --workdir must be new or empty" >&2; exit 2; }
   mkdir -p "$WORK"
 fi
 WORK="$(cd "$WORK" && pwd)"
+validate_safe_path "--workdir" "$WORK"
 
 PIDS=()
 stop_pid() {
@@ -161,8 +208,8 @@ DEST="$WORK/restored"
 DEC="$WORK/dec"
 PRIV="$WORK/priv"
 OUT="$WORK/out"
-mkdir -p "$SRC/noevia-web/ui-data" "$SRC/n8n" "$PRIV" "$OUT"
-chmod 700 "$PRIV"
+mkdir -p "$SRC/noevia-web/ui-data" "$SRC/n8n" "$PRIV" "$OUT" "$WORK/home" "$WORK/tmp"
+chmod 700 "$PRIV" "$WORK/home" "$WORK/tmp"
 
 # Synthetic secrets (never printed or logged)
 printf 'qa-real-restore-%s' "$(hex 24)" >"$PRIV/ui-token"
@@ -193,32 +240,50 @@ start_mock() {
   return 1
 }
 
+run_noevia_tool() {
+  local data_dir=$1; shift
+  env -i \
+    PATH="$PATH" \
+    HOME="$WORK/home" \
+    TMPDIR="$WORK/tmp" \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    UI_DATA_DIR="$data_dir" \
+    "$BIN" "$@"
+}
+
 start_noevia() {
   local data_dir=$1 port=$2 mock_port=$3 log=$4
   local tok start_id
   tok="$(cat "$PRIV/ui-token")"
   start_id="$(hex 16)"
-  UI_DATA_DIR="$data_dir" \
-  UI_HOST="127.0.0.1" \
-  UI_PORT="$port" \
-  NOEVIA_FRONT_ONLY=1 \
-  NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:1" \
-  UI_AUTH_TOKEN="$tok" \
-  LEGACY_AUTH_COMPAT=true \
-  PUBLIC_ORIGIN="http://127.0.0.1:$port" \
-  INFERENCE_BASE_URL="http://127.0.0.1:$mock_port" \
-  NOEVIA_AGENTS_FEED=1 \
-  NOEVIA_PROJECT_TEXT_SEARCH=1 \
-  NOEVIA_RUST_CHAT_FACTS=1 \
-  NOEVIA_CODE_EXECUTOR=rust \
-  NOEVIA_FEATURE_CODE_HARNESS=true \
-  NOEVIA_BROWSER_EXECUTOR=rust \
-  NOEVIA_RUST_TASK_FACTS=1 \
-  NOEVIA_RUST_BROWSER=1 \
-  NOEVIA_BROWSER_ENGINE="ws://127.0.0.1:1" \
-  NOEVIA_FEATURE_BROWSER_EXECUTOR=true \
-  NOEVIA_START_ID="$start_id" \
-  "$BIN" >"$log" 2>&1 &
+  env -i \
+    PATH="$PATH" \
+    HOME="$WORK/home" \
+    TMPDIR="$WORK/tmp" \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    UI_DATA_DIR="$data_dir" \
+    UI_HOST="127.0.0.1" \
+    UI_PORT="$port" \
+    NOEVIA_FRONT_ONLY=1 \
+    NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:1" \
+    UI_AUTH_TOKEN="$tok" \
+    LEGACY_AUTH_COMPAT=true \
+    PUBLIC_ORIGIN="http://127.0.0.1:$port" \
+    INFERENCE_BASE_URL="http://127.0.0.1:$mock_port" \
+    NOEVIA_AGENTS_FEED=1 \
+    NOEVIA_PROJECT_TEXT_SEARCH=1 \
+    NOEVIA_RUST_CHAT_FACTS=1 \
+    NOEVIA_CODE_EXECUTOR=rust \
+    NOEVIA_FEATURE_CODE_HARNESS=true \
+    NOEVIA_BROWSER_EXECUTOR=rust \
+    NOEVIA_RUST_TASK_FACTS=1 \
+    NOEVIA_RUST_BROWSER=1 \
+    NOEVIA_BROWSER_ENGINE="ws://127.0.0.1:1" \
+    NOEVIA_FEATURE_BROWSER_EXECUTOR=true \
+    NOEVIA_START_ID="$start_id" \
+    "$BIN" >"$log" 2>&1 &
   local pid=$!
   PIDS+=("$pid")
   echo "$pid"
@@ -243,8 +308,8 @@ wait_ready() {
 # 1. SEED via the REAL noevia-server binary (Instance A, loopback only)
 # ============================================================================
 t_seed0=$(ms)
-UI_DATA_DIR="$SRC/noevia-web/ui-data" "$BIN" --ensure-secrets-key >"$OUT/seed-key.log" 2>&1 || { echo "seed --ensure-secrets-key failed"; exit 3; }
-UI_DATA_DIR="$SRC/noevia-web/ui-data" "$BIN" --ensure-schema >"$OUT/seed-schema.log" 2>&1 || { echo "seed --ensure-schema failed"; exit 3; }
+run_noevia_tool "$SRC/noevia-web/ui-data" --ensure-secrets-key >"$OUT/seed-key.log" 2>&1 || { echo "seed --ensure-secrets-key failed"; exit 3; }
+run_noevia_tool "$SRC/noevia-web/ui-data" --ensure-schema >"$OUT/seed-schema.log" 2>&1 || { echo "seed --ensure-schema failed"; exit 3; }
 
 MOCK_A_PORT="$("$PY" "$LIB" free-port)"
 PORT_A="$("$PY" "$LIB" free-port)"
@@ -314,10 +379,15 @@ src_bytes="$(du -sb "$SRC" | cut -f1)"
 # ============================================================================
 t_bk0=$(ms)
 crypt_fixture "$SET_ROOT" 1 || { echo "crypt_fixture failed"; exit 3; }
+if assert_shm_keys; then
+  rec key.shm PASS "throwaway age keys reside in memory-backed /dev/shm"
+else
+  echo "restore-real-app: throwaway age keys must live under /dev/shm (got FIX_ID_DIR='${FIX_ID_DIR:-}')" >&2
+  exit 3
+fi
 R="$SET_ROOT/backups"
 SET="$R/ab_$(date +%Y%m%d)_041000"
 mkdir -m 750 "$SET"
-export CRYPT_TEST=1 CRYPT_CONF="$SET_ROOT/crypt.conf"
 
 for c in noevia-web n8n; do
   zcreate "$SET/$c.tar.zst" "$SRC" "$c"
@@ -328,7 +398,15 @@ echo '{"destination":"synthetic"}' >"$SET/config.json"
 chmod 640 "$SET/"*
 
 t_enc0=$(ms)
-bash "$HERE/backup-crypt-postrun.sh" post-run "$SET" true >"$OUT/postrun.out" 2>&1
+env -i \
+  PATH="$PATH" \
+  HOME="$WORK/home" \
+  TMPDIR="$WORK/tmp" \
+  LANG=C.UTF-8 \
+  LC_ALL=C.UTF-8 \
+  CRYPT_TEST=1 \
+  CRYPT_CONF="$SET_ROOT/crypt.conf" \
+  bash "$HERE/backup-crypt-postrun.sh" post-run "$SET" true >"$OUT/postrun.out" 2>&1
 enc_rc=$?
 t_enc1=$(ms)
 
@@ -437,14 +515,11 @@ PORT_B="$("$PY" "$LIB" free-port)"
 SINK_B="$OUT/external-sink.log"
 MOCK_B_PID="$(start_mock "$MOCK_B_PORT" "$SINK_B" "$OUT/mock-b.ready" "$OUT/mock-b.log")" || { echo "mock B failed"; exit 3; }
 
-# Verify schema check on restored DB (must fail on corrupted cowork.db!)
-schema_ok=1
-if [ "$FAULT" = corrupt ]; then
-  if UI_DATA_DIR="$RESTORED_UI" "$BIN" --ensure-schema >"$OUT/boot-schema.log" 2>&1; then
-    schema_ok=1
-  else
-    schema_ok=0
-  fi
+# Always run --ensure-schema before Instance B (matches native supervisor boot; fails closed on corrupted cowork.db).
+if run_noevia_tool "$RESTORED_UI" --ensure-schema >"$OUT/boot-schema.log" 2>&1; then
+  schema_ok=1
+else
+  schema_ok=0
 fi
 
 SRV_B_PID="$(start_noevia "$RESTORED_UI" "$PORT_B" "$MOCK_B_PORT" "$OUT/srv-b.log")"
@@ -477,11 +552,14 @@ if [ "$(awk -F'\t' '$1=="app.ready"{print $2}' "$RES")" = PASS ]; then
 
   # ---- Startup reconcile: agents.db runs + audit ----
   ans_ext="$(http_json "$BASE_B" GET "/api/agents/runs/$RUN_EXTERNAL" "$PRIV/ui-token")"
+  ans_runs="$(http_json "$BASE_B" GET "/api/agents/runs" "$PRIV/ui-token")"
   ans_q="$(http_json "$BASE_B" GET "/api/agents/runs/$RUN_QUEUED" "$PRIV/ui-token")"
   ans_done="$(http_json "$BASE_B" GET "/api/agents/runs/$RUN_DONE" "$PRIV/ui-token")"
   ans_sum="$(http_json "$BASE_B" GET /api/agents/summary "$PRIV/ui-token")"
   if [ "$(status_of "$ans_ext")" = 200 ] \
      && body_of "$ans_ext" | jq -e '.state == "interrupted" and .errorCode == "restart" and .reason == "needs_reconcile"' >/dev/null 2>&1 \
+     && [ "$(status_of "$ans_runs")" = 200 ] \
+     && body_of "$ans_runs" | jq -e --arg id "$RUN_EXTERNAL" '[.runs[]? | select(.id == $id and .state == "interrupted" and .reason == "needs_reconcile")] | length == 1' >/dev/null 2>&1 \
      && body_of "$ans_q" | jq -e '.state == "interrupted" and .errorCode == "restart"' >/dev/null 2>&1 \
      && body_of "$ans_done" | jq -e '.state == "done"' >/dev/null 2>&1 \
      && body_of "$ans_sum" | jq -e '.running == 0' >/dev/null 2>&1; then
@@ -506,9 +584,9 @@ if [ "$(awk -F'\t' '$1=="app.ready"{print $2}' "$RES")" = PASS ]; then
   if [ "$(status_of "$ans_act")" = 200 ] \
      && body_of "$ans_act" | jq -e '.total == 0 and (.tasks | length == 0)' >/dev/null 2>&1 \
      && [ "$(status_of "$ans_cext")" = 200 ] \
-     && body_of "$ans_cext" | jq -e '.status == "interrupted" and ((.error // "") | contains("needs_reconcile"))' >/dev/null 2>&1 \
+     && body_of "$ans_cext" | jq -e '.status == "interrupted" and .needsReconcile == true and ((.error // "") | contains("verify before retrying"))' >/dev/null 2>&1 \
      && [ "$(status_of "$ans_cwait")" = 200 ] \
-     && body_of "$ans_cwait" | jq -e '.status == "interrupted" and ((.error // "") | contains("needs_reconcile"))' >/dev/null 2>&1 \
+     && body_of "$ans_cwait" | jq -e '.status == "interrupted" and .needsReconcile == true and ((.error // "") | contains("verify before retrying"))' >/dev/null 2>&1 \
      && [ "$(status_of "$ans_cdone")" = 200 ] \
      && body_of "$ans_cdone" | jq -e '.status == "completed"' >/dev/null 2>&1; then
     rec reconcile.tasks.code PASS "active=0; external-effect and waiting_approval code tasks held as interrupted/needs_reconcile; completed preserved"
