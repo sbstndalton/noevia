@@ -188,18 +188,80 @@ fn busy() -> Response<Body> {
     res
 }
 
-/// Whether an embedding target shares the chat inference gate's origin (and therefore needs an
-/// agent-lane gate lease before calling upstream). A target with its own `base_url` on a distinct
-/// origin runs on a dedicated embedding service that is not behind the chat gate (asking the chat
-/// gate to lease its model id fails with 404 `model_not_found`).
-pub(crate) fn shares_gate(embed_base_url: Option<&str>, gate_base: &str) -> bool {
+fn is_loopback_host(host: Option<&url::Host<&str>>) -> bool {
+    match host {
+        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        None => false,
+    }
+}
+
+/// Whether two parsed URLs name the same scheme, port, and host, normalizing loopback aliases
+/// (`localhost`, `127.0.0.1`, `[::1]`) and trailing domain dots.
+fn same_origin_normalized(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    if a.scheme() != b.scheme() {
+        return false;
+    }
+    let (Some(pa), Some(pb)) = (a.port_or_known_default(), b.port_or_known_default()) else {
+        return false;
+    };
+    if pa != pb {
+        return false;
+    }
+    let (ha, hb) = (a.host(), b.host());
+    if is_loopback_host(ha.as_ref()) && is_loopback_host(hb.as_ref()) {
+        return true;
+    }
+    match (ha, hb) {
+        (Some(url::Host::Domain(da)), Some(url::Host::Domain(db))) => da
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(db.trim_end_matches('.')),
+        (Some(ha), Some(hb)) => ha == hb,
+        _ => false,
+    }
+}
+
+/// Whether `embed_base_url` matches the operator-configured dedicated `EMBEDDING_SERVICE_URL`
+/// (by `embedding_worker::service::same_address` or normalized origin).
+fn is_dedicated_service(embed_base_url: Option<&str>, dedicated_service_url: Option<&str>) -> bool {
+    let Some(embed) = embed_base_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(dedicated) = dedicated_service_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let (Ok(e), Ok(d)) = (reqwest::Url::parse(embed), reqwest::Url::parse(dedicated)) else {
+        return false;
+    };
+    embedding_worker::service::same_address(Some(embed), Some(dedicated))
+        || same_origin_normalized(&e, &d)
+}
+
+/// Whether an embedding target must go through the chat inference gate lease and `has_agent_token()`
+/// guard. Fails closed: loopback aliases (`localhost`/`127.0.0.1`/`[::1]`) on the same scheme+port
+/// always share the gate, and the gate lease is skipped ONLY when `embed_base_url` is on a distinct
+/// origin from `gate_base` AND matches the operator-configured dedicated `EMBEDDING_SERVICE_URL`.
+pub(crate) fn shares_gate(
+    embed_base_url: Option<&str>,
+    gate_base: &str,
+    dedicated_service_url: Option<&str>,
+) -> bool {
     let Some(embed) = embed_base_url.map(str::trim).filter(|s| !s.is_empty()) else {
         return true;
     };
     let (Ok(e), Ok(g)) = (reqwest::Url::parse(embed), reqwest::Url::parse(gate_base)) else {
         return true;
     };
-    e.origin() == g.origin()
+    if same_origin_normalized(&e, &g) {
+        return true;
+    }
+    !is_dedicated_service(Some(embed), dedicated_service_url)
 }
 
 /// Answers one embeddings request for `account`.
@@ -214,19 +276,32 @@ pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> 
         return busy();
     };
     // When the active embedding target runs on the shared inference engine (no dedicated `baseUrl`,
-    // or the same origin as the gate), ask the inference gate for a place on the AGENT lane (own
-    // secret, own ticket) so it yields to foreground user chat. When it points to a dedicated
-    // embedding service on a distinct origin, call that service directly without leasing from the
-    // chat gate (which does not serve the embedding model).
+    // same normalized origin / loopback alias as the gate, or any URL not matching the operator-
+    // configured dedicated `EMBEDDING_SERVICE_URL`), ask the inference gate for a place on the
+    // AGENT lane (own secret, own ticket) so it yields to foreground user chat. Skip the chat-gate
+    // lease ONLY when the target matches the dedicated `EMBEDDING_SERVICE_URL` on a distinct origin.
+    let dedicated_service = app.config.embedding_admin.service_base();
     let lease_gate = match app.config.maint.gate.clone() {
-        Some(gate) if shares_gate(target.base_url.as_deref(), gate.base()) => {
+        Some(gate)
+            if shares_gate(
+                target.base_url.as_deref(),
+                gate.base(),
+                dedicated_service.as_deref(),
+            ) =>
+        {
             if !gate.has_agent_token() {
                 log_counts(503, plan.texts.len(), started);
                 return crate::gateway_chat::not_configured();
             }
             Some(gate)
         }
-        None if target.base_url.as_deref().is_none_or(str::is_empty) => {
+        None if target
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+            || !is_dedicated_service(target.base_url.as_deref(), dedicated_service.as_deref()) =>
+        {
             log_counts(503, plan.texts.len(), started);
             return crate::gateway_chat::not_configured();
         }
@@ -353,27 +428,88 @@ mod tests {
 
     #[test]
     fn shares_gate_matches_shared_engine_and_skips_dedicated_embed_service() {
-        assert!(shares_gate(None, "http://127.0.0.1:8080"));
-        assert!(shares_gate(Some(""), "http://127.0.0.1:8080"));
+        let dedicated = Some("http://127.0.0.1:18080");
+        assert!(shares_gate(None, "http://127.0.0.1:8080", dedicated));
+        assert!(shares_gate(Some(""), "http://127.0.0.1:8080", dedicated));
+        assert!(shares_gate(Some("   "), "http://127.0.0.1:8080", dedicated));
         assert!(shares_gate(
             Some("http://127.0.0.1:8080/v1"),
-            "http://127.0.0.1:8080"
+            "http://127.0.0.1:8080",
+            dedicated
         ));
         assert!(shares_gate(
             Some("http://127.0.0.1:8080/v1/"),
-            "http://127.0.0.1:8080/v1"
+            "http://127.0.0.1:8080/v1",
+            dedicated
         ));
+        // Distinct URL matching operator-configured EMBEDDING_SERVICE_URL skips chat-gate lease.
         assert!(!shares_gate(
             Some("http://127.0.0.1:18080/v1"),
-            "http://127.0.0.1:8080"
+            "http://127.0.0.1:8080",
+            Some("http://127.0.0.1:18080")
+        ));
+        assert!(!shares_gate(
+            Some("http://localhost:18080/v1"),
+            "http://127.0.0.1:8080",
+            Some("http://127.0.0.1:18080/")
         ));
         assert!(!shares_gate(
             Some("http://embed-service:8080/v1"),
-            "http://chat-gate:8080"
+            "http://chat-gate:8080",
+            Some("http://embed-service:8080")
         ));
-        assert!(!shares_gate(
-            Some("https://127.0.0.1:8080/v1"),
-            "http://127.0.0.1:8080"
+        // Any distinct URL NOT matching EMBEDDING_SERVICE_URL (or when unset) fails closed.
+        assert!(shares_gate(
+            Some("http://127.0.0.1:18080/v1"),
+            "http://127.0.0.1:8080",
+            None
+        ));
+        assert!(shares_gate(
+            Some("http://127.0.0.1:19090/v1"),
+            "http://127.0.0.1:8080",
+            dedicated
+        ));
+        assert!(shares_gate(
+            Some("http://192.0.2.10:8080/v1"),
+            "http://127.0.0.1:8080",
+            dedicated
+        ));
+        assert!(shares_gate(
+            Some("https://127.0.0.1:18080/v1"),
+            "http://127.0.0.1:8080",
+            dedicated
+        ));
+        assert!(!is_dedicated_service(Some("   "), dedicated));
+    }
+
+    #[test]
+    fn shares_gate_treats_loopback_aliases_as_shared() {
+        // Loopback aliases on the same scheme+port ALWAYS share the gate, even if EMBEDDING_SERVICE_URL
+        // were misconfigured to point at one of them.
+        assert!(shares_gate(
+            Some("http://localhost:8080/v1"),
+            "http://127.0.0.1:8080",
+            Some("http://localhost:8080")
+        ));
+        assert!(shares_gate(
+            Some("http://[::1]:8080/v1"),
+            "http://127.0.0.1:8080",
+            Some("http://[::1]:8080")
+        ));
+        assert!(shares_gate(
+            Some("http://127.0.0.1:8080/v1"),
+            "http://localhost:8080",
+            Some("http://127.0.0.1:8080")
+        ));
+        assert!(shares_gate(
+            Some("http://[::1]:8080/v1"),
+            "http://localhost:8080",
+            None
+        ));
+        assert!(shares_gate(
+            Some("http://localhost.:8080/v1"),
+            "http://[::1]:8080",
+            None
         ));
     }
 }

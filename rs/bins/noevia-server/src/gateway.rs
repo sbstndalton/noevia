@@ -267,6 +267,22 @@ pub fn row_id_public_ok(id: &str) -> bool {
     row_id_ok(id)
 }
 
+/// Strips a leading `provider:` prefix (ASCII case-insensitive, after trimming surrounding whitespace).
+pub(crate) fn strip_provider_prefix(s: &str) -> Option<&str> {
+    let trimmed = s.trim();
+    let prefix = trimmed.get(..9)?;
+    if prefix.eq_ignore_ascii_case("provider:") {
+        trimmed.get(9..)
+    } else {
+        None
+    }
+}
+
+/// Whether `s` names a provider model (`provider:` prefix, ASCII case-insensitive, after trim).
+pub(crate) fn is_provider_ref(s: &str) -> bool {
+    strip_provider_prefix(s).is_some()
+}
+
 /// `provider:<row>/<model>` taken apart strictly (the part after `provider:`): both halves must pass their checks.
 pub fn parse_provider_id(rest: &str) -> Option<(&str, &str)> {
     let (row, model) = rest.split_once('/')?;
@@ -336,7 +352,11 @@ pub fn models_body(roles: &JValue, catalog: &Catalog) -> serde_json::Value {
     let configured: Vec<&str> = ROLES
         .iter()
         .copied()
-        .filter(|r| roles.get(r).as_str().is_some_and(|m| !m.is_empty()))
+        .filter(|r| {
+            roles.get(r).as_str().is_some_and(|m| {
+                !m.trim().is_empty() && (catalog.providers_allowed || !is_provider_ref(m))
+            })
+        })
         .collect();
     let entry = |id: &str, capabilities: &[&str]| {
         json!({
@@ -348,7 +368,10 @@ pub fn models_body(roles: &JValue, catalog: &Catalog) -> serde_json::Value {
         })
     };
     let mut data = Vec::new();
-    if !configured.is_empty() {
+    let auto_visible = !configured.is_empty()
+        && crate::gateway_chat::resolve(roles, "auto")
+            .is_none_or(|m| catalog.providers_allowed || !is_provider_ref(&m));
+    if auto_visible {
         data.push(entry("auto", &["chat", "tools", "streaming"]));
     }
     for role in configured {
@@ -842,5 +865,62 @@ mod tests {
         );
         assert!(models_of("r", &status("error")).is_empty());
         assert!(models_of("r", &status("disabled")).is_empty());
+    }
+
+    #[test]
+    fn models_body_hides_roles_resolving_to_provider_ids_for_local_only_tokens() {
+        let local_catalog = Catalog {
+            served: vec!["qa-local-a".into()],
+            providers: Vec::new(),
+            providers_allowed: false,
+            embed: false,
+        };
+        let mixed = roles(&[
+            ("smart", "provider:qa-row/qa-model"),
+            ("fast", "  PROVIDER:qa-row/vendor/model  "),
+            ("code", "qa-local-code"),
+        ]);
+        let body = models_body(&mixed, &local_catalog);
+        let ids: Vec<&str> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(
+            !ids.contains(&"smart"),
+            "provider role smart leaked: {ids:?}"
+        );
+        assert!(!ids.contains(&"fast"), "provider role fast leaked: {ids:?}");
+        assert!(
+            !ids.contains(&"auto"),
+            "auto resolving to provider role leaked: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"code"),
+            "local role code should remain: {ids:?}"
+        );
+
+        let only_provider = roles(&[("smart", "provider:qa-row/qa-model")]);
+        let body_only = models_body(&only_provider, &Catalog::default());
+        assert_eq!(body_only["data"], json!([]));
+
+        let full_catalog = Catalog {
+            served: vec!["qa-local-a".into()],
+            providers: vec![("qa-row".into(), "qa-model".into())],
+            providers_allowed: true,
+            embed: false,
+        };
+        let full_body = models_body(&mixed, &full_catalog);
+        let full_ids: Vec<&str> = full_body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(full_ids.contains(&"auto"), "{full_ids:?}");
+        assert!(full_ids.contains(&"smart"), "{full_ids:?}");
+        assert!(full_ids.contains(&"fast"), "{full_ids:?}");
+        assert!(full_ids.contains(&"code"), "{full_ids:?}");
     }
 }
