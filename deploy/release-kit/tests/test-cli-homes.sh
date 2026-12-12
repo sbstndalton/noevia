@@ -70,6 +70,58 @@ check "a backslash continuation is one command (reported at its first line)" '[ 
 printf '%s\n' '#!/bin/bash' 'echo a \' '  b' 'echo c' > "$am/cont-ok.sh"
 run bash "$CH" scan "$am/cont-ok.sh"
 check "and an innocent continuation passes" '[ $rc = 0 ]'
+# a volume flag belongs to its own simple command: split on unquoted ; & | && || (not on 2>&1, >&2, &>)
+for line in \
+  'docker rm -f X; docker run -d --name Y -v /srv/stub.js:/stub.js:ro img' \
+  'docker rm -f X >/dev/null 2>&1; docker run -d -v /a:/b:ro img' \
+  'docker rm -f X &> /dev/null; docker run -d -v /a:/b:ro img' \
+  'docker rm -f X && docker run -v /a:/b:ro img' \
+  'docker rm -f X || docker run -v /a:/b:ro img' \
+  'docker rm -f X | docker run -v /a:/b:ro img' \
+  'STUB(){ docker rm -f $PJ-stub >/dev/null 2>&1; docker run -d --read-only -v $K/s.js:/s.js:ro img; }' \
+  'docker rm -f my-vol-v1'; do
+  mk "$line"; check "not a volume removal: $line" '[ $rc = 0 ]'
+done
+for line in \
+  'docker run -v /a:/b:ro img; docker rm -fv X' \
+  'docker rm -fv X' \
+  'docker rm -f --volumes X' \
+  'docker container rm -v X' \
+  'echo "a;b"; docker volume rm x' \
+  'docker compose -p cowork down "-v"' \
+  'docker compose -p cowork down -fv' \
+  'x=$(docker compose -p cowork down --volumes)' \
+  'docker volume ls -q | xargs docker volume rm' \
+  'if true; then docker compose down -v; fi' \
+  'true && docker volume prune -f'; do
+  mk "$line"; check "refused: $line" '[ $rc = 1 ]'
+done
+# the marker with a provable $PJ: readonly PJ=qa-<literal prefix> is the file's only assignment and comes before the line
+mkf() { printf '#!/bin/bash\n' > "$am/pj.sh"; printf '%s\n' "$@" >> "$am/pj.sh"; run bash "$CH" scan "$am/pj.sh"; }
+RM='for v in $(docker volume ls -q | grep -E "^${PJ}_v[0-9]+$"); do docker volume rm $v >/dev/null 2>&1; done   # cli-homes: allow -- QA sandbox: its own volumes'
+DN='docker compose -p $PJ -f $R down --timeout 5 --volumes   # cli-homes: allow -- QA sandbox: its own project'
+mkf 'ID=1; readonly PJ=qa-live-$ID; D=$KIT/$PJ' "$RM"; check "PJ proven (readonly, qa- prefix, only assignment): docker volume rm of \${PJ}_vN passes" '[ $rc = 0 ]'
+mkf 'readonly PJ=qa-live-$ID' "$DN"; check "PJ proven: compose -p \$PJ down --volumes passes" '[ $rc = 0 ]'
+mkf 'readonly PJ=qa-live-$ID' 'docker rm -fv $PJ-web   # cli-homes: allow -- QA sandbox: its own container'; check "PJ proven: docker rm -fv \$PJ-web passes" '[ $rc = 0 ]'
+mkf "$RM"; check "no PJ assignment in the file: refused" '[ $rc = 1 ]'
+mkf 'PJ=qa-live-$ID' "$RM"; check "PJ assigned but not readonly: refused" '[ $rc = 1 ]'
+mkf 'readonly PJ=cowork' "$RM"; check "readonly PJ that is not qa-: refused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'PJ=cowork' "$RM"; check "a second assignment to PJ: refused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'export PJ=cowork' "$RM"; check "a second assignment through export: refused" '[ $rc = 1 ]'
+mkf 'PJ=cowork' 'readonly PJ=qa-x' "$RM"; check "an earlier assignment to PJ: refused" '[ $rc = 1 ]'
+mkf "$RM" 'readonly PJ=qa-x'; check "the proof must come above the line it excuses" '[ $rc = 1 ]'
+mkf '# readonly PJ=qa-x (a comment, not a proof)' "$RM"; check "a commented-out proof is no proof" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker volume rm cowork_data   # cli-homes: allow -- nope'; check "a marker line that does not use PJ: refused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker volume rm ${PJ}_v1 cowork_data   # cli-homes: allow -- nope'; check "a marker line that names cowork: refused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker volume prune -f   # cli-homes: allow -- QA sandbox $PJ'; check "prune is never excused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker system prune -af   # cli-homes: allow -- QA sandbox $PJ'; check "system prune is never excused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker volume rm ${PJ}_v1'; check "PJ proven but no marker: refused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker volume rm ${PJ}_v1   # cli-homes: allow --'; check "PJ proven, marker without a reason: refused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker compose -p cowork down -v   # cli-homes: allow -- QA $PJ'; check "PJ proven does not excuse another project" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker compose -p $PJ -p cowork down -v   # cli-homes: allow -- QA $PJ'; check "PJ proven does not excuse a second -p" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'docker compose -p $PJ down -v; docker volume rm cowork_data   # cli-homes: allow -- QA $PJ'; check "PJ proven: a chained removal of something else is refused" '[ $rc = 1 ]'
+mkf 'readonly PJ=qa-x' 'rm -rf /mnt/docker/appdata/cowork/cli-homes; docker volume rm ${PJ}_v1   # cli-homes: allow -- QA $PJ'; check "PJ proven does not excuse a line that names the homes" '[ $rc = 1 ]'
+mkf 'docker compose -p $PJ down -v   # cli-homes: allow -- QA'; check "-p \$PJ with no proof: refused" '[ $rc = 1 ]'
 rm -rf "$am"
 bad=(
   'rm -rf /mnt/docker/appdata/cowork/cli-homes'
