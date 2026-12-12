@@ -119,11 +119,20 @@ validate_safe_path() {
     echo "restore-real-app: $label contains unsafe characters (allowed: [A-Za-z0-9_./:@+,=%-])" >&2
     exit 2
   fi
-  # A trailing slash makes [ -L ] follow the link, so test the path with trailing slashes removed.
-  local trimmed=$raw
-  while [ "${#trimmed}" -gt 1 ] && [ "${trimmed%/}" != "$trimmed" ]; do trimmed=${trimmed%/}; done
-  if [ -L "$trimmed" ]; then
-    echo "restore-real-app: $label must not be a symlink" >&2
+  # Refuse a symlink anywhere in the path: the final component (in any spelling: "x/", "x/.", "x//."),
+  # and every parent directory. The path is made absolute and normalised first, then each existing
+  # prefix is checked with lstat.
+  if ! "$PY" -c '
+import os, sys
+p = os.path.normpath(os.path.join(os.getcwd(), sys.argv[1]))
+parts = p.split(os.sep)
+cur = os.sep
+for part in parts[1:]:
+    cur = os.path.join(cur, part)
+    if os.path.islink(cur):
+        sys.exit(1)
+' "$raw"; then
+    echo "restore-real-app: $label must not be a symlink or sit under one" >&2
     exit 2
   fi
   canon="$("$PY" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$raw")" || {

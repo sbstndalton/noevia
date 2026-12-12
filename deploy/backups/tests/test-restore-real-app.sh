@@ -126,7 +126,7 @@ check "guard refuses symlink --workdir" '[ $rc = 2 ] && grep -q "must not be a s
 for bad_run in /var/run/noevia/drill-test /run/noevia/drill-test /var/run/noevia-mind-loop/drill-test; do
   out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$bad_run" 2>&1)"
   rc=$?
-  check "guard refuses runtime dir --workdir $bad_run" '[ $rc = 2 ] && grep -q "refuses live/system path" <<<"$out"'
+  check "guard refuses runtime dir --workdir $bad_run" '[ $rc = 2 ] && grep -q -E "refuses live/system path|must not be a symlink" <<<"$out"'
 done
 
 # R2: a trailing slash must not bypass the symlink refusal
@@ -136,6 +136,18 @@ check "guard refuses symlink --workdir with trailing slash" '[ $rc = 2 ] && grep
 out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/w-sym-rep" --report "$work/sym-work/" 2>&1)"
 rc=$?
 check "guard refuses symlink --report with trailing slash" '[ $rc = 2 ] && grep -q "must not be a symlink" <<<"$out"'
+
+# R2-b: dot spellings of a symlink and symlinks in a parent component are refused too
+mkdir -p "$work/sym-target/sub"
+for spelled in "$work/sym-work/." "$work/sym-work/./" "$work/sym-work//." "$work/sym-work/sub"; do
+  out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$spelled" 2>&1)"
+  rc=$?
+  check "guard refuses symlinked --workdir spelled $spelled" '[ $rc = 2 ] && grep -q "must not be a symlink" <<<"$out"'
+done
+out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/w-sym-rep2" --report "$work/sym-work/rep.json" 2>&1)"
+rc=$?
+check "guard refuses --report under a symlinked parent" '[ $rc = 2 ] && grep -q "must not be a symlink" <<<"$out"'
+check "symlink target is never emptied by a refused run" '[ -d "$work/sym-target/sub" ]'
 
 # R3: an unsafe TMPDIR is refused before anything is created in it
 mkdir -p "$work/tmp with space"
