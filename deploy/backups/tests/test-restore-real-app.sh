@@ -122,6 +122,27 @@ out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/sym-work" 2>&
 rc=$?
 check "guard refuses symlink --workdir" '[ $rc = 2 ] && grep -q "must not be a symlink" <<<"$out"'
 
+# R1: /run and /var/run are refused on Linux, where /var/run -> /run makes the realpath /run/...
+for bad_run in /var/run/noevia/drill-test /run/noevia/drill-test /var/run/noevia-mind-loop/drill-test; do
+  out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$bad_run" 2>&1)"
+  rc=$?
+  check "guard refuses runtime dir --workdir $bad_run" '[ $rc = 2 ] && grep -q "refuses live/system path" <<<"$out"'
+done
+
+# R2: a trailing slash must not bypass the symlink refusal
+out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/sym-work/" 2>&1)"
+rc=$?
+check "guard refuses symlink --workdir with trailing slash" '[ $rc = 2 ] && grep -q "must not be a symlink" <<<"$out"'
+out="$(bash "$bk/restore-real-app.sh" --blob-mb 1 --workdir "$work/w-sym-rep" --report "$work/sym-work/" 2>&1)"
+rc=$?
+check "guard refuses symlink --report with trailing slash" '[ $rc = 2 ] && grep -q "must not be a symlink" <<<"$out"'
+
+# R3: an unsafe TMPDIR is refused before anything is created in it
+mkdir -p "$work/tmp with space"
+out="$(TMPDIR="$work/tmp with space" bash "$bk/restore-real-app.sh" --blob-mb 1 2>&1)"
+rc=$?
+check "guard refuses unsafe TMPDIR and creates nothing in it" '[ $rc = 2 ] && grep -q "TMPDIR contains unsafe characters" <<<"$out" && [ -z "$(ls -A "$work/tmp with space")" ]'
+
 # Assert /dev/shm key guard rejects non-/dev/shm paths and symlinks pointing outside /dev/shm
 mkdir -p "$work/disk-keys"
 touch "$work/disk-keys/k1" "$work/disk-keys/k2" "$work/disk-keys/k3"

@@ -119,7 +119,10 @@ validate_safe_path() {
     echo "restore-real-app: $label contains unsafe characters (allowed: [A-Za-z0-9_./:@+,=%-])" >&2
     exit 2
   fi
-  if [ -L "$raw" ]; then
+  # A trailing slash makes [ -L ] follow the link, so test the path with trailing slashes removed.
+  local trimmed=$raw
+  while [ "${#trimmed}" -gt 1 ] && [ "${trimmed%/}" != "$trimmed" ]; do trimmed=${trimmed%/}; done
+  if [ -L "$trimmed" ]; then
     echo "restore-real-app: $label must not be a symlink" >&2
     exit 2
   fi
@@ -132,7 +135,7 @@ validate_safe_path() {
     exit 2
   fi
   case "$canon" in
-    /|/var/lib/noevia|/var/lib/noevia/*|/var/lib/noevia-*|    /var/run/noevia|/var/run/noevia/*|    /mnt/disk3/noevia-backups|/mnt/disk3/noevia-backups/*|    /mnt/docker/appdata|/mnt/docker/appdata/*|    /boot|/boot/*|/etc|/etc/*|/srv|/srv/*|/usr|/usr/*|    /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/root|/root/*)
+    /|/var/lib/noevia|/var/lib/noevia/*|/var/lib/noevia-*|    /run|/run/*|/var/run|/var/run/*|    /mnt/disk3/noevia-backups|/mnt/disk3/noevia-backups/*|    /mnt/docker/appdata|/mnt/docker/appdata/*|    /boot|/boot/*|/etc|/etc/*|/srv|/srv/*|/usr|/usr/*|    /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/root|/root/*)
       echo "restore-real-app: $label refuses live/system path '$canon'" >&2
       exit 2
       ;;
@@ -157,14 +160,15 @@ if [ -n "$REPORT" ]; then
   validate_safe_path "--report" "$REPORT"
 fi
 if [ -z "$WORK" ]; then
-  WORK="$(mktemp -d "${TMPDIR:-/tmp}/restore-real-app.XXXXXX")"
+  validate_safe_path "TMPDIR" "${TMPDIR:-/tmp}"
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/restore-real-app.XXXXXX")" || { echo "restore-real-app: mktemp failed" >&2; exit 2; }
   validate_safe_path "--workdir" "$WORK"
 else
   validate_safe_path "--workdir" "$WORK"
   [ ! -e "$WORK" ] || { [ -d "$WORK" ] && [ -z "$(ls -A "$WORK")" ]; } || { echo "restore-real-app: --workdir must be new or empty" >&2; exit 2; }
-  mkdir -p "$WORK"
+  mkdir -p "$WORK" || { echo "restore-real-app: cannot create --workdir" >&2; exit 2; }
 fi
-WORK="$(cd "$WORK" && pwd)"
+WORK="$(cd "$WORK" && pwd -P)" || { echo "restore-real-app: cannot enter --workdir" >&2; exit 2; }
 validate_safe_path "--workdir" "$WORK"
 
 PIDS=()
