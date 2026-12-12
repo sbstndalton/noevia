@@ -24,6 +24,7 @@ QUEUE_PATH="/api/inference/queue"
 SLOTS_URL=""
 OWNER_IDLE_SECONDS="900"
 OWNER_ACTIVITY_CMD=""
+NO_OWNER_CHECK="0"
 LAST_TRIAL_END_MS="0"
 
 while [ $# -gt 0 ]; do
@@ -48,6 +49,7 @@ while [ $# -gt 0 ]; do
     --slots-url) SLOTS_URL="$2"; shift 2 ;;
     --owner-idle-seconds) OWNER_IDLE_SECONDS="$2"; shift 2 ;;
     --owner-activity-cmd) OWNER_ACTIVITY_CMD="$2"; shift 2 ;;
+    --no-owner-check) NO_OWNER_CHECK="1"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -93,6 +95,19 @@ elif [ "$SANDBOX" = "bwrap" ]; then
 else
   echo "refused: unsupported sandbox '$SANDBOX' without --unsandboxed-i-know" >&2
   exit 75
+fi
+
+# 3b. Owner-activity check configuration: fail closed unless --slots-url or --owner-activity-cmd or --no-owner-check is passed.
+if [ -z "$SLOTS_URL" ] && [ -z "$OWNER_ACTIVITY_CMD" ]; then
+  if [ "$NO_OWNER_CHECK" = "1" ]; then
+    echo "warning: owner slot/activity check disabled (--no-owner-check)" >&2
+    if [ -d "$TRIAL_DIR" ]; then
+      printf '%s warning: owner slot/activity check disabled (--no-owner-check)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$TRIAL_DIR/shim.log"
+    fi
+  else
+    echo "refused: owner check required (pass --slots-url and/or --owner-activity-cmd, or --no-owner-check to override)" >&2
+    exit 75
+  fi
 fi
 
 # 4. Start loopback shim with HTTPS/HTTP upstream, 0600 bearer token file, and /api/inference/queue adapter.
@@ -144,70 +159,54 @@ check_owner_slots() {
     }
     node -e '
       const raw = JSON.parse(process.argv[1]);
-      const idleSec = Number(process.argv[2]);
-      const lastTrialEndMs = Number(process.argv[3]) || 0;
       const slots = Array.isArray(raw) ? raw : (Array.isArray(raw?.slots) ? raw.slots : null);
       if (!slots) {
         console.error("refused: invalid /slots payload");
         process.exit(75);
       }
-      const parseTsMs = (v) => {
-        if (v === null || v === undefined || v === "") return null;
-        if (typeof v === "number" && Number.isFinite(v) && v > 0) return v > 1e12 ? v : v * 1000;
-        if (typeof v === "string") {
-          const n = Number(v);
-          if (Number.isFinite(n) && n > 0) return n > 1e12 ? n : n * 1000;
-          const p = Date.parse(v);
-          if (Number.isFinite(p)) return p;
-        }
-        return null;
-      };
-      const now = Date.now();
+      // llama.cpp /slots t_last is a monotonic counter, not wall-clock; check only is_processing here.
       for (const s of slots) {
         if (s && s.is_processing === true) {
           console.error(`refused: llama slot ${s.id ?? "?"} is_processing=true`);
           process.exit(75);
         }
-        const tsMs = parseTsMs(s?.t_last ?? s?.t_last_ms ?? s?.last_activity_ms ?? s?.last_activity);
-        if (tsMs !== null && tsMs > lastTrialEndMs + 2000) {
-          const ageSec = (now - tsMs) / 1000;
-          if (Number.isFinite(ageSec) && ageSec < idleSec) {
-            console.error(`refused: llama slot active ${Math.round(ageSec)}s ago (< ${idleSec}s owner-idle threshold)`);
-            process.exit(75);
-          }
-        }
       }
-    ' "$slots_json" "$OWNER_IDLE_SECONDS" "$LAST_TRIAL_END_MS"
+    ' "$slots_json"
   fi
   if [ -n "$OWNER_ACTIVITY_CMD" ]; then
-    local act_ts
-    act_ts="$(bash -c "$OWNER_ACTIVITY_CMD")" || {
+    local act_out
+    act_out="$(bash -c "$OWNER_ACTIVITY_CMD")" || {
       echo "refused: owner-activity-cmd failed" >&2
       exit 75
     }
     node -e '
-      const raw = String(process.argv[1] || "").trim();
+      const raw = String(process.argv[1] || "");
       const idleSec = Number(process.argv[2]);
       const lastTrialEndMs = Number(process.argv[3]) || 0;
-      if (!raw) process.exit(0);
-      let tsMs = null;
-      const n = Number(raw);
-      if (Number.isFinite(n) && n > 0) tsMs = n > 1e12 ? n : n * 1000;
-      else {
-        const p = Date.parse(raw);
-        if (Number.isFinite(p)) tsMs = p;
-      }
-      if (tsMs !== null && tsMs > lastTrialEndMs + 2000) {
-        const ageSec = (Date.now() - tsMs) / 1000;
-        if (Number.isFinite(ageSec) && ageSec < idleSec) {
-          console.error(`refused: recent owner activity ${Math.round(ageSec)}s ago (< ${idleSec}s threshold)`);
-          process.exit(75);
+      const now = Date.now();
+      for (const line of raw.split(/\r?\n/)) {
+        const s = line.trim();
+        if (!s) continue;
+        let tsMs = null;
+        const isoMatch = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/.exec(s);
+        if (isoMatch) {
+          const p = Date.parse(isoMatch[1]);
+          if (Number.isFinite(p)) tsMs = p;
+        } else {
+          const n = Number(s);
+          if (Number.isFinite(n) && n > 0) tsMs = n > 1e12 ? n : n * 1000;
+        }
+        if (tsMs !== null && tsMs > lastTrialEndMs + 2000) {
+          const ageSec = (now - tsMs) / 1000;
+          if (Number.isFinite(ageSec) && ageSec < idleSec) {
+            console.error(`refused: recent owner activity ${Math.round(ageSec)}s ago (< ${idleSec}s threshold)`);
+            process.exit(75);
+          }
         }
       }
-    ' "$act_ts" "$OWNER_IDLE_SECONDS" "$LAST_TRIAL_END_MS"
+    ' "$act_out" "$OWNER_IDLE_SECONDS" "$LAST_TRIAL_END_MS"
   fi
 }
-
 check_queue_idle() {
   local act_json
   act_json="$(curl -sf "http://127.0.0.1:$SHIM_PORT/activity")" || {

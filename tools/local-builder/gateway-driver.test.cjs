@@ -379,6 +379,7 @@ test('run-trial.sh defaults to bwrap and refuses when missing unless --unsandbox
       '--worktree-root', wtRoot,
       '--shim-port', String(port3),
       '--unsandboxed-i-know',
+      '--no-owner-check',
       '--skip-window-check',
     ], { env: { PATH: binNoBwrap, HOME: root } });
     assert.equal(resOverride.code, 0, resOverride.stderr);
@@ -492,6 +493,7 @@ test('run-trial.sh pre-flight refuses when queue running > 0 or waiting > 0', as
       '--worktree-root', wtRoot,
       '--shim-port', String(port),
       '--skip-window-check',
+      '--no-owner-check',
     ], { env: { PATH: binDir, HOME: root } });
   };
 
@@ -656,7 +658,7 @@ test('shim forwards default seed, supports queueUpstream /gate/v1/status, and re
 });
 
 
-test('run-trial.sh refuses with exit 75 when /slots reports is_processing or recent t_last within owner-idle threshold', async () => {
+test('run-trial.sh fails closed without owner check, checks /slots is_processing (ignoring monotonic t_last), and checks wall-clock log lines', async () => {
   const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-slots-'));
   const binDir = path.join(root, 'bin');
   const trialDir = path.join(root, 'trial');
@@ -667,7 +669,7 @@ test('run-trial.sh refuses with exit 75 when /slots reports is_processing or rec
   await fsp.mkdir(wtRoot, { recursive: true });
   await fsp.writeFile(tokFile, 'tok-slots-test\n', { mode: 0o600 });
 
-  for (const name of ['bash', 'curl', 'date', 'dirname', 'mkdir', 'rm', 'cp', 'seq', 'sleep', 'kill', 'node', 'bwrap']) {
+  for (const name of ['bash', 'cat', 'curl', 'date', 'dirname', 'mkdir', 'rm', 'cp', 'seq', 'sleep', 'kill', 'node', 'bwrap']) {
     const resolved = name === 'node' ? process.execPath
       : (require('node:child_process').spawnSync('which', [name], { encoding: 'utf8' }).stdout || '').trim();
     if (resolved) await fsp.symlink(resolved, path.join(binDir, name));
@@ -676,7 +678,7 @@ test('run-trial.sh refuses with exit 75 when /slots reports is_processing or rec
     await fsp.writeFile(path.join(binDir, 'bwrap'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   }
 
-  let slotsPayload = [{ id: 0, is_processing: false }];
+  let slotsPayload = [{ id: 0, is_processing: false, t_last: 40819288303 }];
   const upstream = http.createServer((req, res) => {
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'smart' }] }));
@@ -695,8 +697,7 @@ test('run-trial.sh refuses with exit 75 when /slots reports is_processing or rec
   await new Promise(r => upstream.listen(0, '127.0.0.1', r));
   const baseUrl = `http://127.0.0.1:${upstream.address().port}`;
 
-  const runWithSlots = async (payload, extraArgs = []) => {
-    slotsPayload = payload;
+  const runTrial = async (extraArgs = []) => {
     const port = await freePort();
     return runScript(path.join(binDir, 'bash'), [
       RUN_TRIAL_SH,
@@ -705,41 +706,48 @@ test('run-trial.sh refuses with exit 75 when /slots reports is_processing or rec
       '--trial-dir', trialDir,
       '--worktree-root', wtRoot,
       '--shim-port', String(port),
-      '--slots-url', `${baseUrl}/slots`,
-      '--owner-idle-seconds', '900',
       '--skip-window-check',
       ...extraArgs,
     ], { env: { PATH: binDir, HOME: root } });
   };
 
   try {
-    // 1. Busy slot (is_processing: true) -> refuse 75
-    const busy = await runWithSlots([{ id: 0, is_processing: true }]);
+    // 1. Fail closed when neither --slots-url nor --owner-activity-cmd nor --no-owner-check is passed
+    const unconfigured = await runTrial([]);
+    assert.equal(unconfigured.code, 75, unconfigured.stderr);
+    assert.match(unconfigured.stderr, /owner check required/);
+
+    // 2. Busy slot (is_processing: true) -> refuse 75
+    slotsPayload = [{ id: 0, is_processing: true, t_last: 40819288303 }];
+    const busy = await runTrial(['--slots-url', `${baseUrl}/slots`, '--owner-idle-seconds', '900']);
     assert.equal(busy.code, 75, busy.stderr);
     assert.match(busy.stderr, /is_processing=true/);
 
-    // 2. Idle slot but recent t_last (60s ago < 900s) -> refuse 75
-    const recentSec = Math.floor(Date.now() / 1000) - 60;
-    const recent = await runWithSlots([{ id: 0, is_processing: false, t_last: recentSec }]);
-    assert.equal(recent.code, 75, recent.stderr);
-    assert.match(recent.stderr, /owner-idle threshold/);
+    // 3. Idle slot with HUGE monotonic t_last (40819288303) -> MUST NOT refuse on t_last alone (exit 0)
+    slotsPayload = [{ id: 0, is_processing: false, t_last: 40819288303 }];
+    const hugeTLast = await runTrial(['--slots-url', `${baseUrl}/slots`, '--owner-idle-seconds', '900']);
+    assert.equal(hugeTLast.code, 0, hugeTLast.stderr);
 
-    // 3. Idle slot with old t_last (1200s ago > 900s) -> pass 0
-    const oldSec = Math.floor(Date.now() / 1000) - 1200;
-    const idle = await runWithSlots([{ id: 0, is_processing: false, t_last: oldSec }]);
-    assert.equal(idle.code, 0, idle.stderr);
-
-    // 4. Recent owner-activity-cmd timestamp -> refuse 75; old -> pass 0
+    // 4. Fake llama-1 log with recent slot-launch timestamp (30s ago < 900s) -> refuse 75
     const recentIso = new Date(Date.now() - 30_000).toISOString();
-    const actBusy = await runWithSlots([{ id: 0, is_processing: false, t_last: oldSec }], [
-      '--owner-activity-cmd', `echo ${recentIso}`,
+    const oldIso = new Date(Date.now() - 1_200_000).toISOString();
+    const fakeLogRecent = path.join(root, 'recent.log');
+    await fsp.writeFile(fakeLogRecent, `${oldIso} [1] I slot launch: id 0\n${recentIso} [1] I slot launch: id 0 | task 99\n`);
+    const actBusy = await runTrial([
+      '--slots-url', `${baseUrl}/slots`,
+      '--owner-idle-seconds', '900',
+      '--owner-activity-cmd', `cat ${fakeLogRecent}`,
     ]);
     assert.equal(actBusy.code, 75, actBusy.stderr);
     assert.match(actBusy.stderr, /recent owner activity/);
 
-    const oldIso = new Date(Date.now() - 1_200_000).toISOString();
-    const actIdle = await runWithSlots([{ id: 0, is_processing: false, t_last: oldSec }], [
-      '--owner-activity-cmd', `echo ${oldIso}`,
+    // 5. Fake llama-1 log with only old timestamps (1200s ago > 900s) -> pass 0
+    const fakeLogOld = path.join(root, 'old.log');
+    await fsp.writeFile(fakeLogOld, `${oldIso} [1] I slot release: id 0 | task 98\n`);
+    const actIdle = await runTrial([
+      '--slots-url', `${baseUrl}/slots`,
+      '--owner-idle-seconds', '900',
+      '--owner-activity-cmd', `cat ${fakeLogOld}`,
     ]);
     assert.equal(actIdle.code, 0, actIdle.stderr);
   } finally {
