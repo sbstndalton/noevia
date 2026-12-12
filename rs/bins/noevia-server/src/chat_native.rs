@@ -42,7 +42,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -1013,8 +1013,11 @@ async fn drive_prepared(
         approved_at: AtomicI64::new(0),
         egress,
         local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
+        uses_local_engine: no_provider && (p.provider.local_engine || p.model_lease),
         detach: detach.clone(),
         first_token: Arc::new(AtomicBool::new(false)),
+        pre_request_slot: Mutex::new(None),
+        emit_slot: Mutex::new(Weak::new()),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1064,6 +1067,7 @@ async fn drive_prepared(
     };
     #[cfg(not(feature = "rust-storage-reads"))]
     let ended = native::run(&*host, process, &helpers, &p).await;
+    host.clear_pending_slot();
     ticks.abort();
     // A tick already writing may outlive the abort: the gate holds the turn's end until it is done (review F1).
     let _ = ticks.await;
@@ -1518,8 +1522,14 @@ pub(crate) struct FrontHost {
     local_turn: bool,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
+    /// Whether this turn targets the local inference engine (counted on `GET /api/inference/queue`, noevia#3776).
+    uses_local_engine: bool,
     /// The turn's first answer token (`delta`, `reasoning` or `token` event) went out: no queue event follows.
     first_token: Arc<AtomicBool>,
+    /// Slot guard held across `lease`/`load`/`fit` until `request` takes ownership into `EngineBody`.
+    pre_request_slot: Mutex<Option<Arc<crate::inference_queue::TurnSlot>>>,
+    /// Weak handle to the active round's `TurnSlot` so `emit` marks it streaming on the first token without extending its lifetime.
+    emit_slot: Mutex<Weak<crate::inference_queue::TurnSlot>>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -1642,6 +1652,8 @@ async fn prefill_loop<F, Fut>(
 pub(crate) struct EngineBody {
     response: Option<reqwest::Response>,
     pending: VecDeque<Bytes>,
+    /// Owned local-queue slot for this round; drops when the stream ends or is abandoned (noevia#3776).
+    _slot: Option<Arc<crate::inference_queue::TurnSlot>>,
 }
 
 /// An engine request's headers on `r`: the turn's current lease in place of the one the request was
@@ -1685,6 +1697,56 @@ fn engine_headers(
 }
 
 impl FrontHost {
+    /// Ensures a pending local-queue slot exists for this local turn before `request()` takes it.
+    /// Reuses an active slot (for example during lease renewal inside `request()`) so one turn is never counted twice.
+    fn ensure_pending_slot(&self) -> Option<Arc<crate::inference_queue::TurnSlot>> {
+        if !self.uses_local_engine {
+            return None;
+        }
+        if let Ok(slot) = self.pre_request_slot.lock() {
+            if let Some(existing) = slot.as_ref() {
+                return Some(Arc::clone(existing));
+            }
+        }
+        if let Ok(weak) = self.emit_slot.lock() {
+            if let Some(existing) = weak.upgrade() {
+                return Some(existing);
+            }
+        }
+        let fresh = Arc::new(self.app.inference_queue.enter_pending());
+        if let Ok(mut slot) = self.pre_request_slot.lock() {
+            *slot = Some(Arc::clone(&fresh));
+        }
+        if let Ok(mut weak) = self.emit_slot.lock() {
+            *weak = Arc::downgrade(&fresh);
+        }
+        Some(fresh)
+    }
+
+    /// Takes the pre-request slot (from `lease`/`load`) or opens a fresh pending slot for a new engine round.
+    fn take_or_enter_slot(&self) -> Option<Arc<crate::inference_queue::TurnSlot>> {
+        if !self.uses_local_engine {
+            return None;
+        }
+        let slot = self
+            .pre_request_slot
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take())
+            .unwrap_or_else(|| Arc::new(self.app.inference_queue.enter_pending()));
+        if let Ok(mut weak) = self.emit_slot.lock() {
+            *weak = Arc::downgrade(&slot);
+        }
+        Some(slot)
+    }
+
+    /// Drops any pre-request slot that has not been handed off to an `EngineBody`.
+    fn clear_pending_slot(&self) {
+        if let Ok(mut slot) = self.pre_request_slot.lock() {
+            *slot = None;
+        }
+    }
+
     /// After the lease: the gate keeps the turn's ticket (`prefill`) while the model loads and reads the
     /// prompt. Reports that on the turn's stream until the first answer token (or the client leaves, or
     /// 15 minutes pass). Runs on its own, so it never delays the turn.
@@ -2053,6 +2115,9 @@ impl Host for FrontHost {
             Some("delta" | "reasoning" | "token")
         ) {
             self.first_token.store(true, Ordering::Release);
+            if let Some(slot) = self.emit_slot.lock().ok().and_then(|w| w.upgrade()) {
+                slot.mark_streaming();
+            }
         }
         if event.get("type").as_str() == Some("tool_pending") {
             if let Some(id) = event.get("id").as_str() {
@@ -2130,8 +2195,8 @@ impl Host for FrontHost {
             lane,
             ticket: crate::inference_queue::new_ticket(),
         };
-        // Counted on the queue endpoint from here until the lease is granted or the turn ends (noevia#3776).
-        let _waiting = crate::inference_queue::waiting_turn();
+        // Counted on the queue endpoint from lease entry through first token (noevia#3776).
+        let _ = self.ensure_pending_slot();
         let entered = tokio::select! {
             r = crate::inference_queue::QUEUED.scope(
                 queued.clone(),
@@ -2140,6 +2205,7 @@ impl Host for FrontHost {
             () = self.watch_queue(&queued, model) => {
                 // The watcher never ends on its own; this keeps the select total.
                 cancel.cancel();
+                self.clear_pending_slot();
                 return Err(GateRefusal {
                     text: "The queue watcher ended.".into(),
                     code: None,
@@ -2150,6 +2216,7 @@ impl Host for FrontHost {
                 // The client left while the turn waited for the model: it takes nothing (Node's turn
                 // signal ends its wait the same way).
                 cancel.cancel();
+                self.clear_pending_slot();
                 return Err(GateRefusal {
                     text: "This operation was aborted".into(),
                     code: None,
@@ -2186,15 +2253,19 @@ impl Host for FrontHost {
                 }
                 Ok(Some(headers))
             }
-            Err(r) => Err(GateRefusal {
-                text: r.message,
-                code: r.code,
-                retryable: Some(r.status == 503 || r.status == 429),
-            }),
+            Err(r) => {
+                self.clear_pending_slot();
+                Err(GateRefusal {
+                    text: r.message,
+                    code: r.code,
+                    retryable: Some(r.status == 503 || r.status == 429),
+                })
+            }
         }
     }
 
     fn release_lease(&self) {
+        self.clear_pending_slot();
         let lease = self.lease.lock().ok().and_then(|mut l| l.take());
         if let Some(l) = lease {
             tokio::spawn(l.release());
@@ -2240,10 +2311,14 @@ impl Host for FrontHost {
                 .await;
             r.is_some_and(|(s, v)| s == 200 && v.get("ok") == &JValue::Bool(true))
         };
-        crate::load_wait::retry_while_busy(
+        let slot = self.ensure_pending_slot();
+        let ok = crate::load_wait::retry_while_busy(
             once,
             || self.engine_busy(),
             |secs| {
+                if let Some(s) = slot.as_ref() {
+                    s.mark_busy_load_wait();
+                }
                 let text = if secs == 0 {
                     "Waiting for the engine\u{2026} another request is using it. Your message goes through as soon as it is free.".to_string()
                 } else {
@@ -2260,7 +2335,14 @@ impl Host for FrontHost {
             crate::load_wait::WAIT,
             crate::load_wait::POLL,
         )
-        .await
+        .await;
+        if let Some(s) = slot.as_ref() {
+            s.clear_busy_load_wait();
+        }
+        if !ok {
+            self.clear_pending_slot();
+        }
+        ok
     }
 
     async fn template_allows_tools(&self, model: &str) -> bool {
@@ -2289,6 +2371,7 @@ impl Host for FrontHost {
 
     async fn request(&self, request: &EngineRequest) -> Result<Answer<EngineBody>, String> {
         self.end_hold();
+        let slot = self.take_or_enter_slot();
         let answer = with_lease_renewal(
             || self.send_engine(request),
             |sent| async move { self.renew_lease(&sent).await },
@@ -2305,6 +2388,7 @@ impl Host for FrontHost {
             body: EngineBody {
                 response: Some(answer),
                 pending: VecDeque::new(),
+                _slot: slot,
             },
         })
     }
@@ -2314,20 +2398,34 @@ impl Host for FrontHost {
             return Read::Chunk(b.to_vec());
         }
         let Some(response) = body.response.as_mut() else {
+            body._slot = None;
             return Read::End;
         };
         tokio::select! {
             r = chunk_within(response, idle_ms) => match r {
                 Some(Ok(Some(b))) => Read::Chunk(b.to_vec()),
-                Some(Ok(None)) => Read::End,
-                Some(Err(e)) => Read::Failed(e.without_url().to_string()),
+                Some(Ok(None)) => {
+                    body.response = None;
+                    body._slot = None;
+                    Read::End
+                }
+                Some(Err(e)) => {
+                    body.response = None;
+                    body._slot = None;
+                    Read::Failed(e.without_url().to_string())
+                }
                 None => {
                     // The round's own abort (chat.cjs roundAbort): the engine connection is let go.
                     body.response = None;
+                    body._slot = None;
                     Read::Idle
                 }
             },
-            () = closed(&self.tx) => Read::Aborted,
+            () = closed(&self.tx) => {
+                body.response = None;
+                body._slot = None;
+                Read::Aborted
+            }
         }
     }
 
@@ -4226,8 +4324,11 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             local_turn: false,
+            uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
+            pre_request_slot: Mutex::new(None),
+            emit_slot: Mutex::new(Weak::new()),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -4406,8 +4507,11 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress,
             local_turn: false,
+            uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
+            pre_request_slot: Mutex::new(None),
+            emit_slot: Mutex::new(Weak::new()),
         };
         (host, rx)
     }
@@ -4655,6 +4759,310 @@ mod tests {
             assert!(!names(&v, "egress"), "{token:?}: {}", js::stringify(&v));
             assert_eq!(names(&v, "turnFence"), token.is_some(), "{token:?}");
         }
+    }
+
+    /// noevia#3776: synthetic two-chat contention against a single-slot local model engine.
+    /// Chat 1 streams its reply while Chat 2 is held waiting for its first token (the exact condition
+    /// under which the web UI renders "Waiting for the model…"). `GET /api/inference/queue` must report
+    /// `waiting >= 1`, `userWaiting >= 1`, and `running >= 1` while Chat 2 waits, and drop back to 0
+    /// once Chat 2 begins streaming or cancels.
+    #[tokio::test]
+    async fn synthetic_two_chat_contention_reports_waiting_on_queue_endpoint() {
+        use axum::routing::post;
+        use http_body_util::BodyExt;
+
+        async fn queue_json(app: &Arc<App>) -> serde_json::Value {
+            let res = crate::inference_queue::serve(app).await;
+            assert_eq!(res.status().as_u16(), 200);
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+
+        let release_chat1 = Arc::new(tokio::sync::Notify::new());
+        let chat2_arrived = Arc::new(tokio::sync::Notify::new());
+        let release_chat2 = Arc::new(tokio::sync::Notify::new());
+        let call_no = Arc::new(AtomicUsize::new(0));
+
+        let r1 = Arc::clone(&release_chat1);
+        let c2_in = Arc::clone(&chat2_arrived);
+        let r2 = Arc::clone(&release_chat2);
+        let seq = Arc::clone(&call_no);
+
+        let stub = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let n = seq.fetch_add(1, Ordering::SeqCst);
+                let r1 = Arc::clone(&r1);
+                let c2_in = Arc::clone(&c2_in);
+                let r2 = Arc::clone(&r2);
+                async move {
+                    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+                    tokio::spawn(async move {
+                        if n == 0 {
+                            // Chat 1: emits its first token right away, then stays streaming until released.
+                            let _ = tx
+                                .send(Ok(Bytes::from_static(
+                                    b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+                                )))
+                                .await;
+                            r1.notified().await;
+                            let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
+                        } else if n == 1 {
+                            // Chat 2: accepted by engine (e.g. gate slots=0), held before its first token.
+                            c2_in.notify_one();
+                            r2.notified().await;
+                            let _ = tx
+                                .send(Ok(Bytes::from_static(
+                                    b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                                )))
+                                .await;
+                            let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
+                        } else {
+                            // Chat 3 (disconnect-while-waiting test): holds forever until client drops.
+                            c2_in.notify_one();
+                            std::future::pending::<()>().await;
+                        }
+                    });
+                    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                        rx.recv().await.map(|item| (item, rx))
+                    });
+                    axum::http::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+
+        let d = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "UI_DATA_DIR" => Some(d.path().display().to_string()),
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+
+        let make_host = |user: &str| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let host = FrontHost {
+                approvals: approvals(&app),
+                app: Arc::clone(&app),
+                user: user.into(),
+                user_dir: d.path().join(user),
+                data_dir: d.path().to_path_buf(),
+                tx,
+                queued: Arc::new(Queued::default()),
+                saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
+                partial: PartialGate::default(),
+                journal: OnceLock::new(),
+                lease: Mutex::new(None),
+                lease_token: Mutex::new(None),
+                lease_model: Mutex::new(None),
+                ticket_current: Mutex::new(None),
+                client: reqwest::Client::new(),
+                #[cfg(feature = "rust-storage-reads")]
+                default_key: None,
+                hold: tokio::sync::watch::Sender::new(false),
+                answers: None,
+                turn_fence: None,
+                approved_at: AtomicI64::new(0),
+                egress: false,
+                local_turn: true,
+                uses_local_engine: true,
+                detach: None,
+                first_token: Arc::new(AtomicBool::new(false)),
+                pre_request_slot: Mutex::new(None),
+                emit_slot: Mutex::new(Weak::new()),
+            };
+            (host, rx)
+        };
+
+        let eng_req = EngineRequest {
+            url: format!("http://{addr}/v1/chat/completions"),
+            headers: Vec::new(),
+            body: "{}".into(),
+            stream: true,
+            timeout_ms: Some(10_000),
+            first_byte_ms: Some(10_000),
+        };
+
+        // 0. Idle.
+        let q0 = queue_json(&app).await;
+        assert_eq!(
+            q0.get("waiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            q0.get("userWaiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            q0.get("running")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0
+        );
+
+        // 1. Chat 1 starts and receives its first token (streaming).
+        let (host1, _rx1) = make_host("qa-user-1");
+        let mut ans1 = Host::request(&host1, &eng_req).await.unwrap();
+        assert!(matches!(
+            Host::read(&host1, &mut ans1.body, Some(5_000)).await,
+            Read::Chunk(_)
+        ));
+        Host::emit(
+            &host1,
+            &js::obj([("type", js::s("delta")), ("text", js::s("hi"))]),
+        );
+        let q1 = queue_json(&app).await;
+        assert_eq!(
+            q1.get("waiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0,
+            "single streaming chat is not waiting: {q1}"
+        );
+        assert_eq!(
+            q1.get("userWaiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            q1.get("running")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            1
+        );
+
+        // 2. Chat 2 starts while Chat 1 is streaming and waits before its first token.
+        let (host2, _rx2) = make_host("qa-user-2");
+        let mut ans2 = Host::request(&host2, &eng_req).await.unwrap();
+        chat2_arrived.notified().await;
+        let q2 = queue_json(&app).await;
+        assert!(
+            q2.get("waiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap()
+                >= 1,
+            "endpoint must report waiting >= 1 while second chat waits: {q2}"
+        );
+        assert!(
+            q2.get("userWaiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap()
+                >= 1,
+            "endpoint must report userWaiting >= 1 while second chat waits: {q2}"
+        );
+        assert_eq!(
+            q2.get("running")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            1
+        );
+        // Counts only: exactly the six expected fields.
+        assert_eq!(q2.as_object().unwrap().len(), 6);
+
+        // 3. Chat 1 finishes, Chat 2 receives its first token -> waiting returns to 0.
+        release_chat1.notify_one();
+        while matches!(
+            Host::read(&host1, &mut ans1.body, Some(5_000)).await,
+            Read::Chunk(_)
+        ) {}
+        release_chat2.notify_one();
+        assert!(matches!(
+            Host::read(&host2, &mut ans2.body, Some(5_000)).await,
+            Read::Chunk(_)
+        ));
+        Host::emit(
+            &host2,
+            &js::obj([("type", js::s("delta")), ("text", js::s("ok"))]),
+        );
+        let q3 = queue_json(&app).await;
+        assert_eq!(
+            q3.get("waiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0,
+            "waiting clears once Chat 2 emits its first token: {q3}"
+        );
+        assert_eq!(
+            q3.get("userWaiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            q3.get("running")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            1
+        );
+
+        // 4. Chat 3 arrives while Chat 2 streams, then disconnects/drops while waiting -> no leak.
+        let (host3, _rx3) = make_host("qa-user-3");
+        let ans3 = Host::request(&host3, &eng_req).await.unwrap();
+        chat2_arrived.notified().await;
+        assert_eq!(
+            queue_json(&app)
+                .await
+                .get("waiting")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        drop(ans3);
+        let q4 = queue_json(&app).await;
+        assert_eq!(
+            q4.get("waiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0,
+            "dropping a waiting turn clears its count: {q4}"
+        );
+        assert_eq!(
+            q4.get("running")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            1
+        );
+
+        // 5. Chat 2 finishes -> all zeros.
+        while matches!(
+            Host::read(&host2, &mut ans2.body, Some(5_000)).await,
+            Read::Chunk(_)
+        ) {}
+        let q5 = queue_json(&app).await;
+        assert_eq!(
+            q5.get("waiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            q5.get("userWaiting")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            q5.get("running")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap(),
+            0
+        );
+
+        srv.abort();
     }
 
     #[test]

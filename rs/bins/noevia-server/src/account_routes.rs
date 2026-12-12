@@ -155,8 +155,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             None => return crate::identity::Rejection::Unavailable.into_response(),
         }
     }
-    // The caller's role, read from the same session gate that guards /api/features (noevia#3777).
-    let mut viewer_is_admin = false;
+    // Whether this caller may open embedded workspaces: admin browser cookie session only,
+    // matching workspace_proxy.rs (`gate_embedded_blocking` + Role::Admin, noevia#3777).
+    let mut viewer_may_open_workspaces = false;
     if framing || features {
         let layer = Arc::clone(&app.identity);
         let creds = crate::identity::creds_of(&parts);
@@ -165,7 +166,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             .await
         {
             Ok(Ok(identity)) => {
-                viewer_is_admin = identity.user.role == server_auth::Role::Admin;
+                viewer_may_open_workspaces = identity.user.role == server_auth::Role::Admin
+                    && matches!(identity.credential, server_auth::Credential::Session { .. });
                 if features
                     && path != "/api/features"
                     && identity.user.role != server_auth::Role::Admin
@@ -263,14 +265,14 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             // The workspace switcher asks an app's address only when the server says the app is
             // configured and this person may open it (the gateway serves apps to administrators only).
             let r = crate::chat_model::with_flag_named(
-                viewer_is_admin && app.config.workspace_hermes.is_some(),
+                viewer_may_open_workspaces && app.config.workspace_hermes.is_some(),
                 &request.method,
                 &request.path,
                 "workspaceHermes",
                 r,
             );
             let r = crate::chat_model::with_flag_named(
-                viewer_is_admin && app.config.workspace_n8n.is_some(),
+                viewer_may_open_workspaces && app.config.workspace_n8n.is_some(),
                 &request.method,
                 &request.path,
                 "workspaceN8n",
@@ -718,6 +720,106 @@ mod tests {
                 .get::<_, i64>(0))?,
             1
         );
+        Ok(())
+    }
+
+    /// noevia#3777: GET /api/features publishes workspaceHermes / workspaceN8n only when that
+    /// workspace upstream is configured AND the caller is an admin with a browser cookie session.
+    /// Members (and unconfigured workspaces) never see the flag so the UI never probes /app/*/.
+    #[tokio::test]
+    async fn features_publishes_workspace_flags_only_for_configured_admin_sessions(
+    ) -> Result<(), Error> {
+        use http_body_util::BodyExt;
+
+        let dir = tempfile::tempdir()?;
+        let db = Connection::open(db_path(dir.path()))?;
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))?;
+        let now = crate::identity::now_ms();
+        let uid = "00000000-0000-4000-8000-000000000001";
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Synthetic','synthetic','Synthetic','admin','unused','wa',?2,?2)",
+            (uid, now),
+        )?;
+        db.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic','127.0.0.1')",
+            (
+                server_auth::js::digest("synthetic-session"),
+                uid,
+                server_auth::js::digest("synthetic-csrf"),
+                now,
+                now + 60_000,
+            ),
+        )?;
+        // n8n configured, hermes NOT configured (mirrors production).
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "TRUST_PROXY" => Some("true".into()),
+            "NOEVIA_WORKSPACE_N8N_UPSTREAM" => Some("http://127.0.0.1:5678".into()),
+            _ => None,
+        })?;
+        let app = App::new(config);
+        let _controller = register(&app)?;
+
+        async fn fetch_flags(app: &Arc<App>) -> Result<serde_json::Value, Error> {
+            let req = Request::get("/api/features")
+                .header("origin", "https://noevia.example.test")
+                .header(
+                    "cookie",
+                    "cowork_session=synthetic-session; cowork_csrf=synthetic-csrf",
+                )
+                .body(Body::empty())?;
+            let res = serve(app, connection()?, req, "/api/features".into()).await;
+            assert_eq!(res.status(), StatusCode::OK);
+            let body = res.into_body().collect().await?.to_bytes();
+            let parsed: serde_json::Value = serde_json::from_slice(&body)?;
+            Ok(parsed
+                .get("flags")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null))
+        }
+
+        // 1. Admin browser session: n8n offered, unconfigured hermes NOT offered, agents off.
+        let admin_flags = fetch_flags(&app).await?;
+        assert_eq!(
+            admin_flags
+                .get("workspaceN8n")
+                .and_then(serde_json::Value::as_bool),
+            Some(true),
+            "{admin_flags}"
+        );
+        assert!(
+            admin_flags.get("workspaceHermes").is_none(),
+            "{admin_flags}"
+        );
+        assert_eq!(
+            admin_flags
+                .get("agents")
+                .and_then(serde_json::Value::as_bool),
+            Some(false),
+            "{admin_flags}"
+        );
+
+        // 2. Member browser session: neither workspace is offered (even though n8n is configured).
+        db.execute("UPDATE users SET role='member'", [])?;
+        let member_flags = fetch_flags(&app).await?;
+        assert!(member_flags.get("workspaceN8n").is_none(), "{member_flags}");
+        assert!(
+            member_flags.get("workspaceHermes").is_none(),
+            "{member_flags}"
+        );
+        assert_eq!(
+            member_flags
+                .get("agents")
+                .and_then(serde_json::Value::as_bool),
+            Some(false),
+            "{member_flags}"
+        );
+
         Ok(())
     }
 }
