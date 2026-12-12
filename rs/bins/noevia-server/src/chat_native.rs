@@ -5174,7 +5174,7 @@ mod tests {
     async fn drive_prepared_cancel_mid_lease_and_load_wait_clears_queue_counts() {
         use axum::routing::{post, put};
 
-        let _ = engine_admission::authority::global().node_session("chat-native-cancel-test", 1);
+        let _ = engine_admission::authority::global().node_session("chat-admission-test", 1);
 
         let lease_arrived = Arc::new(tokio::sync::Notify::new());
         let lease_in = Arc::clone(&lease_arrived);
@@ -5425,7 +5425,7 @@ mod tests {
         use axum::extract::Path as AxumPath;
         use axum::routing::{post, put};
 
-        let _ = engine_admission::authority::global().node_session("chat-native-handoff-test", 1);
+        let _ = engine_admission::authority::global().node_session("chat-admission-test", 1);
 
         let load_calls = Arc::new(AtomicUsize::new(0));
         let engine_calls = Arc::new(AtomicUsize::new(0));
