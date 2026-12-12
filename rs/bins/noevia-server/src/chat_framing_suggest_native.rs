@@ -577,23 +577,41 @@ pub(crate) async fn embed_texts(
     if off(app, &target, status.as_ref()) {
         return None;
     }
+    embed_with_target(&target, texts).await
+}
+
+async fn embed_with_target(target: &Target, texts: Vec<(Kind, String)>) -> Option<Vec<Vec<f32>>> {
     let profile = Profile::try_from(target.profile.as_str()).ok()?;
     let framed: Vec<Vec<u16>> = texts
         .iter()
         .map(|(kind, text)| embedding_input::frame(profile, *kind, &js::to_units(text), None))
         .collect();
-    let vectors = http()?.embed_framed(&target, &framed).await.ok()?;
+    let vectors = http()?.embed_framed(target, &framed).await.ok()?;
     (vectors.len() == texts.len()).then_some(vectors)
+}
+
+/// Embeds `texts` against an already-resolved active `target` (used by `gateway_embed.rs` so the
+/// target checked for gate routing is the exact target sent upstream).
+pub(crate) async fn embed_texts_for(
+    app: &Arc<App>,
+    target: &Target,
+    texts: Vec<(Kind, String)>,
+) -> Option<Vec<Vec<f32>>> {
+    if texts.is_empty() || app.config.maint.maintenance_held() {
+        return None;
+    }
+    let _foreground = embedding_worker::foreground::enter();
+    embed_with_target(target, texts).await
 }
 
 /// Whether an embedding can be asked for now: no swap holds the engine, a target is configured and it is not off.
 /// Reads the configuration file only; it makes no network call.
 pub(crate) async fn embedding_ready(app: &Arc<App>) -> bool {
-    embedding_model(app).await.is_some()
+    embedding_target(app).await.is_some()
 }
 
-/// The configured embedding model's name when an embedding can be asked for now (see [`embedding_ready`]).
-pub(crate) async fn embedding_model(app: &Arc<App>) -> Option<String> {
+/// The configured active embedding target when an embedding can be asked for now (see [`embedding_ready`]).
+pub(crate) async fn embedding_target(app: &Arc<App>) -> Option<Target> {
     if app.config.maint.maintenance_held() {
         return None;
     }
@@ -616,7 +634,7 @@ pub(crate) async fn embedding_model(app: &Arc<App>) -> Option<String> {
     .ok()
     .flatten();
     let (target, status) = read?;
-    (!off(app, &target, status.as_ref())).then_some(target.model)
+    (!off(app, &target, status.as_ref())).then_some(target)
 }
 
 /// rag.cjs `embeddingOff(target)` over this process's observation of the embedding service.

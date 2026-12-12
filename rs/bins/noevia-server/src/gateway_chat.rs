@@ -72,7 +72,7 @@ pub fn resolve(roles: &JValue, id: &str) -> Option<String> {
         roles
             .get(role)
             .as_str()
-            .filter(|m| !m.is_empty())
+            .filter(|m| !m.trim().is_empty())
             .map(str::to_owned)
     };
     if id == "auto" {
@@ -150,25 +150,52 @@ pub fn plan(
     if input.get("n").is_some_and(|n| n.as_u64() != Some(1)) {
         return Err(Box::new(bad("unsupported_value", "Only n=1 is supported.")));
     }
-    // A provider id is taken apart strictly and checked against what is listed. A listed one is not served yet
-    // (501); an empty, malformed or unknown one is an invalid model (400). Nothing here touches the network.
+    let refuse_provider = |rest: &str| -> Response<Body> {
+        if !catalog.providers_allowed {
+            return error(
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                "model_not_found",
+                "No such model.",
+            );
+        }
+        match crate::gateway::parse_provider_id(rest) {
+            Some((row, model))
+                if catalog
+                    .providers
+                    .iter()
+                    .any(|(r, m)| r == row && m == model) =>
+            {
+                error(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "server_error",
+                    "provider_not_served",
+                    "Provider models are not available through this endpoint yet.",
+                )
+            }
+            Some(_) => error(
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                "model_not_found",
+                "No such model.",
+            ),
+            None => bad("invalid_model", "That model id is not valid."),
+        }
+    };
+    // Provider ids are hidden from local-only tokens (consistent with /v1/models hiding them): return 404
+    // model_not_found without parsing or touching any provider row or the network. For a full `inference`
+    // token, a listed id is not served yet (501), a syntactically valid unlisted id is 404 model_not_found,
+    // and a malformed id is 400 invalid_model. Nothing here touches the network.
+    if !catalog.providers_allowed && crate::gateway::is_provider_ref(requested) {
+        return Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "invalid_request_error",
+            "model_not_found",
+            "No such model.",
+        )));
+    }
     if let Some(rest) = requested.strip_prefix("provider:") {
-        let listed = crate::gateway::parse_provider_id(rest).is_some_and(|(row, model)| {
-            catalog
-                .providers
-                .iter()
-                .any(|(r, m)| r == row && m == model)
-        });
-        return Err(Box::new(if listed {
-            error(
-                StatusCode::NOT_IMPLEMENTED,
-                "server_error",
-                "provider_not_served",
-                "Provider models are not available through this endpoint yet.",
-            )
-        } else {
-            bad("invalid_model", "That model id is not valid.")
-        }));
+        return Err(Box::new(refuse_provider(rest)));
     }
     let pinned = requested
         .strip_prefix("local:")
@@ -182,6 +209,12 @@ pub fn plan(
             "No such model.",
         )));
     };
+    // Also reject any role / `auto` target that resolves to `provider:*` (case-insensitive after trim)
+    // before any outbound call, so local-only tokens fail closed with 404 model_not_found and full tokens
+    // never forward a provider id to the local chat gate.
+    if let Some(rest) = crate::gateway::strip_provider_prefix(&model) {
+        return Err(Box::new(refuse_provider(rest)));
+    }
     let mut out = Map::new();
     for key in ALLOWED {
         if let Some(v) = input.get(*key) {
@@ -889,6 +922,7 @@ mod tests {
         let catalog = Catalog {
             served: vec!["qa-local-a".to_owned()],
             providers: vec![("qa-row".into(), "qa-vendor/m-1".into())],
+            providers_allowed: true,
             ..Default::default()
         };
         let m = json!([{"role":"user","content":"x"}]);
@@ -909,7 +943,7 @@ mod tests {
         // Not served: 404, whether or not the bare name exists.
         assert_eq!(go("local:qa-missing").unwrap_err().status().as_u16(), 404);
         assert_eq!(go("qa-local-a").unwrap_err().status().as_u16(), 404);
-        // A listed provider id: 501. Empty, malformed or unknown ones: 400 invalid_model.
+        // Full inference token: listed provider id -> 501, valid unlisted -> 404, malformed -> 400.
         assert_eq!(
             go("provider:qa-row/qa-vendor/m-1")
                 .unwrap_err()
@@ -917,6 +951,9 @@ mod tests {
                 .as_u16(),
             501
         );
+        for unknown in ["provider:qa-row/unknown", "provider:other/qa-vendor/m-1"] {
+            assert_eq!(go(unknown).unwrap_err().status().as_u16(), 404, "{unknown}");
+        }
         for bad in [
             "provider:",
             "provider:qa-row",
@@ -925,10 +962,112 @@ mod tests {
             "provider:qa-row/../x",
             "provider:qa-row/http://x",
             "provider:qa row/m",
-            "provider:qa-row/unknown",
-            "provider:other/qa-vendor/m-1",
         ] {
             assert_eq!(go(bad).unwrap_err().status().as_u16(), 400, "{bad}");
+        }
+        // Local-only token (providers_allowed = false): every provider:* id is hidden as 404 model_not_found.
+        let local_catalog = Catalog {
+            served: vec!["qa-local-a".to_owned()],
+            providers: Vec::new(),
+            providers_allowed: false,
+            embed: false,
+        };
+        for hidden in [
+            "provider:qa-row/qa-vendor/m-1",
+            "provider:none/none",
+            "provider:",
+            "provider:../x/y",
+        ] {
+            assert_eq!(
+                plan(
+                    &roles(),
+                    &local_catalog,
+                    &body(json!({"model": hidden, "messages": m})),
+                )
+                .unwrap_err()
+                .status()
+                .as_u16(),
+                404,
+                "{hidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn role_or_auto_resolving_to_provider_id_is_rejected_before_outbound() {
+        let provider_roles = JValue::Obj(
+            [
+                ("smart".to_owned(), JValue::from("provider:qa-row/qa-model")),
+                (
+                    "fast".to_owned(),
+                    JValue::from("  PROVIDER:qa-row/vendor/model  "),
+                ),
+                ("code".to_owned(), JValue::from("provider:unlisted/m")),
+                ("creative".to_owned(), JValue::from("provider:bad id/m")),
+                ("vision".to_owned(), JValue::from("qa-local-vision")),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let m = json!([{"role":"user","content":"x"}]);
+        let local_catalog = Catalog {
+            served: vec!["qa-local-a".to_owned()],
+            providers: Vec::new(),
+            providers_allowed: false,
+            embed: false,
+        };
+        for target in [
+            "smart",
+            "auto",
+            "fast",
+            "code",
+            "creative",
+            "PROVIDER:qa-row/qa-model",
+            " provider:qa-row/qa-model",
+            "provider:qa-row/qa-model ",
+            "provider: qa-row/qa-model",
+            "provider:qa-row/vendor/model",
+        ] {
+            let err = plan(
+                &provider_roles,
+                &local_catalog,
+                &body(json!({"model": target, "messages": m})),
+            )
+            .unwrap_err();
+            assert_eq!(err.status().as_u16(), 404, "{target}");
+        }
+        // Local role still succeeds.
+        assert!(plan(
+            &provider_roles,
+            &local_catalog,
+            &body(json!({"model": "vision", "messages": m})),
+        )
+        .is_ok());
+
+        // Full inference token also never forwards provider:* to gate.chat_completions.
+        let full_catalog = Catalog {
+            served: vec!["qa-local-a".to_owned()],
+            providers: vec![
+                ("qa-row".into(), "qa-model".into()),
+                ("qa-row".into(), "vendor/model".into()),
+            ],
+            providers_allowed: true,
+            embed: false,
+        };
+        for (target, want) in [
+            ("smart", 501),
+            ("auto", 501),
+            ("fast", 501),
+            ("code", 404),
+            ("creative", 400),
+        ] {
+            let err = plan(
+                &provider_roles,
+                &full_catalog,
+                &body(json!({"model": target, "messages": m})),
+            )
+            .unwrap_err();
+            assert_eq!(err.status().as_u16(), want, "{target}");
         }
     }
 }

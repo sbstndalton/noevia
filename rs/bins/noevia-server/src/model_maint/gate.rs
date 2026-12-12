@@ -171,6 +171,11 @@ impl Gate {
         self
     }
 
+    /// The inference gate's base URL.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// Whether the agent lane's own secret is set (a gateway request never goes out without it).
     pub fn has_agent_token(&self) -> bool {
         self.agent_token.is_some()

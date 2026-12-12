@@ -192,7 +192,7 @@ impl Settings {
     }
 
     /// `EMBEDDING_SERVICE_URL` trimmed, without trailing slashes, or `None`.
-    fn service_base(&self) -> Option<String> {
+    pub(crate) fn service_base(&self) -> Option<String> {
         let raw = self.get("EMBEDDING_SERVICE_URL").unwrap_or_default();
         let base = chat_turn::js::trim(&raw).trim_end_matches('/');
         (!base.is_empty()).then(|| base.to_string())
