@@ -356,7 +356,7 @@ pub fn with_local_counts(mut body: Value, local: LocalCounts) -> Value {
 }
 
 /// The body of `GET /api/inference/queue`: the gate's global counts, or all zeros when the gate
-/// cannot be reached or did not answer as expected. Exactly these six fields, whatever the gate
+/// cannot be reached or did not answer as expected. Exactly these eight fields, whatever the gate
 /// adds.
 pub fn global_body(answer: Option<&Value>, now_ms: u64) -> Value {
     let zeros = json!({
@@ -365,6 +365,8 @@ pub fn global_body(answer: Option<&Value>, now_ms: u64) -> Value {
         "running": 0,
         "swapping": false,
         "etaS": null,
+        "ownerHold": false,
+        "ownerHoldRemainingS": 0,
         "updatedAt": now_ms,
     });
     let Some(a) = answer else {
@@ -383,22 +385,46 @@ pub fn global_body(answer: Option<&Value>, now_ms: u64) -> Value {
         "running": running,
         "swapping": swapping,
         "etaS": a.get("etaS").and_then(Value::as_u64),
+        "ownerHold": a.get("ownerHold").and_then(Value::as_bool).unwrap_or(false),
+        "ownerHoldRemainingS": a.get("ownerHoldRemainingS").and_then(Value::as_u64).unwrap_or(0),
         "updatedAt": a.get("updatedAt").and_then(Value::as_u64).unwrap_or(now_ms),
     })
 }
 
+/// Marks `ownerHold: true` when an inference gate is configured but did not answer (fail-closed:
+/// background runners treat unknown owner activity as active while the web UI still sees zero
+/// waiting/running counts).
+pub fn fail_closed_owner_hold(
+    mut body: Value,
+    gate_configured: bool,
+    gate_answered: bool,
+) -> Value {
+    if gate_configured && !gate_answered {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("ownerHold".to_owned(), json!(true));
+        }
+    }
+    body
+}
+
 /// `GET /api/inference/queue`. Any signed-in user; the caller has already checked the session.
 pub async fn serve(app: &std::sync::Arc<crate::App>) -> axum::http::Response<axum::body::Body> {
+    let gate_configured = app.config.maint.gate.is_some();
     let answer = match app.config.maint.gate.as_ref() {
         Some(gate) => gate.queue_global().await,
         None => None,
     };
-    let body = with_local_counts(
-        global_body(
-            answer.as_ref(),
-            u64::try_from(crate::identity::now_ms()).unwrap_or(0),
+    let gate_answered = answer.is_some();
+    let body = fail_closed_owner_hold(
+        with_local_counts(
+            global_body(
+                answer.as_ref(),
+                u64::try_from(crate::identity::now_ms()).unwrap_or(0),
+            ),
+            app.inference_queue.counts(),
         ),
-        app.inference_queue.counts(),
+        gate_configured,
+        gate_answered,
     );
     crate::reply::json(axum::http::StatusCode::OK, &body, true)
 }
@@ -517,21 +543,27 @@ mod tests {
     }
 
     #[test]
-    fn the_global_answer_has_exactly_six_fields() {
+    fn the_global_answer_has_exactly_eight_fields() {
         let gate = json!({
-            "waiting": 2, "userWaiting": 1, "running": 1, "swapping": true, "etaS": 15, "updatedAt": 99,
+            "waiting": 2, "userWaiting": 1, "running": 1, "swapping": true, "etaS": 15,
+            "ownerHold": true, "ownerHoldRemainingS": 95, "updatedAt": 99,
             "model": "leak-a", "tickets": ["leak-b"],
         });
         let body = global_body(Some(&gate), 5);
         assert_eq!(
             body,
-            json!({"waiting": 2, "userWaiting": 1, "running": 1, "swapping": true, "etaS": 15, "updatedAt": 99})
+            json!({"waiting": 2, "userWaiting": 1, "running": 1, "swapping": true, "etaS": 15, "ownerHold": true, "ownerHoldRemainingS": 95, "updatedAt": 99})
         );
         let no_eta = json!({"waiting": 0, "running": 1, "swapping": false, "etaS": null});
         assert_eq!(
             global_body(Some(&no_eta), 5),
-            json!({"waiting": 0, "userWaiting": 0, "running": 1, "swapping": false, "etaS": null, "updatedAt": 5})
+            json!({"waiting": 0, "userWaiting": 0, "running": 1, "swapping": false, "etaS": null, "ownerHold": false, "ownerHoldRemainingS": 0, "updatedAt": 5})
         );
+        // Fail-closed: configured gate unreachable marks ownerHold true while keeping UI counts 0.
+        let unreachable = fail_closed_owner_hold(global_body(None, 5), true, false);
+        assert_eq!(unreachable["ownerHold"], true);
+        assert_eq!(unreachable["waiting"], 0);
+        assert_eq!(unreachable["running"], 0);
     }
 
     #[test]
@@ -697,7 +729,7 @@ mod tests {
 
     #[test]
     fn an_unreachable_or_odd_gate_answers_zeros() {
-        let zeros = json!({"waiting": 0, "userWaiting": 0, "running": 0, "swapping": false, "etaS": null, "updatedAt": 7});
+        let zeros = json!({"waiting": 0, "userWaiting": 0, "running": 0, "swapping": false, "etaS": null, "ownerHold": false, "ownerHoldRemainingS": 0, "updatedAt": 7});
         assert_eq!(global_body(None, 7), zeros);
         assert_eq!(global_body(Some(&json!({"error": "x"})), 7), zeros);
         assert_eq!(

@@ -108,7 +108,9 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
         activity = undefined;
       }
       const now = clock.now(), seconds = activity?.seconds_since;
-      if (activity?.others_active === false && (minIdle === 0 || (Number.isFinite(seconds) && seconds >= minIdle))) {
+      const ownerHeld = activity?.owner_hold === true || activity?.ownerHold === true ||
+        activity?.queue?.ownerHold === true || activity?.queue?.owner_hold === true;
+      if (!ownerHeld && activity?.others_active === false && (minIdle === 0 || (Number.isFinite(seconds) && seconds >= minIdle))) {
         return true;
       }
       if (loaded) {
