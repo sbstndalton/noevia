@@ -625,7 +625,7 @@ fn queued_user_waiter_keeps_owner_hold_active_until_granted_or_cancelled() {
     assert_eq!(s.owner_hold_remaining_ms(10), 120_000);
 
     // Cancelling the only queued user waiter clears owner_hold when no timed hold existed.
-    assert!(s.cancel(uw));
+    s.cancel(uw);
     assert!(!s.owner_hold_active(20));
     s.finish(30, &bg);
 }
@@ -663,7 +663,7 @@ fn non_forced_admin_unload_and_maintenance_respect_owner_hold_active() {
     ]));
     assert!(!s.owner_hold_active(200));
     assert_eq!(s.begin_maintenance(200, false), Ok(()));
-    s.end_maintenance(210);
+    s.end_maintenance();
 
     // Active timed owner hold blocks non-forced maintenance, but forced maintenance overrides it.
     let ut = ticket_of(s.arrive_meta(
@@ -682,5 +682,5 @@ fn non_forced_admin_unload_and_maintenance_respect_owner_hold_active() {
     );
     assert_eq!(s.begin_maintenance(500, true), Ok(()));
     assert!(!s.owner_hold_active(500));
-    s.end_maintenance(510);
+    s.end_maintenance();
 }
