@@ -342,6 +342,8 @@ pub struct MessageFeatures {
     pub has_planning_signal: bool,
     pub has_long_writing_signal: bool,
     pub has_creative_signal: bool,
+    #[serde(default)]
+    pub has_creative_long_signal: bool,
     pub has_code_read_signal: bool,
     pub has_code_write_signal: bool,
     pub has_code_debug_signal: bool,

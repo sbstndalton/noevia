@@ -67,6 +67,7 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
     let question_count = u8::try_from(trimmed.matches('?').count()).unwrap_or(u8::MAX);
 
     let has_code_fence = trimmed.contains("```");
+    let has_inline_code = !has_code_fence && trimmed.matches('`').count() >= 2;
     let has_stacktrace = contains_any(
         &lower,
         &[
@@ -114,6 +115,7 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
         &[
             "prove that",
             "proof of",
+            "prove the",
             "integral",
             "derivative",
             "eigenvalue",
@@ -124,9 +126,32 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "lemma",
             "equation",
             "solve for x",
+            "solve the recurrence",
+            "recurrence",
             "polynomial",
             "induction",
             "modular arithmetic",
+            "congruent to",
+            "prime numbers",
+            "expected number",
+            "expected value",
+            "fair coin",
+            "time complexity",
+            "space complexity",
+            "asymptotic",
+            "upper bound",
+            "lower bound",
+            "closed form",
+            "bayes",
+            "markov",
+            "pigeonhole",
+            "nash equilibrium",
+            "game theory",
+            "how many ways",
+            "minimum number of",
+            "maximum number of",
+            "if and only if",
+            "counterexample",
             "paradox",
             "logic puzzle",
             "knights and knaves",
@@ -135,6 +160,26 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "demuestra",
             "calculate the exact",
             "step-by-step proof",
+            "real solutions",
+            "converges",
+            "diverges",
+            "radius of convergence",
+            "lagrange",
+            "minimize f(",
+            "maximize f(",
+            "determinant",
+            "p(a|b)",
+            "p(b|a)",
+            "eigenvector",
+            "halting problem",
+            "undecidable",
+            "diagonalization",
+            "congruences",
+            "irrational",
+            "stationary distribution",
+            "partial sum",
+            "harmonic series",
+            "vertices",
         ],
     );
     let has_code_debug_signal = has_stacktrace
@@ -146,17 +191,35 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
                 "root-cause",
                 "why does this crash",
                 "why is this failing",
+                "why does `",
+                "why is `",
                 "fix this bug",
                 "fix the bug",
+                "fix this ",
+                "fix the ",
                 "failing test",
                 "flaky test",
                 "off-by-one",
                 "use-after-free",
                 "borrow checker",
+                "borrow-checker",
+                "error e0",
                 "lifetime error",
+                "null pointer",
+                "nullptr",
+                "undefined behavior",
                 "nan in",
+                "logit shift",
                 "hangs intermittently",
                 "corrupts state",
+                "oom",
+                "crashes when",
+                "returns 500",
+                "returns 400",
+                "returns 403",
+                "infinite loop",
+                "replayed ",
+                "regression in",
             ],
         );
     let has_code_write_signal = contains_any(
@@ -166,39 +229,89 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "write a function",
             "write a rust",
             "write a python",
+            "write a typescript",
+            "write a javascript",
+            "write a go ",
+            "write a c++",
+            "write a bash",
+            "write a shell",
+            "write a sql",
             "write a script",
             "write unit tests",
             "write tests for",
+            "create a python",
+            "create a rust",
+            "create a typescript",
+            "create a script",
+            "create a cli",
+            "create a class",
             "refactor ",
             "add a new endpoint",
-            "create a class",
             "build a cli",
+            "build a parser",
             "scaffold ",
             "migrate this code",
             "code a ",
+            "rate limiter",
+            "lru cache",
+            "sse parser",
             "implementiere",
             "implémente",
             "implementa",
         ],
     );
-    let has_code_read_signal = contains_any(
-        &lower,
-        &[
-            "explain this code",
-            "explain what this function",
-            "review this diff",
-            "review this pr",
-            "code review",
-            "summarize this file",
-            "what does this snippet",
-            "walk me through this code",
-            "trace this function",
-            "read this module",
-            "erkläre diesen code",
-            "explique ce code",
-            "explica este código",
-        ],
-    );
+    let has_code_read_signal = (has_inline_code
+        && contains_any(
+            &lower,
+            &[
+                "explain",
+                "what does",
+                "what are",
+                "summarize",
+                "review",
+                "read this",
+                "walk me through",
+                "how does",
+                "difference between",
+            ],
+        ))
+        || contains_any(
+            &lower,
+            &[
+                "explain this code",
+                "explain what this",
+                "explain how this",
+                "review this diff",
+                "review this pr",
+                "review this function",
+                "code review",
+                "summarize this file",
+                "summarize the control flow",
+                "what does this snippet",
+                "what does this function",
+                "what does this query",
+                "what are the lifetime",
+                "walk me through",
+                "trace this function",
+                "trace the execution",
+                "read this module",
+                "how does this sql",
+                "how does this rust",
+                "how does this async",
+                "erkläre diesen code",
+                "explique ce code",
+                "explica este código",
+                "spiega cosa fa",
+                "review this dockerfile",
+                "review this nginx",
+                "read this python",
+                "read this go ",
+                "explain why this react",
+                "explain what a foreign key",
+                "explain this regex",
+                "explain this one-line",
+            ],
+        );
     let has_planning_signal = contains_any(
         &lower,
         &[
@@ -207,14 +320,25 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "trade-off",
             "tradeoff",
             "migration plan",
+            "rollout plan",
             "system design",
             "design doc",
-            "rollout plan",
+            "design a ",
+            "disaster recovery",
+            "runbook",
             "milestone",
             "phase 1",
             "pros and cons",
             "capacity plan",
             "rfc ",
+            "zero downtime",
+            "zero-downtime",
+            "blue-green",
+            "canary deployment",
+            "scaling plan",
+            "deployment strategy",
+            "incident response plan",
+            "decision matrix",
             "architektur",
             "plan de migration",
             "planificación",
@@ -228,54 +352,136 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "write an essay",
             "write a report",
             "write a detailed",
+            "write a comprehensive",
+            "write a thorough",
+            "draft a detailed",
+            "draft a formal",
+            "compose a long",
             "comprehensive report",
             "executive summary",
             "whitepaper",
             "white paper",
             "technical specification",
+            "onboarding guide",
             "long-form",
+            "postmortem",
+            "case study",
+            "policy document",
+            "deep dive",
+            "deep-dive",
             "2000-word",
+            "2,000-word",
             "1500-word",
+            "1,500-word",
+            "1200-word",
+            "1,200-word",
             "full proposal",
-            "draft a formal",
-            "postmortem report",
             "ausführlicher bericht",
             "rapport détaillé",
             "informe detallado",
         ],
     );
-    let has_creative_signal = contains_any(
+    let has_creative_long_signal = contains_any(
         &lower,
         &[
             "short story",
             "write a story",
-            "write a poem",
-            "haiku",
-            "limerick",
-            "tagline",
-            "slogan",
-            "brainstorm",
-            "tell me a joke",
-            "funny",
-            "screenplay",
+            "opening chapter",
             "novel chapter",
+            "stage play",
+            "screenplay",
+            "fantasy tale",
             "sci-fi",
-            "fantasy world",
-            "dialogue between",
             "character backstory",
-            "creative copy",
-            "gedicht",
-            "histoire",
-            "poema",
+            "worldbuilding",
+            "dialogue between",
+            "3-scene",
+            "three-act",
+            "800-word",
+            "1000-word",
+            "1,000-word",
+            "novella",
+            "monologue",
+            "fable about",
+            "tale about",
+            "story about",
+            "narrative about",
+            "epic poem",
+            "ballad about",
+            "kurzgeschichte",
+            "nouvelle de science",
+            "relato corto",
         ],
     );
+    let has_creative_signal = has_creative_long_signal
+        || contains_any(
+            &lower,
+            &[
+                "write a poem",
+                "haiku",
+                "limerick",
+                "tagline",
+                "slogan",
+                "brainstorm",
+                "tell me a joke",
+                "tell a short",
+                "dad joke",
+                "joke about",
+                "product blurb",
+                "blurb for",
+                "punchy ",
+                "catchy ",
+                "one-liner",
+                "riddle",
+                "acrostic",
+                "funny",
+                "creative copy",
+                "fantasy world",
+                "gedicht",
+                "histoire",
+                "poema",
+                "poème",
+                "poem",
+                "witty ",
+                "playful ",
+                "celebratory",
+                "microcopy",
+                "welcome banner",
+                "metaphor",
+                "out-of-office",
+                "icon labels",
+                "fictional ",
+                "snappy ",
+                "subheading",
+                "alliterative",
+                "codenames",
+                "status-pill",
+                "2-sentence",
+                "3-sentence",
+                "two-line",
+                "1-line",
+                "slogans",
+                "catchy names",
+            ],
+        );
     let has_research_signal = has_url
         || contains_any(
             &lower,
             &[
                 "search the web",
                 "look up online",
+                "look up current",
+                "look up the latest",
+                "find the official",
+                "official documentation",
+                "official docs",
+                "release notes",
+                "changelog",
                 "latest news",
+                "latest benchmarks",
+                "latest version",
+                "latest release",
+                "research the latest",
                 "current price",
                 "today's weather",
                 "recent release",
@@ -285,9 +491,25 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
                 "what happened today",
                 "who won ",
                 "current version of",
+                "driver requirements",
+                "up-to-date",
                 "recherchiere im web",
                 "cherche sur le web",
                 "busca en internet",
+                "look up ",
+                "search for ",
+                "find the latest",
+                "find recent",
+                "what is the latest",
+                "what are the latest",
+                "compare the latest",
+                "official spec",
+                "breaking changes in",
+                "new features in",
+                "security advisory",
+                "cve-",
+                "recent papers",
+                "published in 202",
             ],
         );
     let imperative_tool_signal = contains_any(
@@ -295,7 +517,12 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
         &[
             "run the command",
             "run tests and",
+            "run the unit test",
+            "run the test",
+            "run the dry-run",
+            "search the workspace",
             "edit the file",
+            "update the config",
             "open the repo",
             "check git status",
             "deploy ",
@@ -304,11 +531,38 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "create a calendar",
             "send an email",
             "trigger the workflow",
+            "trigger the n8n",
+            "n8n workflow",
+            "inspect the last",
+            "check disk usage",
+            "report anomalies",
+            "container logs",
             "automate ",
             "run shell",
             "call the tool",
             "use the mcp",
             "list files in",
+            "find all files",
+            "clean up old",
+            "archive old",
+            "sync today's",
+            "git worktree",
+            "cherry-pick",
+            "run clippy",
+            "open a draft pr",
+            "background tasks",
+            "clean up stale",
+            "query the local api",
+            "save a json",
+            "find every todo",
+            "backup verification",
+            "journal logs",
+            "fetch the latest pr",
+            "apply the requested",
+            "push the branch",
+            "run `",
+            "verify `",
+            "check disk",
         ],
     );
     let has_rag_doc_signal = contains_any(
@@ -330,10 +584,20 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "document joint",
         ],
     );
+    let has_domain_signal = has_code_fence
+        || has_math
+        || has_url
+        || has_code_debug_signal
+        || has_code_write_signal
+        || has_code_read_signal
+        || has_planning_signal
+        || has_long_writing_signal
+        || has_creative_signal
+        || has_research_signal
+        || imperative_tool_signal
+        || has_rag_doc_signal;
     let has_greeting_only = char_len <= 48
-        && !has_code_fence
-        && !has_math
-        && !has_url
+        && !has_domain_signal
         && contains_any(
             &lower,
             &[
@@ -366,9 +630,7 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             ],
         );
     let has_quick_fact_signal = char_len <= 140
-        && !has_code_fence
-        && !has_math
-        && !has_planning_signal
+        && !has_domain_signal
         && (contains_any(
             &lower,
             &[
@@ -407,6 +669,7 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
         has_planning_signal,
         has_long_writing_signal,
         has_creative_signal,
+        has_creative_long_signal,
         has_code_read_signal,
         has_code_write_signal,
         has_code_debug_signal,
@@ -467,10 +730,10 @@ pub fn rung2_score(req: &RouteRequest) -> Option<(Category, i32)> {
         bump(&mut scores, Category::CodeDebug, 45);
     }
     if f.has_code_write_signal {
-        bump(&mut scores, Category::CodeWrite, 50);
+        bump(&mut scores, Category::CodeWrite, 52);
     }
     if f.has_code_read_signal {
-        bump(&mut scores, Category::CodeRead, 50);
+        bump(&mut scores, Category::CodeRead, 54);
     }
     if f.has_code_fence {
         bump(&mut scores, Category::CodeRead, 20);
@@ -478,13 +741,13 @@ pub fn rung2_score(req: &RouteRequest) -> Option<(Category, i32)> {
         bump(&mut scores, Category::CodeWrite, 10);
     }
     if f.imperative_tool_signal {
-        bump(&mut scores, Category::ToolAgent, 55);
+        bump(&mut scores, Category::ToolAgent, 58);
     }
     if req.project.has_custom_tools && f.imperative_tool_signal {
         bump(&mut scores, Category::ToolAgent, 20);
     }
     if f.has_research_signal {
-        bump(&mut scores, Category::ResearchBrowse, 50);
+        bump(&mut scores, Category::ResearchBrowse, 56);
     }
     if f.has_url {
         bump(&mut scores, Category::ResearchBrowse, 25);
@@ -493,16 +756,18 @@ pub fn rung2_score(req: &RouteRequest) -> Option<(Category, i32)> {
         bump(&mut scores, Category::ReasoningMath, 55);
     }
     if f.has_planning_signal {
-        bump(&mut scores, Category::Planning, 50);
+        bump(&mut scores, Category::Planning, 52);
     }
     if f.has_long_writing_signal {
         bump(&mut scores, Category::LongWriting, 55);
     }
-    if f.has_creative_signal {
+    if f.has_creative_long_signal {
+        bump(&mut scores, Category::CreativeLong, 62);
+    } else if f.has_creative_signal {
         if f.char_len >= 120 || f.has_long_writing_signal {
-            bump(&mut scores, Category::CreativeLong, 50);
+            bump(&mut scores, Category::CreativeLong, 58);
         } else {
-            bump(&mut scores, Category::CreativeShort, 50);
+            bump(&mut scores, Category::CreativeShort, 54);
         }
     }
     if f.has_quick_fact_signal {
