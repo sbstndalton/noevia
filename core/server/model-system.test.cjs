@@ -2,17 +2,14 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const { isSystemModel, modelPathFromArgs, SYSTEM_MODEL_REASON, isSidecarModel, sidecarModelNames, SIDECAR_MODEL_DELETE_REASON } = require('./model-system.cjs');
 
-test('isSystemModel matches Laya by id, case-insensitively, but not lookalike chat models', () => {
-  assert.equal(isSystemModel('laya_multilingual_f16'), true);
-  assert.equal(isSystemModel('LAYA_multilingual_f16'), true);
-  assert.equal(isSystemModel('laya-mini'), true);
-  assert.equal(isSystemModel('laya'), true);
-  assert.equal(isSystemModel('synthetic'), false);
-  assert.equal(isSystemModel('layax-chat'), false, 'a model merely starting with the same letters is not Laya');
+test('isSystemModel never matches by id: a model is a system model only through its role (owner order 2026-12-01)', () => {
+  for (const id of ['laya_multilingual_f16', 'LAYA_multilingual_f16', 'laya-mini', 'laya', 'synthetic', 'layax-chat']) {
+    assert.equal(isSystemModel(id), false, id);
+  }
 });
 
-test('isSystemModel also matches by --model path, even if the id were renamed', () => {
-  assert.equal(isSystemModel('custom-id', '/models/laya_multilingual_f16/laya_multilingual_f16.gguf'), true);
+test('isSystemModel never matches by --model path', () => {
+  assert.equal(isSystemModel('custom-id', '/models/laya_multilingual_f16/laya_multilingual_f16.gguf'), false);
   assert.equal(isSystemModel('custom-id', '/models/synthetic/synthetic.gguf'), false);
 });
 

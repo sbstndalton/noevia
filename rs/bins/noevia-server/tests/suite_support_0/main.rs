@@ -6,7 +6,6 @@
     clippy::panic
 )]
 
-
 #[path = "../support/approval_front.rs"]
 mod approval_front;
 #[path = "../calibration_support/mod.rs"]
@@ -21,6 +20,8 @@ mod maint_support;
 mod mcp_support;
 #[path = "../support/native_catalogue.rs"]
 mod native_catalogue;
+#[path = "../system_one_roles/mod.rs"]
+mod system_one_roles;
 
 mod autoengine_tune;
 mod autotune_clear;

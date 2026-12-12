@@ -25,7 +25,7 @@ const WIRE_TOKENS = ['coworkTask', 'coworkRepository', 'codeNeedsCowork'];
 // Exactly the legacy strings the public layout script may still read (and then remove).
 const PUBLIC_ALLOWED = { 'public/layout-mode.js': ["'cowork-layout-mode'"] };
 
-// tests/ holds this repo's own tests only; the DaPC CI workspace (qa/ci-dapc.sh, ci.yml) overlays noevia-core's
+// tests/ holds this repo's own tests only; the build host CI workspace (qa/ci-buildhost.sh, ci.yml) overlays noevia-core's
 // tests/server/ next to them, which is that repo's code and not this guard's to judge.
 const ownTests = () => walk('tests').filter((f) => !f.startsWith('tests/server/'));
 

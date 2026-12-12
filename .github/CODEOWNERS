@@ -1,0 +1,4 @@
+# The vendored upstream code and its hash list change together: a reviewer must own both.
+/deploy/cli-runner/sidecar/vendor/ @sbstndalton
+/deploy/cli-runner/sidecar/VENDOR.sha256 @sbstndalton
+/deploy/cli-runner/sidecar/check-vendor.sh @sbstndalton

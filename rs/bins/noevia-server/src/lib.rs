@@ -21,6 +21,7 @@ pub mod autotune_resume_routes;
 pub mod autotune_runner;
 pub mod autotune_settings_routes;
 pub mod autotune_untuned_routes;
+pub mod brain_harness;
 pub mod brain_routes;
 pub mod browser_routes;
 pub mod calibration_cancel_routes;
@@ -63,6 +64,7 @@ pub mod chatgpt_oauth_routes;
 #[cfg(feature = "rust-chatgpt-status")]
 pub mod chatgpt_status_routes;
 pub mod cli_provider_routes;
+pub mod cli_wipe_pending;
 pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
@@ -105,6 +107,7 @@ pub mod legacy_proxy;
 #[cfg(feature = "rust-storage-reads")]
 pub mod legacy_webdav;
 pub mod load_model;
+pub mod load_wait;
 pub mod loop_adapter;
 pub mod machine_probes_native;
 pub mod machine_service;
@@ -881,6 +884,8 @@ pub struct App {
     /// GET /api/stats and its shared answer under NOEVIA_RUST_AUTH (M6, #1650; permanent since #1071).
     pub stats: Option<Arc<stats_routes::StatsLayer>>,
     /// GET /api/engine/devices: its shared one-second answer (Engine Live).
+    /// Brain Handover + Mode 1<->2 + Bounded Mind harness state (default OFF via NOEVIA_BRAIN_HANDOVER_V1).
+    pub brain_harness: Arc<brain_harness::BrainHarnessState>,
     pub engine_live: engine_devices_routes::Live,
     /// GET /api/export/conversations runs one export at a time (#1315; export_routes.rs).
     pub export: Arc<tokio::sync::Semaphore>,
@@ -1075,6 +1080,9 @@ impl App {
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_default: Arc::new(tokio::sync::Semaphore::new(4)),
             export: Arc::new(tokio::sync::Semaphore::new(1)),
+            brain_harness: Arc::new(brain_harness::BrainHarnessState::new(
+                config.brain_handover_v1,
+            )),
             engine_live: engine_devices_routes::Live::default(),
             stats: config.rust_stats.as_ref().map(|engine| {
                 Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)).with_host(
@@ -1320,6 +1328,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::Stats
                     | routes::Native::QuotaHub
                     | routes::Native::Brain
+                    | routes::Native::BrainHarness
                     | routes::Native::EngineDevices
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
@@ -1464,6 +1473,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::Stats
             | routes::Native::QuotaHub
             | routes::Native::Brain
+            | routes::Native::BrainHarness
             | routes::Native::EngineDevices
             | routes::Native::Export
             | routes::Native::ChatgptStatus
@@ -1665,6 +1675,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             brain_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::BrainHarness) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            brain_harness::serve(&app, req, p).await
         }
         Some(routes::Native::EngineDevices) => {
             let Some(p) = whatwg else {

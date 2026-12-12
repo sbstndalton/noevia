@@ -30,7 +30,13 @@ services:
     networks: [laya]
 
   diary:
-    build: ${COWORK_SOURCE_DIR:-..}/services/diary
+    build:
+      context: ${COWORK_SOURCE_DIR:-..}/services/diary
+      args:
+        OCI_REVISION: ${OCI_REVISION:-}
+        OCI_SOURCE: ${OCI_SOURCE:-https://github.com/sbstndalton/noevia}
+        OCI_VERSION: ${OCI_VERSION:-}
+        OCI_CREATED: ${OCI_CREATED:-}
     image: cowork-diary:${DIARY_VERSION:?Set DIARY_VERSION to the built Diary image tag}
     restart: unless-stopped
     expose:
@@ -114,6 +120,10 @@ services:
       # file built the same untagged bundle and the cache never refreshed.
       args:
         COWORK_VERSION: ${COWORK_VERSION:-dev}
+        OCI_REVISION: ${OCI_REVISION:-}
+        OCI_SOURCE: ${OCI_SOURCE:-https://github.com/sbstndalton/noevia}
+        OCI_VERSION: ${OCI_VERSION:-}
+        OCI_CREATED: ${OCI_CREATED:-}
     image: cowork-web:${COWORK_VERSION:-dev}
     restart: unless-stopped
     ports:
@@ -195,6 +205,10 @@ services:
       # noevia#2115: the inference gate's admin token (the same secret as the gate's). Blank: an
       # administrator cannot unload a model that is answering a request.
       INFERENCE_GATE_ADMIN_TOKEN: ${INFERENCE_GATE_ADMIN_TOKEN:-}
+      # noevia#2115: the gate's lane secrets. The web server holds the user lane (chat turns) and the agent lane (background);
+      # blank = the gate is not in front of the router, so nothing changes.
+      INFERENCE_GATE_USER_TOKEN: ${INFERENCE_GATE_USER_TOKEN:-}
+      INFERENCE_GATE_AGENT_TOKEN: ${INFERENCE_GATE_AGENT_TOKEN:-}
       LLAMACPP_PRESET_PATH: ${LLAMACPP_PRESET_PATH:-}
       # Optional MCP server (step 15). Empty = no MCP toolboxes, which is a
       # healthy state, not a degraded one.

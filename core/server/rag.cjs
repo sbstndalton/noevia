@@ -110,7 +110,7 @@ const MIN_SCORE = 0.3;
 // cosine top-6, so chat never waits longer than the deadline. KEEP defaults to 6, not the
 // measured-best 3: 3 won on the synthetic corpus (91% vs 86%) but it demoted gold chunks on
 // exact-number questions, and with only 3 kept one demotion loses the answer outright. POOL defaults
-// to 12: on DaServer's GPU 12 chunks rerank in ~2 s vs ~3.9 s for 24, and 12->6 scored 89% vs 86%.
+// to 12: on the server's GPU 12 chunks rerank in ~2 s vs ~3.9 s for 24, and 12->6 scored 89% vs 86%.
 const RERANK_POOL_MAX = 24;
 let rerank = null; // { decisions, pool, keep, deadlineMs }
 // #1665: the environment the reranker is configured from. The deployment's by default; index.cjs points it at

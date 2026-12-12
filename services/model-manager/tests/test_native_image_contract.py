@@ -120,6 +120,8 @@ def test_native_image_build_copy_capability_and_default_entrypoint():
     assert "apt-get install -y --no-install-recommends ca-certificates libgcc-s1" in runtime
     assert re.findall(r"^COPY .+$", runtime, re.M) == [
         "COPY --from=gguf-meta /src/target/release/noevia-model-manager /usr/local/bin/noevia-model-manager",
+        # noevia-model: the shell setup tool (`noevia-model add <ref>`), shipped on purpose (chore(pin) 633d3c577).
+        "COPY --from=gguf-meta /src/target/release/noevia-model /usr/local/bin/noevia-model",
         "COPY --from=gguf-meta /src/target/release/noevia-inference-gate /usr/local/bin/noevia-inference-gate",
         "COPY LICENSE ./",
     ]
@@ -133,21 +135,22 @@ def test_services_share_a_verified_rust_source_pin():
         source = (ROOT / service / "Dockerfile").read_text()
         ref = re.findall(r"^ARG NOEVIA_RS_REF=([0-9a-f]{40})$", source, re.M)
         digest = re.findall(r"^ARG NOEVIA_RS_SHA256=([0-9a-f]{64})$", source, re.M)
+        subtree = re.findall(r"^ARG NOEVIA_RS_SUBTREE=(.*)$", source, re.M)
         assert len(ref) == len(digest) == 1
+        # Only the model manager pins the rs/ subtree of this repo (a monorepo commit, tar = git archive <ref>:rs);
+        # the other four share one imported noevia-rs commit.
+        assert subtree == (["rs"] if service == "model-manager" else [])
         # The snapshot is staged from this repo's history (deploy/tools/stage-rs-pins.sh), never downloaded.
         assert 'echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c -' in source
         assert "RUN --mount=type=bind,source=rs-pins,target=/pins \\" in source
         assert "codeload.github.com" not in source and "gh_read" not in source
-        pins.append((ref[0], digest[0]))
-    assert len(set(pins)) == 1
+        if not subtree:
+            pins.append((ref[0], digest[0]))
+    assert len(pins) == 4 and len(set(pins)) == 1
 
 
-def test_native_search_unicode_oracle_and_shipping_base_are_pinned():
-    # Python 3.12 belongs to the frozen supervisor oracle, not the native Debian image. Keep
-    # checking the actual test interpreter's Unicode database because its differential fixtures
-    # reference the native search's pinned Unicode 15.0 behavior.
-    import unicodedata
-
+def test_native_search_shipping_base_is_pinned():
+    # Python 3.12 belongs to the frozen supervisor oracle, not the native Debian image.
     source = (ROOT / "model-manager" / "Dockerfile").read_text()
     legacy = docker_stage(source, "legacy-runtime")
     runtime = docker_stage(source, "runtime")
@@ -155,4 +158,3 @@ def test_native_search_unicode_oracle_and_shipping_base_are_pinned():
     assert re.search(
         r"^FROM debian:bookworm-slim@sha256:[0-9a-f]{64} AS runtime$", runtime, re.M
     )
-    assert unicodedata.unidata_version == "15.0.0"

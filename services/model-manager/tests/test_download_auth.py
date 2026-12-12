@@ -129,7 +129,7 @@ def test_parallel_invalid_range_cannot_install_model(monkeypatch, tmp_path, faul
 
 
 def test_socket_experiment_requires_token():
-    compose = (Path(__file__).resolve().parents[3] / 'experiments/model-loader/compose.daserver.yaml').read_text()
+    compose = (Path(__file__).resolve().parents[3] / 'experiments/model-loader/compose.unraid.yaml').read_text()
     manager = compose.split('  model-loader:')[1]
     assert '/var/run/docker.sock:/var/run/docker.sock' in manager
     assert 'MODEL_LOADER_TOKEN: ${MODEL_LOADER_TOKEN:?' in manager

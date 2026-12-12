@@ -113,4 +113,12 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.signOutFailed": "Kunne ikke logge ut. Prøv igjen.",
   "rail.searchChatsFailed": "Kunne ikke søke i chattene. Prøv igjen.",
   "shell.nav.ai": "KI",
+  "settingsPage.providers": "Leverandører",
+  "settingsPage.environments": "Miljøer",
+  "settingsPage.agent": "Agent",
+  "settingsPage.general": "Generelt",
+  "settingsPage.chat": "Chat",
+  "settingsPage.keybindings": "Hurtigtaster",
+  "settingsPage.about": "Om",
+  "settingsPage.archive": "Arkiv",
 };

@@ -35,6 +35,10 @@ jobs:
             echo "::error::clients/macos/ must not exist in this repo. The macOS client lives in https://github.com/sbstndalton/noevia-macos (#900); make the change there."
             exit 1
           fi
+      # Vendored upstream code in the cli-runner sidecar: licence line kept, files unchanged, no upstream brand, no
+      # token/credential/usage readers, no network or update checks (deploy/cli-runner/sidecar/VENDOR.md).
+      - name: Guard the vendored sidecar code
+        run: bash deploy/cli-runner/sidecar/check-vendor.sh
       # The repo split (#952): the client, server and sidecars live in their own repos. This covers
       # all of apps/web, so the retired apps/web/Dockerfile cannot return either.
       # Since the monorepo consolidation (2026-11-28) the client, server, sidecars and Rust workspace are back here, at
@@ -129,6 +133,8 @@ jobs:
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-build-web-release.sh
         if: env.RUN_JOB == 'true'
+      - run: bash deploy/tools/test-oci-labels.sh
+        if: env.RUN_JOB == 'true'
       # Live QA turn reader: a short Diary answer arrives as one `answer` event (sbstndalton/noevia#2942).
       - run: node deploy/tools/test-chat-turn-events.cjs
         if: env.RUN_JOB == 'true'
@@ -161,6 +167,13 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/release-kit/tests/test-diary-kit.sh
+      # CLI runner contract §13: the kit refuses any step that would delete, recreate or chown the encrypted CLI
+      # homes or their key (check-cli-homes.sh, hooked into kit_conf), and cli-homes.sh never re-formats.
+      - name: Release kit CLI homes guard
+        if: env.RUN_JOB == 'true'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: bash deploy/release-kit/tests/test-cli-homes.sh
       # #1148: build/tag helpers refuse cowork-diary:* outside diary-overlay.sh (stub docker).
       - run: bash deploy/tools/test-diary-image-guard.sh
         if: env.RUN_JOB == 'true'
@@ -169,6 +182,8 @@ jobs:
         if: env.RUN_JOB == 'true'
       # Release lock vs sidecar Dockerfile rs pins, with and without NOEVIA_SERVICES_RS_REF/SHA256.
       - run: bash deploy/tools/test-check-services-rs-pins.sh
+        if: env.RUN_JOB == 'true'
+      - run: bash deploy/tools/test-context-pins.sh
         if: env.RUN_JOB == 'true'
       # #2597: does a release have to rebuild the egress image (its Dockerfile's rs ref moved)? Synthetic git repo.
       - run: bash deploy/tools/test-check-egress-ref.sh
@@ -246,7 +261,16 @@ jobs:
             ref=${pair#*:}
             [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::${pair%%:*} noevia-rs pin '$ref' is not a 40-char SHA"; exit 1; }
             git merge-base --is-ancestor "$ref" HEAD || { echo "::error::${pair%%:*} noevia-rs pin $ref is not in this repo's history"; exit 1; }
-            git cat-file -e "$ref:Cargo.toml" || { echo "::error::${pair%%:*} pin $ref is not a noevia-rs commit"; exit 1; }
+            # The model manager alone may pin a subtree of this repo's own history (ARG NOEVIA_RS_SUBTREE=rs): the commit
+            # then carries rs/Cargo.toml instead of a root Cargo.toml. check-services-rs-pins.sh refuses it elsewhere.
+            if [ "${pair%%:*}" = model-manager ] && grep -q '^ARG NOEVIA_RS_SUBTREE=rs$' services/model-manager/Dockerfile; then
+              git cat-file -e "$ref:rs/Cargo.toml" || { echo "::error::model-manager subtree pin $ref has no rs/Cargo.toml"; exit 1; }
+              # ...and a commit already on main: HEAD alone would let a PR pin its own branch commit, gone after the squash merge.
+              git rev-parse --verify --quiet origin/main >/dev/null || { echo "::error::no origin/main to check the subtree pin against"; exit 1; }
+              git merge-base --is-ancestor "$ref" origin/main || { echo "::error::model-manager subtree pin $ref is not in origin/main's history"; exit 1; }
+            else
+              git cat-file -e "$ref:Cargo.toml" || { echo "::error::${pair%%:*} pin $ref is not a noevia-rs commit"; exit 1; }
+            fi
             echo "ok: ${pair%%:*} -> $ref"
           done
       - name: egress-rs Compose profile
@@ -271,7 +295,12 @@ jobs:
           set -euo pipefail
           ctx="$RUNNER_TEMP/egress-ctx"; rm -rf "$ctx"; cp -R deploy/egress-proxy "$ctx"
           bash deploy/tools/stage-rs-pins.sh "$ctx"
-          docker build -t noevia-egress-rs:ci "$ctx"
+          oci_args=()
+          while IFS= read -r line; do
+            oci_args+=("$line")
+          done < <(bash deploy/tools/oci-build-args.sh "${{ github.sha }}")
+          docker build "${oci_args[@]}" -t noevia-egress-rs:ci "$ctx"
+          bash deploy/tools/check-oci-labels.sh noevia-egress-rs:ci
           # Refuses to start without grants or a key (exit 2), proving the binary runs on the base.
           set +e; docker run --rm noevia-egress-rs:ci > /tmp/egress.out 2>&1; code=$?; set -e
           cat /tmp/egress.out
@@ -439,6 +468,11 @@ jobs:
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
         run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
+      - name: Verify OCI revision labels on built web image
+        if: env.RUN_JOB == 'true'
+        env:
+          SHA: ${{ steps.assemble.outputs.sha }}
+        run: bash deploy/tools/check-oci-labels.sh "cowork-web:$SHA"
       # #2077, #2078: the shipping runtime must include and execute the complete
       # native-claim qualification, including account seeding and synthetic shims.
       - name: Required native legacy claim and provider migration in the web image
@@ -579,7 +613,12 @@ jobs:
           TREE: ${{ steps.assemble.outputs.tree }}
         run: |
           set -euo pipefail
-          docker build -t noevia-code-sandbox:ci "$TREE/core/code-sandbox"
+          oci_args=()
+          while IFS= read -r line; do
+            oci_args+=("$line")
+          done < <(bash "$TREE/noevia/deploy/tools/oci-build-args.sh" "${{ steps.assemble.outputs.sha }}")
+          docker build "${oci_args[@]}" -t noevia-code-sandbox:ci "$TREE/core/code-sandbox"
+          bash "$TREE/noevia/deploy/tools/check-oci-labels.sh" noevia-code-sandbox:ci
           bash "$TREE/core/code-sandbox/tests/check-image-interpreters.sh" noevia-code-sandbox:ci
 
   # #2707/#2782: the code-sandbox entrypoint selector (CODE_SANDBOX_SUPERVISOR_IMPL, fail closed, no fallback)

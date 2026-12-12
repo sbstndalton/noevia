@@ -375,7 +375,7 @@ async fn the_role_name_gets_the_recorded_answers_of_the_legacy_key() {
     assert!(legacy_roles.to_lowercase().contains("laya"));
     let mut renamed = case.clone();
     renamed["roles"] = Json::from(
-        r#"{"r1": " System-Routing ", "laya-chat": "chat", "plain": "", "r1": "SYSTEM-ROUTING"}"#,
+        r#"{"r1": " System-Routing ", "laya-chat": "chat", "plain": "system-routing", "r1": "SYSTEM-ROUTING", "laya-x": "System-Routing", "z": " system-routing "}"#,
     );
     let tmp = tempfile::tempdir().unwrap();
     let models = build(tmp.path(), &renamed);

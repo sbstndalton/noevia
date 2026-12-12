@@ -33,7 +33,7 @@ const OUTPUT = ['outputTokens', 'output_tokens', 'completionTokens', 'completion
  * Context occupancy, which is NOT token usage and must not be recorded as it.
  *
  * OpenCode's `usage_update` carries `{used, size, cost}` — how full the window is right now, not
- * how many tokens the task has spent. Observed on DaServer, 2026-09-17:
+ * how many tokens the task has spent. Observed on the server, 2026-09-17:
  *   {"sessionUpdate":"usage_update","used":8012,"size":24576,"cost":{"amount":0,"currency":"USD"}}
  * Reporting `used` as input tokens would be a plausible-looking lie, so it is kept as its own
  * measurement and the token-usage limitation stands.

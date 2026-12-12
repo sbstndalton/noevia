@@ -22,7 +22,8 @@ fn actor(up: &Upstream) -> Vec<Seen> {
 fn job() -> Value {
     // The complete oracle includes a lone-surrogate case: read it losslessly, then select the
     // ordinary synthetic job before converting that one case to serde_json for the HTTP stub.
-    let cases = js_json::wtf16::parse(include_str!("../fixtures/autotune-cancel-node.json")).unwrap();
+    let cases =
+        js_json::wtf16::parse(include_str!("../fixtures/autotune-cancel-node.json")).unwrap();
     let js_json::JValue::Arr(cases) = cases else {
         panic!("oracle array")
     };

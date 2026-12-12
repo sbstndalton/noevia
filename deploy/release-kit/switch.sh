@@ -243,7 +243,7 @@ if [ "${DRY:-0}" = 1 ]; then
 fi
 if [ "$R" != 1 ]; then kit_dry_check "$F" "switch-$KEY" "$DG" || { rm -f "$T" "$TO"; rm -rf "$B"; exit 1; }; fi
 UPC=(--env-file "$ENV" --project-directory "$C" -f "$BASE" -f "$OVR" --profile code -- -d --no-build --pull never --no-deps --wait --wait-timeout 150 web)
-restore() { local why=$1 i all_ok=1 vals=""; trap - ERR; set +e; echo "RESTORE reason=$why"; docker logs --tail 300 "$WEB" >"$B/web-failed.log" 2>&1
+restore() { local why=$1 i all_ok=1 vals=""; trap - ERR; set +e; echo "RESTORE reason=$why"; docker logs --tail 300 "$WEB" 2>&1 | sed -E 's/((token|secret|passw(or)?d|api[_-]?key|authorization|bearer)[A-Za-z0-9_]*[=: ]+)[^ "'\'',;]+/\1<redacted>/Ig; s/nvs_[A-Za-z0-9_-]{8,}/nvs_<redacted>/g' >"$B/web-failed.log"; docker inspect --format '{{json .State}}' "$WEB" >"$B/web-failed-state.json" 2>&1
   cp -p "$B/.env" "$ENV"; cp -p "$B/override.yml" "$OVR"; cmp -s "$B/.env" "$ENV" && cmp -s "$B/override.yml" "$OVR" && echo files_restored=1
   timeout 300 bash "$UP" "${UPC[@]}" >"$B/up-restore.out" 2>&1
   local urc=$?

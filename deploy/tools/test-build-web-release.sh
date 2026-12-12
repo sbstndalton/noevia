@@ -34,6 +34,10 @@ bash "$script" "$sha" "$work/ctx" >/dev/null 2>&1; rc=$?
 check "good build exits 0" '[ $rc -eq 0 ]'
 check "passes COWORK_VERSION build-arg" 'grep -q -- "--build-arg COWORK_VERSION=$sha" "$log"'
 check "enables the Dockerfile guard" 'grep -q -- "--build-arg REQUIRE_RELEASE_VERSION=1" "$log"'
+check "passes OCI_REVISION build-arg" 'grep -q -- "--build-arg OCI_REVISION=$sha" "$log"'
+check "passes OCI_SOURCE build-arg" 'grep -q -- "--build-arg OCI_SOURCE=" "$log"'
+check "passes OCI_VERSION build-arg" 'grep -q -- "--build-arg OCI_VERSION=$sha" "$log"'
+check "passes OCI_CREATED build-arg" 'grep -q -- "--build-arg OCI_CREATED=" "$log"'
 check "tags cowork-web:<sha>" 'grep -q -- "-t cowork-web:$sha" "$log"'
 check "builds noevia/build/web.Dockerfile with the tree as context" \
   'grep -q -- "-f $work/ctx/noevia/build/web.Dockerfile" "$log" && grep -q -- " $work/ctx\$" "$log"'

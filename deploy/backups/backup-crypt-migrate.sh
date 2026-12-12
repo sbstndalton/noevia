@@ -57,11 +57,13 @@ if [ "$mode" = run ]; then
   exec 7>>"$CRYPT_STATE/sweep.lock" || { echo "cannot open the sweep lock"; exit 1; }
   flock -n 7 || { echo "stopped: a sweep holds the sweep lock"; exit 0; }
 fi
-now_s() { date -u +%s; }
+# CRYPT_FAKE_NOW=<epoch> pins the clock (tests only: honoured only with CRYPT_TEST=1, prints FAKE CLOCK to stderr), so the 07:20-09:30Z window check is testable at any hour.
+FAKE_OK=0; if [ -n "${CRYPT_FAKE_NOW:-}" ] && [ "${CRYPT_TEST:-}" = 1 ]; then FAKE_OK=1; echo "FAKE CLOCK" >&2; fi
+now_s() { if [ "$FAKE_OK" = 1 ]; then echo "$CRYPT_FAKE_NOW"; else date -u +%s; fi; }
 secs_to_window() {  # seconds until the next 07:20Z
-  local n t; n=$(now_s); t=$(date -u -d "07:20" +%s); [ "$t" -gt "$n" ] || t=$(date -u -d "tomorrow 07:20" +%s); echo $((t - n))
+  local n t; n=$(now_s); t=$(date -u -d "$(date -u -d "@$n" +%F) 07:20" +%s); [ "$t" -gt "$n" ] || t=$((t + 86400)); echo $((t - n))
 }
-in_window() { local h; h=$(date -u +%H%M); ((10#$h >= 720 && 10#$h < 930)); }
+in_window() { local h; h=$(date -u -d "@$(now_s)" +%H%M); ((10#$h >= 720 && 10#$h < 930)); }
 avail_b() { df -B1 --output=avail "$ROOT" 2>/dev/null | tail -n 1 | tr -dc 0-9; }
 t0=$(now_s); done_n=0; same_n=0; fail_n=0; done_b=0; stopped=
 for e in "${ORDER[@]}"; do

@@ -70,14 +70,18 @@ test('an engine failure on a model whose file exists is still a failure', async 
   assert.ok(!f.fetched.some((x) => x.startsWith('DELETE sections/')), 'no section delete after a refused engine delete');
 });
 
-test('#1660 Laya is refused without confirmSystem and deleted with it', async () => {
-  const f = routes({ installed: [{ name: 'laya_multilingual_f16', labels: [] }], sections: ['laya_multilingual_f16'] });
-  await f.call('POST', '/api/models/delete', { name: 'laya_multilingual_f16' });
+test('#1660 the system-one model is refused without confirmSystem and deleted with it', async (t) => {
+  const modelSystem = require('../../server/model-system.cjs');
+  modelSystem.useRolesBeside(null);
+  modelSystem.rememberSectionRoles(JSON.stringify({ 'syn-system-one': 'system-routing' }));
+  t.after(() => { modelSystem.useRolesBeside(null); modelSystem.rememberSectionRoles(''); });
+  const f = routes({ installed: [{ name: 'syn-system-one', labels: [] }], sections: ['syn-system-one'] });
+  await f.call('POST', '/api/models/delete', { name: 'syn-system-one' });
   assert.deepEqual(f.sent.pop(), { status: 400, body: { error: 'System routing model — not deleted', errorId: 'systemModel', service: 'decision' } });
   assert.deepEqual(f.deleted, []);
-  await f.call('POST', '/api/models/delete', { name: 'laya_multilingual_f16', confirmSystem: true });
+  await f.call('POST', '/api/models/delete', { name: 'syn-system-one', confirmSystem: true });
   assert.equal(f.sent.pop().status, 200);
-  assert.deepEqual(f.deleted, ['laya_multilingual_f16']);
+  assert.deepEqual(f.deleted, ['syn-system-one']);
   assert.deepEqual(f.presets(), []);
 });
 

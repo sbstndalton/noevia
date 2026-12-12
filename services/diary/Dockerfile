@@ -15,8 +15,8 @@
 # /out/ bundle, so an overlaid image carries the binaries at the same paths without a pip install.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS tenant-assertion
 # Merged decode-v1 Rust runtime dependency (noevia-rs#301); checksum verified below.
-ARG NOEVIA_RS_REF=e4d9ab873d38781e5acd7750154c6cb7aac64d6a
-ARG NOEVIA_RS_SHA256=5dc0b99b030b43d7fdaefe2846ce9c1582c21373b79d1536d315293f1721b8e1
+ARG NOEVIA_RS_REF=37cc9e71a811956c0211177a1333d048e343d40f
+ARG NOEVIA_RS_SHA256=cd2cbc7704b6090bf9a9474a3155149d67404205c1330832e52c28c1637ba2ba
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 # The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
@@ -84,6 +84,14 @@ RUN python scripts/smoke_diary_leaves.py --all
 
 # Bind-mounted state must be writable by the image's runtime user.
 
+ARG OCI_REVISION=""
+ARG OCI_SOURCE="https://github.com/sbstndalton/noevia"
+ARG OCI_VERSION=""
+ARG OCI_CREATED=""
+LABEL org.opencontainers.image.revision="${OCI_REVISION}" \
+      org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.version="${OCI_VERSION}" \
+      org.opencontainers.image.created="${OCI_CREATED}"
 EXPOSE 8010
 # Authed probe: /api/health returns 401 once DIARY_AUTH_TOKEN is set (same fix as
 # the compose healthcheck and the cowork sidecar's override). Exec form - Docker

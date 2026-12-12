@@ -334,12 +334,12 @@ test('the shell and the chat home are written in the account language, the langu
       assert.ok(d.byText('li', 'Erkläre mir etwas einfach'), 'a starter, in German');
       assert.deepEqual(rawKeys(d), [], 'no raw key in German');
 
-      // Settings opens in German, and the language chooser is on the Account page.
+      // Settings opens in German, and the language chooser is on the General page.
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Einstellungsseiten"]'), 'Settings in German');
       assert.ok(d.byText('nav button', 'Darstellung'), 'Appearance is Darstellung');
       assert.ok(d.byText('button', 'Hell'), 'the Light button');
-      await d.click(d.byText('nav button', 'Konto'));
+      await d.click(d.byText('nav button', 'Allgemein'));
       await until(d, () => d.q('select[aria-label="Sprache der Oberfläche"]'), 'the language chooser');
       const select = d.q('select[aria-label="Sprache der Oberfläche"]');
       assert.ok(select, 'the language chooser');
@@ -380,7 +380,7 @@ test('a language that cannot be saved goes back to the previous one', async () =
       await d.settle(300);
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Settings pages"]'), 'Settings');
-      await d.click(d.byText('nav button', 'Account'));
+      await d.click(d.byText('nav button', 'General'));
       await until(d, () => d.q('select[aria-label="Interface language"]'), 'the language chooser');
       const select = d.q('select[aria-label="Interface language"]');
       await lang.reg.whenReady('fr-FR', 8000);
@@ -513,7 +513,7 @@ test('the connection, device and data helper sentences, and the import summary, 
 /** Files whose text is fully routed through t(). A new phase adds its files here when they are converted (and `node scripts/v2-i18n-todo.cjs` shows 0 for them).
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
-  { file: 'shell/SignIn.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
+  { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/ProvidersPane.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx', allow: ['Add files', 'Open a project to add files', 'Project context', 'Not available in v2 yet', 'From the vault', 'Connectors (MCP)…'] },

@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# The CLI homes are never touched by a release (contract §13). The kit, the cutover and the rollback scripts must never
+# delete, recreate, re-format, move or chown the encrypted homes (its image, its mount point, its key), and never remove
+# Compose volumes. This check REFUSES a run that would.
+#
+#   check-cli-homes.sh scan <script>...       exit 1 naming file:line when a script would (real comments are skipped: a `#` that
+#                                             is unquoted and starts a word; a backslash continuation is one command)
+#   check-cli-homes.sh snapshot <state-file>  record the image, mount point and key (device:inode, owner, mode)
+#   check-cli-homes.sh verify <state-file>    exit 1 when any of them is gone, replaced, re-owned or re-moded since
+#
+# lib.sh kit_conf runs `scan` over the kit's own scripts before any kit step; cutover-run.sh runs `scan` on itself and
+# `snapshot` before / `verify` after its recreate. Paths: CLI_HOMES_IMG, CLI_HOMES_MNT, CLI_HOMES_KEY (as
+# deploy/cli-runner/cli-homes.sh); a missing path is recorded as missing (the profile may be off), and must stay so.
+# Exit: 0 ok, 1 refused, 64 usage.
+set -uo pipefail
+IMG=${CLI_HOMES_IMG:-/mnt/docker/appdata/cowork/cli-homes.img}
+MNT=${CLI_HOMES_MNT:-/mnt/docker/appdata/cowork/cli-homes}
+KEY=${CLI_HOMES_KEY:-/boot/config/noevia/cli-homes.key}
+# A line that names the homes, its image or its key, or the variables that hold them.
+NAMES='cli-homes|CLI_HOMES|noevia-cli-homes'
+# What such a line must never do to them.
+VERBS='(^|[^A-Za-z0-9_.-])(rm|rmdir|unlink|mv|shred|truncate|dd|chown|chgrp|chmod|setfacl|chattr|install|mkdir|cp|rsync|tar|mkfs(\.[a-z0-9]+)?|wipefs|luksFormat|luksErase|erase|create)([^A-Za-z0-9_-]|$)|--delete|-delete|>[^&]'
+# Anywhere: removing Compose or Docker volumes. (`.*`, not `[^#]*`: the line handed to these is already cut at its real
+# comment, and a quoted `#` must not end the match.)
+VOL_DOWN='compose.*[[:space:]]down([[:space:]].*)?[[:space:]](-v|--volumes)([[:space:]]|$)'
+VOL_OTHER='docker[[:space:]]+volume[[:space:]]+(rm|prune)|docker[[:space:]]+system[[:space:]]+prune|docker[[:space:]]+(container[[:space:]]+)?rm[[:space:]].*(-v|--volumes)'
+
+# Splits a line at its real comment: sets CODE (before it) and NOTE (from the `#` on, empty when there is none). A `#` starts
+# a comment only when it is unquoted, not escaped and at the start of a word, as in bash: a `#` inside quotes, in `$#` or in
+# `${#x}` does not, so `rm -rf "#" <homes>` or `[ $# -gt 0 ] && rm -rf "$CLI_HOMES_MNT"` is scanned whole. An unclosed quote
+# keeps the rest of the line as code (the safe side).
+split_line() {
+  local s=$1 n=${#1} i=0 c q= prev=' '
+  CODE=$s NOTE=
+  while [ "$i" -lt "$n" ]; do
+    c=${s:i:1}
+    if [ -n "$q" ]; then
+      if [ "$q" = '"' ] && [ "$c" = '\' ]; then i=$((i + 1)); elif [ "$c" = "$q" ]; then q=; fi
+    else
+      case $c in
+        '\') i=$((i + 1)) ;;
+        "'" | '"') q=$c ;;
+        '#') case $prev in ' ' | $'\t' | ';' | '&' | '|' | '(') CODE=${s:0:i}; NOTE=${s:i}; return 0 ;; esac ;;
+      esac
+    fi
+    prev=$c; i=$((i + 1))
+  done
+}
+
+# `compose ... down -v` of a QA sandbox: every -p/--project-name on the line is a literal `qa-<name>` (at least one, and at
+# least as many as `down`s), so a line that also names another project, the default project or an unnamed one is refused.
+qa_only() {
+  local rest=$1 ps=0 qa=0 downs=0
+  local pre='(^|[[:space:]])(-p|--project-name)([[:space:]]+|=)["'"'"']?([^[:space:]"'"'"';|&)]*)' dn='(^|[[:space:]])down([[:space:]]|$)'
+  while [[ $rest =~ $pre ]]; do
+    ps=$((ps + 1)); [[ ${BASH_REMATCH[4]} =~ ^qa-[A-Za-z0-9$] ]] && qa=$((qa + 1))
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+  done
+  rest=$1
+  while [[ $rest =~ $dn ]]; do downs=$((downs + 1)); rest=${rest#*"${BASH_REMATCH[0]}"}; done
+  [ "$qa" -ge 1 ] && [ "$ps" -eq "$qa" ] && [ "$downs" -le "$qa" ]
+}
+
+# `# cli-homes: allow -- <reason>` (the reason is required) in the real comment of a line: QA sandbox teardown of its own
+# throw-away Compose project, and nothing else. It never applies to a line that names the homes, their image or their key,
+# to any volume removal other than `compose -p qa-<name> down -v`, or to a `down -v` that is not provably a qa-* project.
+marker_ok() {
+  [[ $NOTE =~ ^\#[[:space:]]*cli-homes:[[:space:]]*allow[[:space:]]+--[[:space:]]+[^[:space:]] ]] \
+    && ! [[ $CODE =~ $NAMES ]] && [[ $CODE =~ $VOL_DOWN ]] && ! [[ $CODE =~ $VOL_OTHER ]] && qa_only "$CODE"
+}
+
+scan() {
+  local f n start code_n line acc bad=0
+  for f in "$@"; do
+    [ -f "$f" ] || { echo "check-cli-homes: no script $f" >&2; return 64; }
+    n=0 start= acc=
+    while IFS= read -r line || [ -n "$line" ]; do
+      n=$((n + 1))
+      [ -n "$start" ] || start=$n
+      # a line ending in a backslash goes on in the next one: `rm -rf \` + `<homes>` is one command
+      if [[ "$line" == *'\' ]]; then acc+="${line%\\} "; continue; fi
+      line=$acc$line; acc=; code_n=$start; start=
+      split_line "$line"
+      [[ "$CODE" =~ ^[[:space:]]*$ ]] && continue
+      marker_ok && continue
+      if [[ "$CODE" =~ $NAMES ]] && [[ "$CODE" =~ $VERBS ]]; then
+        echo "cli_homes_unsafe=$f:$code_n (touches the CLI homes, image or key)"; bad=1
+      elif [[ "$CODE" =~ $VOL_DOWN ]] || [[ "$CODE" =~ $VOL_OTHER ]]; then
+        echo "cli_homes_unsafe=$f:$code_n (removes volumes)"; bad=1
+      fi
+    done <"$f"
+    # a script that ends on a backslash: the pending part is scanned too
+    if [ -n "$acc" ]; then
+      split_line "$acc"
+      if [[ "$CODE" =~ $NAMES ]] && [[ "$CODE" =~ $VERBS ]]; then echo "cli_homes_unsafe=$f:$start (touches the CLI homes, image or key)"; bad=1; fi
+    fi
+  done
+  return $bad
+}
+
+ident() { # one line per path: <name> <dev:ino> <uid:gid> <mode> or <name> missing
+  local name path
+  for name in image mount key; do
+    case $name in image) path=$IMG ;; mount) path=$MNT ;; key) path=$KEY ;; esac
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      echo "$name $(stat -c '%d:%i %u:%g %a %F' "$path" 2>/dev/null || echo unreadable)"
+    else
+      echo "$name missing"
+    fi
+  done
+}
+
+case "${1:-}" in
+  scan) shift; [ $# -gt 0 ] || { echo "usage: check-cli-homes.sh scan <script>..." >&2; exit 64; }
+    scan "$@"; rc=$?; [ $rc -eq 0 ] && echo "cli_homes_scan=ok files=$#"; exit $rc ;;
+  snapshot) [ -n "${2:-}" ] || { echo "usage: check-cli-homes.sh snapshot <state-file>" >&2; exit 64; }
+    if ident > "$2"; then echo "cli_homes_snapshot=$2"; exit 0; fi
+    echo "check-cli-homes: cannot write $2" >&2; exit 1 ;;
+  verify) [ -f "${2:-}" ] || { echo "usage: check-cli-homes.sh verify <state-file>" >&2; exit 64; }
+    now=$(ident)
+    if [ "$now" = "$(cat "$2")" ]; then echo "cli_homes_verify=ok"; exit 0; fi
+    echo "cli_homes_changed=REFUSED"; diff <(cat "$2") <(echo "$now") | sed -n 's/^[<>] /  /p'; exit 1 ;;
+  *) echo "usage: check-cli-homes.sh scan <script>... | snapshot <file> | verify <file>" >&2; exit 64 ;;
+esac

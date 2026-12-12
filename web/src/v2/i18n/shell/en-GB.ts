@@ -112,5 +112,13 @@ export const EN_GB_SHELL = {
   "shell.signOutFailed": "Could not sign out. Please retry.",
   "rail.searchChatsFailed": "Could not search chats. Try again.",
   "shell.nav.ai": "AI",
+  "settingsPage.providers": "Providers",
+  "settingsPage.environments": "Environments",
+  "settingsPage.agent": "Agent",
+  "settingsPage.general": "General",
+  "settingsPage.chat": "Chat",
+  "settingsPage.keybindings": "Keybindings",
+  "settingsPage.about": "About",
+  "settingsPage.archive": "Archive",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

@@ -3,8 +3,16 @@
 // that matched only by a task word says which word, so a person sees why it is in the list.
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
-export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Engine', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'] as const;
-export const SETTINGS_ADMIN_ONLY = ['Members', 'Features', 'Backups', 'Web address', 'Advanced'] as const;
+export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
+/** The left list is grouped: each heading and the pages under it (a page the person is not offered is left out, and a group with none is not drawn). */
+export const SETTINGS_GROUPS: readonly { id: 'general' | 'agents' | 'connections' | 'admin' | 'more'; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
+  { id: 'general', pages: ['General', 'Appearance', 'Layout', 'Chat', 'Keybindings', 'Account', 'Assistant', 'Memory', 'Privacy', 'Your data'] },
+  { id: 'agents', pages: ['Providers', 'Engine', 'Agent', 'Integrations'] },
+  { id: 'connections', pages: ['Environments', 'Devices', 'Web address'] },
+  { id: 'admin', pages: ['Members', 'Features', 'Backups', 'Advanced'] },
+  { id: 'more', pages: ['Archive', 'About'] },
+];
+export const SETTINGS_ADMIN_ONLY = ['Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'] as const;
 
 export const SETTINGS_KEYWORDS: Record<string, string> = {
   Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
@@ -17,6 +25,14 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud',
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
   'Your data': 'export import download retention delete archived chats conversations history keep',
+  General: 'language locale region notifications notify alerts sound sidebar order rail time format date',
+  Chat: 'send enter key newline shift response style tone length accessibility screen reader motion reduce tool calls steps',
+  Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search',
+  About: 'version build licence license licenses open source notices credits mit third party attribution',
+  Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
+  Archive: 'archived chats restore unarchive threads old',
+  Providers: 'provider providers account sign in sign out subscription claude gemini google chatgpt codex local engine binary runtime status',
+  Environments: 'environment environments machine machines map list link online offline standby host server inference ssh',
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download',
   Members: 'users people invite invitation recovery link add remove accounts disable',
   Features: 'switches experimental feature flags server deployment',

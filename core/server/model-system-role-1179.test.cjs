@@ -1,7 +1,7 @@
 'use strict';
-// #1179/#1596: Laya is marked by an explicit role in models.roles.json beside models.ini, never by a key
-// in models.ini (llama-server reads that file and throws on an option it does not know). The name/path
-// rule is a deprecated, logged fallback for sections without a role. Synthetic sections only.
+// #1179/#1596: the system-one model is marked by an explicit role in models.roles.json beside models.ini, never by
+// a key in models.ini (llama-server reads that file and throws on an option it does not know), and never by its
+// name or file path (owner order 2026-12-01). Synthetic sections only.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const sys = require('./model-system.cjs');
@@ -26,28 +26,25 @@ test('the roles of the sections are read, the defaults section is not a section'
 });
 
 test('an explicit role decides, whatever the section name or path says', () => {
-  assert.equal(sys.isSystemModel('routing-box'), true, 'a laya role marks Laya even with an ordinary name');
-  assert.equal(sys.isSystemModel('laya-named-chat'), false, 'an explicit non-Laya role beats the name');
-  assert.equal(sys.isSystemModel('laya-named-chat', '/models/laya-x/chat.gguf'), false, 'and beats a laya path');
+  assert.equal(sys.isSystemModel('routing-box'), true, 'the persisted legacy role marks the system-one model whatever its name');
+  assert.equal(sys.isSystemModel('laya-named-chat'), false, 'a chat role is a chat model');
+  assert.equal(sys.isSystemModel('laya-named-chat', '/models/laya-x/chat.gguf'), false, 'whatever its path');
   assert.deepEqual(warnings, [], 'no deprecation log for sections that have a role');
 });
 
-test('a section with no role keeps the name rule, logged once, and the log names the roles file', () => {
-  assert.equal(sys.isSystemModel('laya_legacy'), true);
-  assert.equal(sys.isSystemModel('laya_legacy'), true);
-  const own = warnings.filter((w) => w.includes('laya_legacy'));
-  assert.equal(own.length, 1);
-  assert.ok(own[0].includes('models.roles.json') && own[0].includes('{"laya_legacy": "laya"}'), own[0]);
-  assert.ok(!own[0].includes('"role = laya"'), 'must not tell operators to put a key llama.cpp rejects into models.ini');
-  assert.equal(sys.isSystemModel('plain-chat'), false);
+test('a section with no role is not a system model, whatever its name (the name rule is gone)', () => {
+  for (const name of ['laya_legacy', 'laya', 'LAYA_multilingual_f16', 'laya-mini', ' laya-1 ', 'plain-chat', 'system-one']) {
+    assert.equal(sys.isSystemModel(name), false, name);
+  }
   assert.equal(sys.isSystemModel('', ''), false);
+  assert.deepEqual(warnings, [], 'nothing is logged: there is no fallback any more');
 });
 
-test('the path rule still applies to a section with no role, and is logged', () => {
-  assert.equal(sys.isSystemModel('unmarked', '/models/laya-small/synthetic.gguf'), true);
-  assert.equal(sys.isSystemModel('unmarked', '/models/laya-small/synthetic.gguf'), true);
-  assert.equal(warnings.filter((w) => w.includes('laya-small')).length, 1);
+test('a section with no role is not a system model, whatever its file path (the path rule is gone)', () => {
+  assert.equal(sys.isSystemModel('unmarked', '/models/laya-small/synthetic.gguf'), false);
+  assert.equal(sys.isSystemModel('unmarked', 'C:\\m\\LAYA.GGUF'), false);
   assert.equal(sys.isSystemModel('unmarked', '/models/tiny/synthetic.gguf'), false);
+  assert.deepEqual(warnings, []);
 });
 
 test('a preset store follows the roles file beside its models.ini, and edits to it are picked up', () => {
@@ -57,7 +54,7 @@ test('a preset store follows the roles file beside its models.ini, and edits to 
     assert.equal(sys.rolesFileFor(ini), roles);
     fs.writeFileSync(ini, '[box]\nmodel = /models/box/synthetic.gguf\n');
     createPresetStore(ini);
-    assert.equal(sys.isSystemModel('box'), false, 'no roles file: an ordinary name is not Laya');
+    assert.equal(sys.isSystemModel('box'), false, 'no roles file: no system model');
     fs.writeFileSync(roles, '{"box":"laya"}');
     assert.equal(sys.isSystemModel('box'), true, 'the roles file was read without any preset read');
     fs.writeFileSync(roles, '{"box":"chat","other":"laya"}');
@@ -93,7 +90,6 @@ const LEGACY_ROLE = sys.LEGACY_SYSTEM_ROUTING_ROLES[0];
 test('the role name and the legacy key are both the system routing role, and nothing else is', () => {
   assert.equal(NEW_ROLE, 'system-routing');
   assert.deepEqual([...sys.LEGACY_SYSTEM_ROUTING_ROLES], ['laya']);
-  assert.equal(sys.LAYA_ROLE, LEGACY_ROLE, 'the old export still names the legacy key');
   assert.equal(sys.isSystemRoutingRole(NEW_ROLE), true);
   for (const legacy of sys.LEGACY_SYSTEM_ROUTING_ROLES) assert.equal(sys.isSystemRoutingRole(legacy), true, legacy);
   for (const other of ['', 'chat', 'embedding', 'routing', 'system', 'system_routing', 'system-routing-x', 'x-system-routing', 'layas', undefined, null]) {
@@ -124,10 +120,10 @@ test('a section with the role name is a system model; the legacy key still is; a
   assert.deepEqual(warnings, [], 'no deprecation log for sections that have a role');
 });
 
-test('a section without a role keeps the name rule when the file only uses the role name for others', () => {
+test('a section without a role is a chat model even when its name starts with the legacy role key', () => {
   sys.rememberSectionRoles(JSON.stringify({ 'new-box': NEW_ROLE }));
-  assert.equal(sys.isSystemModel(`${LEGACY_ROLE}_fallback`), true);
-  assert.equal(warnings.filter((w) => w.includes(`${LEGACY_ROLE}_fallback`)).length, 1, 'the fallback is still logged');
+  assert.equal(sys.isSystemModel(`${LEGACY_ROLE}_fallback`), false);
+  assert.equal(sys.isSystemModel('new-box'), true, 'any model can be the system-one model through its role');
 });
 
 test('a roles file with the role name is followed beside models.ini, and switches between the two spellings', () => {
