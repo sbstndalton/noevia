@@ -20,6 +20,7 @@ setting that reaches production is a reviewed commit on the default branch.
   keys), KV f16, `moe-cache-mib = 7600` split 4400,3200, MTP draft kept and not pinned to a card. Loaded 2026-12-09 on
   both cards (10065 / 15253 MiB), eval20 20/20; decode was 28% slower at 8k and 20% slower at 32k than the 131k section.
 - `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.131k.ini`: the rollback, the section as it was (ctx 131072).
+- `Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini`: ctx 131072, `parallel = 1`, `f16` KV, DFlash2 draft, and `cache-ram = 8192` (raised from `0` after A/B/A proof: 70K owner follow-up after 3 interleaved 3.4K background prompts dropped from 78.0–79.9 s to 0.89 s with 99.94% KV reuse, short-chat median flat +3.5%, ~44 GiB host RAM remaining; `4096` evicted at ~4.4 GiB and `-np 2` was rejected for +43% short-chat TTFT regression / 109 graph reallocs). Rollback: set `cache-ram = 0` and recreate the inference container.
 
 ```
 python3 deploy/tools/models-ini-apply.py --ini <live models.ini> --section deploy/models.d/<file> --check   # diff, writes nothing
