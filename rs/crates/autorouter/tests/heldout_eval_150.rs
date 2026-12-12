@@ -212,13 +212,18 @@ struct BucketStat {
     local_ok: u32,
 }
 
-#[test]
-fn t2_heldout_150_report_and_latency_bench() -> Result<(), Box<dyn std::error::Error>> {
+fn run_heldout_fixture(
+    filename: &str,
+    expected_len: usize,
+    min_role_ok: u32,
+    min_cat_ok: u32,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let fixture_path = manifest.join("tests/fixtures/heldout_eval_150.json");
+    let fixture_path = manifest.join("tests/fixtures").join(filename);
     let raw = std::fs::read_to_string(&fixture_path)?;
     let ds: HeldoutDataset = serde_json::from_str(&raw)?;
-    assert_eq!(ds.cases.len(), 150);
+    assert_eq!(ds.cases.len(), expected_len);
 
     let router = Autorouter::default();
     let policy = DefaultThinkingPolicy;
@@ -234,7 +239,11 @@ fn t2_heldout_150_report_and_latency_bench() -> Result<(), Box<dyn std::error::E
     let mut misses: Vec<serde_json::Value> = Vec::new();
 
     for c in &ds.cases {
-        let pinned = c.input.user_saved_roles.get("pinned").map(|s| parse_role(s));
+        let pinned = c
+            .input
+            .user_saved_roles
+            .get("pinned")
+            .map(|s| parse_role(s));
         if pinned.is_some() {
             pin_tot += 1;
         }
@@ -246,7 +255,13 @@ fn t2_heldout_150_report_and_latency_bench() -> Result<(), Box<dyn std::error::E
         };
         let req = build_req(c, pinned);
         let queue_p = StaticQueueDepth(q);
-        let plan = router.route(&req, &UnavailableSystemOne, &queue_p, &policy, &mut r_metrics);
+        let plan = router.route(
+            &req,
+            &UnavailableSystemOne,
+            &queue_p,
+            &policy,
+            &mut r_metrics,
+        );
 
         let r_match = role_str(plan.role) == c.expected.role;
         let c_match = cat_str(plan.category) == c.expected.category;
@@ -316,14 +331,22 @@ fn t2_heldout_150_report_and_latency_bench() -> Result<(), Box<dyn std::error::E
     let mut e2e_ns: Vec<u128> = Vec::with_capacity(ds.cases.len() * 20);
     let mut route_only_ns: Vec<u128> = Vec::with_capacity(ds.cases.len() * 20);
     for c in &ds.cases {
-        let pinned = c.input.user_saved_roles.get("pinned").map(|s| parse_role(s));
+        let pinned = c
+            .input
+            .user_saved_roles
+            .get("pinned")
+            .map(|s| parse_role(s));
         let req = build_req(c, pinned);
         let q = StaticQueueDepth(QueueSnapshot::default());
         let _ = router.route(&req, &UnavailableSystemOne, &q, &policy, &mut r_metrics);
     }
     for _ in 0..20 {
         for c in &ds.cases {
-            let pinned = c.input.user_saved_roles.get("pinned").map(|s| parse_role(s));
+            let pinned = c
+                .input
+                .user_saved_roles
+                .get("pinned")
+                .map(|s| parse_role(s));
             let q = StaticQueueDepth(QueueSnapshot::default());
             let t_e2e = Instant::now();
             let req = build_req(c, pinned);
@@ -380,7 +403,7 @@ fn t2_heldout_150_report_and_latency_bench() -> Result<(), Box<dyn std::error::E
         "misses_count": misses.len(),
         "misses": misses,
     });
-    println!("T2_HELDOUT_150_JSON:{report}");
+    println!("{label}:{report}");
 
     // Strict held-out regression gates (fixture is read-only; never tuned with case literals).
     assert_eq!(
@@ -392,11 +415,11 @@ fn t2_heldout_150_report_and_latency_bench() -> Result<(), Box<dyn std::error::E
         "explicit user pins must be honored 100% on held-out cases"
     );
     assert!(
-        role_ok >= 78,
+        role_ok >= min_role_ok,
         "held-out role_ok ({role_ok}/150) must stay well above main baseline (67/150)"
     );
     assert!(
-        cat_ok >= 60,
+        cat_ok >= min_cat_ok,
         "held-out cat_ok ({cat_ok}/150) must stay well above main baseline (46/150)"
     );
     assert!(
@@ -404,4 +427,14 @@ fn t2_heldout_150_report_and_latency_bench() -> Result<(), Box<dyn std::error::E
         "end-to-end p95 latency must stay below 2 ms"
     );
     Ok(())
+}
+
+#[test]
+fn t2_heldout_150_report_and_latency_bench() -> Result<(), Box<dyn std::error::Error>> {
+    run_heldout_fixture("heldout_eval_150.json", 150, 78, 60, "T2_HELDOUT_150_JSON")
+}
+
+#[test]
+fn t2_heldout_v2_154_report_and_latency_bench() -> Result<(), Box<dyn std::error::Error>> {
+    run_heldout_fixture("heldout_eval_v2.json", 154, 110, 88, "T2_HELDOUT_V2_JSON")
 }

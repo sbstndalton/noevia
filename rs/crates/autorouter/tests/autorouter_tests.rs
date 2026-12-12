@@ -875,7 +875,10 @@ fn t2_word_boundary_and_casual_privacy_regressions() {
         "Garde ça en local uniquement, s'il te plaît.",
     ] {
         let f = extract_features(priv_text);
-        assert!(f.has_diary_mention, "missed fail-closed privacy on: {priv_text}");
+        assert!(
+            f.has_diary_mention,
+            "missed fail-closed privacy on: {priv_text}"
+        );
     }
 
     // Technical "private" / "local" phrases must NOT false-positive as diary_private.
@@ -886,4 +889,23 @@ fn t2_word_boundary_and_casual_privacy_regressions() {
         let f = extract_features(tech_text);
         assert!(!f.has_diary_mention, "false privacy lock on: {tech_text}");
     }
+
+    // Compositional no-egress / on-device / typo offline-only privacy cases (T2 re-check).
+    for priv_text in [
+        "Do not send this message outside my machine; I need an on-device space for personal thoughts.",
+        "offlin only pls, dont send to cloud: rough personal notes from today",
+    ] {
+        let f = extract_features(priv_text);
+        assert!(f.has_diary_mention, "missed compositional privacy on: {priv_text}");
+    }
+
+    // CLI "one-liner" with awk/shell must not hijack to creative_short.
+    let cli = extract_features("What does this awk one-liner do in shell?");
+    assert!(!cli.has_creative_signal);
+    assert!(cli.has_code_read_signal);
+
+    // Greeting with "?" must stay chitchat rather than being shadowed by quick_fact.
+    let greet = extract_features("How are you?");
+    assert!(greet.has_greeting_only);
+    assert!(!greet.has_quick_fact_signal);
 }

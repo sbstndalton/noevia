@@ -73,26 +73,21 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
     let has_code_fence = trimmed.contains("```");
     let has_url = lower.contains("http://") || lower.contains("https://") || lower.contains("www.");
 
-    // Fail-closed privacy & diary detection (Rung 0): explicit diary/journal words
-    // (including common typo variants) plus explicit user local-only / no-cloud instructions
-    // in EN/DE/FR/ES. Avoids matching technical phrases like "private method" or "local variable".
-    let has_diary_mention = has_word_any(
-        &words,
-        &[
-            "diary",
-            "diaries",
-            "diaryy",
-            "diarry",
-            "diari",
-            "tagebuch",
-            "tagebuchs",
-            "tagebücher",
-            "dagbok",
-            "dagboek",
-            "diario",
-            "diário",
-        ],
-    ) || contains_any(
+    // Fail-closed privacy & diary detection (Rung 0):
+    // 1. Explicit diary/journal stems (including minor typo variants) in EN/DE/FR/ES/Nordic.
+    // 2. Compositional local-only / offline-only user intent (locality stem + exclusivity modifier).
+    // 3. Compositional no-cloud / no-external-egress intent (negation + cloud/external/machine egress).
+    // Avoids matching technical phrases like "private method" or "local git branch".
+    let has_diary_stem = words.iter().any(|w| {
+        matches!(
+            *w,
+            "diary" | "diaries" | "diario" | "diário" | "dagbok" | "dagboek"
+        ) || w.starts_with("diary")
+            || w.starts_with("diarr") && *w != "diarrhea" && *w != "diarrhoea"
+            || w.starts_with("tagebuch")
+            || w.starts_with("tagebüch")
+    });
+    let has_personal_journal_phrase = contains_any(
         &lower,
         &[
             "in my journal",
@@ -104,52 +99,69 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "journal intime",
             "diary tool",
             "sealed diary",
-            "keep this local",
-            "keep it local",
-            "strictly local",
-            "local only",
-            "local-only",
-            "only locally",
-            "stay local",
-            "offline only",
-            "offline-only",
-            "no cloud",
-            "not to the cloud",
-            "never send to cloud",
-            "do not send to external",
-            "don't send to external",
-            "keep this private",
-            "keep it private",
-            "strictly private",
-            "private personal",
+            "personal notes",
+            "private notes",
             "personal reflection",
             "private thoughts",
             "personal feelings",
             "confidential personal",
-            "nur lokal",
-            "streng lokal",
-            "nicht an externe",
-            "nicht in die cloud",
-            "keine cloud",
+            "keep this private",
+            "keep it private",
+            "strictly private",
+            "on-device",
+            "on device",
+            "off-cloud",
+            "outside my machine",
+            "off external",
             "privat halten",
             "persönliche gedanken",
-            "en local uniquement",
-            "uniquement en local",
-            "strictement local",
-            "garde ça en local",
-            "garde ca en local",
-            "pas dans le cloud",
-            "ne pas envoyer",
-            "réflexions intimes",
             "pensées personnelles",
-            "solo local",
-            "solo en local",
-            "estrictamente local",
-            "no enviar a la nube",
-            "sin nube",
             "pensamientos personales",
         ],
     );
+    let has_local_only_intent = words
+        .iter()
+        .any(|w| w.starts_with("local") || w.starts_with("lokal") || w.starts_with("offlin"))
+        && has_word_any(
+            &words,
+            &[
+                "only",
+                "strictly",
+                "stay",
+                "keep",
+                "nur",
+                "streng",
+                "uniquement",
+                "strictement",
+                "garde",
+                "solo",
+                "estrictamente",
+            ],
+        );
+    let has_egress_negation = has_word_any(
+        &words,
+        &[
+            "no", "not", "never", "dont", "ohne", "nicht", "keine", "kein", "pas", "sans", "sin",
+        ],
+    ) || contains_any(&lower, &["don't", "do not", "ne pas"]);
+    let has_egress_target = has_word_any(
+        &words,
+        &["cloud", "external", "extern", "externe", "externes", "nube"],
+    ) || (has_word_any(
+        &words,
+        &[
+            "send", "senden", "envoyer", "enviar", "upload", "leave", "outside",
+        ],
+    ) && has_word_any(
+        &words,
+        &[
+            "remote", "server", "servers", "serveur", "serveurs", "machine", "device", "outside",
+        ],
+    ));
+    let has_diary_mention = has_diary_stem
+        || has_personal_journal_phrase
+        || has_local_only_intent
+        || (has_egress_negation && has_egress_target);
 
     let has_stacktrace = has_word_any(
         &words,
@@ -255,6 +267,9 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
                 "python",
                 "golang",
                 "bash",
+                "shell",
+                "awk",
+                "sed",
                 "endpoint",
                 "api",
                 "parser",
@@ -526,20 +541,8 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
         && has_word_any(
             &words,
             &[
-                "write",
-                "build",
-                "create",
-                "add",
-                "generate",
-                "convert",
-                "migrate",
-                "schreib",
-                "schreibe",
-                "erstelle",
-                "écris",
-                "crée",
-                "escribe",
-                "crea",
+                "write", "build", "create", "add", "generate", "convert", "migrate", "schreib",
+                "schreibe", "erstelle", "écris", "crée", "escribe", "crea",
             ],
         ));
 
@@ -622,7 +625,10 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "brand names",
             "name ideas",
             "naming ideas",
-            "one-liner",
+            "funny one-liner",
+            "joke one-liner",
+            "make up a funny",
+            "tell me a funny",
             "tongue twister",
             "make me laugh",
         ],
@@ -805,6 +811,45 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
         ],
     );
 
+    let has_greeting_only = char_len <= 64
+        && !has_code_context
+        && !has_math
+        && !has_url
+        && !has_planning_signal
+        && !has_creative_short_signal
+        && !has_creative_long_signal
+        && !has_research_signal
+        && !imperative_tool_signal
+        && !has_rag_doc_signal
+        && (has_word_any(
+            &words,
+            &[
+                "hi", "hello", "hey", "hiya", "yo", "sup", "thanks", "thx", "ty", "bye", "goodbye",
+                "gn", "gm", "hallo", "moin", "servus", "danke", "tschüss", "bonjour", "salut",
+                "merci", "coucou", "hola", "gracias", "adiós", "ciao", "hei", "takk", "hej",
+                "tack", "olá", "obrigado", "hoi", "bedankt",
+            ],
+        ) || contains_any(
+            &lower,
+            &[
+                "thank you",
+                "good morning",
+                "good afternoon",
+                "good evening",
+                "good night",
+                "how are you",
+                "how's it going",
+                "what's up",
+                "wie geht",
+                "ça va",
+                "comment vas",
+                "cómo estás",
+                "qué tal",
+                "nice to meet",
+                "see you",
+            ],
+        ));
+
     let has_quick_fact_signal = char_len <= 180
         && !has_code_context
         && !has_math
@@ -815,6 +860,7 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
         && !has_research_signal
         && !imperative_tool_signal
         && !has_rag_doc_signal
+        && !has_greeting_only
         && (contains_any(
             &lower,
             &[
@@ -872,46 +918,6 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
                 "cuántos ",
             ],
         ) || question_count >= 1);
-
-    let has_greeting_only = char_len <= 64
-        && !has_code_context
-        && !has_math
-        && !has_url
-        && !has_planning_signal
-        && !has_creative_short_signal
-        && !has_creative_long_signal
-        && !has_research_signal
-        && !imperative_tool_signal
-        && !has_rag_doc_signal
-        && !has_quick_fact_signal
-        && (has_word_any(
-            &words,
-            &[
-                "hi", "hello", "hey", "hiya", "yo", "sup", "thanks", "thx", "ty", "bye",
-                "goodbye", "gn", "gm", "hallo", "moin", "servus", "danke", "tschüss", "bonjour",
-                "salut", "merci", "coucou", "hola", "gracias", "adiós", "ciao", "hei", "takk",
-                "hej", "tack", "olá", "obrigado", "hoi", "bedankt",
-            ],
-        ) || contains_any(
-            &lower,
-            &[
-                "thank you",
-                "good morning",
-                "good afternoon",
-                "good evening",
-                "good night",
-                "how are you",
-                "how's it going",
-                "what's up",
-                "wie geht",
-                "ça va",
-                "comment vas",
-                "cómo estás",
-                "qué tal",
-                "nice to meet",
-                "see you",
-            ],
-        ));
 
     MessageFeatures {
         char_len,
