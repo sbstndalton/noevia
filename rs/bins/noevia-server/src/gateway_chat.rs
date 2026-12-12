@@ -150,24 +150,40 @@ pub fn plan(
     if input.get("n").is_some_and(|n| n.as_u64() != Some(1)) {
         return Err(Box::new(bad("unsupported_value", "Only n=1 is supported.")));
     }
-    // A provider id is taken apart strictly and checked against what is listed. A listed one is not served yet
-    // (501); an empty, malformed or unknown one is an invalid model (400). Nothing here touches the network.
+    // Provider ids are hidden from local-only tokens (consistent with /v1/models hiding them): return 404
+    // model_not_found without parsing or touching any provider row or the network. For a full `inference`
+    // token, a listed id is not served yet (501), a syntactically valid unlisted id is 404 model_not_found,
+    // and a malformed id is 400 invalid_model. Nothing here touches the network.
     if let Some(rest) = requested.strip_prefix("provider:") {
-        let listed = crate::gateway::parse_provider_id(rest).is_some_and(|(row, model)| {
-            catalog
-                .providers
-                .iter()
-                .any(|(r, m)| r == row && m == model)
-        });
-        return Err(Box::new(if listed {
-            error(
-                StatusCode::NOT_IMPLEMENTED,
-                "server_error",
-                "provider_not_served",
-                "Provider models are not available through this endpoint yet.",
-            )
-        } else {
-            bad("invalid_model", "That model id is not valid.")
+        if !catalog.providers_allowed {
+            return Err(Box::new(error(
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                "model_not_found",
+                "No such model.",
+            )));
+        }
+        return Err(Box::new(match crate::gateway::parse_provider_id(rest) {
+            Some((row, model))
+                if catalog
+                    .providers
+                    .iter()
+                    .any(|(r, m)| r == row && m == model) =>
+            {
+                error(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "server_error",
+                    "provider_not_served",
+                    "Provider models are not available through this endpoint yet.",
+                )
+            }
+            Some(_) => error(
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                "model_not_found",
+                "No such model.",
+            ),
+            None => bad("invalid_model", "That model id is not valid."),
         }));
     }
     let pinned = requested
@@ -889,6 +905,7 @@ mod tests {
         let catalog = Catalog {
             served: vec!["qa-local-a".to_owned()],
             providers: vec![("qa-row".into(), "qa-vendor/m-1".into())],
+            providers_allowed: true,
             ..Default::default()
         };
         let m = json!([{"role":"user","content":"x"}]);
@@ -909,7 +926,7 @@ mod tests {
         // Not served: 404, whether or not the bare name exists.
         assert_eq!(go("local:qa-missing").unwrap_err().status().as_u16(), 404);
         assert_eq!(go("qa-local-a").unwrap_err().status().as_u16(), 404);
-        // A listed provider id: 501. Empty, malformed or unknown ones: 400 invalid_model.
+        // Full inference token: listed provider id -> 501, valid unlisted -> 404, malformed -> 400.
         assert_eq!(
             go("provider:qa-row/qa-vendor/m-1")
                 .unwrap_err()
@@ -917,6 +934,9 @@ mod tests {
                 .as_u16(),
             501
         );
+        for unknown in ["provider:qa-row/unknown", "provider:other/qa-vendor/m-1"] {
+            assert_eq!(go(unknown).unwrap_err().status().as_u16(), 404, "{unknown}");
+        }
         for bad in [
             "provider:",
             "provider:qa-row",
@@ -925,10 +945,34 @@ mod tests {
             "provider:qa-row/../x",
             "provider:qa-row/http://x",
             "provider:qa row/m",
-            "provider:qa-row/unknown",
-            "provider:other/qa-vendor/m-1",
         ] {
             assert_eq!(go(bad).unwrap_err().status().as_u16(), 400, "{bad}");
+        }
+        // Local-only token (providers_allowed = false): every provider:* id is hidden as 404 model_not_found.
+        let local_catalog = Catalog {
+            served: vec!["qa-local-a".to_owned()],
+            providers: Vec::new(),
+            providers_allowed: false,
+            embed: false,
+        };
+        for hidden in [
+            "provider:qa-row/qa-vendor/m-1",
+            "provider:none/none",
+            "provider:",
+            "provider:../x/y",
+        ] {
+            assert_eq!(
+                plan(
+                    &roles(),
+                    &local_catalog,
+                    &body(json!({"model": hidden, "messages": m})),
+                )
+                .unwrap_err()
+                .status()
+                .as_u16(),
+                404,
+                "{hidden}"
+            );
         }
     }
 }

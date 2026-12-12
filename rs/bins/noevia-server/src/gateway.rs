@@ -10,8 +10,9 @@
 //! The token's account is the account whose roles are listed. No request body is read or logged here.
 //!
 //! Key rules (verify_service_bearer): the header may carry the token with or without the `Bearer ` prefix
-//! (a bare `Authorization: nvs_...` works); a token whose grant was revoked is deleted, so it is the same 401
-//! as an unknown one (403 is for a good token that lacks the scope, or whose account is disabled or expired).
+//! (a bare `Authorization: nvs_...` works); missing, malformed, unknown, revoked-grant and disabled-account
+//! tokens all return the exact same 401 body and headers (403 is only for a live token that lacks the scope
+//! or is expired).
 //! `/v1/models` has no `auto` entry when the account has no role configured (an empty list).
 
 use crate::{identity, reply, App};
@@ -67,21 +68,15 @@ pub(crate) fn error(status: StatusCode, kind: &str, code: &str, message: &str) -
 
 fn denied(why: ServiceTokenDenied) -> Response<Body> {
     match why {
-        ServiceTokenDenied::Missing => error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_request_error",
-            "invalid_api_key",
-            "No API key was sent. Send the token as `Authorization: Bearer <token>`.",
-        ),
-        ServiceTokenDenied::Invalid => error(
-            StatusCode::UNAUTHORIZED,
-            "invalid_request_error",
-            "invalid_api_key",
-            "The API key is not valid.",
-        ),
-        ServiceTokenDenied::WrongScope
-        | ServiceTokenDenied::Revoked
-        | ServiceTokenDenied::Expired => error(
+        ServiceTokenDenied::Missing | ServiceTokenDenied::Invalid | ServiceTokenDenied::Revoked => {
+            error(
+                StatusCode::UNAUTHORIZED,
+                "invalid_request_error",
+                "invalid_api_key",
+                "Invalid or missing API key.",
+            )
+        }
+        ServiceTokenDenied::WrongScope | ServiceTokenDenied::Expired => error(
             StatusCode::FORBIDDEN,
             "permission_error",
             "permission_denied",
@@ -197,6 +192,8 @@ pub struct Catalog {
     pub served: Vec<String>,
     /// `(row id, model id)` of connected providers' chat models (an id is `provider:<row>/<model>`).
     pub providers: Vec<(String, String)>,
+    /// Whether the token's scope permits provider models (`Scope::Inference`, not `inference:local`).
+    pub providers_allowed: bool,
     /// An embedding model is configured and answering: the `embed` id is listed.
     pub embed: bool,
 }
@@ -212,6 +209,8 @@ pub fn public_name_ok(name: &str) -> bool {
 
 fn row_id_ok(id: &str) -> bool {
     (1..=64).contains(&id.len())
+        && id != "."
+        && !id.contains("..")
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -243,13 +242,11 @@ pub async fn catalog(app: &Arc<App>, info: &ServiceTokenInfo) -> Catalog {
         .collect();
     out.served.sort();
     out.served.dedup();
+    out.providers_allowed = info.scopes.contains(&Scope::Inference);
     #[cfg(feature = "rust-storage-reads")]
-    if info.scopes.contains(&Scope::Inference) && app.config.ai_providers {
+    if out.providers_allowed && app.config.ai_providers {
         out.providers = cached_provider_models(app, data, &info.user_id).await;
     }
-    // A build without the provider store has no provider models to list.
-    #[cfg(not(feature = "rust-storage-reads"))]
-    let _ = info;
     out
 }
 
@@ -638,6 +635,35 @@ pub async fn serve(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn denied_401_cases_share_identical_body_and_headers() {
+        let collect = |why: ServiceTokenDenied| async move {
+            let res = denied(why);
+            let status = res.status();
+            let mut headers: Vec<(String, Vec<u8>)> = res
+                .headers()
+                .iter()
+                .map(|(k, v)| (k.as_str().to_owned(), v.as_bytes().to_vec()))
+                .collect();
+            headers.sort();
+            let body = axum::body::to_bytes(res.into_body(), 4096)
+                .await
+                .unwrap()
+                .to_vec();
+            (status, headers, body)
+        };
+        let missing = collect(ServiceTokenDenied::Missing).await;
+        let invalid = collect(ServiceTokenDenied::Invalid).await;
+        let revoked = collect(ServiceTokenDenied::Revoked).await;
+        assert_eq!(missing.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(invalid, missing);
+        assert_eq!(revoked, missing);
+        let parsed: serde_json::Value = serde_json::from_slice(&missing.2).unwrap();
+        assert_eq!(parsed["error"]["code"], "invalid_api_key");
+        assert_eq!(parsed["error"]["type"], "invalid_request_error");
+        assert!(parsed["error"]["message"].is_string());
+    }
+
     #[test]
     fn the_switch_is_strict() {
         assert_eq!(parse_switch(None), Ok(false));
@@ -734,6 +760,7 @@ mod tests {
         let catalog = Catalog {
             served: vec!["qa-local-a".into(), "qa-local-b".into()],
             providers: vec![("qa-row".into(), "qa-vendor/model-1".into())],
+            providers_allowed: true,
             embed: false,
         };
         let body = models_body(&roles(&[("fast", "qa-local-a")]), &catalog);
@@ -781,7 +808,7 @@ mod tests {
             assert!(!provider_model_ok(bad), "{bad:?}");
         }
         assert_eq!(parse_provider_id("r1/vendor/m"), Some(("r1", "vendor/m")));
-        for bad in ["", "r1", "r1/", "/m", "r 1/m", "r1/../m"] {
+        for bad in ["", "r1", "r1/", "/m", "r 1/m", "r1/../m", "../m", "./m"] {
             assert_eq!(parse_provider_id(bad), None, "{bad:?}");
         }
     }

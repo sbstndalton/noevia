@@ -188,6 +188,20 @@ fn busy() -> Response<Body> {
     res
 }
 
+/// Whether an embedding target shares the chat inference gate's origin (and therefore needs an
+/// agent-lane gate lease before calling upstream). A target with its own `base_url` on a distinct
+/// origin runs on a dedicated embedding service that is not behind the chat gate (asking the chat
+/// gate to lease its model id fails with 404 `model_not_found`).
+pub(crate) fn shares_gate(embed_base_url: Option<&str>, gate_base: &str) -> bool {
+    let Some(embed) = embed_base_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let (Ok(e), Ok(g)) = (reqwest::Url::parse(embed), reqwest::Url::parse(gate_base)) else {
+        return true;
+    };
+    e.origin() == g.origin()
+}
+
 /// Answers one embeddings request for `account`.
 pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> {
     let started = Instant::now();
@@ -195,40 +209,52 @@ pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> 
         Ok(p) => p,
         Err(refusal) => return *refusal,
     };
-    let Some(model) = crate::chat_framing_suggest_native::embedding_model(app).await else {
+    let Some(target) = crate::chat_framing_suggest_native::embedding_target(app).await else {
         log_counts(503, plan.texts.len(), started);
         return busy();
     };
-    // Like chat, an embedding asks the inference gate for its place on the AGENT lane (own secret, own ticket), so it
-    // waits behind the owner's work and yields to it; without the lane's secret it does not go out at all.
-    let Some(gate) = app
-        .config
-        .maint
-        .gate
-        .clone()
-        .filter(|g| g.has_agent_token())
-    else {
-        log_counts(503, plan.texts.len(), started);
-        return crate::gateway_chat::not_configured();
+    // When the active embedding target runs on the shared inference engine (no dedicated `baseUrl`,
+    // or the same origin as the gate), ask the inference gate for a place on the AGENT lane (own
+    // secret, own ticket) so it yields to foreground user chat. When it points to a dedicated
+    // embedding service on a distinct origin, call that service directly without leasing from the
+    // chat gate (which does not serve the embedding model).
+    let lease_gate = match app.config.maint.gate.clone() {
+        Some(gate) if shares_gate(target.base_url.as_deref(), gate.base()) => {
+            if !gate.has_agent_token() {
+                log_counts(503, plan.texts.len(), started);
+                return crate::gateway_chat::not_configured();
+            }
+            Some(gate)
+        }
+        None if target.base_url.as_deref().is_none_or(str::is_empty) => {
+            log_counts(503, plan.texts.len(), started);
+            return crate::gateway_chat::not_configured();
+        }
+        _ => None,
     };
     let Some(_slot) = crate::gateway_chat::acquire_slot(app, account) else {
         return crate::gateway_chat::too_many_streams();
     };
     let items = plan.texts.len();
     let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
-    let queued = crate::inference_queue::Queued {
-        lane: crate::inference_queue::Lane::Agent,
-        ticket: crate::inference_queue::new_ticket(),
-    };
     let work = async {
-        // `Ok(None)`: no gate answers at the engine address, so the work runs without a lease.
-        let lease = crate::inference_queue::QUEUED
-            .scope(queued, gate.lease(&model))
-            .await
-            .ok()?;
+        let lease = if let Some(gate) = lease_gate {
+            let queued = crate::inference_queue::Queued {
+                lane: crate::inference_queue::Lane::Agent,
+                ticket: crate::inference_queue::new_ticket(),
+            };
+            // `Ok(None)`: no gate answers at the engine address, so the work runs without a lease.
+            crate::inference_queue::QUEUED
+                .scope(queued, gate.lease(&target.model))
+                .await
+                .ok()?
+        } else {
+            None
+        };
         let texts: Vec<(Kind, String)> =
             plan.texts.iter().map(|t| (plan.kind, t.clone())).collect();
-        let vectors = crate::chat_framing_suggest_native::embed_texts(app, texts).await;
+        let vectors =
+            crate::chat_framing_suggest_native::embed_texts_for(app, &target, texts).await;
         drop(lease);
         vectors
     };
@@ -323,5 +349,31 @@ mod tests {
         assert!(body(&b64, &[vec![1.0], vec![1.0, 2.0]]).is_none());
         assert!(body(&b64, &[vec![], vec![1.0]]).is_none());
         assert!(body(&b64, &[vec![f32::NAN], vec![1.0]]).is_none());
+    }
+
+    #[test]
+    fn shares_gate_matches_shared_engine_and_skips_dedicated_embed_service() {
+        assert!(shares_gate(None, "http://127.0.0.1:8080"));
+        assert!(shares_gate(Some(""), "http://127.0.0.1:8080"));
+        assert!(shares_gate(
+            Some("http://127.0.0.1:8080/v1"),
+            "http://127.0.0.1:8080"
+        ));
+        assert!(shares_gate(
+            Some("http://127.0.0.1:8080/v1/"),
+            "http://127.0.0.1:8080/v1"
+        ));
+        assert!(!shares_gate(
+            Some("http://127.0.0.1:18080/v1"),
+            "http://127.0.0.1:8080"
+        ));
+        assert!(!shares_gate(
+            Some("http://embed-service:8080/v1"),
+            "http://chat-gate:8080"
+        ));
+        assert!(!shares_gate(
+            Some("https://127.0.0.1:8080/v1"),
+            "http://127.0.0.1:8080"
+        ));
     }
 }

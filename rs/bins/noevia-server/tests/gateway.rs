@@ -478,19 +478,19 @@ async fn stub_engine(
                     head.starts_with("get /models") || head.starts_with("get /v1/models");
                 log.lock().unwrap().reqs.push((head, body));
                 if is_lease {
-                    let line = if mode == "lease503" {
-                        "503 Service Unavailable"
-                    } else {
-                        "404 Not Found"
-                    };
-                    let _ = s
-                        .write_all(
-                            format!(
-                                "HTTP/1.1 {line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            )
-                            .as_bytes(),
+                    let resp = if mode == "lease503" {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                    } else if mode == "lease_model_not_found" {
+                        let b = r#"{"error":{"type":"gate_error","code":"model_not_found","message":"No such model.","retryable":false}}"#;
+                        format!(
+                            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
                         )
-                        .await;
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    };
+                    let _ = s.write_all(resp.as_bytes()).await;
                     let _ = s.shutdown().await;
                     return;
                 }
@@ -1108,7 +1108,7 @@ async fn a_local_only_token_uses_the_gateway_and_a_local_id_pins_the_model() {
     )
     .await;
     assert!(
-        is_openai_error(&r, 400, "invalid_model"),
+        is_openai_error(&r, 404, "model_not_found"),
         "{} {}",
         r.status,
         r.body
@@ -1230,7 +1230,11 @@ async fn provider_ids_and_the_models_list_make_no_outbound_call() {
     let r = status(addr, "GET", "/v1/models", &token, "").await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(!r.body.contains(&trap_addr.to_string()), "{}", r.body);
-    for id in ["provider:qa-row/some-model", "provider:", "provider:../x/y"] {
+    for (id, want) in [
+        ("provider:qa-row/some-model", 404),
+        ("provider:", 400),
+        ("provider:../x/y", 400),
+    ] {
         let r = status(
             addr,
             "POST",
@@ -1239,12 +1243,7 @@ async fn provider_ids_and_the_models_list_make_no_outbound_call() {
             &ask(id, false),
         )
         .await;
-        assert!(
-            r.status == 400 || r.status == 501,
-            "{id}: {} {}",
-            r.status,
-            r.body
-        );
+        assert_eq!(r.status, want, "{id}: {} {}", r.status, r.body);
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
@@ -1268,10 +1267,11 @@ fn write_embedding_config(dir: &Path, base: SocketAddr) {
 async fn embeddings_answer_in_the_openai_shape_and_name_only_embed() {
     let dir = tempfile::tempdir().unwrap();
     let _db = seed(dir.path());
-    let (chat_engine, chat_seen) = stub_engine("json", 0).await;
-    let (embed_engine, seen) = stub_engine("embed", 0).await;
-    write_embedding_config(dir.path(), embed_engine);
-    let (addr, _stop, token) = chat_app(dir.path(), chat_engine, &[]).await;
+    // Shared engine (same origin as gate): embedding acquires an agent-lane gate lease first.
+    let (shared_engine, seen) = stub_engine("embed", 0).await;
+    let chat_seen = seen.clone();
+    write_embedding_config(dir.path(), shared_engine);
+    let (addr, _stop, token) = chat_app(dir.path(), shared_engine, &[]).await;
     let list = status(addr, "GET", "/v1/models", &token, "").await;
     assert!(
         list.body.contains(r#""id":"embed""#) && list.body.contains("embeddings"),
@@ -1377,9 +1377,9 @@ async fn without_an_embedding_model_embed_is_not_listed_and_the_call_is_a_busy_5
 async fn a_gate_that_refuses_the_place_is_a_busy_503_and_the_engine_is_never_asked() {
     let dir = tempfile::tempdir().unwrap();
     let _db = seed(dir.path());
-    let (gate, _g) = stub_engine("lease503", 0).await;
-    let (embed_engine, seen) = stub_engine("embed", 0).await;
-    write_embedding_config(dir.path(), embed_engine);
+    // Shared engine behind a refusing gate: 503 embedding_unavailable and /v1/embeddings is never called.
+    let (gate, seen) = stub_engine("lease503", 0).await;
+    write_embedding_config(dir.path(), gate);
     let (addr, _stop, token) = chat_app(dir.path(), gate, &[]).await;
     let b = json!({"model": "embed", "input": "x"}).to_string();
     let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
@@ -1390,7 +1390,15 @@ async fn a_gate_that_refuses_the_place_is_a_busy_503_and_the_engine_is_never_ask
         r.body
     );
     assert!(r.header("retry-after").is_some());
-    assert!(seen.lock().unwrap().reqs.is_empty());
+    assert!(
+        seen.lock()
+            .unwrap()
+            .reqs
+            .iter()
+            .all(|(h, _)| !h.starts_with("post /v1/embeddings")),
+        "refused gate lease must never call /v1/embeddings: {:?}",
+        seen.lock().unwrap().reqs
+    );
 }
 
 #[tokio::test]
@@ -1410,4 +1418,303 @@ async fn a_batch_with_mixed_vector_lengths_is_refused_whole() {
         r.body
     );
     assert!(!r.body.contains("embedding\":"), "{}", r.body);
+}
+
+fn stable_headers(r: &Reply) -> Vec<String> {
+    r.head
+        .lines()
+        .filter(|l| !l.to_ascii_lowercase().starts_with("date:"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn missing_garbage_unknown_and_revoked_tokens_return_identical_401() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (addr, _stop) = start_with(dir.path(), true, &[("NOEVIA_GATEWAY", "1")]).await;
+    // Issue a real token, prove it works, then revoke it via the admin route.
+    let issued = issue(addr, "gw-rev", &["inference"]).await;
+    let revoked_tok = token_of(&issued);
+    let id = issued["id"].as_str().unwrap();
+    assert_eq!(
+        status(addr, "GET", "/v1/models", &revoked_tok, "")
+            .await
+            .status,
+        200
+    );
+    let del = send(
+        addr,
+        "DELETE",
+        &format!("/api/admin/service-tokens/{id}"),
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert!(
+        del.status == 200 || del.status == 204,
+        "{} {}",
+        del.status,
+        del.body
+    );
+
+    let missing = send(addr, "GET", "/v1/models", &[], "").await;
+    let empty_bearer = send(
+        addr,
+        "GET",
+        "/v1/models",
+        &["Authorization: Bearer ".into()],
+        "",
+    )
+    .await;
+    let garbage = status(addr, "GET", "/v1/models", "not-a-service-token", "").await;
+    let bad_space = status(addr, "GET", "/v1/models", "nvs_bad space", "").await;
+    let unknown = status(
+        addr,
+        "GET",
+        "/v1/models",
+        &format!("nvs_{}", "x".repeat(40)),
+        "",
+    )
+    .await;
+    let revoked = status(addr, "GET", "/v1/models", &revoked_tok, "").await;
+    // Also a token belonging to a disabled account (ServiceTokenDenied::Revoked).
+    let disabled_user_tok = {
+        let tok = format!("nvs_{}", "d".repeat(40));
+        let n = now();
+        _db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at,disabled_at) VALUES('dddddddd-4444-4ddd-8ddd-dddddddddddd','disabled','disabled','Disabled','member','x','dddddddd-4444-4ddd-8ddd-dddddddddddd',1,1,?1)",
+            [n],
+        ).unwrap();
+        _db.execute(
+            "INSERT INTO device_grants VALUES('qa-disabled-grant','dddddddd-4444-4ddd-8ddd-dddddddddddd','service:dis:inference',1,?1,?2,'ip','ua')",
+            (n, n + DAY),
+        ).unwrap();
+        _db.execute(
+            "INSERT INTO device_tokens VALUES(?1,'qa-disabled-grant','access',?2,?3,NULL,NULL)",
+            (hex(&tok), n, n + DAY),
+        )
+        .unwrap();
+        tok
+    };
+    let disabled_acct = status(addr, "GET", "/v1/models", &disabled_user_tok, "").await;
+    let cookie_only = send(addr, "GET", "/v1/models", &cookie(addr, COOKIE_ADMIN), "").await;
+
+    assert!(
+        is_openai_error(&missing, 401, "invalid_api_key"),
+        "{} {}",
+        missing.status,
+        missing.body
+    );
+    let expected_headers = stable_headers(&missing);
+    for (label, r) in [
+        ("empty_bearer", empty_bearer),
+        ("garbage", garbage),
+        ("bad_space", bad_space),
+        ("unknown", unknown),
+        ("revoked", revoked),
+        ("disabled_acct", disabled_acct),
+        ("cookie_only", cookie_only),
+    ] {
+        assert_eq!(r.status, 401, "{label}: {}", r.body);
+        assert_eq!(
+            r.body.as_bytes(),
+            missing.body.as_bytes(),
+            "{label} body differed from missing: got={} want={}",
+            r.body,
+            missing.body
+        );
+        assert_eq!(
+            stable_headers(&r),
+            expected_headers,
+            "{label} headers differed from missing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn local_only_token_hides_provider_ids_with_404_and_makes_no_outbound_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Both a provider trap and a chat-engine trap fail the test if ANY outbound connection lands.
+    let provider_trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider_addr = provider_trap.local_addr().unwrap();
+    let (fail_tx, mut fail_rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+    let tx1 = fail_tx.clone();
+    tokio::spawn(async move {
+        while provider_trap.accept().await.is_ok() {
+            let _ = tx1.send("unexpected outbound connection to provider mock");
+        }
+    });
+    let engine_trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_addr = engine_trap.local_addr().unwrap();
+    let tx2 = fail_tx.clone();
+    tokio::spawn(async move {
+        while engine_trap.accept().await.is_ok() {
+            let _ = tx2.send("unexpected outbound connection to chat engine mock");
+        }
+    });
+    std::fs::write(
+        dir.path().join("shared-providers.json"),
+        json!([{
+            "id": "qa-row",
+            "label": "QA",
+            "kind": "openai",
+            "baseUrl": format!("http://{provider_addr}/v1"),
+            "enabled": true,
+            "shared": true
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let (addr, _stop, _full) = chat_app(
+        dir.path(),
+        engine_addr,
+        &[("NOEVIA_FEATURE_AI_PROVIDERS", "1")],
+    )
+    .await;
+    let local_tok = token_of(&issue(addr, "gw-local-only", &["inference:local"]).await);
+
+    // /v1/models hides all provider ids for inference:local.
+    let list = status(addr, "GET", "/v1/models", &local_tok, "").await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(!list.body.contains("provider:"), "{}", list.body);
+    assert!(
+        !list.body.contains(&provider_addr.to_string()),
+        "{}",
+        list.body
+    );
+
+    // Reference unknown model 404.
+    let unknown = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &local_tok,
+        &ask("no-such-model", false),
+    )
+    .await;
+    assert!(
+        is_openai_error(&unknown, 404, "model_not_found"),
+        "{}",
+        unknown.body
+    );
+
+    // Every provider:* request returns 404 model_not_found (consistent with /v1/models hiding them).
+    for id in [
+        "provider:none/none",
+        "provider:qa-row/qa-model",
+        "provider:",
+        "provider:../x/y",
+    ] {
+        let r = status(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            &local_tok,
+            &ask(id, false),
+        )
+        .await;
+        assert!(
+            is_openai_error(&r, 404, "model_not_found"),
+            "{id}: got status={} body={}",
+            r.status,
+            r.body
+        );
+        assert_eq!(
+            r.body.as_bytes(),
+            unknown.body.as_bytes(),
+            "{id}: body differed from unknown model"
+        );
+    }
+    let get_one = status(
+        addr,
+        "GET",
+        "/v1/models/provider:qa-row/qa-model",
+        &local_tok,
+        "",
+    )
+    .await;
+    assert!(
+        is_openai_error(&get_one, 404, "model_not_found"),
+        "{}",
+        get_one.body
+    );
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    if let Ok(reason) = fail_rx.try_recv() {
+        panic!("{reason}");
+    }
+}
+
+#[tokio::test]
+async fn embeddings_resolve_active_model_from_config_on_dedicated_embed_service_without_chat_gate_lease(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Chat gate refuses unknown (non-chat) models with real gate_error 404 model_not_found.
+    let (chat_gate, chat_seen) = stub_engine("lease_model_not_found", 0).await;
+    let (embed_service, embed_seen) = stub_engine("embed", 0).await;
+    std::fs::write(
+        dir.path().join("embedding-config.json"),
+        json!({
+            "version": 1,
+            "active": {
+                "model": "qa-configured-embed-v1",
+                "profile": "embeddinggemma-2",
+                "baseUrl": format!("http://{embed_service}/v1")
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (addr, _stop, token) = chat_app(dir.path(), chat_gate, &[]).await;
+
+    let list = status(addr, "GET", "/v1/models", &token, "").await;
+    assert!(list.body.contains(r#""id":"embed""#), "{}", list.body);
+
+    let b = json!({"model": "embed", "input": ["canary one", "canary two"]}).to_string();
+    let r = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["model"], "embed");
+    assert_eq!(v["data"].as_array().unwrap().len(), 2);
+    assert!(v["usage"]["total_tokens"].as_u64().unwrap_or(0) > 0);
+    assert!(!r.body.contains("qa-configured-embed-v1"), "{}", r.body);
+    // Dedicated embed service received the config-resolved model id; chat gate was never asked for a lease.
+    let sent: Value =
+        serde_json::from_str(&embed_seen.lock().unwrap().reqs.last().unwrap().1).unwrap();
+    assert_eq!(sent["model"], "qa-configured-embed-v1");
+    assert_eq!(sent["input"][0], "title: none | text: canary one");
+    assert!(
+        chat_seen
+            .lock()
+            .unwrap()
+            .reqs
+            .iter()
+            .all(|(h, _)| !h.starts_with("post /gate/v1/leases")),
+        "dedicated embed service must not request a chat-gate lease: {:?}",
+        chat_seen.lock().unwrap().reqs
+    );
+
+    // Changing embedding-config.json resolves the new active model dynamically (no hard-coded names).
+    std::fs::write(
+        dir.path().join("embedding-config.json"),
+        json!({
+            "version": 1,
+            "active": {
+                "model": "qa-configured-embed-v2",
+                "profile": "nomic-v1",
+                "baseUrl": format!("http://{embed_service}/v1")
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let r2 = status(addr, "POST", "/v1/embeddings", &token, &b).await;
+    assert_eq!(r2.status, 200, "{}", r2.body);
+    let sent2: Value =
+        serde_json::from_str(&embed_seen.lock().unwrap().reqs.last().unwrap().1).unwrap();
+    assert_eq!(sent2["model"], "qa-configured-embed-v2");
+    assert_eq!(sent2["input"][0], "canary one");
 }
