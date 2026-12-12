@@ -994,6 +994,7 @@ pub async fn run(
                     inner.sched.switching()
                         || inner.sched.waiting() > 0
                         || inner.sched.router_down()
+                        || inner.sched.owner_activity_unknown()
                 };
                 let wait = if busy {
                     gate.cfg.listing_busy_interval

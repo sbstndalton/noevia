@@ -643,6 +643,7 @@ impl Scheduler {
         }
         self.owner_activity_unknown()
             || self.user_active()
+            || self.user_waiting() > 0
             || self.owner_hold.as_ref().is_some_and(|h| now < h.until)
     }
 
@@ -655,7 +656,7 @@ impl Scheduler {
             .owner_hold
             .as_ref()
             .map_or(0, |h| h.until.saturating_sub(now));
-        if self.owner_activity_unknown() || self.user_active() {
+        if self.owner_activity_unknown() || self.user_active() || self.user_waiting() > 0 {
             timed.max(self.cfg.owner_hold_ms)
         } else {
             timed
@@ -751,14 +752,48 @@ impl Scheduler {
 
     /// Indices into the queue, in the order the groups are served: by the group's best waiter (best
     /// class, then the oldest arrival among those), so no model is served ahead of an older request of
-    /// the same class only because of where its group sits in the queue.
+    /// the same class only because of where its group sits in the queue. During an active owner hold,
+    /// groups with `user` waiters rank ahead of non-user groups and by their `user` waiters alone, so
+    /// aged background waiters cannot reorder user groups.
     fn group_order(&self, now: u64) -> Vec<usize> {
+        let hold = self.owner_hold_active(now);
+        let fallback = (std::cmp::Reverse(Priority::Background), u64::MAX, 0);
         let mut order: Vec<usize> = (0..self.queue.len()).collect();
         order.sort_by_key(|i| {
-            self.queue
-                .get(*i)
-                .and_then(|g| g.waiters.iter().map(|k| self.waiter_key(*k, now)).min())
-                .unwrap_or((std::cmp::Reverse(Priority::Background), u64::MAX, 0))
+            let Some(group) = self.queue.get(*i) else {
+                return (1u8, fallback);
+            };
+            if hold {
+                if let Some(user_key) = group
+                    .waiters
+                    .iter()
+                    .filter(|k| {
+                        self.waiters
+                            .get(k)
+                            .is_some_and(|w| w.class == Priority::User)
+                    })
+                    .map(|k| self.waiter_key(*k, now))
+                    .min()
+                {
+                    return (0u8, user_key);
+                }
+                let other_key = group
+                    .waiters
+                    .iter()
+                    .map(|k| self.waiter_key(*k, now))
+                    .min()
+                    .unwrap_or(fallback);
+                return (1u8, other_key);
+            }
+            (
+                0u8,
+                group
+                    .waiters
+                    .iter()
+                    .map(|k| self.waiter_key(*k, now))
+                    .min()
+                    .unwrap_or(fallback),
+            )
         });
         order
     }
@@ -1011,7 +1046,7 @@ impl Scheduler {
             let class = held.class.max(meta.class);
             held.active += 1;
             held.last = now;
-            return self.admit_request(now, model, Some(key), class, ticket);
+            return self.admit_request(now, model, Some(key), class, ticket, false);
         }
         if self.router_down() {
             return self.refuse(Refusal::EngineUnavailable);
@@ -1033,7 +1068,7 @@ impl Scheduler {
         if self.exempt(model) {
             return match kind {
                 WaitKind::Request => {
-                    self.admit_request(now, model, None, meta.class, ticket.clone())
+                    self.admit_request(now, model, None, meta.class, ticket.clone(), false)
                 }
                 WaitKind::Lease => self.admit_lease(now, model, meta.class, ticket.clone()),
             };
@@ -1052,7 +1087,7 @@ impl Scheduler {
             self.holder = Some(model.to_owned());
             return match kind {
                 WaitKind::Request => {
-                    self.admit_request(now, model, None, meta.class, ticket.clone())
+                    self.admit_request(now, model, None, meta.class, ticket.clone(), false)
                 }
                 WaitKind::Lease => self.admit_lease(now, model, meta.class, ticket.clone()),
             };
@@ -1203,13 +1238,7 @@ impl Scheduler {
             self.touch_hold(now);
         }
         let ticket = self.claimable(meta.ticket.as_deref(), None);
-        match self.admit_request(now, &id, None, meta.class, ticket) {
-            Arrival::Admitted(Admission::Request(mut ticket)) => {
-                ticket.read_only = true;
-                Arrival::Admitted(Admission::Request(ticket))
-            }
-            other => other,
-        }
+        self.admit_request(now, &id, None, meta.class, ticket, true)
     }
 
     fn has_user_waiter(&self, group: &Group) -> bool {
@@ -1283,13 +1312,14 @@ impl Scheduler {
         lease: Option<LeaseKey>,
         class: Priority,
         claimed: Option<String>,
+        read_only: bool,
     ) -> Arrival {
         self.touch(model);
         if let Some(ticket) = &claimed {
             self.generation_tickets.insert(ticket.clone());
         }
         *self.in_flight.entry(model.to_owned()).or_insert(0) += 1;
-        if class == Priority::User {
+        if class == Priority::User && !read_only {
             *self.user_in_flight.entry(model.to_owned()).or_insert(0) += 1;
             self.refresh_owner_hold(now, model);
         }
@@ -1300,7 +1330,7 @@ impl Scheduler {
         Arrival::Admitted(Admission::Request(Ticket {
             model: model.to_owned(),
             lease,
-            read_only: false,
+            read_only,
             claimed,
             class,
         }))
@@ -1373,14 +1403,14 @@ impl Scheduler {
                 return;
             }
         }
-        if ticket.class == Priority::User {
+        if ticket.class == Priority::User && !ticket.read_only {
             if let Some(count) = self.user_in_flight.get_mut(&ticket.model) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
                     self.user_in_flight.remove(&ticket.model);
                 }
             }
-            if !ticket.read_only && !self.exempt(&ticket.model) {
+            if !self.exempt(&ticket.model) {
                 self.refresh_owner_hold(now, &ticket.model);
             }
         }
@@ -1752,11 +1782,7 @@ impl Scheduler {
             self.reject_count(Refusal::EngineBusy);
             return Err(Refusal::EngineBusy);
         }
-        let owner_held_here = self.cfg.owner_hold_ms > 0
-            && self
-                .owner_hold
-                .as_ref()
-                .is_some_and(|h| h.model == model && now < h.until);
+        let owner_held_here = !self.exempt(model) && self.owner_hold_active(now);
         if !force && (self.active(model) || (!by_hold && owner_held_here)) {
             self.counters.unloads_refused += 1;
             self.reject_count(Refusal::ModelInUse);
@@ -1820,7 +1846,9 @@ impl Scheduler {
             self.reject_count(Refusal::EngineUnavailable);
             return Err(Refusal::EngineUnavailable);
         }
-        let busy = !self.in_flight.is_empty() || !self.leases.is_empty();
+        let busy = !self.in_flight.is_empty()
+            || !self.leases.is_empty()
+            || (!by_hold && self.owner_hold_active(now));
         if self.switching() || (busy && !force) {
             self.reject_count(Refusal::EngineBusy);
             return Err(Refusal::EngineBusy);
@@ -2145,7 +2173,6 @@ impl Scheduler {
     }
 
     fn advance_front(&mut self, now: u64) {
-        let hold = self.owner_hold_active(now);
         let Some(index) = self.next_eligible_group(now) else {
             return;
         };
@@ -2161,10 +2188,6 @@ impl Scheduler {
                     || now < self.switch_backoff_until
                 {
                     return;
-                }
-                if hold {
-                    // The owner themselves requested another model; release the old model's hold.
-                    self.owner_hold = None;
                 }
                 self.counters.switches += 1;
                 self.switch_epoch = self.epoch;

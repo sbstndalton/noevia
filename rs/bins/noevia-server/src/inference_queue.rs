@@ -355,11 +355,8 @@ pub fn with_local_counts(mut body: Value, local: LocalCounts) -> Value {
     body
 }
 
-/// The body of `GET /api/inference/queue`: the gate's global counts, or all zeros when the gate
-/// cannot be reached or did not answer as expected. Exactly these eight fields, whatever the gate
-/// adds.
-pub fn global_body(answer: Option<&Value>, now_ms: u64) -> Value {
-    let zeros = json!({
+fn empty_global_body(now_ms: u64) -> Value {
+    json!({
         "waiting": 0,
         "userWaiting": 0,
         "running": 0,
@@ -368,27 +365,49 @@ pub fn global_body(answer: Option<&Value>, now_ms: u64) -> Value {
         "ownerHold": false,
         "ownerHoldRemainingS": 0,
         "updatedAt": now_ms,
-    });
-    let Some(a) = answer else {
-        return zeros;
-    };
+    })
+}
+
+fn parse_global_body(answer: &Value, now_ms: u64) -> Option<Value> {
     let (Some(waiting), Some(running), Some(swapping)) = (
-        a.get("waiting").and_then(Value::as_u64),
-        a.get("running").and_then(Value::as_u64),
-        a.get("swapping").and_then(Value::as_bool),
+        answer.get("waiting").and_then(Value::as_u64),
+        answer.get("running").and_then(Value::as_u64),
+        answer.get("swapping").and_then(Value::as_bool),
     ) else {
-        return zeros;
+        return None;
     };
-    json!({
+    let owner_hold = match answer.get("ownerHold") {
+        Some(value) => value.as_bool()?,
+        None => false,
+    };
+    Some(json!({
         "waiting": waiting,
-        "userWaiting": a.get("userWaiting").and_then(Value::as_u64).unwrap_or(0),
+        "userWaiting": answer.get("userWaiting").and_then(Value::as_u64).unwrap_or(0),
         "running": running,
         "swapping": swapping,
-        "etaS": a.get("etaS").and_then(Value::as_u64),
-        "ownerHold": a.get("ownerHold").and_then(Value::as_bool).unwrap_or(false),
-        "ownerHoldRemainingS": a.get("ownerHoldRemainingS").and_then(Value::as_u64).unwrap_or(0),
-        "updatedAt": a.get("updatedAt").and_then(Value::as_u64).unwrap_or(now_ms),
-    })
+        "etaS": answer.get("etaS").and_then(Value::as_u64),
+        "ownerHold": owner_hold,
+        "ownerHoldRemainingS": answer.get("ownerHoldRemainingS").and_then(Value::as_u64).unwrap_or(0),
+        "updatedAt": answer.get("updatedAt").and_then(Value::as_u64).unwrap_or(now_ms),
+    }))
+}
+
+/// The body of `GET /api/inference/queue`: the gate's global counts, or all zeros when the gate
+/// cannot be reached or did not answer as expected. Exactly these eight fields, whatever the gate
+/// adds.
+pub fn global_body(answer: Option<&Value>, now_ms: u64) -> Value {
+    answer
+        .and_then(|a| parse_global_body(a, now_ms))
+        .unwrap_or_else(|| empty_global_body(now_ms))
+}
+
+/// Builds the global queue body for a request, failing closed (`ownerHold: true`) when a gate is
+/// configured and either did not answer or answered with a malformed payload.
+pub fn global_body_for_gate(answer: Option<&Value>, now_ms: u64, gate_configured: bool) -> Value {
+    let parsed = answer.and_then(|a| parse_global_body(a, now_ms));
+    let gate_answered = parsed.is_some();
+    let body = parsed.unwrap_or_else(|| empty_global_body(now_ms));
+    fail_closed_owner_hold(body, gate_configured, gate_answered)
 }
 
 /// Marks `ownerHold: true` when an inference gate is configured but did not answer (fail-closed:
@@ -414,17 +433,13 @@ pub async fn serve(app: &std::sync::Arc<crate::App>) -> axum::http::Response<axu
         Some(gate) => gate.queue_global().await,
         None => None,
     };
-    let gate_answered = answer.is_some();
-    let body = fail_closed_owner_hold(
-        with_local_counts(
-            global_body(
-                answer.as_ref(),
-                u64::try_from(crate::identity::now_ms()).unwrap_or(0),
-            ),
-            app.inference_queue.counts(),
+    let body = with_local_counts(
+        global_body_for_gate(
+            answer.as_ref(),
+            u64::try_from(crate::identity::now_ms()).unwrap_or(0),
+            gate_configured,
         ),
-        gate_configured,
-        gate_answered,
+        app.inference_queue.counts(),
     );
     crate::reply::json(axum::http::StatusCode::OK, &body, true)
 }
@@ -740,5 +755,41 @@ mod tests {
             zeros
         );
         assert_eq!(global_body(Some(&json!("text")), 7), zeros);
+    }
+
+    #[test]
+    fn configured_gate_malformed_200_body_fails_closed_with_owner_hold() {
+        for malformed in [
+            None,
+            Some(json!({"error": "x"})),
+            Some(json!({"waiting": -1, "running": 0, "swapping": false})),
+            Some(json!({"waiting": 0, "running": 0})),
+            Some(json!({"waiting": 0, "running": 0, "swapping": false, "ownerHold": "yes"})),
+            Some(json!("text")),
+            Some(json!([])),
+        ] {
+            let body = global_body_for_gate(malformed.as_ref(), 7, true);
+            assert_eq!(body["ownerHold"], true, "malformed={malformed:?} -> {body}");
+            assert_eq!(body["waiting"], 0);
+            assert_eq!(body["running"], 0);
+
+            // When no gate is configured, do not fail closed.
+            let unconfigured = global_body_for_gate(malformed.as_ref(), 7, false);
+            assert_eq!(unconfigured["ownerHold"], false);
+        }
+
+        // A valid gate response with ownerHold: false stays false.
+        let valid_false =
+            json!({"waiting": 0, "running": 0, "swapping": false, "ownerHold": false});
+        assert_eq!(
+            global_body_for_gate(Some(&valid_false), 7, true)["ownerHold"],
+            false
+        );
+
+        // A valid gate response with ownerHold: true stays true.
+        let valid_true = json!({"waiting": 0, "running": 1, "swapping": false, "ownerHold": true, "ownerHoldRemainingS": 42});
+        let body_true = global_body_for_gate(Some(&valid_true), 7, true);
+        assert_eq!(body_true["ownerHold"], true);
+        assert_eq!(body_true["ownerHoldRemainingS"], 42);
     }
 }
