@@ -379,6 +379,7 @@ test('run-trial.sh defaults to bwrap and refuses when missing unless --unsandbox
       '--worktree-root', wtRoot,
       '--shim-port', String(port3),
       '--unsandboxed-i-know',
+      '--no-owner-check',
       '--skip-window-check',
     ], { env: { PATH: binNoBwrap, HOME: root } });
     assert.equal(resOverride.code, 0, resOverride.stderr);
@@ -492,6 +493,7 @@ test('run-trial.sh pre-flight refuses when queue running > 0 or waiting > 0', as
       '--worktree-root', wtRoot,
       '--shim-port', String(port),
       '--skip-window-check',
+      '--no-owner-check',
     ], { env: { PATH: binDir, HOME: root } });
   };
 
@@ -560,6 +562,196 @@ test('driver runTest passes minimal env (PATH, HOME=stateDir) without runner sec
   } finally {
     if (prevSecret === undefined) delete process.env.LB_RUNNER_SECRET_CANARY;
     else process.env.LB_RUNNER_SECRET_CANARY = prevSecret;
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test('adaptQueue maps /gate/v1/status scheduler shape to activity shape', () => {
+  const idle = adaptQueue(JSON.stringify({ scheduler: { in_flight: {}, queue: [], switch: 'idle' } }));
+  assert.equal(idle.others_active, false);
+  assert.equal(idle.queue.running, 0);
+  assert.equal(idle.queue.waiting, 0);
+  assert.equal(idle.queue.swapping, false);
+
+  const busy = adaptQueue(JSON.stringify({ scheduler: { in_flight: { qwen: 1 }, queue: ['req1'], switch: 'loading' } }));
+  assert.equal(busy.others_active, true);
+  assert.equal(busy.queue.running, 1);
+  assert.equal(busy.queue.waiting, 1);
+  assert.equal(busy.queue.swapping, true);
+});
+
+test('shim forwards default seed, supports queueUpstream /gate/v1/status, and rejects empty stop with 502', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-seed-'));
+  const tokFile = path.join(root, 'tok');
+  await fsp.writeFile(tokFile, 'tok-seed-test\n', { mode: 0o600 });
+
+  let seenSeed = null;
+  let sendEmpty = false;
+  const gw = http.createServer(async (req, res) => {
+    if (req.url === '/v1/chat/completions') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      seenSeed = body.seed;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        id: 'cmpl-1',
+        model: 'smart',
+        created: 1,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: sendEmpty ? '' : 'ok' } }],
+        usage: { prompt_tokens: 10, completion_tokens: sendEmpty ? 1 : 2 },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const gate = http.createServer((req, res) => {
+    if (req.url === '/gate/v1/status') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        scheduler: { in_flight: {}, queue: [], switch: 'idle' },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise(r => gw.listen(0, '127.0.0.1', r));
+  await new Promise(r => gate.listen(0, '127.0.0.1', r));
+  const shim = createShim({
+    upstream: `http://127.0.0.1:${gw.address().port}`,
+    queueUpstream: `http://127.0.0.1:${gate.address().port}`,
+    queuePath: '/gate/v1/status',
+    tokenFile: tokFile,
+    seed: 29,
+    log: () => {},
+  });
+  await new Promise(r => shim.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${shim.address().port}`;
+  try {
+    const act = await fetch(`${base}/activity`);
+    assert.equal(act.status, 200);
+    const actBody = await act.json();
+    assert.equal(actBody.others_active, false);
+    assert.equal(actBody.queue.running, 0);
+
+    const ok = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'smart', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(seenSeed, 29);
+
+    sendEmpty = true;
+    const empty = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'smart', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(empty.status, 502);
+  } finally {
+    shim.close();
+    gw.close();
+    gate.close();
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test('run-trial.sh fails closed without owner check, checks /slots is_processing (ignoring monotonic t_last), and checks wall-clock log lines', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-slots-'));
+  const binDir = path.join(root, 'bin');
+  const trialDir = path.join(root, 'trial');
+  const wtRoot = path.join(root, 'wt');
+  const tokFile = path.join(root, 'tok');
+  await fsp.mkdir(binDir, { recursive: true });
+  await fsp.mkdir(trialDir, { recursive: true });
+  await fsp.mkdir(wtRoot, { recursive: true });
+  await fsp.writeFile(tokFile, 'tok-slots-test\n', { mode: 0o600 });
+
+  for (const name of ['bash', 'cat', 'curl', 'date', 'dirname', 'mkdir', 'rm', 'cp', 'seq', 'sleep', 'kill', 'node', 'bwrap']) {
+    const resolved = name === 'node' ? process.execPath
+      : (require('node:child_process').spawnSync('which', [name], { encoding: 'utf8' }).stdout || '').trim();
+    if (resolved) await fsp.symlink(resolved, path.join(binDir, name));
+  }
+  if (!fs.existsSync(path.join(binDir, 'bwrap'))) {
+    await fsp.writeFile(path.join(binDir, 'bwrap'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  }
+
+  let slotsPayload = [{ id: 0, is_processing: false, t_last: 40819288303 }];
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'smart' }] }));
+      return;
+    }
+    if (req.url === '/api/inference/queue') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ running: 0, waiting: 0, userWaiting: 0, swapping: false }));
+      return;
+    }
+    if (req.url === '/slots') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(slotsPayload));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${upstream.address().port}`;
+
+  const runTrial = async (extraArgs = []) => {
+    const port = await freePort();
+    return runScript(path.join(binDir, 'bash'), [
+      RUN_TRIAL_SH,
+      '--gateway', baseUrl,
+      '--token-file', tokFile,
+      '--trial-dir', trialDir,
+      '--worktree-root', wtRoot,
+      '--shim-port', String(port),
+      '--skip-window-check',
+      ...extraArgs,
+    ], { env: { PATH: binDir, HOME: root } });
+  };
+
+  try {
+    // 1. Fail closed when neither --slots-url nor --owner-activity-cmd nor --no-owner-check is passed
+    const unconfigured = await runTrial([]);
+    assert.equal(unconfigured.code, 75, unconfigured.stderr);
+    assert.match(unconfigured.stderr, /owner check required/);
+
+    // 2. Busy slot (is_processing: true) -> refuse 75
+    slotsPayload = [{ id: 0, is_processing: true, t_last: 40819288303 }];
+    const busy = await runTrial(['--slots-url', `${baseUrl}/slots`, '--owner-idle-seconds', '900']);
+    assert.equal(busy.code, 75, busy.stderr);
+    assert.match(busy.stderr, /is_processing=true/);
+
+    // 3. Idle slot with HUGE monotonic t_last (40819288303) -> MUST NOT refuse on t_last alone (exit 0)
+    slotsPayload = [{ id: 0, is_processing: false, t_last: 40819288303 }];
+    const hugeTLast = await runTrial(['--slots-url', `${baseUrl}/slots`, '--owner-idle-seconds', '900']);
+    assert.equal(hugeTLast.code, 0, hugeTLast.stderr);
+
+    // 4. Fake llama-1 log with recent slot-launch timestamp (30s ago < 900s) -> refuse 75
+    const recentIso = new Date(Date.now() - 30_000).toISOString();
+    const oldIso = new Date(Date.now() - 1_200_000).toISOString();
+    const fakeLogRecent = path.join(root, 'recent.log');
+    await fsp.writeFile(fakeLogRecent, `${oldIso} [1] I slot launch: id 0\n${recentIso} [1] I slot launch: id 0 | task 99\n`);
+    const actBusy = await runTrial([
+      '--slots-url', `${baseUrl}/slots`,
+      '--owner-idle-seconds', '900',
+      '--owner-activity-cmd', `cat ${fakeLogRecent}`,
+    ]);
+    assert.equal(actBusy.code, 75, actBusy.stderr);
+    assert.match(actBusy.stderr, /recent owner activity/);
+
+    // 5. Fake llama-1 log with only old timestamps (1200s ago > 900s) -> pass 0
+    const fakeLogOld = path.join(root, 'old.log');
+    await fsp.writeFile(fakeLogOld, `${oldIso} [1] I slot release: id 0 | task 98\n`);
+    const actIdle = await runTrial([
+      '--slots-url', `${baseUrl}/slots`,
+      '--owner-idle-seconds', '900',
+      '--owner-activity-cmd', `cat ${fakeLogOld}`,
+    ]);
+    assert.equal(actIdle.code, 0, actIdle.stderr);
+  } finally {
+    upstream.close();
     await fsp.rm(root, { recursive: true, force: true });
   }
 });
