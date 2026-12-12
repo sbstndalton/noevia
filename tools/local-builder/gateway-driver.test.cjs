@@ -14,7 +14,7 @@ const { test } = require('node:test');
 const { createShim, readTokenFile, adaptQueue } = require('./shim.cjs');
 const { runBuilder } = require('./loop.cjs');
 const { createGateClient } = require('./lib/clients.cjs');
-const { createDriver, computeDiff, safeResolve } = require('./lib/driver.cjs');
+const { createDriver, computeDiff, safeResolve, buildBwrapRuntimeBinds } = require('./lib/driver.cjs');
 
 test('readTokenFile requires 0600 mode and single-line non-empty token', async () => {
   const dir = await fsp.mkdtemp(path.join(tmpdir(), 'lb-tok-'));
@@ -779,4 +779,105 @@ test('adaptQueue treats owner_hold, leases, session_holds, and unknown shapes as
   );
   assert.equal(adaptQueue('{}').others_active, true);
   assert.equal(adaptQueue('not-json').others_active, true);
+});
+
+test('shim tags empty stop and empty length completions with x-local-builder-empty-stop and logs usage', async () => {
+  let finishReason = 'stop';
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/v1/chat/completions') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        id: 'cmpl-empty',
+        model: 'smart',
+        created: 1700000000,
+        choices: [{ index: 0, finish_reason: finishReason, message: { role: 'assistant', content: '   ' } }],
+        usage: { prompt_tokens: 15124, completion_tokens: 1 },
+      }));
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const logs = [];
+  const shim = createShim({
+    upstream: `http://127.0.0.1:${upstream.address().port}`,
+    log: line => logs.push(JSON.parse(line)),
+  });
+  await new Promise(r => shim.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${shim.address().port}`;
+  try {
+    for (const reason of ['stop', 'length']) {
+      finishReason = reason;
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'smart', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.equal(res.status, 502);
+      assert.equal(res.headers.get('x-local-builder-empty-stop'), '1');
+      const body = await res.json();
+      assert.equal(body.error.code, 'empty_stop');
+    }
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0].prompt_tokens, 15124);
+    assert.equal(logs[0].completion_tokens, 1);
+    assert.equal(logs[1].prompt_tokens, 15124);
+    assert.equal(logs[1].completion_tokens, 1);
+  } finally {
+    shim.close();
+    upstream.close();
+  }
+});
+
+test('buildBwrapRuntimeBinds handles symlinked node, avoids leaking ~/.local, and resolves bare pi on PATH', () => {
+  const home = '/srv/builder-home';
+  // Case 1: symlinked ~/.local/bin/node -> ~/.local/opt/node-v22.23.3-linux-x64/bin/node
+  const realMap1 = new Map([
+    ['/srv/builder-home/.local/bin/node', '/srv/builder-home/.local/opt/node-v22.23.3-linux-x64/bin/node'],
+    ['/srv/builder-home/.local/bin/pi', '/opt/pi-pkg/cli.js'],
+  ]);
+  const r1 = buildBwrapRuntimeBinds({
+    execPath: '/srv/builder-home/.local/bin/node',
+    piCmd: 'pi',
+    envPath: '/srv/builder-home/.local/bin:/usr/bin:/bin',
+    homeDir: home,
+    workDir: '/tmp/wt',
+    piConfigDir: '/tmp/cfg',
+    realpathSync: p => realMap1.get(p) || p,
+    existsSync: p => p === '/srv/builder-home/.local/bin/pi',
+  });
+  assert.ok(r1.extraRo.includes('/srv/builder-home/.local/opt/node-v22.23.3-linux-x64'));
+  assert.ok(r1.extraRo.includes('/srv/builder-home/.local/bin/node'));
+  assert.ok(r1.extraRo.includes('/srv/builder-home/.local/bin/pi'));
+  assert.ok(r1.extraRo.includes('/opt/pi-pkg/cli.js'));
+  assert.ok(!r1.extraRo.includes('/srv/builder-home/.local'), 'must never bind broad ~/.local');
+  assert.ok(!r1.extraRo.includes('/srv/builder-home'), 'must never bind $HOME');
+  assert.ok(r1.bwrapPath.startsWith('/srv/builder-home/.local/opt/node-v22.23.3-linux-x64/bin:'));
+
+  // Case 2: non-symlink ~/.local/bin/node must bind ONLY ~/.local/bin, never ~/.local (prevents leaking ~/.local/share)
+  const r2 = buildBwrapRuntimeBinds({
+    execPath: '/srv/builder-home/.local/bin/node',
+    piCmd: '/usr/bin/pi',
+    envPath: '/usr/bin:/bin',
+    homeDir: home,
+    workDir: '/tmp/wt',
+    piConfigDir: '/tmp/cfg',
+    realpathSync: p => p,
+    existsSync: () => false,
+  });
+  assert.deepEqual(r2.extraRo, ['--ro-bind', '/srv/builder-home/.local/bin', '/srv/builder-home/.local/bin']);
+  assert.ok(!r2.extraRo.includes('/srv/builder-home/.local'));
+  assert.ok(r2.bwrapPath.startsWith('/srv/builder-home/.local/bin:'));
+
+  // Case 3: deduplicates when piCmd is inside already-bound nodePrefix
+  const r3 = buildBwrapRuntimeBinds({
+    execPath: '/srv/builder-home/.local/opt/node-v22/bin/node',
+    piCmd: '/srv/builder-home/.local/opt/node-v22/bin/pi',
+    envPath: '/usr/bin:/bin',
+    homeDir: home,
+    workDir: '/tmp/wt',
+    piConfigDir: '/tmp/cfg',
+    realpathSync: p => p,
+    existsSync: () => false,
+  });
+  assert.deepEqual(r3.extraRo, ['--ro-bind', '/srv/builder-home/.local/opt/node-v22', '/srv/builder-home/.local/opt/node-v22']);
 });
