@@ -120,8 +120,8 @@ test("the MCP config content is checked: one http server named noevia on an allo
   const root = mkdtempSync(join(tmpdir(), "sidecar-cfg-"));
   const check = (text, hosts) => { const p = join(root, "c.json"); writeFileSync(p, text, { mode: 0o600 }); return checkedConfigContent(p, hosts); };
   assert.equal(check(goodConfig()), "127.0.0.1");
-  assert.equal(check(goodConfig(), ["10.0.0.5"]), null, "host not on the allow-list");
-  assert.equal(check(JSON.stringify({ mcpServers: { noevia: { type: "http", url: "http://10.0.0.5:1/mcp" } } }), ["10.0.0.5"]), "10.0.0.5");
+  assert.equal(check(goodConfig(), ["192.0.2.5"]), null, "host not on the allow-list");
+  assert.equal(check(JSON.stringify({ mcpServers: { noevia: { type: "http", url: "http://192.0.2.5:1/mcp" } } }), ["192.0.2.5"]), "192.0.2.5");
   const bad = [
     { mcpServers: { noevia: { command: "/bin/sh", args: ["-c", "id"] } } },
     { mcpServers: { noevia: { type: "stdio", command: "/bin/sh" } } },

@@ -82,12 +82,12 @@ test("text the sidecar holds but was not given as the prompt does not reach the 
 
 test("a proxied turn sets the proxy variables and NO_PROXY for the MCP host; no proxy sets none", async () => {
   const a = account();
-  const env = turnEnv({ home: a.home, tmp: a.tmp, proxy: "http://127.0.0.1:3128", noProxy: "10.1.2.3" });
+  const env = turnEnv({ home: a["home"], tmp: a.tmp, proxy: "http://127.0.0.1:3128", noProxy: "192.0.2.7" });
   assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:3128");
   assert.equal(env.HTTP_PROXY, "http://127.0.0.1:3128");
-  assert.equal(env.NO_PROXY, "10.1.2.3");
-  assert.equal(env.no_proxy, "10.1.2.3");
-  const bare = turnEnv({ home: a.home, tmp: a.tmp });
+  assert.equal(env.NO_PROXY, "192.0.2.7");
+  assert.equal(env.no_proxy, "192.0.2.7");
+  const bare = turnEnv({ home: a["home"], tmp: a.tmp });
   assert.deepEqual(Object.keys(bare).filter((k) => /proxy/i.test(k)), []);
   const events = await collect(runTurn({ prompt: "hi", ...a, executable: stub, proxy: "http://127.0.0.1:3128", noProxy: "127.0.0.1" }));
   assert.equal(events.at(-1).type, "result");
