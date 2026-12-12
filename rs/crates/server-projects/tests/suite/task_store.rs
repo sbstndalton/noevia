@@ -1072,3 +1072,82 @@ fn recover_goes_on_past_a_full_journal() {
         Some("interrupted")
     );
 }
+
+#[test]
+fn recover_reconcile_flags_tool_active_and_waiting_tasks_as_needs_reconcile() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(dir.path(), Options::default());
+    let make = || {
+        s.create(NewJob {
+            kind: "code",
+            project_id: Some("p-1"),
+            parent_id: None,
+            capabilities: &[],
+        })
+        .unwrap()
+    };
+
+    // 1. Running task that already sent an external tool effect.
+    let tool_id = make();
+    s.append(&tool_id, "job.started", JValue::Undefined)
+        .unwrap();
+    s.append(
+        &tool_id,
+        "tool.started",
+        JValue::obj([("tool", JValue::Str("external_webhook".into()))]),
+    )
+    .unwrap();
+    s.append(
+        &tool_id,
+        "tool.completed",
+        JValue::obj([("tool", JValue::Str("external_webhook".into()))]),
+    )
+    .unwrap();
+
+    // 2. Waiting approval task.
+    let wait_id = make();
+    s.append(&wait_id, "job.started", JValue::Undefined)
+        .unwrap();
+    s.append(&wait_id, "approval.requested", JValue::Undefined)
+        .unwrap();
+
+    // 3. Plain queued task (no tool activity).
+    let plain_id = make();
+
+    // 4. Completed task (must remain untouched).
+    let done_id = make();
+    s.append(&done_id, "job.started", JValue::Undefined)
+        .unwrap();
+    s.append(&done_id, "job.completed", JValue::Undefined)
+        .unwrap();
+
+    // 5. Corrupted journal (must be left untouched for review).
+    let corrupt_id = make();
+    let corrupt_path = dir.path().join("jobs").join(format!("{corrupt_id}.jsonl"));
+    fs::write(&corrupt_path, "not valid json\nstill corrupt\n").unwrap();
+
+    assert_eq!(s.recover_reconcile(&|_| false).unwrap(), 3);
+
+    let j_tool = s.get(&tool_id).unwrap().unwrap();
+    assert_eq!(j_tool.status.as_str(), Some("interrupted"));
+    assert!(j_tool
+        .error
+        .as_str()
+        .is_some_and(|e| e.contains("needs_reconcile")));
+
+    let j_wait = s.get(&wait_id).unwrap().unwrap();
+    assert_eq!(j_wait.status.as_str(), Some("interrupted"));
+    assert!(j_wait
+        .error
+        .as_str()
+        .is_some_and(|e| e.contains("needs_reconcile")));
+
+    let j_plain = s.get(&plain_id).unwrap().unwrap();
+    assert_eq!(j_plain.status.as_str(), Some("interrupted"));
+
+    let j_done = s.get(&done_id).unwrap().unwrap();
+    assert_eq!(j_done.status.as_str(), Some("completed"));
+
+    assert!(s.get(&corrupt_id).unwrap_err().is_unreadable());
+    assert_eq!(s.recover_reconcile(&|_| false).unwrap(), 0);
+}
