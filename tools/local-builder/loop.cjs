@@ -21,14 +21,15 @@ function raceSignal(pending, signal) {
   });
 }
 
-function listsModel(reply, modelId, alias) {
+function listsModel(reply, modelId, alias, allowExtra = false) {
   const ids = Array.isArray(reply?.data) ? reply.data.map(item => item?.id) : [];
-  return ids.includes(modelId) && ids.every(id => id === modelId || id === alias);
+  return ids.includes(modelId) && (allowExtra || ids.every(id => id === modelId || id === alias));
 }
 
 async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFiles }) {
   const modelId = config.roles?.[config.role];
   const alias = config.modelAlias ?? 'home';
+  const allowExtra = config.gateway === true;
   const maxCompletions = config.maxCompletions ?? 60;
   if (!Number.isSafeInteger(maxCompletions) || maxCompletions < 1) return 1;
   const minIdle = config.minIdleSeconds ?? 900;
@@ -100,7 +101,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
         if (minIdle && activity?.others_active === false && activity.seconds_since === null) {
           const listing = await invoke(options => gate.models(options), maxPoll);
           loaded = Array.isArray(listing?.data) && listing.data.some(entry =>
-            entry.id === modelId && entry.status?.value === 'loaded');
+            entry.id === modelId && (allowExtra || entry.status?.value === 'loaded'));
         }
       } catch (error) {
         if (!retryable(error)) throw error;
@@ -133,7 +134,7 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
     } else state = { key, started, steps: 0, rounds: 0, roundMs: 0 };
     state.completions ??= 0;
     if (state.finished !== undefined) return diffDenied(await diff()) ? 4 : state.finished;
-    if (!listsModel(await invoke(options => gate.models(options)), modelId, alias)) return 1;
+    if (!listsModel(await invoke(options => gate.models(options)), modelId, alias, allowExtra)) return 1;
     await invoke(options => pi.configure({ modelId, baseUrl: config.baseUrl, contextWindow: config.contextWindow, ...options }));
     if (await read('PLAN.md') == null) await write('PLAN.md', task.text + '\n');
     if (await read('NOTES.md') == null) await write('NOTES.md', '');
