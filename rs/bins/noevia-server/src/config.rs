@@ -151,6 +151,9 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
     /// behind `/app/n8n/` (workspace_proxy.rs). Unset, the subpath is not proxied. A bad value refuses startup.
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
+    /// `NOEVIA_WORKSPACE_HERMES_UPSTREAM`, same form: the Hermes web UI behind `/app/hermes/`. Unset,
+    /// the subpath is not proxied (404 as before). A bad value refuses startup.
+    pub workspace_hermes: Option<crate::workspace_proxy::Target>,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -927,6 +930,16 @@ impl Config {
             None => None,
             Some(v) => Some(crate::workspace_proxy::Target::parse(&v)?),
         };
+        let workspace_hermes = match get(crate::workspace_proxy::HERMES_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => None,
+            Some(v) => Some(crate::workspace_proxy::Target::parse_named(
+                crate::workspace_proxy::HERMES_ENV,
+                &v,
+            )?),
+        };
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -970,6 +983,7 @@ impl Config {
             cli_sign_in,
             cli_runner,
             workspace_n8n,
+            workspace_hermes,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,

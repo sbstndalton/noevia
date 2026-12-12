@@ -101,6 +101,8 @@ a workflow. Roll back by restoring the old pin.
 ## What this does not cover
 
 - A workflow that needs an inbound call from the internet (a public webhook): none is exposed on purpose.
-- Hermes (`/app/hermes/`): the Hermes gateway is not deployed yet; the proxy module takes it with its own
-  upstream variable when it is.
+- Hermes (`/app/hermes/`) is proxied by the same module under the same rules (administrator cookie session,
+  credentials stripped, cookies pinned to the subpath, this front's security headers, no WebSocket upgrade),
+  with its own upstream variable `NOEVIA_WORKSPACE_HERMES_UPSTREAM` (`http://<service name or loopback IP>:<port>`,
+  the Hermes web UI). Blank or unset: the subpath answers 404 as before and the switcher shows no Hermes tab.
 - The old `n8n-spike` container is untouched.
