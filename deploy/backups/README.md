@@ -67,6 +67,17 @@ Tests: `tests/test-backup-crypt.sh` (synthetic sets, stub notify and borg, throw
 `AGE_BIN_DIR`; `AGE_TARBALL` adds the installer cases). `tests/web-restore-harness.sh` proves a real restore of an
 encrypted web archive into a scratch container.
 
+## Restore drill
+
+`restore-drill.sh` is a reproducible restore drill on synthetic data (tests: `tests/test-restore-drill.sh`). It seeds an app-shaped data
+set (SQLite task DBs with queued, in-flight and completed tasks plus evidence, an FTS5 index, a workflow export, files with set modes),
+backs it up through the real post-run hook (`backup-crypt-postrun.sh`, age to two throwaway recipients, `DELETE=1` in the sandbox),
+restores into a fresh empty directory with no network (`unshare -rn`), and checks hashes, modes, owners, SQLite integrity, search hits,
+workflow import and task state. It also proves that a restored in-flight external action is held as `needs_reconcile` and never run,
+and records the drill RTO and the data-loss window (RPO). `DRILL_FAULT=bitflip|tamper|replay` injects a failure the drill must catch.
+It reads no real key, backup or disk. The task-state policy is the drill's own stand-in, so it does not prove the production app
+implements it. Run: `AGE_BIN_DIR=<dir with age> bash restore-drill.sh --report <dir>`; needs zstd or Python 3.14+.
+
 ## Off-site copies
 
 Store encryption recovery material separately from the encrypted backup. Verify the off-site
