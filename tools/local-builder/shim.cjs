@@ -226,7 +226,10 @@ function createShim({
               !Number.isSafeInteger(choice.index) || choice.index < 0 ||
               typeof choice.finish_reason !== 'string' || !choice.finish_reason ||
               (Array.isArray(choice.message.tool_calls) && choice.message.tool_calls.some(call =>
-                typeof call?.id !== 'string' || !call.id.trim())))) {
+                typeof call?.id !== 'string' || !call.id.trim())) ||
+              (choice.finish_reason === 'stop' &&
+                (!Array.isArray(choice.message.tool_calls) || choice.message.tool_calls.length === 0) &&
+                (typeof choice.message.content !== 'string' || !choice.message.content.trim())))) {
           return fail(502, 'upstream completion was incomplete');
         }
         usage = answer.usage;

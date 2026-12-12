@@ -563,3 +563,94 @@ test('driver runTest passes minimal env (PATH, HOME=stateDir) without runner sec
     await fsp.rm(root, { recursive: true, force: true });
   }
 });
+
+
+test('adaptQueue maps /gate/v1/status scheduler shape to activity shape', () => {
+  const idle = adaptQueue(JSON.stringify({ scheduler: { in_flight: {}, queue: [], switch: 'idle' } }));
+  assert.equal(idle.others_active, false);
+  assert.equal(idle.queue.running, 0);
+  assert.equal(idle.queue.waiting, 0);
+  assert.equal(idle.queue.swapping, false);
+
+  const busy = adaptQueue(JSON.stringify({ scheduler: { in_flight: { qwen: 1 }, queue: ['req1'], switch: 'loading' } }));
+  assert.equal(busy.others_active, true);
+  assert.equal(busy.queue.running, 1);
+  assert.equal(busy.queue.waiting, 1);
+  assert.equal(busy.queue.swapping, true);
+});
+
+test('shim forwards default seed, supports queueUpstream /gate/v1/status, and rejects empty stop with 502', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-seed-'));
+  const tokFile = path.join(root, 'tok');
+  await fsp.writeFile(tokFile, 'tok-seed-test\n', { mode: 0o600 });
+
+  let seenSeed = null;
+  let sendEmpty = false;
+  const gw = http.createServer(async (req, res) => {
+    if (req.url === '/v1/chat/completions') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      seenSeed = body.seed;
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        id: 'cmpl-1',
+        model: 'smart',
+        created: 1,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: sendEmpty ? '' : 'ok' } }],
+        usage: { prompt_tokens: 10, completion_tokens: sendEmpty ? 1 : 2 },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const gate = http.createServer((req, res) => {
+    if (req.url === '/gate/v1/status') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        scheduler: { in_flight: {}, queue: [], switch: 'idle' },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise(r => gw.listen(0, '127.0.0.1', r));
+  await new Promise(r => gate.listen(0, '127.0.0.1', r));
+  const shim = createShim({
+    upstream: `http://127.0.0.1:${gw.address().port}`,
+    queueUpstream: `http://127.0.0.1:${gate.address().port}`,
+    queuePath: '/gate/v1/status',
+    tokenFile: tokFile,
+    seed: 29,
+    log: () => {},
+  });
+  await new Promise(r => shim.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${shim.address().port}`;
+  try {
+    const act = await fetch(`${base}/activity`);
+    assert.equal(act.status, 200);
+    const actBody = await act.json();
+    assert.equal(actBody.others_active, false);
+    assert.equal(actBody.queue.running, 0);
+
+    const ok = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'smart', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(seenSeed, 29);
+
+    sendEmpty = true;
+    const empty = await fetch(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'smart', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(empty.status, 502);
+  } finally {
+    shim.close();
+    gw.close();
+    gate.close();
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
