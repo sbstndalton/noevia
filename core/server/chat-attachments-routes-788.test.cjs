@@ -152,7 +152,7 @@ test('deleting a free chat removes its attachments project, and a stale tab cann
   assert.equal(read.status, 503, 'context reads are also Rust-owned');
 });
 
-test('a moved chat and Delete old chats take their attachments projects along (#788)', async () => {
+test('a moved or front-deleted chat is tombstoned and its attachments left to the front; Node refuses Delete old chats (#788)', async () => {
   const host = createProjectAs(testDataDir, frontUserId, { name: 'Synthetic host' });
   const moved = await openWithImage('c788-moved');
   frontSaveFree([{ id: 'c788-moved', title: 'm' }]);

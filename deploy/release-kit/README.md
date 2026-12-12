@@ -209,6 +209,14 @@ override edits through temp files, the Compose resolution checks, the web-only r
 call, the verification list (same image, healthy, value, no restart, issuer kept once, no rekey, key unchanged, ready
 version, signed-out 401, no start-up refusal) and the automatic restore of a forward run.
 
+## Time zone data (#2346)
+
+The web image holds two time zone databases. Node reads the one built into its ICU library (the
+`node:22` base image). The Rust front reads the one compiled into it (the `chrono-tz` crate, pinned
+in `rs/`), and `chrono::Local` reads the image's Debian `tzdata` package. They change at different
+times, so the Compose files keep web on `TZ: UTC`. Before web is moved off UTC, compare the three
+sources in the release image.
+
 ## kit.conf
 
 `KEY=VALUE` lines, `#` comments. It is read, never sourced: an unknown or repeated key, or a value with a character

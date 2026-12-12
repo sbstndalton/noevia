@@ -22,8 +22,8 @@ services:
     mem_limit: ${LLAMACPP_MEMORY_LIMIT:-14g}
     memswap_limit: ${LLAMACPP_MEMORY_LIMIT:-14g}
     # noevia#2115: on models only. Web and Diary reach it through inference-gate. The model
-    # manager reaches it directly, outside the gate: presets, and also its backend restart, backend
-    # test and benchmark runner (known limitation, noevia#2138). No published ports.
+    # manager reaches it directly: presets, backend restart, backend test and benchmark runner. It
+    # asks the gate before the last three (INFERENCE_GATE_URL below, noevia#2138). No published ports.
     networks: [models]
   # noevia#2115: the inference gate, from the model manager's image but its own service, so a
   # model-manager restart never touches it. Every chat client (web and Diary) reaches the router
@@ -97,6 +97,10 @@ services:
       DATA_DIR: /data
       # The mandatory native service requires exact UTC before opening stores.
       TZ: UTC
+      # noevia#2138: backend restart, backend test and benchmarks reach the router directly, so the
+      # model manager first asks this gate. They are refused while a chat uses the engine, or while
+      # the gate cannot say.
+      INFERENCE_GATE_URL: http://inference-gate:8080
       LLAMA_CONTAINERS: ${MODEL_LOADER_LLAMA_CONTAINERS:-}
       GPU_VRAM: ${MODEL_LOADER_GPU_VRAM:-}
       HOST_RAM_RESERVE_GB: ${MODEL_LOADER_HOST_RAM_RESERVE_GB:-8}

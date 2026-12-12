@@ -100,6 +100,10 @@ services:
       DATA_DIR: /data
       # The mandatory native service requires exact UTC before opening stores.
       TZ: UTC
+      # noevia#2138: backend restart, backend test and benchmarks reach the router directly, so the
+      # model manager first asks this gate. They are refused while a chat uses the engine, or while
+      # the gate cannot say.
+      INFERENCE_GATE_URL: http://inference-gate:8080
       LLAMA_CONTAINERS: ${MODEL_LOADER_LLAMA_CONTAINERS:-}
       GPU_VRAM: ${MODEL_LOADER_GPU_VRAM:-}
       HOST_RAM_RESERVE_GB: ${MODEL_LOADER_HOST_RAM_RESERVE_GB:-8}
