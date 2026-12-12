@@ -19,6 +19,13 @@ UNSANDBOXED_I_KNOW="0"
 SHIM_PORT="18991"
 MIN_IDLE_SECONDS="900"
 SKIP_WINDOW_CHECK="0"
+QUEUE_UPSTREAM=""
+QUEUE_PATH="/api/inference/queue"
+SLOTS_URL=""
+OWNER_IDLE_SECONDS="900"
+OWNER_ACTIVITY_CMD=""
+NO_OWNER_CHECK="0"
+LAST_TRIAL_END_MS="0"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,6 +44,12 @@ while [ $# -gt 0 ]; do
     --shim-port) SHIM_PORT="$2"; shift 2 ;;
     --min-idle-seconds) MIN_IDLE_SECONDS="$2"; shift 2 ;;
     --skip-window-check) SKIP_WINDOW_CHECK="1"; shift ;;
+    --queue-upstream) QUEUE_UPSTREAM="$2"; shift 2 ;;
+    --queue-path) QUEUE_PATH="$2"; shift 2 ;;
+    --slots-url) SLOTS_URL="$2"; shift 2 ;;
+    --owner-idle-seconds) OWNER_IDLE_SECONDS="$2"; shift 2 ;;
+    --owner-activity-cmd) OWNER_ACTIVITY_CMD="$2"; shift 2 ;;
+    --no-owner-check) NO_OWNER_CHECK="1"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -84,6 +97,19 @@ else
   exit 75
 fi
 
+# 3b. Owner-activity check configuration: fail closed unless --slots-url or --owner-activity-cmd or --no-owner-check is passed.
+if [ -z "$SLOTS_URL" ] && [ -z "$OWNER_ACTIVITY_CMD" ]; then
+  if [ "$NO_OWNER_CHECK" = "1" ]; then
+    echo "warning: owner slot/activity check disabled (--no-owner-check)" >&2
+    if [ -d "$TRIAL_DIR" ]; then
+      printf '%s warning: owner slot/activity check disabled (--no-owner-check)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$TRIAL_DIR/shim.log"
+    fi
+  else
+    echo "refused: owner check required (pass --slots-url and/or --owner-activity-cmd, or --no-owner-check to override)" >&2
+    exit 75
+  fi
+fi
+
 # 4. Start loopback shim with HTTPS/HTTP upstream, 0600 bearer token file, and /api/inference/queue adapter.
 SHIM_LOG="$TRIAL_DIR/shim.log"
 SHIM_PID=""
@@ -99,7 +125,8 @@ node "$SCRIPT_DIR/shim.cjs" \
   --upstream "$GATEWAY" \
   --port "$SHIM_PORT" \
   --token-file "$TOKEN_FILE" \
-  --queue-path /api/inference/queue \
+  --queue-path "$QUEUE_PATH" \
+  ${QUEUE_UPSTREAM:+--queue-upstream "$QUEUE_UPSTREAM"} \
   >> "$SHIM_LOG" 2>&1 &
 SHIM_PID=$!
 
@@ -123,28 +150,90 @@ node -e '
   if (!ok) { console.error("refused: role not listed in /v1/models:", role); process.exit(75); }
 ' "$MODELS_JSON" "$ROLE"
 
-ACT_JSON="$(curl -sf "http://127.0.0.1:$SHIM_PORT/activity")" || {
-  echo "refused: gateway /api/inference/queue unreachable" >&2
-  exit 75
+check_owner_slots() {
+  if [ -n "$SLOTS_URL" ]; then
+    local slots_json
+    slots_json="$(curl -sf "$SLOTS_URL")" || {
+      echo "refused: slots endpoint unreachable ($SLOTS_URL)" >&2
+      exit 75
+    }
+    node -e '
+      const raw = JSON.parse(process.argv[1]);
+      const slots = Array.isArray(raw) ? raw : (Array.isArray(raw?.slots) ? raw.slots : null);
+      if (!slots) {
+        console.error("refused: invalid /slots payload");
+        process.exit(75);
+      }
+      // llama.cpp /slots t_last is a monotonic counter, not wall-clock; check only is_processing here.
+      for (const s of slots) {
+        if (s && s.is_processing === true) {
+          console.error(`refused: llama slot ${s.id ?? "?"} is_processing=true`);
+          process.exit(75);
+        }
+      }
+    ' "$slots_json"
+  fi
+  if [ -n "$OWNER_ACTIVITY_CMD" ]; then
+    local act_out
+    act_out="$(bash -c "$OWNER_ACTIVITY_CMD")" || {
+      echo "refused: owner-activity-cmd failed" >&2
+      exit 75
+    }
+    node -e '
+      const raw = String(process.argv[1] || "");
+      const idleSec = Number(process.argv[2]);
+      const lastTrialEndMs = Number(process.argv[3]) || 0;
+      const now = Date.now();
+      for (const line of raw.split(/\r?\n/)) {
+        const s = line.trim();
+        if (!s) continue;
+        let tsMs = null;
+        const isoMatch = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/.exec(s);
+        if (isoMatch) {
+          const p = Date.parse(isoMatch[1]);
+          if (Number.isFinite(p)) tsMs = p;
+        } else {
+          const n = Number(s);
+          if (Number.isFinite(n) && n > 0) tsMs = n > 1e12 ? n : n * 1000;
+        }
+        if (tsMs !== null && tsMs > lastTrialEndMs + 2000) {
+          const ageSec = (now - tsMs) / 1000;
+          if (Number.isFinite(ageSec) && ageSec < idleSec) {
+            console.error(`refused: recent owner activity ${Math.round(ageSec)}s ago (< ${idleSec}s threshold)`);
+            process.exit(75);
+          }
+        }
+      }
+    ' "$act_out" "$OWNER_IDLE_SECONDS" "$LAST_TRIAL_END_MS"
+  fi
 }
-node -e '
-  const a = JSON.parse(process.argv[1]);
-  const q = a && typeof a.queue === "object" && a.queue !== null ? a.queue : null;
-  if (a.others_active !== false || !q) {
-    console.error("refused: user lane active or queue data missing");
-    process.exit(75);
+check_queue_idle() {
+  local act_json
+  act_json="$(curl -sf "http://127.0.0.1:$SHIM_PORT/activity")" || {
+    echo "refused: gateway /api/inference/queue unreachable" >&2
+    exit 75
   }
-  for (const k of ["running", "waiting", "userWaiting"]) {
-    if (typeof q[k] !== "number" || !Number.isFinite(q[k]) || q[k] !== 0) {
-      console.error(`refused: queue not idle (${k}=${q[k]})`);
+  node -e '
+    const a = JSON.parse(process.argv[1]);
+    const q = a && typeof a.queue === "object" && a.queue !== null ? a.queue : null;
+    if (a.others_active !== false || !q) {
+      console.error("refused: user lane active or queue data missing");
       process.exit(75);
     }
-  }
-  if (q.swapping !== false && q.swapping !== 0) {
-    console.error(`refused: queue not idle (swapping=${q.swapping})`);
-    process.exit(75);
-  }
-' "$ACT_JSON"
+    for (const k of ["running", "waiting", "userWaiting"]) {
+      if (typeof q[k] !== "number" || !Number.isFinite(q[k]) || q[k] !== 0) {
+        console.error(`refused: queue not idle (${k}=${q[k]})`);
+        process.exit(75);
+      }
+    }
+    if (q.swapping !== false && q.swapping !== 0) {
+      console.error(`refused: queue not idle (swapping=${q.swapping})`);
+      process.exit(75);
+    }
+  ' "$act_json"
+  check_owner_slots
+}
+check_queue_idle
 
 RESULTS="$TRIAL_DIR/results.tsv"
 if [ ! -f "$RESULTS" ]; then
@@ -153,6 +242,25 @@ fi
 
 read -r -a SEED_LIST <<< "$SEEDS"
 for seed in "${SEED_LIST[@]}"; do
+  has_tasks=0
+  for meta in "$TRIAL_DIR"/T*.meta.json; do [ -f "$meta" ] && has_tasks=1 && break; done
+  [ "$has_tasks" = "1" ] || continue
+  cleanup
+  node "$SCRIPT_DIR/shim.cjs" \
+    --upstream "$GATEWAY" \
+    --port "$SHIM_PORT" \
+    --token-file "$TOKEN_FILE" \
+    --queue-path "$QUEUE_PATH" \
+  ${QUEUE_UPSTREAM:+--queue-upstream "$QUEUE_UPSTREAM"} \
+    --seed "$seed" \
+    >> "$SHIM_LOG" 2>&1 &
+  SHIM_PID=$!
+  for _ in $(seq 1 30); do
+    if curl -sf "http://127.0.0.1:$SHIM_PORT/v1/models" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+  done
   for meta in "$TRIAL_DIR"/T*.meta.json; do
     [ -f "$meta" ] || continue
     tid="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).id)' "$meta")"
@@ -160,6 +268,10 @@ for seed in "${SEED_LIST[@]}"; do
     test_cmd="$(node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log((m.runner||"node --test")+" "+m.tests.join(" "))' "$meta")"
     work="$WORKTREE_ROOT/lbtrial-${tid}-s${seed}"
     state="$TRIAL_DIR/state-${tid}-s${seed}"
+    if [ -f "$state/grade.json" ]; then
+      continue
+    fi
+    check_queue_idle
     rm -rf "$work" "$state"
     cp -a "$base" "$work"
     mkdir -p "$state"
@@ -195,6 +307,7 @@ for seed in "${SEED_LIST[@]}"; do
     rc=$?
     set -e
     t1="$(date +%s)"
+    LAST_TRIAL_END_MS="$((t1 * 1000))"
     wall=$((t1 - t0))
 
     grade_pass="0"

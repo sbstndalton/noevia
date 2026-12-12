@@ -15,7 +15,7 @@
       "models": [{
         "id": "<configured role model ID>",
         "name": "Local builder",
-        "contextWindow": 16384,
+        "contextWindow": 65536,
         "maxTokens": 2048,
         "reasoning": false
       }]
