@@ -8,7 +8,7 @@ const { repairToolArguments } = require('./lib/repair.cjs');
 
 const LOOPBACK = '127.0.0.1';
 const CHAT = '/v1/chat/completions';
-const QUEUE_PATHS = new Set(['/activity', '/api/inference/queue']);
+const QUEUE_PATHS = new Set(['/activity', '/api/inference/queue', '/gate/v1/status']);
 const MAX_BODY = 16 * 1024 * 1024;
 // The model gate consumes model to check the held ID, then filters against ALLOWED_FIELDS.
 const GATE_FIELDS = ('model messages tools tool_choice parallel_tool_calls temperature top_p top_k min_p ' +
@@ -29,6 +29,19 @@ function readTokenFile(tokenFile) {
 
 function adaptQueue(rawBody) {
   const q = JSON.parse(rawBody);
+  if (q && typeof q.scheduler === 'object' && q.scheduler !== null) {
+    const inFlight = q.scheduler.in_flight && typeof q.scheduler.in_flight === 'object'
+      ? Object.values(q.scheduler.in_flight).reduce((a, b) => a + (Number(b) || 0), 0)
+      : 0;
+    const waiting = Array.isArray(q.scheduler.queue) ? q.scheduler.queue.length : 0;
+    const swapping = q.scheduler.switch !== undefined && q.scheduler.switch !== 'idle';
+    const othersActive = inFlight > 0 || waiting > 0 || swapping;
+    return {
+      others_active: othersActive,
+      seconds_since: othersActive ? 0 : null,
+      queue: { running: inFlight, waiting, userWaiting: waiting, swapping },
+    };
+  }
   const userWaiting = Number(q?.userWaiting) || 0;
   const swapping = Number(q?.swapping) || 0;
   const running = Number(q?.running) || 0;
@@ -117,6 +130,7 @@ function createShim({
   cap = 2048,
   tokenFile,
   queuePath = '/activity',
+  queueUpstream,
   seed,
   log = console.log,
   reserveCorrection,
@@ -124,7 +138,7 @@ function createShim({
   onChatResponse,
 } = {}) {
   if (!Number.isInteger(cap) || cap < 1 || cap > 2048) throw new Error('cap must be between 1 and 2048');
-  if (!QUEUE_PATHS.has(queuePath)) throw new Error('queuePath must be /activity or /api/inference/queue');
+  if (!QUEUE_PATHS.has(queuePath)) throw new Error('queuePath must be /activity, /api/inference/queue, or /gate/v1/status');
   const url = upstream?.startsWith('/') ? null : new URL(upstream);
   if (url && (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
       url.pathname !== '/' || url.search || url.hash)) {
@@ -134,9 +148,14 @@ function createShim({
     : { socketPath: upstream };
   const authHeaders = tokenFile ? { authorization: 'Bearer ' + readTokenFile(tokenFile) } : {};
 
+  const qUrl = queueUpstream ? new URL(queueUpstream) : null;
+  const queueTarget = qUrl
+    ? { protocol: qUrl.protocol, hostname: qUrl.hostname, port: qUrl.port || (qUrl.protocol === 'https:' ? 443 : 80) }
+    : target;
+  const queueAuthHeaders = queueUpstream ? {} : authHeaders;
   async function fetchActivity(signal) {
-    const result = await upstreamRequest(target, 'GET', queuePath, undefined, signal, authHeaders);
-    if (queuePath === '/api/inference/queue' && result.status === 200) {
+    const result = await upstreamRequest(queueTarget, 'GET', queuePath, undefined, signal, queueAuthHeaders);
+    if ((queuePath === '/api/inference/queue' || queuePath === '/gate/v1/status') && result.status === 200) {
       const adapted = JSON.stringify(adaptQueue(result.body));
       return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(adapted) };
     }
@@ -256,6 +275,7 @@ if (require.main === module) {
     cap: { type: 'string' },
     'token-file': { type: 'string' },
     'queue-path': { type: 'string' },
+    'queue-upstream': { type: 'string' },
     seed: { type: 'string' },
   } });
   const port = Number(values.port ?? process.env.BUILDER_SHIM_PORT);
@@ -267,6 +287,7 @@ if (require.main === module) {
     cap: Number(values.cap ?? process.env.BUILDER_TOKEN_CAP ?? 2048),
     tokenFile: values['token-file'] ?? process.env.BUILDER_TOKEN_FILE,
     queuePath: values['queue-path'] ?? process.env.BUILDER_QUEUE_PATH ?? '/activity',
+    queueUpstream: values['queue-upstream'] ?? process.env.BUILDER_QUEUE_UPSTREAM,
     ...(Number.isSafeInteger(seed) ? { seed } : {}),
   }).listen(port, LOOPBACK);
 }

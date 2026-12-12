@@ -19,6 +19,8 @@ UNSANDBOXED_I_KNOW="0"
 SHIM_PORT="18991"
 MIN_IDLE_SECONDS="900"
 SKIP_WINDOW_CHECK="0"
+QUEUE_UPSTREAM=""
+QUEUE_PATH="/api/inference/queue"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,6 +39,8 @@ while [ $# -gt 0 ]; do
     --shim-port) SHIM_PORT="$2"; shift 2 ;;
     --min-idle-seconds) MIN_IDLE_SECONDS="$2"; shift 2 ;;
     --skip-window-check) SKIP_WINDOW_CHECK="1"; shift ;;
+    --queue-upstream) QUEUE_UPSTREAM="$2"; shift 2 ;;
+    --queue-path) QUEUE_PATH="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -99,7 +103,8 @@ node "$SCRIPT_DIR/shim.cjs" \
   --upstream "$GATEWAY" \
   --port "$SHIM_PORT" \
   --token-file "$TOKEN_FILE" \
-  --queue-path /api/inference/queue \
+  --queue-path "$QUEUE_PATH" \
+  ${QUEUE_UPSTREAM:+--queue-upstream "$QUEUE_UPSTREAM"} \
   >> "$SHIM_LOG" 2>&1 &
 SHIM_PID=$!
 
@@ -165,7 +170,8 @@ for seed in "${SEED_LIST[@]}"; do
     --upstream "$GATEWAY" \
     --port "$SHIM_PORT" \
     --token-file "$TOKEN_FILE" \
-    --queue-path /api/inference/queue \
+    --queue-path "$QUEUE_PATH" \
+  ${QUEUE_UPSTREAM:+--queue-upstream "$QUEUE_UPSTREAM"} \
     --seed "$seed" \
     >> "$SHIM_LOG" 2>&1 &
   SHIM_PID=$!
