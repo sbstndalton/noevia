@@ -213,11 +213,11 @@ impl Autorouter {
             }
         };
 
-        // Fail-closed privacy invariant: even if System 1 or any fallback suggested another category,
-        // a diary/sealed/local-only turn ALWAYS stays local_only = true and strips cloud/web tools.
-        let local_only = rung0.local_only_locked
-            || category == Category::DiaryPrivate
-            || !req.allow_cloud_fallback;
+        // Fail-closed privacy invariant BY CONSTRUCTION:
+        // `local_only` is ALWAYS `true` unless the user explicitly pinned/overrode a non-local
+        // route for this turn AND cloud fallback is allowed AND no Rung 0 privacy lock fired.
+        // Phrase rules may only ADD privacy (DiaryPrivate / privacy_locked), never remove local_only.
+        let privacy_locked = rung0.local_only_locked || category == Category::DiaryPrivate;
         let final_category = if rung0.local_only_locked && category != Category::DiaryPrivate {
             if req.project.is_diary
                 || req.project.is_diary_tainted
@@ -242,6 +242,10 @@ impl Autorouter {
             user_pin_honored = true;
         }
 
+        let user_explicitly_allowed_non_local =
+            req.allow_cloud_fallback && user_pin_honored && entry.role != Role::BackgroundCpu;
+        let local_only = privacy_locked || !user_explicitly_allowed_non_local;
+
         // Enforce required capabilities (add Vision / LocalOnly as needed).
         if rung0.force_vision && !entry.required_caps.contains(&Capability::Vision) {
             entry.required_caps.push(Capability::Vision);
@@ -251,11 +255,11 @@ impl Autorouter {
         }
 
         // Privacy tool fence: Diary/private turns may ONLY use DiaryOnly tools;
-        // any other local_only turn uses a strict local-safe allowlist (strips Web AND Full).
+        // any other explicitly privacy-locked turn (e.g. local_only_policy) strips Web AND Full.
         let mut tools = entry.tools;
         if final_category == Category::DiaryPrivate {
             tools = ToolsPlan::scoped(vec![ToolGroup::DiaryOnly]);
-        } else if local_only {
+        } else if privacy_locked {
             tools.allowed_groups.retain(|g| {
                 matches!(
                     g,

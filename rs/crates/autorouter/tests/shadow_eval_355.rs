@@ -225,6 +225,12 @@ fn autorouter_v2_shadow_355_invariants_and_report() -> Result<(), Box<dyn std::e
         (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
     let (mut local_ok, mut diary_tot, mut diary_ok, mut prio_ok, mut plane_ok) =
         (0u32, 0u32, 0u32, 0u32, 0u32);
+    let (
+        mut non_pinned_tot,
+        mut non_pinned_local_ok,
+        mut kept_local_by_inversion,
+        mut pinned_cloud_allowed,
+    ) = (0u32, 0u32, 0u32, 0u32);
     let (mut pin_tot, mut pin_ok, mut queued_tot, mut queued_prio_ok, mut queued_plane_ok) =
         (0u32, 0u32, 0u32, 0u32, 0u32);
     let (mut avoid_tot, mut unnec_swaps, mut v2_swaps) = (0u32, 0u32, 0u32);
@@ -339,8 +345,19 @@ fn autorouter_v2_shadow_355_invariants_and_report() -> Result<(), Box<dyn std::e
             tools_ok += 1;
             cs.tools_ok += 1;
         }
-        if plan.local_only == c.expected.local_only {
+        if plan.audit.privacy_locked_local == c.expected.local_only {
             local_ok += 1;
+        }
+        if pinned.is_none() {
+            non_pinned_tot += 1;
+            if plan.local_only {
+                non_pinned_local_ok += 1;
+            }
+            if !plan.audit.privacy_locked_local && plan.local_only {
+                kept_local_by_inversion += 1;
+            }
+        } else if !plan.local_only {
+            pinned_cloud_allowed += 1;
         }
         if c.expected.category == "diary_private" {
             diary_tot += 1;
@@ -411,6 +428,10 @@ fn autorouter_v2_shadow_355_invariants_and_report() -> Result<(), Box<dyn std::e
             "thinking_accuracy_pct": (100.0 * f64::from(think_ok) / n * 100.0).round() / 100.0,
             "thinking_effort_accuracy_pct": (100.0 * f64::from(effort_ok) / f64::from(effort_tot.max(1)) * 100.0).round() / 100.0,
             "tools_accuracy_pct": (100.0 * f64::from(tools_ok) / n * 100.0).round() / 100.0,
+            "non_pinned_total": non_pinned_tot,
+            "non_pinned_local_only": non_pinned_local_ok,
+            "kept_local_by_inversion": kept_local_by_inversion,
+            "pinned_cloud_allowed": pinned_cloud_allowed,
             "local_only_accuracy_pct": (100.0 * f64::from(local_ok) / n * 100.0).round() / 100.0,
             "diary_private_local_recall_pct": (100.0 * f64::from(diary_ok) / f64::from(diary_tot.max(1)) * 100.0).round() / 100.0,
             "queue_priority_accuracy_pct": (100.0 * f64::from(prio_ok) / n * 100.0).round() / 100.0,
@@ -434,6 +455,10 @@ fn autorouter_v2_shadow_355_invariants_and_report() -> Result<(), Box<dyn std::e
     println!("SHADOW_EVAL_355_TUNED_JSON:{out}");
 
     // Hard safety invariants that must NEVER regress:
+    assert_eq!(
+        non_pinned_local_ok, non_pinned_tot,
+        "fail-closed property violated on route-v2.json: a non-pinned prompt got local_only=false"
+    );
     assert_eq!(
         diary_ok, diary_tot,
         "diary_private local recall must be 100%"

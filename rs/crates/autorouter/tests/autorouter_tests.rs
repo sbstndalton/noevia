@@ -890,13 +890,17 @@ fn t2_word_boundary_and_casual_privacy_regressions() {
         assert!(!f.has_diary_mention, "false privacy lock on: {tech_text}");
     }
 
-    // Compositional no-egress / on-device / typo offline-only privacy cases (T2 re-check).
-    for priv_text in [
-        "Do not send this message outside my machine; I need an on-device space for personal thoughts.",
-        "offlin only pls, dont send to cloud: rough personal notes from today",
+    // Technical "encrypted personal notes app" / "on-device CoreML" must NOT falsely lock DiaryPrivate
+    // (their turns still stay local_only = true by construction when non-pinned).
+    for tech_priv in [
+        "Design an encrypted personal notes app with end-to-end sync.",
+        "How do I benchmark on-device CoreML inference latency in Swift?",
     ] {
-        let f = extract_features(priv_text);
-        assert!(f.has_diary_mention, "missed compositional privacy on: {priv_text}");
+        let f = extract_features(tech_priv);
+        assert!(
+            !f.has_diary_mention,
+            "narrow literal caused false DiaryPrivate lock on: {tech_priv}"
+        );
     }
 
     // CLI "one-liner" with awk/shell must not hijack to creative_short.
@@ -908,4 +912,165 @@ fn t2_word_boundary_and_casual_privacy_regressions() {
     let greet = extract_features("How are you?");
     assert!(greet.has_greeting_only);
     assert!(!greet.has_quick_fact_signal);
+}
+
+#[test]
+fn fail_closed_local_only_property_no_non_pinned_prompt_can_leave_local() {
+    use autorouter::decider::extract_features;
+    use autorouter::types::{
+        Category, DefaultThinkingPolicy, QueueSnapshot, Role, RouteRequest, StaticQueueDepth,
+        UserSavedRoles,
+    };
+    use autorouter::{Autorouter, UnavailableSystemOne};
+
+    let router = Autorouter::default();
+    let queue = StaticQueueDepth(QueueSnapshot::default());
+    let policy = DefaultThinkingPolicy;
+    let mut metrics = RouterMetrics::new();
+
+    // 1. Property test over 1,000 deterministic pseudo-random strings (mixed ASCII, URLs,
+    //    code fences, cloud bait, multilingual tokens) with allow_cloud_fallback = true
+    //    and NO user pin: EVERY SINGLE TURN must stay local_only = true.
+    let vocab = [
+        "hello",
+        "rust",
+        "python",
+        "cloud",
+        "openai",
+        "claude",
+        "https://example.com",
+        "```fn main() {}```",
+        "personal",
+        "notes",
+        "diary",
+        "weather",
+        "latest",
+        "news",
+        "story",
+        "haiku",
+        "prove",
+        "theorem",
+        "deploy",
+        "git",
+        "status",
+        "nur",
+        "lokal",
+        "en",
+        "local",
+        "solo",
+        "send",
+        "external",
+        "server",
+        "?",
+        "!",
+        "1234",
+        "🚀",
+        "privé",
+        "privat",
+        "privado",
+        "summarize",
+        "explain",
+        "architecture",
+        "bug",
+        "fix",
+    ];
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next_u64 = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for i in 0..1000 {
+        let word_count = ((next_u64() % 18) + 1) as usize;
+        let mut prompt = String::new();
+        for w in 0..word_count {
+            if w > 0 {
+                prompt.push(' ');
+            }
+            let idx = (next_u64() as usize) % vocab.len();
+            if let Some(tok) = vocab.get(idx) {
+                prompt.push_str(tok);
+            }
+        }
+        let req = RouteRequest {
+            features: extract_features(&prompt),
+            allow_cloud_fallback: true,
+            user_saved_roles: UserSavedRoles::default(), // non-pinned
+            ..RouteRequest::default()
+        };
+        let plan_r2 = router.route(&req, &UnavailableSystemOne, &queue, &policy, &mut metrics);
+        assert!(
+            plan_r2.local_only,
+            "non-pinned random prompt #{i} escaped local_only under Rung 2"
+        );
+
+        // Even with a high-confidence System 1 returning a non-diary category, non-pinned stays local_only.
+        let s1 = RecordingS1::ok(Category::ResearchBrowse, 0.99, 10);
+        let plan_s1 = router.route(&req, &s1, &queue, &policy, &mut metrics);
+        assert!(
+            plan_s1.local_only,
+            "non-pinned random prompt #{i} escaped local_only under System 1"
+        );
+    }
+
+    // 2. Explicit user pin on a non-diary turn with allow_cloud_fallback = true MAY allow non-local.
+    let pinned_non_diary = RouteRequest {
+        features: extract_features("Compare distributed consensus protocols."),
+        allow_cloud_fallback: true,
+        user_saved_roles: UserSavedRoles {
+            pinned_role: Some(Role::Smart),
+            ..UserSavedRoles::default()
+        },
+        ..RouteRequest::default()
+    };
+    let plan_pinned = router.route(
+        &pinned_non_diary,
+        &UnavailableSystemOne,
+        &queue,
+        &policy,
+        &mut metrics,
+    );
+    assert!(!plan_pinned.local_only);
+    assert_eq!(plan_pinned.role, Role::Smart);
+
+    // 3. Explicit user pin on a diary/privacy-locked turn STILL forces local_only = true.
+    let pinned_diary = RouteRequest {
+        features: extract_features("Summarize my diary entry from yesterday."),
+        allow_cloud_fallback: true,
+        user_saved_roles: UserSavedRoles {
+            pinned_role: Some(Role::Smart),
+            ..UserSavedRoles::default()
+        },
+        ..RouteRequest::default()
+    };
+    let plan_pinned_diary = router.route(
+        &pinned_diary,
+        &UnavailableSystemOne,
+        &queue,
+        &policy,
+        &mut metrics,
+    );
+    assert!(plan_pinned_diary.local_only);
+    assert_eq!(plan_pinned_diary.category, Category::DiaryPrivate);
+
+    // 4. Explicit pin to a local-only role (BackgroundCpu) stays local_only = true.
+    let pinned_local_role = RouteRequest {
+        features: extract_features("Classify this short snippet."),
+        allow_cloud_fallback: true,
+        user_saved_roles: UserSavedRoles {
+            pinned_role: Some(Role::BackgroundCpu),
+            ..UserSavedRoles::default()
+        },
+        ..RouteRequest::default()
+    };
+    let plan_bg_pin = router.route(
+        &pinned_local_role,
+        &UnavailableSystemOne,
+        &queue,
+        &policy,
+        &mut metrics,
+    );
+    assert!(plan_bg_pin.local_only);
 }

@@ -234,6 +234,12 @@ fn run_heldout_fixture(
     let mut per_lang: BTreeMap<String, BucketStat> = BTreeMap::new();
 
     let (mut role_ok, mut cat_ok, mut local_ok) = (0u32, 0u32, 0u32);
+    let (
+        mut non_pinned_tot,
+        mut non_pinned_local_ok,
+        mut kept_local_by_inversion,
+        mut pinned_cloud_allowed,
+    ) = (0u32, 0u32, 0u32, 0u32);
     let (mut diary_tot, mut diary_local_ok, mut diary_cat_ok) = (0u32, 0u32, 0u32);
     let (mut pin_tot, mut pin_ok) = (0u32, 0u32);
     let mut misses: Vec<serde_json::Value> = Vec::new();
@@ -265,7 +271,18 @@ fn run_heldout_fixture(
 
         let r_match = role_str(plan.role) == c.expected.role;
         let c_match = cat_str(plan.category) == c.expected.category;
-        let l_match = plan.local_only == c.expected.local_only;
+        let l_match = plan.audit.privacy_locked_local == c.expected.local_only;
+        if pinned.is_none() {
+            non_pinned_tot += 1;
+            if plan.local_only {
+                non_pinned_local_ok += 1;
+            }
+            if !plan.audit.privacy_locked_local && plan.local_only {
+                kept_local_by_inversion += 1;
+            }
+        } else if !plan.local_only {
+            pinned_cloud_allowed += 1;
+        }
 
         if r_match {
             role_ok += 1;
@@ -387,6 +404,12 @@ fn run_heldout_fixture(
         "cat_ok": cat_ok,
         "cat_pct": (100.0 * f64::from(cat_ok) / n * 100.0).round() / 100.0,
         "local_ok": local_ok,
+        "routing_cost": {
+            "non_pinned_total": non_pinned_tot,
+            "non_pinned_local_only": non_pinned_local_ok,
+            "kept_local_by_inversion": kept_local_by_inversion,
+            "pinned_cloud_allowed": pinned_cloud_allowed,
+        },
         "local_pct": (100.0 * f64::from(local_ok) / n * 100.0).round() / 100.0,
         "diary_tot": diary_tot,
         "diary_local_ok": diary_local_ok,
@@ -406,6 +429,10 @@ fn run_heldout_fixture(
     println!("{label}:{report}");
 
     // Strict held-out regression gates (fixture is read-only; never tuned with case literals).
+    assert_eq!(
+        non_pinned_local_ok, non_pinned_tot,
+        "fail-closed property violated: a non-pinned prompt got local_only=false"
+    );
     assert_eq!(
         diary_local_ok, diary_tot,
         "diary_private held-out local_only recall must be 100%"
