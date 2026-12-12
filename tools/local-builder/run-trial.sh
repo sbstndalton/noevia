@@ -26,6 +26,8 @@ OWNER_IDLE_SECONDS="900"
 OWNER_ACTIVITY_CMD=""
 NO_OWNER_CHECK="0"
 LAST_TRIAL_END_MS="0"
+CONTEXT_WINDOW="65536"
+MAX_EMPTY_STOPS="3"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,6 +52,8 @@ while [ $# -gt 0 ]; do
     --owner-idle-seconds) OWNER_IDLE_SECONDS="$2"; shift 2 ;;
     --owner-activity-cmd) OWNER_ACTIVITY_CMD="$2"; shift 2 ;;
     --no-owner-check) NO_OWNER_CHECK="1"; shift ;;
+    --context-window) CONTEXT_WINDOW="$2"; shift 2 ;;
+    --max-empty-stops) MAX_EMPTY_STOPS="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -166,8 +170,8 @@ check_owner_slots() {
       }
       // llama.cpp /slots t_last is a monotonic counter, not wall-clock; check only is_processing here.
       for (const s of slots) {
-        if (s && s.is_processing === true) {
-          console.error(`refused: llama slot ${s.id ?? "?"} is_processing=true`);
+        if (!s || typeof s.is_processing !== "boolean" || s.is_processing !== false) {
+          console.error(`refused: llama slot ${s?.id ?? "?"} is_processing=${s?.is_processing}`);
           process.exit(75);
         }
       }
@@ -184,9 +188,12 @@ check_owner_slots() {
       const idleSec = Number(process.argv[2]);
       const lastTrialEndMs = Number(process.argv[3]) || 0;
       const now = Date.now();
+      let nonEmpty = 0;
+      let parsed = 0;
       for (const line of raw.split(/\r?\n/)) {
         const s = line.trim();
         if (!s) continue;
+        nonEmpty++;
         let tsMs = null;
         const isoMatch = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/.exec(s);
         if (isoMatch) {
@@ -196,13 +203,20 @@ check_owner_slots() {
           const n = Number(s);
           if (Number.isFinite(n) && n > 0) tsMs = n > 1e12 ? n : n * 1000;
         }
-        if (tsMs !== null && tsMs > lastTrialEndMs + 2000) {
-          const ageSec = (now - tsMs) / 1000;
-          if (Number.isFinite(ageSec) && ageSec < idleSec) {
-            console.error(`refused: recent owner activity ${Math.round(ageSec)}s ago (< ${idleSec}s threshold)`);
-            process.exit(75);
+        if (tsMs !== null) {
+          parsed++;
+          if (tsMs > lastTrialEndMs + 2000) {
+            const ageSec = (now - tsMs) / 1000;
+            if (Number.isFinite(ageSec) && ageSec < idleSec) {
+              console.error(`refused: recent owner activity ${Math.round(ageSec)}s ago (< ${idleSec}s threshold)`);
+              process.exit(75);
+            }
           }
         }
+      }
+      if (nonEmpty > 0 && parsed === 0) {
+        console.error("refused: owner activity output unparseable (fail-closed)");
+        process.exit(75);
       }
     ' "$act_out" "$OWNER_IDLE_SECONDS" "$LAST_TRIAL_END_MS"
   fi
@@ -228,6 +242,10 @@ check_queue_idle() {
     }
     if (q.swapping !== false && q.swapping !== 0) {
       console.error(`refused: queue not idle (swapping=${q.swapping})`);
+      process.exit(75);
+    }
+    if (q.ownerHold === true || q.owner_hold === true || (Number(q.ownerHoldRemainingS) || 0) > 0 || (Number(q.owner_hold_remaining_ms) || 0) > 0) {
+      console.error("refused: owner-session hold active");
       process.exit(75);
     }
   ' "$act_json"
@@ -278,7 +296,7 @@ for seed in "${SEED_LIST[@]}"; do
     cfg="$state/config.json"
     node -e '
       const fs = require("fs");
-      const [cfgPath, role, baseUrl, stateDir, workDir, baseDir, testCmd, testRunner, piCmd, piNm, sandbox] = process.argv.slice(1);
+      const [cfgPath, role, baseUrl, stateDir, workDir, baseDir, testCmd, testRunner, piCmd, piNm, sandbox, ctxWin, maxEmpty] = process.argv.slice(1);
       const cfg = {
         role,
         roles: { [role]: role },
@@ -292,9 +310,11 @@ for seed in "${SEED_LIST[@]}"; do
         piCommand: piCmd,
         ...(piNm ? { piNodeModules: piNm } : {}),
         sandbox,
+        contextWindow: Number(ctxWin),
+        maxEmptyStops: Number(maxEmpty),
       };
       fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-    ' "$cfg" "$ROLE" "http://127.0.0.1:$SHIM_PORT/v1" "$state" "$work" "$base" "$test_cmd" "$TEST_RUNNER" "$PI_CMD" "$PI_NODE_MODULES" "$SANDBOX"
+    ' "$cfg" "$ROLE" "http://127.0.0.1:$SHIM_PORT/v1" "$state" "$work" "$base" "$test_cmd" "$TEST_RUNNER" "$PI_CMD" "$PI_NODE_MODULES" "$SANDBOX" "$CONTEXT_WINDOW" "$MAX_EMPTY_STOPS"
 
     t0="$(date +%s)"
     set +e
