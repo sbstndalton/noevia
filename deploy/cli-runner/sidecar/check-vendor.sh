@@ -12,7 +12,7 @@ grep -q '92ef2e37' "$S/VENDOR.md" || bad "VENDOR.md does not name the pinned com
 [ -f "$S/THIRD-PARTY.md" ] || bad "THIRD-PARTY.md is missing"
 
 # no stray archive metadata (macOS ._* AppleDouble files, .DS_Store) anywhere under the sidecar
-junk=$(find "$S" \( -name '._*' -o -name '.DS_Store' \) -print)
+junk=$(find "$S" -name node_modules -prune -o \( -name '._*' -o -name '.DS_Store' \) -print)
 [ -z "$junk" ] || bad "stray metadata files: $junk"
 
 # every vendored file matches the recorded hash, and no file is unlisted
@@ -23,15 +23,20 @@ if ! diff -q "$tmp" "$S/VENDOR.sha256" >/dev/null; then
   diff "$tmp" "$S/VENDOR.sha256" | head -10 >&2
 fi
 
-# package manifests: no scripts (nothing runs at install), and effect 4.1.6 is the only dependency
+# package manifests: no scripts (nothing runs at install). The vendored packages depend on effect 4.1.6 only; the
+# sidecar itself on effect 4.1.6 and the official Claude Agent SDK, both exact versions (the lockfile pins the rest).
 for pj in "$V"/*/package.json "$S/package.json"; do
   [ -f "$pj" ] || { bad "$pj is missing"; continue; }
-  python3 - "$pj" <<'PY' || bad "$pj: must have no scripts, no dev/optional/peer dependencies and only effect 4.1.6"
+  python3 - "$pj" "$S/package.json" <<'PY' || bad "$pj: must have no scripts, no dev/optional/peer dependencies and only the allowed exact dependencies"
 import json, sys
-d = json.load(open(sys.argv[1]))
+f, root = sys.argv[1], sys.argv[2]
+d = json.load(open(f))
+allowed = {"effect": "4.1.6"}
+if f == root:
+    allowed["@anthropic-ai/claude-agent-sdk"] = "0.3.321"
 ok = (not d.get("scripts")
       and not any(d.get(k) for k in ("devDependencies", "optionalDependencies", "peerDependencies", "bin", "postinstall"))
-      and d.get("dependencies") == {"effect": "4.1.6"})
+      and d.get("dependencies", {}) == allowed)
 sys.exit(0 if ok else 1)
 PY
 done
@@ -39,13 +44,13 @@ done
 
 # upstream brand: allowed only in the three attribution files
 brand='t3tools|T3 Code|T3 Tools|T3 Connect|T3Wordmark|t3\.codes|t3code|pingdotgg|\bT3_|\bT3\b'
-hits=$(grep -rInE "$brand" "$S" --exclude=VENDOR.sha256 --exclude=check-vendor.sh --exclude=package-lock.json \
+hits=$(grep -rInE "$brand" "$S" --exclude-dir=node_modules --exclude=VENDOR.sha256 --exclude=check-vendor.sh --exclude=package-lock.json \
   | grep -vE "^$S/(vendor/LICENSE|VENDOR\.md|THIRD-PARTY\.md):" || true)
 [ -z "$hits" ] || bad "upstream brand name outside the attribution files:
 $hits"
 
 # files that read tokens, credentials or usage
-names=$(find "$S" -type f \( -iname '*usage*' -o -iname '*credential*' -o -iname '*tokenbroker*' -o -iname '*chatgpt*' -o -iname '*managedhome*' \) ! -name check-vendor.sh)
+names=$(find "$S" -name node_modules -prune -o -type f \( -iname '*usage*' -o -iname '*credential*' -o -iname '*tokenbroker*' -o -iname '*chatgpt*' -o -iname '*managedhome*' \) ! -name check-vendor.sh -print)
 [ -z "$names" ] || bad "credential/usage reader files present: $names"
 
 src=(--include='*.ts' --include='*.cts' --include='*.mts' --include='*.js' --include='*.cjs' --include='*.mjs' --include='*.json')
@@ -67,6 +72,11 @@ $code"
 net=$(grep -rInE 'fetch\(|XMLHttpRequest|https?\.request|net\.connect|dns\.|checkForUpdate|autoUpdate|sendBeacon' "$V" "${src[@]}" | grep -v '/_generated/' || true)
 [ -z "$net" ] || bad "network or update-check call in vendored code:
 $net"
+
+# the glue we wrote (src/, test/): no shell, no wholesale environment, no credential files, no network of its own
+glue=$(grep -rInE 'shell: *true|\bexec\(|execSync|spawnSync\(.*shell|\.\.\.process\.env|env: *process\.env|\.credentials|auth\.json|[Kk]eychain|ANTHROPIC_API_KEY|fetch\(|node:(net|dns|tls|dgram|https)\b|\.listen\([0-9]|\.listen\(\{|http\.request|http\.get' "$S/src" 2>/dev/null || true)
+[ -z "$glue" ] || bad "forbidden construct in the sidecar glue (src/):
+$glue"
 
 [ "$fail" = 0 ] && echo "check-vendor: ok"
 exit "$fail"
