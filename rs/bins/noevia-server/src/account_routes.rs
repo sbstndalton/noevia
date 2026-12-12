@@ -155,6 +155,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             None => return crate::identity::Rejection::Unavailable.into_response(),
         }
     }
+    // The caller's role, read from the same session gate that guards /api/features (noevia#3777).
+    let mut viewer_is_admin = false;
     if framing || features {
         let layer = Arc::clone(&app.identity);
         let creds = crate::identity::creds_of(&parts);
@@ -163,6 +165,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             .await
         {
             Ok(Ok(identity)) => {
+                viewer_is_admin = identity.user.role == server_auth::Role::Admin;
                 if features
                     && path != "/api/features"
                     && identity.user.role != server_auth::Role::Admin
@@ -257,6 +260,22 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::set_flag(&request.method, &request.path, "agents", false, r);
+            // The workspace switcher asks an app's address only when the server says the app is
+            // configured and this person may open it (the gateway serves apps to administrators only).
+            let r = crate::chat_model::with_flag_named(
+                viewer_is_admin && app.config.workspace_hermes.is_some(),
+                &request.method,
+                &request.path,
+                "workspaceHermes",
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_is_admin && app.config.workspace_n8n.is_some(),
+                &request.method,
+                &request.path,
+                "workspaceN8n",
+                r,
+            );
             let r = crate::chat_model::with_flag_named(
                 app.config.ai_providers,
                 &request.method,

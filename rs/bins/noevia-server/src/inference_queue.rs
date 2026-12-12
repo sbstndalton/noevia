@@ -147,6 +147,48 @@ impl Reporter {
     }
 }
 
+/// Chat turns of this front that asked for the model and have no lease yet. A turn is in front of the
+/// gate (model preparation, a maintenance hold, the gate's own hold wait) before the gate counts it as a
+/// waiter, and the person already sees "Waiting for the model" then; the endpoint counts those turns too
+/// (noevia#3776). Counts only; a turn is counted from its lease request until the answer or its end.
+static TURNS_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One turn waiting for its lease; dropped (counted out) when the lease is granted, refused or abandoned.
+#[must_use]
+pub struct WaitingTurn(());
+
+pub fn waiting_turn() -> WaitingTurn {
+    TURNS_WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    WaitingTurn(())
+}
+
+impl Drop for WaitingTurn {
+    fn drop(&mut self) {
+        let _ = TURNS_WAITING.fetch_update(
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+            |n| Some(n.saturating_sub(1)),
+        );
+    }
+}
+
+pub fn turns_waiting() -> usize {
+    TURNS_WAITING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The gate's counts and this front's own waiting turns, as one answer: a turn the gate already queued is
+/// in both, so the larger of the two wins and nobody is counted twice. Only `waiting` and `userWaiting` move.
+pub fn with_local_waiting(mut body: Value, local: usize) -> Value {
+    let local = local as u64;
+    for key in ["waiting", "userWaiting"] {
+        let seen = body.get(key).and_then(Value::as_u64).unwrap_or(0);
+        if local > seen {
+            body[key] = json!(local);
+        }
+    }
+    body
+}
+
 /// The body of `GET /api/inference/queue`: the gate's global counts, or all zeros when the gate
 /// cannot be reached or did not answer as expected. Exactly these six fields, whatever the gate
 /// adds.
@@ -185,9 +227,12 @@ pub async fn serve(app: &std::sync::Arc<crate::App>) -> axum::http::Response<axu
         Some(gate) => gate.queue_global().await,
         None => None,
     };
-    let body = global_body(
-        answer.as_ref(),
-        u64::try_from(crate::identity::now_ms()).unwrap_or(0),
+    let body = with_local_waiting(
+        global_body(
+            answer.as_ref(),
+            u64::try_from(crate::identity::now_ms()).unwrap_or(0),
+        ),
+        turns_waiting(),
     );
     crate::reply::json(axum::http::StatusCode::OK, &body, true)
 }
@@ -321,6 +366,30 @@ mod tests {
             global_body(Some(&no_eta), 5),
             json!({"waiting": 0, "userWaiting": 0, "running": 1, "swapping": false, "etaS": null, "updatedAt": 5})
         );
+    }
+
+    #[test]
+    fn a_turn_in_front_of_the_gate_is_counted_and_never_twice() {
+        let zeros = global_body(None, 1);
+        let held = with_local_waiting(zeros.clone(), 1);
+        assert_eq!(held["waiting"], 1);
+        assert_eq!(held["userWaiting"], 1);
+        assert_eq!(held["running"], 0);
+        // The gate already queues it: same turn, same count.
+        let gate = json!({"waiting": 2, "userWaiting": 2, "running": 1, "swapping": false, "etaS": 4, "updatedAt": 9});
+        assert_eq!(with_local_waiting(gate.clone(), 1), gate);
+        assert_eq!(with_local_waiting(gate.clone(), 0), gate);
+        assert_eq!(with_local_waiting(zeros, 0)["waiting"], 0);
+    }
+
+    #[test]
+    fn the_waiting_guard_counts_in_and_out() {
+        let before = turns_waiting();
+        let a = waiting_turn();
+        let b = waiting_turn();
+        assert!(turns_waiting() >= before + 2 || turns_waiting() >= 2);
+        drop(a);
+        drop(b);
     }
 
     #[test]

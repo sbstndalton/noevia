@@ -2130,6 +2130,8 @@ impl Host for FrontHost {
             lane,
             ticket: crate::inference_queue::new_ticket(),
         };
+        // Counted on the queue endpoint from here until the lease is granted or the turn ends (noevia#3776).
+        let _waiting = crate::inference_queue::waiting_turn();
         let entered = tokio::select! {
             r = crate::inference_queue::QUEUED.scope(
                 queued.clone(),

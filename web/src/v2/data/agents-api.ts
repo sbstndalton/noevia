@@ -7,6 +7,7 @@ import {
 } from './agents-parse';
 import { safeLocal } from '../../shared/safe-storage';
 import { t } from '../i18n';
+import { fetchFeatureFlags } from '../../shared/features/api';
 
 export type AgentsSummary = ParsedSummary;
 export type ApiFeedItemBase = ParsedFeedItem;
@@ -236,6 +237,11 @@ export function useAgentsBackend(): AgentsBackendState {
     // A newer load started after this one: an older, slower response must not overwrite the newer list.
     const seq = ++loadSeq.current;
     try {
+      // The server says first (`agents` in /api/features). With the flag off, absent or unreadable the backend is not there for this account
+      // (the routes answer 404 by design), so nothing is requested at all (noevia#3777).
+      const flags = await fetchFeatureFlags().catch(() => ({} as Record<string, boolean | undefined>));
+      if (!mountedRef.current || seq !== loadSeq.current) return;
+      if ((flags as Record<string, boolean | undefined>).agents !== true) { goUnavailable(); return; }
       const s = await fetchAgentsSummary(sinceRef.current);
       if (!mountedRef.current || seq !== loadSeq.current) return;
       if (s === null) { goUnavailable(); return; }
