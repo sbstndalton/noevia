@@ -53,7 +53,7 @@ test('agent fixtures require both startup switches; legacy approvals stay unavai
 
 test('fixtures are admin-only; decisions are validated, terminal and reflected in run summaries', async (t) => {
   const { call, login } = await stub(t, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' });
-  assert.equal((await call('/api/agents/summary')).status, 404);
+  assert.equal((await call('/api/agents/summary')).status, 401);
   await login('qa-member');
   for (const route of ['/api/agents/summary', '/api/agents/feed', '/api/agents/runs', '/api/agents/runs/qa-pelican-ongoing']) assert.equal((await call(route)).status, 404);
   assert.equal((await call(approval, { choice: 'approve' })).status, 404);
@@ -79,7 +79,7 @@ test('fixtures are admin-only; decisions are validated, terminal and reflected i
     assert.equal((await call(`/api/agents/runs/qa-pelican-${name}`)).body.state, 'cancelled');
   }
   await call('/api/auth/logout', {});
-  assert.equal((await call(approval, { choice: 'approve' })).status, 404);
+  assert.equal((await call(approval, { choice: 'approve' })).status, 401);
 });
 
 test('denying a pending fixture cancels only its synthetic run', async (t) => {
