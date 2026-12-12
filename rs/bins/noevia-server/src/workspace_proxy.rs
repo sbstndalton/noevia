@@ -1,5 +1,5 @@
 //! Embedded workspaces: an owner-only, same-origin reverse proxy for one self-hosted app per
-//! subpath (today `/app/n8n/`; the Hermes web UI takes the same module when its gateway is deployed).
+//! subpath (`/app/n8n/`, and `/app/hermes/` for the Hermes web UI, each with its own upstream variable).
 //!
 //! What this front guarantees for a proxied workspace (the workspace-proxy spec, §8):
 //!
@@ -16,7 +16,7 @@
 //!   `nosniff`, no CORS, strict-transport) in place of the app's; redirects are kept inside the subpath.
 //! - The upstream is one operator-set `http://<single-label name or loopback IP>:<port>` (a compose service
 //!   name on a private network, or loopback): never a dotted name, never a public host. Unset, the feature is
-//!   off and `/app/n8n/` is an ordinary path. No WebSocket upgrade is relayed (n8n pushes over SSE).
+//!   off and its subpath (`/app/n8n/`, `/app/hermes/`) is an ordinary path. No WebSocket upgrade is relayed (n8n pushes over SSE).
 //! - Bodies stream in both directions; a request body is capped at 33 MiB; the connection is closed when the
 //!   client goes away.
 
@@ -33,8 +33,12 @@ use std::time::Duration;
 
 /// The n8n upstream: `http://<name or loopback IP>:<port>`. Unset or empty: the feature is off.
 pub const N8N_ENV: &str = "NOEVIA_WORKSPACE_N8N_UPSTREAM";
-/// The one subpath today.
+/// The n8n subpath.
 pub const N8N_PREFIX: &str = "/app/n8n";
+/// The Hermes upstream, same form as [`N8N_ENV`]. Unset or empty: `/app/hermes/` is an ordinary path.
+pub const HERMES_ENV: &str = "NOEVIA_WORKSPACE_HERMES_UPSTREAM";
+/// The Hermes subpath.
+pub const HERMES_PREFIX: &str = "/app/hermes";
 
 const BODY_CAP: usize = 33 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -120,7 +124,12 @@ pub struct Target {
 impl Target {
     /// `http://<single DNS label or loopback IP>:<port>` and nothing else.
     pub fn parse(raw: &str) -> Result<Target, String> {
-        let bad = |why: &str| format!("{N8N_ENV}: {why}");
+        Self::parse_named(N8N_ENV, raw)
+    }
+
+    /// [`Target::parse`], naming `env` (the variable the value came from) in its errors.
+    pub fn parse_named(env: &str, raw: &str) -> Result<Target, String> {
+        let bad = |why: &str| format!("{env}: {why}");
         let rest = raw
             .trim()
             .strip_prefix("http://")
@@ -169,8 +178,14 @@ fn is_label(s: &str) -> bool {
 /// webhooks and health probes are all at `/<rest>`, and the same paths with the prefix fall through to its SPA
 /// page. The upstream is therefore asked for `/app/n8n/<rest>` as `/<rest>`, query kept. The path is already
 /// plain (no dot segments, no encoded separators), so stripping cannot climb out of the workspace root.
+#[cfg(test)]
 fn upstream_target(path_and_query: &str) -> String {
-    match path_and_query.strip_prefix(N8N_PREFIX) {
+    upstream_target_at(N8N_PREFIX, path_and_query)
+}
+
+/// [`upstream_target`] for the workspace at `prefix`.
+fn upstream_target_at(prefix: &str, path_and_query: &str) -> String {
+    match path_and_query.strip_prefix(prefix) {
         Some(rest) if rest.starts_with('/') => rest.to_string(),
         Some(rest) if rest.starts_with('?') => format!("/{rest}"),
         _ => path_and_query.to_string(),
@@ -179,9 +194,18 @@ fn upstream_target(path_and_query: &str) -> String {
 
 /// This front answers `/app/n8n` and everything under it.
 pub fn owns(path: &str) -> bool {
-    path == N8N_PREFIX
+    owns_at(N8N_PREFIX, path)
+}
+
+/// This front answers `/app/hermes` and everything under it.
+pub fn owns_hermes(path: &str) -> bool {
+    owns_at(HERMES_PREFIX, path)
+}
+
+fn owns_at(prefix: &str, path: &str) -> bool {
+    path == prefix
         || path
-            .strip_prefix(N8N_PREFIX)
+            .strip_prefix(prefix)
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
@@ -413,9 +437,11 @@ fn pin_response(
     h.append(header::VARY, HeaderValue::from_static("Cookie"));
 }
 
-/// Answers one request under `/app/n8n`. The caller has checked [`owns`] and that the feature is on.
+/// Answers one request under the workspace subpath `prefix` ([`N8N_PREFIX`] or [`HERMES_PREFIX`]). The
+/// caller has checked [`owns`] / [`owns_hermes`] and that the feature is on.
 pub async fn serve(
     app: &Arc<App>,
+    prefix: &'static str,
     target: &Target,
     req: Request<Body>,
     peer: SocketAddr,
@@ -441,11 +467,12 @@ pub async fn serve(
     if who.user.role != server_auth::Role::Admin {
         return deny(StatusCode::FORBIDDEN, "owner only");
     }
-    if path == N8N_PREFIX {
+    if path == prefix {
         let mut res = Response::new(Body::empty());
         *res.status_mut() = StatusCode::PERMANENT_REDIRECT;
-        res.headers_mut()
-            .insert(header::LOCATION, HeaderValue::from_static("/app/n8n/"));
+        if let Ok(to) = HeaderValue::from_str(&format!("{prefix}/")) {
+            res.headers_mut().insert(header::LOCATION, to);
+        }
         reply::security_headers(res.headers_mut(), false);
         return res;
     }
@@ -467,7 +494,7 @@ pub async fn serve(
     let target_uri = up_parts
         .uri
         .path_and_query()
-        .map(|pq| upstream_target(pq.as_str()))
+        .map(|pq| upstream_target_at(prefix, pq.as_str()))
         .unwrap_or_else(|| "/".into());
     let Ok(uri) = target_uri.parse() else {
         return deny(StatusCode::BAD_REQUEST, "bad path");
@@ -509,7 +536,7 @@ pub async fn serve(
     pin_response(
         &mut rparts.headers,
         rparts.status,
-        N8N_PREFIX,
+        prefix,
         own_host.as_deref(),
         is_workflow_page(&path),
     );
@@ -521,6 +548,42 @@ pub async fn serve(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hermes_subpath_is_its_own_and_stripped_like_the_other() {
+        assert!(
+            owns_hermes("/app/hermes")
+                && owns_hermes("/app/hermes/")
+                && owns_hermes("/app/hermes/api/x")
+        );
+        assert!(
+            !owns_hermes("/app/hermesx") && !owns_hermes("/app/herme") && !owns_hermes("/app/n8n/")
+        );
+        assert!(!owns("/app/hermes/") && !owns("/app/hermes"));
+        for (path, want) in [
+            ("/app/hermes/", "/"),
+            ("/app/hermes/assets/a.js?v=2", "/assets/a.js?v=2"),
+            ("/app/hermes?x=1", "/?x=1"),
+            ("/app/hermes/healthz", "/healthz"),
+        ] {
+            assert_eq!(upstream_target_at(HERMES_PREFIX, path), want, "{path}");
+        }
+        // Another workspace's prefix is not stripped.
+        assert_eq!(
+            upstream_target_at(HERMES_PREFIX, "/app/n8n/x"),
+            "/app/n8n/x"
+        );
+        // Hermes pages are never n8n workflow pages.
+        assert!(!is_workflow_page("/app/hermes/webhook/x"));
+    }
+
+    #[test]
+    fn a_bad_hermes_upstream_names_its_own_variable() {
+        assert!(Target::parse_named(HERMES_ENV, "http://hermes:8642").is_ok());
+        let err = Target::parse_named(HERMES_ENV, "http://example.com:8642").unwrap_err();
+        assert!(err.starts_with(HERMES_ENV), "{err}");
+        assert!(!err.contains(N8N_ENV), "{err}");
+    }
 
     #[test]
     fn the_upstream_is_one_private_label_or_loopback() {

@@ -1283,11 +1283,26 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         };
         return gateway::serve(&app, &info, method, path, body).await;
     }
-    // Embedded workspaces (`/app/n8n/`, owner only): answered whole by workspace_proxy.rs when the
+    // Embedded workspaces (`/app/n8n/`, owner only; `/app/hermes/` below): answered whole by workspace_proxy.rs when the
     // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
     if let Some(target) = app.config.workspace_n8n.as_ref() {
         if workspace_proxy::owns(req.uri().path()) {
-            return workspace_proxy::serve(&app, target, req, conn.peer).await;
+            return workspace_proxy::serve(&app, workspace_proxy::N8N_PREFIX, target, req, conn.peer)
+                .await;
+        }
+    }
+    // The Hermes web UI (`/app/hermes/`), the same rules with its own upstream
+    // (`NOEVIA_WORKSPACE_HERMES_UPSTREAM`); unset, the subpath is an ordinary path (404 as before).
+    if let Some(target) = app.config.workspace_hermes.as_ref() {
+        if workspace_proxy::owns_hermes(req.uri().path()) {
+            return workspace_proxy::serve(
+                &app,
+                workspace_proxy::HERMES_PREFIX,
+                target,
+                req,
+                conn.peer,
+            )
+            .await;
         }
     }
     let path = req.uri().path().to_string();

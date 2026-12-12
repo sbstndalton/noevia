@@ -120,6 +120,14 @@ async fn workspace() -> (SocketAddr, Seen) {
 }
 
 async fn front(data: &Path, upstream: Option<SocketAddr>) -> SocketAddr {
+    front_with(data, upstream, None).await
+}
+
+async fn front_with(
+    data: &Path,
+    upstream: Option<SocketAddr>,
+    hermes: Option<SocketAddr>,
+) -> SocketAddr {
     let mut env: HashMap<&str, String> = HashMap::new();
     env.insert("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into());
     env.insert("UI_PORT", "1".into());
@@ -128,6 +136,9 @@ async fn front(data: &Path, upstream: Option<SocketAddr>) -> SocketAddr {
     env.insert("PUBLIC_ORIGIN", "http://127.0.0.1:18021".into());
     if let Some(up) = upstream {
         env.insert("NOEVIA_WORKSPACE_N8N_UPSTREAM", format!("http://{up}"));
+    }
+    if let Some(up) = hermes {
+        env.insert("NOEVIA_WORKSPACE_HERMES_UPSTREAM", format!("http://{up}"));
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -576,4 +587,161 @@ async fn an_asset_comes_back_with_the_upstream_body_and_content_type() {
         assert_eq!((r.0, r.2.as_str()), (200, "ok"), "{path}");
         assert_eq!(first(&r, "content-type"), ct, "{path}");
     }
+}
+
+#[tokio::test]
+async fn hermes_unset_is_not_a_proxy_even_with_n8n_on() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let (n8n, n8n_seen) = workspace().await;
+    let front = front_with(data.path(), Some(n8n), None).await;
+    for path in ["/app/hermes/", "/app/hermes", "/app/hermes/api/x"] {
+        let r = call(front, "GET", path, &[("cookie", ADMIN)]).await;
+        assert_ne!(first(&r, "x-powered-by"), "stand-in", "{path}");
+    }
+    assert!(n8n_seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hermes_has_the_same_gate_prefix_stripping_and_isolation_as_n8n() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let (n8n, n8n_seen) = workspace().await;
+    let (hermes, seen) = workspace().await;
+    let front = front_with(data.path(), Some(n8n), Some(hermes)).await;
+
+    // The same owner gate, before anything reaches the upstream.
+    assert_eq!(call(front, "GET", "/app/hermes/", &[]).await.0, 401);
+    assert_eq!(
+        call(front, "GET", "/app/hermes/", &[("cookie", MEMBER)])
+            .await
+            .0,
+        403
+    );
+    assert!(seen.lock().unwrap().is_empty());
+
+    // The bare path gets a slash, inside its own subpath.
+    let bare = call(front, "GET", "/app/hermes", &[("cookie", ADMIN)]).await;
+    assert_eq!(bare.0, 308);
+    assert_eq!(first(&bare, "location"), "/app/hermes/");
+
+    // Prefix stripped, query kept; Noevia credentials never reach it; its own cookie does.
+    let ok = call(
+        front,
+        "GET",
+        "/app/hermes/assets/x.css?v=1",
+        &[
+            ("cookie", ADMIN),
+            ("authorization", "Bearer synthetic"),
+            ("x-noevia-user", "a"),
+        ],
+    )
+    .await;
+    assert_eq!(ok.0, 200);
+    assert!(first(&ok, "content-security-policy").contains("frame-ancestors 'self'"));
+    assert_eq!(first(&ok, "x-frame-options"), "SAMEORIGIN");
+    assert_eq!(first(&ok, "x-powered-by"), "");
+    {
+        let seen = seen.lock().unwrap();
+        let (path, headers) = &seen[0];
+        assert_eq!(path, "/assets/x.css?v=1");
+        assert_eq!(
+            headers.get("cookie").map(String::as_str),
+            Some("n8n-auth=wk")
+        );
+        assert!(!headers.contains_key("authorization"));
+        assert!(!headers.contains_key("x-noevia-user"));
+    }
+
+    // Its cookies stay on its own subpath, and a Noevia cookie name is dropped.
+    let login = call(front, "GET", "/app/hermes/rest/login", &[("cookie", ADMIN)]).await;
+    let cookies = login.1.get("set-cookie").cloned().unwrap_or_default();
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert!(cookies[0].contains("Path=/app/hermes/"), "{cookies:?}");
+    assert!(cookies[0].contains("HttpOnly") && cookies[0].contains("SameSite=Strict"));
+    assert!(!cookies[0].contains("Domain"));
+
+    // Redirects stay inside the subpath; a cross-origin one goes to the subpath root.
+    let redir = call(front, "GET", "/app/hermes/redir", &[("cookie", ADMIN)]).await;
+    assert_eq!(first(&redir, "location"), "/app/hermes/signin");
+    let leave = call(front, "GET", "/app/hermes/leave", &[("cookie", ADMIN)]).await;
+    assert_eq!(first(&leave, "location"), "/app/hermes/");
+
+    // Climbing paths, upgrades and cross-site requests never reach it.
+    let before = seen.lock().unwrap().len();
+    for path in [
+        "/app/hermes/../api/x",
+        "/app/hermes/%2e%2e/x",
+        "/app/hermes//x",
+    ] {
+        assert_eq!(
+            call(front, "GET", path, &[("cookie", ADMIN)]).await.0,
+            400,
+            "{path}"
+        );
+    }
+    let up = call(
+        front,
+        "GET",
+        "/app/hermes/ws",
+        &[
+            ("cookie", ADMIN),
+            ("connection", "upgrade"),
+            ("upgrade", "websocket"),
+        ],
+    )
+    .await;
+    assert_eq!(up.0, 501);
+    let cross = call(
+        front,
+        "GET",
+        "/app/hermes/x",
+        &[("cookie", ADMIN), ("sec-fetch-site", "cross-site")],
+    )
+    .await;
+    assert_eq!(cross.0, 403);
+    assert_eq!(seen.lock().unwrap().len(), before);
+
+    // The two workspaces never see each other's requests.
+    let n8n_paths: Vec<String> = n8n_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert!(n8n_paths.is_empty(), "{n8n_paths:?}");
+    let _ = call(front, "GET", "/app/n8n/rest/settings", &[("cookie", ADMIN)]).await;
+    assert_eq!(n8n_seen.lock().unwrap().len(), 1);
+    assert_eq!(seen.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn a_bad_hermes_upstream_refuses_startup_naming_its_variable() {
+    let data = tempfile::tempdir().unwrap();
+    let base = [
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", data.path().display().to_string()),
+        ("PUBLIC_ORIGIN", "http://127.0.0.1:18021".into()),
+    ];
+    for bad in [
+        "http://example.com:8642",
+        "https://hermes:8642",
+        "http://hermes",
+        "hermes:8642",
+    ] {
+        let mut env: HashMap<&str, String> = HashMap::from(base.clone());
+        env.insert("NOEVIA_WORKSPACE_HERMES_UPSTREAM", bad.into());
+        let err = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
+        assert!(
+            err.contains("NOEVIA_WORKSPACE_HERMES_UPSTREAM"),
+            "{bad}: {err}"
+        );
+    }
+    // Blank is off, as unset.
+    let mut env: HashMap<&str, String> = HashMap::from(base);
+    env.insert("NOEVIA_WORKSPACE_HERMES_UPSTREAM", "  ".into());
+    assert!(Config::from_lookup(|k| env.get(k).cloned())
+        .unwrap()
+        .workspace_hermes
+        .is_none());
 }
