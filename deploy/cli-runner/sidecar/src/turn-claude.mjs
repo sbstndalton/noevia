@@ -26,28 +26,66 @@ export const FIXED_ENV = Object.freeze({
 /** Only Noevia's own read-only MCP server may be called; the name is fixed by the config the caller writes. */
 export const MCP_TOOL_PREFIX = "mcp__noevia__";
 
-export function turnEnv({ home, tmp, proxy }) {
+/** A tool name the caller may allow: Noevia's MCP server, one plain tool name. */
+export const TOOL_NAME = /^mcp__noevia__[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * A Diary tool's name, as the Rust side reads it (chat_graph.rs `is_diary_tool`): any segment of the name, split on
+ * `__`, `.`, `/` and `:`, that is `diary`, starts `diary_` / `diary-`, or names the Diary's MCP server (`noevia_diary...`).
+ */
+export function isDiaryTool(name) {
+  return String(name)
+    .split("__")
+    .flatMap((part) => part.split(/[./:]/))
+    .some((seg) => {
+      const s = seg.toLowerCase();
+      return s === "diary" || s.startsWith("diary_") || s.startsWith("diary-") || s.startsWith("noevia_diary") || s.startsWith("noevia-diary");
+    });
+}
+
+/**
+ * The tool names a turn may call: exactly the list the caller gave, each one a plain `mcp__noevia__<tool>` name, none a
+ * Diary tool. `null` when the list is not acceptable (a list that is not an array, empty, too long, or holding anything else).
+ */
+export function checkedToolList(list) {
+  if (!Array.isArray(list) || list.length === 0 || list.length > 32) return null;
+  const names = new Set();
+  for (const n of list) {
+    if (typeof n !== "string" || !TOOL_NAME.test(n) || isDiaryTool(n)) return null;
+    names.add(n);
+  }
+  return [...names];
+}
+
+export function turnEnv({ home, tmp, proxy, noProxy }) {
   const env = { ...FIXED_ENV, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), TMPDIR: tmp };
   if (proxy) {
     env.HTTPS_PROXY = proxy;
     env.HTTP_PROXY = proxy;
+    // The MCP host is reached directly: the bearer token on plain http must not go through the proxy.
+    if (noProxy) {
+      env.NO_PROXY = noProxy;
+      env.no_proxy = noProxy;
+    }
   }
   return env;
 }
 
-export function buildOptions({ cwd, home, tmp, proxy, executable, model, effort, mcpConfigFile, abort, stderr }) {
+export function buildOptions({ cwd, home, tmp, proxy, noProxy, allowedTools, executable, model, effort, mcpConfigFile, abort, stderr }) {
+  const allowed = new Set(checkedToolList(allowedTools) ?? []);
   const options = {
     cwd,
-    env: turnEnv({ home, tmp, proxy }),
+    env: turnEnv({ home, tmp, proxy, noProxy }),
     tools: [], // every built-in tool off
     settingSources: [], // no user, project or local settings file
     strictMcpConfig: true,
     persistSession: false,
     includePartialMessages: true,
     permissionMode: "default",
-    // Anything that is not one of Noevia's read-only tools is refused, whatever the CLI asks.
+    // Only the exact read-only tools the caller listed are allowed; everything else (and any Diary tool, listed or not)
+    // is refused, whatever the CLI asks.
     canUseTool: async (name) =>
-      name.startsWith(MCP_TOOL_PREFIX)
+      allowed.has(name) && !isDiaryTool(name)
         ? { behavior: "allow" }
         : { behavior: "deny", message: "This tool is not available here." },
     abortController: abort,

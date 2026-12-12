@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, chmodS
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runTurn, classify, FIXED_ENV } from "../src/turn-claude.mjs";
+import { runTurn, classify, FIXED_ENV, buildOptions, turnEnv, isDiaryTool, checkedToolList } from "../src/turn-claude.mjs";
 import { checkedConfigFile } from "../src/server.mjs";
 
 // The CLI gets a fixed PATH, so the stub is run through the absolute path of this node, not `env node`.
@@ -15,7 +15,7 @@ const stubDir = mkdtempSync(join(tmpdir(), "stub-"));
 const stub = join(stubDir, "claude");
 writeFileSync(stub, stubSource, { mode: 0o755 });
 const SECRET = "tok_CANARY_9f3a7c1e5d2b";   // a stand-in for the per-turn MCP token
-const BRAIN = "BRAIN_PAGE_CANARY_71b2";      // a stand-in for brain/Diary text that must never be in the prompt
+const BRAIN = "BRAIN_PAGE_CANARY_71b2";      // a stand-in for brain/Diary text that must never reach the CLI
 
 function account() {
   const root = mkdtempSync(join(tmpdir(), "sidecar-"));
@@ -60,12 +60,64 @@ test("a turn streams text, ends with counts, and the CLI sees a fixed environmen
   assert.ok(r.mcpConfig.includes(SECRET));
 });
 
-test("brain or Diary text that is not in the prompt is not on the wire; the prompt is exactly what was given", async () => {
+test("text the sidecar holds but was not given as the prompt does not reach the CLI; the prompt is exactly what was given", async () => {
   const a = account();
-  await collect(runTurn({ prompt: "plain question", ...a, executable: stub }));
+  // The canary is really present where the sidecar could pick it up: in its own environment and in files of the account.
+  process.env.BRAIN_CANARY_TEXT = BRAIN;
+  writeFileSync(join(a.cwd, "brain-page.md"), BRAIN);
+  writeFileSync(join(a.tmp, "brain-note.txt"), BRAIN);
+  try {
+    await collect(runTurn({ prompt: "plain question", ...a, executable: stub }));
+  } finally {
+    delete process.env.BRAIN_CANARY_TEXT;
+  }
   const wire = JSON.stringify(record(a));
-  assert.ok(!wire.includes(BRAIN));
+  assert.ok(!wire.includes(BRAIN), "text that was not in the prompt reached the CLI (argv, environment or stdin)");
   assert.ok(wire.includes("plain question"));
+  // And the same prompt that does carry it shows the check can fail.
+  const b = account();
+  await collect(runTurn({ prompt: `with ${BRAIN}`, ...b, executable: stub }));
+  assert.ok(JSON.stringify(record(b)).includes(BRAIN), "the canary check cannot detect text on the wire");
+});
+
+test("a proxied turn sets the proxy variables and NO_PROXY for the MCP host; no proxy sets none", async () => {
+  const a = account();
+  const env = turnEnv({ home: a.home, tmp: a.tmp, proxy: "http://127.0.0.1:3128", noProxy: "10.1.2.3" });
+  assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:3128");
+  assert.equal(env.HTTP_PROXY, "http://127.0.0.1:3128");
+  assert.equal(env.NO_PROXY, "10.1.2.3");
+  assert.equal(env.no_proxy, "10.1.2.3");
+  const bare = turnEnv({ home: a.home, tmp: a.tmp });
+  assert.deepEqual(Object.keys(bare).filter((k) => /proxy/i.test(k)), []);
+  const events = await collect(runTurn({ prompt: "hi", ...a, executable: stub, proxy: "http://127.0.0.1:3128", noProxy: "127.0.0.1" }));
+  assert.equal(events.at(-1).type, "result");
+  assert.equal(record(a).env.NO_PROXY, "127.0.0.1");
+});
+
+test("canUseTool allows exactly the listed read-only tools and denies everything else, Diary tools included", async () => {
+  const a = account();
+  const allowedTools = ["mcp__noevia__search_pages", "mcp__noevia__read_page"];
+  const { canUseTool } = buildOptions({ ...a, allowedTools, abort: new AbortController() });
+  for (const name of allowedTools) assert.equal((await canUseTool(name)).behavior, "allow", name);
+  for (const name of ["mcp__noevia__write_page", "mcp__noevia__", "mcp__noevia__search_pages2", "mcp__other__search_pages", "Bash", "Read", "WebFetch", "",
+    "mcp__noevia__diary_read", "mcp__noevia__noevia_diary_x", "diary_search", "mcp__noevia_diary__read"]) {
+    assert.equal((await canUseTool(name)).behavior, "deny", name);
+  }
+  // A listed Diary tool is still denied (the list itself is refused by checkedToolList, and canUseTool does not trust it).
+  const sneaky = buildOptions({ ...a, allowedTools: ["mcp__noevia__diary_read"], abort: new AbortController() });
+  assert.equal((await sneaky.canUseTool("mcp__noevia__diary_read")).behavior, "deny");
+  // No list at all: nothing is allowed, not even Noevia's own prefix.
+  const none = buildOptions({ ...a, abort: new AbortController() });
+  assert.equal((await none.canUseTool("mcp__noevia__search_pages")).behavior, "deny");
+});
+
+test("the Diary tool rule matches the Rust side's, and the tool list is exact", () => {
+  for (const n of ["diary_read", "Diary-search", "diary", "mcp__noevia__diary_x", "mcp__noevia_diary__x", "noevia_diary", "a.diary_x", "mcp__s__noevia-diary-x"]) assert.equal(isDiaryTool(n), true, n);
+  for (const n of ["search_pages", "mcp__noevia__read_page", "diaryless", "mcp__noevia__daily", "notes"]) assert.equal(isDiaryTool(n), false, n);
+  assert.deepEqual(checkedToolList(["mcp__noevia__a", "mcp__noevia__a", "mcp__noevia__b"]), ["mcp__noevia__a", "mcp__noevia__b"]);
+  for (const bad of [undefined, null, [], "x", ["Bash"], ["mcp__noevia__diary_x"], ["mcp__noevia__A"], [1], ["mcp__noevia__a b"], Array(33).fill("mcp__noevia__a")]) {
+    assert.equal(checkedToolList(bad), null, JSON.stringify(bad));
+  }
 });
 
 test("a usage limit is a fixed sentence with the reset time; the CLI's own text is not passed on", async () => {
