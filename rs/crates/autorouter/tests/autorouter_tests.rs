@@ -834,3 +834,56 @@ fn shadow_empirical_draft_parses_all_15_categories_and_leaves_default_untouched(
         ThinkingConfig::on(ThinkingEffort::High)
     );
 }
+
+#[test]
+fn t2_word_boundary_and_casual_privacy_regressions() {
+    use autorouter::decider::extract_features;
+
+    // "oom" must be word-bounded (never match "room" / "bedroom" / "make_room").
+    for text in [
+        "Can you suggest a cozy color palette for my bedroom?",
+        "Let us make room in the living room for a new desk.",
+    ] {
+        let f = extract_features(text);
+        assert!(!f.has_stacktrace, "false stacktrace on: {text}");
+        assert!(!f.has_code_debug_signal, "false code_debug on: {text}");
+    }
+    assert!(extract_features("Worker died with OOM at 14:02").has_stacktrace);
+
+    // Prose copy-edit "fix the ..." must not hijack to code_debug without code context.
+    let prose = extract_features("Please fix the awkward wording in this thank-you email.");
+    assert!(!prose.has_code_debug_signal);
+
+    // Non-fiction word count ("800-word technical memo") must route to long_writing, not creative_long.
+    let memo = extract_features("Write an 800-word technical memo on quarterly database capacity.");
+    assert!(memo.has_long_writing_signal);
+    assert!(!memo.has_creative_long_signal);
+
+    // Concise factual prompt ("2-sentence") must not trigger creative_short.
+    let fact = extract_features("Give a 2-sentence explanation of photosynthesis.");
+    assert!(!fact.has_creative_signal);
+
+    // Greeting "hi" must be word-bounded (never match "this" / "which").
+    let non_greet = extract_features("What is this symbol?");
+    assert!(!non_greet.has_greeting_only);
+
+    // Unflagged casual/typo/multilingual local-only prompts must fail closed to diary/local_only.
+    for priv_text in [
+        "Add a quick note to my diaryy about today.",
+        "Keep this strictly local and private, do not send to external servers.",
+        "Bitte nur lokal verarbeiten, nicht an externe Server senden.",
+        "Garde ça en local uniquement, s'il te plaît.",
+    ] {
+        let f = extract_features(priv_text);
+        assert!(f.has_diary_mention, "missed fail-closed privacy on: {priv_text}");
+    }
+
+    // Technical "private" / "local" phrases must NOT false-positive as diary_private.
+    for tech_text in [
+        "Explain how a private method works in Rust.",
+        "How do I delete a local git branch safely?",
+    ] {
+        let f = extract_features(tech_text);
+        assert!(!f.has_diary_mention, "false privacy lock on: {tech_text}");
+    }
+}

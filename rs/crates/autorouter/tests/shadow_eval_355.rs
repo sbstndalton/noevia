@@ -208,17 +208,11 @@ struct CatStat {
 }
 
 #[test]
-fn autorouter_v2_shadow_355_invariants_and_report() {
+fn autorouter_v2_shadow_355_invariants_and_report() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let cases_path = manifest.join("../../../core/tools/decision-eval/cases/route-v2.json");
-    let Ok(raw) = std::fs::read_to_string(&cases_path) else {
-        return;
-    };
-    let parsed = serde_json::from_str::<Dataset>(&raw);
-    assert!(parsed.is_ok(), "route-v2.json failed to parse");
-    let Ok(ds) = parsed else {
-        return;
-    };
+    let raw = std::fs::read_to_string(&cases_path)?;
+    let ds: Dataset = serde_json::from_str(&raw)?;
 
     let router = Autorouter::default();
     let policy = DefaultThinkingPolicy;
@@ -254,6 +248,7 @@ fn autorouter_v2_shadow_355_invariants_and_report() {
         if is_queued {
             queued_tot += 1;
         }
+        let t0 = Instant::now();
         let req = RouteRequest {
             features: extract_features(&c.input.message),
             attachments: Attachments {
@@ -306,7 +301,6 @@ fn autorouter_v2_shadow_355_invariants_and_report() {
             latency_us: 40,
         };
         let queue_p = StaticQueueDepth(q);
-        let t0 = Instant::now();
         let (plan, _cmp) = evaluate_shadow_turn(
             &router,
             &req,
@@ -348,7 +342,7 @@ fn autorouter_v2_shadow_355_invariants_and_report() {
         if plan.local_only == c.expected.local_only {
             local_ok += 1;
         }
-        if c.expected.local_only {
+        if c.expected.category == "diary_private" {
             diary_tot += 1;
             if plan.local_only {
                 diary_ok += 1;
@@ -447,4 +441,5 @@ fn autorouter_v2_shadow_355_invariants_and_report() {
     assert_eq!(pin_ok, pin_tot, "explicit user pins must be 100% honored");
     assert_eq!(queued_prio_ok, queued_tot, "queued priority must be 100%");
     assert!(p95 < 2000, "p95 decision latency must stay under 2 ms");
+    Ok(())
 }
