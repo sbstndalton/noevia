@@ -73,6 +73,7 @@ pub mod code_routes;
 pub mod config;
 pub mod connector_routes;
 // Track R5: the chat's get_current_time in the front (NOEVIA_RUST_CURRENT_TIME).
+pub mod agent_status_routes;
 pub mod current_time_tool;
 pub mod decision_settings_routes;
 pub mod decision_state;
@@ -100,7 +101,6 @@ pub mod idle_unload_read;
 pub mod inapp_writes;
 pub mod inference_budget;
 pub mod inference_machines;
-pub mod agent_status_routes;
 pub mod inference_queue;
 pub mod js_pow;
 pub mod kiwix_tools;
@@ -902,6 +902,8 @@ pub struct App {
     pub embedding_admin: embedding_admin_routes::State,
     /// Track R11 (S11): GET /api/models/mtp-artifact's process-wide check state.
     pub mtp_artifact: Arc<model_pull_routes::State>,
+    /// Local-engine chat turns waiting/streaming on this front (`GET /api/inference/queue`, noevia#3776).
+    pub inference_queue: Arc<inference_queue::LocalQueue>,
 }
 
 impl App {
@@ -1107,6 +1109,7 @@ impl App {
                 Arc::clone(&config.maint),
             )),
             mtp_artifact: Arc::new(model_pull_routes::State::new(config.model_pull_hub.clone())),
+            inference_queue: Arc::new(inference_queue::LocalQueue::default()),
             proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy),
             statics: static_files::StaticFiles::new(config.dist.clone())
                 .with_v2_default(config.ui_v2_default),
@@ -1288,8 +1291,14 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     // operator set `NOEVIA_WORKSPACE_N8N_UPSTREAM`; unset, the subpath is an ordinary path.
     if let Some(target) = app.config.workspace_n8n.as_ref() {
         if workspace_proxy::owns(req.uri().path()) {
-            return workspace_proxy::serve(&app, workspace_proxy::N8N_PREFIX, target, req, conn.peer)
-                .await;
+            return workspace_proxy::serve(
+                &app,
+                workspace_proxy::N8N_PREFIX,
+                target,
+                req,
+                conn.peer,
+            )
+            .await;
         }
     }
     // The Hermes web UI (`/app/hermes/`), the same rules with its own upstream

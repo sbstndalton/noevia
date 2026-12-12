@@ -28,7 +28,8 @@ import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
-import { WORKSPACES, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
+import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
+import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
 // Everything but Chat (the page people land on) is fetched the first time it is opened, so the first paint carries the shell and the chat only.
 const AgentsSurface = lazyNamed(() => import('../surfaces/Agents'), 'AgentsSurface');
@@ -71,7 +72,10 @@ function SurfaceView({ surface }: { surface: Surface }) {
 export function AppShell() {
   const t = useT();
   useRadioGroupKeys();
-  const { health, settled: healthSettled } = useWorkspaceHealth();
+  // Only the apps the server says are configured and open to this person are ever asked about (noevia#3777).
+  const { flags: featureFlags, settled: flagsSettled } = useFeatureFlagState();
+  const offered = flagsSettled ? offeredWorkspaces(featureFlags) : null;
+  const { health, settled: healthSettled } = useWorkspaceHealth(undefined, offered);
   const activeApp = useActiveWorkspace();
   const facts = useNavFacts();
   // A surface with nothing real behind it (deep link, old bookmark, switch turned off) falls back to Chat.

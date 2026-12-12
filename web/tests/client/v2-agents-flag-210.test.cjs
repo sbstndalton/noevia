@@ -46,3 +46,43 @@ test('#210 the agents flag on: one probe decides for this account', async () => 
   assert.ok(r.probes >= 1);
   assert.equal(r.out, 'true/true');
 });
+
+async function runBackend(flags) {
+  const handler = (rel) => {
+    if (rel === '/api/features') return flags === undefined ? undefined : features(flags);
+    if (rel.startsWith('/api/agents/summary')) return { unreadCount: 0, runningCount: 0, pendingApprovalCount: 0 };
+    if (rel.startsWith('/api/agents/feed')) return { items: [] };
+    if (rel.startsWith('/api/agents/runs')) return { runs: [] };
+    if (rel.startsWith('/api/agents/settings')) return { enabled: true };
+    return undefined;
+  };
+  return withDom(server, { handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { useAgentsBackend } = await d.ssr('/src/v2/data/agents-api.ts');
+    const E = d.React.createElement;
+    const Show = () => {
+      const b = useAgentsBackend();
+      return E('p', { id: 'out' }, `${b.available}/${b.loading}`);
+    };
+    await d.mount(E(Show));
+    await d.waitFor(() => d.q('#out').textContent.endsWith('/false'), { what: 'agents backend settled' });
+    return {
+      out: d.q('#out').textContent,
+      summaryCalls: d.requests.filter((r) => r.url.startsWith('/api/agents/summary')).length,
+    };
+  });
+}
+
+test('#3777 useAgentsBackend skips /api/agents/summary when the agents flag is off or absent', async () => {
+  const off = await runBackend({ agents: false });
+  assert.equal(off.summaryCalls, 0);
+  assert.equal(off.out, 'false/false');
+
+  const absent = await runBackend({});
+  assert.equal(absent.summaryCalls, 0);
+  assert.equal(absent.out, 'false/false');
+
+  const on = await runBackend({ agents: true });
+  assert.ok(on.summaryCalls >= 1);
+  assert.equal(on.out, 'true/false');
+});

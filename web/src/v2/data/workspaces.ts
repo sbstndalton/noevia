@@ -78,11 +78,20 @@ export async function probeWorkspace(w: Workspace, fetcher: Fetcher = fetch as u
   }
 }
 
-/** Every app's check, as a health map (Noevia is always up). */
-export async function probeAll(fetcher?: Fetcher, timeoutMs?: number): Promise<Health> {
-  const results = await Promise.all(EMBEDDED.map((w) => probeWorkspace(w, fetcher, timeoutMs)));
+/** The server flag (GET /api/features) that says an app is configured and this person may open it. No flag, no request to the app's address (noevia#3777). */
+export const WORKSPACE_FLAG = { hermes: 'workspaceHermes', n8n: 'workspaceN8n' } as const;
+
+/** The apps the server offers this person: the ones whose flag is on. */
+export function offeredWorkspaces(flags: Partial<Record<string, boolean>>): WorkspaceId[] {
+  return EMBEDDED.filter((w) => flags[WORKSPACE_FLAG[w.id as 'hermes' | 'n8n']] === true).map((w) => w.id);
+}
+
+/** Every offered app's check (all of them when `offered` is not given), as a health map (Noevia is always up). An app that is not offered is never asked about. */
+export async function probeAll(fetcher?: Fetcher, timeoutMs?: number, offered?: readonly WorkspaceId[]): Promise<Health> {
+  const asked = offered ? EMBEDDED.filter((w) => offered.includes(w.id)) : EMBEDDED;
+  const results = await Promise.all(asked.map((w) => probeWorkspace(w, fetcher, timeoutMs)));
   const health: Health = { ...NO_APPS_UP };
-  EMBEDDED.forEach((w, i) => { health[w.id] = results[i]; });
+  asked.forEach((w, i) => { health[w.id] = results[i]; });
   return health;
 }
 
