@@ -654,3 +654,96 @@ test('shim forwards default seed, supports queueUpstream /gate/v1/status, and re
     await fsp.rm(root, { recursive: true, force: true });
   }
 });
+
+
+test('run-trial.sh refuses with exit 75 when /slots reports is_processing or recent t_last within owner-idle threshold', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-slots-'));
+  const binDir = path.join(root, 'bin');
+  const trialDir = path.join(root, 'trial');
+  const wtRoot = path.join(root, 'wt');
+  const tokFile = path.join(root, 'tok');
+  await fsp.mkdir(binDir, { recursive: true });
+  await fsp.mkdir(trialDir, { recursive: true });
+  await fsp.mkdir(wtRoot, { recursive: true });
+  await fsp.writeFile(tokFile, 'tok-slots-test\n', { mode: 0o600 });
+
+  for (const name of ['bash', 'curl', 'date', 'dirname', 'mkdir', 'rm', 'cp', 'seq', 'sleep', 'kill', 'node', 'bwrap']) {
+    const resolved = name === 'node' ? process.execPath
+      : (require('node:child_process').spawnSync('which', [name], { encoding: 'utf8' }).stdout || '').trim();
+    if (resolved) await fsp.symlink(resolved, path.join(binDir, name));
+  }
+  if (!fs.existsSync(path.join(binDir, 'bwrap'))) {
+    await fsp.writeFile(path.join(binDir, 'bwrap'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  }
+
+  let slotsPayload = [{ id: 0, is_processing: false }];
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'smart' }] }));
+      return;
+    }
+    if (req.url === '/api/inference/queue') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ running: 0, waiting: 0, userWaiting: 0, swapping: false }));
+      return;
+    }
+    if (req.url === '/slots') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(slotsPayload));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${upstream.address().port}`;
+
+  const runWithSlots = async (payload, extraArgs = []) => {
+    slotsPayload = payload;
+    const port = await freePort();
+    return runScript(path.join(binDir, 'bash'), [
+      RUN_TRIAL_SH,
+      '--gateway', baseUrl,
+      '--token-file', tokFile,
+      '--trial-dir', trialDir,
+      '--worktree-root', wtRoot,
+      '--shim-port', String(port),
+      '--slots-url', `${baseUrl}/slots`,
+      '--owner-idle-seconds', '900',
+      '--skip-window-check',
+      ...extraArgs,
+    ], { env: { PATH: binDir, HOME: root } });
+  };
+
+  try {
+    // 1. Busy slot (is_processing: true) -> refuse 75
+    const busy = await runWithSlots([{ id: 0, is_processing: true }]);
+    assert.equal(busy.code, 75, busy.stderr);
+    assert.match(busy.stderr, /is_processing=true/);
+
+    // 2. Idle slot but recent t_last (60s ago < 900s) -> refuse 75
+    const recentSec = Math.floor(Date.now() / 1000) - 60;
+    const recent = await runWithSlots([{ id: 0, is_processing: false, t_last: recentSec }]);
+    assert.equal(recent.code, 75, recent.stderr);
+    assert.match(recent.stderr, /owner-idle threshold/);
+
+    // 3. Idle slot with old t_last (1200s ago > 900s) -> pass 0
+    const oldSec = Math.floor(Date.now() / 1000) - 1200;
+    const idle = await runWithSlots([{ id: 0, is_processing: false, t_last: oldSec }]);
+    assert.equal(idle.code, 0, idle.stderr);
+
+    // 4. Recent owner-activity-cmd timestamp -> refuse 75; old -> pass 0
+    const recentIso = new Date(Date.now() - 30_000).toISOString();
+    const actBusy = await runWithSlots([{ id: 0, is_processing: false, t_last: oldSec }], [
+      '--owner-activity-cmd', `echo ${recentIso}`,
+    ]);
+    assert.equal(actBusy.code, 75, actBusy.stderr);
+    assert.match(actBusy.stderr, /recent owner activity/);
+
+    const oldIso = new Date(Date.now() - 1_200_000).toISOString();
+    const actIdle = await runWithSlots([{ id: 0, is_processing: false, t_last: oldSec }], [
+      '--owner-activity-cmd', `echo ${oldIso}`,
+    ]);
+    assert.equal(actIdle.code, 0, actIdle.stderr);
+  } finally {
+    upstream.close();
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});

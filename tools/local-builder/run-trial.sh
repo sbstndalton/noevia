@@ -21,6 +21,10 @@ MIN_IDLE_SECONDS="900"
 SKIP_WINDOW_CHECK="0"
 QUEUE_UPSTREAM=""
 QUEUE_PATH="/api/inference/queue"
+SLOTS_URL=""
+OWNER_IDLE_SECONDS="900"
+OWNER_ACTIVITY_CMD=""
+LAST_TRIAL_END_MS="0"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -41,6 +45,9 @@ while [ $# -gt 0 ]; do
     --skip-window-check) SKIP_WINDOW_CHECK="1"; shift ;;
     --queue-upstream) QUEUE_UPSTREAM="$2"; shift 2 ;;
     --queue-path) QUEUE_PATH="$2"; shift 2 ;;
+    --slots-url) SLOTS_URL="$2"; shift 2 ;;
+    --owner-idle-seconds) OWNER_IDLE_SECONDS="$2"; shift 2 ;;
+    --owner-activity-cmd) OWNER_ACTIVITY_CMD="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -128,6 +135,79 @@ node -e '
   if (!ok) { console.error("refused: role not listed in /v1/models:", role); process.exit(75); }
 ' "$MODELS_JSON" "$ROLE"
 
+check_owner_slots() {
+  if [ -n "$SLOTS_URL" ]; then
+    local slots_json
+    slots_json="$(curl -sf "$SLOTS_URL")" || {
+      echo "refused: slots endpoint unreachable ($SLOTS_URL)" >&2
+      exit 75
+    }
+    node -e '
+      const raw = JSON.parse(process.argv[1]);
+      const idleSec = Number(process.argv[2]);
+      const lastTrialEndMs = Number(process.argv[3]) || 0;
+      const slots = Array.isArray(raw) ? raw : (Array.isArray(raw?.slots) ? raw.slots : null);
+      if (!slots) {
+        console.error("refused: invalid /slots payload");
+        process.exit(75);
+      }
+      const parseTsMs = (v) => {
+        if (v === null || v === undefined || v === "") return null;
+        if (typeof v === "number" && Number.isFinite(v) && v > 0) return v > 1e12 ? v : v * 1000;
+        if (typeof v === "string") {
+          const n = Number(v);
+          if (Number.isFinite(n) && n > 0) return n > 1e12 ? n : n * 1000;
+          const p = Date.parse(v);
+          if (Number.isFinite(p)) return p;
+        }
+        return null;
+      };
+      const now = Date.now();
+      for (const s of slots) {
+        if (s && s.is_processing === true) {
+          console.error(`refused: llama slot ${s.id ?? "?"} is_processing=true`);
+          process.exit(75);
+        }
+        const tsMs = parseTsMs(s?.t_last ?? s?.t_last_ms ?? s?.last_activity_ms ?? s?.last_activity);
+        if (tsMs !== null && tsMs > lastTrialEndMs + 2000) {
+          const ageSec = (now - tsMs) / 1000;
+          if (Number.isFinite(ageSec) && ageSec < idleSec) {
+            console.error(`refused: llama slot active ${Math.round(ageSec)}s ago (< ${idleSec}s owner-idle threshold)`);
+            process.exit(75);
+          }
+        }
+      }
+    ' "$slots_json" "$OWNER_IDLE_SECONDS" "$LAST_TRIAL_END_MS"
+  fi
+  if [ -n "$OWNER_ACTIVITY_CMD" ]; then
+    local act_ts
+    act_ts="$(bash -c "$OWNER_ACTIVITY_CMD")" || {
+      echo "refused: owner-activity-cmd failed" >&2
+      exit 75
+    }
+    node -e '
+      const raw = String(process.argv[1] || "").trim();
+      const idleSec = Number(process.argv[2]);
+      const lastTrialEndMs = Number(process.argv[3]) || 0;
+      if (!raw) process.exit(0);
+      let tsMs = null;
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) tsMs = n > 1e12 ? n : n * 1000;
+      else {
+        const p = Date.parse(raw);
+        if (Number.isFinite(p)) tsMs = p;
+      }
+      if (tsMs !== null && tsMs > lastTrialEndMs + 2000) {
+        const ageSec = (Date.now() - tsMs) / 1000;
+        if (Number.isFinite(ageSec) && ageSec < idleSec) {
+          console.error(`refused: recent owner activity ${Math.round(ageSec)}s ago (< ${idleSec}s threshold)`);
+          process.exit(75);
+        }
+      }
+    ' "$act_ts" "$OWNER_IDLE_SECONDS" "$LAST_TRIAL_END_MS"
+  fi
+}
+
 check_queue_idle() {
   local act_json
   act_json="$(curl -sf "http://127.0.0.1:$SHIM_PORT/activity")" || {
@@ -152,6 +232,7 @@ check_queue_idle() {
       process.exit(75);
     }
   ' "$act_json"
+  check_owner_slots
 }
 check_queue_idle
 
@@ -227,6 +308,7 @@ for seed in "${SEED_LIST[@]}"; do
     rc=$?
     set -e
     t1="$(date +%s)"
+    LAST_TRIAL_END_MS="$((t1 * 1000))"
     wall=$((t1 - t0))
 
     grade_pass="0"
