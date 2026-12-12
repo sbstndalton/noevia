@@ -15,7 +15,7 @@ setting that reaches production is a reviewed commit on the default branch.
   not pinned to a device: pinning it to card 0 (`spec-draft-device = SYCL0`) failed on 2026-12-09 because its
   2305 MiB of weights did not fit there, while with the default split they loaded fine.
   The feasibility note's total is ~21.6 GiB with the 12 GiB KV already in it, but it is a total, not a per-card figure.
-- `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.256k.ini`: the native context (262144, no YaRN keys), KV f16, `moe-cache-mib = 7600` split 4400,3200, draft not pinned; for comparison with the 524k section.
+- `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.256k.ini`: the native context (262144, no YaRN keys), KV f16, `moe-cache-mib = 11000` split 7800,3200, draft not pinned; for comparison with the 524k section.
 - `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.256k.ini`: the current target. ctx 262144 (native, no `rope-*` / `yarn-orig-ctx`
   keys), KV f16, `moe-cache-mib = 7600` split 4400,3200, MTP draft kept and not pinned to a card. Loaded 2026-12-09 on
   both cards (10065 / 15253 MiB), eval20 20/20; decode was 28% slower at 8k and 20% slower at 32k than the 131k section.
