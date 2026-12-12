@@ -117,6 +117,7 @@ function createShim({
   cap = 2048,
   tokenFile,
   queuePath = '/activity',
+  seed,
   log = console.log,
   reserveCorrection,
   reserveCompletion,
@@ -188,6 +189,7 @@ function createShim({
           body[key] = Number.isSafeInteger(body[key]) && body[key] > 0 ? Math.min(body[key], cap) : cap;
         }
       }
+      if (body.seed === undefined && Number.isSafeInteger(seed)) body.seed = seed;
       body.chat_template_kwargs = { enable_thinking: false, ...body.chat_template_kwargs };
       for (;;) {
         const result = await upstreamRequest(target, 'POST', CHAT, JSON.stringify(body), controller.signal, authHeaders);
@@ -254,14 +256,18 @@ if (require.main === module) {
     cap: { type: 'string' },
     'token-file': { type: 'string' },
     'queue-path': { type: 'string' },
+    seed: { type: 'string' },
   } });
   const port = Number(values.port ?? process.env.BUILDER_SHIM_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('a shim port is required');
+  const seedRaw = values.seed ?? process.env.BUILDER_SEED;
+  const seed = seedRaw !== undefined && seedRaw !== '' ? Number(seedRaw) : undefined;
   createShim({
     upstream: values.upstream ?? process.env.BUILDER_GATE,
     cap: Number(values.cap ?? process.env.BUILDER_TOKEN_CAP ?? 2048),
     tokenFile: values['token-file'] ?? process.env.BUILDER_TOKEN_FILE,
     queuePath: values['queue-path'] ?? process.env.BUILDER_QUEUE_PATH ?? '/activity',
+    ...(Number.isSafeInteger(seed) ? { seed } : {}),
   }).listen(port, LOOPBACK);
 }
 

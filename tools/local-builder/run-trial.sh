@@ -153,6 +153,24 @@ fi
 
 read -r -a SEED_LIST <<< "$SEEDS"
 for seed in "${SEED_LIST[@]}"; do
+  has_tasks=0
+  for meta in "$TRIAL_DIR"/T*.meta.json; do [ -f "$meta" ] && has_tasks=1 && break; done
+  [ "$has_tasks" = "1" ] || continue
+  cleanup
+  node "$SCRIPT_DIR/shim.cjs" \
+    --upstream "$GATEWAY" \
+    --port "$SHIM_PORT" \
+    --token-file "$TOKEN_FILE" \
+    --queue-path /api/inference/queue \
+    --seed "$seed" \
+    >> "$SHIM_LOG" 2>&1 &
+  SHIM_PID=$!
+  for _ in $(seq 1 30); do
+    if curl -sf "http://127.0.0.1:$SHIM_PORT/v1/models" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+  done
   for meta in "$TRIAL_DIR"/T*.meta.json; do
     [ -f "$meta" ] || continue
     tid="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).id)' "$meta")"

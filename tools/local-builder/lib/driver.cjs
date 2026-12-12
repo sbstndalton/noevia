@@ -279,17 +279,38 @@ async function createDriver(config) {
       const sandbox = config.sandbox ?? 'bwrap';
       let cmd = piCmd, cmdArgs = [...piPrefix, ...args];
       if (sandbox === 'bwrap') {
+        const extraRo = [];
+        let bwrapPath = env.PATH;
+        try {
+          const nodeReal = fs.realpathSync(process.execPath);
+          const nodeBin = path.dirname(nodeReal);
+          const nodePrefix = path.dirname(nodeBin);
+          if (nodePrefix !== '/' && nodePrefix !== '/usr' && !nodePrefix.startsWith('/usr/')) {
+            extraRo.push('--ro-bind', nodePrefix, nodePrefix);
+            bwrapPath = `${nodeBin}:${bwrapPath}`;
+          }
+        } catch {}
+        if (path.isAbsolute(piCmd) && !piCmd.startsWith('/usr/')) {
+          try {
+            const cmdReal = fs.realpathSync(piCmd);
+            extraRo.push('--ro-bind', piCmd, piCmd);
+            if (cmdReal !== piCmd && !cmdReal.startsWith('/usr/')) {
+              extraRo.push('--ro-bind', cmdReal, cmdReal);
+            }
+          } catch {}
+        }
         cmd = 'bwrap';
         cmdArgs = [
           '--unshare-pid', '--die-with-parent', '--clearenv',
           '--setenv', 'HOME', piConfigDir,
-          '--setenv', 'PATH', env.PATH,
+          '--setenv', 'PATH', bwrapPath,
           '--setenv', 'PI_CODING_AGENT_DIR', piConfigDir,
           '--ro-bind', '/usr', '/usr',
           '--symlink', 'usr/bin', '/bin',
           '--symlink', 'usr/lib', '/lib',
           '--symlink', 'usr/lib64', '/lib64',
           '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
+          ...extraRo,
           ...(config.piNodeModules ? ['--ro-bind', config.piNodeModules, config.piNodeModules] : []),
           '--bind', workDir, workDir,
           '--bind', piConfigDir, piConfigDir,
