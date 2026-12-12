@@ -22,6 +22,54 @@ printf '%s\n' '#!/bin/bash' 'docker compose -p qa-sandbox down -v   # cli-homes:
 run bash "$CH" scan "$am/noreason.sh"; check "the marker without a reason does not" '[ $rc = 1 ]'
 printf '%s\n' '#!/bin/bash' 'rm -rf /mnt/docker/appdata/cowork/cli-homes   # cli-homes: allow -- nope' > "$am/homes.sh"
 run bash "$CH" scan "$am/homes.sh"; check "and it never lets a line that names the homes through" '[ $rc = 1 ]'
+# the marker is for `compose -p qa-<name> down -v` only, and a quoted `#`, `$#` or a backslash continuation hides nothing
+mk() { printf '#!/bin/bash\n%s\n' "$1" > "$am/m.sh"; run bash "$CH" scan "$am/m.sh"; }
+mk 'docker compose --project-name qa-x down --volumes   # cli-homes: allow -- QA teardown'
+check "the marker passes with --project-name qa-x" '[ $rc = 0 ]'
+mk 'docker compose -p=qa-$RUN down -v   # cli-homes: allow -- QA teardown'
+check "the marker passes with -p=qa-\$RUN (literal prefix)" '[ $rc = 0 ]'
+mk 'docker compose down -v   # cli-homes: allow -- QA teardown'
+check "the marker does not cover a down -v with no project name" '[ $rc = 1 ]'
+mk 'docker compose -p cowork down -v   # cli-homes: allow -- QA teardown'
+check "the marker does not cover the prod project" '[ $rc = 1 ]'
+mk 'docker compose -p "$PROJ" down -v   # cli-homes: allow -- QA teardown'
+check "the marker does not cover a project name held in a variable" '[ $rc = 1 ]'
+mk 'docker compose -p qa-x -p cowork down -v   # cli-homes: allow -- QA teardown'
+check "the marker does not cover a line that also names another project (last -p wins)" '[ $rc = 1 ]'
+mk 'docker compose -p qa-x down -v && docker compose -p cowork down -v   # cli-homes: allow -- QA teardown'
+check "the marker does not cover a chained second down -v" '[ $rc = 1 ]'
+mk 'docker compose -p qa-x down -v; docker compose down -v   # cli-homes: allow -- QA teardown'
+check "the marker does not cover a chained down -v with no project" '[ $rc = 1 ]'
+mk 'docker compose -p qa-x down -v; docker volume rm cowork_data   # cli-homes: allow -- QA teardown'
+check "the marker does not cover docker volume rm on the same line" '[ $rc = 1 ]'
+mk 'docker system prune -af   # cli-homes: allow -- QA teardown'
+check "the marker does not cover system prune" '[ $rc = 1 ]'
+mk 'docker compose -p qa-x down -v; rm -rf /mnt/docker/appdata/cowork/cli-homes   # cli-homes: allow -- QA teardown'
+check "the marker does not cover a line that names the homes" '[ $rc = 1 ]'
+mk 'docker compose -p qa-x down -v   # note # cli-homes: allow -- QA teardown'
+check "the marker must open the comment" '[ $rc = 1 ]'
+mk 'docker compose -p qa-x down -v "# cli-homes: allow -- QA teardown"'
+check "a marker inside a quoted string is not a comment" '[ $rc = 1 ]'
+mk 'rm -rf "#" /mnt/docker/appdata/cowork/cli-homes'
+check "a quoted # does not hide the rest of the line" '[ $rc = 1 ]'
+mk "rm -rf '#' \"\$CLI_HOMES_MNT\"   # cli-homes: allow -- nope"
+check "a quoted # does not let a marker through" '[ $rc = 1 ]'
+mk '[ $# -gt 0 ] && rm -rf "$CLI_HOMES_MNT"'
+check "\$# is not a comment" '[ $rc = 1 ]'
+mk 'n=${#files}; rm -rf /mnt/docker/appdata/cowork/cli-homes'
+check "\${#x} is not a comment" '[ $rc = 1 ]'
+mk 'docker compose -p "#" -p cowork down -v'
+check "a quoted # does not hide a down -v" '[ $rc = 1 ]'
+mk 'echo ready  # rm -rf /mnt/docker/appdata/cowork/cli-homes'
+check "a real comment is still skipped" '[ $rc = 0 ]'
+mk "echo \"it's fine\"  # rm -rf /mnt/docker/appdata/cowork/cli-homes"
+check "a quote inside the other quote kind does not swallow a real comment" '[ $rc = 0 ]'
+printf '%s\n' '#!/bin/bash' 'rm -rf \' '  /mnt/docker/appdata/cowork/cli-homes' > "$am/cont.sh"
+run bash "$CH" scan "$am/cont.sh"
+check "a backslash continuation is one command (reported at its first line)" '[ $rc = 1 ] && grep -q "cont.sh:2 " <<<"$out"'
+printf '%s\n' '#!/bin/bash' 'echo a \' '  b' 'echo c' > "$am/cont-ok.sh"
+run bash "$CH" scan "$am/cont-ok.sh"
+check "and an innocent continuation passes" '[ $rc = 0 ]'
 rm -rf "$am"
 bad=(
   'rm -rf /mnt/docker/appdata/cowork/cli-homes'
@@ -82,6 +130,8 @@ check "a kit without the checker refuses" '[ $rc = 1 ] && grep -qx kit_error=cli
 # ---------------- snapshot / verify (the cutover's before and after) ----------------
 H=$work/host; mkdir -p "$H/boot" "$H/cli-homes"; printf x >"$H/cli-homes.img"; printf k >"$H/boot/cli-homes.key"; chmod 0400 "$H/boot/cli-homes.key"
 export CLI_HOMES_IMG=$H/cli-homes.img CLI_HOMES_MNT=$H/cli-homes CLI_HOMES_KEY=$H/boot/cli-homes.key
+run bash "$CH" snapshot "$work/no-such-dir/snap"
+check "a snapshot that cannot be written fails (the cutover must not go on without one)" '[ $rc = 1 ]'
 run bash "$CH" snapshot "$work/snap"; run bash "$CH" verify "$work/snap"
 check "verify after an untouched run passes" '[ $rc = 0 ] && grep -qx cli_homes_verify=ok <<<"$out"'
 chmod 0600 "$CLI_HOMES_KEY"; run bash "$CH" verify "$work/snap"
