@@ -521,8 +521,10 @@ if [ "$layout" = monorepo ]; then
     [ -f "$tree/$ctx/Dockerfile" ] || continue  # a missing sidecar is refused below ("assembled tree lacks")
     staged="$(ctx_pins_stage "$repo" "$full_sha" "$work/context-pins" "$tree/$ctx" 2>"$work/context-pins.err")" \
       || die "image context pins: $(sed "s#$tree/##g" "$work/context-pins.err")"
-    if [ "$ctx" = "services/model-manager" ] && [ -x "$(dirname -- "$rs_capability_lib")/../check-service-binaries.sh" ]; then
-      "$(dirname -- "$rs_capability_lib")/../check-service-binaries.sh" --pin-only --service model-manager --kit-commit "$full_sha" --repo "$repo" --dockerfile "$tree/$ctx/Dockerfile" >/dev/null 2>"$work/service-bin-pin.err" \
+    if [ "$ctx" = "services/model-manager" ]; then
+      svc_bin_check="$(dirname -- "$rs_capability_lib")/../check-service-binaries.sh"
+      [ -f "$svc_bin_check" ] || die "service binary pin freshness: check-service-binaries.sh missing (fail closed)"
+      bash "$svc_bin_check" --pin-only --service model-manager --kit-commit "$full_sha" --repo "$repo" --dockerfile "$tree/$ctx/Dockerfile" >/dev/null 2>"$work/service-bin-pin.err" \
         || die "service binary pin freshness: $(sed "s#$tree/##g" "$work/service-bin-pin.err")"
     fi
     for ref in $(printf '%s\n' "$staged" | sed -n 's#^staged .*/rs-pins/\([0-9a-f]\{40\}\)\.tar .*#\1#p'); do
