@@ -48,7 +48,7 @@ and it can do exactly what its scopes say:
 | Scope | Allows |
 | --- | --- |
 | `chat` | `POST /api/chat` |
-| `agent` | `POST /api/agents/runs` |
+| `agent` | `POST /api/agents/runs`, `GET /api/inference/queue` (counts only: pause between steps while `userWaiting` > 0) |
 | `brain_read` | `GET /api/brain/pages/<name>` |
 | `inference` | nothing yet (reserved for the future `/v1` gateway) |
 
