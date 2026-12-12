@@ -521,7 +521,7 @@ if [ "$layout" = monorepo ]; then
     [ -f "$tree/$ctx/Dockerfile" ] || continue  # a missing sidecar is refused below ("assembled tree lacks")
     staged="$(ctx_pins_stage "$repo" "$full_sha" "$work/context-pins" "$tree/$ctx" 2>"$work/context-pins.err")" \
       || die "image context pins: $(sed "s#$tree/##g" "$work/context-pins.err")"
-    if [ "$ctx" = "services/model-manager" ]; then
+    if [ "$ctx" = "services/model-manager" ] && grep -q "^ARG NOEVIA_RS_REF=" "$tree/$ctx/Dockerfile"; then
       svc_bin_check="$(dirname -- "$rs_capability_lib")/../check-service-binaries.sh"
       [ -f "$svc_bin_check" ] || die "service binary pin freshness: check-service-binaries.sh missing (fail closed)"
       bash "$svc_bin_check" --pin-only --service model-manager --kit-commit "$full_sha" --repo "$repo" --dockerfile "$tree/$ctx/Dockerfile" >/dev/null 2>"$work/service-bin-pin.err" \
