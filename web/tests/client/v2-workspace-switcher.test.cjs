@@ -67,6 +67,45 @@ test('probeAll asks each app once and never asks about Noevia', async () => {
   assert.deepEqual(health, { noevia: true, hermes: false, n8n: true });
 });
 
+test('#3777 probeAll asks only the apps it is told are offered; none offered means no request at all', async () => {
+  const W = await load();
+  const asked = [];
+  const fetcher = async (url) => { asked.push(url); return res(200); };
+  const onlyN8n = await W.probeAll(fetcher, 500, ['n8n']);
+  assert.deepEqual(asked, ['/app/n8n/']);
+  assert.deepEqual(onlyN8n, { noevia: true, hermes: false, n8n: true });
+  asked.length = 0;
+  const none = await W.probeAll(fetcher, 500, []);
+  assert.deepEqual(asked, [], 'nothing offered, nothing asked');
+  assert.deepEqual(none, W.NO_APPS_UP);
+});
+
+test('#3777 an app is offered only when the server flag for it is on', async () => {
+  const W = await load();
+  assert.deepEqual(W.offeredWorkspaces({}), []);
+  assert.deepEqual(W.offeredWorkspaces({ workspaceN8n: true }), ['n8n']);
+  assert.deepEqual(W.offeredWorkspaces({ workspaceHermes: true, workspaceN8n: false }), ['hermes']);
+  assert.deepEqual(W.offeredWorkspaces({ workspaceHermes: 'yes' }), [], 'only a real true counts');
+});
+
+test('#3777 the health hook asks nothing until the server has said, and nothing for an empty offer', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useWorkspaceHealth } = await d.ssr('/src/v2/shell/WorkspaceBar.tsx');
+    const seen = [];
+    const probe = async (offered) => { seen.push(offered); return { noevia: true, hermes: false, n8n: true }; };
+    function Probe({ offered }) { const { health, settled } = useWorkspaceHealth(probe, offered); return d.React.createElement('p', { id: 'h' }, `${settled}:${health.n8n}`); }
+    await d.mount(d.React.createElement(Probe, { offered: null }));
+    assert.equal(seen.length, 0, 'unknown offer: no request');
+    assert.equal(d.q('#h').textContent, 'false:false');
+    await d.mount(d.React.createElement(Probe, { offered: [] }));
+    await d.waitFor(() => d.q('#h').textContent === 'true:false', { what: 'settled with no apps' });
+    assert.equal(seen.length, 0, 'empty offer: no request');
+    await d.mount(d.React.createElement(Probe, { offered: ['n8n'] }));
+    await d.waitFor(() => d.q('#h').textContent === 'true:true', { what: 'the offered app answered' });
+    assert.deepEqual(seen, [['n8n']]);
+  });
+});
+
 test('tabs: none with no app up; Noevia plus only the apps that answered otherwise', async () => {
   const W = await load();
   assert.deepEqual(W.visibleWorkspaces(W.NO_APPS_UP), []);

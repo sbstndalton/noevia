@@ -1,17 +1,44 @@
 'use strict';
 
+const fs = require('node:fs');
 const http = require('node:http');
+const https = require('node:https');
 const { parseArgs } = require('node:util');
 const { repairToolArguments } = require('./lib/repair.cjs');
 
 const LOOPBACK = '127.0.0.1';
 const CHAT = '/v1/chat/completions';
+const QUEUE_PATHS = new Set(['/activity', '/api/inference/queue']);
 const MAX_BODY = 16 * 1024 * 1024;
 // The model gate consumes model to check the held ID, then filters against ALLOWED_FIELDS.
 const GATE_FIELDS = ('model messages tools tool_choice parallel_tool_calls temperature top_p top_k min_p ' +
   'max_tokens max_completion_tokens stream stop response_format presence_penalty frequency_penalty ' +
   'repeat_penalty repetition_penalty seed reasoning_effort reasoning_format chat_template_kwargs ' +
   'thinking_budget_tokens').split(' ');
+
+function readTokenFile(tokenFile) {
+  const st = fs.statSync(tokenFile);
+  if (!st.isFile()) throw new Error('token file must be a regular file');
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+    throw new Error('token file must have mode 0600 or stricter');
+  }
+  const token = fs.readFileSync(tokenFile, 'utf8').trim();
+  if (!token || /[\r\n]/.test(token)) throw new Error('token file must contain a single-line token');
+  return token;
+}
+
+function adaptQueue(rawBody) {
+  const q = JSON.parse(rawBody);
+  const userWaiting = Number(q?.userWaiting) || 0;
+  const swapping = Number(q?.swapping) || 0;
+  const running = Number(q?.running) || 0;
+  const othersActive = userWaiting > 0 || swapping > 0;
+  return {
+    others_active: othersActive,
+    seconds_since: othersActive || running > 0 ? 0 : null,
+    queue: q,
+  };
+}
 
 async function readBody(stream) {
   const chunks = [];
@@ -24,10 +51,15 @@ async function readBody(stream) {
   return Buffer.concat(chunks);
 }
 
-function upstreamRequest(target, method, path, body, signal) {
+function upstreamRequest(target, method, path, body, signal, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
-    const headers = body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {};
-    const request = http.request({ ...target, method, path, headers, signal, agent: false }, async response => {
+    const headers = {
+      ...extraHeaders,
+      ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}),
+    };
+    const { protocol, ...opts } = target;
+    const mod = protocol === 'https:' ? https : http;
+    const request = mod.request({ ...opts, method, path, headers, signal, agent: false }, async response => {
       try {
         resolve({ status: response.statusCode, headers: response.headers, body: await readBody(response) });
       } catch (error) {
@@ -80,13 +112,36 @@ function replay(answer) {
     (usage ? frame({ choices: [], usage }) : '') + 'data: [DONE]\n\n';
 }
 
-function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection, reserveCompletion, onChatResponse } = {}) {
+function createShim({
+  upstream,
+  cap = 2048,
+  tokenFile,
+  queuePath = '/activity',
+  log = console.log,
+  reserveCorrection,
+  reserveCompletion,
+  onChatResponse,
+} = {}) {
   if (!Number.isInteger(cap) || cap < 1 || cap > 2048) throw new Error('cap must be between 1 and 2048');
+  if (!QUEUE_PATHS.has(queuePath)) throw new Error('queuePath must be /activity or /api/inference/queue');
   const url = upstream?.startsWith('/') ? null : new URL(upstream);
-  if (url && (url.protocol !== 'http:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)) {
-    throw new Error('upstream must be an HTTP origin or an absolute socket path');
+  if (url && (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash)) {
+    throw new Error('upstream must be an HTTP(S) origin or an absolute socket path');
   }
-  const target = url ? { hostname: url.hostname, port: url.port } : { socketPath: upstream };
+  const target = url ? { protocol: url.protocol, hostname: url.hostname, port: url.port || undefined }
+    : { socketPath: upstream };
+  const authHeaders = tokenFile ? { authorization: 'Bearer ' + readTokenFile(tokenFile) } : {};
+
+  async function fetchActivity(signal) {
+    const result = await upstreamRequest(target, 'GET', queuePath, undefined, signal, authHeaders);
+    if (queuePath === '/api/inference/queue' && result.status === 200) {
+      const adapted = JSON.stringify(adaptQueue(result.body));
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(adapted) };
+    }
+    return result;
+  }
+
   let chatting = false;
   const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
     let retries = 0, usage, ownsChat = false;
@@ -107,8 +162,12 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
       const host = server.address()?.port;
       if (req.headers.host !== LOOPBACK + ':' + host) return fail(403, 'loopback host required');
       const path = req.url.split('?')[0];
-      if (req.method === 'GET' && ['/v1/models', '/activity'].includes(path)) {
-        const result = await upstreamRequest(target, 'GET', req.url, undefined, controller.signal);
+      if (req.method === 'GET' && path === '/v1/models') {
+        const result = await upstreamRequest(target, 'GET', req.url, undefined, controller.signal, authHeaders);
+        return reply(result.status, result.headers, result.body);
+      }
+      if (req.method === 'GET' && path === '/activity') {
+        const result = await fetchActivity(controller.signal);
         return reply(result.status, result.headers, result.body);
       }
       if (req.method !== 'POST' || req.url !== CHAT) return fail(404, 'unknown route');
@@ -131,7 +190,7 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
       }
       body.chat_template_kwargs = { enable_thinking: false, ...body.chat_template_kwargs };
       for (;;) {
-        const result = await upstreamRequest(target, 'POST', CHAT, JSON.stringify(body), controller.signal);
+        const result = await upstreamRequest(target, 'POST', CHAT, JSON.stringify(body), controller.signal, authHeaders);
         if (result.status !== 200) return reply(result.status, result.headers, result.body);
         let answer;
         try {
@@ -160,7 +219,7 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
         if (retries === 2) return fail(422, 'invalid tool arguments after correction');
         if (!reserveCorrection) return fail(429, 'correction budget exhausted');
         try {
-          const activity = await upstreamRequest(target, 'GET', '/activity', undefined, controller.signal);
+          const activity = await fetchActivity(controller.signal);
           if (activity.status !== 200 || JSON.parse(activity.body)?.others_active !== false) {
             return fail(503, 'upstream activity prevents correction');
           }
@@ -189,12 +248,21 @@ function createShim({ upstream, cap = 2048, log = console.log, reserveCorrection
 }
 
 if (require.main === module) {
-  const { values } = parseArgs({ options: { upstream: { type: 'string' }, port: { type: 'string' },
-    cap: { type: 'string' } } });
+  const { values } = parseArgs({ options: {
+    upstream: { type: 'string' },
+    port: { type: 'string' },
+    cap: { type: 'string' },
+    'token-file': { type: 'string' },
+    'queue-path': { type: 'string' },
+  } });
   const port = Number(values.port ?? process.env.BUILDER_SHIM_PORT);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('a shim port is required');
-  createShim({ upstream: values.upstream ?? process.env.BUILDER_GATE,
-    cap: Number(values.cap ?? process.env.BUILDER_TOKEN_CAP ?? 2048) }).listen(port, LOOPBACK);
+  createShim({
+    upstream: values.upstream ?? process.env.BUILDER_GATE,
+    cap: Number(values.cap ?? process.env.BUILDER_TOKEN_CAP ?? 2048),
+    tokenFile: values['token-file'] ?? process.env.BUILDER_TOKEN_FILE,
+    queuePath: values['queue-path'] ?? process.env.BUILDER_QUEUE_PATH ?? '/activity',
+  }).listen(port, LOOPBACK);
 }
 
-module.exports = { createShim, upstreamRequest };
+module.exports = { createShim, upstreamRequest, readTokenFile, adaptQueue };

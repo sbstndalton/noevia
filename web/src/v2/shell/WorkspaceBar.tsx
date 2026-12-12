@@ -10,12 +10,21 @@ const RECHECK_MS = 60_000;
 
 /** Which apps answer through the person's session right now. Starts with none (nothing is shown that has not answered), then asks once, again every minute
  *  while the tab is in view, and whenever the tab comes back. An answer that arrives after the shell is gone is dropped. */
-export function useWorkspaceHealth(probe: () => Promise<Health> = probeAll): { health: Health; settled: boolean } {
+export function useWorkspaceHealth(
+  probe: (offered: readonly WorkspaceId[] | undefined) => Promise<Health> = (offered) => probeAll(undefined, undefined, offered),
+  offered?: readonly WorkspaceId[] | null,
+): { health: Health; settled: boolean } {
   const [health, setHealth] = useState<Health>(NO_APPS_UP);
   const [settled, setSettled] = useState(false);
   const probeRef = useRef(probe);
   probeRef.current = probe;
+  // `undefined`: ask about every app (callers that know no better); `null`: the server has not said yet, so nothing is asked; a list: only those.
+  const offeredRef = useRef(offered);
+  offeredRef.current = offered;
+  const offeredKey = offered === undefined ? '*' : offered === null ? '?' : offered.join(',');
   useEffect(() => {
+    if (offeredKey === '?') return undefined;
+    if (offeredKey === '') { setHealth((was) => (was.hermes || was.n8n ? NO_APPS_UP : was)); setSettled(true); return undefined; }
     let alive = true;
     let running = false;
     let timer: number | undefined;
@@ -26,7 +35,7 @@ export function useWorkspaceHealth(probe: () => Promise<Health> = probeAll): { h
       if (document.visibilityState === 'hidden') { timer = window.setTimeout(look, RECHECK_MS); return; }
       running = true;
       try {
-        const next = await probeRef.current();
+        const next = await probeRef.current(offeredRef.current ?? undefined);
         if (!alive) return;
         setHealth((was) => (was.hermes === next.hermes && was.n8n === next.n8n ? was : next));
         setSettled(true);
@@ -39,7 +48,7 @@ export function useWorkspaceHealth(probe: () => Promise<Health> = probeAll): { h
     void look();
     document.addEventListener('visibilitychange', onVisible);
     return () => { alive = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
-  }, []);
+  }, [offeredKey]);
   return { health, settled };
 }
 

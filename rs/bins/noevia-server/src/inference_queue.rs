@@ -147,6 +147,214 @@ impl Reporter {
     }
 }
 
+/// Counts of local-engine chat turns observed directly by this front (`LocalQueue::counts`).
+///
+/// The web UI shows "Waiting for the model…" from the moment a turn enters the model path until its
+/// first answer token arrives. When the inference gate has no slot limit (`INFERENCE_GATE_SLOTS=0`),
+/// is unreachable, or a turn waits in admission, in `load_wait`, or in the engine's single model slot
+/// behind an already-streaming turn, the gate's own `/internal/queue` reports 0 waiting. Tracking the
+/// front's active local turns (pending before first token vs streaming, plus explicit busy-load waits)
+/// keeps `GET /api/inference/queue` and the waiting line on the same source, counts only (noevia#3776).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalCounts {
+    pub waiting: usize,
+    pub running: usize,
+}
+
+#[derive(Default)]
+struct LocalState {
+    /// Local user turns waiting before their first answer token (in lease, load, or engine prefill/slot wait).
+    pending: usize,
+    /// Local user turns actively streaming tokens from the engine (first token emitted, stream still open).
+    streaming: usize,
+    /// Subset of `pending` turns explicitly blocked in `load_wait::retry_while_busy` on a busy engine.
+    busy_load_wait: usize,
+}
+
+/// Per-`App` tracker of local-engine chat turns in flight on this front.
+#[derive(Default)]
+pub struct LocalQueue {
+    state: std::sync::Mutex<LocalState>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotPhase {
+    Pending { busy_load_wait: bool },
+    Streaming,
+}
+
+/// RAII handle for one local-engine model round (from lease/load/request until the response stream ends
+/// or the turn aborts). Never leaks on cancel, error, or panic.
+#[must_use]
+pub struct TurnSlot {
+    queue: std::sync::Arc<LocalQueue>,
+    phase: std::sync::Mutex<SlotPhase>,
+}
+
+impl LocalQueue {
+    /// Records a local user turn entering the model path (before its first answer token).
+    pub fn enter_pending(self: &std::sync::Arc<Self>) -> TurnSlot {
+        let mut s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.pending = s.pending.saturating_add(1);
+        drop(s);
+        TurnSlot {
+            queue: std::sync::Arc::clone(self),
+            phase: std::sync::Mutex::new(SlotPhase::Pending {
+                busy_load_wait: false,
+            }),
+        }
+    }
+
+    /// Snapshot of local waiting and running counts derived from active local turns.
+    pub fn counts(&self) -> LocalCounts {
+        let s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let running = if s.streaming > 0 {
+            s.streaming
+        } else if s.pending > s.busy_load_wait {
+            1
+        } else {
+            0
+        };
+        let waiting = if s.streaming > 0 {
+            // At least one turn is streaming from the model; every turn still waiting for its first
+            // token is waiting behind it.
+            s.pending
+        } else if s.pending > 1 {
+            // One pending turn holds the slot (prefill); every other pending turn waits behind it.
+            (s.pending - 1).max(s.busy_load_wait)
+        } else {
+            // Single pending turn: counted as waiting only while explicitly blocked in busy-load wait.
+            s.busy_load_wait
+        };
+        LocalCounts { waiting, running }
+    }
+}
+
+impl TurnSlot {
+    /// Marks this pending turn as explicitly waiting on a busy engine (`load_wait::retry_while_busy`).
+    pub fn mark_busy_load_wait(&self) {
+        let mut phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(
+            *phase,
+            SlotPhase::Pending {
+                busy_load_wait: false
+            }
+        ) {
+            let mut s = self
+                .queue
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.busy_load_wait = s.busy_load_wait.saturating_add(1);
+            *phase = SlotPhase::Pending {
+                busy_load_wait: true,
+            };
+        }
+    }
+
+    /// Clears the explicit busy-load wait flag once `load_wait` finishes.
+    pub fn clear_busy_load_wait(&self) {
+        let mut phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(
+            *phase,
+            SlotPhase::Pending {
+                busy_load_wait: true
+            }
+        ) {
+            let mut s = self
+                .queue
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.busy_load_wait = s.busy_load_wait.saturating_sub(1);
+            *phase = SlotPhase::Pending {
+                busy_load_wait: false,
+            };
+        }
+    }
+
+    /// Transitions this turn from pending to actively streaming once its first answer token arrives.
+    /// Idempotent across subsequent tokens.
+    pub fn mark_streaming(&self) {
+        let mut phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let SlotPhase::Pending { busy_load_wait } = *phase {
+            let mut s = self
+                .queue
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.pending = s.pending.saturating_sub(1);
+            if busy_load_wait {
+                s.busy_load_wait = s.busy_load_wait.saturating_sub(1);
+            }
+            s.streaming = s.streaming.saturating_add(1);
+            *phase = SlotPhase::Streaming;
+        }
+    }
+}
+
+impl Drop for TurnSlot {
+    fn drop(&mut self) {
+        let phase = *self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = self
+            .queue
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match phase {
+            SlotPhase::Pending { busy_load_wait } => {
+                s.pending = s.pending.saturating_sub(1);
+                if busy_load_wait {
+                    s.busy_load_wait = s.busy_load_wait.saturating_sub(1);
+                }
+            }
+            SlotPhase::Streaming => {
+                s.streaming = s.streaming.saturating_sub(1);
+            }
+        }
+    }
+}
+
+/// Merges the gate's counts with this front's own local turn counts: a turn the gate already counts is
+/// in both, so the larger of the two wins and nobody is counted twice. Counts only (`waiting`,
+/// `userWaiting`, `running`).
+pub fn with_local_counts(mut body: Value, local: LocalCounts) -> Value {
+    let Some(obj) = body.as_object_mut() else {
+        return body;
+    };
+    let waiting = u64::try_from(local.waiting).unwrap_or(u64::MAX);
+    for key in ["waiting", "userWaiting"] {
+        let seen = obj.get(key).and_then(Value::as_u64).unwrap_or(0);
+        if waiting > seen {
+            obj.insert(key.to_owned(), json!(waiting));
+        }
+    }
+    let running = u64::try_from(local.running).unwrap_or(u64::MAX);
+    let seen_running = obj.get("running").and_then(Value::as_u64).unwrap_or(0);
+    if running > seen_running {
+        obj.insert("running".to_owned(), json!(running));
+    }
+    body
+}
+
 /// The body of `GET /api/inference/queue`: the gate's global counts, or all zeros when the gate
 /// cannot be reached or did not answer as expected. Exactly these six fields, whatever the gate
 /// adds.
@@ -185,9 +393,12 @@ pub async fn serve(app: &std::sync::Arc<crate::App>) -> axum::http::Response<axu
         Some(gate) => gate.queue_global().await,
         None => None,
     };
-    let body = global_body(
-        answer.as_ref(),
-        u64::try_from(crate::identity::now_ms()).unwrap_or(0),
+    let body = with_local_counts(
+        global_body(
+            answer.as_ref(),
+            u64::try_from(crate::identity::now_ms()).unwrap_or(0),
+        ),
+        app.inference_queue.counts(),
     );
     crate::reply::json(axum::http::StatusCode::OK, &body, true)
 }
@@ -320,6 +531,167 @@ mod tests {
         assert_eq!(
             global_body(Some(&no_eta), 5),
             json!({"waiting": 0, "userWaiting": 0, "running": 1, "swapping": false, "etaS": null, "updatedAt": 5})
+        );
+    }
+
+    #[test]
+    fn local_queue_tracks_single_turn_and_two_chat_contention() {
+        let q = std::sync::Arc::new(LocalQueue::default());
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 0,
+                running: 0
+            }
+        );
+
+        // Single turn prefilling alone: running=1, waiting=0 (nobody is waiting behind anyone).
+        let chat1 = q.enter_pending();
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 0,
+                running: 1
+            }
+        );
+
+        // Second turn arrives before chat1 emits its first token: 1 holds the slot, 1 waits.
+        let chat2 = q.enter_pending();
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 1,
+                running: 1
+            }
+        );
+
+        // Chat1 starts streaming: chat1 runs, chat2 still waits before its first token.
+        chat1.mark_streaming();
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 1,
+                running: 1
+            }
+        );
+        // Idempotent on subsequent tokens.
+        chat1.mark_streaming();
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 1,
+                running: 1
+            }
+        );
+
+        // Chat1 finishes; chat2 moves onto the slot and then streams.
+        drop(chat1);
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 0,
+                running: 1
+            }
+        );
+        chat2.mark_streaming();
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 0,
+                running: 1
+            }
+        );
+
+        // Chat2 finishes: back to idle.
+        drop(chat2);
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 0,
+                running: 0
+            }
+        );
+    }
+
+    #[test]
+    fn busy_load_wait_counts_as_waiting_even_when_sole_local_turn() {
+        let q = std::sync::Arc::new(LocalQueue::default());
+        let turn = q.enter_pending();
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 0,
+                running: 1
+            }
+        );
+        turn.mark_busy_load_wait();
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 1,
+                running: 0
+            }
+        );
+        turn.clear_busy_load_wait();
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 0,
+                running: 1
+            }
+        );
+        // Dropping while busy_load_wait is set leaves zero residual counts.
+        turn.mark_busy_load_wait();
+        drop(turn);
+        assert_eq!(
+            q.counts(),
+            LocalCounts {
+                waiting: 0,
+                running: 0
+            }
+        );
+    }
+
+    #[test]
+    fn with_local_counts_merges_without_double_counting() {
+        let zeros = global_body(None, 1);
+        let held = with_local_counts(
+            zeros.clone(),
+            LocalCounts {
+                waiting: 1,
+                running: 1,
+            },
+        );
+        assert_eq!(held["waiting"], 1);
+        assert_eq!(held["userWaiting"], 1);
+        assert_eq!(held["running"], 1);
+        // Gate already reports larger counts: gate wins and nobody is counted twice.
+        let gate = json!({"waiting": 2, "userWaiting": 2, "running": 1, "swapping": false, "etaS": 4, "updatedAt": 9});
+        assert_eq!(
+            with_local_counts(
+                gate.clone(),
+                LocalCounts {
+                    waiting: 1,
+                    running: 1
+                }
+            ),
+            gate
+        );
+        // Gate has slots=0 (waiting=0, running=2) while local sees 1 waiting: local lifts waiting/userWaiting.
+        let gate_no_slots = json!({"waiting": 0, "userWaiting": 0, "running": 2, "swapping": false, "etaS": null, "updatedAt": 9});
+        let merged = with_local_counts(
+            gate_no_slots,
+            LocalCounts {
+                waiting: 1,
+                running: 1,
+            },
+        );
+        assert_eq!(merged["waiting"], 1);
+        assert_eq!(merged["userWaiting"], 1);
+        assert_eq!(merged["running"], 2);
+        assert_eq!(
+            with_local_counts(zeros, LocalCounts::default())["waiting"],
+            0
         );
     }
 

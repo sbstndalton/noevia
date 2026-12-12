@@ -329,6 +329,21 @@ mod tests {
     }
 
     #[test]
+    fn workspace_flags_are_published_only_when_offered() {
+        let base = features_reply(200);
+        // Not configured, or the caller may not open it: the reply is untouched (the key stays absent = off).
+        for name in ["workspaceHermes", "workspaceN8n"] {
+            assert_eq!(
+                with_flag_named(false, "GET", "/api/features", name, base.clone()),
+                base
+            );
+        }
+        let on = with_flag_named(true, "GET", "/api/features", "workspaceN8n", base.clone());
+        assert!(on.body.contains("\"workspaceN8n\":true"), "{}", on.body);
+        assert!(!on.body.contains("workspaceHermes"));
+    }
+
+    #[test]
     fn set_flag_publishes_explicit_boolean_only_on_features_200() {
         let base = features_reply(200);
         let out = set_flag("GET", "/api/features", "agents", false, base.clone());
