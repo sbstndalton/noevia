@@ -13,7 +13,9 @@ PAUSE_DIR=""
 TEST_RUNNER=""
 PI_CMD="pi"
 PI_NODE_MODULES=""
-SANDBOX=""
+SANDBOX="bwrap"
+SANDBOX_EXPLICIT="0"
+UNSANDBOXED_I_KNOW="0"
 SHIM_PORT="18991"
 MIN_IDLE_SECONDS="900"
 SKIP_WINDOW_CHECK="0"
@@ -30,7 +32,8 @@ while [ $# -gt 0 ]; do
     --test-runner) TEST_RUNNER="$2"; shift 2 ;;
     --pi-cmd) PI_CMD="$2"; shift 2 ;;
     --pi-node-modules) PI_NODE_MODULES="$2"; shift 2 ;;
-    --sandbox) SANDBOX="$2"; shift 2 ;;
+    --sandbox) SANDBOX="$2"; SANDBOX_EXPLICIT="1"; shift 2 ;;
+    --unsandboxed-i-know) UNSANDBOXED_I_KNOW="1"; shift ;;
     --shim-port) SHIM_PORT="$2"; shift 2 ;;
     --min-idle-seconds) MIN_IDLE_SECONDS="$2"; shift 2 ;;
     --skip-window-check) SKIP_WINDOW_CHECK="1"; shift ;;
@@ -39,17 +42,17 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$GATEWAY" ] && [ -n "$TOKEN_FILE" ] && [ -n "$TRIAL_DIR" ] && [ -n "$WORKTREE_ROOT" ] || {
-  echo "usage: run-trial.sh --gateway URL --token-file FILE --trial-dir DIR --worktree-root DIR [--role smart] [--seeds '11 29']" >&2
+  echo "usage: run-trial.sh --gateway URL --token-file FILE --trial-dir DIR --worktree-root DIR [--role smart] [--seeds '11 29'] [--sandbox bwrap | --unsandboxed-i-know]" >&2
   exit 2
 }
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 
-# 1. Quiet window check: never 07:20-09:30 UTC (02:20-04:30 AM ET).
+# 1. Quiet window check: never 02:20-04:30 America/New_York (handles EST and EDT).
 if [ "$SKIP_WINDOW_CHECK" != "1" ]; then
-  hm="$(date -u +%H%M)"
-  if [ "$hm" -ge 0720 ] && [ "$hm" -le 0930 ]; then
-    echo "refused: inside 07:20-09:30 UTC quiet window ($hm)" >&2
+  hm="$(TZ=America/New_York date +%H%M)"
+  if [ "$((10#$hm))" -ge 220 ] && [ "$((10#$hm))" -le 430 ]; then
+    echo "refused: inside 02:20-04:30 America/New_York quiet window ($hm)" >&2
     exit 75
   fi
 fi
@@ -64,7 +67,24 @@ if [ -n "$PAUSE_DIR" ]; then
   done
 fi
 
-# 3. Start loopback shim with HTTPS/HTTP upstream, 0600 bearer token file, and /api/inference/queue adapter.
+# 3. Sandbox check: default to bwrap and refuse if missing unless --unsandboxed-i-know is set.
+if [ "$UNSANDBOXED_I_KNOW" = "1" ] && { [ "$SANDBOX_EXPLICIT" = "0" ] || [ -z "$SANDBOX" ] || [ "$SANDBOX" = "none" ]; }; then
+  SANDBOX="none"
+  echo "warning: running unsandboxed (--unsandboxed-i-know)" >&2
+  if [ -d "$TRIAL_DIR" ]; then
+    printf '%s warning: running unsandboxed (--unsandboxed-i-know)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$TRIAL_DIR/shim.log"
+  fi
+elif [ "$SANDBOX" = "bwrap" ]; then
+  if ! command -v bwrap >/dev/null 2>&1; then
+    echo "refused: bwrap sandbox is required by default, but bwrap was not found in PATH (pass --unsandboxed-i-know to override)" >&2
+    exit 75
+  fi
+else
+  echo "refused: unsupported sandbox '$SANDBOX' without --unsandboxed-i-know" >&2
+  exit 75
+fi
+
+# 4. Start loopback shim with HTTPS/HTTP upstream, 0600 bearer token file, and /api/inference/queue adapter.
 SHIM_LOG="$TRIAL_DIR/shim.log"
 SHIM_PID=""
 cleanup() {
@@ -91,7 +111,7 @@ for _ in $(seq 1 30); do
   sleep 0.2
 done
 
-# 4. Pre-flight: role must be listed and user lane must be idle.
+# 5. Pre-flight: role must be listed and inference queue must be completely idle.
 MODELS_JSON="$(curl -sf "http://127.0.0.1:$SHIM_PORT/v1/models")" || {
   echo "refused: gateway /v1/models unreachable or unauthorized" >&2
   exit 75
@@ -109,7 +129,21 @@ ACT_JSON="$(curl -sf "http://127.0.0.1:$SHIM_PORT/activity")" || {
 }
 node -e '
   const a = JSON.parse(process.argv[1]);
-  if (a.others_active !== false) { console.error("refused: user lane active"); process.exit(75); }
+  const q = a && typeof a.queue === "object" && a.queue !== null ? a.queue : null;
+  if (a.others_active !== false || !q) {
+    console.error("refused: user lane active or queue data missing");
+    process.exit(75);
+  }
+  for (const k of ["running", "waiting", "userWaiting"]) {
+    if (typeof q[k] !== "number" || !Number.isFinite(q[k]) || q[k] !== 0) {
+      console.error(`refused: queue not idle (${k}=${q[k]})`);
+      process.exit(75);
+    }
+  }
+  if (q.swapping !== false && q.swapping !== 0) {
+    console.error(`refused: queue not idle (swapping=${q.swapping})`);
+    process.exit(75);
+  }
 ' "$ACT_JSON"
 
 RESULTS="$TRIAL_DIR/results.tsv"
@@ -117,7 +151,8 @@ if [ ! -f "$RESULTS" ]; then
   printf 'task\tseed\texit_code\twall_s\tgrade_pass\n' > "$RESULTS"
 fi
 
-for seed in $SEEDS; do
+read -r -a SEED_LIST <<< "$SEEDS"
+for seed in "${SEED_LIST[@]}"; do
   for meta in "$TRIAL_DIR"/T*.meta.json; do
     [ -f "$meta" ] || continue
     tid="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).id)' "$meta")"
@@ -144,7 +179,7 @@ for seed in $SEEDS; do
         ...(testRunner ? { testRunner } : {}),
         piCommand: piCmd,
         ...(piNm ? { piNodeModules: piNm } : {}),
-        ...(sandbox ? { sandbox } : {}),
+        sandbox,
       };
       fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
     ' "$cfg" "$ROLE" "http://127.0.0.1:$SHIM_PORT/v1" "$state" "$work" "$base" "$test_cmd" "$TEST_RUNNER" "$PI_CMD" "$PI_NODE_MODULES" "$SANDBOX"

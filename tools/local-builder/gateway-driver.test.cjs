@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const net = require('node:net');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const http = require('node:http');
@@ -184,6 +186,380 @@ test('driver computes diffs, blocks traversal, and runs tests', async () => {
     const res = await drv.runTest({});
     assert.equal(res.code, 0);
   } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+const RUN_TRIAL_SH = path.join(__dirname, 'run-trial.sh');
+
+function findOnPath(cmd) {
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    const full = path.join(dir, cmd);
+    try {
+      fs.accessSync(full, fs.constants.X_OK);
+      return full;
+    } catch { /* keep searching */ }
+  }
+  return null;
+}
+
+async function makeFakeBin(dir, { fakeDate = false, fakeBwrap = false } = {}) {
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.symlink(process.execPath, path.join(dir, 'node'));
+  for (const cmd of ['bash', 'sh', 'curl', 'seq', 'sleep', 'dirname', 'mkdir', 'rm', 'cp', 'env', 'cat']) {
+    const found = findOnPath(cmd);
+    if (found) await fsp.symlink(found, path.join(dir, cmd));
+  }
+  if (fakeDate) {
+    const script = `#!${process.execPath}
+'use strict';
+const args = process.argv.slice(2);
+const utc = args.includes('-u') || args.includes('--utc');
+const fmt = args.find(a => a.startsWith('+')) || '+%H%M';
+const d = process.env.FAKE_DATE_ISO ? new Date(process.env.FAKE_DATE_ISO) : new Date();
+if (fmt === '+%s') {
+  console.log(Math.floor(d.getTime() / 1000));
+} else if (fmt === '+%H%M') {
+  const tz = utc ? 'UTC' : (process.env.TZ || 'UTC');
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).formatToParts(d).map(p => [p.type, p.value])
+  );
+  console.log(parts.hour + parts.minute);
+} else {
+  console.log(d.toISOString().replace(/\\.\\d+Z$/, 'Z'));
+}
+`;
+    const target = path.join(dir, 'date');
+    await fsp.writeFile(target, script, { mode: 0o755 });
+  } else {
+    const realDate = findOnPath('date');
+    if (realDate) await fsp.symlink(realDate, path.join(dir, 'date'));
+  }
+  if (fakeBwrap) {
+    const target = path.join(dir, 'bwrap');
+    await fsp.writeFile(target, '#!/usr/bin/env bash\necho "FAKE_BWRAP:$*"\nexit 0\n', { mode: 0o755 });
+  }
+}
+
+function runScript(cmd, args, { env, cwd } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', c => { stdout += c.toString('utf8'); });
+    child.stderr.on('data', c => { stderr += c.toString('utf8'); });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code: code ?? 1, stdout, stderr }));
+  });
+}
+
+async function freePort() {
+  const srv = net.createServer();
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  const { port } = srv.address();
+  await new Promise(resolve => srv.close(resolve));
+  return port;
+}
+
+test('driver fs.read, fs.write, and fs.lstat block symlink escapes outside worktree', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-sym-'));
+  const outsideDir = path.join(root, 'outside');
+  const workDir = path.join(root, 'work');
+  const stateDir = path.join(root, 'state');
+  await fsp.mkdir(outsideDir, { recursive: true });
+  await fsp.mkdir(workDir, { recursive: true });
+  await fsp.mkdir(stateDir, { recursive: true });
+
+  const outsideFile = path.join(outsideDir, 'secret.txt');
+  await fsp.writeFile(outsideFile, 'outside-secret\n');
+  await fsp.symlink(outsideFile, path.join(workDir, 'link-file'));
+  await fsp.symlink(outsideDir, path.join(workDir, 'link-dir'));
+  await fsp.symlink(path.join(outsideDir, 'pwned.txt'), path.join(workDir, 'link-new'));
+
+  try {
+    const drv = await createDriver({ baseDir: workDir, workDir, stateDir });
+
+    await assert.rejects(() => drv.fs.read('link-file'), err => err.code === 'DENIED');
+    await assert.rejects(() => drv.fs.read('link-dir/secret.txt'), err => err.code === 'DENIED');
+
+    await assert.rejects(() => drv.fs.write('link-dir/pwned.txt', 'evil\n'), err => err.code === 'DENIED');
+    assert.equal(fs.existsSync(path.join(outsideDir, 'pwned.txt')), false);
+
+    await assert.rejects(() => drv.fs.write('link-file', 'overwritten\n'), err => err.code === 'DENIED');
+    assert.equal(await fsp.readFile(outsideFile, 'utf8'), 'outside-secret\n');
+    assert.equal((await fsp.lstat(path.join(workDir, 'link-file'))).isSymbolicLink(), true);
+
+    await assert.rejects(() => drv.fs.write('link-new', 'created-outside\n'), err => err.code === 'DENIED');
+    assert.equal(fs.existsSync(path.join(outsideDir, 'pwned.txt')), false);
+
+    await assert.rejects(() => drv.fs.lstat('link-dir/secret.txt'), err => err.code === 'DENIED');
+    assert.equal((await drv.fs.lstat('link-file')).isSymbolicLink(), true);
+
+    await drv.fs.write('nested/ok.txt', 'inside-ok\n');
+    assert.equal(await drv.fs.read('nested/ok.txt'), 'inside-ok\n');
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('run-trial.sh defaults to bwrap and refuses when missing unless --unsandboxed-i-know, and driver defaults to bwrap', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-sbx-'));
+  const binNoBwrap = path.join(root, 'bin-nobwrap');
+  const binWithBwrap = path.join(root, 'bin-bwrap');
+  const trialDir = path.join(root, 'trial');
+  const wtRoot = path.join(root, 'wt');
+  const stateDir = path.join(root, 'state');
+  const workDir = path.join(root, 'work');
+  const tokFile = path.join(root, 'svc.tok');
+  await makeFakeBin(binNoBwrap, { fakeBwrap: false });
+  await makeFakeBin(binWithBwrap, { fakeBwrap: true });
+  await fsp.mkdir(trialDir, { recursive: true });
+  await fsp.mkdir(wtRoot, { recursive: true });
+  await fsp.mkdir(stateDir, { recursive: true });
+  await fsp.mkdir(workDir, { recursive: true });
+  await fsp.writeFile(tokFile, 'nvs_synthetic_sbx_tok\n', { mode: 0o600 });
+  await fsp.chmod(tokFile, 0o600);
+
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.url === '/v1/models') {
+      return res.end(JSON.stringify({ object: 'list', data: [{ id: 'smart' }] }));
+    }
+    if (req.url === '/api/inference/queue') {
+      return res.end(JSON.stringify({ waiting: 0, userWaiting: 0, running: 0, swapping: false }));
+    }
+    res.writeHead(404).end();
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const gwUrl = `http://127.0.0.1:${upstream.address().port}`;
+  const origPath = process.env.PATH;
+
+  try {
+    const port1 = await freePort();
+    const resDefault = await runScript(path.join(binNoBwrap, 'bash'), [
+      RUN_TRIAL_SH,
+      '--gateway', gwUrl,
+      '--token-file', tokFile,
+      '--trial-dir', trialDir,
+      '--worktree-root', wtRoot,
+      '--shim-port', String(port1),
+      '--skip-window-check',
+    ], { env: { PATH: binNoBwrap, HOME: root } });
+    assert.equal(resDefault.code, 75);
+    assert.match(resDefault.stderr, /bwrap/i);
+
+    const port2 = await freePort();
+    const resEmpty = await runScript(path.join(binNoBwrap, 'bash'), [
+      RUN_TRIAL_SH,
+      '--gateway', gwUrl,
+      '--token-file', tokFile,
+      '--trial-dir', trialDir,
+      '--worktree-root', wtRoot,
+      '--shim-port', String(port2),
+      '--sandbox', 'none',
+      '--skip-window-check',
+    ], { env: { PATH: binNoBwrap, HOME: root } });
+    assert.equal(resEmpty.code, 75);
+    assert.match(resEmpty.stderr, /unsandboxed-i-know/i);
+
+    const port3 = await freePort();
+    const resOverride = await runScript(path.join(binNoBwrap, 'bash'), [
+      RUN_TRIAL_SH,
+      '--gateway', gwUrl,
+      '--token-file', tokFile,
+      '--trial-dir', trialDir,
+      '--worktree-root', wtRoot,
+      '--shim-port', String(port3),
+      '--unsandboxed-i-know',
+      '--skip-window-check',
+    ], { env: { PATH: binNoBwrap, HOME: root } });
+    assert.equal(resOverride.code, 0, resOverride.stderr);
+    assert.match(resOverride.stderr, /unsandboxed-i-know/i);
+
+    // Driver open() defaults to bwrap when config.sandbox is omitted.
+    process.env.PATH = binWithBwrap;
+    const drv = await createDriver({ workDir, stateDir, piCommand: 'fake-pi' });
+    const proc = await drv.open({ args: ['--mode', 'rpc'] });
+    let out = '';
+    for await (const chunk of proc.output) out += chunk.toString('utf8');
+    await proc.close();
+    assert.match(out, /^FAKE_BWRAP:.*--unshare-pid.*-- fake-pi --mode rpc/m);
+  } finally {
+    process.env.PATH = origPath;
+    upstream.close();
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('run-trial.sh computes quiet window in America/New_York for both EST and EDT', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-win-'));
+  const binDir = path.join(root, 'bin');
+  const trialDir = path.join(root, 'trial');
+  const wtRoot = path.join(root, 'wt');
+  const pauseDir = path.join(root, 'pause');
+  const tokFile = path.join(root, 'svc.tok');
+  await makeFakeBin(binDir, { fakeDate: true, fakeBwrap: true });
+  await fsp.mkdir(trialDir, { recursive: true });
+  await fsp.mkdir(wtRoot, { recursive: true });
+  await fsp.mkdir(pauseDir, { recursive: true });
+  await fsp.writeFile(path.join(pauseDir, 'PAUSED'), 'stop-after-window\n');
+  await fsp.writeFile(tokFile, 'nvs_synthetic_win_tok\n', { mode: 0o600 });
+  await fsp.chmod(tokFile, 0o600);
+
+  const checkWindow = async fakeDateIso => runScript(path.join(binDir, 'bash'), [
+    RUN_TRIAL_SH,
+    '--gateway', 'http://127.0.0.1:1',
+    '--token-file', tokFile,
+    '--trial-dir', trialDir,
+    '--worktree-root', wtRoot,
+    '--pause-dir', pauseDir,
+  ], { env: { PATH: binDir, HOME: root, FAKE_DATE_ISO: fakeDateIso } });
+
+  try {
+    // EST (UTC-5): 07:30Z = 02:30 EST -> inside quiet window (02:20-04:30 ET)
+    const estIn = await checkWindow('2026-01-15T07:30:00Z');
+    assert.equal(estIn.code, 75);
+    assert.match(estIn.stderr, /quiet window/i);
+    assert.match(estIn.stderr, /America\/New_York/);
+
+    // EST (UTC-5): 06:30Z = 01:30 EST -> outside quiet window (reaches pause check)
+    const estOut = await checkWindow('2026-01-15T06:30:00Z');
+    assert.equal(estOut.code, 75);
+    assert.match(estOut.stderr, /pause file/i);
+
+    // EDT (UTC-4): 06:30Z = 02:30 EDT -> inside quiet window (old fixed UTC 07:20-09:30 missed this)
+    const edtIn = await checkWindow('2026-07-15T06:30:00Z');
+    assert.equal(edtIn.code, 75);
+    assert.match(edtIn.stderr, /quiet window/i);
+
+    // EDT (UTC-4): 09:00Z = 05:00 EDT -> outside quiet window (old fixed UTC 07:20-09:30 wrongly refused)
+    const edtOut = await checkWindow('2026-07-15T09:00:00Z');
+    assert.equal(edtOut.code, 75);
+    assert.match(edtOut.stderr, /pause file/i);
+
+    // Leading-zero 08:00 EDT (12:00Z) must not fail bash octal arithmetic
+    const edtOctal = await checkWindow('2026-07-15T12:00:00Z');
+    assert.equal(edtOctal.code, 75);
+    assert.match(edtOctal.stderr, /pause file/i);
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('run-trial.sh pre-flight refuses when queue running > 0 or waiting > 0', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-pf-'));
+  const binDir = path.join(root, 'bin');
+  const trialDir = path.join(root, 'trial');
+  const wtRoot = path.join(root, 'wt');
+  const tokFile = path.join(root, 'svc.tok');
+  await makeFakeBin(binDir, { fakeBwrap: true });
+  await fsp.mkdir(trialDir, { recursive: true });
+  await fsp.mkdir(wtRoot, { recursive: true });
+  await fsp.writeFile(tokFile, 'nvs_synthetic_pf_tok\n', { mode: 0o600 });
+  await fsp.chmod(tokFile, 0o600);
+
+  let queueReply = { waiting: 0, userWaiting: 0, running: 1, swapping: false };
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.url === '/v1/models') {
+      return res.end(JSON.stringify({ object: 'list', data: [{ id: 'smart' }] }));
+    }
+    if (req.url === '/api/inference/queue') {
+      return res.end(JSON.stringify(queueReply));
+    }
+    res.writeHead(404).end();
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const gwUrl = `http://127.0.0.1:${upstream.address().port}`;
+
+  const runPreflight = async reply => {
+    queueReply = reply;
+    const port = await freePort();
+    return runScript(path.join(binDir, 'bash'), [
+      RUN_TRIAL_SH,
+      '--gateway', gwUrl,
+      '--token-file', tokFile,
+      '--trial-dir', trialDir,
+      '--worktree-root', wtRoot,
+      '--shim-port', String(port),
+      '--skip-window-check',
+    ], { env: { PATH: binDir, HOME: root } });
+  };
+
+  try {
+    const busyRunning = await runPreflight({ waiting: 0, userWaiting: 0, running: 1, swapping: false });
+    assert.equal(busyRunning.code, 75, busyRunning.stderr);
+    assert.match(busyRunning.stderr, /running|idle/i);
+
+    const busyWaiting = await runPreflight({ waiting: 1, userWaiting: 0, running: 0, swapping: false });
+    assert.equal(busyWaiting.code, 75, busyWaiting.stderr);
+    assert.match(busyWaiting.stderr, /waiting|idle/i);
+
+    const busySwapping = await runPreflight({ waiting: 0, userWaiting: 0, running: 0, swapping: true });
+    assert.equal(busySwapping.code, 75, busySwapping.stderr);
+
+    const idle = await runPreflight({ waiting: 0, userWaiting: 0, running: 0, swapping: false });
+    assert.equal(idle.code, 0, idle.stderr);
+  } finally {
+    upstream.close();
+    await fsp.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('driver runTest passes minimal env (PATH, HOME=stateDir) without runner secrets', async () => {
+  const root = await fsp.mkdtemp(path.join(tmpdir(), 'lb-env-'));
+  const workDir = path.join(root, 'work');
+  const stateDir = path.join(root, 'state');
+  await fsp.mkdir(workDir, { recursive: true });
+  await fsp.mkdir(stateDir, { recursive: true });
+
+  const prevSecret = process.env.LB_RUNNER_SECRET_CANARY;
+  process.env.LB_RUNNER_SECRET_CANARY = 'canary-do-not-leak';
+
+  try {
+    const drv = await createDriver({
+      baseDir: workDir,
+      workDir,
+      stateDir,
+      testCmd: 'node -e "process.stdout.write(JSON.stringify(process.env))"',
+    });
+    const res = await drv.runTest({});
+    assert.equal(res.code, 0, res.output);
+    const childEnv = JSON.parse(res.output);
+    assert.equal(childEnv['HOME'], path.resolve(stateDir));
+    assert.ok(typeof childEnv.PATH === 'string' && childEnv.PATH.length > 0);
+    assert.equal(childEnv.LB_RUNNER_SECRET_CANARY, undefined);
+
+    const fakeRunner = path.join(root, 'runner.sh');
+    await fsp.writeFile(
+      fakeRunner,
+      `#!/usr/bin/env bash\n${process.execPath} -e 'process.stdout.write(JSON.stringify(process.env))'\n`,
+      { mode: 0o755 },
+    );
+    const drvRunner = await createDriver({
+      baseDir: workDir,
+      workDir,
+      stateDir,
+      testRunner: fakeRunner,
+      testCmd: 'ignored',
+    });
+    const resRunner = await drvRunner.runTest({});
+    assert.equal(resRunner.code, 0, resRunner.output);
+    const runnerEnv = JSON.parse(resRunner.output);
+    assert.equal(runnerEnv['HOME'], path.resolve(stateDir));
+    assert.equal(runnerEnv.LB_RUNNER_SECRET_CANARY, undefined);
+  } finally {
+    if (prevSecret === undefined) delete process.env.LB_RUNNER_SECRET_CANARY;
+    else process.env.LB_RUNNER_SECRET_CANARY = prevSecret;
     await fsp.rm(root, { recursive: true, force: true });
   }
 });

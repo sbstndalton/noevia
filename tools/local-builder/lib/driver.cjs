@@ -1,6 +1,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -8,16 +9,71 @@ const path = require('node:path');
 const SCRATCH = new Set(['PLAN.md', 'NOTES.md', 'STATE.json', 'HANDBACK.md']);
 const IGNORE_DIRS = new Set(['.git', 'node_modules']);
 
+function deniedError(message) {
+  return Object.assign(new Error(message), { code: 'DENIED' });
+}
+
 function safeResolve(root, rel) {
-  if (typeof rel !== 'string' || !rel || path.isAbsolute(rel)) {
-    throw Object.assign(new Error('path must be relative'), { code: 'DENIED' });
+  if (typeof rel !== 'string' || !rel || rel.includes('\0') || path.isAbsolute(rel)) {
+    throw deniedError('path must be relative');
   }
   const full = path.resolve(root, rel);
   const base = path.resolve(root);
   if (full !== base && !full.startsWith(base + path.sep)) {
-    throw Object.assign(new Error('path escapes worktree'), { code: 'DENIED' });
+    throw deniedError('path escapes worktree');
   }
   return full;
+}
+
+function isContained(realBase, candidate) {
+  return candidate === realBase || candidate.startsWith(realBase + path.sep);
+}
+
+async function resolveSafePath(workDir, rel, { allowFinalSymlink = false, allowMissing = false } = {}) {
+  const base = path.resolve(workDir);
+  const target = safeResolve(base, rel);
+  const realBase = await fsp.realpath(base);
+  const relNorm = path.relative(base, target);
+
+  if (!relNorm) {
+    if (!allowFinalSymlink) throw deniedError('path cannot be worktree root');
+    return { realBase, realTarget: realBase, parts: [] };
+  }
+
+  const parts = relNorm.split(path.sep);
+  let cur = base;
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    const isLast = i === parts.length - 1;
+    let st;
+    try {
+      st = await fsp.lstat(cur);
+    } catch (err) {
+      if (err.code === 'ENOENT' && allowMissing) break;
+      throw err;
+    }
+    if (st.isSymbolicLink() && (!isLast || !allowFinalSymlink)) {
+      throw deniedError('symlink component not allowed');
+    }
+  }
+
+  if (allowMissing) {
+    return { realBase, target, parts };
+  }
+
+  if (allowFinalSymlink) {
+    const realParent = await fsp.realpath(path.dirname(target));
+    if (!isContained(realBase, realParent)) {
+      throw deniedError('resolved parent escapes worktree');
+    }
+    return { realBase, realTarget: path.join(realParent, path.basename(target)), parts };
+  }
+
+  const realTarget = await fsp.realpath(target);
+  if (!isContained(realBase, realTarget)) {
+    throw deniedError('resolved path escapes worktree');
+  }
+  return { realBase, realTarget, parts };
 }
 
 async function walkFiles(root, dir = root, out = new Map()) {
@@ -112,7 +168,8 @@ function runCommand(cmd, args, { cwd, env, signal }) {
 async function createDriver(config) {
   const workDir = path.resolve(config.workDir);
   const baseDir = path.resolve(config.baseDir ?? config.workDir);
-  const piConfigDir = path.resolve(config.piConfigDir ?? path.join(config.stateDir, 'pi-config'));
+  const stateDir = path.resolve(config.stateDir ?? (config.piConfigDir ? path.dirname(config.piConfigDir) : workDir));
+  const piConfigDir = path.resolve(config.piConfigDir ?? path.join(stateDir, 'pi-config'));
   await fsp.mkdir(piConfigDir, { recursive: true, mode: 0o700 });
 
   let activeChild = null;
@@ -120,23 +177,88 @@ async function createDriver(config) {
   return {
     fs: {
       async read(name, { signal } = {}) {
-        const target = safeResolve(workDir, name);
+        let resolved;
         try {
-          return await fsp.readFile(target, { encoding: 'utf8', signal });
+          resolved = await resolveSafePath(workDir, name, { allowFinalSymlink: false, allowMissing: false });
         } catch (err) {
           if (err.code === 'ENOENT') return undefined;
           throw err;
         }
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+        let fh;
+        try {
+          fh = await fsp.open(resolved.realTarget, flags);
+          return await fh.readFile({ encoding: 'utf8', signal });
+        } catch (err) {
+          if (err.code === 'ENOENT') return undefined;
+          if (err.code === 'ELOOP') throw deniedError('symlink not allowed');
+          throw err;
+        } finally {
+          await fh?.close().catch(() => {});
+        }
       },
       async write(name, text, { signal } = {}) {
-        const target = safeResolve(workDir, name);
-        await fsp.mkdir(path.dirname(target), { recursive: true });
-        const tmp = `${target}.tmp.${process.pid}`;
-        await fsp.writeFile(tmp, text, { encoding: 'utf8', signal });
-        await fsp.rename(tmp, target);
+        const { realBase, target, parts } = await resolveSafePath(workDir, name, {
+          allowFinalSymlink: false,
+          allowMissing: true,
+        });
+        let dirCur = realBase;
+        for (let i = 0; i < parts.length - 1; i++) {
+          dirCur = path.join(dirCur, parts[i]);
+          try {
+            const st = await fsp.lstat(dirCur);
+            if (st.isSymbolicLink()) throw deniedError('symlink component not allowed');
+            if (!st.isDirectory()) throw Object.assign(new Error('not a directory'), { code: 'ENOTDIR' });
+          } catch (err) {
+            if (err.code !== 'ENOENT') throw err;
+            await fsp.mkdir(dirCur);
+          }
+        }
+        const realParent = await fsp.realpath(path.dirname(target));
+        if (!isContained(realBase, realParent)) {
+          throw deniedError('resolved parent escapes worktree');
+        }
+        const realTarget = path.join(realParent, path.basename(target));
+        try {
+          const st = await fsp.lstat(realTarget);
+          if (st.isSymbolicLink()) throw deniedError('symlink target not allowed');
+        } catch (err) {
+          if (err.code !== 'ENOENT') throw err;
+        }
+        const tmp = path.join(
+          realParent,
+          `.${path.basename(target)}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`,
+        );
+        const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
+        const fh = await fsp.open(tmp, flags, 0o666);
+        try {
+          await fh.writeFile(text, { encoding: 'utf8', signal });
+        } catch (err) {
+          await fh.close().catch(() => {});
+          await fsp.unlink(tmp).catch(() => {});
+          throw err;
+        }
+        await fh.close();
+        try {
+          const st = await fsp.lstat(realTarget);
+          if (st.isSymbolicLink()) {
+            await fsp.unlink(tmp).catch(() => {});
+            throw deniedError('symlink target not allowed');
+          }
+        } catch (err) {
+          if (err.code !== 'ENOENT') {
+            await fsp.unlink(tmp).catch(() => {});
+            throw err;
+          }
+        }
+        await fsp.rename(tmp, realTarget);
       },
       async lstat(rel) {
-        return fsp.lstat(safeResolve(workDir, rel));
+        const { realTarget } = await resolveSafePath(workDir, rel, {
+          allowFinalSymlink: true,
+          allowMissing: false,
+        });
+        return fsp.lstat(realTarget);
       },
       async diff() {
         return computeDiff(baseDir, workDir);
@@ -154,8 +276,9 @@ async function createDriver(config) {
         PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
         PI_CODING_AGENT_DIR: piConfigDir,
       };
+      const sandbox = config.sandbox ?? 'bwrap';
       let cmd = piCmd, cmdArgs = [...piPrefix, ...args];
-      if (config.sandbox === 'bwrap') {
+      if (sandbox === 'bwrap') {
         cmd = 'bwrap';
         cmdArgs = [
           '--unshare-pid', '--die-with-parent', '--clearenv',
@@ -173,6 +296,8 @@ async function createDriver(config) {
           '--chdir', workDir,
           '--', piCmd, ...piPrefix, ...args,
         ];
+      } else if (sandbox !== 'none') {
+        throw new Error(`unsupported sandbox mode: ${sandbox}`);
       }
       const child = spawn(cmd, cmdArgs, { cwd: workDir, env, stdio: ['pipe', 'pipe', 'pipe'] });
       activeChild = child;
@@ -199,11 +324,15 @@ async function createDriver(config) {
     },
     async runTest({ signal } = {}) {
       if (!config.testCmd) return { code: 0, output: '' };
+      const testEnv = {
+        PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+        HOME: stateDir,
+      };
       if (config.testRunner) {
         return runCommand(config.testRunner, ['--timeout', '600', '--', config.testCmd],
-          { cwd: workDir, env: process.env, signal });
+          { cwd: workDir, env: testEnv, signal });
       }
-      return runCommand('bash', ['-c', config.testCmd], { cwd: workDir, env: process.env, signal });
+      return runCommand('bash', ['-c', config.testCmd], { cwd: workDir, env: testEnv, signal });
     },
   };
 }
