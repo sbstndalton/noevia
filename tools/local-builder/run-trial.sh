@@ -123,28 +123,32 @@ node -e '
   if (!ok) { console.error("refused: role not listed in /v1/models:", role); process.exit(75); }
 ' "$MODELS_JSON" "$ROLE"
 
-ACT_JSON="$(curl -sf "http://127.0.0.1:$SHIM_PORT/activity")" || {
-  echo "refused: gateway /api/inference/queue unreachable" >&2
-  exit 75
-}
-node -e '
-  const a = JSON.parse(process.argv[1]);
-  const q = a && typeof a.queue === "object" && a.queue !== null ? a.queue : null;
-  if (a.others_active !== false || !q) {
-    console.error("refused: user lane active or queue data missing");
-    process.exit(75);
+check_queue_idle() {
+  local act_json
+  act_json="$(curl -sf "http://127.0.0.1:$SHIM_PORT/activity")" || {
+    echo "refused: gateway /api/inference/queue unreachable" >&2
+    exit 75
   }
-  for (const k of ["running", "waiting", "userWaiting"]) {
-    if (typeof q[k] !== "number" || !Number.isFinite(q[k]) || q[k] !== 0) {
-      console.error(`refused: queue not idle (${k}=${q[k]})`);
+  node -e '
+    const a = JSON.parse(process.argv[1]);
+    const q = a && typeof a.queue === "object" && a.queue !== null ? a.queue : null;
+    if (a.others_active !== false || !q) {
+      console.error("refused: user lane active or queue data missing");
       process.exit(75);
     }
-  }
-  if (q.swapping !== false && q.swapping !== 0) {
-    console.error(`refused: queue not idle (swapping=${q.swapping})`);
-    process.exit(75);
-  }
-' "$ACT_JSON"
+    for (const k of ["running", "waiting", "userWaiting"]) {
+      if (typeof q[k] !== "number" || !Number.isFinite(q[k]) || q[k] !== 0) {
+        console.error(`refused: queue not idle (${k}=${q[k]})`);
+        process.exit(75);
+      }
+    }
+    if (q.swapping !== false && q.swapping !== 0) {
+      console.error(`refused: queue not idle (swapping=${q.swapping})`);
+      process.exit(75);
+    }
+  ' "$act_json"
+}
+check_queue_idle
 
 RESULTS="$TRIAL_DIR/results.tsv"
 if [ ! -f "$RESULTS" ]; then
@@ -178,6 +182,10 @@ for seed in "${SEED_LIST[@]}"; do
     test_cmd="$(node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log((m.runner||"node --test")+" "+m.tests.join(" "))' "$meta")"
     work="$WORKTREE_ROOT/lbtrial-${tid}-s${seed}"
     state="$TRIAL_DIR/state-${tid}-s${seed}"
+    if [ -f "$state/grade.json" ]; then
+      continue
+    fi
+    check_queue_idle
     rm -rf "$work" "$state"
     cp -a "$base" "$work"
     mkdir -p "$state"
