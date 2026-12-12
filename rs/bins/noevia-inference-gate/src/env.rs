@@ -35,6 +35,18 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
             Some(token)
         }
     };
+    let agent_status_file = match read("GATE_AGENT_STATUS_FILE") {
+        None => None,
+        Some(path) => {
+            let ok = path.len() <= 4096
+                && std::path::Path::new(&path).is_absolute()
+                && !path.bytes().any(|b| b < 0x20 || b == 0x7f);
+            if !ok {
+                return Err("GATE_AGENT_STATUS_FILE must be an absolute file path".into());
+            }
+            Some(std::path::PathBuf::from(path))
+        }
+    };
     if let Some(slots) = read("GATE_CHAT_SLOTS") {
         if slots != "1" {
             return Err("GATE_CHAT_SLOTS: only one chat slot is supported".into());
@@ -159,6 +171,7 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         listen,
         upstream,
         admin_token,
+        agent_status_file,
         admission,
         max_body_bytes: usize::try_from(max_body_bytes)
             .map_err(|_| "GATE_MAX_BODY_BYTES is too large")?,
@@ -256,6 +269,25 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("different"), "{err}");
         assert!(!err.contains("same-secret"), "{err}");
+    }
+
+    #[test]
+    fn the_agent_status_file_is_an_absolute_path_or_unset() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        assert_eq!(from_env(env(&[base])).unwrap().agent_status_file, None);
+        let c = from_env(env(&[
+            base,
+            ("GATE_AGENT_STATUS_FILE", "/status/status.json"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            c.agent_status_file.as_deref(),
+            Some(std::path::Path::new("/status/status.json"))
+        );
+        for bad in ["status.json", "../status.json", "/status/a\u{1}b.json"] {
+            let err = from_env(env(&[base, ("GATE_AGENT_STATUS_FILE", bad)])).unwrap_err();
+            assert!(err.contains("GATE_AGENT_STATUS_FILE"), "{bad}: {err}");
+        }
     }
 
     #[test]

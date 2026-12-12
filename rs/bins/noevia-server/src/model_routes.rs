@@ -69,6 +69,7 @@ pub const ROUTES: &[&str] = &[
     crate::model_downloads_read::PATH,
     crate::model_library::PATH,
     crate::inference_queue::PATH,
+    crate::agent_status_routes::PATH,
 ];
 
 /// What the model reads answer from: the keys core index.cjs read at startup.
@@ -344,6 +345,10 @@ pub async fn serve(
     }
     if path == crate::model_library::PATH {
         return crate::model_library::serve(app, id.user.role == Role::Admin).await;
+    }
+    // Administrators only: the always-online agent's status, rebuilt from the gate's (counts only).
+    if path == crate::agent_status_routes::PATH {
+        return crate::agent_status_routes::serve(app, id.user.role == Role::Admin).await;
     }
     // Any signed-in user: the gate's counts for every lane, nothing about models or other people's turns.
     if path == crate::inference_queue::PATH {

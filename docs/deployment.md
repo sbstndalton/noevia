@@ -269,6 +269,11 @@ model-manager restart never touches it. Its contract is in the pinned Rust
   web. Give the same value on both hosts. Blank means nobody can unload a model that is answering.
   That includes the memory watchdog (#697): without the token it falls back to a plain unload,
   which the gate refuses for a busy model. Set `INFERENCE_GATE_ADMIN_TOKEN` on both hosts.
+- `GATE_AGENT_STATUS_FILE` (optional, an absolute path inside the gate container) turns on
+  `GET /gate/v1/agent-status`, which web proxies as `GET /api/agent/status` for administrators (the
+  Agent pane). Point it at the always-online agent's status file, mounted read-only. Unset, the route
+  does not exist and the pane says it is not available. Both sides rebuild the file down to counts
+  and fixed-shape codes; no free text is passed on.
 - Every `GATE_*` limit is optional (`.env.example` lists them with their defaults). An invalid
   value stops the gate before it listens, and the error names the variable, never its value.
 

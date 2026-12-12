@@ -56,6 +56,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-status"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2525,6 +2532,7 @@ dependencies = [
 name = "noevia-inference-gate"
 version = "0.1.0"
 dependencies = [
+ "agent-status",
  "axum",
  "bytes",
  "futures-util",
@@ -2635,6 +2643,7 @@ dependencies = [
 name = "noevia-server"
 version = "0.1.0"
 dependencies = [
+ "agent-status",
  "autoengine-link",
  "autorouter",
  "autotune-plan",

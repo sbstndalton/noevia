@@ -751,6 +751,7 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
         || route.path == crate::model_downloads_read::PATH
         || route.path == crate::model_library::PATH
         || route.path == crate::inference_queue::PATH
+        || route.path == crate::agent_status_routes::PATH
         || route.path == crate::preset_read_routes::PATH
         || route.path == crate::reranker_routes::PATH
         || route.path == crate::quota_hub_routes::PATH

@@ -53,6 +53,7 @@ rust-free-chats = []
 rust-project-writes = []
 
 [dependencies]
+agent-status = { path = "../../crates/agent-status" }
 autotune-plan = { path = "../../crates/autotune-plan" }
 autotune-runner = { path = "../../crates/autotune-runner" }
 autoengine-link = { path = "../../crates/autoengine-link" }

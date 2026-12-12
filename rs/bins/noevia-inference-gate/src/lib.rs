@@ -23,6 +23,9 @@
 //!   is served by class, `user > agent > background`, then in arrival order; a running generation is
 //!   never cancelled. Agents and background jobs yield to people by polling the web server's
 //!   `GET /api/inference/queue`: `waiting > 0` means somebody is queued, so pause between steps;
+//! - `GET /gate/v1/agent-status`, admin only: the always-online agent's status (counts only,
+//!   rebuilt from the file `GATE_AGENT_STATUS_FILE` names; no such route when it is unset), see
+//!   `agent_status.rs`;
 //! - the maintenance hold (sbstndalton/noevia#2187), admin only: `POST /gate/v1/maintenance`
 //!   `{reason?, wait_ms?, idle_ttl_ms?}`, `POST /gate/v1/maintenance/{hold}/renew` `{reason?}` and
 //!   `DELETE /gate/v1/maintenance/{hold}` (see leases.rs).
@@ -55,6 +58,7 @@
 //! logged).
 
 pub mod env;
+mod agent_status;
 mod forward;
 mod leases;
 mod queue;
@@ -94,6 +98,9 @@ pub struct GateConfig {
     pub upstream: String,
     /// Needed to unload a model in use or force a preset reload while busy. `None`: never allowed.
     pub admin_token: Option<String>,
+    /// The file the mind loop keeps its status in (`GATE_AGENT_STATUS_FILE`, absolute path), served
+    /// rebuilt at `GET /gate/v1/agent-status`. `None`: the route does not exist.
+    pub agent_status_file: Option<std::path::PathBuf>,
     pub admission: Config,
     /// Largest request body read (bytes).
     pub max_body_bytes: usize,
@@ -159,6 +166,7 @@ impl GateConfig {
             listen,
             upstream,
             admin_token: None,
+            agent_status_file: None,
             admission: Config::default(),
             max_body_bytes: 64 * 1024 * 1024,
             max_buffered_bytes: 256 * 1024 * 1024,
