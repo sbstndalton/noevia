@@ -407,6 +407,16 @@ pub struct UserSavedRoles {
     pub role_aliases: BTreeMap<Role, String>,
 }
 
+impl UserSavedRoles {
+    /// True only for a real per-chat override: a missing, empty or whitespace-only value is no
+    /// pin (fail closed: a malformed field must never unlock a non-local route).
+    pub fn has_explicit_chat_override(&self) -> bool {
+        self.explicit_chat_override
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
+}
+
 /// Complete typed input to `Autorouter::route`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RouteRequest {

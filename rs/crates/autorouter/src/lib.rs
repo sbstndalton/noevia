@@ -238,7 +238,7 @@ impl Autorouter {
         if let Some(pinned) = rung0.user_pin_role {
             entry.role = pinned;
             user_pin_honored = true;
-        } else if req.user_saved_roles.explicit_chat_override.is_some() {
+        } else if req.user_saved_roles.has_explicit_chat_override() {
             user_pin_honored = true;
         }
 
@@ -358,7 +358,7 @@ impl Autorouter {
                 swap_avoided: placement.swap_avoided,
                 fallback_occurred: fallback_from.is_some(),
                 user_pin_honored,
-                privacy_locked_local: rung0.local_only_locked,
+                privacy_locked_local: privacy_locked,
             },
         }
     }

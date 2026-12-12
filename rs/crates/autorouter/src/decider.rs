@@ -35,7 +35,7 @@ pub fn evaluate_rung0(req: &RouteRequest) -> Rung0Outcome {
             Some(Category::DiaryPrivate),
             Some(ReasonCode::Rung0DiaryLocalLock),
         )
-    } else if user_pin_role.is_some() || req.user_saved_roles.explicit_chat_override.is_some() {
+    } else if user_pin_role.is_some() || req.user_saved_roles.has_explicit_chat_override() {
         (None, Some(ReasonCode::Rung0UserPin))
     } else if force_vision {
         (

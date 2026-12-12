@@ -1074,3 +1074,49 @@ fn fail_closed_local_only_property_no_non_pinned_prompt_can_leave_local() {
     );
     assert!(plan_bg_pin.local_only);
 }
+
+#[test]
+fn blank_or_whitespace_chat_override_is_not_a_pin_and_stays_local() {
+    use autorouter::decider::extract_features;
+    use autorouter::types::{
+        DefaultThinkingPolicy, QueueSnapshot, RouteRequest, StaticQueueDepth, UserSavedRoles,
+    };
+    use autorouter::{Autorouter, UnavailableSystemOne};
+
+    let router = Autorouter::default();
+    let queue = StaticQueueDepth(QueueSnapshot::default());
+    let policy = DefaultThinkingPolicy;
+    let mut metrics = RouterMetrics::new();
+    for blank in ["", " ", "   ", "\t\n", "\u{3000}"] {
+        let req = RouteRequest {
+            features: extract_features("Compare distributed consensus protocols."),
+            allow_cloud_fallback: true,
+            user_saved_roles: UserSavedRoles {
+                explicit_chat_override: Some(blank.to_string()),
+                ..UserSavedRoles::default()
+            },
+            ..RouteRequest::default()
+        };
+        let plan = router.route(&req, &UnavailableSystemOne, &queue, &policy, &mut metrics);
+        assert!(
+            plan.local_only,
+            "blank override {blank:?} must not unlock a non-local route"
+        );
+        assert!(
+            !plan.audit.user_pin_honored,
+            "blank override {blank:?} is not a pin"
+        );
+    }
+    // A real override is still honoured.
+    let real = RouteRequest {
+        features: extract_features("Compare distributed consensus protocols."),
+        allow_cloud_fallback: true,
+        user_saved_roles: UserSavedRoles {
+            explicit_chat_override: Some("smart".to_string()),
+            ..UserSavedRoles::default()
+        },
+        ..RouteRequest::default()
+    };
+    let plan = router.route(&real, &UnavailableSystemOne, &queue, &policy, &mut metrics);
+    assert!(plan.audit.user_pin_honored);
+}
