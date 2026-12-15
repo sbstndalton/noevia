@@ -501,7 +501,7 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         "storage.googleapis.com",
         "evil-anthropic.com",
         "anthropic.com.evil.example",
-        "169.254.169.254",
+        "169.254.169.254", // host-hygiene: allow link-local-ula -- cloud metadata address as a refused-host fixture
     ] {
         assert!(
             !egress::host_allowed(host, &claude.domains)
