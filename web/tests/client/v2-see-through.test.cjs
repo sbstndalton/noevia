@@ -1,0 +1,68 @@
+'use strict';
+// Transparency on the page itself: the bars, the menus, the foot and the message box (tokens.css "What stands around a page"), and True black. What a browser really
+// draws is measured in qa/v2-settings-visible.cjs.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { rootVars, resolve, over, contrastOf } = require('./css-color-eval.cjs');
+const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
+const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const src = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8'); const from = src.indexOf('export const PRESETS');
+const PRESETS = [...src.slice(from, src.indexOf('] as const;', from)).matchAll(/id: '([a-z]+)'/g)].map((m) => m[1]);
+const hex = (c) => `#${c.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+const num = (re) => Number(css.match(re)[1]);
+const STRENGTH = {
+  little: { dark: num(/:root \{ --menu:[^}]*--see-strength: (\d+)%/), light: num(/:root\[data-theme="light"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/) },
+  more: { dark: num(/\[data-transparency="more"\]\[data-theme="dark"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/), light: num(/\[data-transparency="more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/) },
+};
+const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+const WORDS = { little: decls(css.match(/& :is\(\.top, [^{]*\{([^}]*)\}/)[1]), more: decls(css.match(/:root\[data-transparency="more"\]:is\([^{]*:is\(\.top, [^{]*\{([^}]*)\}/)[1]) };
+
+test('bars, menus, foot and message box: every word is AA over a white page (dark) or a black one (light), in all ten themes, with A little and with More', () => {
+  assert.equal(PRESETS.length, 10); let least = 99;
+  for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of PRESETS) for (const choice of ['little', 'more']) {
+    const vars = rootVars({ mode, oled, preset });
+    for (const k of ['danger', 'warning', 'success']) vars[`--${k}-lift`] = hex(resolve(`var(--${k}-lift)`, vars));
+    const slim = hex(resolve(oled ? '#000000' : 'color-mix(in oklab, var(--surface) 60%, var(--bg))', vars));
+    for (const [what, see] of [['bar', hex(resolve('var(--bg)', vars))], ['menu', oled ? '#000000' : hex(resolve('var(--surface)', vars))], ['slim menu', slim], ['message box', hex(resolve('var(--elevated)', vars))]]) {
+      const inside = { ...vars, '--see': see, ...WORDS[choice] };
+      const ground = over(resolve(`color-mix(in oklab, ${see} ${STRENGTH[choice][mode]}%, transparent)`, {}), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 });
+      for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
+        const got = contrastOf(resolve(`var(${role})`, inside), ground); least = Math.min(least, got);
+        assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} ${choice}: ${role} on the ${what} is ${got.toFixed(2)}:1`);
+      }
+    }
+  }
+  assert.ok(STRENGTH.little.dark - STRENGTH.more.dark >= 10 && STRENGTH.little.light - STRENGTH.more.light >= 12, 'A little and More are more than a name');
+  assert.ok(least < 5.5, `no more solid than it takes (${least.toFixed(2)})`);
+});
+
+const lightness = (c) => { const l = c.rgb.map((v) => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return Math.cbrt(0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]); };
+test('True black: page and menus are #000 and cards keep the theme\'s tint; without it every theme has a dark of its own, well away from black', () => {
+  for (const preset of PRESETS) {
+    const on = rootVars({ mode: 'dark', oled: true, preset }); const off = rootVars({ mode: 'dark', preset });
+    assert.equal(hex(resolve('var(--bg)', on)), '#000000'); assert.equal(on['--menu'], '#000000'); assert.equal(on['--menu-slim'], '#000000');
+    assert.notEqual(hex(resolve('var(--surface)', on)), '#000000', `${preset}: a card is still a card`);
+    assert.ok(lightness(resolve('var(--bg)', off)) >= 0.2, `${preset}: ${off['--bg']} beside black`);
+    assert.ok(lightness(resolve('var(--surface)', off)) > lightness(resolve('var(--bg)', off)) + 0.03, `${preset}: and its cards are above it`);
+  }
+});
+
+test('Off is how the page is drawn; the choice never touches a place, a size, a shape or a shadow, and a page runs on beneath the bars whatever is chosen', () => {
+  assert.match(src, /glass: 'off', radius/);
+  const block = css.slice(css.indexOf(':root { --menu:'), css.indexOf('--light:'));
+  const chosen = [...block.matchAll(/data-transparency[^{]*\{([\s\S]*?)\}/g)].map((m) => m[1]).join(';');
+  assert.doesNotMatch(chosen, /(?:^|[;\s])(?:margin|padding|width|height|inset|top|bottom|border|border-radius|box-shadow|display|position|font-size)[\w-]*:/);
+  for (const m of css.matchAll(/([^{}]*)\{[^{}]*--bar-(?:top|bottom):/g)) assert.doesNotMatch(m[1], /data-transparency|data-glass/, m[1].trim());
+  assert.match(css, /prefers-reduced-transparency: reduce\) \{\s*:root:root:root:root:root :is\(\.top, [^{]*\{ background-color: var\(--see\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
+  assert.match(css, /forced-colors: active\) \{\s*:root:root:root:root:root :is\(\.top, [^{]*\{ background-color: Canvas;/);
+});
+
+test('with a question to answer on the page nothing runs on beneath the bars: what has to be read before Allow is never under anything', () => {
+  const rule = css.match(/\.run:has\(([^)]*)\), [^{]*\{([^}]*)\}/); assert.ok(rule);
+  for (const s of ['[data-approval="open"]', '[data-action-end]', '[data-novie-ask]', '[data-asks]']) assert.ok(rule[1].includes(s), s);
+  for (const v of ['--bar-top', '--bar-bottom', '--foot-h']) assert.match(rule[2], new RegExp(`${v}: 0px !important`));
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+  for (const f of walk(V2).filter((x) => x.endsWith('.tsx'))) { const t = fs.readFileSync(f, 'utf8'); if (/useSeen\(/.test(t)) assert.match(t, /data-action-end=""/, `${path.relative(V2, f)}: marks the end it waits for`); }
+});

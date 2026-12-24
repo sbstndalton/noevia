@@ -36,6 +36,8 @@
   --bg: #000000;
   --surface: #0a0a0a;
   --elevated: #141414;
+  --black-surface: #0a0a0a;
+  --black-elevated: #141414;
   --hover: color-mix(in oklab, var(--text) 7%, transparent);
   --selected: color-mix(in oklab, var(--text) 11%, transparent);
   --border: #1f1f1e;
@@ -198,7 +200,7 @@
   --bubble: #68132d;
   --text: #f7f2f3;
   --text-muted: #cbb8bb;
-  --text-subtle: #ad999b;
+  --text-subtle: #b19d9f;
   --accent: #df7b90;
   --accent-fg: #15090b;
   --field: color-mix(in oklab, #fec2cc 7%, transparent);
@@ -239,7 +241,7 @@
   --bubble: #183ea0;
   --text: #f1f3f8;
   --text-muted: #b4bed2;
-  --text-subtle: #949fb4;
+  --text-subtle: #98a3b8;
   --accent: #7ba5fe;
   --accent-fg: #070d1a;
   --field: color-mix(in oklab, #bfd5fe 7%, transparent);
@@ -280,7 +282,7 @@
   --bubble: #943f19;
   --text: #f7f2f0;
   --text-muted: #cdb9b1;
-  --text-subtle: #af9991;
+  --text-subtle: #b39d95;
   --accent: #eb8b61;
   --accent-fg: #170905;
   --field: color-mix(in oklab, #fdc6b1 7%, transparent);
@@ -321,7 +323,7 @@
   --bubble: #035137;
   --text: #f0f5f2;
   --text-muted: #aec4b9;
-  --text-subtle: #8ea599;
+  --text-subtle: #93ab9f;
   --accent: #60c599;
   --accent-fg: #02110a;
   --field: color-mix(in oklab, #abe3c7 7%, transparent);
@@ -352,9 +354,9 @@
   --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="slate"] {
-  --bg: #111d22;
-  --surface: #162a31;
-  --elevated: #1e333b;
+  --bg: #101b1f;
+  --surface: #16282e;
+  --elevated: #1e3138;
   --black-surface: #16282e;
   --black-elevated: #1e3138;
   --border: #3c5b65;
@@ -403,7 +405,7 @@
   --bubble: #59239f;
   --text: #f4f2f8;
   --text-muted: #bfbad0;
-  --text-subtle: #a09ab2;
+  --text-subtle: #a49eb6;
   --accent: #b596fb;
   --accent-fg: #0f0a18;
   --field: color-mix(in oklab, #d9cbfd 7%, transparent);
@@ -444,7 +446,7 @@
   --bubble: #4b3417;
   --text: #f6f3ef;
   --text-muted: #cbbba9;
-  --text-subtle: #ac9b89;
+  --text-subtle: #b1a08e;
   --accent: #decab0;
   --accent-fg: #150b01;
   --field: color-mix(in oklab, #f4cca3 7%, transparent);
@@ -475,9 +477,9 @@
   --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="rose"] {
-  --bg: #25161c;
-  --surface: #351f28;
-  --elevated: #3e2731;
+  --bg: #201318;
+  --surface: #301c24;
+  --elevated: #39242d;
   --black-surface: #301c24;
   --black-elevated: #39242d;
   --border: #794a5f;
@@ -516,9 +518,9 @@
   --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
 }
 [data-theme="dark"][data-preset="graphite"] {
-  --bg: #1b1b1b;
-  --surface: #272727;
-  --elevated: #303030;
+  --bg: #191919;
+  --surface: #252525;
+  --elevated: #2e2e2e;
   --black-surface: #252525;
   --black-elevated: #2e2e2e;
   --border: #525252;
@@ -566,8 +568,8 @@
   --border-strong: #757f5e;
   --bubble: #58682d;
   --text: #f2f4ef;
-  --text-muted: #bac2aa;
-  --text-subtle: #9aa289;
+  --text-muted: #c0c8b0;
+  --text-subtle: #a0a88f;
   --accent: #c5dc8e;
   --accent-fg: #0b0f02;
   --field: color-mix(in oklab, #ccdca9 7%, transparent);
@@ -616,8 +618,8 @@
 /* True black (Settings > Appearance, dark only): the page, the bars and the menus are #000 for every theme and for Theme Studio colours. A theme keeps cards in its own
    tint on it (--black-surface); for a person's own
    colours the cards step up from black in their text tint (the oklab mix is perceptual, so 20% and 26% land near sRGB 20 and 34). */
-:root[data-theme="dark"][data-oled] { --bg: #000000; --surface: var(--black-surface, #0a0a0a); --elevated: var(--black-elevated, #141414); --menu: #000000; --menu-slim: #000000; }
-[data-theme="dark"][data-preset][data-black] { --bg: #000000; --surface: var(--black-surface, #0a0a0a); --elevated: var(--black-elevated, #141414); } /* a theme's little picture in Settings */
+:root[data-theme="dark"][data-oled] { --bg: #000000; --surface: var(--black-surface); --elevated: var(--black-elevated); --menu: #000000; --menu-slim: #000000; }
+[data-theme="dark"][data-preset][data-black] { --bg: #000000; --surface: var(--black-surface); --elevated: var(--black-elevated); } /* a theme's little picture in Settings */
 :root[data-theme="dark"][data-oled][data-custom] {
   --surface: color-mix(in oklab, #000000 80%, var(--text));
   --elevated: color-mix(in oklab, #000000 74%, var(--text));
@@ -2214,10 +2216,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    the choice moves nothing. With Transparency chosen each lets through what is behind it: the page behind the bars and the foot, the theme's light behind the menus.
    Nothing dims the page behind them as a sheet's shade does, so the strengths are higher; every word is AA over a white page (dark) or a black one (light):
    tests/client/v2-see-through.test.cjs. */
-:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 86%; --see-blur: 9px; }
+:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 84%; --see-blur: 9px; }
 :root[data-transparency="more"] { --see-blur: 3px; }
-:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 71%; }
-:root[data-theme="light"]:not([data-custom]) { --see-strength: 84%; }
+:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 74%; }
+:root[data-theme="light"]:not([data-custom]) { --see-strength: 78%; }
 :root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 64%; }
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
@@ -2237,7 +2239,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   }
   :root[data-transparency="more"]:is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive) {
     --text-muted: var(--text); --text-subtle: var(--text);
-    --danger: color-mix(in oklab, var(--danger-lift) 65%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 48%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 48%, var(--text));
+    --danger: color-mix(in oklab, var(--danger-lift) 40%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 36%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 30%, var(--text));
   }
 }
 /* The theme's light behind the menus. A solid menu covers it. */

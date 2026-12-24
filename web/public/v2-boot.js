@@ -48,7 +48,7 @@
   // The page colour of each theme (tokens.css has them; the stylesheet may not be here yet, and tests/client/v2-front-door.test.cjs holds the two together).
   const pages = {
     light: { burgundy: '#fff8f9', cobalt: '#f8faff', terracotta: '#fff9f6', pine: '#f6fcf9', slate: '#f5fbfd', violet: '#faf9fe', espresso: '#fef9f4', rose: '#fef8fa', graphite: '#fafafa', matcha: '#f9fbf3' },
-    dark: { burgundy: '#2a1317', cobalt: '#101b2f', terracotta: '#29150e', pine: '#0f1f18', slate: '#111d22', violet: '#1e152e', espresso: '#1f1a13', rose: '#25161c', graphite: '#1b1b1b', matcha: '#191d0c' },
+    dark: { burgundy: '#2a1317', cobalt: '#101b2f', terracotta: '#29150e', pine: '#0f1f18', slate: '#101b1f', violet: '#1e152e', espresso: '#1f1a13', rose: '#201318', graphite: '#191919', matcha: '#191d0c' },
   };
   const chrome = oled ? '#000000' : bg ? custom.bg : pages[theme][root.dataset.preset || 'burgundy'] || pages[theme].burgundy;
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.setAttribute('content', chrome);

@@ -7,7 +7,7 @@ import { contrast, mix, normalizeColor, toHex, type CustomColors } from '../shel
 export type GlassChoice = 'little' | 'more';
 /** What the choice lets through at most: the strengths of the themes. */
 export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 64, light: 74 }, more: { dark: 48, light: 62 } };
-export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 86, light: 84 }, more: { dark: 71, light: 64 } };
+export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 84, light: 78 }, more: { dark: 74, light: 64 } };
 /** Above this there is nothing to see through any more: then it is solid, and Settings says so. */
 export const STILL_GLASS = 90;
 
@@ -17,10 +17,10 @@ const AA = 4.6; // a little over 4.5, for the rounding of a browser
 
 type Signals = Record<'danger' | 'warning' | 'success', string>;
 /** The words on a see-through surface (tokens.css `.nv-glass`, and the bars and menus after it): the text, its quieter steps, and the signal words lifted towards it. */
-function wordsOn(base: string, c: CustomColors, choice: GlassChoice, signals: Signals): string[] {
+function wordsOn(base: string, c: CustomColors, choice: GlassChoice, signals: Signals, more: Record<keyof Signals, number>): string[] {
   const hex = (v: string) => normalizeColor(v) ?? c.text;
   const toText = (share: number) => hex(`color-mix(in oklab, ${c.text} ${share}%, ${base})`);
-  const lift = { danger: 34, warning: 46, success: 46 }; const more = { danger: 65, warning: 48, success: 48 };
+  const lift = { danger: 34, warning: 46, success: 46 };
   const signal = (['danger', 'warning', 'success'] as const).map((k) => {
     const lifted = hex(`color-mix(in oklab, ${signals[k]} ${lift[k]}%, ${c.text})`);
     return choice === 'more' ? hex(`color-mix(in oklab, ${lifted} ${more[k]}%, ${c.text})`) : lifted;
@@ -43,12 +43,12 @@ function least(base: string, words: readonly string[], behind: string, clearest:
 export function ownGlassStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null {
   const base = dark ? normalizeColor(`color-mix(in oklab, ${c.bg} 25%, color-mix(in oklab, ${grey(0)} 71%, ${c.text}))`) ?? c.text : c.bg;
   const behind = mix(grey(0), dark ? grey(255) : grey(0), dark ? SCRIM.dark : SCRIM.light);
-  return least(base, wordsOn(base, c, choice, signals), behind, CLEAREST[choice][dark ? 'dark' : 'light']);
+  return least(base, wordsOn(base, c, choice, signals, { danger: 65, warning: 48, success: 48 }), behind, CLEAREST[choice][dark ? 'dark' : 'light']);
 }
 
 /** The same for the bars, the menus and the message box, which stand in the page's, the cards' and the raised cards' colour, with nothing that dims the page behind them. */
 export function ownBarStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null {
   const raised = normalizeColor(`color-mix(in oklab, ${c.surface} 90%, ${c.text})`) ?? c.surface;
-  const all = [c.bg, c.surface, raised].map((base) => least(base, wordsOn(base, c, choice, signals), dark ? grey(255) : grey(0), CLEAREST_BAR[choice][dark ? 'dark' : 'light']));
+  const all = [c.bg, c.surface, raised].map((base) => least(base, wordsOn(base, c, choice, signals, { danger: 40, warning: 36, success: 30 }), dark ? grey(255) : grey(0), CLEAREST_BAR[choice][dark ? 'dark' : 'light']));
   return all.some((s) => s === null) ? null : Math.max(...(all as number[]));
 }
