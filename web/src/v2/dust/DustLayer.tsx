@@ -102,7 +102,7 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
     // Scrolling moves the words. It doesn't bubble, so it is heard on the way down.
     main.addEventListener('scroll', again, { capture: true, passive: true });
     const theme = new MutationObserver(() => { const next = readDustColors(); if (next?.key === colors?.key) return; colors = next; again(); });
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-rich', 'data-custom', 'data-oled', 'style'] });
     return () => { look.current = null; dust.stop(); sizes?.disconnect(); theme.disconnect(); main.removeEventListener('scroll', again, { capture: true }); };
   }, []);
   useEffect(() => { known.current = { here, ...facts, still }; look.current?.(); }, [here, facts, still]);

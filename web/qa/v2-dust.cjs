@@ -136,13 +136,13 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
       await shot('4-long');
       const long = await page.evaluate(LOOK);
       check(long.under > 0 && long.worst >= 4.5, `${at}: a long chat over the planet reads at 4.5:1 or more`, long);
-      if (size.phone) for (const preset of PRESETS) {
-        await page.evaluate((id) => { const d = document.documentElement.dataset; if (id === 'burgundy') delete d.preset; else d.preset = id; }, preset);
+      if (size.phone) for (const preset of [...PRESETS, ...PRESETS.map((p) => `${p}, richer`)]) {
+        await page.evaluate((name) => { const d = document.documentElement.dataset, [id, rich] = name.split(', '); if (id === 'burgundy') delete d.preset; else d.preset = id; if (rich) d.rich = id; else delete d.rich; }, preset);
         await page.waitForTimeout(250);
         const p = await page.evaluate(LOOK);
         check(p.under > 50 && p.worst >= 4.5, `${at}: ${preset}: ${p.worst}:1 under words (${p.plain}:1 without)`, p);
       }
-      await page.evaluate(() => { delete document.documentElement.dataset.preset; });
+      await page.evaluate(() => { delete document.documentElement.dataset.preset; delete document.documentElement.dataset.rich; });
       // Scrolled up and down again, it is as before and still again.
       await page.locator('.thread').evaluate((e) => { let s = e; while (s && s.scrollHeight <= s.clientHeight + 1) s = s.parentElement; s.scrollTop = 0; });
       await page.waitForTimeout(300);
