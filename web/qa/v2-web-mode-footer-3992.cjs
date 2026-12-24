@@ -124,9 +124,12 @@ async function runOne(browser, { tag, opts }) {
     await p.keyboard.press('Escape');
     await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
     await p.waitForTimeout(450);
+    const replies = await p.locator('[data-role="assistant"]').count();
     await p.locator('textarea[aria-label="Message"]').fill(`QA web343 ${tag}`);
     await tap(p.locator('button[aria-label="Send"]:not([disabled])'));
     await p.locator('[data-role="assistant"]', { hasText: 'Web search is off' }).last().waitFor({ state: 'visible', timeout: 15000 });
+    // The new reply, finished: the chat can hold an older one with the same words.
+    await p.waitForFunction((n) => { const all = document.querySelectorAll('[data-role="assistant"]'); return all.length > n && !all[all.length - 1].dataset.streaming; }, replies, { timeout: 15000 });
     const steps = p.locator('[data-live-steps="over"] [data-steps-toggle]').last();
     if ((await steps.getAttribute('aria-expanded')) !== 'true') await tap(steps);
     await p.waitForTimeout(600);

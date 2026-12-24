@@ -291,6 +291,10 @@ test('never two lines: while the answer waits for the engine between its steps, 
     w.push({ type: 'tool', index: 1, name: 'project_read_file', args: '{"path":"a.md"}' });
     await lineIs(d, 'Reading: a.md');
     assert.equal(d.q('[data-wait]'), null);
+    w.push({ type: 'tool_result', index: 1, name: 'project_read_file', text: 'x' }, { type: 'status', id: 'loadingModel', text: 'Loading' });
+    await d.waitFor(() => !box(d), { what: 'the wait again' });
+    w.push({ type: 'reasoning', text: 'The early train goes straight there. ' });
+    await lineIs(d, 'Thinking: The early train goes straight there.');
     w.end();
   });
 });
