@@ -110,5 +110,14 @@ export const EN_GB_NOVIE = {
   "novie.asleep": "Asleep",
   "novie.past.back": "Back to now",
   "novie.past.next": "Go on: {day}",
+  "novie.think.title": "Model and thinking",
+  "novie.think.thinking": "Thinking",
+  "novie.think.off": "Off",
+  "novie.think.low": "Low",
+  "novie.think.high": "High",
+  "novie.think.next": "From your next message.",
+  "novie.think.everywhere": "From your next message, for Novie everywhere.",
+  "novie.think.rereads": "Novie reads this talk again once, that can take a moment.",
+  "novie.think.refused": "Not changed. Her side refused or didn’t answer.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

@@ -101,6 +101,10 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-box .composer { border-radius: var(--radius-xl); display: flex; align-items: flex-end; gap: var(--sp-2); padding: var(--sp-2) }
 .nt-box .composer > textarea { flex: 1; width: auto; min-width: 0; min-height: 44px; padding-block: 10px }
 .nt-box .composer > .comp-row { flex: none; min-height: 44px; margin: 0 }
+/* With model and thinking: what opens on top, then the words, then everything else in one row. */
+.nt-box .composer[data-rows] { flex-direction: column; align-items: stretch; gap: 0 }
+.nt-box .composer[data-rows] > textarea { flex: none; width: 100%; padding-inline: var(--sp-2) }
+.nt-box .composer[data-rows] > .comp-row { display: flex; align-items: center; gap: 0; min-width: 0 }
 @media (pointer: coarse) { .nt-more, .nt-below button, .nt-waits button, .nt-past button, .nt-stop .nav-i { min-height: 44px } .nt-file button { width: 44px; height: 44px } }
 /* A phone on its side: the words need the height. */
 @media (max-height: 480px) { .nt-sky { display: none } .nt-scroll { mask-image: none } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) }

@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, FileText, KeyRound, Plus, RotateCw, Square, X } fro
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
+import { ModelThinkingButton, ModelThinkingPanel, useBoxPanel, type ModelThinkingProps } from '../components/ModelThinking';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
 import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Shown, type Waiting } from '../data/novie-tab';
@@ -411,6 +412,23 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
   );
 }
 
+/** The levels this version has words for. Another one is left out: it couldn't be said what it does. */
+const LEVEL = { off: 'novie.think.off', low: 'novie.think.low', high: 'novie.think.high' } as const;
+/** What stands in her box: which model she runs on and how much she thinks, as her door says it. Null: her door says nothing of it. */
+function useChoices(state: NovieState, tab: NovieTab): ModelThinkingProps | null {
+  const t = useT();
+  const { choices: c, choosing, chooseWhy } = state;
+  const steps = (c?.thinking?.list ?? []).filter((id): id is keyof typeof LEVEL => id in LEVEL).map((id) => ({ id, name: t(LEVEL[id]) }));
+  const now = c?.thinking && c.thinking.now in LEVEL ? c.thinking.now : null;
+  if (!c || (!c.model && now === null)) return null;
+  const holds = [t(c.thinking?.holds === 'everywhere' ? 'novie.think.everywhere' : 'novie.think.next'), c.thinking?.rereads && t('novie.think.rereads')].filter(Boolean).join(' ');
+  return {
+    title: t('novie.think.title'), thinkingTitle: t('novie.think.thinking'), model: c.model?.name ?? null, steps, now, busy: choosing !== null,
+    note: <p role="status" className="mt-note" data-refused={chooseWhy ? '' : undefined}>{chooseWhy ? t('novie.think.refused') : holds}</p>,
+    onStep: (id) => void tab.choose('thinking', id),
+  };
+}
+
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. */
 function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
@@ -426,6 +444,15 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   useEffect(() => {
     if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches && (!document.activeElement || document.activeElement === document.body)) box.current?.focus({ preventScroll: true });
   }, []);
+  const panel = useBoxPanel();
+  const choices = useChoices(state, tab);
+  // With model and thinking in the box the text has a row of its own.
+  const plus = state.takesFiles && (
+    <>
+      <input ref={picker} type="file" multiple hidden data-novie-files="" aria-label={t('novie.file.add')} onChange={(e) => { const chosen = Array.from(e.target.files ?? []); e.target.value = ''; add(chosen); }} />
+      <button type="button" className="nt-plus" data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES} onClick={() => picker.current?.click()}><Plus aria-hidden className="size-5" /></button>
+    </>
+  );
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   return (
     <div className="nt-box">
@@ -436,13 +463,8 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
         </ul>
       )}
       {tooMany && <p role="alert" className="nt-note">{t('novie.file.tooMany', { count: MOST_FILES })}</p>}
-      <form className="composer forced-outline" onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
-        {state.takesFiles && (
-          <>
-            <input ref={picker} type="file" multiple hidden data-novie-files="" aria-label={t('novie.file.add')} onChange={(e) => { const chosen = Array.from(e.target.files ?? []); e.target.value = ''; add(chosen); }} />
-            <button type="button" className="nt-plus" data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES} onClick={() => picker.current?.click()}><Plus aria-hidden className="size-5" /></button>
-          </>
-        )}
+      <form className="composer forced-outline" data-rows={choices ? '' : undefined} onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
+        {choices ? <ModelThinkingPanel {...choices} panel={panel} /> : plus}
         <Textarea
           ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
@@ -456,6 +478,7 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
           }}
         />
         <div className="comp-row">
+          {choices && <>{plus}<ModelThinkingButton {...choices} panel={panel} /></>}
           <span className="flex-1" />
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {(!live || live.lost || something) && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready}><ArrowUp className="i s" /></button>}

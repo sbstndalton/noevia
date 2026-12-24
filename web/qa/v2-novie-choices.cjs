@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+// Model and thinking in Novie's message box: browser check and pictures on the stub server's made-up side. With QA_FILM=1 only a short film of it on a phone,
+// as single pictures with their times (frames.txt is a list for ffmpeg's concat).
+'use strict';
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'novie-choices'));
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const SIZES = [
+  { name: '393', width: 393, height: 852, phone: true, schemes: ['dark', 'light'] }, { name: '320', width: 320, height: 640, phone: true, schemes: ['dark', 'light'] },
+  { name: '320-de', width: 320, height: 640, phone: true, schemes: ['dark'], locale: 'de-DE' }, { name: '1440', width: 1440, height: 900, schemes: ['dark', 'light'] },
+];
+const CHOICES = { model: { now: 'made-up', name: 'Made-up 35B', list: [] }, thinking: { now: 'low', list: ['off', 'low', 'high'], holds: 'talk', rereads: true } };
+let failed = 0, passed = 0;
+const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
+
+async function stub() {
+  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1', QA_CODE: '1' }, stdio: 'ignore' });
+  const base = `http://localhost:${port}`;
+  for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
+  throw new Error('stub server did not start');
+}
+const door = async (base, set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set }) })).json();
+async function passkey(ctx, page, base) {
+  const { key } = await door(base);
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+}
+const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
+const TALK = [['him', 'Hey, what’s new?', 24], ['novie', 'All quiet here.\n\nShall we go through the balcony list?', 24], ['him', 'Yes, start with the ferns.', 6], ['novie', 'Two in the corner by the wall. They like it there: no sun, and the drip from the gutter.', 6]]
+  .map(([who, text, m], i) => ({ message: `m_${i}`, at: ago(m), who, text, cut: false, pictures: 0 }));
+
+/** Her page, open, with the made-up side set. */
+async function open(browser, size, scheme, set = {}, motion = 'reduce') {
+  const { child, base } = await stub();
+  await fetch(`${base}/api/auth/login/password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }) });
+  const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, hasTouch: !!size.phone, reducedMotion: motion, locale: size.locale || 'en-US' });
+  await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } Document.prototype.hasFocus = () => true; }, scheme);
+  if (size.locale) await ctx.route('**/api/auth/session', async (r) => { const res = await r.fetch(); const b = await res.json(); if (b.user) b.user.locale = size.locale; await r.fulfill({ response: res, json: b }); });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => check(false, `${size.name}/${scheme}: page error ${String(e).slice(0, 160)}`));
+  await passkey(ctx, page, base);
+  await door(base, { history: TALK, choices: CHOICES, ...set });
+  await page.goto(`${base}/`);
+  await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 });
+  return { page, ctx, base, done: async () => { await ctx.close().catch(() => {}); child.kill(); } };
+}
+const word = '[data-model-thinking]', slider = '[data-step-slider]';
+const said = (page) => page.evaluate(async () => { const r = await fetch('/api/novie-tab/choices'); return (await r.json()).thinking.now; });
+
+async function walk(browser, size, scheme) {
+  const at = `${size.name}/${scheme}`, de = !!size.locale;
+  const { page, base, done } = await open(browser, size, scheme);
+  const shot = (name) => page.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-t${name}.png`) });
+  const fits = async (what) => {
+    const l = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.nt-box .comp-row > *')].filter((e) => e.getClientRects().length && e.tagName !== 'INPUT').map((e) => e.getBoundingClientRect());
+      const box = document.querySelector('.nt-box .composer').getBoundingClientRect();
+      return { over: document.documentElement.scrollWidth - innerWidth, rows: new Set(row.map((r) => Math.round((r.top + r.bottom) / 2))).size, out: row.some((r) => r.left < box.left || r.right > box.right + 0.5),
+        level: (() => { const e = document.querySelector('.mt-word .mt-level'); return e.scrollWidth <= e.clientWidth + 1; })(),
+        small: [...document.querySelectorAll('.nt-box .comp-row button, [data-open] [role="slider"]')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)).filter((h) => h < 44) };
+    });
+    check(l.over <= 0 && l.rows === 1 && !l.out && l.level, `${at}: ${what}: one row, the level is whole`, l);
+    if (size.phone) check(!l.small.length, `${at}: ${what}: big enough for a thumb`, l.small);
+  };
+  try {
+    await page.locator(word).waitFor({ timeout: 8000 });
+    check((await page.locator(word).innerText()).replace(/\s+/g, ' ').trim() === `Made-up 35B · ${de ? 'Niedrig' : 'Low'}`, `${at}: what is set stands in the box`, await page.locator(word).innerText());
+    await fits('closed'); await shot('1-closed');
+    const box = page.locator('[data-novie-box]');
+    await box.fill('And the basil?'); await box.focus();
+    await page.locator(word).click(); await page.waitForTimeout(350);
+    check(await page.evaluate(() => document.activeElement?.matches('[data-novie-box]')) && await box.inputValue() === 'And the basil?', `${at}: the words stay, and so does the keyboard`);
+    check(await page.evaluate(() => { const b = document.querySelector('.composer').getBoundingClientRect(), s = document.querySelector('[data-step-slider]').getBoundingClientRect(), x = document.querySelector('[data-novie-box]').getBoundingClientRect(); return s.top > b.top && s.bottom <= x.top + 1; }), `${at}: it opens in the box, above the text`);
+    await fits('open'); await shot('2-open');
+    const r = await page.locator(slider).boundingBox(), y = r.y + r.height / 2, x = (p) => r.x + 24 + p * (r.width - 48);
+    await page.mouse.move(x(0.5), y); await page.mouse.down(); await page.mouse.move(x(0.7), y, { steps: 4 }); await page.mouse.move(x(0.86), y, { steps: 4 });
+    check(await said(page) === 'low', `${at}: nothing is chosen while it slides`);
+    check(new RegExp(de ? 'Hoch' : 'High').test(await page.locator('.mt-line').innerText()), `${at}: the line says where it would rest`);
+    await page.mouse.up(); await page.waitForTimeout(400);
+    check(await said(page) === 'high' && new RegExp(de ? 'Hoch' : 'High').test(await page.locator(word).innerText()), `${at}: let go, it rests on the nearest step, and that is set`);
+    const knob = await page.locator('.step-knob').boundingBox();
+    check(Math.abs(knob.x + knob.width / 2 - x(1)) <= 1.5, `${at}: the knob stands on the last dot`, knob.x + knob.width / 2 - x(1));
+    await shot('3-high');
+    await page.mouse.click(x(0), y); await page.waitForTimeout(350);
+    check(await said(page) === 'off', `${at}: a press on a dot goes there`);
+    await shot('4-off');
+    await page.locator(slider).focus(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight'); await page.waitForTimeout(800);
+    check(await said(page) === 'high', `${at}: arrow keys`);
+    await page.keyboard.press('Home'); await page.waitForTimeout(800);
+    check(await said(page) === 'off' && await page.locator(slider).getAttribute('aria-valuetext') === (de ? 'Aus' : 'Off'), `${at}: Home, and a screen reader hears the level by name`);
+    await door(base, { refuses: true });
+    await page.mouse.click(x(1), y); await page.locator('.mt-note[data-refused]').waitFor({ timeout: 5000 }); await page.waitForTimeout(300);
+    check(new RegExp(de ? 'Aus' : 'Off').test(await page.locator(word).innerText()) && Math.abs((await page.locator('.step-knob').boundingBox()).x + 20 - x(0)) <= 1.5, `${at}: refused: said so, and the knob is back at what is set`);
+    await shot('5-refused');
+    await page.keyboard.press('Escape'); await page.waitForTimeout(300);
+    check(await page.locator(word).getAttribute('aria-expanded') === 'false', `${at}: Escape closes it`);
+    await page.locator(word).click(); await page.locator('.nt-scroll').click({ position: { x: 10, y: 10 } }); await page.waitForTimeout(300);
+    check(await page.locator(word).getAttribute('aria-expanded') === 'false', `${at}: a press outside closes it`);
+    await door(base, { choices: null }); await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(600);
+    check(await page.locator(`${word}, ${slider}`).count() === 0, `${at}: a door that says nothing of it: the box is as it was`);
+  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot('broken').catch(() => {}); } finally { await done(); }
+}
+
+/** Open, slide, snap, close. The dot is the finger; only this script draws it. */
+async function film(browser) {
+  const size = { name: 'film', width: 393, height: 852, phone: true };
+  const { page, ctx, done } = await open(browser, size, 'dark', {}, 'no-preference');
+  const dir = path.join(OUT, 'film'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+  try {
+    await page.locator(word).waitFor({ timeout: 8000 });
+    await page.locator('[data-novie-box]').fill('And the basil?');
+    await page.evaluate(() => { const f = document.createElement('i'); f.id = 'finger'; f.style.cssText = 'position:fixed;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;background:#fff;opacity:0;pointer-events:none;z-index:99999;transition:opacity .15s'; document.body.append(f);
+      addEventListener('pointermove', (e) => { f.style.transform = `translate(${e.clientX}px,${e.clientY}px)`; }, true); addEventListener('pointerdown', () => { f.style.opacity = '.35'; }, true); addEventListener('pointerup', () => { f.style.opacity = '0'; }, true); });
+    const cdp = await ctx.newCDPSession(page), frames = [];
+    cdp.on('Page.screencastFrame', ({ data, metadata, sessionId }) => { frames.push({ at: metadata.timestamp, data }); void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {}); });
+    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 92, everyNthFrame: 1 });
+    const rest = (ms) => page.waitForTimeout(ms);
+    const w = await page.locator(word).boundingBox(), wx = w.x + w.width / 2, wy = w.y + w.height / 2;
+    await rest(600); await page.mouse.move(wx, wy); await page.mouse.down(); await rest(110); await page.mouse.up(); await rest(800);
+    const r = await page.locator(slider).boundingBox(), y = r.y + r.height / 2, x = (p) => r.x + 24 + p * (r.width - 48);
+    const slide = async (from, to, ms) => { const n = Math.round(ms / 16); for (let i = 1; i <= n; i += 1) { const k = i / n, e = k * k * (3 - 2 * k); await page.mouse.move(x(from + (to - from) * e), y); await rest(12); } };
+    await page.mouse.move(x(0.5), y); await page.mouse.down(); await rest(140); await slide(0.5, 0.84, 700); await rest(60); await page.mouse.up(); await rest(750);
+    await page.screenshot({ path: path.join(OUT, 'still.png') });
+    await page.mouse.move(x(1), y); await page.mouse.down(); await rest(80); await slide(1, 0.12, 800); await page.mouse.up(); await rest(600);
+    await page.mouse.move(x(0.5), y); await page.mouse.down(); await rest(60); await page.mouse.up(); await rest(650);
+    await page.mouse.move(190, 300); await page.mouse.down(); await rest(80); await page.mouse.up(); await rest(800);
+    await cdp.send('Page.stopScreencast');
+    const list = [];
+    frames.forEach((f, i) => { const name = `${String(i).padStart(4, '0')}.jpg`; fs.writeFileSync(path.join(dir, name), Buffer.from(f.data, 'base64')); list.push(`file '${name}'`, `duration ${Math.max(0.001, (frames[i + 1]?.at ?? f.at + 0.6) - f.at).toFixed(4)}`); });
+    list.push(`file '${String(frames.length - 1).padStart(4, '0')}.jpg'`);
+    fs.writeFileSync(path.join(dir, 'frames.txt'), `${list.join('\n')}\n`);
+    check(frames.length > 60, `film: ${frames.length} pictures in ${(frames.at(-1).at - frames[0].at).toFixed(1)} s`);
+  } catch (e) { check(false, `film: ${String(e).split('\n')[0]}`); await page.screenshot({ path: path.join(OUT, 'film-broken.png') }).catch(() => {}); } finally { await done(); }
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
+  try {
+    if (process.env.QA_FILM === '1') await film(browser);
+    else await Promise.all(SIZES.map(async (size) => { for (const scheme of size.schemes) await walk(browser, size, scheme); }));
+  } finally { await browser.close(); }
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
