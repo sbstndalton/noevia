@@ -14,7 +14,7 @@ export interface Her {
   /** ... but she sleeps, over the answer or before it. */
   asleepOver: boolean;
   /** Earlier days that have messages, newest first; null when nobody has said. The newest one is the talk itself and not among them. */
-  days: readonly { day: string; messages: number }[] | null;
+  days: readonly { day: string }[] | null;
   moreDays: boolean;
   /** The earlier day that is open. */
   day: string | null;

@@ -79,7 +79,7 @@ export interface Doing { kind: 'here' | 'elsewhere' | 'own' | 'night'; words: st
 export type Place = 't3' | 'phone' | 'terminal' | 'tab' | 'beat' | 'elsewhere' | 'job' | 'helper' | 'program' | 'night' | 'unknown';
 
 /** A day of this chat; `before` opens the page of history that ends with it, null is the newest one. */
-export interface Day { day: string; messages: number; before: string | null }
+export interface Day { day: string; before: string | null }
 /** An earlier day, open instead of now. */
 export interface Past { day: string; lines: Line[]; older: string | null }
 
@@ -277,11 +277,11 @@ export class NovieTab {
     tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, 
       days: at === 'open' ? this.earlier() : null, moreDays: this.state.moreDays, day: this.state.past?.day ?? null, openDay: this.openHers, loadDays: this.loadHers, long: this.talks.some((t) => t.cut), stop: this.stopHer, stopAll: this.state.stopsAll ? this.stopEverything : null });
   }
-  private listed: { from: Day[] | null; days: { day: string; messages: number }[] | null } = { from: null, days: null };
+  private listed: { from: Day[] | null; days: { day: string }[] | null } = { from: null, days: null };
   /** The same list as long as it is the same, so the menu is not drawn for nothing. */
-  private earlier(): { day: string; messages: number }[] | null {
+  private earlier(): { day: string }[] | null {
     const { days } = this.state;
-    if (this.listed.from !== days) this.listed = { from: days, days: days && days.filter((d) => d.before).map(({ day, messages }) => ({ day, messages })) };
+    if (this.listed.from !== days) this.listed = { from: days, days: days && days.filter((d) => d.before).map(({ day }) => ({ day })) };
     return this.listed.days;
   }
   private readonly openHers = (day: string | null): void => { if (day) void this.openDay(day); else this.backToNow(); };

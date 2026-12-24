@@ -1132,8 +1132,7 @@ function HerDays({ onHers, nav }: { onHers: boolean; nav: Nav }) {
     <section data-her-days="" aria-label={t('rail.hers.days')} className="flex flex-col">
       <h3 className="px-3 pb-1 pt-2 text-xs font-medium text-fg-muted">{t('rail.hers.days')}</h3>
       {shown.map((d) => (
-        <RailRow key={d.day} icon={CalendarDays} label={dayName(d.day)} collapsed={false} active={onHers && open === d.day} onClick={() => { openDay?.(d.day); nav('agents'); }}
-          trailing={<span aria-label={t.plural('rail.hers.dayMessages', d.messages)} className="ms-auto flex-none text-xs text-fg-muted">{d.messages}</span>} />
+        <RailRow key={d.day} icon={CalendarDays} label={dayName(d.day)} collapsed={false} active={onHers && open === d.day} onClick={() => { openDay?.(d.day); nav('agents'); }} />
       ))}
       {!all && days.length > FEW_DAYS && <RailRow icon={ChevronDown} label={t('rail.hers.allDays', { count: days.length })} collapsed={false} onClick={() => setAll(true)} />}
       {all && moreDays && <p className="px-3 py-1 text-xs text-fg-muted">{t('rail.hers.olderDays')}</p>}

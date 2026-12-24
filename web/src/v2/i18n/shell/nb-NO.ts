@@ -315,8 +315,6 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.longGoes": "En lang melding venter også. Hvis den stoppes, er bare begynnelsen igjen, og resten av teksten er borte.",
   "shell.notLoaded": "Denne siden kunne ikke lastes. Noevia prøver igjen av seg selv.",
   "rail.hers.days": "Tidligere dager",
-  "rail.hers.dayMessages.one": "1 melding",
-  "rail.hers.dayMessages.other": "{count} meldinger",
   "rail.hers.allDays": "Vis alle {count}",
   "rail.hers.olderDays": "Enda eldre står lenger opp i samtalen.",
   "rail.hers.stopEverything": "Stopp alt",

@@ -314,8 +314,6 @@ export const EN_GB_SHELL = {
   "rail.hers.longGoes": "A long message also waits. If it stops, only its beginning is left, and the rest of the text is gone.",
   "shell.notLoaded": "This page couldn’t be loaded. Noevia tries again by itself.",
   "rail.hers.days": "Earlier days",
-  "rail.hers.dayMessages.one": "1 message",
-  "rail.hers.dayMessages.other": "{count} messages",
   "rail.hers.allDays": "Show all {count}",
   "rail.hers.olderDays": "Even older ones are further up in the talk.",
   "rail.hers.stopEverything": "Stop everything",
