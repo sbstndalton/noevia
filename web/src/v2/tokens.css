@@ -2216,7 +2216,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    the choice moves nothing. With Transparency chosen each lets through what is behind it: the page behind the bars and the foot, the theme's light behind the menus.
    Nothing dims the page behind them as a sheet's shade does, so the strengths are higher; every word is AA over a white page (dark) or a black one (light):
    tests/client/v2-see-through.test.cjs. */
-:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 75%; --see-box: 60%; --see-blur: 22px; --see-colour: 1.6;
+:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-blur: 22px; --see-colour: 1.6;
   /* A light that tells a state keeps its colour, also where the words around it are lifted. */
   --dot-ok: var(--success); --dot-warn: var(--warning); --dot-bad: var(--danger); }
 :root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-colour: 2.2; }
@@ -2243,7 +2243,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   }
   :root[data-transparency="more"]:is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive) {
     --text-muted: var(--text); --text-subtle: var(--text);
-    --danger: color-mix(in oklab, var(--danger-lift) 20%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 20%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 20%, var(--text));
+    --danger: color-mix(in oklab, var(--danger-lift) 20%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 20%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 14%, var(--text));
   }
 }
 /* The theme's light behind the menus. A solid menu covers it. */

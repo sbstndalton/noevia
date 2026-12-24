@@ -7,7 +7,7 @@ import { contrast, mix, normalizeColor, toHex, type CustomColors } from '../shel
 export type GlassChoice = 'little' | 'more';
 /** What the choice lets through at most: the strengths of the themes. */
 export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 64, light: 74 }, more: { dark: 48, light: 62 } };
-export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 75, light: 72 }, more: { dark: 68, light: 58 } };
+export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 76, light: 72 }, more: { dark: 68, light: 58 } };
 /** Above this there is nothing to see through any more: then it is solid, and Settings says so. */
 export const STILL_GLASS = 90;
 
@@ -49,6 +49,6 @@ export function ownGlassStrength(c: CustomColors, dark: boolean, choice: GlassCh
 /** The same for the bars and the menus, which stand in the page's and the cards' colour, with nothing that dims the page behind them. The message box lies on a bar's
  *  ground, so what is behind it is dimmed already: its share is fixed (tokens.css, --see-box). */
 export function ownBarStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null {
-  const all = [c.bg, c.surface].map((base) => least(base, wordsOn(base, c, choice, signals, { danger: 20, warning: 20, success: 20 }), dark ? grey(255) : grey(0), CLEAREST_BAR[choice][dark ? 'dark' : 'light']));
+  const all = [c.bg, c.surface].map((base) => least(base, wordsOn(base, c, choice, signals, { danger: 20, warning: 20, success: 14 }), dark ? grey(255) : grey(0), CLEAREST_BAR[choice][dark ? 'dark' : 'light']));
   return all.some((s) => s === null) ? null : Math.max(...(all as number[]));
 }
