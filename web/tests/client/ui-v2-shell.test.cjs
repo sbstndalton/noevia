@@ -54,13 +54,13 @@ test('text tokens meet the contrast floors on the canvas in both themes', () => 
   }
 });
 
-test('exactly three elevation steps, and blur only in the one glass recipe', () => {
+test('exactly three elevation steps, and blur only in the one glass recipe and on the bars that a page runs on beneath', () => {
   const shadows = new Set([...tokens.matchAll(/--shadow-([a-z]+):/g)].map((m) => m[1]));
   assert.deepEqual([...shadows].sort(), ['overlay', 'raised']); // plus the implicit none
   const plain = tokens.replace(/\/\*[\s\S]*?\*\//g, '');
   const blurred = [...plain.matchAll(/([^{}]+)\{([^{}]*(?:blur\(|backdrop-filter)[^{}]*)\}/g)].map((m) => m[1].trim());
   assert.ok(blurred.length > 0);
-  for (const sel of blurred) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$/, `${sel} may not blur`); // the recipe, and its little picture in Settings
+  for (const sel of blurred) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
 });
 
 test('lint:v2 passes on the shell', () => {

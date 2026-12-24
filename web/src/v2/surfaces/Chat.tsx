@@ -920,7 +920,7 @@ function ChatScreen() {
               </div>
             </ScrollArea>
             {!atEnd && (
-              <div className="run-jump pointer-events-none absolute inset-x-0 flex justify-center px-4 max-md:justify-end">
+              <div className="pointer-events-none absolute inset-x-0 run-jump flex justify-center px-4 max-md:justify-end">
                 <Button variant="secondary" size="sm" aria-label={t('chat.jumpToLatest')} className="pointer-events-auto rounded-full shadow-raised max-md:size-11 max-md:p-0" onClick={jump}><ArrowDown /><span className="max-md:sr-only">{t('chat.jumpToLatest')}</span></Button>
               </div>
             )}

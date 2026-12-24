@@ -66,7 +66,7 @@ test('Transparency "More": lets more through than any of today\'s strengths and 
       const got = contrastOf(resolve(`var(${role})`, inside), ground); assert.ok(got >= 4.5, `${mode}/${preset}: ${role} on the ${where} is ${got.toFixed(2)}:1`);
     }
   }
-  assert.match(css, /:root:root\[data-transparency="off"\] \.nv-glass \{ background: var\(--glass-base\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
+  assert.match(css, /:root\[data-transparency\]:not\(\[data-transparency="off"\], \[data-custom\], \[data-glass="solid"\]\) \.nv-glass \{/, 'see-through only where it was chosen');
   // The little pictures use the strengths they stand for.
   for (const [sel, n] of [['.glass-mini', 64], ['[data-theme="light"] .glass-mini', 74], ['.glass-mini[data-t="more"]', strength.dark], ['[data-theme="light"] .glass-mini[data-t="more"]', strength.light]]) assert.ok(css.includes(`${sel} { --t: ${n}%; }`), sel);
 });
@@ -77,18 +77,17 @@ test('a phone lets more of the page through than a desktop', () => {
   assert.ok(pct(phone[1]) < pct(desktop[0]) && pct(phone[2]) < pct(desktop[1]));
 });
 
-test('what is behind is blurred past recognition: only its light and colour come through', () => {
+test('what is behind is seen: a light blur, lighter with More, and no edge or rim of its own (owner, 2026-12-24)', () => {
   const px = [...css.matchAll(/--glass-blur: (\d+)px/g)].map((m) => Number(m[1]));
-  assert.equal(px.length, 3, 'desktop, and a phone in dark and light');
-  assert.ok(px.every((x) => x >= 60), `${px}: a sharper blur shows the edge of a picture as a stain`);
-  assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(2\.6\)/);
+  assert.equal(px.length, 2, 'A little, and More'); assert.ok(px[0] <= 20 && px[1] < px[0], String(px));
+  assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(1\.4\)/); assert.doesNotMatch(css, /--glass-(?:edge|rim)/);
 });
 
 test('solid without support, when less transparency is asked for, on a slow device, under own colours and in forced colours', () => {
   const recipe = css.match(/\n\.nv-glass \{([^}]*)\}/)[1];
   assert.match(recipe, /background: var\(--glass-base\)/, 'the starting point is solid');
   assert.doesNotMatch(recipe, /backdrop-filter/);
-  assert.match(css, /@supports \(backdrop-filter: blur\(1px\)\)[^{]*\{\s*:root:not\(\[data-custom\], \[data-glass="solid"\]\) \.nv-glass/);
+  assert.match(css, /@supports \(backdrop-filter: blur\(1px\)\)[^{]*\{\s*:root\[data-transparency\]:not\(\[data-transparency="off"\], \[data-custom\], \[data-glass="solid"\]\) \.nv-glass/);
   assert.match(css, /@media \(prefers-reduced-transparency: reduce\) \{[^}]*\.nv-glass \{ background: var\(--glass-base\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
   assert.match(css, /@media \(forced-colors: active\) \{[^}]*\.nv-glass \{ background: Canvas;/);
 });
