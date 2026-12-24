@@ -814,16 +814,18 @@ test('Stop from the menus: a hint that comes back stands in its place among what
     function Menu() { her = useHer(); return null; }
     await d.mount(d.React.createElement(Menu));
     const NovieTab = await load(d);
-    let m, tab;
-    await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
-    m.she.messages = [line('m_1', 'him', 'One')];
-    tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
-    tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
-    tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
-    const stopped = (n, run) => { m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
-    await d.act(async () => { void her.stop(); await tick(); stopped(4, 'r_3'); await tick(20); m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); await tick(20); stopped(2, 'r_2'); await tick(20); });
-    assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree');
-    await d.act(async () => { tab.close(); });
+    for (const order of [['r_3', 'hint', 'r_2'], ['r_2', 'r_3', 'hint'], ['hint', 'r_2', 'r_3']]) {
+      let m, tab;
+      await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
+      m.she.messages = [line('m_1', 'him', 'One')];
+      tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
+      tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
+      tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
+      const back = (what) => { if (what === 'hint') { m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); return; } const n = what === 'r_2' ? 2 : 4, run = what; m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
+      await d.act(async () => { void her.stop(); await tick(); for (const what of order) { back(what); await tick(20); } });
+      assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree', order.join(', '));
+      await d.act(async () => { tab.close(); });
+    }
   });
 });
 
