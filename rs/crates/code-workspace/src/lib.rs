@@ -78,6 +78,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod folders;
 pub mod git;
 pub mod paths;
 pub mod pipeline;
@@ -1404,7 +1405,9 @@ impl Workspaces {
         // Before git 2.42 (the web image ships 2.39.5), `git worktree add -B` refuses an unborn
         // HEAD (a repository with no commits yet). Claim an unborn source in clone mode (`clone
         // --shared` + `checkout -B`), which works on git 2.39+ and keeps Node/Rust parity (#3126).
+        let apart = self.is_folder(&repo);
         let claim_mode = match self.mode {
+            _ if apart => Mode::Clone,
             Mode::Clone => Mode::Clone,
             Mode::Worktree => {
                 let unborn = self
@@ -1422,8 +1425,22 @@ impl Workspaces {
         };
         match claim_mode {
             Mode::Clone => {
-                self.run(&args(&["clone", "--quiet", "--shared", &repo, &tree]), None)
-                    .map_err(raw)?;
+                // A person's own folder: its place is no harness's business, so the tree has all it needs
+                // inside, only the branch it starts from, and no word of where it came from.
+                let how: &[&str] = if apart {
+                    &["clone", "--quiet", "--no-local", "--single-branch", "--no-tags"]
+                } else {
+                    &["clone", "--quiet", "--shared"]
+                };
+                let mut line = args(how);
+                line.extend(args(&[&repo, &tree]));
+                self.run(&line, None).map_err(raw)?;
+                if apart {
+                    if let Err(e) = self.run(&args(&["remote", "remove", "origin"]), Some(&tree)) {
+                        let _ = remove_all(&tree);
+                        return Err(raw(e));
+                    }
+                }
                 if let Err(e) = self.run(&args(&["checkout", "--quiet", "-B", &name]), Some(&tree))
                 {
                     let _ = remove_all(&tree);
@@ -1467,6 +1484,9 @@ impl Workspaces {
         if let Some(b) = base_branch.filter(|b| branch_name_ok(b)) {
             record.push(("baseBranch", JValue::Str(b)));
         }
+        if apart {
+            record.push(("apart", JValue::Bool(true)));
+        }
         record.extend([
             ("owner", ids_value(self.owner)),
             ("noevia", ids_value(self.noevia)),
@@ -1477,6 +1497,12 @@ impl Workspaces {
             ("claimedAt", JValue::Num((self.now)())),
         ]);
         self.write(JValue::obj(record))
+    }
+
+    /// Whether `repo` (a real path) is one of this account's own folders ([`folders`]).
+    fn is_folder(&self, repo: &str) -> bool {
+        realpath(&join(&dirname(&self.root), folders::DIR))
+            .is_some_and(|all| repo.starts_with(&format!("{all}/")))
     }
 
     fn make_dirs(&self, home: &str) -> io::Result<()> {
@@ -1812,6 +1838,9 @@ impl Workspaces {
             Err(why) => return Some(why),
         };
         let text = alternates?;
+        if *record.get("apart") == JValue::Bool(true) {
+            return Some("its object store borrows from another, and it was made without one".into());
+        }
         let own = self.source_objects(repo);
         for line in text.split(|b| *b == b'\n') {
             if line.is_empty() || line.starts_with(b"#") {
