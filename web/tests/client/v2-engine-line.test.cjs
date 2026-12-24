@@ -36,7 +36,9 @@ test('reading: the reason is said only when the engine gave it, and never guesse
   assert.equal(text(view(read({ anew: 'partly', leftS: 60 }))), 'Catching up on our chat. About a minute.');
   assert.equal(text(view(read({ leftS: 20 }))), 'Catching up on our chat. About half a minute.', 'a short one needs no story');
   assert.equal(text(view(read({ leftS: null, pct: null }))), 'I’m reading our whole chat again.');
-  assert.equal(text(view(st('reading'))), 'Catching up on our chat.', 'no numbers, no claim that all of it is read');
+  assert.equal(text(view(st('reading'))), 'Reading what you sent.', 'no numbers, no claim about the chat');
+  assert.equal(m.engineFirst(view(st('reading'))), false, 'and the steps say more than that');
+  assert.equal(m.engineFirst(view(read())), true);
   assert.equal(text(m.nextEngine(undefined, read(), true)), 'I’m reading our whole chat again. About 6 minutes.', 'the server goes on without the page');
   assert.ok(!Object.values(en).some((s) => /coffee/i.test(s)), 'not promised before it was tried on a locked phone');
 });
@@ -57,8 +59,8 @@ test('writing, tools, shortening, slower, starting over, and states nobody knows
   assert.equal(text(view(st('writing', { slowedBy: { kind: 'reading' }, write: { thinking: true } }))), 'Thinking it over. A bit slower right now, something else is running too.');
   assert.equal(text(view(st('tool'))), 'Getting something for the answer.');
   assert.equal(text(view(st('shortening'))), 'Making our long chat shorter. Everything you wrote stays.');
-  assert.equal(text(view(st('polishing'))), 'Working on it.');
-  for (const s of ['done', 'stopped', 'failed']) assert.equal(text(view(st(s))), null);
+  for (const s of ['polishing', 'working']) assert.equal(text(view(st(s))), 'Working on it.');
+  for (const s of ['asking', 'done', 'stopped', 'failed']) assert.equal(text(view(st(s))), null);
   const again = view(st('between', { end: { why: 'made_room', retry: true } }), read({ anew: 'no', leftS: 20 }));
   assert.equal(text(again), 'That broke off. I’m starting the answer again. About half a minute.');
   assert.equal(text(m.nextEngine(again, st('writing', { write: { thinking: true } }), false)), 'Thinking it over.');

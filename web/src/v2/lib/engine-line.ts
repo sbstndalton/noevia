@@ -103,6 +103,8 @@ export function engineSays(view: EngineView, ctx: { firstMessage: boolean }): En
       default: return out('wait', say('waitTurn'), aboutTime(leftS));
     }
   }
+  // The server knows that the model reads, and nothing about how much: then that is all that is said.
+  if (s.state === 'reading' && !s.read) return out('read-firstRead', say('firstRead'), slower);
   if (s.state === 'reading') {
     const spentS = s.at !== null && s.since !== null ? Math.max(0, (s.at - s.since) / 1000) : 0;
     const long = leftS !== null && leftS + spentS >= LONG_S;
@@ -117,12 +119,13 @@ export function engineSays(view: EngineView, ctx: { firstMessage: boolean }): En
   if (s.state === 'shortening') return out('shortening', say('shortening'), [say('allStays')]);
   if (s.state === 'tool' || s.state === 'between') return out('tool', say('tool'));
   if (s.state === 'writing') return s.write?.thinking ? out('thinking', say('thinking'), slower) : null;
-  if (s.state === 'done' || s.state === 'stopped' || s.state === 'failed') return null;
+  // A question has its own card.
+  if (['asking', 'done', 'stopped', 'failed'].includes(s.state)) return null;
   return out('working', say('working'));
 }
 
 /** Whether the engine's state goes before the answer's own steps: nothing else can happen then. */
-export const engineFirst = (view: EngineView | undefined): boolean => !!view && [...BEFORE_WORDS, 'shortening'].includes(view.status.state);
+export const engineFirst = (view: EngineView | undefined): boolean => !!view && [...BEFORE_WORDS, 'shortening'].includes(view.status.state) && !(view.status.state === 'reading' && !view.status.read);
 
 /** What is said about how it ended. `saved`: his message is known to be saved. `canShorten`: shortening can help here and was not tried yet. */
 export function engineEnd(view: EngineView | undefined, ctx: { failed: boolean; saved: boolean; canShorten: boolean }): EngineSaid | null {
