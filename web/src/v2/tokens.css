@@ -2236,7 +2236,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
       background-color: color-mix(in oklab, var(--see) var(--see-strength), transparent);
     }
     & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .side-scroll .side-label, .side-archive) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); }
-    & .composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
+    & .composer.composer.composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
     & .top .back-btn { color: var(--text); }
     & .top::after { background: none; }
