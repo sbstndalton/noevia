@@ -384,7 +384,9 @@ fn a_message_with_very_large_versions_is_exported() {
     std::fs::write(dir.join("free-chats.json"), r#"[{"id":"v","title":"V"}]"#).unwrap();
     let tail = vec!["0"; MAX_FILE_VALUES].join(",") + &",\"x\"".repeat(6 * 1024 * 1024);
     let with = |text: &str| {
-        format!(r#"{{"role":"user","branches":[{{"tail":[{tail}]}}],"content":"{text}","branch":0}}"#)
+        format!(
+            r#"{{"role":"user","branches":[{{"tail":[{tail}]}}],"content":"{text}","branch":0}}"#
+        )
     };
     let text = format!(r#"{{"history":[{},{}]}}"#, with("c"), message("d"));
     std::fs::write(dir.join("history-v.json"), text).unwrap();

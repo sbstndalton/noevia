@@ -1321,6 +1321,7 @@ mod tests {
         let mut budget = Budget {
             nodes: usize::MAX,
             bytes: usize::MAX,
+            most_bytes: MAX_INPUT_BYTES,
         };
         assert_eq!(budget.nodes(1), Err(Error::Limit));
         assert_eq!(budget.bytes(1), Err(Error::Limit));
