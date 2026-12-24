@@ -3,7 +3,9 @@
 //! project list says which files those are.
 //!
 //! One small file per project, `project-origins/<sha256 of the id>.json`, only for noevia:
-//! `{version, files: {<name>: {by, diary}}, diary: [<sha256 of a text>], full}`. Beside the list and not in it, so that
+//! `{version, files: {<name>: {by, diary}}}`, and one for the account, `project-origins/diary.json`,
+//! `{version, texts: [<sha256>], full}`: the texts that may hold the Diary, whichever project a copy turns up in. Beside
+//! the list and not in it, so that
 //! no page, export or older version meets it; an older version ignores it, and what it writes meanwhile has no origin.
 //!
 //! - An upload is the person's (`person`).
@@ -16,14 +18,15 @@ use js_json::{wtf16, JValue};
 use std::path::{Path, PathBuf};
 
 const VERSION: f64 = 1.0;
-/// Hashes kept a project. Past that every file counts as the Diary's ([`Origin::Diary`]).
+/// Hashes kept an account. Past that every file counts as the Diary's ([`Origin::Diary`]).
 const MAX_HASHES: usize = 5000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     /// Uploaded by the person.
     Person,
-    /// Copied from a linked storage folder; whether that is the Diary's is `diary_folder`'s question.
+    /// Has a storage folder as its source; whether that is the Diary's is `diary_folder`'s question, and whether noevia
+    /// writes there itself `code_import`'s.
     Folder,
     /// Written by a chat that never touched the Diary.
     Tool,
@@ -46,43 +49,87 @@ pub fn path(dir: &Path, project: &str) -> PathBuf {
     dir.join("project-origins").join(name)
 }
 
-/// `Ok(None)`: none was ever kept.
-fn read(dir: &Path, project: &str) -> Result<Option<JValue>, ()> {
-    match crate::store::read_json(&path(dir, project)) {
+fn diary_path(dir: &Path) -> PathBuf {
+    dir.join("project-origins").join("diary.json")
+}
+
+/// `Ok(None)`: none was ever kept. `field` must be there, as a list or an object.
+fn read(file: &Path, field: &str) -> Result<Option<JValue>, ()> {
+    match crate::store::read_json(file) {
         Ok(None) => Ok(None),
-        Ok(Some(v)) if v.get("version").as_num() == Some(VERSION) && v.get("files").is_object() => {
+        Ok(Some(v))
+            if v.get("version").as_num() == Some(VERSION)
+                && matches!(v.get(field), JValue::Obj(_) | JValue::Arr(_)) =>
+        {
             Ok(Some(v))
         }
         Ok(Some(_)) | Err(_) => Err(()),
     }
 }
 
+fn write(dir: &Path, file: &Path, ledger: &JValue) -> Result<(), ()> {
+    let parent = file.parent().ok_or(())?;
+    crate::store::create_dirs_below(dir, parent).map_err(|_| ())?;
+    let body = wtf16::stringify(ledger).ok_or(())?;
+    crate::transcript::write_atomic(file, &body).map_err(|_| ())
+}
+
 fn hash(text: &str) -> String {
     crate::uploads_ingest::sha_hex(text.as_bytes())
 }
 
-fn hashes(ledger: &JValue) -> &[JValue] {
-    match ledger.get("diary") {
-        JValue::Arr(h) => h,
-        _ => &[],
+/// Whether this text was written by a chat that may have had the Diary in it.
+fn diary_text(dir: &Path, text: &str) -> bool {
+    let Ok(kept) = read(&diary_path(dir), "texts") else {
+        return true;
+    };
+    let Some(kept) = kept else { return false };
+    let known = hash(text);
+    kept.get("full").truthy()
+        || !matches!(kept.get("texts"), JValue::Arr(t) if t.iter().all(|h| h.as_str() != Some(&known)))
+}
+
+/// One account's list is changed by one writer at a time; two projects may write at once.
+static DIARY_LIST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn keep_diary_text(dir: &Path, text: &str) -> Result<(), ()> {
+    let _one = DIARY_LIST.lock().map_err(|_| ())?;
+    let file = diary_path(dir);
+    let mut kept = match read(&file, "texts")?.map(|k| k.get("texts").clone()) {
+        Some(JValue::Arr(texts)) => texts,
+        Some(_) => return Err(()),
+        None => Vec::new(),
+    };
+    let new = hash(text);
+    if kept.iter().any(|h| h.as_str() == Some(&new)) {
+        return Ok(());
     }
+    let full = kept.len() >= MAX_HASHES;
+    if !full {
+        kept.push(JValue::Str(new));
+    }
+    let ledger = JValue::obj([
+        ("version", JValue::Num(VERSION)),
+        ("texts", JValue::Arr(kept)),
+        ("full", JValue::Bool(full)),
+    ]);
+    write(dir, &file, &ledger)
 }
 
 /// Of a file of the project's list with this text.
 pub fn of(dir: &Path, project: &str, file: &JValue, text: &str) -> Origin {
-    let Ok(ledger) = read(dir, project) else {
+    let Ok(ledger) = read(&path(dir, project), "files") else {
         return Origin::Diary;
     };
+    if diary_text(dir, text) {
+        return Origin::Diary;
+    }
     let plain = if file.get("source").truthy() {
         Origin::Folder
     } else {
         Origin::Unknown
     };
     let Some(ledger) = ledger else { return plain };
-    let known = hash(text);
-    if ledger.get("full").truthy() || hashes(&ledger).iter().any(|h| h.as_str() == Some(&known)) {
-        return Origin::Diary;
-    }
     let entry = ledger
         .get("files")
         .get(file.get("name").as_str().unwrap_or(""));
@@ -115,37 +162,24 @@ pub fn note(
         (_, Some(Origin::Unknown)) => ("unknown", false),
         _ => ("tool", false),
     };
-    let mut ledger = read(dir, project)?.unwrap_or_else(|| {
+    if diary {
+        keep_diary_text(dir, text)?;
+    }
+    let file = path(dir, project);
+    let mut ledger = read(&file, "files")?.unwrap_or_else(|| {
         JValue::obj([
             ("version", JValue::Num(VERSION)),
             ("files", JValue::Obj(Vec::new())),
-            ("diary", JValue::Arr(Vec::new())),
         ])
     });
     let entry = JValue::obj([("by", JValue::from(by)), ("diary", JValue::Bool(diary))]);
     let mut files = ledger.get("files").clone();
     crate::store::set(&mut files, name, entry);
     crate::store::set(&mut ledger, "files", files);
-    if diary {
-        let mut kept = hashes(&ledger).to_vec();
-        let new = hash(text);
-        if !kept.iter().any(|h| h.as_str() == Some(&new)) {
-            if kept.len() >= MAX_HASHES {
-                crate::store::set(&mut ledger, "full", JValue::Bool(true));
-            } else {
-                kept.push(JValue::Str(new));
-            }
-        }
-        crate::store::set(&mut ledger, "diary", JValue::Arr(kept));
-    }
-    let file = path(dir, project);
-    let parent = file.parent().ok_or(())?;
-    crate::store::create_dirs_below(dir, parent).map_err(|_| ())?;
-    let body = wtf16::stringify(&ledger).ok_or(())?;
-    crate::transcript::write_atomic(&file, &body).map_err(|_| ())
+    write(dir, &file, &ledger)
 }
 
-/// The project is gone.
+/// The project is gone. The account's list of texts stays: a copy may be in another project.
 pub fn forget(dir: &Path, project: &str) {
     let _ = std::fs::remove_file(path(dir, project));
     let _ = std::fs::remove_dir(dir.join("project-origins"));
@@ -181,8 +215,9 @@ mod tests {
         assert_eq!(of(dir, "p", &a, "x"), Origin::Person);
         assert_eq!(of(dir, "p", &file("b.md", None), "y"), Origin::Tool);
         assert_eq!(of(dir, "p", &file("c.md", None), "z"), Origin::Diary);
-        // Another project knows nothing of it.
+        // Another project knows nothing of the file, but does of the Diary text.
         assert_eq!(of(dir, "q", &a, "x"), Origin::Unknown);
+        assert_eq!(of(dir, "q", &a, "z"), Origin::Diary);
     }
 
     #[test]
@@ -216,14 +251,26 @@ mod tests {
     fn a_list_that_cannot_be_read_or_is_full_lets_nothing_out() {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path();
+        let a = file("a.md", None);
         note(dir, "p", "a.md", "x", Writer::Person, None).unwrap();
-        for bad in ["{ no", "[]", r#"{"version":2,"files":{}}"#, r#"{"version":1,"files":{},"diary":[],"full":true}"#] {
+        for bad in ["{ no", "[]", r#"{"version":2,"files":{}}"#] {
             std::fs::write(path(dir, "p"), bad).unwrap();
-            assert_eq!(of(dir, "p", &file("a.md", None), "x"), Origin::Diary, "{bad}");
+            assert_eq!(of(dir, "p", &a, "x"), Origin::Diary, "{bad}");
         }
-        std::fs::write(path(dir, "p"), "{ no").unwrap();
-        assert!(note(dir, "p", "a.md", "x", DIRTY, None).is_err());
+        assert!(note(dir, "p", "a.md", "x", CLEAN, None).is_err());
         forget(dir, "p");
-        assert!(!dir.join("project-origins").exists());
+        note(dir, "p", "a.md", "x", Writer::Person, None).unwrap();
+        assert_eq!(of(dir, "p", &a, "x"), Origin::Person);
+        for bad in [
+            "{ no",
+            r#"{"version":1}"#,
+            r#"{"version":1,"texts":{}}"#,
+            r#"{"version":1,"texts":[],"full":true}"#,
+        ] {
+            std::fs::write(diary_path(dir), bad).unwrap();
+            assert_eq!(of(dir, "p", &a, "x"), Origin::Diary, "{bad}");
+        }
+        std::fs::write(diary_path(dir), "{ no").unwrap();
+        assert!(note(dir, "p", "a.md", "x", DIRTY, None).is_err());
     }
 }

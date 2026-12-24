@@ -1,0 +1,525 @@
+//! Which files of a chat project may become a folder of the Code tab, and under which names. A coding assistant reads them
+//! afterwards, maybe one that runs elsewhere, so every guard that keeps the Diary and the account's memory to
+//! themselves is asked here, in one place, for the preview, the import and every refresh alike:
+//!
+//! 1. the project: none the app keeps for itself, none whose id names the Diary (the caller asks too, before reading);
+//! 2. where the file came from: the Diary's folder in the storage ([`Diary`]);
+//! 3. its names, the stored one, its folder's and the new one (the caller's `private`: brain_path_deny.rs);
+//! 4. who wrote it ([`origins`]): never what a chat wrote after it had read the Diary, and nothing of unknown origin once a
+//!    chat of the project used the Diary (`diary_chat`).
+//!
+//! A doubt or an error is a no. What stays out is counted, and named only where a name gives nothing away. Only the
+//! project's list of files is read, from four places on this server; chats, memories, goal and instructions never.
+use crate::diary_folder::Diary;
+use crate::originals::read_below_at_most;
+use crate::origins::{self, Origin};
+use crate::uploads_ingest::{sha_hex, GROUPS};
+use crate::{folder_import, lifecycle, sources, store};
+use js_json::JValue;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use unicode_normalization::UnicodeNormalization;
+
+/// One file.
+pub const MAX_FILE: u64 = 25 * 1024 * 1024;
+/// All files of a folder.
+pub const MAX_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_FILES: usize = 1000;
+/// Names given for one reason.
+const MAX_NAMES: usize = 20;
+
+/// Why a file stays out. The word is the page's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Why {
+    /// The Diary's, the memory's, or not to be told from them.
+    Protected,
+    /// Written before origins were kept, in a project where a chat used the Diary.
+    Origin,
+    Git,
+    TooLarge,
+    Name,
+    Duplicate,
+    Unreadable,
+}
+
+impl Why {
+    pub fn word(self) -> &'static str {
+        match self {
+            Why::Protected => "protected",
+            Why::Origin => "origin",
+            Why::Git => "git",
+            Why::TooLarge => "too_large",
+            Why::Name => "name",
+            Why::Duplicate => "duplicate",
+            Why::Unreadable => "unreadable",
+        }
+    }
+
+    /// Whether the file's name may be told.
+    fn names(self) -> bool {
+        !matches!(self, Why::Protected | Why::Origin)
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    pub count: usize,
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Picked {
+    /// Where it goes in the folder.
+    pub path: String,
+    /// Its name in the project's list.
+    pub from: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+pub struct Selection {
+    /// By path.
+    pub files: Vec<Picked>,
+    pub left: BTreeMap<Why, Left>,
+    pub bytes: u64,
+}
+
+/// Why nothing at all goes in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// No project Code may know: the caller answers as for one that isn't there.
+    Gone,
+    Empty,
+    TooMany,
+    TooLarge,
+}
+
+/// What the caller knows of the account.
+pub struct Guards<'a> {
+    pub diary: &'a Diary,
+    /// A chat of the project used the Diary, was deleted, or can't be asked.
+    pub diary_chat: bool,
+    /// Whether a name is the Diary's or the memory's.
+    pub private: &'a dyn Fn(&str) -> bool,
+    /// Paths the coding assistants' own settings are written to.
+    pub pins: &'a [String],
+}
+
+/// What of `project` may go in.
+pub fn select(dir: &Path, project: &JValue, guards: &Guards<'_>) -> Result<Selection, Refused> {
+    let id = project.get("id").as_str().unwrap_or("");
+    if id.is_empty()
+        || store::internal_project_id(id)
+        || policy_leaves::diary_scope::is_diary_space(id)
+    {
+        return Err(Refused::Gone);
+    }
+    let files = match project.get("files") {
+        JValue::Arr(files) => files.as_slice(),
+        _ => &[],
+    };
+    let mut out = Selection::default();
+    let mut taken = Taken::default();
+    for file in files {
+        match one(dir, id, project, file, guards, &mut taken) {
+            Ok(picked) => {
+                out.bytes += picked.bytes.len() as u64;
+                if out.bytes > MAX_BYTES {
+                    return Err(Refused::TooLarge);
+                }
+                out.files.push(picked);
+                if out.files.len() > MAX_FILES {
+                    return Err(Refused::TooMany);
+                }
+            }
+            Err(why) => {
+                let left = out.left.entry(why).or_default();
+                left.count += 1;
+                if let (true, true, Some(name)) = (
+                    why.names(),
+                    left.names.len() < MAX_NAMES,
+                    file.get("name").as_str(),
+                ) {
+                    left.names.push(name.to_owned());
+                }
+            }
+        }
+    }
+    if out.files.is_empty() {
+        return Err(Refused::Empty);
+    }
+    out.files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+fn one(
+    dir: &Path,
+    id: &str,
+    project: &JValue,
+    file: &JValue,
+    guards: &Guards<'_>,
+    taken: &mut Taken,
+) -> Result<Picked, Why> {
+    let name = file.get("name").as_str().ok_or(Why::Protected)?;
+    let source = file.get("source").as_str().unwrap_or("");
+    if guards.diary.hides(file)
+        || guards.diary.leaves_out(project, name)
+        || (guards.private)(name)
+        || (!source.is_empty() && (guards.private)(source))
+    {
+        return Err(Why::Protected);
+    }
+    // A document whose text is still being read, or was read badly, has a list entry all the same.
+    let text = text_of(dir, id, file);
+    let said = text.as_deref().unwrap_or("");
+    let origin = match origins::of(dir, id, file, said) {
+        // Noevia's own folders in the storage hold what its tools wrote.
+        Origin::Folder if ours(project, name) || ours(project, source) => Origin::Unknown,
+        other => other,
+    };
+    match origin {
+        Origin::Diary => return Err(Why::Protected),
+        Origin::Unknown if guards.diary_chat => return Err(Why::Origin),
+        _ => {}
+    }
+    let path = path_in(project, name, source)?;
+    if (guards.private)(&path) {
+        return Err(Why::Protected);
+    }
+    if guards.pins.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+        return Err(Why::Name);
+    }
+    let bytes = bytes_of(dir, id, file, text)?;
+    if !taken.take(&path) {
+        return Err(Why::Duplicate);
+    }
+    Ok(Picked {
+        path,
+        from: name.to_owned(),
+        sha256: sha_hex(&bytes),
+        bytes,
+    })
+}
+
+fn text_of(dir: &Path, id: &str, file: &JValue) -> Option<String> {
+    match file.get("content") {
+        JValue::Str(text) => Some(text.clone()),
+        _ => sources::text(dir, id, file),
+    }
+}
+
+fn hex(v: &JValue) -> Option<&str> {
+    v.as_str()
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// The original if it is kept here, else the text of a file that is one.
+fn bytes_of(dir: &Path, id: &str, file: &JValue, text: Option<String>) -> Result<Vec<u8>, Why> {
+    let own = sha_hex(id.as_bytes());
+    let kept = |folder: &str, name: &str| {
+        // One byte more, to tell too large from not there.
+        read_below_at_most(dir, &[folder, &own, name], MAX_FILE + 1).ok()
+    };
+    let document = file.get("document");
+    let bytes = if let Some(upload) = hex(file.get("attachment").get("id")) {
+        kept("project-uploads", upload).filter(|b| sha_hex(b) == upload)
+    } else if let Some(pdf) = hex(document.get("byteHash")) {
+        kept("project-documents", &format!("{pdf}.pdf")).filter(|b| sha_hex(b) == pdf)
+    } else {
+        None
+    };
+    let bytes = match bytes {
+        Some(b) => b,
+        // Of a PDF or a Word file only the words are left: that is not the file.
+        None if document.truthy() || file.get("attachment").truthy() => return Err(Why::Unreadable),
+        None => text.ok_or(Why::Unreadable)?.into_bytes(),
+    };
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(Why::TooLarge);
+    }
+    Ok(bytes)
+}
+
+fn below<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let folder = folder.trim_matches('/');
+    if folder.is_empty() {
+        return None;
+    }
+    path.trim_start_matches('/')
+        .strip_prefix(folder)?
+        .strip_prefix('/')
+}
+
+/// Whether a storage path is in a folder Noevia made and writes to.
+fn ours(project: &JValue, path: &str) -> bool {
+    let own = project.get("projectFolder").as_str().unwrap_or("");
+    let folded = |s: &str| s.trim_matches('/').nfc().collect::<String>().to_lowercase();
+    let path = folded(path);
+    [own, &lifecycle::project_root_folder()].iter().any(|root| {
+        let root = folded(root);
+        !root.is_empty() && (path == root || below(&path, &root).is_some())
+    })
+}
+
+/// The path in the Code folder: without the project's own folder and its group, a linked folder by its last name.
+fn path_in(project: &JValue, name: &str, source: &str) -> Result<String, Why> {
+    let own = project.get("projectFolder").as_str().unwrap_or("");
+    let rel = if let Some(rest) = below(name, own) {
+        let grouped = rest
+            .split_once('/')
+            .filter(|(g, _)| GROUPS.iter().any(|x| x.eq_ignore_ascii_case(g)));
+        grouped.map_or(rest, |(_, r)| r).to_owned()
+    } else if let Some(rest) = below(name, source) {
+        let last = source.trim_matches('/').rsplit('/').next().unwrap_or("");
+        format!("{last}/{rest}")
+    } else {
+        name.to_owned()
+    };
+    let rel = folder_import::relative_path(&JValue::Str(rel)).map_err(|_| Why::Name)?;
+    for part in rel.split('/') {
+        if git_name(part) {
+            return Err(Why::Git);
+        }
+        if folder_import::skipped_name(part).is_some() || odd(part) {
+            return Err(Why::Name);
+        }
+    }
+    Ok(rel)
+}
+
+/// Whether some file system or git itself could take this name for `.git` or one of git's own files.
+fn git_name(part: &str) -> bool {
+    let plain: String = part
+        .nfkc()
+        .filter(|c| !invisible(*c))
+        .flat_map(char::to_lowercase)
+        .collect();
+    // `name:stream` and trailing dots and spaces mean the name before them on Windows.
+    let plain = plain.split(':').next().unwrap_or("");
+    let plain = plain.trim_end_matches(['.', ' ']).trim_start();
+    plain == ".git" || plain.starts_with(".git") || plain.starts_with("git~") || plain.starts_with("gi7")
+}
+
+/// Characters that show nothing or turn the reading direction round.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+fn odd(part: &str) -> bool {
+    // js_json holds half a character as one of these.
+    let lone = |c: char| js_json::wtf16::lone_unit(c).is_some();
+    part.chars().any(|c| c.is_control() || invisible(c) || lone(c))
+}
+
+/// The names that are gone, as a file system that doesn't tell capitals apart sees them.
+#[derive(Default)]
+struct Taken {
+    files: BTreeSet<String>,
+    folders: BTreeSet<String>,
+}
+
+impl Taken {
+    fn take(&mut self, path: &str) -> bool {
+        let folded = path.nfkc().collect::<String>().to_lowercase();
+        let above: Vec<String> = folded
+            .match_indices('/')
+            .filter_map(|(i, _)| folded.get(..i).map(str::to_owned))
+            .collect();
+        if self.files.contains(&folded)
+            || self.folders.contains(&folded)
+            || above.iter().any(|f| self.files.contains(f))
+        {
+            return false;
+        }
+        self.folders.extend(above);
+        self.files.insert(folded)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::origins::{note, Writer};
+    use js_json::wtf16;
+
+    const NOBODY: Writer = Writer::Tool { clean: false, adds: false };
+
+    fn project(files: &str) -> JValue {
+        wtf16::parse(&format!(r#"{{"id":"proj-qa","name":"Garden","projectFolder":"noevia projects/Garden","goal":"SECRET","memories":["SECRET"],"files":[{files}]}}"#)).unwrap()
+    }
+
+    fn text(name: &str, source: Option<&str>, body: &str) -> String {
+        let source = source.map_or(String::new(), |s| format!(r#","source":"{s}""#));
+        format!(r#"{{"name":"{name}","content":"{body}"{source}}}"#)
+    }
+
+    struct Rig {
+        dir: tempfile::TempDir,
+        diary: Diary,
+        diary_chat: bool,
+    }
+
+    impl Rig {
+        fn new(diary: Diary) -> Rig {
+            Rig { dir: tempfile::tempdir().unwrap(), diary, diary_chat: false }
+        }
+        fn select(&self, p: &JValue) -> Result<Selection, Refused> {
+            let private = |s: &str| s.split('/').any(|x| x.eq_ignore_ascii_case("diary") || x == "Noevia Brain");
+            select(self.dir.path(), p, &Guards {
+                diary: &self.diary,
+                diary_chat: self.diary_chat,
+                private: &private,
+                pins: &["opencode.json".to_owned()],
+            })
+        }
+    }
+
+    fn webdav() -> Diary {
+        Diary::of("webdav", "Life/Journal")
+    }
+
+    fn paths(s: &Selection) -> Vec<&str> {
+        s.files.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    fn left(s: &Selection, why: Why) -> usize {
+        s.left.get(&why).map_or(0, |l| l.count)
+    }
+
+    #[test]
+    fn his_files_go_in_under_plain_names_and_nothing_else_of_the_project() {
+        let r = Rig::new(webdav());
+        let p = project(&[
+            text("noevia projects/Garden/Text/plan.md", Some("noevia projects/Garden"), "beds"),
+            text("Work/Site/src/index.html", Some("Work/Site"), "page"),
+            text("loose.md", None, "loose"),
+        ].join(","));
+        let s = r.select(&p).unwrap();
+        assert_eq!(paths(&s), ["Site/src/index.html", "loose.md", "plan.md"]);
+        assert_eq!(s.bytes, 13);
+        assert!(s.left.is_empty());
+        assert!(s.files.iter().all(|f| !f.bytes.windows(6).any(|w| w == b"SECRET")));
+    }
+
+    #[test]
+    fn the_diarys_folder_stays_out_in_every_kind_of_storage() {
+        let own = text("mine.md", None, "mine");
+        let of_diary = text("Life/Journal/2026.md", Some("Life"), "a day");
+        let inside = text("Life/Journal/x.md", Some("Life/Journal"), "a day");
+        let work = text("Work/a.md", Some("Work"), "a");
+        let p = project(&[own, of_diary, inside, work].join(","));
+        let s = Rig::new(webdav()).select(&p).unwrap();
+        assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["Work/a.md", "mine.md"], 2));
+        // No folder of its own, or no storage to ask: nothing from a linked folder.
+        for diary in [Diary::of("s3", "x"), Diary::of("webdav", ""), Diary::Unknown] {
+            let s = Rig::new(diary).select(&p).unwrap();
+            assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["mine.md"], 3));
+            assert!(s.left[&Why::Protected].names.is_empty(), "a name was told");
+        }
+    }
+
+    #[test]
+    fn what_a_chat_wrote_after_the_diary_stays_out_by_text_and_by_name() {
+        let r = Rig::new(webdav());
+        let dir = r.dir.path();
+        note(dir, "proj-qa", "t.md", "a day", NOBODY, None).unwrap();
+        let p = project(&[text("t.md", None, "a day"), text("renamed.md", None, "a day"),
+            text("Work/c.md", Some("Work"), "a day"), text("ok.md", None, "ok")].join(","));
+        let s = r.select(&p).unwrap();
+        assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["ok.md"], 3));
+    }
+
+    #[test]
+    fn unknown_origin_stays_out_once_a_chat_used_the_diary() {
+        let mut r = Rig::new(webdav());
+        let dir = r.dir.path().to_owned();
+        note(&dir, "proj-qa", "up.md", "", Writer::Person, None).unwrap();
+        note(&dir, "proj-qa", "tool.md", "t", Writer::Tool { clean: true, adds: false }, None).unwrap();
+        let p = project(&[text("up.md", None, "u"), text("tool.md", None, "t"), text("old.md", None, "o"),
+            text("noevia projects/Garden/Text/old2.md", Some("noevia projects/Garden"), "o2"),
+            text("noevia projects/Other/Text/o3.md", Some("noevia projects/Other"), "o3"),
+            text("Work/w.md", Some("Work"), "w")].join(","));
+        assert_eq!(r.select(&p).unwrap().files.len(), 6);
+        r.diary_chat = true;
+        let s = r.select(&p).unwrap();
+        assert_eq!((paths(&s), left(&s, Why::Origin)), (vec!["Work/w.md", "tool.md", "up.md"], 3));
+        assert!(s.left[&Why::Origin].names.is_empty());
+    }
+
+    #[test]
+    fn private_names_and_internal_projects_never_go_in() {
+        let r = Rig::new(webdav());
+        let p = project(&[text("diary/a.md", None, "x"), text("Noevia Brain/b.md", None, "x"), text("c.md", None, "c")].join(","));
+        let s = r.select(&p).unwrap();
+        assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["c.md"], 2));
+        for id in ["cowork-diary-extras", "cowork-chat-context-qa", "specialist-qa", "diary-qa", ""] {
+            let mut p = project(&text("c.md", None, "c"));
+            store::set(&mut p, "id", JValue::from(id));
+            assert_eq!(r.select(&p).unwrap_err(), Refused::Gone, "{id}");
+        }
+    }
+
+    #[test]
+    fn gits_own_names_and_names_nobody_can_read_stay_out() {
+        let r = Rig::new(webdav());
+        let bad = [
+            (".git/config", Why::Git), (".GIT/hooks/post-checkout", Why::Git), ("git~1/config", Why::Git),
+            (".gitattributes", Why::Git), ("a/.gitmodules", Why::Git), (".g\u{200c}it/config", Why::Git),
+            (".git. /config", Why::Git), (".git::$INDEX_ALLOCATION/x", Why::Git),
+            ("../up.md", Why::Name), ("/abs.md", Why::Name), ("a\u{202e}b.md", Why::Name), (".env", Why::Name),
+            ("node_modules/x.js", Why::Name), ("OpenCode.json", Why::Name),
+        ];
+        for (name, why) in bad {
+            let p = project(&[text(name, None, "x"), text("ok.md", None, "ok")].join(","));
+            let s = r.select(&p).unwrap();
+            assert_eq!((paths(&s), left(&s, why)), (vec!["ok.md"], 1), "{name:?} {:?}", s.left);
+        }
+    }
+
+    #[test]
+    fn two_that_are_one_on_some_disks_go_in_once() {
+        let r = Rig::new(webdav());
+        for (a, b) in [("Plan.md", "plan.MD"), ("a", "a/b.md"), ("a/b.md", "A"), ("\u{e9}.md", "e\u{301}.md")] {
+            let p = project(&[text(a, None, "1"), text(b, None, "2")].join(","));
+            let s = r.select(&p).unwrap();
+            assert_eq!((s.files.len(), left(&s, Why::Duplicate)), (1, 1), "{a} {b}");
+            assert_eq!(s.files[0].bytes, b"1");
+        }
+    }
+
+    #[test]
+    fn an_original_goes_in_as_it_is_and_words_of_a_document_do_not_stand_for_it() {
+        let r = Rig::new(webdav());
+        let (dir, own) = (r.dir.path(), sha_hex(b"proj-qa"));
+        let picture = b"\x89PNG qa";
+        let id = sha_hex(picture);
+        std::fs::create_dir_all(dir.join("project-uploads").join(&own)).unwrap();
+        std::fs::write(dir.join("project-uploads").join(&own).join(&id), picture).unwrap();
+        let gone = "f".repeat(64);
+        let p = project(&format!(r#"{{"name":"bed.png","attachment":{{"id":"{id}"}}}},{{"name":"lost.png","attachment":{{"id":"{gone}"}}}},{{"name":"r.pdf","content":"words","document":{{"byteHash":"{gone}"}}}},{{"name":"nothing.md","textRef":"{gone}"}}"#));
+        let s = r.select(&p).unwrap();
+        assert_eq!(paths(&s), ["bed.png"]);
+        assert_eq!(s.files[0].bytes, picture);
+        assert_eq!(left(&s, Why::Unreadable), 3);
+        // Another file in its place, or a link, is not it.
+        std::fs::write(dir.join("project-uploads").join(&own).join(&id), "other").unwrap();
+        assert_eq!(r.select(&p).unwrap_err(), Refused::Empty);
+        std::fs::remove_file(dir.join("project-uploads").join(&own).join(&id)).unwrap();
+        std::fs::write(dir.join("aside"), picture).unwrap();
+        std::os::unix::fs::symlink(dir.join("aside"), dir.join("project-uploads").join(&own).join(&id)).unwrap();
+        assert_eq!(r.select(&p).unwrap_err(), Refused::Empty);
+    }
+
+    #[test]
+    fn too_many_refuses_the_whole_and_never_takes_a_part() {
+        let r = Rig::new(webdav());
+        let many: Vec<String> = (0..=MAX_FILES).map(|i| text(&format!("f{i}.md"), None, "x")).collect();
+        assert_eq!(r.select(&project(&many.join(","))).unwrap_err(), Refused::TooMany);
+        assert_eq!(r.select(&project(&many[1..].join(","))).unwrap().files.len(), MAX_FILES);
+        assert_eq!(r.select(&project("")).unwrap_err(), Refused::Empty);
+    }
+}

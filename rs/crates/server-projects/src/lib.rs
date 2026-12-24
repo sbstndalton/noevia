@@ -68,6 +68,7 @@ pub mod chat_meta;
 pub mod chat_move;
 pub mod chats;
 pub mod cli_provider_prefs;
+pub mod code_import;
 pub mod config;
 pub mod context;
 pub mod context_window;
