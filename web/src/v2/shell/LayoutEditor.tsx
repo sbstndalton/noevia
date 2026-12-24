@@ -8,7 +8,6 @@ import {
   DEFAULT_LAYOUT,
   exportLayoutJson,
   importLayoutJson,
-  type Layout,
   type LayoutPreset,
   type useLayout,
 } from './layout';
