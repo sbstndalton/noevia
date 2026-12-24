@@ -66,7 +66,8 @@ pub const GRANTABLE: [&str; 7] = [
 ];
 /// `DEFAULT_CAPABILITIES`.
 pub const DEFAULT_CAPABILITIES: [&str; 3] = ["read_repository", "edit_file", "execute_command"];
-const OFFLINE: [&str; 2] = ["network", "install_dependency"];
+/// Those that reach other machines.
+pub const OFFLINE: [&str; 2] = ["network", "install_dependency"];
 
 /// `PROMPT_PREPARATION`: `(id, label, available, reason)`.
 pub const PROMPT_PREPARATION: [(&str, &str, bool, &str); 3] = [
@@ -698,6 +699,11 @@ impl Service {
         });
         stores.insert(dir.to_string(), tenant.clone());
         Ok(tenant)
+    }
+
+    /// Whether tasks run in the Code sandbox.
+    pub fn sandboxed(&self) -> bool {
+        self.options.sandboxed
     }
 
     fn network(&self) -> bool {

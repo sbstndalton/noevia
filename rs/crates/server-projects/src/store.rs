@@ -278,6 +278,14 @@ pub fn serialise(projects: Vec<JValue>) -> String {
         .unwrap_or_default()
 }
 
+/// [`read_json`] for a file whose absence means something: one that is there and can't be read is an error, not absent.
+pub fn read_json_strict(file: &Path) -> Result<Option<JValue>, StoreError> {
+    match std::fs::symlink_metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => read_json(file)?.map(Some).ok_or(StoreError::Unsupported),
+    }
+}
+
 /// workspace.cjs `readJson(file, fallback)` for a file Node keeps beside projects.json (the free
 /// chats, the chat tombstones): `None` where Node takes the fallback (missing, unreadable, not
 /// JSON); [`StoreError::Unsupported`] where Node would read a value this port cannot hold, so a

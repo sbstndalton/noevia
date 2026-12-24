@@ -55,7 +55,7 @@ fn diary_path(dir: &Path) -> PathBuf {
 
 /// `Ok(None)`: none was ever kept. `field` must be there, as a list or an object.
 fn read(file: &Path, field: &str) -> Result<Option<JValue>, ()> {
-    match crate::store::read_json(file) {
+    match crate::store::read_json_strict(file) {
         Ok(None) => Ok(None),
         Ok(Some(v))
             if v.get("version").as_num() == Some(VERSION)

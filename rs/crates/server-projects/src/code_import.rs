@@ -73,6 +73,8 @@ pub struct Picked {
     pub path: String,
     /// Its name in the project's list.
     pub from: String,
+    /// The linked folder it was copied from.
+    pub source: Option<String>,
     pub sha256: String,
     pub bytes: Vec<u8>,
 }
@@ -197,9 +199,56 @@ fn one(
     Ok(Picked {
         path,
         from: name.to_owned(),
+        source: Some(source).filter(|s| !s.is_empty()).map(str::to_owned),
         sha256: sha_hex(&bytes),
         bytes,
     })
+}
+
+/// The mark in a Code folder that holds a file which has become the Diary's. Its history holds the text too, so the mark
+/// is never taken back.
+pub const CLOSED: &str = "closed";
+const FOLDERS: &str = "code-folders";
+
+/// Whether a file of a Code folder (`facts`: its `folder.json`) lies where the Diary is now, or may.
+pub fn now_private(diary: &Diary, facts: &JValue) -> bool {
+    // Its files are named as the project named them.
+    let JValue::Arr(files) = facts.get("files") else {
+        return true;
+    };
+    files.iter().any(|f| {
+        f.get("name")
+            .as_str()
+            .is_none_or(|name| diary.hides(f) || diary.leaves_out(facts, name))
+    })
+}
+
+/// Closes the account's Code folders with a file that is the Diary's now. Called wherever copies of the Diary are taken out
+/// of the projects. A folder that can't be read is closed as well.
+pub fn close_folders(dir: &Path, diary: &Diary) -> std::io::Result<usize> {
+    if *diary == Diary::Unknown {
+        return Ok(0);
+    }
+    let entries = match std::fs::read_dir(dir.join(FOLDERS)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        entries => entries?,
+    };
+    let mut closed = 0;
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with("f_") || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let mark = entry.path().join(CLOSED);
+        let facts = store::read_json(&entry.path().join("folder.json")).ok().flatten();
+        if std::fs::symlink_metadata(&mark).is_err()
+            && facts.is_none_or(|facts| now_private(diary, &facts))
+        {
+            std::fs::File::create(&mark)?.sync_all()?;
+            closed += 1;
+        }
+    }
+    Ok(closed)
 }
 
 fn text_of(dir: &Path, id: &str, file: &JValue) -> Option<String> {
@@ -514,6 +563,30 @@ mod tests {
         std::fs::write(dir.join("aside"), picture).unwrap();
         std::os::unix::fs::symlink(dir.join("aside"), dir.join("project-uploads").join(&own).join(&id)).unwrap();
         assert_eq!(r.select(&p).unwrap_err(), Refused::Empty);
+    }
+
+    #[test]
+    fn a_code_folder_closes_for_good_when_a_file_of_it_becomes_the_diarys() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |id: &str, facts: &str| {
+            let at = dir.path().join(FOLDERS).join(id);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("folder.json"), facts).unwrap();
+        };
+        let closed = |id: &str| dir.path().join(FOLDERS).join(id).join(CLOSED).exists();
+        assert_eq!(close_folders(dir.path(), &webdav()).unwrap(), 0, "no folders at all");
+        put("f_work", r#"{"files":[{"name":"Work/a.md","source":"Work"},{"name":"up.md"}]}"#);
+        put("f_life", r#"{"files":[{"name":"Life/Notes/a.md","source":"Life"}]}"#);
+        put("f_bad", "{");
+        put(".new-f_x", "{");
+        assert_eq!(close_folders(dir.path(), &Diary::Unknown).unwrap(), 0);
+        assert_eq!(close_folders(dir.path(), &webdav()).unwrap(), 1);
+        assert!(closed("f_bad") && !closed("f_work") && !closed("f_life") && !closed(".new-f_x"));
+        assert_eq!(close_folders(dir.path(), &Diary::of("webdav", "life/notes")).unwrap(), 1);
+        assert!(closed("f_life") && !closed("f_work"));
+        // The Diary moves on: what is in the history stays there.
+        assert_eq!(close_folders(dir.path(), &webdav()).unwrap(), 0);
+        assert!(closed("f_life"));
     }
 
     #[test]

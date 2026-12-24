@@ -80,6 +80,7 @@ pub mod cli_provider_routes;
 pub mod cli_wipe_pending;
 pub mod code_egress;
 pub mod code_facts;
+pub mod code_folder_routes;
 pub mod code_net;
 pub mod code_relay;
 pub mod code_routes;
@@ -1790,6 +1791,13 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     if native.is_none() {
         let at = whatwg.as_deref().unwrap_or(&path);
         if code_routes::parse(req.method().as_str(), at).is_some() {
+            native = Some(routes::Native::Projects);
+        }
+    }
+    // With NOEVIA_CODE_FOLDERS=1 a person's own Code folders too (code_folder_routes.rs); unset, they are Node's 404.
+    if native.is_none() && app.config.code_folders {
+        let at = whatwg.as_deref().unwrap_or(&path);
+        if code_folder_routes::parse(req.method().as_str(), at).is_some() {
             native = Some(routes::Native::Projects);
         }
     }

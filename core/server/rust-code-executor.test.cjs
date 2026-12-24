@@ -104,6 +104,22 @@ test('the engine bridge answers one start\'s facts, as that user, for that user\
   } finally { await broken.close(); }
 });
 
+test('a task outside any project gets the same facts, no project is looked up and no context goes along', async () => {
+  const { handle, seen } = engineBridge();
+  const { call, close } = await serve(handle);
+  try {
+    const own = await call({ user: 'qa-user', projectId: 'qa-project' });
+    const before = seen.length;
+    const r = await call({ user: 'qa-user', folder: true });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { ...own.body, context: '' });
+    assert.ok(!JSON.stringify(seen.slice(before)).includes('project'));
+    for (const bad of [{ user: 'qa-user' }, { user: 'qa-user', folder: 'yes' }, { user: 'qa-user', folder: true, projectId: 7 }, { folder: true }]) {
+      assert.equal((await call(bad)).status, 400, JSON.stringify(bad));
+    }
+  } finally { await close(); }
+});
+
 test('with `role` the engine bridge also answers the role engine\'s endpoint, and nothing of the provider but its schema capability', async () => {
   const role = () => ({ baseUrl: 'http://qa-provider.invalid:8080/v1', apiKey: 'qa-provider-key', model: 'qa-model', external: false,
     provider: { id: 'qa-provider', apiKey: 'qa-provider-key', capabilities: { jsonSchemaParam: true } } });

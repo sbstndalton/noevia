@@ -1709,6 +1709,39 @@ async fn picked_state(app: &Arc<App>, model: &str) -> Option<HeldPick> {
     }
 }
 
+/// Whether the routing mode in force for `project` (the account's for none) lets work leave the house: only `hybrid` and
+/// `cloud` do. Routing modes off, no mode chosen, or anything unreadable is a no.
+pub(crate) fn may_leave_the_house(app: &App, user: &str, project: Option<&JValue>) -> bool {
+    let ask = || -> Option<bool> {
+        let (_, _, _, routing_modes, _, _, _) = read_chat_flags(app)?;
+        if !routing_modes {
+            return None;
+        }
+        // One that is there and can't be read may be a "local" this server doesn't know how to read.
+        if let Some(own) = project.map(|p| p.get("routingMode")) {
+            if own.truthy() && project_override(own).is_none() {
+                return None;
+            }
+        }
+        let setting = server_routing_mode::storage::Root::open(app.config.data_dir.as_deref()?)
+            .ok()?
+            .read(user, &std::sync::atomic::AtomicBool::new(false))
+            .ok()?;
+        let allowed = app
+            .writes
+            .writer()
+            .ok()?
+            .read(server_routing_mode::allowed)
+            .ok()?;
+        let settings = routing_settings(&setting, project, &allowed);
+        Some(matches!(
+            settings.get("mode").as_str(),
+            Some("hybrid" | "cloud")
+        ))
+    };
+    ask().unwrap_or(false)
+}
+
 /// The routing half of [`held_pick`]; `None` when something cannot be read.
 fn cloud_mode_in_force(app: &App, user: &str, body: &JValue) -> Option<bool> {
     let (_, _, _, routing_modes, _, _, _) = read_chat_flags(app)?;

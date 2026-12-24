@@ -377,6 +377,37 @@ pub async fn history_tainted(data_dir: &Path, user: &str, chat: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// Whether any chat of the account ever used the Diary, or can't be asked any more (blocking). A chat can have been in
+/// another project when it wrote something there, and which one a deleted chat was in nobody knows: so all are asked, and
+/// one deleted chat is a yes.
+pub fn any_diary_chat(data_dir: &Path, user: &str) -> bool {
+    let ask = || -> Option<bool> {
+        let dir = store::user_dir(data_dir, user).ok()?;
+        match store::read_json_strict(&dir.join(server_projects::chats::TOMBSTONES_FILE)).ok()? {
+            None => {}
+            Some(JValue::Arr(gone)) if gone.is_empty() => {}
+            Some(_) => return None,
+        }
+        let mut lists = vec![store::read_json_strict(&dir.join(FREE_CHATS)).ok()?.unwrap_or(JValue::Arr(Vec::new()))];
+        lists.extend(store::read(&dir).ok()?.iter().map(|p| p.get("chats").clone()));
+        for list in lists {
+            match list {
+                JValue::Undefined | JValue::Null => {}
+                JValue::Arr(chats) => {
+                    for chat in &chats {
+                        if used_diary(data_dir, user, chat.get("id").as_str()?) {
+                            return None;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(false)
+    };
+    ask().unwrap_or(true)
+}
+
 /// The hashes of the account's listed chats that never used the Diary: the only chats whose page or title a model is
 /// shown. Older notes can hold a Diary chat's title or text; a chat in no list cannot be checked, so it is left out too.
 /// Lists that cannot be read show no chat. `current` is the turn's own chat ([`may_be_named`]).

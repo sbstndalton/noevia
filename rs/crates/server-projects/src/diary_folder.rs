@@ -150,6 +150,8 @@ pub fn drop_copies(ctx: Ctx<'_>, diary: &Diary) -> Result<usize, String> {
         return Ok(0);
     }
     let dir = store::user_dir(ctx.data_dir, ctx.user_id).map_err(|e| format!("{e:?}"))?;
+    // First: a Code folder made from such a copy is closed whatever becomes of the projects.
+    crate::code_import::close_folders(&dir, diary).map_err(|e| format!("Code folders: {:?}", e.kind()))?;
     if !dir.join(store::PROJECTS_FILE).exists() {
         return Ok(0);
     }

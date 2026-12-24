@@ -287,7 +287,7 @@ fn refused(e: &Fail) -> Response<Body> {
     answer(status, &JValue::obj([("error", JValue::Str(message))]))
 }
 
-fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
+pub(crate) fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
     reply::json_text(
         status,
         wtf16::stringify(body).unwrap_or_else(|| "null".into()),
@@ -304,7 +304,7 @@ fn failed() -> Response<Body> {
 }
 
 /// core `readJson`: at most 1 MiB, an empty body is `{}`.
-async fn read_json(body: Body) -> Result<JValue, Box<Response<Body>>> {
+pub(crate) async fn read_json(body: Body) -> Result<JValue, Box<Response<Body>>> {
     let read = crate::account_routes::read_body(body, BODY_LIMIT)
         .await
         .map_err(|()| Box::new(reply::error(StatusCode::BAD_REQUEST, "invalid JSON", true)))?;
@@ -323,7 +323,7 @@ async fn read_json(body: Body) -> Result<JValue, Box<Response<Body>>> {
 }
 
 /// `String(x || '')`.
-fn text_of(v: &JValue) -> String {
+pub(crate) fn text_of(v: &JValue) -> String {
     if v.truthy() {
         to_js_string(v).unwrap_or_default()
     } else {
@@ -976,8 +976,12 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
 /// its answer on `/internal/code/engine`, or `None`. A project core
 /// does not know (or a bridge that is not mounted, which answers the same 404) is no answer: the
 /// front has just found it.
-async fn core_facts(app: &App, user: &str, project: &str) -> Option<JValue> {
-    let body = json!({ "user": user, "projectId": project });
+async fn core_facts(app: &App, user: &str, project: Option<&str>) -> Option<JValue> {
+    // A task outside any chat project: core has none to look up, and its other facts are the same.
+    let body = match project {
+        Some(project) => json!({ "user": user, "projectId": project }),
+        None => json!({ "user": user, "folder": true }),
+    };
     let (status, bytes) = app
         .config
         .research
@@ -995,7 +999,7 @@ async fn core_facts(app: &App, user: &str, project: &str) -> Option<JValue> {
 async fn resolve(
     app: Arc<App>,
     user: String,
-    project: String,
+    project: Option<String>,
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
     named: Option<String>,
@@ -1005,7 +1009,7 @@ async fn resolve(
     // this runs on a start's blocking worker, which must not wait unbounded.
     let facts = tokio::time::timeout(
         ENGINE_DEADLINE,
-        crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, &project)),
+        crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, project.as_deref())),
     )
     .await
     .map_err(|_| down())?
@@ -1160,7 +1164,7 @@ async fn resolve(
     })
 }
 
-fn fail(status: u16, message: &str) -> Fail {
+pub(crate) fn fail(status: u16, message: &str) -> Fail {
     Fail {
         status: Some(status),
         message: message.to_string(),
@@ -1169,15 +1173,40 @@ fn fail(status: u16, message: &str) -> Fail {
     }
 }
 
+/// What a task is started for.
+pub(crate) struct Place {
+    /// The project, folder or repository (code_folder_routes.rs) the task belongs to.
+    pub project: String,
+    /// The project's record; of a folder or a repository only its id.
+    pub record: JValue,
+    /// It belongs to no chat project (code_folder_routes.rs).
+    pub outside: bool,
+    /// The person's own folder.
+    pub folder: Option<code_harness::service::Repo>,
+    /// The task in that folder asks for a way to other machines.
+    pub sites: bool,
+}
+
+impl Place {
+    fn project(id: String, record: JValue) -> Place {
+        Place {
+            project: id,
+            record,
+            outside: false,
+            folder: None,
+            sites: false,
+        }
+    }
+}
+
 /// code-service.cjs `start` for one project the caller owns: the service's answer, or `None` when
 /// the blocking task did not finish (a panic).
-async fn start(
+pub(crate) async fn start(
     app: &Arc<App>,
     service: Arc<Service>,
     dir: String,
     user: String,
-    project_id: String,
-    record: JValue,
+    place: Place,
     body: JValue,
 ) -> Option<(Result<JValue, Fail>, bool)> {
     // Admission: at most [`STARTS`] starts hold a blocking worker at once; one more is refused with
@@ -1203,19 +1232,28 @@ async fn start(
     tokio::task::spawn_blocking(move || {
         let _held = permit;
         let project = Project {
-            id: &project_id,
-            record: &record,
-            folder: None,
+            id: &place.project,
+            record: &place.record,
+            folder: place.folder.as_ref(),
         };
         let resolve = || {
-            rt.block_on(resolve(
-                Arc::clone(&app),
-                user.clone(),
-                project_id.clone(),
-                record.clone(),
-                Arc::clone(&flag),
-                named.clone(),
-            ))
+            let project = Some(&place.project).filter(|_| !place.outside);
+            rt.block_on(async {
+                let resolved = resolve(
+                    Arc::clone(&app),
+                    user.clone(),
+                    project.cloned(),
+                    place.record.clone(),
+                    Arc::clone(&flag),
+                    named.clone(),
+                )
+                .await?;
+                if let Some(folder) = &place.folder {
+                    let (id, sites) = (&folder.id, place.sites);
+                    crate::code_folder_routes::checked(&app, &user, id, sites, &resolved).await?;
+                }
+                Ok(resolved)
+            })
             .map(|resolved| Resolved {
                 grants: grants.clone(),
                 ..resolved
@@ -1297,7 +1335,7 @@ pub async fn serve(
                 Ok(b) => b,
                 Err(r) => return *r,
             };
-            match start(app, service, dir, user, project_id, record, body).await {
+            match start(app, service, dir, user, Place::project(project_id, record), body).await {
                 Some((Ok(v), native)) => {
                     crate::code_facts::mark(answer(StatusCode::ACCEPTED, &v), native)
                 }
@@ -1466,7 +1504,7 @@ pub async fn cowork(
     };
     let start_body = cowork_body(&body);
     Some(
-        match start(app, service(app), dir, user, project_id, record, start_body).await {
+        match start(app, service(app), dir, user, Place::project(project_id, record), start_body).await {
             Some((Ok(task), native)) => crate::code_facts::mark(
                 answer(
                     StatusCode::ACCEPTED,

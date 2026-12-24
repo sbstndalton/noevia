@@ -2906,6 +2906,7 @@ dependencies = [
  "code-net-guard",
  "code-pipeline",
  "code-verify",
+ "code-workspace",
  "code-worktree-helper",
  "context-fit",
  "current-time",
