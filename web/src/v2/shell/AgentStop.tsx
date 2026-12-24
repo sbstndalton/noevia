@@ -63,7 +63,7 @@ export function useAgentStop(): AgentStop {
   const t = useT();
   const her = useHer();
   const novie = useNovieHome().on;
-  const everything = novie && her.stopAll !== null;
+  const everything = novie && !!her.stopAll;
   const words = WORDS[!novie ? 'agents' : everything ? 'everything' : her.at === 'open' && her.running ? (her.asleepOver ? 'asleep' : 'answering') : her.at === 'open' ? 'idle' : 'locked'];
   // Nothing is requested until the availability probe says the agents API answers for this account (no request that can only be a 404).
   const available = useAgentsAvailable();
