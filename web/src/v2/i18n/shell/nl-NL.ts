@@ -312,4 +312,9 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.other": "Haar antwoord is niet gestopt. {count} eerdere taken beëindigd.",
   "rail.hers.onlyHers": "Haar antwoord is gestopt, de eerdere taken niet. Probeer het opnieuw.",
   "shell.notLoaded": "Deze pagina kon niet worden geladen. Noevia probeert het vanzelf opnieuw.",
+  "rail.hers.days": "Eerdere dagen",
+  "rail.hers.dayMessages.one": "1 bericht",
+  "rail.hers.dayMessages.other": "{count} berichten",
+  "rail.hers.allDays": "Toon alle {count}",
+  "rail.hers.olderDays": "Nog oudere staan verder naar boven in het gesprek.",
 };

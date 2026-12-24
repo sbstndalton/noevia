@@ -1,17 +1,18 @@
 // Noevia's start page where it is Novie's (`#/agents`): the talk with her, and nothing before it. Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, KeyRound, Square } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
-import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Past, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
+import { dayName, dayOf } from '../lib/day-name';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
 import { formatDay, formatLongDay, formatTime } from '../i18n/format';
@@ -52,6 +53,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
         {at === 'checking' ? null
           : at === 'locked' ? <Locked state={state} tab={tab} />
           : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
+          : state.past ? <PastDay key={state.past.day} past={state.past} state={state} tab={tab} />
           : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} />}
       </section>
     </SurfaceLayout>
@@ -95,6 +97,41 @@ function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
         <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-retry="" disabled={busy} onClick={() => { setBusy(true); void tab.open().finally(() => setBusy(false)); }}>{t('common.tryAgain')}</Button>
       </Middle>
     </div>
+  );
+}
+
+/** An earlier day, open instead of now: it says which one, and one press leads back. Her question is never hidden by it. */
+function PastDay({ past, state, tab }: { past: Past; state: NovieState; tab: NovieTab }) {
+  const t = useT();
+  const scroll = useRef<HTMLDivElement>(null);
+  const height = useRef<number | null>(null);
+  const whens = useMemo(() => past.lines.map((_, i) => whenBefore(past.lines, i)), [past.lines]);
+  const begins = past.lines.findIndex((l) => l.kind === 'said' && dayOf(new Date(l.at)) === past.day);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!el) return;
+    if (height.current !== null) { el.scrollTop += el.scrollHeight - height.current; height.current = null; return; }
+    // Where the day begins; what was before it is further up.
+    const first = el.querySelector<HTMLElement>('[data-novie-day-begins]');
+    el.scrollTop = first ? Math.max(0, first.offsetTop - 8) : 0;
+  }, [past.lines]);
+  const name = dayName(past.day);
+  return (
+    <>
+      <div className="nt-past" data-novie-past={past.day}>
+        <p role="status">{name}</p>
+        {state.card && <button type="button" data-novie-past-question="" onClick={() => tab.backToNow()}><ArrowDown aria-hidden className="size-4" /> {t('novie.newQuestion')}</button>}
+        <button type="button" data-novie-now="" onClick={() => tab.backToNow()}>{t('novie.past.back')}</button>
+      </div>
+      <div ref={scroll} className="nt-scroll" tabIndex={-1}>
+        <div className="nt-col">
+          {past.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => { height.current = scroll.current?.scrollHeight ?? null; void tab.loadOlder(); }}>{t('novie.older')}</Button>}
+          {past.lines.map((l, i) => <Fragment key={l.id}>{i === begins && <span data-novie-day-begins="" aria-hidden />}<Said line={l} when={whens[i] ?? null} /></Fragment>)}
+          <Button type="button" variant="ghost" size="sm" className="self-center pointer-coarse:min-h-touch" data-novie-next-day="" onClick={() => tab.nextDay()}>{t('novie.past.next')}</Button>
+        </div>
+      </div>
+      <Box state={state} tab={tab} />
+    </>
   );
 }
 

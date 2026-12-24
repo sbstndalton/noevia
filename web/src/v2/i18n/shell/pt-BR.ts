@@ -312,4 +312,9 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.other": "A resposta dela não foi parada. {count} tarefas anteriores encerradas.",
   "rail.hers.onlyHers": "A resposta dela foi parada, as tarefas anteriores não. Tente de novo.",
   "shell.notLoaded": "Não foi possível carregar esta página. O Noevia tenta de novo sozinho.",
+  "rail.hers.days": "Dias anteriores",
+  "rail.hers.dayMessages.one": "1 mensagem",
+  "rail.hers.dayMessages.other": "{count} mensagens",
+  "rail.hers.allDays": "Mostrar todos os {count}",
+  "rail.hers.olderDays": "Os ainda mais antigos estão mais acima na conversa.",
 };

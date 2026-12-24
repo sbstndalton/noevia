@@ -233,6 +233,48 @@ test('earlier days: opened where they end, back to now, and a mark her door forg
   });
 });
 
+test('her menu lists earlier days; one opens the talk there, says which it is, and a question of hers is not hidden by it', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const day = (n) => { const x = new Date(); x.setDate(x.getDate() - n); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+    const noon = (n) => { const x = new Date(); x.setDate(x.getDate() - n); x.setHours(12, 0, 0, 0); return x.toISOString(); };
+    const asked = `/days?zone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`;
+    const json = (v) => () => new Response(JSON.stringify(v), { status: 200 });
+    m.she.messages = [line('m_9', 'novie', 'Now.')];
+    m.she.answer[asked] = json({ days: Array.from({ length: 10 }, (_, i) => ({ day: day(i), messages: i + 1, before: i ? `p_${i}` : null })), more: true });
+    m.she.answer['/history?limit=50&before=p_2'] = json({ messages: [{ ...line('m_1', 'him', 'Three days ago.'), at: noon(3) }, { ...line('m_2', 'him', 'Two days ago.'), at: noon(2) }], older: null });
+    m.she.answer['/history?limit=50&before=p_1'] = json({ messages: [{ ...line('m_3', 'him', 'Yesterday it was.'), at: noon(1) }], older: null });
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+    const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
+    const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
+    const tab = new NovieTab('u1', m.deps), h = d.React.createElement;
+    await d.mount(h(NovieHomeContext.Provider, { value: { on: true, known: true } }, h(RailList, { mode: 'agents', surface: 'agents', collapsed: false, rail: [], agentNav: {} }), h(NovieChat, { tab })));
+    await d.waitFor(() => d.q('[data-her-days]'), { what: 'the days' });
+    const rows = () => d.qa('[data-her-days] .nav-i');
+    assert.deepEqual([rows().length, rows()[0].textContent, rows()[7].textContent], [8, 'Yesterday2', 'Show all 9'], 'today is the talk itself');
+    await d.click(rows()[7]);
+    assert.equal(rows().length, 9);
+    assert.match(d.q('[data-her-days]').textContent, /Even older ones are further up/);
+    await d.click(rows()[1]);
+    await d.waitFor(() => d.q('[data-novie-past]'), { what: 'that day' });
+    assert.equal(d.q('[data-novie-past]').dataset.noviePast, day(2));
+    assert.equal(rows()[1].getAttribute('aria-current'), 'page');
+    assert.ok(d.q('[data-novie-day-begins]').previousElementSibling.textContent.includes('Three days ago.') || d.q('[data-novie-day-begins]').nextElementSibling);
+    assert.ok(!d.text().includes('Now.'));
+    m.she.runs = ['r_1']; m.she.approval = card();
+    await d.act(async () => { await tab.open(); });
+    assert.ok(d.q('[data-novie-past-question]'), 'her question is said here too');
+    await d.click(d.q('[data-novie-next-day]'));
+    await d.waitFor(() => d.text().includes('Yesterday it was.'), { what: 'the next day' });
+    await d.click(d.q('[data-novie-next-day]'));
+    assert.equal(d.q('[data-novie-past]'), null, 'after yesterday comes now');
+    assert.ok(d.q('[data-novie-ask]'));
+    await d.act(async () => { tab.close(); });
+    assert.equal(d.q('[data-her-days]'), null, 'after a sign-out nothing of it is in the menu');
+  });
+});
+
 test('back on the page he writes at once: no older answer takes his message, her words or Stop away', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);

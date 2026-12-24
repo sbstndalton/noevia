@@ -311,5 +311,10 @@ export const EN_GB_SHELL = {
   "rail.hers.notStopped.other": "Her answer was not stopped. {count} earlier tasks ended.",
   "rail.hers.onlyHers": "Her answer was stopped, the earlier tasks were not. Try again.",
   "shell.notLoaded": "This page couldn’t be loaded. Noevia tries again by itself.",
+  "rail.hers.days": "Earlier days",
+  "rail.hers.dayMessages.one": "1 message",
+  "rail.hers.dayMessages.other": "{count} messages",
+  "rail.hers.allDays": "Show all {count}",
+  "rail.hers.olderDays": "Even older ones are further up in the talk.",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

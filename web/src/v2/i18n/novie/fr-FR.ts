@@ -90,4 +90,6 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.failed.silent": "Elle a votre message, mais aucune réponse n’est arrivée depuis plus d’une heure.",
   "novie.foundAsleep": "Dort jusqu’à {time}. Elle a votre message, et cela reprendra à ce moment-là.",
   "novie.asleep": "Endormie",
+  "novie.past.back": "Revenir à maintenant",
+  "novie.past.next": "Ce qui a suivi",
 };

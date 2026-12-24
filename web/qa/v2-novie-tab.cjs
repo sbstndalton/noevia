@@ -274,6 +274,26 @@ async function walk(browser, size, scheme) {
     const all = (await door(base)).history.map((h) => h.text);
     check(/Bertha, of course\./.test(await page.locator('[data-novie-said]').last().innerText()) && !all.includes('this one not'), `${at}: the next one has its answer, and she never read the one taken back`);
 
+    // An earlier day: from her menu, and back.
+    await door(base, { history: [...(await door(base)).history.map((h, i) => ({ ...h, at: i < 4 ? new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 19) + 'Z' : h.at }))] });
+    await page.reload();
+    await answered(16);
+    const days = page.locator('[data-her-days] .nav-i');
+    const menu = async () => { if (size.phone) { await page.locator('[data-phone-tab="agent"]').tap(); await days.first().waitFor({ timeout: 8000 }); } };
+    if (!size.touch) { // the tablet keeps its menu folded; the talk is the same
+      await menu();
+      await days.first().waitFor({ timeout: 8000 });
+      await shot('22-days');
+      await days.first().click();
+      await page.locator('[data-novie-past]').waitFor({ timeout: 8000 });
+      await page.waitForTimeout(400);
+      check(await page.locator('[data-novie-him]').count() === 2 && !(await page.getByText('and how is my lemon tree?').count()), `${at}: an earlier day shows that day`, await page.locator('[data-novie-him]').count());
+      await fits('an earlier day');
+      await shot('23-a-day');
+      await page.locator('[data-novie-now]').click();
+      await answered(16);
+    }
+
     // Her question while he reads further up.
     await say('#command while I read');
     // Up only once she has begun: before her first word the page still follows his own message.

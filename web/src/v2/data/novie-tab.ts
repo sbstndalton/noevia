@@ -226,8 +226,18 @@ export class NovieTab {
     const { at, mood, live, card } = this.state;
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
-    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, 
+      days: at === 'open' ? this.earlier() : null, moreDays: this.state.moreDays, day: this.state.past?.day ?? null, openDay: this.openHers, loadDays: this.loadHers, stop: this.stopHer });
   }
+  private listed: { from: Day[] | null; days: { day: string; messages: number }[] | null } = { from: null, days: null };
+  /** The same list as long as it is the same, so the menu is not drawn for nothing. */
+  private earlier(): { day: string; messages: number }[] | null {
+    const { days } = this.state;
+    if (this.listed.from !== days) this.listed = { from: days, days: days && days.filter((d) => d.before).map(({ day, messages }) => ({ day, messages })) };
+    return this.listed.days;
+  }
+  private readonly openHers = (day: string | null): void => { if (day) void this.openDay(day); else this.backToNow(); };
+  private readonly loadHers = (): void => { void this.loadDays(); };
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
     await Promise.all(this.talks.map((t) => this.takeBack(t.id)));
@@ -500,6 +510,12 @@ export class NovieTab {
         return;
       }
     }
+  }
+  /** The day after the open one, or now. */
+  nextDay(): void {
+    const { days, past } = this.state;
+    const at = days?.findIndex((d) => d.day === past?.day) ?? -1;
+    if (at > 0) void this.openDay(days![at - 1]!.day); else this.backToNow();
   }
   backToNow(): void { this.wanted = null; this.set({ past: null }); }
 

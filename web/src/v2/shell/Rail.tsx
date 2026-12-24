@@ -1,8 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
-  ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
-  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , Workflow } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, BookOpen, Bot, CalendarDays, ChevronDown, ChevronRight, Code2, Cpu, Download, FileText, Folder, FolderInput, FolderKanban, Hash, Layers, LayoutGrid, Library, ListChecks, ListFilter, LogOut, MessageCircle, Monitor, MoreHorizontal, OctagonX, PanelLeftClose, Paperclip, Pencil, Pin, PinOff, Play, Plus, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Users, Waves, Workflow, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
 import {
@@ -41,6 +38,7 @@ import { useAgentStop } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
 import { useNovieHome } from './novie-home';
 import { useHer } from '../data/novie-mood';
+import { dayName } from '../lib/day-name';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -1110,12 +1108,36 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
     <>
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
+      <HerDays onHers={onHers} nav={nav} />
       {extra}
       {old && (
         <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}
           trailing={waiting > 0 ? <span aria-label={t('rail.waiting', { count: waiting })} className="badge">{waiting}</span> : null} />
       )}
     </>
+  );
+}
+
+const FEW_DAYS = 7;
+/** Earlier days of the talk, by name. There only when her door says which there are. */
+function HerDays({ onHers, nav }: { onHers: boolean; nav: Nav }) {
+  const t = useT();
+  const { at, days, moreDays, day: open, openDay, loadDays } = useHer();
+  const [all, setAll] = useState(false);
+  // Asked when the menu comes up, and again when she is unlocked.
+  useEffect(() => { if (at === 'open') loadDays?.(); }, [at, loadDays]);
+  if (!days?.length) return null;
+  const shown = all ? days : days.slice(0, FEW_DAYS);
+  return (
+    <section data-her-days="" aria-label={t('rail.hers.days')} className="flex flex-col">
+      <h3 className="px-3 pb-1 pt-2 text-xs font-medium text-fg-muted">{t('rail.hers.days')}</h3>
+      {shown.map((d) => (
+        <RailRow key={d.day} icon={CalendarDays} label={dayName(d.day)} collapsed={false} active={onHers && open === d.day} onClick={() => { openDay?.(d.day); nav('agents'); }}
+          trailing={<span aria-label={t.plural('rail.hers.dayMessages', d.messages)} className="ms-auto flex-none text-xs text-fg-muted">{d.messages}</span>} />
+      ))}
+      {!all && days.length > FEW_DAYS && <RailRow icon={ChevronDown} label={t('rail.hers.allDays', { count: days.length })} collapsed={false} onClick={() => setAll(true)} />}
+      {all && moreDays && <p className="px-3 py-1 text-xs text-fg-muted">{t('rail.hers.olderDays')}</p>}
+    </section>
   );
 }
 
@@ -1148,12 +1170,12 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   const parts = useHashParts();
   const surface = useSurface();
   const novie = useNovieHome().on;
-  const { working } = useHer();
+  const { working, day, openDay } = useHer();
   if (mode === 'diary') return null;
   // Only an administrator starts a task.
   if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
-  if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0]} onClick={() => { go('agents'); onNavigate?.(); }} trailing={working ? <span className="ms-auto flex-none text-xs text-fg-muted">{t('rail.hers.working')}</span> : null} />;
+  if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0] && !day} onClick={() => { openDay?.(null); go('agents'); onNavigate?.(); }} trailing={working ? <span className="ms-auto flex-none text-xs text-fg-muted">{t('rail.hers.working')}</span> : null} />;
   const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
   return (
     <RailRow

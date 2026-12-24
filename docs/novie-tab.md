@@ -83,6 +83,13 @@ other and never two together. Her door takes five at once: the one she is at and
   very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
   door has no such list; then the page says how many wait.
 
+## Earlier days
+
+Her menu lists the days that have messages, from `GET /days`, in the browser's time zone. One press opens the talk
+where that day begins; "What came next" goes on to the day after it, "Back to now" and anything he writes lead back.
+A question of hers is announced there too. Her door forgets old marks after a while: when a day can't be opened, the
+page asks for the days once more by itself before it says anything. An older door has no list, and the menu shows none.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:

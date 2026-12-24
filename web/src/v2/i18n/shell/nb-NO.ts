@@ -312,4 +312,9 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.other": "Svaret hennes ble ikke stoppet. {count} tidligere oppgaver avsluttet.",
   "rail.hers.onlyHers": "Svaret hennes ble stoppet, men ikke de tidligere oppgavene. Prøv igjen.",
   "shell.notLoaded": "Denne siden kunne ikke lastes. Noevia prøver igjen av seg selv.",
+  "rail.hers.days": "Tidligere dager",
+  "rail.hers.dayMessages.one": "1 melding",
+  "rail.hers.dayMessages.other": "{count} meldinger",
+  "rail.hers.allDays": "Vis alle {count}",
+  "rail.hers.olderDays": "Enda eldre står lenger opp i samtalen.",
 };

@@ -312,4 +312,9 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.other": "Hennes svar stoppades inte. {count} tidigare uppgifter avslutade.",
   "rail.hers.onlyHers": "Hennes svar stoppades, men inte de tidigare uppgifterna. Försök igen.",
   "shell.notLoaded": "Sidan kunde inte läsas in. Noevia försöker igen av sig själv.",
+  "rail.hers.days": "Tidigare dagar",
+  "rail.hers.dayMessages.one": "1 meddelande",
+  "rail.hers.dayMessages.other": "{count} meddelanden",
+  "rail.hers.allDays": "Visa alla {count}",
+  "rail.hers.olderDays": "Ännu äldre finns längre upp i samtalet.",
 };
