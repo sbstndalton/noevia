@@ -3,6 +3,8 @@
 // - at rest not one frame: 60 s are counted, on a phone and on a computer
 // - what a picture costs with the processor slowed down four times, and how much memory the canvas takes
 // - true black where nothing is drawn; under words every pixel leaves the quietest text at 4.5:1 or more, in every theme, by night and by day
+// - the Diary: tonight's moon, still, and never a line of it looked at; from Chat to there the same grains travel
+// - after midnight a window, after ten quiet minutes a moon on the writing box, and only then
 // - never in the way of a finger; steps back while something waits; goes and comes with the page; still with "reduce motion" and with the switch off
 //   npm run build && QA_SHOTS=<dir> node qa/v2-dust.cjs
 'use strict';
@@ -27,7 +29,9 @@ async function stub() {
 }
 /** Counts the dust's pictures and everybody's frames, and times the frames that drew dust. */
 const COUNT = () => {
-  window.qa = { pictures: 0, frames: 0, cost: [] };
+  window.qa = { pictures: 0, frames: 0, cost: [], later: 0 };
+  const clock = Date.now.bind(Date);
+  Date.now = () => clock() + window.qa.later;
   const clear = CanvasRenderingContext2D.prototype.clearRect;
   CanvasRenderingContext2D.prototype.clearRect = function counted(...a) { if (this.canvas.classList.contains('dust')) window.qa.pictures += 1; return clear.apply(this, a); };
   const raf = window.requestAnimationFrame.bind(window);
@@ -44,7 +48,7 @@ const LOOK = () => {
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   // Every line of text there is, found another way than the page does it. What stands in a bubble has the bubble behind it.
   const marks = new Uint8Array(c.width * c.height), range = document.createRange();
-  for (const root of document.querySelectorAll('.thread, .dock, .chat-home .suggest, .chat-home .greet')) {
+  for (const root of document.querySelectorAll('.thread, .dock, .chat-home .suggest, .chat-home .greet, .journal-column')) {
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
       const n = walk.currentNode;
@@ -163,6 +167,78 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
     } finally { on.child.kill(); }
   };
 
+  const diary = async (size, scheme) => {
+    const on = await stub(), at = `diary/${size.name}/${scheme}`;
+    try {
+      const { ctx, page, wrong, to } = await open(on, size, scheme);
+      // Every line that is asked for its place, from inside the Diary.
+      await page.addInitScript(() => { const was = Range.prototype.getClientRects; window.lines = 0; Range.prototype.getClientRects = function counted() { if (this.commonAncestorContainer.parentElement?.closest?.('.journal-column')) window.lines += 1; return was.call(this); }; });
+      await page.goto(`${on.base}/ui-v2.html#/chat/qa-c1`);
+      await page.locator('.thread').waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(3500);
+      await to('#/diary');
+      for (const [i, ms] of [350, 350, 450].entries()) { await page.waitForTimeout(ms); await page.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-7-travel-${i + 1}.png`) }); }
+      check(await settled(page), `${at}: it settles`);
+      const asked = await page.evaluate(() => window.lines);
+      const n = await page.evaluate(() => window.qa.pictures);
+      await page.waitForTimeout(5000);
+      check(await page.evaluate(() => window.qa.pictures) === n, `${at}: and is still`);
+      await page.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-8-diary.png`) });
+      const l = await page.evaluate(LOOK);
+      check(asked === 0, `${at}: no line of the Diary was looked at`, asked);
+      check(l.on && l.share > 0.0002 && l.worst >= 4.5, `${at}: the moon is there, and what stands over it reads at 4.5:1 or more`, l);
+      await to('#/chat');
+      await page.waitForTimeout(500);
+      check(await settled(page) && (await page.evaluate(LOOK)).free > 0.3, `${at}: and back to the planet`);
+      check(wrong.length === 0, `${at}: no errors`, wrong);
+      await ctx.close();
+    } finally { on.child.kill(); }
+  };
+
+  const surprises = async (size) => {
+    const on = await stub(), at = `surprises/${size.name}`;
+    try {
+      // A place on earth where it is two at night just now, and one where it is noon.
+      const zone = (hour) => { const off = (((hour - new Date().getUTCHours()) % 24) + 36) % 24 - 12; return off === 0 ? 'Etc/GMT' : `Etc/GMT${off > 0 ? '-' : '+'}${Math.abs(off)}`; };
+      const talk = async (timezoneId) => {
+        const o = await open(on, size, 'dark', { timezoneId });
+        await o.page.goto(`${on.base}/ui-v2.html#/chat`);
+        const home = o.page.locator('.home-box textarea');
+        await home.fill('Ferns it is.');
+        await home.press(size.phone ? 'Control+Enter' : 'Enter');
+        if (await home.count() && await home.inputValue().catch(() => '')) await o.page.getByRole('button', { name: /^Send/ }).first().click();
+        await o.page.locator('.thread').waitFor();
+        await o.page.waitForTimeout(4000);
+        await settled(o.page);
+        return o;
+      };
+      const night = await talk(zone(2)), noon = await talk(zone(12));
+      // The window is the one bright grain on the dark side.
+      const bright = (page) => page.evaluate(() => { const c = document.querySelector('canvas.dust'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 235 && d[i + 1] > 235 && d[i + 3] > 200) n += 1; return n; });
+      const [lit, dark] = [await bright(night.page), await bright(noon.page)];
+      check(lit > dark, `${at}: at two at night a window is lit, at noon none`, { lit, dark });
+      await night.page.screenshot({ path: path.join(OUT, `${size.name}-dark-9-window.png`) });
+      const on2 = (page) => page.evaluate(() => { const c = document.querySelector('canvas.dust'), k = c.width / c.clientWidth, m = c.parentElement.getBoundingClientRect(), b = document.querySelector('.dock .composer').getBoundingClientRect(); const d = c.getContext('2d').getImageData(Math.round((b.left - m.left + 20) * k), Math.round((b.top - m.top - 32) * k), Math.round(110 * k), Math.round(32 * k)).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 30) n += 1; return n; });
+      const before = await on2(noon.page);
+      await noon.page.evaluate(() => { window.qa.later = 601_000; document.dispatchEvent(new Event('visibilitychange')); });
+      await noon.page.waitForTimeout(700);
+      await noon.page.screenshot({ path: path.join(OUT, `${size.name}-dark-9-seat-way.png`) });
+      check(await settled(noon.page), `${at}: the moon sits, and all is still`);
+      const sat = await on2(noon.page);
+      check(sat > before + 80, `${at}: after ten quiet minutes it sits on the writing box`, { before, sat });
+      await noon.page.screenshot({ path: path.join(OUT, `${size.name}-dark-9-seat.png`) });
+      const box = noon.page.locator('.dock textarea');
+      await box.fill('And the ivy?');
+      await box.press(size.phone ? 'Control+Enter' : 'Enter');
+      if (await box.inputValue()) await noon.page.getByRole('button', { name: /^Send/ }).first().click();
+      await noon.page.waitForTimeout(3000);
+      await settled(noon.page);
+      check(await on2(noon.page) < sat - 80, `${at}: with the next message it gets up`);
+      check(night.wrong.length + noon.wrong.length === 0, `${at}: no errors`, [night.wrong, noon.wrong]);
+      await night.ctx.close(); await noon.ctx.close();
+    } finally { on.child.kill(); }
+  };
+
   const rest = async (size) => {
     const on = await stub();
     try {
@@ -229,7 +305,7 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
     } finally { on.child.kill(); }
   };
   try {
-    const all = await Promise.allSettled([pictures(phone, 'dark'), pictures(phone, 'light'), pictures(computer, 'dark'), pictures(computer, 'light'), rest(phone), rest(computer), still()]);
+    const all = await Promise.allSettled([pictures(phone, 'dark'), pictures(phone, 'light'), pictures(computer, 'dark'), pictures(computer, 'light'), rest(phone), rest(computer), still(), diary(phone, 'dark'), diary(phone, 'light'), diary(computer, 'dark'), diary(computer, 'light'), surprises(phone), surprises(computer)]);
     // Alone, so nothing else takes the processor.
     for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]));
     for (const r of all) if (r.status === 'rejected') check(false, `stopped: ${String(r.reason).slice(0, 400)}`);

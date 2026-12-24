@@ -571,10 +571,18 @@ function ChatScreen() {
   const attachments = useChatAttachments(chatId, attachProject, refresh);
   const drop = useFileDrop((files) => void attachments.addFiles(files.map((f) => { const n = pastedName(f); return n === f.name ? f : new File([f], n, { type: f.type }); })), chat.streaming || attachments.busy);
   const { messages } = chat;
-  // The background gets two numbers and never a word (dust/dust-facts.ts). While a chat is still being read they stay as they were.
+  // The background gets a few numbers and never a word (dust/dust-facts.ts). While a chat is still being read they stay as they were.
   const said = chat.archived + messages.length;
   const waits = chat.approvalsElsewhere.waiting || messages.some(openApproval) ? 1 : 0;
-  useLayoutEffect(() => { if (!chat.loading) tellDust('chat', { messages: said, waiting: waits }); }, [chat.loading, said, waits, chatId]);
+  const writes = chat.streaming ? 1 : 0;
+  const fails = chat.historyFailed || chat.saveError || messages[messages.length - 1]?.error ? 1 : 0;
+  const quiet = useRef({ chatId: '', said: 0, writes: 0, last: 0, opened: 0 });
+  useLayoutEffect(() => {
+    if (chat.loading) return;
+    const was = quiet.current, now = Date.now(), same = was.chatId === chatId;
+    quiet.current = { chatId, said, writes, opened: same ? was.opened : now, last: !same ? 0 : was.said !== said || was.writes !== writes ? now : was.last };
+    tellDust('chat', { messages: said, waiting: waits, last: quiet.current.last, opened: quiet.current.opened, writing: writes, error: fails });
+  }, [chat.loading, said, waits, writes, fails, chatId]);
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusComposer = useCallback(() => { composerTextareaRef.current?.focus(); }, []);

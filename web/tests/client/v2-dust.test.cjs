@@ -29,10 +29,10 @@ async function engine(d) {
   const { chatShape } = await d.ssr('/src/v2/dust/shapes/chat.ts');
   const dust = createDust(canvas, (on) => { seen.on = on; });
   const colors = dustColors(...night);
-  const input = { here: true, shape: chatShape, messages: 0, waiting: 0, page: PAGE, colors, still: false };
+  const input = { here: true, shape: chatShape, messages: 0, waiting: 0, sits: 0, lit: 0, page: PAGE, colors, still: false };
   return {
     seen, dust, colors, dustColors,
-    set: (next) => { Object.assign(input, next); const { here, shape, messages, waiting, ...rest } = input; dust.set({ ...rest, shape: here ? shape : null, facts: { messages }, waiting: waiting > 0 }); },
+    set: (next) => { Object.assign(input, next); const { here, shape, messages, waiting, sits, lit, ...rest } = input; dust.set({ ...rest, shape: here ? shape : null, facts: { messages, sits, lit, litA: 0.5, litB: -0.4 }, waiting: waiting > 0 }); },
     /** Lets the screen offer frames for so long; returns how many pictures were drawn. */
     run: (ms, hz = 60) => { const from = seen.pictures; for (const end = seen.clock + ms; seen.clock < end;) { seen.clock += 1000 / hz; const f = seen.asked; seen.asked = null; f?.(seen.clock); } return seen.pictures - from; },
     turn: (to) => { state = to; d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); },
@@ -224,11 +224,11 @@ test('the moon stands beside the planet, never before it, however far the talk h
 test('it is told numbers only: anything else becomes 0', async () => {
   const { tellDust, dustFacts } = await server.ssrLoadModule('/src/v2/dust/dust-facts.ts');
   tellDust('chat', { messages: 3, waiting: 1 });
-  assert.deepEqual(dustFacts().chat, { messages: 3, waiting: 1 });
+  assert.deepEqual(dustFacts().chat, { messages: 3, waiting: 1, last: 0, opened: 0, writing: 0, error: 0 });
   tellDust('chat', { messages: 'Is there life on a balcony?', waiting: { text: 'x' }, title: 'Balcony' });
-  assert.deepEqual(dustFacts().chat, { messages: 0, waiting: 0 }, 'and what the room does not tell is not kept');
+  assert.deepEqual(dustFacts().chat, { messages: 0, waiting: 0, last: 0, opened: 0, writing: 0, error: 0 }, 'and what the room does not tell is not kept');
   tellDust('chat', { messages: NaN, waiting: 1 });
-  assert.deepEqual(dustFacts().chat, { messages: 0, waiting: 1 });
+  assert.deepEqual([dustFacts().chat.messages, dustFacts().chat.waiting], [0, 1]);
 });
 
 test('no way from the drawing to what is said: no words read, no chat, no request, no storage', () => {
@@ -237,13 +237,16 @@ test('no way from the drawing to what is said: no words read, no chat, no reques
   assert.ok(files.length >= 8 && files.includes(path.join('shapes', 'chat.ts')));
   for (const f of files) {
     const src = code(f);
-    for (const no of [/textContent|innerText|innerHTML|outerHTML|nodeValue|\.value\b|\.title\b|getSelection|TreeWalker/, /fetch\(|WebSocket|XMLHttp|safeLocal|safeSession|localStorage|toDataURL|toBlob|getImageData/, /setInterval|setTimeout/]) assert.doesNotMatch(src, no, f);
+    for (const no of [/textContent|innerText|innerHTML|outerHTML|nodeValue|(?<!=> \[p\.type, Number\(p)\.value\b|\.title\b|getSelection|TreeWalker/, /fetch\(|WebSocket|XMLHttp|safeLocal|safeSession|localStorage|toDataURL|toBlob|getImageData/, /setInterval/]) assert.doesNotMatch(src, no, f);
+    // One timer in all, in one place.
+    assert.equal((src.match(/setTimeout/g) ?? []).length, f === path.join('shapes', 'whimsy.ts') ? 1 : 0, f);
     for (const [, from] of src.matchAll(/from '([^']+)'/g)) assert.match(from, /^(react|\.{1,2}\/(dust-(facts|world|engine|colors)|shape|rooms)|\.\/shapes\/[a-z]+|\.\/[a-z]+|\.\.\/lib\/motion|\.\.\/shell\/theme)$/, f);
   }
   const chat = fs.readFileSync(path.join(DIR, '..', 'surfaces', 'Chat.tsx'), 'utf8');
-  assert.deepEqual(chat.match(/tellDust\(.*?\)/g), ["tellDust('chat', { messages: said, waiting: waits })"]);
+  assert.deepEqual(chat.match(/tellDust\(.*?\)/g), ["tellDust('chat', { messages: said, waiting: waits, last: quiet.current.last, opened: quiet.current.opened, writing: writes, error: fails })"]);
   assert.match(chat, /const said = chat\.archived \+ messages\.length;/);
-  assert.match(chat, /const waits = .* \? 1 : 0;/);
+  for (const n of ['waits', 'writes', 'fails']) assert.match(chat, new RegExp(`const ${n} = .* \\? 1 : 0;`));
+  assert.doesNotMatch(fs.readFileSync(path.join(DIR, '..', 'surfaces', 'Diary.tsx'), 'utf8'), /dust/i, 'the Diary tells nothing');
 });
 
 test('on the page: unseen by a screen reader, untouched by a finger, and it reads no text while the page changes', () => withDom(server, {}, async (d) => {
@@ -306,3 +309,63 @@ test('the switch: on by default, also for a look saved before there was one', as
   assert.equal(resolveAppearance({ preset: 'pine' }).movingBackground, true);
   assert.equal(resolveAppearance({ movingBackground: false }).movingBackground, false);
 });
+
+const FACTS = { messages: 3, waiting: 0, last: 0, opened: 0, writing: 0, error: 0 };
+/** A page with the layer in it, whose clock the test sets. */
+async function layered(d, room, more = {}) {
+  const { DustLayer } = await d.ssr('/src/v2/dust/DustLayer.tsx');
+  const { tellDust } = await d.ssr('/src/v2/dust/dust-facts.ts');
+  const seen = { pictures: 0, dots: [], ranges: 0, timers: new Map() };
+  d.w.HTMLCanvasElement.prototype.getContext = () => ({ setTransform() {}, clearRect() { seen.pictures += 1; seen.dots = []; }, fillRect(x, y, z) { seen.dots.push({ x, y, z }); }, fillStyle: '' });
+  for (const [k, v] of Object.entries({ '--bg': '#000', '--text': '#fff', '--text-subtle': '#999', '--accent': '#d97a8b' })) d.w.document.documentElement.style.setProperty(k, v);
+  const box = { MAIN: [0, 0, 393, 760], composer: [16, 640, 377, 740], 'journal-column': [0, 0, 393, 300], ...more };
+  d.w.Element.prototype.getBoundingClientRect = function rect() { const [left, top, right, bottom] = box[this.tagName === 'MAIN' ? 'MAIN' : this.className] ?? [0, 0, 0, 0]; return { left, top, right, bottom, width: right - left, height: bottom - top }; };
+  d.w.Range.prototype.getClientRects = () => { seen.ranges += 1; return []; };
+  let id = 1000;
+  d.w.setTimeout = (f, ms) => { seen.timers.set(id += 1, { f, ms }); return id; };
+  d.w.clearTimeout = (n) => { seen.timers.delete(n); };
+  const h = d.React.createElement;
+  await d.act(() => tellDust('chat', { ...FACTS, opened: Date.now(), last: Date.now() }));
+  await d.mount(h('main', null, h('div', { className: 'dock' }, h('div', { className: 'composer' })), h('div', { className: 'journal-column' }, h('p', null, 'A secret of the day')), h(DustLayer, { room, moving: false })));
+  await d.settle(80);
+  return Object.assign(seen, { tell: (f) => d.act(() => tellDust('chat', f)), later: async (ms) => { const now = Date.now; const at = now() + ms; Date.now = () => at; try { const [[n, t]] = seen.timers; seen.timers.delete(n); await d.act(() => t.f()); await d.settle(80); } finally { Date.now = now; } } });
+}
+
+test('one timer, for ten quiet minutes: then the moon sits on the box; with the next message it gets up', () => withDom(server, {}, async (d) => {
+  const p = await layered(d, 'chat');
+  const seat = (dots) => dots.filter((x) => x.x > 55 && x.x < 100 && x.y > 620 && x.y < 641).length;
+  assert.equal(p.timers.size, 1);
+  assert.equal(seat(p.dots), 0);
+  await p.later(601_000);
+  assert.ok(seat(p.dots) > 100, `it sits: ${seat(p.dots)}`);
+  await p.tell({ ...FACTS, messages: 4, opened: 1, last: Date.now() });
+  await d.settle(80);
+  assert.equal(seat(p.dots), 0);
+  assert.ok(p.timers.size <= 1);
+  await p.tell({ ...FACTS, messages: 4, opened: 1, last: 1, waiting: 1 });
+  await d.settle(80);
+  assert.equal(seat(p.dots), 0, 'never while something waits');
+  assert.equal(p.timers.size, 0, 'and no timer for it');
+}));
+
+test('the Diary: the moon stands there, no timer, and not one line of it is looked at', () => withDom(server, {}, async (d) => {
+  const p = await layered(d, 'diary');
+  assert.ok(p.dots.length > 5 && p.dots.every((x) => x.x > 0));
+  assert.deepEqual([p.ranges, p.timers.size], [0, 0]);
+  const n = p.pictures;
+  await p.tell({ ...FACTS, messages: 50 });
+  await d.settle(80);
+  assert.equal(p.pictures, n, 'what happens in a chat is nothing to it');
+}));
+
+test('the window is one grain more, bright, and dark again when it is over', () => withDom(server, {}, async (d) => {
+  const e = await engine(d);
+  const { WINDOW } = await d.ssr('/src/v2/dust/shapes/window.ts');
+  e.set({ messages: 9, page: { ...PAGE, words: [] } }); e.run(300);
+  const without = e.seen.dots.length;
+  e.set({ lit: 1 }); assert.equal(e.run(3000), 1);
+  assert.equal(e.seen.dots.length, without + 1);
+  assert.equal(e.seen.dots.filter((x) => x.w === WINDOW.size).length, 1);
+  e.set({ lit: 0 }); e.run(300);
+  assert.equal(e.seen.dots.length, without);
+}));

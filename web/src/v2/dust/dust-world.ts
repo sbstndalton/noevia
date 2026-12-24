@@ -12,6 +12,8 @@ export interface Page {
   top: number; foot: number; floor: number;
   /** Where lines of words and small signs stand: left, top, right, bottom. */
   words: readonly Box[];
+  /** The writing box as it stands at this moment; `foot` keeps its place while a long draft lets it grow. */
+  box?: { readonly left: number; readonly right: number; readonly top: number };
 }
 export type Box = readonly [left: number, top: number, right: number, bottom: number];
 
@@ -36,7 +38,7 @@ const PLANET = 0, MOON = 1, PATH = 2, LOOSE = 3;
 const MOST = { planet: 3300, moon: 260, path: 280, loose: 190 };
 const COUNT = MOST.planet + MOST.moon + MOST.path + MOST.loose;
 /** How many grains there are, for every shape together. */
-export const GRAINS = COUNT;
+export const GRAINS = COUNT + 1; // one for the window (shapes/window.ts)
 export interface Grains {
   n: number; kind: Uint8Array;
   /** Where in its shape, how bright, how large, how tinted; when it sets out, how long it travels, and the two halves of its detour. */

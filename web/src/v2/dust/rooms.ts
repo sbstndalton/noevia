@@ -1,13 +1,38 @@
-// Which page has which background, and where on that page words and the writing box stand. A page that isn't in here has none.
+// Which page has which background, and what the layer looks at there. A page that isn't in here has none.
 import type { DustRooms } from './dust-facts';
-import type { Shape } from './shape';
-import { chatShape } from './shapes/chat';
+import type { Numbers, Shape } from './shape';
+import { chatShape, type ChatNumbers } from './shapes/chat';
+import { diaryShape, type DiaryNumbers } from './shapes/diary';
+import { isSouthern } from './shapes/moon';
+import { seatAt } from './shapes/seat';
+import { windowAt } from './shapes/window';
 
-export interface Room<F extends DustRooms[keyof DustRooms]> {
-  shape: Shape<F>;
-  /** What holds words, and the box the picture goes down behind. */
-  words: string; box: string;
+export interface Room<Told, Drawn extends Numbers> {
+  shape: Shape<Drawn>;
+  /** What the shape needs, from what the page told and the clock, and when that will change by itself (null: not by itself). */
+  numbers(told: Told, now: number, day: boolean): { numbers: Drawn; next: number | null };
+  /** What holds words. `lines`: the dust steps aside for each line by itself. Without it, for the whole of it, and nothing inside is looked at. */
+  words: string; lines: boolean;
+  /** The box the picture goes down behind. */
+  box: string | null;
 }
-export const ROOMS: { readonly [K in keyof DustRooms]: Room<DustRooms[K]> } = {
-  chat: { shape: chatShape, words: '.thread, .dock, .chat-home .suggest, .chat-home .greet', box: ':is(.dock, .home-box) .composer' },
+const sooner = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
+const QUARTER = 900_000;
+let south: number | null = null;
+
+export const ROOMS: { readonly chat: Room<DustRooms['chat'], ChatNumbers>; readonly diary: Room<DustRooms['diary'], DiaryNumbers> } = {
+  chat: {
+    shape: chatShape,
+    numbers: (told, now, day) => {
+      const talk = { chat: 1, ...told }, window = windowAt(now, talk, day), seat = seatAt(now, talk);
+      return { numbers: { messages: told.messages, sits: seat.sits ? 1 : 0, lit: window.lit ? 1 : 0, litA: window.lit?.a ?? 0, litB: window.lit?.b ?? 0 }, next: sooner(window.next, seat.next) };
+    },
+    words: '.thread, .dock, .chat-home .suggest, .chat-home .greet', lines: true, box: ':is(.dock, .home-box) .composer',
+  },
+  diary: {
+    shape: diaryShape,
+    // The moon hardly turns in a quarter of an hour. It is looked at when the page opens or comes back into sight, never by a timer.
+    numbers: (_told, now) => ({ numbers: { time: Math.floor(now / QUARTER) * QUARTER, south: south ??= isSouthern(Intl.DateTimeFormat().resolvedOptions().timeZone) ? 1 : 0 }, next: null }),
+    words: '.journal-column', lines: false, box: null,
+  },
 };

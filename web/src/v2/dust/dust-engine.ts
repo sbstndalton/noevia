@@ -67,11 +67,11 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   const between = (i: number, wide: number) => {
     const g = grains(input!.colors.day), o = i * FIELDS, there = from[o + 2]!, light = spot[2]!;
     if (there <= 0 && light <= 0) return;
-    const [ox, oy] = [g.dx[i]! * wide, g.dy[i]! * wide];
+    const own = i % g.n, dx = g.dx[own]!, dy = g.dy[own]!, ox = dx * wide, oy = dy * wide;
     const x0 = there > 0 ? from[o]! : spot[0]! + ox, y0 = there > 0 ? from[o + 1]! : spot[1]! + oy, x1 = light > 0 ? spot[0]! : x0 + ox, y1 = light > 0 ? spot[1]! : y0 + oy;
-    const k = clamp((travel - g.delay[i]!) / g.time[i]!), e = k < 0.5 ? 4 * k ** 3 : 1 - (2 - 2 * k) ** 3 / 2;
+    const k = clamp((travel - g.delay[own]!) / g.time[own]!), e = k < 0.5 ? 4 * k ** 3 : 1 - (2 - 2 * k) ** 3 / 2;
     // Not in a straight line, and not all to the same side.
-    const bow = Math.sin(Math.PI * e) * (0.18 + 0.16 * g.dx[i]!) * (g.dy[i]! < 0.3 ? 1 : -1);
+    const bow = Math.sin(Math.PI * e) * (0.18 + 0.16 * dx) * (dy < 0.3 ? 1 : -1);
     spot[0] = mix(x0, x1, e) - (y1 - y0) * bow;
     spot[1] = mix(y0, y1, e) + (x1 - x0) * bow;
     spot[2] = mix(Math.max(0, there), Math.max(0, light), e);

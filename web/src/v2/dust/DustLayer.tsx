@@ -6,8 +6,9 @@ import { readDustColors, type Colors } from './dust-colors';
 import { createDust, type Dust, type DustInput } from './dust-engine';
 import { useDustFacts, type DustRoom } from './dust-facts';
 import type { Box, Page } from './dust-world';
-import { ROOMS } from './rooms';
-import type { Shape } from './shape';
+import { ROOMS, type Room } from './rooms';
+import type { Numbers } from './shape';
+import { createWake, type Wake } from './shapes/whimsy';
 import './dust.css';
 
 const LOW = 0.2;
@@ -26,9 +27,11 @@ function useLowBattery(): boolean {
 }
 
 /** Where the lines of what stands in `root` are, and its small signs: rectangles only. That there is a text is asked of the page, never what it says. */
-function linesIn(root: Element, add: (r: DOMRect) => void) {
+function linesIn(root: Element, box: Element | null, add: (r: DOMRect) => void) {
   const range = document.createRange();
   for (const el of [root, ...root.querySelectorAll(':not(svg *)')]) {
+    // What is in the writing box has the box behind it.
+    if (box?.contains(el)) continue;
     if (el.matches('svg, img, video, input, textarea')) { add(el.getBoundingClientRect()); continue; }
     for (const node of el.childNodes) {
       if (node.nodeType !== Node.TEXT_NODE) continue;
@@ -60,11 +63,12 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     let foot = 0, size = '';
     let watched: Element[] = [];
     let left: Page | null = null;
-    const again = () => look.current?.();
+    let wake: Wake | null = null;
+    const again = () => wake?.again();
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again);
     const page = (): Page => {
       const all = main.getBoundingClientRect(), k = known.current;
-      const bar = main.querySelector('.top')?.getBoundingClientRect(), home = k.room && ROOMS[k.room], box = home && main.querySelector(home.box), words = home ? [...main.querySelectorAll(home.words)] : [];
+      const bar = main.querySelector('.top')?.getBoundingClientRect(), home = k.room && ROOMS[k.room], box = home?.box ? main.querySelector(home.box) : null, words = home ? [...main.querySelectorAll(home.words)] : [];
       const next = [main, box, ...words].filter((e): e is Element => !!e);
       if (next.length !== watched.length || next.some((e, i) => e !== watched[i])) { sizes?.disconnect(); for (const e of next) sizes?.observe(e); watched = next; }
       // The box grows with a long draft; the planet stays where it was.
@@ -75,37 +79,41 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
       const lines: Box[] = [];
       const add = (r: DOMRect) => { if (r.width > 1 && r.height > 1 && r.bottom > all.top && r.top < all.bottom) lines.push([Math.round(r.left - all.left), Math.round(r.top - all.top), Math.round(r.right - all.left), Math.round(r.bottom - all.top)]); };
       // Of a long chat only the messages in sight, from the newest up.
-      for (const e of words) for (let i = e.children.length - 1; i >= 0; i -= 1) {
+      if (home && !home.lines) for (const e of words) add(e.getBoundingClientRect());
+      else for (const e of words) for (let i = e.children.length - 1; i >= 0; i -= 1) {
         const part = e.children[i]!, r = part.getBoundingClientRect();
         if (r.bottom < all.top) break;
-        if (r.top < all.bottom) linesIn(part, add);
+        if (r.top < all.bottom) linesIn(part, box, add);
       }
       const whole = (v: number) => Math.round(Math.min(all.height, Math.max(0, v)));
       return {
         width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.bottom - all.top : 0), foot: whole(at ? foot : top), floor: whole(at ? at.bottom - all.top : all.height),
-        words: lines,
+        words: lines, ...(at && { box: { left: Math.round(at.left - all.left), right: Math.round(at.right - all.left), top: Math.round(top) } }),
       };
     };
-    look.current = () => {
-      if (!colors) return;
+    /** Looks at everything once; returns when something will change by itself. */
+    const see = (time: number): number | null => {
+      if (!colors) return null;
       const k = known.current, now = page();
-      if (!now.width || !now.height) return;
+      if (!now.width || !now.height) return null;
       // While it leaves it stays where it was: the next page's bar and box have nothing to do with it.
       const seen = k.room || !left ? now : { ...left, width: now.width, height: now.height };
       if (k.room) left = now;
-      const facts = k.room ? k.facts[k.room] : { waiting: 0 };
-      const next: DustInput = { shape: k.room && (ROOMS[k.room].shape as Shape), facts, waiting: facts.waiting > 0, still: k.still, page: seen, colors };
-      const said = JSON.stringify([k.room, facts, k.still, seen, colors.key]);
-      if (said === told) return;
-      told = said;
-      dust.set(next);
+      const home = k.room && (ROOMS[k.room] as Room<unknown, Numbers>), waiting = !!k.room && k.facts[k.room].waiting > 0;
+      const drawn = home?.numbers(k.facts[k.room!], time, colors.day) ?? { numbers: {}, next: null };
+      const next: DustInput = { shape: home?.shape ?? null, facts: drawn.numbers, waiting, still: k.still, page: seen, colors };
+      const said = JSON.stringify([k.room, drawn.numbers, waiting, k.still, seen, colors.key]);
+      if (said !== told) { told = said; dust.set(next); }
+      return drawn.next;
     };
-    look.current();
+    // The one timer there is, for the moment something changes by itself: midnight, five o'clock, ten quiet minutes. None while the page is out of sight.
+    wake = createWake(see);
+    look.current = wake.again;
     // Scrolling moves the words. It doesn't bubble, so it is heard on the way down.
     main.addEventListener('scroll', again, { capture: true, passive: true });
     const theme = new MutationObserver(() => { const next = readDustColors(); if (next?.key === colors?.key) return; colors = next; again(); });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-rich', 'data-custom', 'data-oled', 'style'] });
-    return () => { look.current = null; dust.stop(); sizes?.disconnect(); theme.disconnect(); main.removeEventListener('scroll', again, { capture: true }); };
+    return () => { look.current = null; wake?.stop(); dust.stop(); sizes?.disconnect(); theme.disconnect(); main.removeEventListener('scroll', again, { capture: true }); };
   }, []);
   useEffect(() => { known.current = { room, facts, still }; look.current?.(); }, [room, facts, still]);
 

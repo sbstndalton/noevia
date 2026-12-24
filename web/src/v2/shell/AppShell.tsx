@@ -469,7 +469,7 @@ export function AppShell() {
             {/* One tray at a time: the Settings dialog has its own. */}
             {!settingsDialog && <Later fallback={null}><DownloadsTray /></Later>}
             {/* Behind all of it. It stays while he goes from page to page, so the dust can go and come. */}
-            <Later fallback={null}><DustLayer room={!activeApp && !settingsIsPage && pageSurface === 'chat' ? 'chat' : null} moving={themeState.appearance.movingBackground} /></Later>
+            <Later fallback={null}><DustLayer room={!activeApp && !settingsIsPage && (pageSurface === 'chat' || pageSurface === 'diary') ? pageSurface : null} moving={themeState.appearance.movingBackground} /></Later>
             {layout.preset === 'pro' && (
               <div
                 role="status"
