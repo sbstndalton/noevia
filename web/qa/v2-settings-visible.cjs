@@ -9,7 +9,7 @@ const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')); const PORT = Number(process.env.QA_PORT || 31893); const BASE = `http://127.0.0.1:${PORT}`; const SHOTS = process.env.QA_SHOTS || '';
 const PARTS = (process.env.QA_PART || 'measure controls').split(' ');
 let failed = 0; const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
-const THEMES = ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'];
+const THEMES = process.env.QA_THEMES?.split(' ') ?? ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'];
 const PAGES = [['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['code', '#/code'], ['settings', '#/settings/appearance']];
 const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanterns hung along the pier, one for each day.', 'Somebody had left a blue scarf on the bench.'];
 
@@ -24,7 +24,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
     const [p, q] = [await px(x), await px(y)]; if (p.length !== q.length) return 100; let n = 0; for (let k = 0; k < p.length; k += 4) if (Math.abs(p[k] - q[k]) + Math.abs(p[k + 1] - q[k + 1]) + Math.abs(p[k + 2] - q[k + 2]) > 9) n++; return Math.round(n / (p.length / 4) * 1000) / 10;
   }, [a.toString('base64'), b.toString('base64'), from, to]);
   const context = async (browser, phone, mode, store = {}) => {
-    const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, colorScheme: mode, reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+    const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, colorScheme: mode, reducedMotion: 'reduce', ...(phone ? { ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: true }), hasTouch: true } : {}) });
     await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
     await ctx.addInitScript((s) => { if (sessionStorage.getItem('qa-set')) return; sessionStorage.setItem('qa-set', '1'); for (const [k, v] of Object.entries(s)) localStorage.setItem(`noevia.v2.${k}`, JSON.stringify(v)); }, { theme: mode, ...store });
     return ctx;
@@ -45,7 +45,8 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
   try {
     for (let i = 0; i < 200; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
     for (const engine of (process.env.QA_ENGINES || 'chromium').split(' ')) {
-      const browser = engine === 'chromium' ? chromium : await pw[engine].launch();
+      // Another browser may come from a Playwright of its own (QA_OTHER_MODULE), with its own libraries (QA_OTHER_LIBS).
+      const browser = engine === 'chromium' ? chromium : await require(process.env.QA_OTHER_MODULE || process.env.PLAYWRIGHT_MODULE || 'playwright')[engine].launch(process.env.QA_OTHER_LIBS ? { env: { ...process.env, LD_LIBRARY_PATH: process.env.QA_OTHER_LIBS } } : {});
       if (PARTS.includes('measure')) for (const mode of (process.env.QA_MODES || 'dark light').split(' ')) for (const theme of THEMES) {
         const got = {}; const pic = {};
         for (const [name, look1] of [...(mode === 'dark' ? [['black', { trueBlack: true, glass: 'off' }]] : []), ['off', { trueBlack: false, glass: 'off' }], ['little', { trueBlack: false, glass: 'little' }], ['more', { trueBlack: false, glass: 'more' }]]) {
