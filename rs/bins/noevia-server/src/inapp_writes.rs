@@ -66,6 +66,7 @@ pub fn answer(
     arguments: &JValue,
     target: Option<&str>,
     write: bool,
+    no_diary: bool,
 ) -> Option<JValue> {
     if !enabled() || !write || !inapp::TOOLS.contains(&name) {
         return None;
@@ -133,6 +134,7 @@ pub fn answer(
                 &w.name,
                 &w.text,
                 &edit_of(&w),
+                no_diary,
             )?;
             Some(inapp::finish(&w.success, written.map(|_| ())))
         }

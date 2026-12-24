@@ -97,6 +97,7 @@ pub mod legacy_claim;
 pub mod lifecycle;
 pub mod lock;
 pub mod originals;
+pub mod origins;
 pub mod outbox;
 pub mod partial;
 pub mod project_documents;

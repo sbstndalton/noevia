@@ -657,13 +657,19 @@ pub async fn run(call: Call) -> Option<Ended> {
     };
     // noevia#4159: an MCP or Drive call in a Diary scope, or in a chat that has used the Diary, is core's, which refuses
     // the ones that send their request off this server.
-    if matches!(plan, Plan::Mcp { .. } | Plan::Drive { .. }) && diary_restricted(&call).await {
+    let asked = matches!(plan, Plan::Mcp { .. } | Plan::Drive { .. });
+    if asked && diary_restricted(&call).await {
         return None;
     }
     if plan == Plan::Core {
         return None;
     }
-    Some(run_planned(call, plan, mcp_ctx).await)
+    let run = run_planned(call, plan, mcp_ctx);
+    Some(if asked {
+        crate::text_write_op::NO_DIARY.scope((), run).await
+    } else {
+        run.await
+    })
 }
 
 async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {

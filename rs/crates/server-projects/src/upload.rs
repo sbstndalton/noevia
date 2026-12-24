@@ -411,6 +411,11 @@ pub(crate) fn prune_if_changed(dir: &Path, ctx: Ctx<'_>, id: &str) {
     }
 }
 
+/// The person's own file (crate::origins). One that couldn't be kept has no origin, which says less and never more.
+fn uploaded(dir: &Path, id: &str, name: &str) {
+    let _ = crate::origins::note(dir, id, name, "", crate::origins::Writer::Person, None);
+}
+
 /// `withSourceLock`'s end: the stored originals and images no source points at go (#1914).
 pub(crate) fn prune(dir: &Path, ctx: Ctx<'_>, project: &str) {
     let r = store::update(dir, ctx.switch, |projects| {
@@ -787,6 +792,7 @@ pub(crate) fn organized_locked(
             return r;
         }
         recorded = true;
+        uploaded(dir, id, &file_name);
         if !ingested.queued && extract_queue::pending(dir, id, &file_name).is_some() {
             let _ = extract_queue::clear(dir, id, &file_name);
         }
@@ -983,6 +989,7 @@ fn legacy_locked(
                 return chats::store_failure(&e);
             }
         }
+        uploaded(dir, id, raw_name);
         if !queued && extract_queue::pending(dir, id, raw_name).is_some() {
             let _ = extract_queue::clear(dir, id, raw_name);
         }
@@ -1208,6 +1215,7 @@ fn legacy_locked(
             discard_after(storage, replace, &name, &written);
             return r;
         }
+        uploaded(dir, id, &name);
         if !queued && extract_queue::pending(dir, id, &name).is_some() {
             let _ = extract_queue::clear(dir, id, &name);
         }

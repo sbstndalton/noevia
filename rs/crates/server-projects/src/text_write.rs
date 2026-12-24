@@ -89,6 +89,8 @@ pub struct Env<'a> {
     /// index.cjs PROJECT_ROOT_FOLDER.
     pub project_root: &'a str,
     pub lock_wait: Duration,
+    /// The chat that writes is known not to have touched the Diary (crate::origins).
+    pub no_diary: bool,
 }
 
 /// core storage-client.cjs `readBinaryFile`'s defaults for the read-back of an edit: 25 MiB in 30 s
@@ -538,6 +540,20 @@ fn locked(env: &Env<'_>, id: &str, name: &str, text: &str, edit: &Edit) -> Resul
     }
     if file.get("document").truthy() {
         document_ingest::mark_indexing(&mut file);
+    }
+    // Before the list has it, so that no file a tool wrote is ever taken for one of the person's.
+    let was = current.as_ref().map(|(_, f)| {
+        let text = workspace_view::source_text(&dir, id, f).unwrap_or_default();
+        (f, text)
+    });
+    let writer = crate::origins::Writer::Tool {
+        clean: env.no_diary,
+        adds: is_edit,
+    };
+    let was = was.as_ref().map(|(f, t)| (*f, t.as_str()));
+    if crate::origins::note(&dir, id, &file_name, text, writer, was).is_err() {
+        discard();
+        return Err("the project could not be saved; the project list was not changed".to_owned());
     }
     // The job is written before the record that says "queued" (as an upload does).
     let earlier = if ingested.queued {
@@ -1027,6 +1043,7 @@ mod tests {
                 limits: &Limits::from_env(),
                 project_root: root_folder,
                 lock_wait: Duration::from_secs(5),
+                no_diary: false,
             };
             let got = write_text(
                 &env,
@@ -1237,6 +1254,7 @@ mod tests {
             limits: &Limits::from_env(),
             project_root: doc.get("root").as_str().unwrap(),
             lock_wait: Duration::from_secs(5),
+            no_diary: false,
         };
         let create = Edit {
             expect_name: JValue::Undefined,
@@ -1338,6 +1356,7 @@ mod tests {
             limits: &Limits::from_env(),
             project_root: "noevia projects",
             lock_wait: Duration::from_secs(5),
+            no_diary: false,
         };
         let file = write_text(
             &env,
@@ -1379,6 +1398,7 @@ mod tests {
             limits: &Limits::from_env(),
             project_root: "noevia projects",
             lock_wait: Duration::from_secs(5),
+            no_diary: false,
         };
         assert_eq!(
             write_text(&env, "qa-p", "new.md", "QA", &Edit::default()),
