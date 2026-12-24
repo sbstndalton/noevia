@@ -929,7 +929,7 @@ impl Backend for AppBackend {
             target.map(str::to_string),
         );
         // Read here: the blocking pool's thread is outside the call's task.
-        let no_diary = crate::text_write_op::no_diary();
+        let no_diary = crate::tool_runner::no_diary();
         match crate::egress::spawn_blocking_in_context(move || {
             crate::inapp_writes::answer(
                 &app,
