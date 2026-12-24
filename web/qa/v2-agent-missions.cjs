@@ -5,8 +5,8 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
@@ -16,10 +16,9 @@ const SIZES = { desktop: { viewport: { width: 1440, height: 900 } }, phone: { vi
 
 let failed = 0;
 const check = (ok, msg) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${msg}`); };
-const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 
 async function startStub(extra) {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', ...extra }, stdio: 'ignore' });
   for (let i = 0; i < 100; i++) {

@@ -6,12 +6,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
 const SHOTS = path.resolve(process.env.QA_SHOTS || path.join(ROOT, 'qa-shots-4128'));
-const PORT = Number(process.env.QA_PORT || 31928);
+const PORT = takePort();
 
 const VIEWPORTS = [
   { name: '1280x720', width: 1280, height: 720, touch: false, mobile: false },
