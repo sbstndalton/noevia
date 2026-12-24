@@ -17,7 +17,6 @@
 //! | `shortening` | older messages are being summed up |
 //!
 //! Never a title, a text, a tool's name or another chat. Off unless `NOEVIA_LIVE_STATUS=1`.
-use chat_turn::js;
 use js_json::JValue;
 use serde_json::{json, Value};
 
@@ -149,6 +148,7 @@ impl Live {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use chat_turn::js;
 
     fn ev(pairs: &[(&'static str, JValue)]) -> JValue {
         js::obj(pairs.iter().cloned().collect::<Vec<_>>())
