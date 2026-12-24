@@ -88,7 +88,7 @@ export function ModelMenu({ label, name, tag, level, title, hint, short = false,
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverAnchor virtualRef={anchorRef} />
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent side={preferredSide} align="end" sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className={cn('model-picker-pop', short && 'is-short')}>
+      <PopoverContent side={preferredSide} align={short ? 'start' : 'end'} sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className={cn('model-picker-pop', short && 'is-short')}>
         {list}
       </PopoverContent>
     </Popover>

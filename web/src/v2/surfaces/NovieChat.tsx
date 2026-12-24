@@ -25,7 +25,7 @@ import '../i18n/novie';
 import './novie-chat.css';
 
 const WHY = {
-  bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
+  bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_offered: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', full: 'novie.why.full', unfinished: 'novie.why.filesAgain', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled',
 } as const satisfies Record<Code, string>;
@@ -427,7 +427,7 @@ function Choices({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const note = <p role="status" className="nt-think-note" data-refused={chooseWhy ? '' : undefined}>{chooseWhy ? t('novie.think.refused') : holds}</p>;
   const words = { model: t('chat.model.title'), options: t('chat.model.options'), thinking: t('novie.think.thinking'), close: t('common.close') };
   return (
-    <ModelMenu short label={[t('novie.think.title'), model, now.name].filter(Boolean).join(', ')} name={model} level={now.name} title={t('novie.think.title')} hint={holds}>
+    <ModelMenu short className="max-w-56" label={[t('novie.think.title'), model, now.name].filter(Boolean).join(', ')} name={model} level={now.name} title={t('novie.think.title')} hint={holds}>
       {(isMobile, done) => <OfferedModel isMobile={isMobile} onDone={done} words={words} model={model} steps={steps} now={now.id} busy={choosing !== null} note={note} onStep={(id) => tab.choose('thinking', id)} />}
     </ModelMenu>
   );

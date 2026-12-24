@@ -131,7 +131,9 @@ async function film(browser, name) {
   const dir = path.join(OUT, `film-${name}`); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
   const button = name === 'chat' ? 'button[aria-label^="Model "]' : word;
   try {
-    if (name === 'chat') { await page.goto(`${base}/ui-v2.html#/chat`); await page.reload(); }
+    if (name === 'chat') {
+      await page.route('**/api/features*', async (r) => { const res = await r.fetch(); const b = await res.json(); b.flags = { ...b.flags, perChatModel: true }; await r.fulfill({ response: res, json: b }); });
+      await page.goto(`${base}/ui-v2.html#/chat`); await page.reload(); }
     await page.locator(button).first().waitFor({ timeout: 15000 }); await page.waitForTimeout(500);
     if (name !== 'chat') await page.locator('[data-novie-box]').fill('And the basil?');
     await page.evaluate(() => { const f = document.createElement('i'); f.id = 'finger'; f.style.cssText = 'position:fixed;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;background:#fff;opacity:0;pointer-events:none;z-index:99999;transition:opacity .15s'; document.documentElement.append(f);

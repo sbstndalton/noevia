@@ -29,8 +29,9 @@ export function StepSlider({ title, steps, now, most, busy: held = false, disabl
   /** Chosen with the keyboard and not told yet: told when the menu closes before the short wait is over. */
   const owed = useRef<(() => void) | null>(null);
   useEffect(() => () => { window.clearTimeout(later.current); owed.current?.(); owed.current = null; }, []);
-  const stands = want ?? at;
-  const p = drag ?? stands / last;
+  // The list can get shorter while a choice is on its way.
+  const stands = Math.min(last, want ?? at);
+  const p = drag ?? stands / Math.max(1, last);
   const nearest = (v: number) => Math.min(end, Math.round(v * last));
   const choose = (i: number) => {
     if (i === at) { setWant(null); onOver?.(null); return; }
