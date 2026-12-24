@@ -203,7 +203,7 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
     try {
       for (const [name, more, off] of [['reduce motion', { reducedMotion: 'reduce' }, false], ['switch off', {}, true]]) {
         const { ctx, page, to } = await open(on, phone, 'dark', more);
-        await page.goto(`${on.base}/ui-v2.html#/settings/appearance`);
+        await page.goto(`${on.base}/ui-v2.html#/settings/general`);
         if (off) {
           const s = page.getByTestId('settings-moving-background');
           await s.waitFor({ timeout: 15_000 });

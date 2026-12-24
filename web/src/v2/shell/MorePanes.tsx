@@ -47,7 +47,7 @@ export function GeneralPane({ appearance, setAppearance }: { appearance: Appeara
   const { act, line } = useAct();
   return (
     <div data-general-pane="" className="flex flex-col gap-6">
-      <Restore onRestore={() => { setAppearance({ ...appearance, reduceMotion: false }); void act(() => savePreferences({ locale: 'system', notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter' }), t('settings.restored')); }} />
+      <Restore onRestore={() => { setAppearance({ ...appearance, reduceMotion: false, movingBackground: true }); void act(() => savePreferences({ locale: 'system', notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter' }), t('settings.restored')); }} />
       {line && <p role="status" className="text-sm text-fg-muted">{line}</p>}
       <LanguageSection act={act} />
       <PreferencesSection act={act} part="notify" />
@@ -55,6 +55,9 @@ export function GeneralPane({ appearance, setAppearance }: { appearance: Appeara
       <Section title={t('settings.chat.a11yTitle')}>
         <Row label={t('settings.motion.title')} hint={t('settings.motion.hint')} isDefault={!appearance.reduceMotion} onReset={() => setAppearance({ ...appearance, reduceMotion: false })}>
           <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => setAppearance({ ...appearance, reduceMotion: v })} />
+        </Row>
+        <Row label={t('settings.dust.title')} hint={t('settings.dust.hint')} isDefault={appearance.movingBackground} onReset={() => setAppearance({ ...appearance, movingBackground: true })}>
+          <Switch data-testid="settings-moving-background" aria-label={t('settings.dust.title')} checked={appearance.movingBackground} onCheckedChange={(v) => setAppearance({ ...appearance, movingBackground: v })} />
         </Row>
       </Section>
     </div>
