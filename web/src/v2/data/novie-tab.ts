@@ -206,6 +206,8 @@ export class NovieTab {
   private skew = 0;
   private readonly answered = new Set<string>();
   private stopping: Promise<boolean> | null = null;
+  /** What was taken back last, as it stands in the box. */
+  private cameBack = '';
   /** Her door itself said "not unlocked", and no question of hers waits. */
   private onlyLocked = false;
 
@@ -255,7 +257,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; for (const t of this.going()) t.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.tell(); }
+  close(): void { this.closed = true; for (const t of this.going()) t.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.cameBack = ''; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -775,7 +777,12 @@ export class NovieTab {
   }
   private dropTo(talk: Talk, box: boolean): void {
     this.talks = this.talks.filter((t) => t !== talk);
-    if (box) this.set({ draft: joined([talk.text, this.state.draft]) }); // sent again it is a new message: her door remembers the number of this one
+    if (box) {
+      // Several that come back one after the other keep the order in which he wrote them.
+      const { draft } = this.state, before = this.cameBack && draft.startsWith(this.cameBack) ? this.cameBack : '';
+      this.cameBack = joined([before, talk.text]);
+      this.set({ draft: joined([this.cameBack, draft.slice(before.length).replace(/^\n+/, '')]) });
+    } // sent again it is a new message: her door remembers the number of this one
     this.tellWaiting();
   }
 

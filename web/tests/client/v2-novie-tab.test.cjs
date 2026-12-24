@@ -531,7 +531,7 @@ test('"Stop everything" in the menu: only an empty list means that all has stopp
     const none = await press([]);
     assert.match(none.text, /^Nothing of hers runs any more\./);
     for (const n of [2, 3]) { await d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); }); }
-    assert.deepEqual([waits(tab), tab.snapshot().draft], [[], 'Three\n\nTwo']);
+    assert.deepEqual([waits(tab), tab.snapshot().draft], [[], 'Two\n\nThree'], 'in the order he wrote them');
     await d.act(async () => { tab.close(); });
     assert.notEqual(stop.names.stop, 'Stop everything', 'and not offered where nobody knows of a door that can');
   });
