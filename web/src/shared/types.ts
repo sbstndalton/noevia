@@ -80,6 +80,8 @@ export interface Message {
   /** How long the model thought before its answer began, measured on this client. */
   reasoningMs?: number;
   toolCalls?: ToolCallView[];
+  /** What this reply did, in order and with times, as its stream showed it (the live line). This session only, never saved. */
+  steps?: import('../v2/lib/live-steps').StepMark[];
   error?: boolean;
   /** #1547: the failure sentence for a reply that failed. Set beside `content`, which then holds only the
    *  text that had streamed in before the failure (shown as incomplete); absent on older error replies,

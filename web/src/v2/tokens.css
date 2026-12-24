@@ -2040,6 +2040,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   animation: nv-msg-in var(--dur-md) var(--ease-emphasized) backwards;
 }
 
+/* The live line (components/LiveSteps.tsx): one list with two heights. Folded, its window is one row high and stands at the current step
+   (--at rows down); opened, it is as high as the list. The movements are played by the component, and not at all under "Reduce motion". */
+.nv-steps { --step-row: 1.75rem; position: relative; }
+.nv-steps-window { overflow: hidden; }
+.nv-steps[data-open="false"] > .nv-steps-window { height: var(--step-row); }
+.nv-steps[data-open="false"] > .nv-steps-window > ol { translate: 0 calc(var(--at, 0) * -1 * var(--step-row)); }
+.nv-steps[data-open="false"] [data-step-inside] { display: none; }
+.nv-step-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; height: var(--step-row); min-width: 0; text-align: start; }
+
 .nv-route-in {
   animation: nv-route-in var(--dur-sm) var(--ease-standard) backwards;
 }

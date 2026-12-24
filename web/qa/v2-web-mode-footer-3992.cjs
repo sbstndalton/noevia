@@ -127,7 +127,9 @@ async function runOne(browser, { tag, opts }) {
     await p.locator('textarea[aria-label="Message"]').fill(`QA web343 ${tag}`);
     await tap(p.locator('button[aria-label="Send"]:not([disabled])'));
     await p.locator('[data-role="assistant"]', { hasText: 'Web search is off' }).last().waitFor({ state: 'visible', timeout: 15000 });
-    const card = p.locator('ul[aria-label="Tools used"] li', { hasText: 'Web search' }).last();
+    await tap(p.locator('[data-live-steps="over"] [data-steps-toggle]').last());
+    await p.waitForTimeout(600);
+    const card = p.locator('[data-steps-list] li[data-step-call="tavily_search"]').last();
     await card.waitFor({ state: 'visible', timeout: 10000 });
     const cardBtn = card.locator('button').first();
     await cardBtn.scrollIntoViewIfNeeded();
