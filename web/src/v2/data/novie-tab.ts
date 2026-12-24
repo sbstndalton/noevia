@@ -16,6 +16,9 @@
 //
 // Or he tells her something in the middle of an answer (`told`): she reads it after the step she is at, and nothing is broken off. Whatever becomes of it, its
 // words are somewhere he sees them: in the talk, among what waits, or in the box again.
+//
+// Her small notes about her work are not her answer. Her door marks them, and only the mark counts, never the words: they come out of the answer again and
+// stand folded under it. A note without an answer behind it is a line with `notes` and no text (a stopped answer, or a hint of his in between).
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { dropHint, keepHint, keptHints } from '../../shared/novie-hints';
@@ -62,10 +65,10 @@ export type Outcome = 'once' | 'deny' | 'expired' | 'stopped';
 
 export interface Card { run: string; request: string; generation: number; command: string; reason: string; choices: ('once' | 'deny')[]; expires: string }
 export type Line =
-  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
+  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean; /** What she noted about her work on the way to this. */ notes?: string[] }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
-export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
+export interface Live { run: string | null; text: string; aside: string; /** Her notes about her work so far, in their order. */ notes: string[]; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
 
 /** A message of his that she hasn't begun on. `run` is there once she has it; from then on it can be taken back. */
 export interface Waiting { id: string; text: string; run: string | null; taking: boolean; /** Her door gave only its beginning, so it can't come back into the box whole. */ cut: boolean }
@@ -159,7 +162,7 @@ interface Talk {
 }
 
 /** One hint of his and the line on which it is said what became of it. */
-interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number; used?: boolean; next?: boolean; /** From what this device kept: another tab of his may be sending it this very moment. */ kept?: boolean }
+interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number; used?: boolean; next?: boolean; /** How many notes she had written when she read it. */ after?: number; /** From what this device kept: another tab of his may be sending it this very moment. */ kept?: boolean }
 
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
@@ -167,7 +170,7 @@ const START: NovieState = {
   at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
-const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
+const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', notes: [], tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
 
 /** The events of a stream as the ordinary chat's are framed: `data: {...}` and an empty line. */
 export function* framesOf(buffer: { text: string }): Generator<Record<string, unknown>> {
@@ -332,16 +335,17 @@ export class NovieTab {
       const mood = status.novie ?? 'awake', wakes = status.wakes ?? null;
       const before = this.state.lines;
       this.sort(runs);
-      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.marked(this.withMine(this.withOwed(page.messages.map(said), !!page.older, mood !== 'away'))), older: page.older } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.marked(this.withMine(this.withOwed(folded(page.messages.map(said)), !!page.older, mood !== 'away'))), older: page.older } : {}) });
       if (page) { this.gap = false; this.settle(before, !!run); this.sortHints(status, page.messages.map(said)); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
       const same = live?.run === run ? live : null;
       const began = status.waiting ? !status.waiting.some((w) => w.run === run) : same?.began || same?.asleepUntil ? same.began : null;
-      this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, tool: null, asleepUntil: mood === 'asleep' ? wakes : null } : null });
+      const notes = run && page ? this.notesSoFar(same?.notes ?? []) : same?.notes ?? [];
+      this.set({ live: run ? { ...(same ?? newLive({ run })), notes, began, attached: !!now?.stream, lost: false, tool: null, asleepUntil: mood === 'asleep' ? wakes : null } : null });
       // Her last words can take a moment to reach the history.
-      const missing = followed && this.state.lines.at(-1)?.kind === 'said' && (this.state.lines.at(-1) as Said).who === 'him' && !(this.state.lines.at(-1) as Said).next;
+      const missing = followed && this.state.lines.at(-1)?.kind === 'said' && ((this.state.lines.at(-1) as Said).who === 'him' || onlyNotes(this.state.lines.at(-1)!)) && !(this.state.lines.at(-1) as Said).next;
       if (missing) this.gap = true;
       if (now?.stream || now?.over) { await this.catchUp(now); return; }
       if (!run && await this.next()) return;
@@ -404,6 +408,19 @@ export class NovieTab {
     return !now || (last && isIt(last, now)) ? lines : [...lines, now.line];
   }
 
+  /** Found again in the middle of an answer: her notes since his message are what she is doing, not something said already. `heard` can be ahead of the history. */
+  private notesSoFar(heard: string[]): string[] {
+    const { lines } = this.state, hints = [...this.told, ...this.had];
+    let there = 0;
+    for (const l of [...lines].reverse()) {
+      if (l.kind !== 'said') continue;
+      if (l.who === 'him' && !hints.some((h) => isIt(l, h))) break;
+      there += l.notes?.length ?? 0;
+    }
+    const last = lines.at(-1), running = last && onlyNotes(last) ? last.notes ?? [] : [];
+    if (running.length) this.set({ lines: lines.slice(0, -1) });
+    return [...running, ...heard.slice(there)];
+  }
   private marked(lines: Line[]): Line[] {
     return lines.map((l) => (l.kind === 'said' && !l.next && this.had.some((h) => h.next && isIt(l, h)) ? { ...l, next: true } : l));
   }
@@ -431,11 +448,11 @@ export class NovieTab {
         if (after !== 0 || !more) lines.splice(after === -1 ? lines.length : after, 0, o.mine, o.line);
         return true;
       }
-      const mine = history[at]!, next = history[at + 1];
+      const mine = history[at]!, next = history[at + 1], notes = !!next && onlyNotes(next);
       found.add(mine.id);
-      const half = !!o.line.text && next?.who === 'novie' && next.text.trim() === o.line.text.trim();
+      const half = notes || (!!o.line.text && next?.who === 'novie' && next.text.trim() === o.line.text.trim());
       if ((next?.who === 'novie' && !half) || (o.kept && allAnswered(history, at))) return false;
-      lines.splice(lines.indexOf(mine) + 1, half ? 1 : 0, o.line);
+      lines.splice(lines.indexOf(mine) + 1, half ? 1 : 0, next?.notes && half ? { ...o.line, notes: next.notes } : o.line);
       return true;
     });
     return lines;
@@ -478,7 +495,7 @@ export class NovieTab {
     this.set({ loadingOlder: true });
     try {
       const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`);
-      if (this.state.older === older) this.set({ lines: [...page.messages.map(said), ...this.state.lines], older: page.older });
+      if (this.state.older === older) this.set({ lines: folded([...page.messages.map(said), ...this.state.lines]), older: page.older });
     } catch (e) {
       const { code, retryAfter } = codeOf(e);
       if (code === 'locked') this.lock();
@@ -586,7 +603,7 @@ export class NovieTab {
         if (this.kept?.id === id) this.kept = null;
         if (late) { this.lineSays(late, e); return; }
         if (e.event === 'added') { hint.how = e.at === 'step' ? 'step' : 'thought'; this.tellHints(); }
-        if (e.event === 'read') { dropHint(this.userId, id); hint.how = 'read'; this.tellHints(); this.place(hint); }
+        if (e.event === 'read') { dropHint(this.userId, id); hint.how = 'read'; hint.after = this.state.live?.notes.length; this.tellHints(); this.place(hint); }
         if (e.event === 'queued') late = this.tooLate(hint, String(e.run));
       });
       if (!ended) throw new Refused('lost');
@@ -913,22 +930,36 @@ export class NovieTab {
       case 'accepted': this.set({ mood: 'answering', live: { ...live, run: String(e.run) } }); return;
       case 'asleep': this.set({ mood: 'asleep', wakes: String(e.until), live: { ...live, asleepUntil: String(e.until) } }); return;
       case 'text': this.set({ mood: 'answering', live: { ...live, began: true, text: live.text + String(e.add), tool: null, asleepUntil: null } }); return;
-      case 'aside': this.set({ mood: 'answering', live: { ...live, began: true, aside: String(e.text), asleepUntil: null } }); return;
+      case 'aside': if (e.was_text === true) {
+        const note = String(e.text);
+        this.set({ mood: 'answering', live: { ...live, began: true, text: without(live.text, note), aside: '', notes: [...live.notes, note], asleepUntil: null } });
+        return;
+      } this.set({ mood: 'answering', live: { ...live, began: true, aside: String(e.text), asleepUntil: null } }); return;
       case 'tool': this.set({ mood: 'answering', live: { ...live, began: true, tool: e.state === 'started' ? String(e.name) : null, asleepUntil: null } }); return;
       case 'approval': this.set({ live: { ...live, began: true } }); this.show(e as unknown as Card); return;
       case 'approval_over': if (this.state.card?.request === e.request) this.decided(String(e.request), e.result as Outcome); return; // only of the one he sees
       case 'reply': {
-        const line = replyOf(e, this.deps.now());
+        const line = replyOf(e, this.deps.now()), { notes } = live;
         const mine = [...this.state.lines].reverse().find((l): l is Said => l.kind === 'said' && l.who === 'him');
         if (mine) this.owe(mine, line);
         const read = this.told.filter((h) => h.how === 'read' && h.run === String(e.run));
         for (const h of read) h.next = line.result === 'stopped' && !h.used;
         this.had.push(...read);
+        // His hints stand where she read them, between her notes, as they do in the history.
+        const before: Said[] = [];
+        let from = 0;
+        for (const h of read.filter((x) => !x.next)) {
+          const to = Math.max(from, h.after ?? 0);
+          if (to > from) before.push({ ...line, id: `notes-${String(e.run)}-${from}`, text: '', cut: false, pictures: 0, result: undefined, why: undefined, notes: notes.slice(from, to) });
+          before.push(h.line);
+          from = to;
+        }
+        if (notes.length > from) line.notes = notes.slice(from);
         if (read.length) { this.told = this.told.filter((h) => !read.includes(h)); this.tellHints(); }
         // The history can have been quicker.
         const last = this.state.lines.at(-1);
         const seen = last?.kind === 'said' && last.who === 'novie' && !last.result && last.text.trim() === line.text.trim() ? this.state.lines.slice(0, -1) : this.state.lines;
-        this.set({ mood: line.why === 'kept' || line.why === 'away' ? 'away' : 'awake', live: null, card: null, lines: this.marked([...seen, ...read.filter((h) => !h.next).map((h) => h.line), line, ...read.filter((h) => h.next).map((h) => h.line)]) });
+        this.set({ mood: line.why === 'kept' || line.why === 'away' ? 'away' : 'awake', live: null, card: null, lines: this.marked([...seen, ...before, line, ...read.filter((h) => h.next).map((h) => h.line)]) });
         return;
       }
       default: // `alive`, or something newer than this page
@@ -1005,13 +1036,13 @@ export class NovieTab {
 interface Status { unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean }[] | null }
-interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number }[]; older: string | null }
+interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; note?: boolean }[]; older: string | null }
 /** Several messages of his in a row and then at least as many answers: she has read them all before the first answer was written down. */
 function allAnswered(history: Said[], at: number): boolean {
   let from = at, to = at, hers = 0;
   while (history[from - 1]?.who === 'him') from -= 1;
   while (history[to + 1]?.who === 'him') to += 1;
-  while (history[to + 1 + hers]?.who === 'novie') hers += 1;
+  for (let i = to + 1; history[i]?.who === 'novie'; i += 1) if (!onlyNotes(history[i]!)) hers += 1;
   return hers >= to - from + 1;
 }
 const FAILED = new Set<unknown>(['kept', 'away', 'model', 'too_long', 'door']);
@@ -1032,7 +1063,24 @@ function replyOf(e: Record<string, unknown>, now: number): Said {
 const isIt = (l: Line, mine: { id: string; text: string; since: number }): boolean =>
   l.id === mine.id || (l.kind === 'said' && l.who === 'him' && l.text.trim() === mine.text.trim() && Date.parse(l.at) > mine.since - 60_000);
 const joined = (words: string[]): string => words.filter((w) => w.trim()).join('\n\n');
-const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures });
+const said = (m: HistoryPage['messages'][number]): Said => {
+  const line: Said = { kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures };
+  return m.note === true && m.who === 'novie' ? { ...line, text: '', cut: false, notes: [m.cut ? `${m.text}\u2026` : m.text] } : line;
+};
+/** Notes of hers and no answer with them. */
+const onlyNotes = (l: Line): l is Said => l.kind === 'said' && l.who === 'novie' && !!l.notes && !l.text && !l.pictures && !l.result;
+/** Notes go to what she says next. Not past a message of his: it may be another answer that they belong to. */
+const folded = <L extends Line>(lines: L[]): L[] => lines.reduce<L[]>((all, l) => {
+  const before = all.at(-1);
+  if (before && onlyNotes(before) && (l as Line).kind === 'said' && (l as Said).who === 'novie') all[all.length - 1] = { ...l, notes: [...before.notes!, ...((l as Said).notes ?? [])] };
+  else all.push(l);
+  return all;
+}, []);
+/** What she has said without the note at its end. Is the end something else, everything stays. */
+const without = (text: string, note: string): string => {
+  const end = text.trimEnd(), words = note.trim();
+  return words && end.endsWith(words) ? end.slice(0, end.length - words.length) : text;
+};
 
 let current: NovieTab | null = null;
 let looking: ReturnType<typeof setInterval> | null = null;

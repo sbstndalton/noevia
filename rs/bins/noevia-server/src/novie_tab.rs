@@ -612,9 +612,14 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 text,
                 cut,
                 pictures,
-            } if end.is_none() => messages.push(
-                json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures}),
-            ),
+                note,
+            } if end.is_none() => {
+                let mut row = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures});
+                if let (Some(true), Some(o)) = (note, row.as_object_mut()) {
+                    o.insert("note".into(), json!(true));
+                }
+                messages.push(row);
+            }
             Event::Page { older } if end.is_none() => end = Some(older),
             _ => return Err(Refusal::Odd),
         }

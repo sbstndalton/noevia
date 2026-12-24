@@ -340,6 +340,28 @@ async function walk(browser, size, scheme) {
     await door(base, { gone: false });
     await page.locator('[data-novie-retry]').click();
     await answered(18);
+    // Her notes about her work: one line while she works, folded under the answer, and the same after a reload.
+    await door(base, { older: null });
+    await say('#notes please');
+    await page.locator('[data-novie-now]').waitFor({ timeout: 8000 });
+    await fits('a note');
+    await shot('27-note');
+    await page.locator('[data-novie-live] [data-novie-notes="2"]').waitFor({ timeout: 8000 });
+    check(await page.locator('[data-novie-live] .nt-doing').count() === 0 || await page.locator('[data-novie-live] [data-novie-now]').count() === 0, `${at}: her newest note is the only line of what she is doing`);
+    await page.locator('[data-novie-said] [data-novie-notes="3"]').waitFor({ timeout: 15000 });
+    const answer = page.locator('[data-novie-said]').last();
+    const live = await answer.innerText();
+    check(/All good here\./.test(live) && /Novie\u2019s notes, 3$/.test(live.trim()) && !/two old lists/.test(live), `${at}: the answer stands alone, her notes are folded under it`, live);
+    const notes = answer.locator('[data-novie-notes] > button');
+    if (size.phone || size.touch) await notes.tap(); else await notes.click();
+    check(await answer.locator('li').count() === 3 && /two old lists/.test(await answer.locator('li').nth(1).innerText()), `${at}: opened they stand in their order`);
+    if (size.phone) check((await notes.boundingBox()).height >= 44, `${at}: her notes open with a finger`);
+    await fits('notes, opened');
+    await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await shot('28-notes');
+    await page.reload();
+    await page.locator('[data-novie-said] [data-novie-notes="3"]').waitFor({ timeout: 15000 });
+    check(await page.locator('[data-novie-said]').last().innerText() === live, `${at}: after a reload it looks the same`);
     await door(base, { approvalMs: 2500 });
     await say('#command and I do nothing');
     await page.getByText('The 5 minutes are over. Nothing ran.').waitFor({ timeout: 9000 });

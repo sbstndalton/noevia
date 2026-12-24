@@ -1,7 +1,7 @@
 // Noevia's start page where it is Novie's (`#/agents`): the talk with her, and nothing before it. Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, KeyRound, Square } from 'lucide-react';
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, KeyRound, Square } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
@@ -180,7 +180,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
             <article aria-label="Novie" className="nt-her" data-novie-live="" aria-busy="true">
               {live.aside && <p className="nt-aside">{live.aside}</p>}
               {live.text && <div dir="auto" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
-              <Doing state={state} />
+              {live.notes.length > 0 && <Notes notes={live.notes} now={tellsWhat(state)} />}
+              {!tellsWhat(state) && <Doing state={state} />}
             </article>
           )}
           {told.map((h) => (
@@ -209,6 +210,26 @@ function Hello({ name }: { name: string }) {
       <h2 className="font-display font-display-greeting nt-hello">{name ? t('novie.hello.title', { name }) : t('novie.hello.titleNoName')}</h2>
       <p className="text-prose text-fg">{t('novie.hello.body')}</p>
     </article>
+  );
+}
+
+/** Her newest note is what she is doing, unless she writes, or something else is to be said first. */
+const tellsWhat = ({ live, card }: NovieState): boolean => !!live?.notes.length && live.attached && !live.text && !live.aside && !live.lost && !live.stopping && !live.asleepUntil && !card;
+
+/** Her small notes about her work: one line, and opened all of them in their order. `now`: the line is the newest one. */
+function Notes({ notes, now = false }: { notes: string[]; now?: boolean }) {
+  const t = useT();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="nt-notes" data-novie-notes={notes.length}>
+      <button type="button" aria-expanded={open} aria-controls={open ? id : undefined} data-novie-now={now ? '' : undefined} onClick={() => setOpen(!open)}>
+        {now && <i aria-hidden />}
+        <span dir="auto">{now ? notes.at(-1) : t('novie.notes', { n: String(notes.length) })}</span>
+        <ChevronDown aria-hidden className="size-4" />
+      </button>
+      {open && <ol id={id}>{notes.map((note, i) => <li key={i} dir="auto" className="break-words"><MarkdownPreview text={note} autolink /></li>)}</ol>}
+    </div>
   );
 }
 
@@ -286,8 +307,9 @@ const Said = memo(function Said({ line, when, next }: { line: Line; when: string
       {line.who === 'him'
         ? <div dir="auto" data-novie-him="" className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
         : (
-          <article aria-label="Novie" className="nt-her" data-novie-said={line.result ?? 'completed'}>
+          <article aria-label="Novie" className="nt-her" data-novie-said={line.text || line.result || !line.notes ? line.result ?? 'completed' : undefined}>
             {line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>}
+            {line.notes && <Notes notes={line.notes} />}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
             {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>

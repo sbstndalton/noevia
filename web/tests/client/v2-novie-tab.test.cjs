@@ -723,6 +723,177 @@ test('told, then a reload, a lock, or two presses: nothing is lost and nothing g
   });
 });
 
+const note = (id, text, more = {}) => ({ ...line(id, 'novie', text), note: true, ...more });
+const aside = (text) => [{ event: 'text', add: `${text}\n\n` }, { event: 'aside', text, was_text: true }];
+/** The talk with her notes: "novie Found it. [a | b]". */
+const noted = (tab) => tab.snapshot().lines.map((l) => `${l.who} ${l.text}${l.notes ? ` [${l.notes.join(' | ')}]` : ''}`.replace('  ', ' '));
+
+test('her notes about her work come out of the answer by the mark alone, and only from the very end of it', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    const live = (tab) => { const { text, notes, aside: other } = tab.snapshot().live; return [text, notes, other]; };
+    let { m, tab } = await busy(NovieTab);
+    m.on(1).say({ event: 'text', add: 'Let me look.\n\n' }); await tick();
+    assert.deepEqual(live(tab), ['Hm. Let me look.\n\n', [], '']);
+    m.on(1).say({ event: 'aside', text: 'Let me look.', was_text: true }); await tick();
+    assert.deepEqual(live(tab), ['Hm. ', ['Let me look.'], ''], 'exactly these words, and what stood before stays');
+    // The same words once more are her answer as long as nothing marks them.
+    m.on(1).say({ event: 'text', add: 'Let me look.' }); await tick();
+    assert.deepEqual(live(tab), ['Hm. Let me look.', ['Let me look.'], '']);
+    // Not at the end: nothing is cut out of the middle.
+    m.on(1).say({ event: 'text', add: ' And there.' }, { event: 'aside', text: 'Let me look.', was_text: true }); await tick();
+    assert.deepEqual(live(tab), ['Hm. Let me look. And there.', ['Let me look.', 'Let me look.'], '']);
+    // Other marks are none.
+    for (const was_text of [undefined, false, 'true', 1]) {
+      m.on(1).say({ event: 'aside', text: 'And there.', was_text }); await tick();
+      assert.deepEqual(live(tab), ['Hm. Let me look. And there.', ['Let me look.', 'Let me look.'], 'And there.'], String(was_text));
+    }
+    await whole(m.on(1), 'r_1', 'Found it.');
+    assert.deepEqual(noted(tab), ['him One', 'novie Found it. [Let me look. | Let me look.]']);
+    tab.close();
+
+    // A door that marks nothing: as it was.
+    ({ m, tab } = await busy(NovieTab));
+    m.on(1).say({ event: 'text', add: 'Let me look.\n\n' }, { event: 'aside', text: 'Let me look.' }); await tick();
+    assert.deepEqual(live(tab), ['Hm. Let me look.\n\n', [], 'Let me look.']);
+    await whole(m.on(1), 'r_1', 'Hm. Let me look.\n\nFound it.');
+    assert.deepEqual(noted(tab), ['him One', 'novie Hm. Let me look.\n\nFound it.']);
+    m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'novie', 'Let me look.'), line('m_3', 'novie', 'Found it.')];
+    await tab.open(); await tick();
+    assert.deepEqual(noted(tab), ['him One', 'novie Let me look.', 'novie Found it.'], 'and nothing is guessed from the words');
+    tab.close();
+  });
+});
+
+test('after a reload her notes stand where they stood: under the answer, before a hint of his, alone after a Stop, over the edge of a page', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    const again = async (m) => { const tab = new NovieTab('u1', m.deps); await tab.open(); await tick(20); const seen = noted(tab); tab.close(); return seen; };
+    const end = (m, result, text) => { m.on(1).say({ event: 'reply', run: 'r_1', result, code: null, text, cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); };
+
+    let { m, tab } = await busy(NovieTab);
+    m.on(1).say(...aside('First.'), ...aside('Second.')); end(m, 'completed', 'Found it.'); await tick(20);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.'), note('m_3', 'Second.'), line('m_4', 'novie', 'Found it.')];
+    assert.deepEqual([noted(tab), await again(m)], [['him One', 'novie Found it. [First. | Second.]'], ['him One', 'novie Found it. [First. | Second.]']]);
+    tab.close();
+
+    // A hint in between.
+    ({ m, tab } = await busy(NovieTab));
+    tab.type('Look left'); void tab.tellNow(); await tick();
+    m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); m.on(1).say(...aside('First.')); await tick();
+    m.on(2).say({ event: 'read' }, { event: 'end' }); m.on(2).cut(); await tick();
+    m.on(1).say(...aside('Second.')); await tick();
+    end(m, 'completed', 'Found it.'); await tick(20);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.'), line('m_3', 'him', 'Look left'), note('m_4', 'Second.'), line('m_5', 'novie', 'Found it.')];
+    const HINT = ['him One', 'novie [First.]', 'him Look left', 'novie Found it. [Second.]'];
+    assert.deepEqual([noted(tab), await again(m)], [HINT, HINT]);
+    tab.close();
+
+    // Stopped without an answer, and his next message has an answer of its own.
+    ({ m, tab } = await busy(NovieTab));
+    m.on(1).say(...aside('First.')); end(m, 'stopped', ''); await tick(20);
+    assert.deepEqual(noted(tab), ['him One', 'novie [First.]']);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.'), line('m_3', 'him', 'Two'), line('m_4', 'novie', 'Here.')];
+    assert.deepEqual(await again(m), ['him One', 'novie [First.]', 'him Two', 'novie Here.'], 'never under the answer to something else');
+    tab.close();
+
+    // The page of the history ends between a note and its answer; a note the door had to shorten says so.
+    m = madeUp();
+    m.she.older = 'm_9';
+    m.she.messages = [note('m_3', 'Second.'), line('m_4', 'novie', 'Found it.')];
+    tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    m.she.older = null; m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First', { cut: true })];
+    await tab.loadOlder();
+    assert.deepEqual(noted(tab), ['him One', 'novie Found it. [First\u2026 | Second.]']);
+    // Only hers can be notes.
+    m.she.messages = [{ ...line('m_1', 'him', 'One'), note: true }, note('m_2', 'x', { note: 'yes' })];
+    await tab.open();
+    assert.deepEqual(noted(tab), ['him One', 'novie x']);
+    tab.close();
+  });
+});
+
+test('found again in the middle of her work: her notes so far are there once, and an answer that failed keeps them', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    // The line breaks after two notes; the history has one of them so far.
+    let { m, tab } = await busy(NovieTab);
+    m.on(1).say(...aside('First.'), ...aside('Second.')); await tick();
+    Object.assign(m.she, { runs: ['r_1'], novie: 'answering', messages: [line('m_1', 'him', 'One'), note('m_2', 'First.')] });
+    m.on(1).cut(); await tick(30);
+    assert.deepEqual([noted(tab), tab.snapshot().live.notes], [['him One'], ['First.', 'Second.']]);
+    m.she.messages.push(note('m_3', 'Second.'), note('m_4', 'Third.'));
+    await tab.open(); await tick(20);
+    assert.deepEqual([noted(tab), tab.snapshot().live.notes], [['him One'], ['First.', 'Second.', 'Third.']]);
+    Object.assign(m.she, { runs: [], novie: 'awake' }); m.she.messages.push(line('m_5', 'novie', 'Found it.'));
+    await tab.open(); await tick(20);
+    assert.deepEqual([noted(tab), tab.snapshot().live], [['him One', 'novie Found it. [First. | Second. | Third.]'], null]);
+    tab.close();
+    // A page that was opened only now.
+    m = madeUp();
+    Object.assign(m.she, { runs: ['r_1'], novie: 'answering', messages: [line('m_1', 'him', 'One'), note('m_2', 'First.')] });
+    tab = new NovieTab('u1', m.deps);
+    for (let i = 0; i < 2; i += 1) { await tab.open(); await tick(20); assert.deepEqual([noted(tab), tab.snapshot().live.notes], [['him One'], ['First.']]); }
+    tab.close();
+    // Failed on the way: the reason and the notes, once each; two she keeps are not answered by a note.
+    ({ m, tab } = await busy(NovieTab));
+    m.on(1).say(...aside('First.'), { event: 'reply', run: 'r_1', result: 'failed', code: 'model', text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); await tick(20);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.')];
+    await tab.open(); await tick(20);
+    const last = tab.snapshot().lines.at(-1);
+    assert.deepEqual([noted(tab), last.why], [['him One', 'novie [First.]'], 'model']);
+    tab.close();
+    ({ m, tab } = await busy(NovieTab));
+    m.on(1).say({ event: 'reply', run: 'r_1', result: 'failed', code: 'kept', text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); await tick(20);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.')];
+    await tab.open(); await tick(20);
+    assert.deepEqual([noted(tab), tab.snapshot().lines.at(-1).why], [['him One', 'novie [First.]'], 'back'], 'a note is not the answer he waits for');
+    m.she.messages.push(line('m_3', 'novie', 'Here.'));
+    await tab.open(); await tick(20);
+    assert.deepEqual(noted(tab), ['him One', 'novie Here. [First.]']);
+    tab.close();
+  });
+});
+
+test('while she works her newest note is the one line; opened they stand in their order; the answer stands alone with the notes folded under it', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const { tab } = await page(d, m);
+    const act = (...events) => d.act(async () => { m.on(1).say(...events); await tick(); });
+    const button = () => d.q('[data-novie-notes] > button');
+    const all = () => d.qa('[data-novie-notes] li').map((li) => li.textContent.trim());
+    await d.setValue(d.q('[data-novie-box]'), 'One'); await d.click(d.q('[data-novie-send]'));
+    await act({ event: 'accepted', run: 'r_1' });
+    assert.equal(d.q('[data-novie-notes]'), null, 'nothing noted, no line for it');
+    await act(...aside('Let me look.'), { event: 'tool', name: 'search_files', state: 'started' });
+    const her = d.q('[data-novie-live]');
+    assert.deepEqual([her.textContent.trim(), button().hasAttribute('data-novie-now'), d.q('.nt-doing')], ['Let me look.', true, null], 'one line, and nothing beside it');
+    await act({ event: 'tool', name: 'search_files', state: 'completed' }, ...aside('**Two** lists <img src=x onerror=1>.'));
+    assert.equal(button().textContent, '**Two** lists <img src=x onerror=1>.');
+    assert.deepEqual([button().getAttribute('aria-expanded'), all()], ['false', []]);
+    await d.click(button());
+    assert.deepEqual([button().getAttribute('aria-expanded'), all()[0], all().length, d.q('[data-novie-notes] strong').textContent, d.q('[data-novie-notes] img')], ['true', 'Let me look.', 2, 'Two', null]);
+    // She writes: the line steps back.
+    await act({ event: 'text', add: 'Found' });
+    assert.deepEqual([button().textContent, button().hasAttribute('data-novie-now')], ['Novie\u2019s notes, 2', false]);
+    await act({ event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Found it.', cut: false, pictures: 0 }, { event: 'end' });
+    await d.act(async () => { m.on(1).cut(); await tick(20); });
+    const said = d.q('[data-novie-said]');
+    assert.match(said.textContent, /^Found it\.\s*Novie\u2019s notes, 2$/, 'folded, and below the answer');
+    assert.deepEqual([all(), d.qa('[data-novie-notes]').length], [[], 1]);
+    await d.click(button());
+    assert.deepEqual(all().length, 2);
+    // A note is what she is doing only as long as nothing else is to be said.
+    await d.setValue(d.q('[data-novie-box]'), 'Two'); await d.click(d.q('[data-novie-send]'));
+    await d.act(async () => { m.on(2).say({ event: 'accepted', run: 'r_2' }, ...aside('Third.')); await tick(); });
+    assert.ok(d.q('[data-novie-live] [data-novie-now]'));
+    await d.click(d.q('[data-novie-stop]'));
+    assert.deepEqual([d.q('[data-novie-now]'), /Stopping/.test(d.q('[data-novie-live] .nt-doing').textContent)], [null, true]);
+    await d.act(async () => { tab.close(); });
+  });
+});
+
 test('two buttons with words while she works, Stop beside them; no "Tell Novie now" where her door can\u2019t or while she sleeps', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();

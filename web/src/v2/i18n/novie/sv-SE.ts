@@ -102,6 +102,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.told.thought": "Novie är mitt i en lång tanke. Det här väntar till nästa steg eller slutet.",
   "novie.told.read": "Novie har läst det här.",
   "novie.told.next": "Novie har det här till ditt nästa meddelande.",
+  "novie.notes": "Novies anteckningar, {n}",
   "novie.told.asking": "Förbindelsen bröts. Det kontrolleras om Novie har det här.",
   "novie.why.notRead": "Novie stoppades innan hon läste det här.",
 };

@@ -102,6 +102,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.told.thought": "A Novie está no meio de um pensamento longo. Isto espera até o próximo passo ou o fim.",
   "novie.told.read": "A Novie leu isto.",
   "novie.told.next": "A Novie guarda isto para a sua próxima mensagem.",
+  "novie.notes": "Notas da Novie, {n}",
   "novie.told.asking": "A conexão caiu. Verificando se a Novie recebeu isto.",
   "novie.why.notRead": "A Novie foi parada antes de ler isto.",
 };
