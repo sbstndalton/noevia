@@ -268,7 +268,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 11);
+    assert_eq!(words.len(), 12);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -615,5 +615,27 @@ fn a_page_can_say_nothing_else() {
     }
     for run in ["", "a/b", "r 1", &"r".repeat(65)] {
         assert!(refused::<Stop>(&json!({"run": run})), "{run}");
+    }
+}
+
+#[tokio::test]
+async fn a_mark_that_is_none_costs_nothing() {
+    for (mark, want) in [
+        (json!(true), json!(true)),
+        (json!(false), Value::Null),
+        (json!("true"), Value::Null),
+        (json!(1), Value::Null),
+        (Value::Null, Value::Null),
+    ] {
+        let line = json!({"v": 1, "id": "me", "n": 0, "event": "aside", "text": "Hm.", "was_text": mark, "output": "MARKER"});
+        let (events, _) = all("me", &format!("{line}\n")).await;
+        let page = events[0].for_page().unwrap();
+        assert_eq!((&page["text"], &page["was_text"]), (&json!("Hm."), &want));
+        assert!(!page.to_string().contains("MARKER"));
+        let line = json!({"v": 1, "id": "me", "n": 0, "event": "message", "message": "m_1", "at": "2026-12-24T13:59:50Z", "who": "novie", "text": "Hm.", "cut": false, "pictures": 0, "note": mark});
+        let (events, _) = all("me", &format!("{line}\n")).await;
+        assert!(
+            matches!(&events[0], Event::Message { note, .. } if (*note == Some(true)) == (want == json!(true)))
+        );
     }
 }
