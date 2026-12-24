@@ -89,10 +89,12 @@ test('toolboxCopy: no toolbox.label.* value in any locale names Nextcloud, and t
   assert.equal(toolboxCopy(t, { id: 'nextcloud-files', label: 'Nextcloud Files', description: 'x', source: 'mcp' }).label, 'Nextcloud Files', 'a box without the in-app mark keeps the server label exactly');
 });
 
-// #4511: what the server ships and what the page shows for it, box by box.
+// #4511: what core ships and what the page shows for it, box by box.
 test('no built-in toolbox is called "Nextcloud …", by the server or by the page, and no two share a name', async () => {
   const path = require('node:path');
-  const manifest = require(path.join(__dirname, '../../../rs/bins/noevia-server/src/mcp_toolbox_manifest.json'));
+  // core's copy of the manifest; the server's own copy is held to the same rule by mcp_manifest.rs.
+  const { buildToolboxManifest } = require(path.join(__dirname, '../../../core/server/mcp-toolbox-manifest.cjs'));
+  const manifest = buildToolboxManifest({ diaryMcpWrite: true, storageTools: true });
   const { toolboxCopy } = await server.ssrLoadModule('/src/shared/toolbox-copy.ts');
   for (const box of manifest) assert.equal(/nextcloud/i.test(`${box.label} ${box.description}`), false, `${box.id}: ${box.label}`);
   for (const loc of LOCALES) {
