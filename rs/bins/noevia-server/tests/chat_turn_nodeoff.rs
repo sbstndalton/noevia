@@ -113,10 +113,16 @@ struct MockEngine {
 async fn piece_by_piece(allowed: Arc<tokio::sync::Semaphore>) -> Response<UpBody> {
     let delta = |d: serde_json::Value, why: Option<&str>| {
         let choice = serde_json::json!({"index": 0, "delta": d, "finish_reason": why});
-        format!("data: {}\n\n", serde_json::json!({"id": "qa-s", "object": "chat.completion.chunk", "created": 0, "model": "good", "choices": [choice]}))
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"id": "qa-s", "object": "chat.completion.chunk", "created": 0, "model": "good", "choices": [choice]})
+        )
     };
     let pieces = [
-        delta(serde_json::json!({"reasoning_content": "Let me see."}), None),
+        delta(
+            serde_json::json!({"reasoning_content": "Let me see."}),
+            None,
+        ),
         delta(serde_json::json!({"content": "Slowly."}), None),
         delta(serde_json::json!({}), Some("stop")) + "data: [DONE]\n\n",
     ];
@@ -1292,8 +1298,7 @@ async fn a_page_that_comes_back_is_told_what_its_answer_is_doing() {
     let theirs = running(&f, chat, (&other.0, &other.1)).await;
     assert_eq!(theirs, serde_json::json!({"running": false}));
     let body = serde_json::json!({ "chatId": chat }).to_string();
-    let (status, _, text) =
-        send_json(f.addr, "POST", "/api/chat/running", None, None, &body).await;
+    let (status, _, text) = send_json(f.addr, "POST", "/api/chat/running", None, None, &body).await;
     assert_eq!(status, 401, "{text}");
 
     f.engine.pieces.add_permits(1);
