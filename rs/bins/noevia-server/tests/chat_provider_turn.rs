@@ -357,9 +357,14 @@ async fn chat(f: &Front, body: &str) -> (u16, String) {
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// POST /api/chat as [`chat`]; when its card shows, the account is locked (if `lock`) and the card answered "no":
-/// that answer's status and the whole SSE body.
-async fn chat_told_no(f: &Front, body: &str, lock: bool) -> (Option<u16>, String) {
+/// POST /api/chat as [`chat`], for a turn that would outlive its client; when its card shows, the account is locked
+/// (if `lock`) and `answer(card)` is sent, an address and a body: that answer and the whole SSE body.
+async fn chat_told(
+    f: &Front,
+    body: &str,
+    lock: bool,
+    answer: impl Fn(&str) -> (String, String),
+) -> (Option<(u16, String)>, String) {
     let post = |path: String, body: String| {
         Request::builder()
             .method("POST")
@@ -369,6 +374,7 @@ async fn chat_told_no(f: &Front, body: &str, lock: bool) -> (Option<u16>, String
             .header("content-type", "application/json")
             .header("cookie", &f.jar)
             .header("x-csrf-token", &f.csrf)
+            .header("x-noevia-detach", "1")
             .body(Full::new(Bytes::from(body)))
             .unwrap()
     };
@@ -393,7 +399,7 @@ async fn chat_told_no(f: &Front, body: &str, lock: bool) -> (Option<u16>, String
                 .filter_map(|e| wtf16::parse(e.strip_prefix("data: ")?).ok())
                 .find(|e| e.get("type").as_str() == Some("tool_pending"))
                 .and_then(|e| e.get("id").as_str().map(str::to_string));
-            let (None, Some(id)) = (told, card) else {
+            let (None, Some(id)) = (&told, card) else {
                 continue;
             };
             if lock {
@@ -407,13 +413,11 @@ async fn chat_told_no(f: &Front, body: &str, lock: bool) -> (Option<u16>, String
                         now + 86_400_000,
                     );
             }
-            let no = r#"{"decision":"deny"}"#.to_string();
-            let mut answer = connect().await;
-            let res = answer
-                .send_request(post(format!("/api/tool-approvals/{id}"), no))
-                .await
-                .unwrap();
-            told = Some(res.status().as_u16());
+            let (path, body) = answer(&id);
+            let res = connect().await.send_request(post(path, body)).await.unwrap();
+            let status = res.status().as_u16();
+            let said = res.into_body().collect().await.unwrap().to_bytes();
+            told = Some((status, String::from_utf8_lossy(&said).into_owned()));
         }
     };
     tokio::time::timeout(Duration::from_secs(30), whole)
@@ -820,13 +824,13 @@ async fn provider_row_turns_stay_in_node_with_the_switch_off_and_run_here_with_i
     )
     .unwrap();
     let write_round = wtf16::parse(
-        r#"[{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"qa-call","type":"function","function":{"name":"drive_trash_file","arguments":"{\"fileId\":\"qa\"}"}}]}}]},{"choices":[{"delta":{},"finish_reason":"tool_calls"}]},{"done":true}]"#,
+        r#"[{"choices":[{"delta":{"content":"Let me clear that up."}}]},{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"qa-call","type":"function","function":{"name":"drive_trash_file","arguments":"{\"fileId\":\"qa\"}"}}]}}]},{"choices":[{"delta":{},"finish_reason":"tool_calls"}]},{"done":true}]"#,
     )
     .unwrap();
     let JValue::Arr(write_round) = write_round else {
         panic!("not a round")
     };
-    for (lock, asked) in [(false, 2), (true, 1)] {
+    let asks_first = || {
         let url = format!("{base}/chat/completions");
         let mut p = provider_frame(&prepared, "qa-provider", &url);
         let mut turn = p.get("turn").clone();
@@ -843,11 +847,53 @@ async fn provider_row_turns_stay_in_node_with_the_switch_off_and_run_here_with_i
             let last = s.answer.clone();
             s.answers = vec![write_round.clone(), last];
         }
-        let (told, sse) = chat_told_no(&f, &js::stringify(&body), lock).await;
-        assert_eq!(told, Some(200), "locked {lock}: {sse}");
+    };
+    for (lock, asked) in [(false, 2), (true, 1)] {
+        asks_first();
+        let no = |card: &str| {
+            let path = format!("/api/tool-approvals/{card}");
+            (path, r#"{"decision":"deny"}"#.to_owned())
+        };
+        let (told, sse) = chat_told(&f, &js::stringify(&body), lock, no).await;
+        let status = told.map(|(status, _)| status);
+        assert_eq!(status, Some(200), "locked {lock}: {sse}");
         let s = seen.lock().unwrap();
         assert_eq!(s.provider.len(), asked, "locked {lock}: {sse}");
         assert!(s.tool_exec.is_empty(), "locked {lock}: the tool ran: {sse}");
         assert_eq!(sse.contains("Hello from "), !lock, "locked {lock}: {sse}");
     }
+
+    // The lock comes on while a turn runs, then Stop: the turn ends, what it said is kept as stopped, and the
+    // address outside is not asked again.
+    let f = front(core, Some("1")).await;
+    prepare_account(&f, &body);
+    let key = bound(Some(&f.user), "qa-provider", "sk-qa-bound-private", 4);
+    std::fs::write(
+        f.data.join("users").join(&f.user).join("providers.json"),
+        format!(
+            r#"{{"providers":[{}]}}"#,
+            provider_row("qa-provider", &base, &key)
+        ),
+    )
+    .unwrap();
+    asks_first();
+    let chat_id = body.get("chatId").as_str().unwrap();
+    let stop = |_: &str| {
+        let body = js::stringify(&js::obj([("chatId", js::s(chat_id))]));
+        ("/api/chat/stop".to_owned(), body)
+    };
+    let (told, sse) = chat_told(&f, &js::stringify(&body), true, stop).await;
+    let (status, said) = told.expect("the card never came");
+    assert_eq!(status, 200, "{said}");
+    let said = wtf16::parse(&said).unwrap();
+    assert_eq!(said.get("stopped"), &JValue::Bool(true), "{sse}");
+    assert_eq!(said.get("save").as_str(), Some("saved"), "{sse}");
+    let kept = server_projects::transcript::read(&f.data, &f.user, chat_id).unwrap();
+    let kept = js::stringify(&JValue::Arr(kept.history));
+    assert!(kept.contains("Let me clear that up."), "{kept}");
+    assert!(kept.contains(r#""stopped":true"#), "{kept}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let s = seen.lock().unwrap();
+    assert_eq!(s.provider.len(), 1, "asked outside after the stop: {sse}");
+    assert!(s.tool_exec.is_empty(), "the tool ran: {sse}");
 }

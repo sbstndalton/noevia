@@ -67,17 +67,20 @@ impl Question {
     }
 }
 
-/// The person in their own browser: a session cookie, and no mark of one of Novie's sessions on the request. A key,
-/// a device's token and an unknown caller are not.
+/// The person themselves: in their own browser or in the phone app they let in, and no mark of one of Novie's
+/// sessions on the request. A service key (hers is one), the old shared token and an unknown caller are not.
 fn by_hand() -> bool {
     egress::current_context().is_some_and(|c| {
         c.tenant().is_some()
-            && c.credential_scope() == CredentialScope::BrowserSession
+            && matches!(
+                c.credential_scope(),
+                CredentialScope::BrowserSession | CredentialScope::DeviceToken { .. }
+            )
             && c.lineage() == LineageHeader::Absent
     })
 }
 
-/// The addresses of the four answers and the four stops, exactly, where this server answers them itself.
+/// The addresses of the four answers and the five stops, exactly, where this server answers them itself.
 fn is_door(app: &App, method: &Method, path: &str) -> bool {
     if method != Method::POST
         || legacy_proxy::normalize_legacy_path(path).as_deref() != Some(path)
@@ -96,6 +99,8 @@ fn is_door(app: &App, method: &Method, path: &str) -> bool {
             app.config.agents_feed && server_agents::id_shaped(id)
         }
         ["api", "agents", "stop"] => app.config.agents_feed,
+        // Ends the caller's own turn and starts nothing. Whether one still runs (`/api/chat/running`) stays shut.
+        ["api", "chat", "stop"] => true,
         ["api", "projects", _, "code", _, _] => {
             use crate::code_routes::{parse, Action};
             matches!(
@@ -124,7 +129,7 @@ pub struct Admitted {
 }
 
 /// For a route that takes an answer, after sign-in and CSRF. Not locked: the body goes on unread. Locked (or nobody
-/// can tell): only the plain "no" of a person in their browser goes on, everything else is the lock's usual 403.
+/// can tell): only the plain "no" of the person themselves goes on, everything else is the lock's usual 403.
 ///
 /// Asks the lock without `egress::refuse_if_tenant_tainted`, whose mark would turn the answer to a "no" into a 403.
 pub async fn admit(
@@ -157,11 +162,47 @@ pub async fn admit(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::Question::{Agent, Chat, Task};
-    use super::{is_door, Method};
+    use super::{by_hand, is_door, CredentialScope, LineageHeader, Method};
+    use crate::egress::{scope_context, EgressContext};
+
+    /// Service keys are stopped long before this, so only here does it show that this door is shut to them too.
+    #[tokio::test]
+    async fn a_person_is_a_browser_or_a_phone_without_her_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let get = |k: &str| match k {
+            "UI_DATA_DIR" => Some(dir.path().display().to_string()),
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".to_owned()),
+            _ => None,
+        };
+        let app = crate::App::new(crate::config::Config::from_lookup(get).unwrap());
+        let asks = |user: Option<&str>, scope: CredentialScope, lineage: LineageHeader| {
+            let source = std::sync::Arc::clone(&app.egress_source);
+            let user = user.map(str::to_owned);
+            let ctx = EgressContext::for_source_with_scope(source, user, scope, lineage);
+            scope_context(ctx, async { by_hand() })
+        };
+        let id = || "0123456789abcdef0123456789abcdef".to_owned();
+        let phone = || CredentialScope::DeviceToken { grant_id: id() };
+        let key = CredentialScope::ServiceToken { token_id: id() };
+        let browser = || CredentialScope::BrowserSession;
+        let none = || LineageHeader::Absent;
+        assert!(asks(Some("qa"), browser(), none()).await);
+        assert!(asks(Some("qa"), phone(), none()).await);
+        for scope in [key, CredentialScope::Legacy, CredentialScope::Unbound] {
+            assert!(!asks(Some("qa"), scope.clone(), none()).await, "{scope:?}");
+        }
+        for scope in [browser(), phone()] {
+            assert!(!asks(None, scope.clone(), none()).await);
+            for hers in [LineageHeader::Valid(id()), LineageHeader::Malformed] {
+                assert!(!asks(Some("qa"), scope.clone(), hers).await);
+            }
+        }
+        assert!(!by_hand(), "no request at all");
+    }
 
     /// The gate alone: the routes behind it refuse most of these too, which would hide a gap here.
     #[test]
-    fn the_gate_knows_eight_addresses() {
+    fn the_gate_knows_nine_addresses() {
         let dir = tempfile::tempdir().unwrap();
         let app = |on: &str| {
             let get = |k: &str| match k {
@@ -177,6 +218,7 @@ mod tests {
         let run = "0123456789abcdef0123456789abcdef";
         let always = [
             "/api/tool-approvals/qa".to_owned(),
+            "/api/chat/stop".to_owned(),
             format!("/api/projects/qa/code/{task}/approve"),
             format!("/api/projects/qa/code/{task}/cancel"),
         ];
@@ -221,7 +263,8 @@ mod tests {
             format!("/api/agents/runs/{run}"),
             format!("/api/agents/runs/{run}/steer"),
             "/api/admin/agents/stop".to_owned(),
-            "/api/chat/stop".to_owned(),
+            "/api/chat".to_owned(),
+            "/api/chat/running".to_owned(),
         ] {
             assert!(!is_door(&on, &Method::POST, &not), "{not}");
         }

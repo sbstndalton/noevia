@@ -198,7 +198,7 @@ async fn locked_the_front_gate_opens_for_the_exact_addresses_only() {
 }
 
 #[tokio::test]
-async fn only_the_one_who_was_asked_in_their_own_browser() {
+async fn only_the_one_who_was_asked_in_their_browser_or_phone_app() {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
     let grant = "44444444444444444444444444444444";
@@ -234,7 +234,6 @@ async fn only_the_one_who_was_asked_in_their_own_browser() {
         SVC_A_LOCAL,
         SVC_B_CHAT,
         SVC_MULTI_OWNER,
-        DEVICE,
         LEGACY_TOKEN,
     ] {
         for body in [DENY, r#"{"decision":"approve"}"#] {
@@ -242,6 +241,43 @@ async fn only_the_one_who_was_asked_in_their_own_browser() {
             assert_eq!(r.status, 403, "{key} {body}: {}", r.body);
         }
     }
+    // His phone: the plain "no" and the stop, and not more.
+    let phone = bearer(DEVICE);
+    for body in [
+        r#"{"decision":"approve"}"#,
+        r#"{"decision":"approve_all"}"#,
+        r#"{"decision":"deny","remember":true}"#,
+    ] {
+        assert_locked(&answer(&b, "qa-write", &phone, body).await, body);
+    }
+    let mut hers = phone.clone();
+    hers.push("X-Hermes-Session-Id: qa-session".into());
+    assert_locked(&answer(&b, "qa-write", &hers, DENY).await, "her session");
+    let chat = r#"{"chatId":"qa-chat"}"#;
+    let (stop, running) = ("/api/chat/stop", "/api/chat/running");
+    for (method, path, headers, status) in [
+        ("POST", stop, &phone, 200),
+        ("POST", stop, &cookie_hdrs(b.public_addr, COOKIE_A), 200),
+        ("POST", stop, &hers, 403),
+        ("POST", stop, &bearer(SVC_A_LOCAL), 403),
+        ("POST", stop, &bearer(SVC_B_CHAT), 403),
+        ("POST", stop, &bearer(LEGACY_TOKEN), 403),
+        ("GET", stop, &phone, 403),
+        ("POST", "/api/chat/stop/", &phone, 403),
+        ("POST", running, &phone, 403),
+        ("POST", running, &cookie_hdrs(b.public_addr, COOKIE_A), 403),
+        ("GET", "/api/agents/feed", &phone, 403),
+    ] {
+        let r = send(b.public_addr, method, path, headers, chat).await;
+        assert_eq!(r.status, status, "{method} {path} {headers:?}: {}", r.body);
+        if status == 200 {
+            assert_eq!(r.json(), json!({"stopped": false}));
+        }
+    }
+    ask(&b, "qa-phone", Kind::Write);
+    assert_eq!(answer(&b, "qa-phone", &phone, DENY).await.status, 200);
+    let got = b.app.approvals.wait(OWNER_A, "qa-phone").await;
+    assert_eq!(got, Ok(Outcome::Deny));
     // His browser's cookie on a request out of one of Novie's sessions is not him at the page.
     let mut hers = cookie_hdrs(b.public_addr, COOKIE_A);
     hers.push("X-Hermes-Session-Id: qa-session".into());
