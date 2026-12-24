@@ -108,16 +108,17 @@ test('every language has the sentences, with the same places for numbers', async
 
 // ── In the chat ──
 
-const CHAT = { id: 'c1', title: 'Balcony', updatedAt: 1, createdAt: 1 };
+// Each world is its own chat: a reply still running in one must not reach the next test.
+let chatCount = 0;
 const turns = (n) => Array.from({ length: n }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `m${i}` }));
 function world({ saved = [], running = null, answers = [] } = {}) {
-  let out; const enc = new TextEncoder();
-  const w = { chats: [], compacts: 0, compactFails: false,
+  let out; const enc = new TextEncoder(); const id = `balcony${++chatCount}`;
+  const w = { hash: `#/chat/${id}`, chats: [], compacts: 0, compactFails: false,
     push: (...evs) => { for (const e of evs) out.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`)); }, close: () => out.close() };
   const sse = (evs) => new Response(evs.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   w.handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags: {} };
-    if (rel === '/api/workspace') return { projects: [], freeChats: [CHAT] };
+    if (rel === '/api/workspace') return { projects: [], freeChats: [{ id, title: 'Balcony', updatedAt: 1, createdAt: 1 }] };
     if (/\/history$/.test(rel)) return method === 'GET' ? { history: saved, revision: 'r1' } : { ok: true, revision: 'r2' };
     if (rel === '/api/chat/running') return typeof running === 'function' ? running() : { running: false };
     if (rel === '/api/chat') {
@@ -152,7 +153,7 @@ const line = (d) => d.q('[data-engine-line]');
 
 test('nothing for two seconds, then one line in place of every other wait; it goes when the words come', async () => {
   const w = world();
-  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d); await send(d);
     w.push({ type: 'detach', kept: false }, { type: 'status', id: 'loadingModel', text: 'Loading' }, wait('chat', 62));
     await d.settle(400);
@@ -181,7 +182,7 @@ test('nothing for two seconds, then one line in place of every other wait; it go
 test('"Shorten it": shortens, sends the same message again, and is not offered a second time', async () => {
   const tooLong = [st('failed', { final: true, end: { why: 'too_long', retry: false } }), { type: 'error', text: 'raw words of the server' }];
   const w = world({ saved: turns(8), answers: [tooLong, tooLong] });
-  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d); await send(d);
     const card = await d.waitFor(() => d.q('[data-engine-end="too-long"]'), { what: 'how it ended' });
     assert.ok(!d.text().includes('raw words of the server'), 'one explanation, not two');
@@ -196,19 +197,20 @@ test('"Shorten it": shortens, sends the same message again, and is not offered a
 
 test('no "Shorten it" where it cannot help: a short chat, the message alone too long, or shortening that failed', async () => {
   const tooLong = () => [st('failed', { final: true, end: { why: 'too_long', retry: false } }), { type: 'error', text: 'x' }];
-  await withDom(server, { hash: '#/chat/c1', handler: world({ answers: [tooLong()] }).handler }, async (d) => {
+  const short = world({ answers: [tooLong()] });
+  await withDom(server, { hash: short.hash, handler: short.handler }, async (d) => {
     await mount(d); await send(d);
     await d.waitFor(() => d.q('[data-engine-end]'));
     assert.equal(d.q('[data-engine-end] button'), null);
   });
   const alone = world({ saved: turns(8), answers: [[st('failed', { end: { why: 'too_long' } }), { type: 'error', code: 'message_too_long', text: 'This message is too long.' }]] });
-  await withDom(server, { hash: '#/chat/c1', handler: alone.handler }, async (d) => {
+  await withDom(server, { hash: alone.hash, handler: alone.handler }, async (d) => {
     await mount(d); await send(d);
     await d.waitFor(() => d.text().includes('This message is too long.'));
     assert.equal(d.q('[data-engine-end]'), null);
   });
   const fails = world({ saved: turns(8), answers: [tooLong()] }); fails.compactFails = true;
-  await withDom(server, { hash: '#/chat/c1', handler: fails.handler }, async (d) => {
+  await withDom(server, { hash: fails.hash, handler: fails.handler }, async (d) => {
     await mount(d); await send(d);
     await d.click((await d.waitFor(() => d.q('[data-engine-end] button'))));
     await d.waitFor(() => fails.compacts === 1 && !d.q('[data-engine-end] button'));
@@ -219,7 +221,7 @@ test('no "Shorten it" where it cannot help: a short chat, the message alone too 
 test('coming back to a running answer: its state now, from the server, and gone when it no longer runs', async () => {
   let now = { running: true, engine: read({ why: 'slept', pct: 47, leftS: 185 }, 160) };
   const w = world({ saved: [{ role: 'user', content: 'And in winter?' }], running: () => now });
-  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d);
     await d.waitFor(() => /45%, about 3 minutes to go\./.test(line(d)?.textContent ?? ''), { what: 'the state after coming back' });
     assert.ok(!line(d).textContent.includes('keep this page open'));

@@ -70,8 +70,8 @@ function StepRow({ step, detail, now, parts, thought, startOpen }: { step: LiveS
   return (
     <li data-step={step.kind} data-step-call={call?.name} data-step-state={step.state}>
       {inside
-        ? <button type="button" data-tap="own" aria-expanded={open} aria-controls={`${id}-in`} onClick={() => setOpen(!open)} className="nv-step-row rounded-sm hover:bg-hover">{row}</button>
-        : <div className="nv-step-row">{row}</div>}
+        ? <button type="button" data-tap="own" aria-expanded={open} aria-controls={`${id}-in`} onClick={() => setOpen(!open)} className="nv-step-row min-w-0 rounded-sm hover:bg-hover">{row}</button>
+        : <div className="nv-step-row min-w-0">{row}</div>}
       {inside && open && <div id={`${id}-in`} data-step-inside="" className="mb-2 min-w-0 border-l border-border py-1 pl-3">{inside()}</div>}
     </li>
   );
@@ -131,7 +131,9 @@ export function LiveSteps({ steps, live, running, last, alone, parts, thought, n
       const el = box.current;
       if (!el || !list.current) return;
       const timing = { duration: next ? 420 : 380, easing: EASE };
-      const shift = `0 calc(${-at} * var(--step-row))`;
+      // Opening starts where the current step stands in the opened list, which can have higher rows.
+      const row = list.current.children[at];
+      const shift = next && row instanceof HTMLElement ? `0 ${-row.offsetTop}px` : `0 calc(${-at} * var(--step-row))`;
       el.animate([{ height: `${from}px` }, { height: `${el.getBoundingClientRect().height}px` }], timing);
       if (at) list.current.animate(next ? [{ translate: shift }, { translate: '0 0' }] : [{ translate: '0 0' }, { translate: shift }], timing);
     });
@@ -144,10 +146,10 @@ export function LiveSteps({ steps, live, running, last, alone, parts, thought, n
     <div data-live-steps={now ? 'running' : 'over'} data-open={open} className="nv-steps min-w-0" style={{ '--at': at } as CSSProperties}>
       <div ref={box} className="nv-steps-window">
         <ol ref={list} id={`${id}-list`} aria-label={t('chat.steps.list')} data-steps-list="" inert={!open} className="flex min-w-0 flex-col">
-          {head > 0 && <li data-steps-sum="" className="nv-step-row pr-8 text-sm text-fg-subtle"><span className="min-w-0 truncate">{sum}</span></li>}
+          {head > 0 && <li data-steps-sum="" className="nv-step-row min-w-0 pr-8 text-sm text-fg-subtle"><span className="min-w-0 truncate">{sum}</span></li>}
           {folded > 0 && (
             <li>
-              <button type="button" data-steps-earlier="" data-tap="own" onClick={() => setAll(true)} className="nv-step-row pr-8 text-sm text-fg-subtle hover:text-fg-muted">{t.plural('chat.steps.earlier', folded)}</button>
+              <button type="button" data-steps-earlier="" data-tap="own" onClick={() => setAll(true)} className="nv-step-row min-w-0 pr-8 text-sm text-fg-subtle hover:text-fg-muted">{t.plural('chat.steps.earlier', folded)}</button>
             </li>
           )}
           {rows.map((s) => (

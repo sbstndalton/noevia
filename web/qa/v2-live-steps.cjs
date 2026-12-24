@@ -35,7 +35,7 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB', red
     const toggle = p.locator('[data-steps-toggle]').last();
     const line = () => toggle.getAttribute('aria-label');
     const kind = (k) => p.waitForFunction((want) => { const all = document.querySelectorAll('[data-live-steps]'); const box = all[all.length - 1]; const at = Number(box?.style.getPropertyValue('--at')); return box?.dataset.liveSteps === 'running' && box.querySelectorAll('ol > li')[at]?.getAttribute('data-step') === want; }, k, { timeout: 9000 });
-    const over = () => p.locator('[data-live-steps="over"]').last().waitFor({ timeout: 20000 });
+    const over = () => p.waitForFunction(() => { const all = document.querySelectorAll('[data-live-steps]'); return all[all.length - 1]?.dataset.liveSteps === 'over'; }, null, { timeout: 20000 });
     const send = async (text) => {
       const before = await p.locator('[data-role="user"]').count();
       await p.locator('.composer textarea').fill(text);
@@ -78,6 +78,8 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB', red
     if (en) check(/^6 steps, \d+ s$/.test(sum), `${tag}: afterwards it reads "${sum}"`);
     check(await wide(), `${tag}: nothing runs over the side`);
     await shot('4-opened-after');
+    const high = await p.locator('[data-live-steps]').last().evaluate((e) => ({ touch: matchMedia('(pointer: coarse)').matches, rows: [...e.querySelectorAll('button.nv-step-row')].map((r) => Math.round(r.getBoundingClientRect().height)) }));
+    check(high.touch === (width < 768) && high.rows.length === 6 && high.rows.every((x) => x === (high.touch ? 44 : 28)), `${tag}: rows that open are ${high.touch ? 44 : 28} px high (${high.rows.join('/')})`);
     await p.locator('li[data-step="searching"] button').last().click(); await p.waitForTimeout(250);
     check(await p.locator('li[data-step="searching"] [data-step-inside]').last().isVisible(), `${tag}: a step opens to what was asked and what came back`);
     await shot('5-step-open');

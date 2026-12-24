@@ -81,6 +81,7 @@ test('a stream’s events are steps in order, with times; thinking again after a
   assert.deepEqual(steps.map((s) => [s.kind, s.since, s.until, s.state]), [['thinking', 1000, 5000, 'done'], ['searching', 5000, 9000, 'done'], ['thinking', 9500, 11000, 'done']]);
   assert.deepEqual(steps.filter((s) => s.thought).map((s) => s.thought.length), [30, 30]);
   assert.equal(m.stepsSeconds(steps), 10);
+  assert.equal(m.stepsSeconds([{ ...steps[0], until: 1400 }]), null, 'less than a second is not one second');
 });
 
 test('no event, no step: the waits of the engine and unknown statuses add none; pictures and shortening are their own', () => {
@@ -170,14 +171,15 @@ test('Novie’s Diary step takes the words of every step of that answer with it,
 
 // ── In the chat ──
 
-const CHAT = { id: 'c1', title: 'Lake', updatedAt: 1, createdAt: 1 };
+// Each world is its own chat: a reply still running in one must not reach the next test.
+let chats = 0;
 /** A chat whose reply is streamed by hand: `push` sends events, `end` finishes it. */
 function world({ saved = [] } = {}) {
-  let out; const enc = new TextEncoder();
-  const w = { push: (...evs) => { for (const e of evs) out.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`)); }, end: () => { w.push({ type: 'done', model: 'm' }); out.close(); }, decisions: [] };
+  let out; const enc = new TextEncoder(); const id = `lake${++chats}`;
+  const w = { hash: `#/chat/${id}`, push: (...evs) => { for (const e of evs) out.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`)); }, end: () => { w.push({ type: 'done', model: 'm' }); out.close(); }, decisions: [] };
   w.handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags: {} };
-    if (rel === '/api/workspace') return { projects: [], freeChats: [CHAT] };
+    if (rel === '/api/workspace') return { projects: [], freeChats: [{ id, title: 'Lake', updatedAt: 1, createdAt: 1 }] };
     if (/\/history$/.test(rel)) return method === 'GET' ? { history: saved, revision: 'r1' } : { ok: true, revision: 'r2' };
     if (rel === '/api/chat') return new Response(new ReadableStream({ start(c) { out = c; } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     if (rel.startsWith('/api/tool-approvals/')) { w.decisions.push(body); return { ok: true }; }
@@ -203,13 +205,13 @@ async function send(d) {
   await d.settle(300);
 }
 const box = (d) => d.qa('[data-live-steps]').pop();
-const toggle = (d) => box(d).querySelector('[data-steps-toggle]');
+const toggle = (d) => box(d)?.querySelector('[data-steps-toggle]');
 const lineIs = (d, text) => d.waitFor(() => toggle(d)?.getAttribute('aria-label') === text, { what: `the line "${text}", not "${toggle(d)?.getAttribute('aria-label')}"` });
 const rows = (d) => [...box(d).querySelectorAll('li[data-step]')];
 
 test('one line moves on with the steps, then becomes their number; the list opens, and each step’s content is behind its own tap', async () => {
   const w = world();
-  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d); await send(d);
     assert.equal(box(d), undefined, 'no step before the first event');
     w.push({ type: 'meta', model: 'm' }, { type: 'reasoning', text: 'Two days and no car. ' });
@@ -244,7 +246,7 @@ test('one line moves on with the steps, then becomes their number; the list open
 
 test('Diary: "Reading the Diary", words already shown go at once, and after it "Read the Diary" with no number, time or content', async () => {
   const w = world();
-  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d); await send(d);
     w.push({ type: 'tool', index: 0, name: 'project_search', args: '{"query":"harbour October"}' });
     await lineIs(d, 'Searching: harbour October');
@@ -265,7 +267,7 @@ test('Diary: "Reading the Diary", words already shown go at once, and after it "
 
 test('a question stays a card outside the folded list, and the line says so', async () => {
   const w = world();
-  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d); await send(d);
     w.push({ type: 'tool', index: 0, name: 'project_create_file', args: '{"path":"Trips/list.md"}' }, { type: 'tool_pending', index: 0, id: 'ap1', name: 'project_create_file', args: '{"path":"Trips/list.md"}', target: 'Trips/list.md' });
     await lineIs(d, 'Asking you');
@@ -280,7 +282,7 @@ test('a question stays a card outside the folded list, and the line says so', as
 
 test('never two lines: while the answer waits for the engine between its steps, only the wait is said', async () => {
   const w = world();
-  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d); await send(d);
     w.push({ type: 'tool', index: 0, name: 'tavily_search', args: '{"query":"trains"}' });
     await lineIs(d, 'Searching: trains');
@@ -296,7 +298,7 @@ test('never two lines: while the answer waits for the engine between its steps, 
 test('it stays the way he left it, for the newest reply only; many steps fold their older ones', async () => {
   const many = { role: 'assistant', content: 'Done.', toolCalls: Array.from({ length: 21 }, (_, i) => call('tavily_search', { query: `q${i}` })) };
   const w = world({ saved: [{ role: 'user', content: 'a' }, many, { role: 'user', content: 'b' }, many] });
-  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d);
     assert.deepEqual(d.qa('[data-live-steps]').map((b) => b.dataset.open), ['false', 'false']);
     assert.equal(box(d).querySelector('[data-steps-sum]').textContent, '21 steps', 'no time is claimed for a saved reply');
@@ -320,7 +322,8 @@ test('thoughts with no answer are open; a step that did not run says so; later t
     { role: 'user', content: 'a' }, { role: 'assistant', content: 'x', toolCalls: [call('diary_read_today')] },
     { role: 'user', content: 'b' }, { role: 'assistant', content: 'y', reasoning: 'The harbour was in October.', toolCalls: [call('tavily_search', { query: 'trains' }, { status: 'denied' })] },
   ];
-  await withDom(server, { hash: '#/chat/c1', handler: world({ saved }).handler }, async (d) => {
+  const diary = world({ saved });
+  await withDom(server, { hash: diary.hash, handler: diary.handler }, async (d) => {
     await mount(d);
     await d.click(toggle(d));
     assert.equal(rows(d)[0].textContent, 'Thinking');
@@ -328,7 +331,8 @@ test('thoughts with no answer are open; a step that did not run says so; later t
     assert.equal(rows(d)[1].textContent, 'Searching: trainsDeclined');
     assert.ok(!d.text().includes('harbour'));
   });
-  await withDom(server, { hash: '#/chat/c1', handler: world({ saved: [{ role: 'user', content: 'a' }, { role: 'assistant', content: '', reasoning: 'Two days and no car.' }] }).handler }, async (d) => {
+  const alone = world({ saved: [{ role: 'user', content: 'a' }, { role: 'assistant', content: '', reasoning: 'Two days and no car.' }] });
+  await withDom(server, { hash: alone.hash, handler: alone.handler }, async (d) => {
     await mount(d);
     assert.equal(box(d).dataset.open, 'true');
     assert.match(box(d).querySelector('[data-step-inside]').textContent, /Two days and no car\./);

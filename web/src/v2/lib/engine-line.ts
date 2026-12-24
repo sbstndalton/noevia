@@ -2,31 +2,8 @@
 // server's own states `shortening` and `tool`), read field by field, and the plain words for them. Pure, so it is unit-tested.
 // Every word stands for a field that really came. No time, percent or reason without its number or code; an unknown state is only "Working on it".
 
-export interface EngineStatus {
-  state: string;
-  /** Which of the answer's model calls this is. */
-  call: number | null;
-  at: number | null;
-  since: number | null;
-  wait: { position: number | null; behind: string | null; leftS: number | null } | null;
-  read: { total: number | null; kept: number | null; done: number | null; pct: number | null; tokPerS: number | null; leftS: number | null; anew: string | null; why: string | null } | null;
-  write: { tokens: number | null; tokPerS: number | null; thinking: boolean } | null;
-  slowed: boolean;
-  end: { why: string | null; retry: boolean | null } | null;
-}
-
-/** The state as the page keeps it with the reply: what has to be remembered from one event to the next. This session only, never saved. */
-export interface EngineView {
-  status: EngineStatus;
-  /** About how long, in seconds; within one state it never grows. */
-  leftS: number | null;
-  /** In steps of 5; within one reading it never falls. */
-  pct: number | null;
-  /** The server goes on with this answer when the page is closed. */
-  keeps: boolean;
-  /** The answer had begun to write and is being started again. */
-  again: boolean;
-}
+import type { EngineStatus, EngineView } from '../../shared/types';
+export type { EngineView };
 
 type Bag = Record<string, unknown>;
 const bag = (v: unknown): Bag | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Bag : null);
