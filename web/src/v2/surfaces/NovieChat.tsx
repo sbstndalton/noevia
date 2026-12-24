@@ -1,6 +1,6 @@
 // Noevia's start page where it is Novie's (`#/agents`): the talk with her, and nothing before it. Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, FileText, KeyRound, Plus, RotateCw, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
@@ -10,12 +10,14 @@ import { useIsMobile } from '../lib/use-mobile';
 import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Shown, type Waiting } from '../data/novie-tab';
 import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
+import { doingWords } from '../shell/NovieDays';
+import { dayOf, dayWords } from '../lib/day-words';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { activeLocale, useT } from '../i18n';
-import { formatDay, formatLongDay, formatTime } from '../i18n/format';
+import { useT } from '../i18n';
+import { formatDay, formatTime } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
@@ -44,7 +46,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
-    : state.mood === 'asleep' ? t('novie.asleep') : upTo(state.doing, t) ?? t('novie.here');
+    : state.mood === 'asleep' ? t('novie.asleep') : doingWords(state.doing, t) ?? t('novie.here');
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
@@ -52,22 +54,16 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
       <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
         {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
         {/* The quiet place under her name. */}
-        <div className="nt-sky" aria-hidden />
+        {at === 'open' && state.past ? <PastBar state={state} tab={tab} /> : <div className="nt-sky" aria-hidden />}
         <p role="status" className="sr-only">{line}</p>
         {at === 'checking' ? null
           : at === 'locked' ? <Locked state={state} tab={tab} />
           : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
+          : state.past ? <><Past key={state.past.day} state={state} past={state.past} tab={tab} /><Box state={state} tab={tab} /></>
           : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} />}
       </section>
     </SurfaceLayout>
   );
-}
-
-/** Her own words where she gives them; the numbers only both together. Otherwise no more than her door says. */
-function upTo(doing: NovieState['doing'], t: ReturnType<typeof useT>): string | null {
-  if (!doing) return null;
-  if (doing.words) return doing.done !== null && doing.of !== null ? t('novie.doing.counted', { words: doing.words, done: doing.done, of: doing.of }) : doing.words;
-  return doing.kind === 'elsewhere' ? t('novie.doing.elsewhere') : doing.kind === 'own' ? t('novie.doing.own') : null;
 }
 
 function Middle({ title, children }: { title?: string; children: ReactNode }) {
@@ -209,6 +205,49 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   );
 }
 
+/** An earlier day is open: which one, and the way back. A question of hers waits now, not then, so that is said here. */
+function PastBar({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const t = useT();
+  return (
+    <div className="nt-past" data-novie-past={state.past!.day}>
+      <h2>{dayWords(dayOf(state.past!.day))}</h2>
+      <button type="button" data-novie-now={state.card ? 'question' : ''} onClick={() => tab.backToNow()}>{t(state.card ? 'novie.newQuestion' : 'novie.past.back')}</button>
+    </div>
+  );
+}
+/** The talk of an earlier day, from its first message on; at its end the way to the next one. */
+function Past({ state, past, tab }: { state: NovieState; past: NonNullable<NovieState['past']>; tab: NovieTab }) {
+  const t = useT();
+  const scroll = useRef<HTMLDivElement>(null);
+  const height = useRef<number | null>(null);
+  const { lines } = past;
+  const gone = useCallback((picture: string) => tab.pictureGone(picture), [tab]);
+  const whens = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
+  const begins = useMemo(() => lines.findIndex((l) => l.kind === 'said' && localDay(new Date(l.at)) === past.day), [lines, past.day]);
+  const first = useRef(true);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!el) return;
+    if (height.current !== null) { el.scrollTop += el.scrollHeight - height.current; height.current = null; return; }
+    if (!first.current) return;
+    first.current = false;
+    const top = begins > 0 ? el.querySelector<HTMLElement>('[data-novie-begins]')?.offsetTop ?? 0 : 0;
+    el.scrollTop = Math.max(0, top - 16);
+  }, [begins, lines]);
+  const at = state.days?.findIndex((d) => d.day === past.day) ?? -1;
+  const next = at > 0 ? state.days![at - 1]! : null;
+  return (
+    <div ref={scroll} className="nt-scroll" tabIndex={-1}>
+      <div className="nt-col">
+        {past.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => { height.current = scroll.current?.scrollHeight ?? null; void tab.loadOlder(); }}>{t('novie.older')}</Button>}
+        {lines.map((l, i) => <Fragment key={l.id}>{i === begins && <span data-novie-begins="" aria-hidden />}<Said line={l} when={whens[i] ?? null} gone={gone} /></Fragment>)}
+        {next && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" data-novie-next-day="" onClick={() => void tab.openDay(next.day)}>{t('novie.past.next', { day: dayWords(dayOf(next.day)) })}</Button>}
+      </div>
+    </div>
+  );
+}
+const localDay = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
 /** Nothing has been said yet. The page says so itself: words that she didn't say are not put in her mouth. */
 function Hello({ name }: { name: string }) {
   const t = useT();
@@ -258,10 +297,7 @@ function whenBefore(lines: Line[], i: number): string | null {
   const before = lines.slice(0, i).reverse().find((l) => l.kind === 'said');
   const at = new Date(line.at);
   if (before && formatDay(new Date(before.at)) === formatDay(at) && at.getTime() - Date.parse(before.at) < PAUSE) return null;
-  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const ago = Math.round((midnight(new Date()) - midnight(at)) / 86_400_000);
-  const day = ago === 0 || ago === 1 ? new Intl.RelativeTimeFormat(activeLocale(), { numeric: 'auto' }).format(-ago, 'day') : formatLongDay(at, at.getFullYear() !== new Date().getFullYear());
-  return `${day[0]!.toLocaleUpperCase(activeLocale())}${day.slice(1)}, ${formatTime(at)}`;
+  return `${dayWords(at)}, ${formatTime(at)}`;
 }
 
 /** What went with his message: names, and small pictures of his own until the history has the real ones. */

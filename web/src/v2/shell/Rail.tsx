@@ -41,6 +41,7 @@ import { useAgentStop } from './AgentStop';
 import { useAgentLabel } from './ModeSwitch';
 import { useNovieHome } from './novie-home';
 import { useHer } from '../data/novie-mood';
+import { NovieDays, doingWords } from './NovieDays';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -1025,10 +1026,12 @@ export function AgentStopSection({ collapsed }: { collapsed: boolean }) {
   const stop = useAgentStop();
   return stop.shown && (
     <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
-      {stop.paused
-        ? <RailRow icon={Play} label={stop.names.resume} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
-            trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
-        : <RailRow icon={OctagonX} label={stop.names.stop} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
+      {stop.paused && (
+        <RailRow icon={Play} label={stop.names.resume} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
+          trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
+      )}
+      {/* The earlier tasks can be paused while she works on: what stops everything stays. */}
+      {(!stop.paused || stop.everything) && <RailRow icon={OctagonX} label={stop.names.stop} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
       {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
       {stop.dialog}
     </section>
@@ -1099,7 +1102,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
 }
 
 /** Novie's menu: her computer and her place; then one way to what the old page still holds until it has a new home. */
-function HerList({ surface, nav, place, computer, extra }: { surface: Surface | null; nav: Nav; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
+function HerList({ surface, nav, onNavigate, place, computer, extra }: { surface: Surface | null; nav: Nav; onNavigate?: () => void; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
   const parts = useHashParts();
   const onHers = surface === 'agents';
@@ -1115,6 +1118,7 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
         <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}
           trailing={waiting > 0 ? <span aria-label={t('rail.waiting', { count: waiting })} className="badge">{waiting}</span> : null} />
       )}
+      <NovieDays onOpen={() => { go('agents'); onNavigate?.(); }} />
     </>
   );
 }
@@ -1148,12 +1152,21 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   const parts = useHashParts();
   const surface = useSurface();
   const novie = useNovieHome().on;
-  const { working } = useHer();
+  const { working, doing, day, backToNow } = useHer();
   if (mode === 'diary') return null;
   // Only an administrator starts a task.
   if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
-  if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0]} onClick={() => { go('agents'); onNavigate?.(); }} trailing={working ? <span className="ms-auto flex-none text-xs text-fg-muted">{t('rail.hers.working')}</span> : null} />;
+  if (agents && novie) {
+    const words = doingWords(doing, t);
+    return (
+      <>
+        <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0] && !day} onClick={() => { backToNow?.(); go('agents'); onNavigate?.(); }} trailing={working ? <span className="ms-auto flex-none text-xs text-fg-muted">{t('rail.hers.working')}</span> : null} />
+        {/* What she is doing, only while her door says so. */}
+        {words && <p data-novie-doing="" className="break-words px-3 pb-1 text-xs text-fg-muted">{words}</p>}
+      </>
+    );
+  }
   const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
   return (
     <RailRow
@@ -1179,7 +1192,7 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
   const novie = useNovieHome().on;
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} place={place} computer={computer} extra={extra} />
+      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} onNavigate={onNavigate} place={place} computer={computer} extra={extra} />
         : mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
         : mode === 'code' ? <CodeList surface={surface} onNavigate={onNavigate} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />

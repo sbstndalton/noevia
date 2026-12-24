@@ -86,9 +86,6 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.waits.more.one": "Er wacht nog 1 bericht van je op haar.",
   "novie.waits.more.other": "Er wachten nog {count} berichten van je op haar.",
   "novie.why.full": "Ze heeft al vijf berichten. Dit blijft in het veld.",
-  "novie.doing.elsewhere": "Bezig in een andere chat",
-  "novie.doing.own": "Doet iets voor zichzelf",
-  "novie.doing.counted": "{words}, {done} van {of}",
   "novie.failed.back": "Ze heeft je bericht. Haar antwoord verschijnt hier zodra ze eraan toekomt.",
   "novie.failed.silent": "Ze heeft je bericht, maar er is al meer dan een uur geen antwoord gekomen.",
   "novie.foundAsleep": "Slaapt tot {time}. Ze heeft je bericht, en dan gaat het verder.",
@@ -112,4 +109,6 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.picture.gone": "Hier stond een afbeelding. Ze kan niet meer worden opgehaald.",
   "novie.why.filesAgain": "De bestanden moeten nog een keer worden verstuurd.",
   "novie.asleep": "Slaapt",
+  "novie.past.back": "Terug naar nu",
+  "novie.past.next": "Verder: {day}",
 };

@@ -11,6 +11,11 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 /* No line under it: the talk fades out below the quiet place. */
 .top[data-mobile]:has(.nt-bar) { border-bottom-color: transparent }
 .nt-sky { flex: none; height: 40px }
+/* In its place while an earlier day is open: which one, and the way back to now. */
+.nt-past { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3); width: 100%; max-width: var(--prose-max); min-height: 44px; margin-inline: auto; padding-inline: var(--sp-5) }
+.nt-past h2 { min-width: 0; overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap }
+.nt-past button { flex: none; min-height: 36px; padding-inline: var(--sp-3); border-radius: var(--radius-full); background: var(--surface); font-size: 14px; font-weight: 500 }
+.nt-past button[data-novie-now="question"] { background: var(--warning); color: var(--bg); font-weight: 600 }
 .nt-scroll { mask-image: linear-gradient(to bottom, transparent, #000 var(--sp-5)) }
 .nt-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none }
 .nt-col { position: relative; display: flex; flex-direction: column; gap: var(--sp-6); width: 100%; max-width: var(--prose-max); min-height: 100%; margin-inline: auto; padding: var(--sp-4) var(--sp-5) var(--sp-6) }
@@ -86,6 +91,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-note:empty { display: none }
 
 @media (max-width: 767px) {
+  .nt-past { padding-inline: var(--sp-4) }
   .nt-col { gap: var(--sp-5); padding: var(--sp-3) var(--sp-4) var(--sp-5) }
   .nt-col > .msg-u { max-width: 88% }
   .nt-hello { font-size: 26px }
@@ -95,7 +101,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-box .composer { border-radius: var(--radius-xl); display: flex; align-items: flex-end; gap: var(--sp-2); padding: var(--sp-2) }
 .nt-box .composer > textarea { flex: 1; width: auto; min-width: 0; min-height: 44px; padding-block: 10px }
 .nt-box .composer > .comp-row { flex: none; min-height: 44px; margin: 0 }
-@media (pointer: coarse) { .nt-more, .nt-below button, .nt-waits button, .nt-stop .nav-i { min-height: 44px } .nt-file button { width: 44px; height: 44px } }
+@media (pointer: coarse) { .nt-more, .nt-below button, .nt-waits button, .nt-past button, .nt-stop .nav-i { min-height: 44px } .nt-file button { width: 44px; height: 44px } }
 /* A phone on its side: the words need the height. */
 @media (max-height: 480px) { .nt-sky { display: none } .nt-scroll { mask-image: none } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) }
   /* Her question needs it too: one row of answers, and the message box waits. */

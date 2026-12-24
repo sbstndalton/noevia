@@ -86,9 +86,6 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.waits.more.one": "1 melding til fra deg venter på henne.",
   "novie.waits.more.other": "{count} meldinger til fra deg venter på henne.",
   "novie.why.full": "Hun har fem meldinger allerede. Denne blir i feltet.",
-  "novie.doing.elsewhere": "Opptatt i en annen samtale",
-  "novie.doing.own": "Gjør noe eget",
-  "novie.doing.counted": "{words}, {done} av {of}",
   "novie.failed.back": "Hun har meldingen din. Svaret hennes kommer her når hun kommer til den.",
   "novie.failed.silent": "Hun har meldingen din, men det har ikke kommet noe svar på over en time.",
   "novie.foundAsleep": "Sover til {time}. Hun har meldingen din, og da går det videre.",
@@ -112,4 +109,6 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.picture.gone": "Her var det et bilde. Det kan ikke hentes lenger.",
   "novie.why.filesAgain": "Filene må sendes en gang til.",
   "novie.asleep": "Sover",
+  "novie.past.back": "Tilbake til nå",
+  "novie.past.next": "Videre: {day}",
 };

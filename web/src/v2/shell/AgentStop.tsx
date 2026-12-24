@@ -6,7 +6,8 @@ import { buttonVariants } from '../components/ui/button';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { AGENTS_CHANGED, announceAgentsChanged, fetchAgentsSettings, putAgentsSettings, stopAllAgents, type AgentsSettings } from '../data/agents-api';
 import { useT } from '../i18n';
-import { useHer } from '../data/novie-mood';
+import { useHer, type HerPlace } from '../data/novie-mood';
+import { formatList } from '../i18n/format';
 import { useNovieHome } from './novie-home';
 import '../i18n/common';
 import '../i18n/shell';
@@ -22,6 +23,8 @@ export interface AgentStop {
   resume: () => void;
   /** The confirmation; render it once next to the control. */
   dialog: ReactNode;
+  /** Her door can stop everything of hers, so the button does. */
+  everything: boolean;
   /** What the two controls are called. */
   names: { stop: string; resume: string };
 }
@@ -31,9 +34,25 @@ const WORDS = {
   agents: { stop: 'rail.agent.stop', resume: 'rail.agent.resume', title: 'rail.agent.stopTitle', body: 'rail.agent.stopBody', stopped: 'rail.agent.stopped', resumed: 'rail.agent.resumed' },
   answering: { stop: 'rail.hers.stopAll', resume: 'rail.hers.resume', title: 'rail.hers.stopAllTitle', body: 'rail.hers.stopAllBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
   asleep: { stop: 'rail.hers.stopAll', resume: 'rail.hers.resume', title: 'rail.hers.stopAllTitle', body: 'rail.hers.stopAsleepBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
+  everything: { stop: 'rail.hers.all.stop', resume: 'rail.hers.resume', title: 'rail.hers.all.title', body: 'rail.hers.all.body', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
   idle: { stop: 'rail.hers.stop', resume: 'rail.hers.resume', title: 'rail.hers.stopTitle', body: 'rail.hers.stopBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
   locked: { stop: 'rail.hers.stop', resume: 'rail.hers.resume', title: 'rail.hers.stopTitle', body: 'rail.hers.stopLockedBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
 } as const;
+
+const PLACE = {
+  t3: 'rail.hers.left.t3', phone: 'rail.hers.left.phone', terminal: 'rail.hers.left.terminal', tab: 'rail.hers.left.tab', beat: 'rail.hers.left.beat', elsewhere: 'rail.hers.left.elsewhere',
+  job: 'rail.hers.left.job', helper: 'rail.hers.left.helper', program: 'rail.hers.left.program', night: 'rail.hers.left.night',
+} as const satisfies Record<Exclude<HerPlace, 'unknown'>, string>;
+
+/** What became of "Stop everything", in whole sentences: nothing of hers runs only when her door says so with an empty list. */
+function herPart(done: { left: HerPlace[] } | string, t: ReturnType<typeof useT>): { ok: boolean; text: string } {
+  if (typeof done === 'string') return { ok: false, text: t('rail.hers.all.failed') };
+  const named = [...new Set(done.left)].filter((p): p is Exclude<HerPlace, 'unknown'> => p in PLACE).map((p) => t(PLACE[p]));
+  // A place this version doesn't know is as good as unknown.
+  const unknown = done.left.some((p) => !(p in PLACE));
+  const text = [named.length > 0 && t('rail.hers.all.left', { list: formatList(named, t.locale) }), unknown && t('rail.hers.all.unknown'), !done.left.length && t('rail.hers.all.done')].filter(Boolean).join(' ');
+  return { ok: !done.left.length, text };
+}
 
 /**
  * The global agent Stop, kept outside the customizable Agents layout (redesign 1G slice 07): Stop all cancels every running run of this
@@ -43,7 +62,9 @@ const WORDS = {
 export function useAgentStop(): AgentStop {
   const t = useT();
   const her = useHer();
-  const words = WORDS[!useNovieHome().on ? 'agents' : her.at === 'open' && her.running ? (her.asleepOver ? 'asleep' : 'answering') : her.at === 'open' ? 'idle' : 'locked'];
+  const novie = useNovieHome().on;
+  const everything = novie && her.stopAll !== null;
+  const words = WORDS[!novie ? 'agents' : everything ? 'everything' : her.at === 'open' && her.running ? (her.asleepOver ? 'asleep' : 'answering') : her.at === 'open' ? 'idle' : 'locked'];
   // Nothing is requested until the availability probe says the agents API answers for this account (no request that can only be a 404).
   const available = useAgentsAvailable();
   const [settings, setSettings] = useState<AgentsSettings | null>(null);
@@ -64,6 +85,15 @@ export function useAgentStop(): AgentStop {
 
   const stop = async () => {
     setBusy(true); setNote(null);
+    if (everything && her.stopAll) {
+      const [hers, tasks] = await Promise.all([her.stopAll().catch(() => 'lost'), settings ? stopAllAgents().catch(() => null) : undefined]);
+      if (tasks) announceAgentsChanged('shell');
+      const part = herPart(hers, t);
+      const rest = tasks === undefined ? '' : tasks ? t.plural('rail.hers.all.tasks', tasks.cancelled) : t('rail.hers.all.tasksFailed');
+      setNote({ tone: part.ok && tasks !== null ? 'ok' : 'error', text: [part.text, rest].filter(Boolean).join(' ') });
+      setBusy(false);
+      return;
+    }
     try {
       const hers = words === WORDS.answering || words === WORDS.asleep;
       // Side by side: neither waits for the other, and each says for itself whether it worked.
@@ -88,7 +118,7 @@ export function useAgentStop(): AgentStop {
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t(words.title)}</AlertDialogTitle>
-          <AlertDialogDescription>{t(words.body)}</AlertDialogDescription>
+          <AlertDialogDescription>{t(words.body)}{everything && settings && ` ${t('rail.hers.stopBody')}`}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
@@ -97,5 +127,5 @@ export function useAgentStop(): AgentStop {
       </AlertDialogContent>
     </AlertDialog>
   );
-  return { shown: settings !== null, paused: settings?.paused === true, busy, note, askStop: () => setConfirm(true), resume: () => void resume(), dialog, names: { stop: t(words.stop), resume: t(words.resume) } };
+  return { shown: settings !== null || everything, everything, paused: settings?.paused === true, busy, note, askStop: () => setConfirm(true), resume: () => void resume(), dialog, names: { stop: t(words.stop), resume: t(words.resume) } };
 }

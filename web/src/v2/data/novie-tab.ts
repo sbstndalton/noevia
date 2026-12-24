@@ -244,9 +244,14 @@ export class NovieTab {
     const { at, mood, live, card } = this.state;
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
-    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer, stopAll: this.state.stopsAll ? this.stopAllOfHers : null, doing: at === 'open' && mood === 'awake' && !live ? this.state.doing : null,
+      days: this.state.days, day: this.state.past?.day ?? null, loadDays: this.loadTheDays, openDay: this.openTheDay, backToNow: this.back });
   }
   private readonly stopHer = (): Promise<boolean> => this.stop();
+  private readonly stopAllOfHers = (): ReturnType<NovieTab['stopAll']> => this.stopAll();
+  private readonly loadTheDays = (): Promise<void> => this.loadDays();
+  private readonly openTheDay = (day: string): Promise<void> => this.openDay(day);
+  private readonly back = (): void => this.backToNow();
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
   close(): void { this.closed = true; this.files.close(); for (const t of this.going()) t.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.tell(); }

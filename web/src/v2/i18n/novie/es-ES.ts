@@ -86,9 +86,6 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.waits.more.one": "1 mensaje tuyo más la espera.",
   "novie.waits.more.other": "{count} mensajes tuyos más la esperan.",
   "novie.why.full": "Ya tiene cinco mensajes. Este se queda en el cuadro.",
-  "novie.doing.elsewhere": "Ocupada en otro chat",
-  "novie.doing.own": "Haciendo algo suyo",
-  "novie.doing.counted": "{words}, {done} de {of}",
   "novie.failed.back": "Tiene tu mensaje. Su respuesta aparecerá aquí cuando llegue a él.",
   "novie.failed.silent": "Tiene tu mensaje, pero no ha llegado ninguna respuesta en más de una hora.",
   "novie.foundAsleep": "Duerme hasta las {time}. Tiene tu mensaje, y entonces continúa.",
@@ -112,4 +109,6 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.picture.gone": "Aquí había una imagen. Ya no se puede obtener.",
   "novie.why.filesAgain": "Hay que enviar los archivos otra vez.",
   "novie.asleep": "Dormida",
+  "novie.past.back": "Volver a ahora",
+  "novie.past.next": "Seguir: {day}",
 };

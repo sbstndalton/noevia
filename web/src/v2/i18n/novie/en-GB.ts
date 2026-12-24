@@ -85,9 +85,6 @@ export const EN_GB_NOVIE = {
   "novie.waits.more.one": "1 more of your messages waits for her.",
   "novie.waits.more.other": "{count} more of your messages wait for her.",
   "novie.why.full": "Five messages are with her already. This one stays in the box.",
-  "novie.doing.elsewhere": "Busy in another chat",
-  "novie.doing.own": "Doing something of her own",
-  "novie.doing.counted": "{words}, {done} of {of}",
   "novie.failed.back": "She has your message. Her answer appears here when she gets to it.",
   "novie.failed.silent": "She has your message, but no answer has come for over an hour.",
   "novie.foundAsleep": "Asleep until {time}. She has your message, and it goes on then.",
@@ -111,5 +108,7 @@ export const EN_GB_NOVIE = {
   "novie.picture.gone": "There was a picture here. It can’t be fetched any more.",
   "novie.why.filesAgain": "The files have to go once more.",
   "novie.asleep": "Asleep",
+  "novie.past.back": "Back to now",
+  "novie.past.next": "Go on: {day}",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

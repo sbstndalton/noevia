@@ -86,9 +86,6 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.waits.more.one": "1 meddelande till från dig väntar på henne.",
   "novie.waits.more.other": "{count} meddelanden till från dig väntar på henne.",
   "novie.why.full": "Hon har redan fem meddelanden. Det här stannar i rutan.",
-  "novie.doing.elsewhere": "Upptagen i en annan chatt",
-  "novie.doing.own": "Gör något eget",
-  "novie.doing.counted": "{words}, {done} av {of}",
   "novie.failed.back": "Hon har ditt meddelande. Hennes svar visas här när hon kommer till det.",
   "novie.failed.silent": "Hon har ditt meddelande, men inget svar har kommit på över en timme.",
   "novie.foundAsleep": "Sover till {time}. Hon har ditt meddelande, och då går det vidare.",
@@ -112,4 +109,6 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.picture.gone": "Här fanns en bild. Den kan inte hämtas längre.",
   "novie.why.filesAgain": "Filerna måste skickas en gång till.",
   "novie.asleep": "Sover",
+  "novie.past.back": "Tillbaka till nu",
+  "novie.past.next": "Vidare: {day}",
 };

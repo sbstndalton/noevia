@@ -585,7 +585,7 @@ test('what she is up to is said in her door\u2019s one word or in her own, and "
     const says = async (doing) => { m.she.doing = doing; await d.act(async () => { await tab.open(); }); return d.q('.nt-bar small').textContent; };
     const it = (kind, more = {}) => ({ kind, words: null, done: null, of: null, since: null, ...more });
     assert.equal(tab.snapshot().stopsAll, false, 'an older door can\u2019t');
-    assert.match(await says(null), /^Here, on your own computers$/);
+    assert.match(await says(null), /^Awake$/);
     assert.match(await says(it('elsewhere')), /^Busy in another chat$/);
     assert.match(await says(it('own')), /^Doing something of her own$/);
     assert.match(await says(it('own', { words: 'Sorting your photos', done: 214, of: 380 })), /^Sorting your photos, 214 of 380$/);
