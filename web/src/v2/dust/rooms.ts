@@ -13,7 +13,7 @@ export interface Room<Told, Drawn extends Numbers> {
   shape: Shape<Drawn>;
   /** What the shape needs, from what the page told and the clock, and when that will change by itself (null: not by itself). */
   numbers(told: Told, now: number, day: boolean): { numbers: Drawn; next: number | null };
-  /** What holds words. `lines`: the dust steps aside for each line by itself. Without it, for the whole of it, and nothing inside is looked at. */
+  /** What holds words. `lines`: the dust steps aside for each line by itself. Without it, for the whole of each part, and nothing inside is looked at. */
   words: string; lines: boolean;
   /** The box the picture goes down behind. */
   box: string | null;
@@ -37,7 +37,7 @@ export const ROOMS: { readonly chat: Room<DustRooms['chat'], ChatNumbers>; reado
     shape: diaryShape,
     // The moon hardly turns in a quarter of an hour. It is looked at when the page opens or comes back into sight, never by a timer.
     numbers: (_told, now) => ({ numbers: { time: Math.floor(now / QUARTER) * QUARTER, south: south ??= isSouthern(Intl.DateTimeFormat().resolvedOptions().timeZone) ? 1 : 0 }, next: null }),
-    words: '.journal-column', lines: false, box: null, bar: '.top',
+    words: '.diary-head, [data-diary-section] > :not(.journal-calendar), .journal-calendar > :not(.journal-month), .journal-month > *', lines: false, box: null, bar: '.top',
   },
   novie: {
     shape: novieShape,
