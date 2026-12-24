@@ -28,9 +28,11 @@ async function read<T>(response: Response, fallback: string): Promise<T> {
   if (!response.ok) {
     let message = fallback;
     let id: string | undefined;
-    try { const body = await response.json(); message = body.error || fallback; if (typeof body.errorId === 'string') id = body.errorId; } catch { /* keep fallback */ }
+    let code: string | undefined;
+    try { const body = await response.json(); message = body.error || fallback; if (typeof body.errorId === 'string') id = body.errorId; if (typeof body.code === 'string') code = body.code; } catch { /* keep fallback */ }
     // `id` is the server's stable name for the message (#624), so the page can word it in the interface language.
-    throw Object.assign(new Error(message), { id });
+    // `code` is the server's machine code (#4585: FEATURE_RUNTIME_CONTEXT_UNAVAILABLE while the server has not registered its feature context yet).
+    throw Object.assign(new Error(message), { id, code });
   }
   return response.json() as Promise<T>;
 }

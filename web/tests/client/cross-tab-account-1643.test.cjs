@@ -81,6 +81,7 @@ async function twoTabs(fn) {
       cache: await load('/src/shared/request-cache.ts'),
       prefs: await load('/src/shared/user-preferences.ts'),
       flags: await load('/src/shared/features/useFeatureFlags.ts'),
+      features: await load('/src/shared/features/api.ts'),
       // Run code "inside" a tab: the module under test reads window/document at call time.
       in(run) { globalThis.window = env.window; globalThis.document = env.document; return run(); },
     };
@@ -275,6 +276,49 @@ test('a refused flag read keeps the last flags and is retried once the other tab
     for (let i = 0; i < 15; i += 1) { await new Promise((r) => real(r, 2)); const next = timers.shift(); if (next) next.fn(); }
     assert.equal(timers.length, 0, 'gives up after ten tries');
   } finally { globalThis.setTimeout = real; globalThis.clearTimeout = realClear; }
+}));
+
+test('a flag read the server answers as not known yet keeps the last flags and is asked again (#4585)', () => twoTabs(async ({ tabs }) => {
+  const { a } = tabs;
+  const timers = [], real = globalThis.setTimeout, realClear = globalThis.clearTimeout, realFetch = globalThis.fetch;
+  globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+  globalThis.clearTimeout = () => undefined;
+  const json = { 'Content-Type': 'application/json' };
+  const answers = [
+    () => new Response(JSON.stringify({ flags: { previews: true } }), { status: 200, headers: json }),
+    // Right after a start the server answers as it does while its feature context is not registered yet.
+    () => new Response(JSON.stringify({ error: 'Feature runtime context is unavailable.', code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' }), { status: 503, headers: json }),
+    () => new Response(JSON.stringify({ flags: { previews: true, toolGate: true } }), { status: 200, headers: json }),
+  ];
+  let asked = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url !== '/api/features') return realFetch(input, init);
+    asked += 1;
+    return answers[asked - 1]();
+  };
+  const settle = () => new Promise((r) => real(r, 5));
+  const applied = [];
+  try {
+    const stop = a.in(() => a.flags.startFlagReads(() => a.features.fetchFeatureFlags(), (f) => applied.push(f)));
+    await settle();
+    assert.deepEqual(applied, [{ previews: true }]);
+
+    // The page is told the flags changed (an admin save or a re-read): the server is not ready yet.
+    a.in(() => a.env.window.dispatchEvent(new Event('noevia:features-changed')));
+    await settle();
+    assert.equal(asked, 2);
+    assert.deepEqual(applied, [{ previews: true }], 'not known yet is not "off": the last flags stay');
+    assert.equal(timers.length, 1, 'and the read is scheduled again');
+
+    timers.shift().fn();
+    await settle();
+    assert.equal(asked, 3);
+    assert.deepEqual(applied, [{ previews: true }, { previews: true, toolGate: true }], 'the server\'s answer replaces them once known');
+    stop();
+  } finally {
+    globalThis.setTimeout = real; globalThis.clearTimeout = realClear; globalThis.fetch = realFetch;
+  }
 }));
 
 test('a refusal says which it is: a change reloads, a sign-in in progress does not', () => twoTabs(async ({ tabs }) => {
