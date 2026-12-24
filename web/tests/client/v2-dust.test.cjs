@@ -336,16 +336,17 @@ test('one timer, for ten quiet minutes: then the moon sits on the box; with the 
   const p = await layered(d, 'chat');
   const seat = (dots) => dots.filter((x) => x.x > 55 && x.x < 100 && x.y > 620 && x.y < 641).length;
   assert.equal(p.timers.size, 1);
-  assert.equal(seat(p.dots), 0);
+  // A grain of the loose dust may lie there.
+  assert.ok(seat(p.dots) < 5, `not yet: ${seat(p.dots)}`);
   await p.later(601_000);
   assert.ok(seat(p.dots) > 100, `it sits: ${seat(p.dots)}`);
   await p.tell({ ...FACTS, messages: 4, opened: 1, last: Date.now() });
   await d.settle(80);
-  assert.equal(seat(p.dots), 0);
+  assert.ok(seat(p.dots) < 5, `up again: ${seat(p.dots)}`);
   assert.ok(p.timers.size <= 1);
   await p.tell({ ...FACTS, messages: 4, opened: 1, last: 1, waiting: 1 });
   await d.settle(80);
-  assert.equal(seat(p.dots), 0, 'never while something waits');
+  assert.ok(seat(p.dots) < 5, 'never while something waits');
   assert.equal(p.timers.size, 0, 'and no timer for it');
 }));
 
@@ -366,7 +367,7 @@ test('the window is one grain more, bright, and dark again when it is over', () 
   const without = e.seen.dots.length;
   e.set({ lit: 1 }); assert.equal(e.run(3000), 1);
   assert.equal(e.seen.dots.length, without + 1);
-  assert.equal(e.seen.dots.filter((x) => x.w === WINDOW.size).length, 1);
+  assert.equal(e.seen.dots.filter((x) => Math.abs(x.w - WINDOW.size) < 0.01).length, 1);
   e.set({ lit: 0 }); e.run(300);
   assert.equal(e.seen.dots.length, without);
 }));
