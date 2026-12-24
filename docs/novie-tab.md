@@ -47,8 +47,10 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | Route under `/api/novie-tab` | Does |
 |---|---|
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs; what was said |
+| `GET /days?zone=` | The days that have messages in that time zone, each with the `before` of its page of history |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
+| `POST /stop_all` | Everything of hers, also her other chats: how many ran, and `left`, what still goes on and where. Only an empty `left` means that everything has stopped |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and
@@ -64,6 +66,44 @@ door reads her answer to the end.
 
 A message whose fate is unknown goes back into the box under the same `message_id`, so sending it
 again can never say it twice.
+
+## Writing while she answers
+
+He can go on writing; what he sends leaves at once. Her service takes the messages of this chat one after the
+other and never two together. Her door takes five at once: the one she is at and four that wait.
+
+- The messages leave the page one by one, each after the one before has arrived, so they can't change places.
+  When one is refused, its words and those that would have followed are back in the box.
+- What waits is shown below her answer in its order. "Take back" stops its run: she never reads it, and the
+  words are in the box again. Sent again they are a new message, because the door remembers the number of the
+  old one. If she had begun on it in that very moment, the message stays.
+- A message that may not have arrived when the network went is sent once more under the same number. The door
+  says a number twice only as "already sent", with its run.
+- A page that is opened later, or on another device, gets what waits from `status`: `waiting` with the run, the
+  number, his own words and why (`behind`, `asleep`, `kept`). What she keeps over a restart can't be taken back. Of a
+  very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
+  door has no such list; then the page says how many wait.
+
+## Files and pictures
+
+`POST /file` takes one file as raw bytes. What it is called, how long it is and its SHA-256 stand in the header
+`x-novie-file` (`name=&size=&sha256=`), not in the address, because addresses end up in logs. The server passes it
+to her door in pieces of 256 KB, waits for the door's word after each, and keeps none of it, on no disk and not in
+memory as a whole. A transfer that broke off goes on where the door says. At most 25 MB a file and 10 files a message;
+`POST /send` names them in `files`.
+
+`GET /picture?picture=` answers a picture of this chat by the id from `shown`. What it is, its first bytes say (PNG,
+JPEG, WebP, GIF); anything else is refused. Opened by itself it runs and loads nothing.
+
+The page turns HEIC photos into JPEG where the browser can read them (Safari can) and says so where it can't. With a
+door from before this there is no plus, and the page says that there was a picture.
+
+## Earlier days
+
+Her menu lists the days that have messages, from `GET /days`, in the browser's time zone. One press opens the talk
+where that day begins; "What came next" goes on to the day after it, "Back to now" and anything he writes lead back.
+A question of hers is announced there too. Her door forgets old marks after a while: when a day can't be opened, the
+page asks for the days once more by itself before it says anything. An older door has no list, and the menu shows none.
 
 ## When an answer fails, and what she is doing
 

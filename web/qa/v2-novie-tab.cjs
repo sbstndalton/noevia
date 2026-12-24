@@ -4,6 +4,7 @@
 // - locked with one button, the sentence about the finger once; hello; a plain chat; small talk stays talk
 // - her question: whole command, "Allow once" only after its end was in view and with a touch of its own, "Deny" without one, the time that runs out
 // - Stop, asleep, not reachable, his words back in the box; a reload in mid-answer finds the answer again, and so does a connection that comes back
+// - what he writes while she answers: it waits, and can be taken back
 // - her question while he reads further up
 // - without the switch nothing of it: no name, no request. No word of a chat in the browser's stores, no request elsewhere, no script of hers
 'use strict';
@@ -21,6 +22,8 @@ const SIZES = [
   { name: '820x1180', width: 820, height: 1180, touch: true },
 ];
 const WORD = 'MARKERword';
+/** A made-up picture: 2 by 2, green. */
+const LEAF = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQ6w4HIgYIBQAdKgRBwvFrKQAAAABJRU5ErkJggg==', 'base64');
 let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 
@@ -218,7 +221,7 @@ async function walk(browser, size, scheme) {
     await say('#asleep #slow for tomorrow');
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     await page.reload();
-    await page.getByText(/She has your message, and it goes on then\./).waitFor({ timeout: 15000 });
+    await page.getByText(/She’ll find this at/).waitFor({ timeout: 15000 });
     check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
     await page.locator('[data-novie-stop]').click();
     await answered(10);
@@ -251,6 +254,64 @@ async function walk(browser, size, scheme) {
     await answered(14);
     check(await page.locator('[data-novie-failed]').count() === 0 && /I was about to say/.test(await page.locator('[data-novie-said="completed"]').last().innerText()), `${at}: her step limit: what she says about it is an answer`);
 
+    // He writes while she answers: it waits in its order, and one that waits can be taken back.
+    await say('#slow once more');
+    await page.waitForFunction(() => /word3/.test(document.querySelector('[data-novie-live]')?.textContent || ''), null, { timeout: 8000 });
+    await say('and how is my lemon tree?');
+    await say('this one not');
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 8000 });
+    check(/She reads this next\./.test(await page.locator('[data-novie-waits]').first().innerText()), `${at}: what waits says which comes next`);
+    await fits('waiting');
+    await shot('19-waiting');
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 15000 });
+    check(/and how is my lemon tree\?/.test(await page.locator('[data-novie-waits]').first().innerText()), `${at}: after a reload what waits is there, in his words`);
+    const back = page.locator('[data-novie-take-back]').last();
+    if (size.phone || size.touch) await back.tap(); else await back.click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits]').length === 1, null, { timeout: 8000 });
+    check(await box.inputValue() === 'this one not', `${at}: taken back, his words are in the box`);
+    await box.fill('');
+    await page.locator('[data-novie-stop]').click();
+    await answered(16);
+    const all = (await door(base)).history.map((h) => h.text);
+    check(/Bertha, of course\./.test(await page.locator('[data-novie-said]').last().innerText()) && !all.includes('this one not'), `${at}: the next one has its answer, and she never read the one taken back`);
+
+    // Files and pictures: the plus, how far they are, and both kinds in the talk.
+    await page.locator('[data-novie-files]').setInputFiles([{ name: 'leaf.png', mimeType: 'image/png', buffer: LEAF }, { name: 'list.txt', mimeType: 'text/plain', buffer: Buffer.alloc(700000, 'made up ') }]);
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-file="there"]').length === 2, null, { timeout: 15000 });
+    await fits('files');
+    await shot('20-files');
+    await say('#draw me one like this');
+    await answered(17);
+    await page.waitForFunction(() => { const i = document.querySelectorAll('[data-novie-picture] img'); return i.length && [...i].at(-1).naturalWidth > 0; }, null, { timeout: 8000 });
+    check(await page.locator('[data-novie-went]').last().locator('img, bdi').count() === 2, `${at}: his picture and his file stand in the talk`);
+    await page.reload();
+    await answered(17);
+    await page.waitForFunction(() => { const i = [...document.querySelectorAll('[data-novie-picture] img')]; return i.length === 2 && i.every((x) => x.naturalWidth > 0); }, null, { timeout: 15000 });
+    check(/list\.txt/.test(await page.locator('[data-novie-went]').last().innerText()), `${at}: after a reload both pictures and the file's name are there`);
+    await fits('pictures');
+    await shot('21-pictures');
+
+    // An earlier day: from her menu, and back.
+    await door(base, { history: [...(await door(base)).history.map((h, i) => ({ ...h, at: i < 4 ? new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 19) + 'Z' : h.at }))] });
+    await page.reload();
+    await answered(17);
+    const days = page.locator('[data-her-days] .nav-i');
+    const menu = async () => { if (size.phone) { await page.locator('[data-phone-tab="agent"]').tap(); await days.first().waitFor({ timeout: 8000 }); } };
+    if (!size.touch) { // the tablet keeps its menu folded; the talk is the same
+      await menu();
+      await days.first().waitFor({ timeout: 8000 });
+      await shot('22-days');
+      await days.first().click();
+      await page.locator('[data-novie-past]').waitFor({ timeout: 8000 });
+      await page.waitForTimeout(400);
+      check(await page.locator('[data-novie-him]').count() === 2 && !(await page.getByText('and how is my lemon tree?').count()), `${at}: an earlier day shows that day`, await page.locator('[data-novie-him]').count());
+      await fits('an earlier day');
+      await shot('23-a-day');
+      await page.locator('[data-novie-now]').click();
+      await answered(17);
+    }
+
     // Her question while he reads further up.
     await say('#command while I read');
     // Up only once she has begun: before her first word the page still follows his own message.
@@ -265,7 +326,7 @@ async function walk(browser, size, scheme) {
     await pill.waitFor({ state: 'detached', timeout: 5000 });
     check(await ask.evaluate((c) => { const r = c.getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return r.top < v.bottom - 40 && r.bottom > v.top + 40; }), `${at}: one press and it is there`);
     await page.locator('[data-novie-deny]').click();
-    await answered(15);
+    await answered(18);
 
     await door(base, { gone: true });
     await page.reload();
@@ -275,7 +336,7 @@ async function walk(browser, size, scheme) {
     await shot('11-unreachable');
     await door(base, { gone: false });
     await page.locator('[data-novie-retry]').click();
-    await answered(15);
+    await answered(18);
     await door(base, { approvalMs: 2500 });
     await say('#command and I do nothing');
     await page.getByText('The 5 minutes are over. Nothing ran.').waitFor({ timeout: 9000 });

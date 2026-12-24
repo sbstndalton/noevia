@@ -6,6 +6,7 @@ import { buttonVariants } from '../components/ui/button';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { AGENTS_CHANGED, announceAgentsChanged, fetchAgentsSettings, putAgentsSettings, stopAllAgents, type AgentsSettings } from '../data/agents-api';
 import { useT } from '../i18n';
+import { formatList } from '../i18n/format';
 import { useHer } from '../data/novie-mood';
 import { useNovieHome } from './novie-home';
 import '../i18n/common';
@@ -32,8 +33,19 @@ const WORDS = {
   answering: { stop: 'rail.hers.stopAll', resume: 'rail.hers.resume', title: 'rail.hers.stopAllTitle', body: 'rail.hers.stopAllBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
   asleep: { stop: 'rail.hers.stopAll', resume: 'rail.hers.resume', title: 'rail.hers.stopAllTitle', body: 'rail.hers.stopAsleepBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
   idle: { stop: 'rail.hers.stop', resume: 'rail.hers.resume', title: 'rail.hers.stopTitle', body: 'rail.hers.stopBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
+  everything: { stop: 'rail.hers.stopEverything', resume: 'rail.hers.resume', title: 'rail.hers.stopEverythingTitle', body: 'rail.hers.stopEverythingBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
   locked: { stop: 'rail.hers.stop', resume: 'rail.hers.resume', title: 'rail.hers.stopTitle', body: 'rail.hers.stopLockedBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
 } as const;
+const PLACES = {
+  t3: 'rail.hers.at.t3', phone: 'rail.hers.at.phone', terminal: 'rail.hers.at.terminal', tab: 'rail.hers.at.tab', beat: 'rail.hers.at.beat', elsewhere: 'rail.hers.at.elsewhere',
+  job: 'rail.hers.at.job', helper: 'rail.hers.at.helper', program: 'rail.hers.at.program', night: 'rail.hers.at.night',
+} as const;
+/** Only an empty list means that everything has stopped. A place without a name here counts as something nobody knows. */
+function whatGoesOn(left: string[], t: ReturnType<typeof useT>): string {
+  if (!left.length) return t('rail.hers.allStopped');
+  const named = [...new Set(left)].flatMap((p) => (p in PLACES ? [t(PLACES[p as keyof typeof PLACES])] : []));
+  return [named.length > 0 && t('rail.hers.goesOn', { list: formatList(named) }), left.some((p) => !(p in PLACES)) && t('rail.hers.notKnown')].filter(Boolean).join(' ');
+}
 
 /**
  * The global agent Stop, kept outside the customizable Agents layout (redesign 1G slice 07): Stop all cancels every running run of this
@@ -43,7 +55,8 @@ const WORDS = {
 export function useAgentStop(): AgentStop {
   const t = useT();
   const her = useHer();
-  const words = WORDS[!useNovieHome().on ? 'agents' : her.at === 'open' && her.running ? (her.asleepOver ? 'asleep' : 'answering') : her.at === 'open' ? 'idle' : 'locked'];
+  const home = useNovieHome().on;
+  const words = WORDS[!home ? 'agents' : her.stopAll ? 'everything' : her.at === 'open' && her.running ? (her.asleepOver ? 'asleep' : 'answering') : her.at === 'open' ? 'idle' : 'locked'];
   // Nothing is requested until the availability probe says the agents API answers for this account (no request that can only be a 404).
   const available = useAgentsAvailable();
   const [settings, setSettings] = useState<AgentsSettings | null>(null);
@@ -65,6 +78,14 @@ export function useAgentStop(): AgentStop {
   const stop = async () => {
     setBusy(true); setNote(null);
     try {
+      if (words === WORDS.everything && her.stopAll) {
+        // The old tasks only where there are any to stop.
+        const [she, tasks] = await Promise.all([her.stopAll().catch(() => 'lost'), settings ? stopAllAgents().catch(() => null) : { cancelled: 0 }]);
+        if (tasks && settings) announceAgentsChanged('shell');
+        const said = typeof she === 'string' ? t('rail.hers.everythingFailed') : whatGoesOn(she.left, t);
+        setNote({ tone: typeof she === 'string' || !tasks ? 'error' : 'ok', text: [said, tasks ? tasks.cancelled > 0 && t.plural('rail.hers.tasksEnded', tasks.cancelled) : t('rail.hers.tasksNot')].filter(Boolean).join(' ') });
+        return;
+      }
       const hers = words === WORDS.answering || words === WORDS.asleep;
       // Side by side: neither waits for the other, and each says for itself whether it worked.
       const [she, tasks] = await Promise.all([hers && her.stop ? her.stop().catch(() => false) : true, stopAllAgents().catch(() => null)]);
@@ -97,5 +118,5 @@ export function useAgentStop(): AgentStop {
       </AlertDialogContent>
     </AlertDialog>
   );
-  return { shown: settings !== null, paused: settings?.paused === true, busy, note, askStop: () => setConfirm(true), resume: () => void resume(), dialog, names: { stop: t(words.stop), resume: t(words.resume) } };
+  return { shown: settings !== null || words === WORDS.everything, paused: settings?.paused === true, busy, note, askStop: () => setConfirm(true), resume: () => void resume(), dialog, names: { stop: t(words.stop), resume: t(words.resume) } };
 }

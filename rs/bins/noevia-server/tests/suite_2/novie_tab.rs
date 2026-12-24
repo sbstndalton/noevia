@@ -1104,8 +1104,8 @@ async fn an_answer_for_another_question_or_choice_is_none() {
 #[tokio::test]
 async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     let (_data, door, him) = tab().await;
-    let (started, mut slow) = him.say_until("#slow", "accepted").await;
     let (card, mut asking) = him.say_until("#command", "approval").await;
+    let (started, mut slow) = him.say_until("#slow", "accepted").await;
     // The twelve hours are over in the middle of an answer.
     door.set(json!({"forget": true}));
     let said = him.post("/approval", {
@@ -1146,6 +1146,360 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
             assert!(heard.get("pass").is_none(), "{heard}");
         }
     }
+}
+
+fn sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Him {
+    /// Sends a file the way the page does: what it is in a header, the bytes as they are.
+    async fn file(&self, name: &str, size: usize, sha: &str, bytes: &str) -> Said {
+        let said = format!("name={name}&size={size}&sha256={sha}");
+        let mut headers = self.headers();
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type", "application/octet-stream"));
+        headers.push(("x-novie-file", &said));
+        call(self.at, "POST", "/api/novie-tab/file", &headers, bytes).await
+    }
+    async fn whole_file(&self, name: &str, bytes: &str) -> Value {
+        let said = self.file(name, bytes.len(), &sha256(bytes), bytes).await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        said.json()["file"].clone()
+    }
+}
+
+/// Files go straight through in pieces, on where they broke off, and are there when he sends them. Her pictures come back
+/// as pictures and as nothing else.
+#[tokio::test]
+async fn files_go_to_her_and_pictures_come_back() {
+    let (data, door, him) = tab().await;
+    let long = format!("{MARKER}{}", "0123456789".repeat(60_000));
+    door.set(json!({"breakFile": 2}));
+    let broke = him
+        .file("list%20one.txt", long.len(), &sha256(&long), &long)
+        .await;
+    assert_eq!(code(&broke), (503, "lost".into()));
+    let list = him.whole_file("list%20one.txt", &long).await;
+    assert_eq!(
+        him.whole_file("list%20one.txt", &long).await,
+        list,
+        "it is all there already"
+    );
+    let dot = him.whole_file("dot.gif", "GIF89a made up").await;
+    let body = json!({"message_id": uuid(), "text": "", "files": [list, dot]});
+    let said = events(&him.post("/send", body).await.text);
+    assert_eq!(said.last().unwrap()["event"], "end");
+    let kept = him.get("/history").await.json();
+    let mine = &kept["messages"][0];
+    assert_eq!(
+        (&mine["files"], &mine["pictures"]),
+        (&json!(["list one.txt"]), &json!(1))
+    );
+    assert_eq!(
+        (&mine["shown"][0]["type"], &mine["shown"][0]["size"]),
+        (&json!("image/gif"), &json!(14))
+    );
+    let id = mine["shown"][0]["picture"].as_str().unwrap().to_owned();
+    let picture = him.get(&format!("/picture?picture={id}")).await;
+    let header = |name: &str| {
+        picture
+            .headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert_eq!(
+        (picture.status, picture.text.as_str()),
+        (200, "GIF89a made up")
+    );
+    assert_eq!(header("content-type"), "image/gif");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(
+        header("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert!(header("cache-control").starts_with("no-store"));
+    let hers = him.say("#draw me something").await;
+    let reply = hers.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(
+        (&reply["pictures"], reply["shown"].as_array().unwrap().len()),
+        (&json!(1), 1)
+    );
+
+    // Used up; another content than was said; too much, too little, too large; a door without room.
+    let again = json!({"message_id": uuid(), "text": "x", "files": [dot]});
+    assert_eq!(
+        events(&him.post("/send", again).await.text)[0]["code"],
+        "not_found"
+    );
+    let wrong = him.file("a", 2, &sha256("ho"), "hi").await;
+    assert_eq!(code(&wrong), (409, "file_broken".into()));
+    assert_eq!(
+        code(&him.file("a", 2, &sha256("hi"), "hi!").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(&him.file("a", 3, &sha256("hi!"), "hi").await),
+        (409, "unfinished".into())
+    );
+    let large = him.file("a", 26 * 1024 * 1024, &sha256("hi"), "hi").await;
+    assert_eq!(code(&large), (413, "too_large".into()));
+    door.set(json!({"fileFail": "no_room"}));
+    assert_eq!(
+        code(&him.file("a", 2, &sha256("hi"), "hi").await),
+        (503, "no_room".into())
+    );
+    door.set(json!({"fileFail": null}));
+
+    let heard = door.heard().len();
+    for bad in [
+        "/picture",
+        "/picture?picture=../x",
+        "/picture?picture=p_1&x=1",
+    ] {
+        assert_eq!(
+            code(&him.get(bad).await),
+            (400, "bad_request".into()),
+            "{bad}"
+        );
+    }
+    let id_twice = json!({"message_id": uuid(), "text": "x", "files": ["f_1", "f_1"]});
+    assert_eq!(
+        code(&him.post("/send", id_twice).await),
+        (400, "bad_request".into())
+    );
+    let eleven: Vec<String> = (0..11).map(|i| format!("f_{i}")).collect();
+    let eleven = json!({"message_id": uuid(), "text": "x", "files": eleven});
+    assert_eq!(
+        code(&him.post("/send", eleven).await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    door.set(json!({"forgetPictures": true}));
+    assert_eq!(
+        code(&him.get(&format!("/picture?picture={id}")).await),
+        (409, "not_found".into())
+    );
+
+    // Nobody else, and not without an unlock.
+    let locked = Him::new(him.at);
+    assert_eq!(
+        code(&locked.file("a", 2, &sha256("hi"), "hi").await),
+        (423, "locked".into())
+    );
+    assert_eq!(
+        code(&locked.get(&format!("/picture?picture={id}")).await),
+        (423, "locked".into())
+    );
+    assert_eq!(
+        files_with(data.path().to_path_buf(), MARKER),
+        Vec::<PathBuf>::new()
+    );
+
+    // The door that was installed first, and one from before it: no files, no pictures, and the talk goes on.
+    for older in [json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        assert_eq!(
+            code(&him.file("a", 2, &sha256("hi"), "hi").await),
+            (400, "bad_request".into())
+        );
+        assert_eq!(
+            code(&him.get(&format!("/picture?picture={id}")).await),
+            (400, "bad_request".into())
+        );
+        let old = him.get("/history").await.json();
+        assert_eq!(
+            (&old["messages"][0]["files"], &old["messages"][0]["shown"]),
+            (&json!([]), &json!([]))
+        );
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+    }
+}
+
+/// One stop for everything, without an unlock, and the truth about what goes on.
+#[tokio::test]
+async fn stop_everything_says_what_it_could_not_stop() {
+    let (_data, door, him) = tab().await;
+    let (_, mut slow) = him.say_until("#slow", "text").await;
+    let (_, mut behind) = him.say_until("and this", "accepted").await;
+    let doing = him.get("/status").await.json()["doing"].clone();
+    assert_eq!(doing["kind"], "here");
+    let locked = Him::new(him.at);
+    door.set(json!({"left_after": [{"where": "t3"}, {"where": "somewhere new"}]}));
+    // Without an unlock everything stops too, and nothing is told but that something is left.
+    assert_eq!(
+        locked.post("/stop_all", json!({})).await.json(),
+        json!({"runs": null, "left": [{"where": "unknown"}]})
+    );
+    assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
+    assert_eq!(until(&mut behind, "reply").await["result"], "stopped");
+    assert_eq!(
+        him.post("/stop_all", json!({})).await.json(),
+        json!({"runs": 0, "left": [{"where": "t3"}, {"where": "unknown"}]})
+    );
+    door.set(json!({"left_after": [], "doing": {"kind": "own", "words": null, "done": null, "of": null, "since": null}}));
+    assert_eq!(
+        him.post("/stop_all", json!({})).await.json(),
+        json!({"runs": 0, "left": []})
+    );
+    assert_eq!(him.get("/status").await.json()["doing"]["kind"], "own");
+
+    let heard = door.heard().len();
+    let more = him.post("/stop_all", json!({"where": "t3"})).await;
+    assert_eq!(code(&more), (400, "bad_request".into()));
+    assert_eq!(door.heard().len(), heard);
+    // The door that was installed first, and one from before it, have none of this; everything else goes on.
+    for older in [json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        let said = him.post("/stop_all", json!({})).await;
+        assert_eq!(code(&said), (400, "bad_request".into()));
+        assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+    }
+}
+
+/// The days that have messages, in his own zone, each with the way to its page of history.
+#[tokio::test]
+async fn earlier_days_open_where_they_end() {
+    let (_data, door, him) = tab().await;
+    let m = |id: &str, at: &str, text: &str| json!({"message": id, "at": at, "who": "him", "text": text, "cut": false, "pictures": 0});
+    door.set(json!({"history": [
+        m("m_1", "2026-12-22T15:00:00Z", "a"),
+        m("m_2", "2026-12-23T03:00:00Z", "b"),
+        m("m_3", "2026-12-23T15:00:00Z", "c"),
+        m("m_4", "2026-12-24T15:00:00Z", "d"),
+    ]}));
+    let days = him.get("/days?zone=America/New_York").await.json();
+    assert_eq!(days["more"], false);
+    let days = days["days"].as_array().unwrap().clone();
+    let seen: Vec<(&str, u64)> = days
+        .iter()
+        .map(|d| (d["day"].as_str().unwrap(), d["messages"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        seen,
+        [("2026-12-24", 1), ("2026-12-23", 1), ("2026-12-22", 2)]
+    );
+    assert_eq!(days[0]["before"], Value::Null);
+    let before = days[2]["before"].as_str().unwrap();
+    let page = him.get(&format!("/history?before={before}")).await.json();
+    assert_eq!(
+        page["messages"].as_array().unwrap().last().unwrap()["text"],
+        "b"
+    );
+    // Another zone, another cut.
+    let utc = him.get("/days?zone=UTC").await.json();
+    assert_eq!(utc["days"][1]["messages"], 2);
+
+    let heard = door.heard().len();
+    for bad in [
+        "/days",
+        "/days?zone=",
+        "/days?zone=../x",
+        "/days?zone=UTC&limit=1",
+        "/days?zone=UTC&zone=UTC",
+    ] {
+        assert_eq!(
+            code(&him.get(bad).await),
+            (400, "bad_request".into()),
+            "{bad}"
+        );
+    }
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    assert_eq!(
+        code(&him.get("/days?zone=Moon/Crater").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(&Him::new(him.at).get("/days?zone=UTC").await),
+        (423, "locked".into())
+    );
+    door.set(json!({"forgetPages": true}));
+    assert_eq!(
+        code(&him.get(&format!("/history?before={before}")).await),
+        (409, "not_found".into())
+    );
+    door.set(json!({"older": "days"}));
+    assert_eq!(him.get("/days?zone=UTC").await.status, 200);
+    door.set(json!({"older": true}));
+    assert_eq!(
+        code(&him.get("/days?zone=UTC").await),
+        (400, "bad_request".into())
+    );
+}
+
+/// He writes while she answers: five at once and no more, one after the other in their order, and what still waits can be
+/// taken back without her ever reading it.
+#[tokio::test]
+async fn what_he_writes_while_she_answers_waits_for_its_turn() {
+    let (_data, door, him) = tab().await;
+    let (card, mut first) = him.say_until("#command one", "approval").await;
+    let mut waiting = Vec::new();
+    for text in ["two", "three", "four", "five"] {
+        waiting.push(him.say_until(text, "accepted").await);
+    }
+    let sixth = him.say("six").await;
+    assert_eq!(sixth.last().unwrap()["code"], "too_many");
+    let runs = him.get("/status").await.json()["runs"].clone();
+    let mut want = vec![card["run"].clone()];
+    want.extend(waiting.iter().map(|(e, _)| e["run"].clone()));
+    assert_eq!(runs, json!(want));
+    // A page that is opened now is told what waits, in his own words. An older door has no such list.
+    let told = him.get("/status").await.json()["waiting"].clone();
+    let listed: Vec<(&str, &str, &str)> = told
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            let of = |k: &str| w[k].as_str().unwrap();
+            assert!(w["since"].is_u64() && w["cut"] == false && of("message_id").len() == 36);
+            (of("run"), of("why"), of("text"))
+        })
+        .collect();
+    let same: Vec<(&str, &str, &str)> = waiting
+        .iter()
+        .zip(["two", "three", "four", "five"])
+        .map(|((e, _), text)| (e["run"].as_str().unwrap(), "behind", text))
+        .collect();
+    assert_eq!(listed, same);
+    for older in [json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        let status = him.get("/status").await.json();
+        assert_eq!((&status["waiting"], &status["runs"]), (&Value::Null, &runs));
+    }
+    door.set(json!({"older": false}));
+
+    let (three, mut line) = waiting.remove(1);
+    let stop = him.post("/stop", json!({"run": three["run"]})).await;
+    assert_eq!(stop.json(), json!({"stopping": true}));
+    let reply = until(&mut line, "reply").await;
+    assert_eq!(
+        (&reply["result"], &reply["text"]),
+        (&json!("stopped"), &json!(""))
+    );
+
+    him.post("/approval", question(&card, "deny")).await;
+    until(&mut first, "reply").await;
+    for (_, line) in &mut waiting {
+        assert_eq!(until(line, "reply").await["result"], "completed");
+    }
+    let said = him.get("/history").await.json();
+    let his: Vec<&str> = said["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["who"] == "him")
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(his, ["#command one", "two", "four", "five"]);
+    assert_eq!(door.test(json!({"test": "state"}))["left"], json!(0));
 }
 
 #[tokio::test]
@@ -1253,7 +1607,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 6, "{keys:?}");
+    assert_eq!(keys.len(), 8, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;

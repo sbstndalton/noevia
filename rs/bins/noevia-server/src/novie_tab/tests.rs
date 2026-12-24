@@ -183,6 +183,10 @@ async fn the_examples_of_the_format_are_understood() {
             "stop" => "stop",
             "approval" => "approval",
             "history" => "history",
+            "days" => "days",
+            "stop_all" => "stop_all",
+            "file" => "file",
+            "picture" => "picture",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -249,6 +253,7 @@ async fn the_examples_of_the_format_are_understood() {
             want.as_object_mut().unwrap().remove(own);
         }
         want["code"] = code;
+        want["shown"] = json!([]);
         want["steps"] = Value::Null;
         want["seconds"] = Value::Null;
         assert_eq!(page(line).await, want);
@@ -267,7 +272,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 11);
+    assert_eq!(words.len(), 15);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -509,6 +514,133 @@ async fn no_reason_and_no_number_costs_her_answer() {
     );
     let told = reply("stopped", json!({"steps": 3, "seconds": 61})).await;
     assert_eq!((&told["steps"], &told["seconds"]), (&json!(3), &json!(61)));
+}
+
+/// What still runs is told, also from a place this app has no name for; only an empty list says that all has stopped.
+#[test]
+fn something_that_is_left_is_never_kept_quiet() {
+    let read = |v: Value| serde_json::from_value::<Event>(v);
+    let left = |places: &[&str]| {
+        let left: Vec<Value> = places.iter().map(|p| json!({"where": p})).collect();
+        let Event::Stopping {
+            left: Some(left), ..
+        } = read(json!({"event": "stopping", "runs": 1, "left": left})).unwrap()
+        else {
+            unreachable!()
+        };
+        json!(left)
+    };
+    assert_eq!(left(&[]), json!([]));
+    assert_eq!(
+        left(&["t3", "night", "job", "moon"]),
+        json!([{"where": "t3"}, {"where": "night"}, {"where": "job"}, {"where": "unknown"}])
+    );
+    assert!(read(json!({"event": "stopping", "runs": 1, "left": "none"})).is_err());
+
+    // What she is up to: one word from a closed list, and her own words as one plain line.
+    let doing = |v: Value| {
+        let Event::State { doing, .. } =
+            read(json!({"event": "state", "unlocked": true, "doing": v})).unwrap()
+        else {
+            unreachable!()
+        };
+        json!(doing)
+    };
+    assert_eq!(
+        doing(
+            json!({"kind": "own", "words": "Sorting\nyour photos", "done": 214, "of": 380, "since": 7, "what": "MARKER"})
+        ),
+        json!({"kind": "own", "words": "Sorting your photos", "done": 214, "of": 380, "since": 7})
+    );
+    for none in [
+        json!(null),
+        json!({"kind": "own_time"}),
+        json!("own"),
+        json!({"kind": "own", "done": "many"}),
+    ] {
+        assert_eq!(doing(none.clone()), Value::Null, "{none}");
+    }
+}
+
+#[test]
+fn a_picture_is_what_its_first_bytes_say() {
+    let of = |b: &[u8]| Picture::of(b).map(Picture::word);
+    assert_eq!(of(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+    assert_eq!(of(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
+    assert_eq!(of(b"GIF89a"), Some("image/gif"));
+    assert_eq!(of(b"RIFF\x01\x02\x03\x04WEBPVP8 "), Some("image/webp"));
+    for none in [
+        b"".as_slice(),
+        b"<svg onload=x>",
+        b"RIFF\x01\x02\x03\x04WAVE",
+        b"<html>GIF89a",
+        b"\0\0\0\x18ftypheic",
+    ] {
+        assert_eq!(of(none), None);
+    }
+}
+
+#[test]
+fn a_file_is_named_once_and_whole() {
+    let sha = "a".repeat(64);
+    let said = |name: &str, size: &str, sha: &str| format!("name={name}&size={size}&sha256={sha}");
+    let good = Named::of(&said("a%20b.pdf", "7", &sha)).unwrap();
+    assert_eq!((good.name.as_str(), good.size), ("a b.pdf", 7));
+    let long = "a".repeat(256);
+    for bad in [
+        String::new(),
+        said("", "7", &sha),
+        said(&long, "7", &sha),
+        said("a%00", "7", &sha),
+        said("a%0A", "7", &sha),
+        said("a", "0", &sha),
+        said("a", "-1", &sha),
+        said("a", "x", &sha),
+        said("a", "7", "abc"),
+        said("a", "7", &"A".repeat(64)),
+        format!("{}&name=b", said("a", "7", &sha)),
+        format!("{}&path=/etc", said("a", "7", &sha)),
+    ] {
+        assert!(Named::of(&bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn a_zone_is_a_name_and_a_day_is_a_day() {
+    for good in [
+        "UTC",
+        "America/New_York",
+        "America/Argentina/Buenos_Aires",
+        "Etc/GMT+5",
+    ] {
+        assert!(is_zone(good), "{good}");
+    }
+    let long = "A".repeat(65);
+    for bad in [
+        "",
+        "/etc/passwd",
+        "../x",
+        "America//X",
+        "A/",
+        "New York",
+        "Ä",
+        "a\0",
+        long.as_str(),
+    ] {
+        assert!(!is_zone(bad), "{bad}");
+    }
+    let day = |v: &str| door::Date::try_from(v.to_owned()).is_ok();
+    assert!(day("2026-12-24") && day("2028-02-29"));
+    for bad in [
+        "2026-02-30",
+        "2026-1-1",
+        "24.12.2026",
+        "2026-12-24T",
+        "",
+        "<b>2026-12",
+    ] {
+        assert!(!day(bad), "{bad}");
+    }
 }
 
 #[tokio::test]
