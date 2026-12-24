@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
+import { ownGlassStrength } from '../lib/own-glass';
 import type { ThemeModTokens } from './mods-model';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
@@ -114,7 +115,7 @@ const LIGHT_FG_HEX = toHex([255, 255, 255])!;
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 const fromLinear = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 
-function rgbToOklab([r, g, b]: [number, number, number]): [number, number, number] {
+export function rgbToOklab([r, g, b]: [number, number, number]): [number, number, number] {
   const [R, G, B] = [r, g, b].map((v) => toLinear(v / 255));
   const l = Math.cbrt(0.4122214708 * R + 0.5363325363 * G + 0.0514459929 * B);
   const m = Math.cbrt(0.2119034982 * R + 0.6806995451 * G + 0.1073969566 * B);
@@ -126,7 +127,7 @@ function rgbToOklab([r, g, b]: [number, number, number]): [number, number, numbe
   ];
 }
 
-function oklabToRgb([L, a, b]: [number, number, number]): [number, number, number] {
+export function oklabToRgb([L, a, b]: [number, number, number]): [number, number, number] {
   const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
@@ -441,11 +442,14 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
   appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
   /** Shows another theme over the saved settings without saving it (holding a theme, Compare); null shows the saved one again. */
   peek: (look: Look | null) => void;
+  /** Colours on screen that nobody has measured (the person's own, or a change that sets the page): whether the glass works with them. null with a theme. */
+  ownGlass: 'works' | 'solid' | null;
 } {
   const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
   const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
   const saved = resolveAppearance(stored);
   const [peeked, peek] = useState<Look | null>(null);
+  const [ownGlass, setOwnGlass] = useState<'works' | 'solid' | null>(null);
   const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
   const modOverrides = useMemo(() => (peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [peeked, savedMods]);
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
@@ -470,6 +474,13 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         ds.accentFg = state.accentFg;
         delete ds.preset;
         for (const [k, v] of Object.entries(state.vars)) if (v === null) root.style.removeProperty(k); else root.style.setProperty(k, v);
+        const dark = state.mode === 'dark';
+        const colours = modded ?? studioOnScreen(custom!, appearance.trueBlack);
+        const cs = getComputedStyle(root);
+        const signal = (k: string) => normalizeColor(cs.getPropertyValue(`--${k}`), (n) => cs.getPropertyValue(n)) ?? colours.text;
+        const strength = ownGlassStrength(colours, dark, appearance.glass === 'more' ? 'more' : 'little', { danger: signal('danger'), warning: signal('warning'), success: signal('success') });
+        if (strength === null) { delete ds.ownGlass; root.style.removeProperty('--glass-strength'); } else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); }
+        setOwnGlass(strength === null ? 'solid' : 'works');
       } else {
         ds.theme = resolveMode(theme, mql.matches);
         delete ds.custom;
@@ -478,6 +489,9 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
         for (const k of SEG_KEYS) root.style.removeProperty(k);
         root.style.removeProperty('--ink-fresh');
+        delete ds.ownGlass;
+        root.style.removeProperty('--glass-strength');
+        setOwnGlass(null);
       }
       const set = FONT_SETS[appearance.font];
       ds.fontUi = set?.ui ?? appearance.fontUi;
@@ -517,5 +531,5 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
     return () => mql.removeEventListener('change', apply);
   }, [theme, custom, appearance.preset, appearance.font, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.glass, appearance.radius, appearance.reduceMotion, appearance.trueBlack, modOverrides]);
 
-  return { theme, setTheme, appearance: saved, setAppearance, mode, peek };
+  return { theme, setTheme, appearance: saved, setAppearance, mode, peek, ownGlass };
 }
