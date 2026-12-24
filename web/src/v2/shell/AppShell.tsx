@@ -33,12 +33,13 @@ import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
 const DustLayer = lazyNamed(() => import('../dust/DustLayer'), 'DustLayer');
 const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
-import { MODE_LABEL, useStartMode } from './ModeSwitch';
+import { MODE_LABEL, useAgentLabel, useStartMode } from './ModeSwitch';
 import { SECOND_MENU_ID, SlimMenu, type MenuEntry } from './SlimMenu';
 import { usePageSlide } from './use-page-slide';
 import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
+import { useFeature } from '../data/features';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
 // Everything but Chat (the page people land on) is fetched the first time it is opened, so the first paint carries the shell and the chat only.
@@ -48,6 +49,7 @@ const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface'
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
+const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
@@ -75,6 +77,10 @@ function AgentsRoute() {
   const available = useAgentsAvailable();
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
+  // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
+  const novie = useFeature('novieTab').on;
+  const plain = useSubroute() === '';
+  if (novie && plain) return <NovieChat />;
   if (available) return <AgentsSurface />;
   // An error is not "off": a 5xx or a gateway error says nothing about the account, so it gets a retry, not the off panel.
   if (failed) return <AgentsUnreachable />;
@@ -107,6 +113,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
 
 export function AppShell() {
   const t = useT();
+  const agentLabel = useAgentLabel();
   useRadioGroupKeys();
   // Only the apps the server says are configured and open to this person are ever asked about (noevia#3777).
   const { flags: featureFlags, settled: flagsSettled } = useFeatureFlagState();
@@ -512,7 +519,7 @@ export function AppShell() {
                 return (
                   <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
                     <Icon className="i" strokeWidth={1.6} />
-                    <span>{m.label ? t(m.label) : surfaceLabel(t, 'diary')}</span>
+                    <span>{m.mode === AGENT_MODE ? t(agentLabel) : m.label ? t(m.label) : surfaceLabel(t, 'diary')}</span>
                     {m.mode === AGENT_MODE && activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}
                   </button>
                 );
