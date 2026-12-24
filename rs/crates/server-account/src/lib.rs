@@ -34,9 +34,9 @@ pub fn device_route(path: &str) -> bool {
     device::is_device_api(path) || matches!(path, "/device" | "/device/")
 }
 mod files;
+pub mod mfa;
 mod framing_preferences;
 pub mod memory_settings;
-pub mod mfa;
 mod open;
 pub mod operator;
 mod passkeys;
