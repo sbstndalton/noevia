@@ -165,7 +165,7 @@ interface Talk {
 }
 
 /** One hint of his and the line on which it is said what became of it. */
-interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number; nth: number; /** Only the beginning of it is known here. */ cut?: boolean; used?: boolean; next?: boolean; /** How many notes she had written when she read it. */ after?: number; /** From what this device kept: another tab of his may be sending it this very moment. */ kept?: boolean }
+interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number; nth: number; /** Only the beginning of it is known here. */ cut?: boolean; /** How often the same words stood there just before he said it. */ before?: number; used?: boolean; next?: boolean; /** How many notes she had written when she read it. */ after?: number; /** From what this device kept: another tab of his may be sending it this very moment. */ kept?: boolean }
 
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
@@ -200,6 +200,10 @@ export class NovieTab {
   private stopped: string | null = null;
   private hintWait: (() => void) | null = null;
   private hintTries = 0;
+  /** Her door lists what waits. */
+  private lists = false;
+  /** What he took back without wanting it in the box, until he sends something. */
+  private aside: Pick<Talk, 'text' | 'since' | 'nth'>[] = [];
   /** What has come back into the box and still stands at its beginning. */
   private cameBack: Pick<Talk, 'text' | 'since' | 'nth'>[] = [];
   /** Until the message before has arrived. */
@@ -226,7 +230,7 @@ export class NovieTab {
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
     const now = deps.now();
-    this.told = keptHints(userId, now).map(({ id, text, since, run }) => ({ id, text, line: aTalk(id, text, since, since).line, since, run, nth: (written += 1), how: 'asking', stream: null, missed: 0, kept: true }));
+    this.told = keptHints(userId, now).map(({ id, text, since, run, before }) => ({ id, before, text, line: aTalk(id, text, since, since).line, since, run, nth: (written += 1), how: 'asking', stream: null, missed: 0, kept: true }));
     if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; }
   }
 
@@ -255,13 +259,16 @@ export class NovieTab {
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
-    await Promise.all(this.talks.map((t) => this.takeBack(t.id)));
+    // Also one of which only the beginning is known here: Stop means Stop. The page says that it is not the whole.
+    const cut = this.talks.filter((t) => t.cut);
+    await Promise.all(this.talks.map((t) => this.takeBack(t.id, true, true)));
     const stopped = await this.stop();
+    if (cut.some((t) => this.cameBack.some((b) => b.nth === t.nth))) this.set({ note: { code: 'not_read', cameBack: true, retryAfter: null, cut: true } });
     return stopped && !this.state.more && this.talks.every((t) => t.taking);
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { this.closed = true; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -331,6 +338,7 @@ export class NovieTab {
       if (!status.unlocked) { if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
       const runs = status.runs ?? [], [run] = runs;
       this.adopt(status.waiting ?? []);
+      this.lists = !!status.waiting;
       const live = this.state.live;
       const followed = !!live && !run;
       const page = whole || this.gap || this.unknown || this.owed.some((o) => o.looks) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
@@ -409,7 +417,7 @@ export class NovieTab {
   /** The message she is at, when the history doesn't have it yet. */
   private withMine(lines: Line[]): Line[] {
     const { now } = this, hints = [...this.told, ...this.had];
-    const last = [...lines].reverse().find((l) => l.kind === 'said' && l.who === 'him' && !hints.some((h) => isIt(l, h)));
+    const last = [...lines].reverse().find((l) => l.kind === 'said' && l.who === 'him' && ((!!now && isIt(l, now)) || !hints.some((h) => isIt(l, h))));
     return !now || (last && isIt(last, now)) ? lines : [...lines, now.line];
   }
 
@@ -427,7 +435,8 @@ export class NovieTab {
     return [...running, ...heard.slice(there)];
   }
   private marked(lines: Line[]): Line[] {
-    return lines.map((l) => (l.kind === 'said' && !l.next && this.had.some((h) => h.next && isIt(l, h)) ? { ...l, next: true } : l));
+    const at = new Set(this.had.filter((h) => h.next).map((h) => whereIs(lines, h)));
+    return lines.map((l, i) => (l.kind === 'said' && !l.next && at.has(i) ? { ...l, next: true } : l));
   }
 
   /** When to ask next: soon while she is at it, when she wakes, now and then while she is not there, and otherwise not at all. */
@@ -559,6 +568,11 @@ export class NovieTab {
       await this.refresh(true);
       if (this.state.live?.lost) { this.set({ note: { code: 'lost', cameBack: false, retryAfter: null } }); return; }
     }
+    if (this.unknown?.back && this.state.draft.trim() !== this.unknown.text) {
+      // The one before may have arrived, and its words are in the box with others now. Asked first, she never reads it twice.
+      await this.refresh(true);
+      if (this.unknown) { this.set({ note: { code: 'lost', cameBack: true, retryAfter: null } }); return; }
+    }
     const text = this.state.draft.trim();
     if (!text || this.state.at !== 'open') return;
     const { live, more } = this.state;
@@ -568,6 +582,7 @@ export class NovieTab {
     const at = this.deps.now();
     const talk = aTalk(id, text, at, at + this.skew);
     this.set({ draft: '', note: null, tookBack: null });
+    this.aside = [];
     this.cameBack = [];
     if (first) {
       // What is being asked just now would be older than this message, so it is dropped and made up for afterwards.
@@ -593,10 +608,12 @@ export class NovieTab {
     if (tooLongForNow(text)) return; // the page says so while he writes
     const id = this.kept?.text === text ? this.kept.id : this.deps.uuid(), now = this.deps.now();
     const { line } = aTalk(id, text, now, now + this.skew);
-    const hint: Hint = { id, text, line, since: now + this.skew, run, nth: (written += 1), how: 'going', stream: new AbortController(), missed: 0 };
+    const before = this.state.lines.filter((l) => isIt(l, { id: '', text, since: now + this.skew })).length;
+    const hint: Hint = { id, before, text, line, since: now + this.skew, run, nth: (written += 1), how: 'going', stream: new AbortController(), missed: 0 };
     this.told.push(hint);
     keepHint(this.userId, hint);
     this.set({ draft: '', note: null, tookBack: null, sent: id });
+    this.aside = [];
     this.cameBack = [];
     this.tellHints();
     let failure: Refused | null = null, ended = false;
@@ -682,13 +699,13 @@ export class NovieTab {
       if (!mine) this.told.push({ id, text, line: { ...aTalk(id, text, since - this.skew, since).line, cut }, nth: (written += 1), cut, since, run, how, stream: null, missed: 0 }); else if (!mine.stream) Object.assign(mine, { how, missed: 0 });
     }
     for (const hint of this.told.filter((h) => !h.stream && !added.some((a) => a.message_id === h.id))) {
-      const at = history.findIndex((l) => isIt(l, hint));
+      const at = whereIs(history, hint);
       if (this.going().some((t) => t.id === hint.id)) this.letGo(hint); // her next message by now
       else if (at !== -1) {
         // She has read it. While her answer is still being read here, the page doesn't have the history's lines, and it stays in sight as it is.
         hint.how = 'read';
         dropHint(this.userId, hint.id);
-        if (!this.state.lines.some((l) => isIt(l, hint))) { this.place(hint); continue; }
+        if (whereIs(this.state.lines, hint) === -1) { this.place(hint); continue; }
         this.letGo(hint);
         hint.next = this.stopped === hint.run && !history.slice(at + 1).some((l) => l.who === 'novie');
         this.had.push(hint);
@@ -803,9 +820,23 @@ export class NovieTab {
   private async finish(): Promise<void> {
     this.now = null;
     this.set({ live: null, card: null });
-    if (await this.next()) return;
+    if (await this.next()) { void this.isItsTurn(); return; }
     const ms = Math.min(this.owedMs(), this.gap ? 2000 : Infinity);
     if (ms === 0) await this.refresh(true); else if (ms < Infinity) this.again(ms);
+  }
+  /** He may have written on another device too: then that one can be before the next one of this page, and Stop has to mean the one she is at. */
+  private async isItsTurn(): Promise<void> {
+    const talk = this.now;
+    if (!this.lists || !talk?.run || !talk.stream || this.state.live?.began) return;
+    try {
+      const { runs = [] } = await this.ask<Status>('GET', '/status');
+      if (this.closed || this.now !== talk || this.state.live?.began || !runs.includes(talk.run) || runs[0] === talk.run) return;
+      this.now = null;
+      this.talks.unshift(talk);
+      this.set({ live: null, card: null, lines: this.state.lines.filter((l) => l.id !== talk.id) });
+      this.tellWaiting();
+      await this.refresh(true);
+    } catch { /* her next word says it */ }
   }
   /** The next one that waits, if there is one. */
   private async next(): Promise<boolean> {
@@ -870,9 +901,9 @@ export class NovieTab {
   }
 
   /** Takes back a message that still waits: she never reads it. His words are in the box again (to change them), or kept at hand. */
-  async takeBack(id: string, toBox = true): Promise<void> {
+  async takeBack(id: string, toBox = true, all = false): Promise<void> {
     const talk = this.talks.find((t) => t.id === id);
-    if (!talk || talk.taking || talk.cut || (talk.posted && !talk.run)) return;
+    if (!talk || talk.taking || (talk.cut && !all) || (talk.posted && !talk.run)) return;
     talk.toBox = toBox;
     if (!talk.run) { this.dropTo(talk, true); return; }
     talk.taking = true;
@@ -904,12 +935,12 @@ export class NovieTab {
   }
   /** What he took back goes into the box after all. */
   putBack(): void {
-    const { tookBack, draft } = this.state;
-    if (tookBack) this.set({ tookBack: null, draft: joined([tookBack, draft]) });
+    for (const one of this.aside.splice(0)) this.toBox(one);
+    this.set({ tookBack: null });
   }
   private dropTo(talk: Talk, box: boolean): void {
     this.talks = this.talks.filter((t) => t !== talk);
-    if (box && !talk.toBox) this.set({ tookBack: talk.text });
+    if (box && !talk.toBox) { this.aside.push(talk); this.aside.sort(asWritten); this.set({ tookBack: joined(this.aside.map((t) => t.text)) }); }
     else if (box) this.toBox(talk); // sent again it is a new message: her door remembers the number of this one
     this.tellWaiting();
   }
@@ -917,7 +948,7 @@ export class NovieTab {
   private toBox(one: Pick<Talk, 'text' | 'since' | 'nth'>): void {
     const { draft } = this.state, before = joined(this.cameBack.map((t) => t.text));
     const there = !!before && (draft === before || draft.startsWith(`${before}\n\n`));
-    this.cameBack = [...(there ? this.cameBack : []), { text: one.text, since: one.since, nth: one.nth }].sort((a, b) => a.since - b.since || a.nth - b.nth);
+    this.cameBack = [...(there ? this.cameBack : []), { text: one.text, since: one.since, nth: one.nth }].sort(asWritten);
     this.set({ draft: joined([...this.cameBack.map((t) => t.text), there ? draft.slice(before.length + 2) : draft]) });
   }
 
@@ -1066,6 +1097,7 @@ const FAILED = new Set<unknown>(['kept', 'away', 'model', 'too_long', 'door']);
 /** An older door gives no reason, a newer one may give one that this page doesn't know. */
 const failedBy = (code: unknown): Failed => (FAILED.has(code) ? code as Failed : 'failed');
 let written = 0;
+const asWritten = (a: Pick<Talk, 'since' | 'nth'>, b: Pick<Talk, 'since' | 'nth'>): number => a.since - b.since || a.nth - b.nth;
 /** `at` on this device's clock, `since` on the server's. */
 const aTalk = (id: string, text: string, at: number, since: number): Talk => ({
   id, text, cut: false, line: { kind: 'said', id, who: 'him', at: new Date(at).toISOString(), text, cut: false, pictures: 0 }, since, nth: (written += 1),
@@ -1080,6 +1112,13 @@ function replyOf(e: Record<string, unknown>, now: number): Said {
 /** Whether a line is this message of his. The history has its own id for it, and its clock is another one, so a minute is allowed for. */
 const isIt = (l: Line, mine: { id: string; text: string; since: number }): boolean =>
   l.id === mine.id || (l.kind === 'said' && l.who === 'him' && l.text.trim() === mine.text.trim() && Date.parse(l.at) > mine.since - 60_000);
+/** Where a hint he has given stands. The same words from before it are not it. */
+const whereIs = (lines: Line[], hint: Hint): number => {
+  const own = lines.findIndex((l) => l.id === hint.id);
+  if (own !== -1) return own;
+  const all = lines.flatMap((l, i) => (isIt(l, hint) ? [i] : []));
+  return all.length > (hint.before ?? 0) ? all.at(-1)! : -1;
+};
 const joined = (words: string[]): string => words.filter((w) => w.trim()).join('\n\n');
 const said = (m: HistoryPage['messages'][number]): Said => {
   const line: Said = { kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures };

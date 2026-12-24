@@ -339,6 +339,115 @@ test('the network goes while messages wait: each is found again, and one that ma
   });
 });
 
+test('one may have arrived, and he writes on in the box: it is asked first, and she reads nothing twice', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const arrived of [true, false]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      tab.type('One'); void tab.send(); await tick();
+      tab.type('Two'); void tab.send(); await tick();
+      m.she.down = true; m.cut(); await tick(30);
+      assert.equal(tab.snapshot().draft, 'One\n\nTwo');
+      // Still no line: nothing leaves, and the page says why.
+      await tab.send(); await tick();
+      assert.deepEqual([tab.snapshot().draft, tab.snapshot().note.code, sent(m).length], ['One\n\nTwo', 'lost', 1]);
+      m.she.down = false;
+      if (arrived) m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.')];
+      void tab.send(); await tick(30);
+      assert.deepEqual(sent(m).slice(1).map((b) => b.text), [arrived ? 'Two' : 'One\n\nTwo'], arrived ? 'only what she does not have' : 'she has none of it');
+      assert.notEqual(sent(m)[1].message_id, sent(m)[0].message_id);
+      tab.close();
+    }
+  });
+});
+
+test('two devices: the other one\u2019s message is before his next one here, and Stop means the one she is at', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const other of [true, false]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps);
+      m.she.waiting = [];
+      await tab.open();
+      tab.type('One'); void tab.send(); await tick(); m.on(1).say({ event: 'accepted', run: 'r_1' }); await tick();
+      tab.type('Three'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_3' }); await tick();
+      const three = { run: 'r_3', message_id: 'id-2', since: Date.now(), why: 'behind', text: 'Three', cut: false };
+      Object.assign(m.she, { novie: 'answering', runs: other ? ['r_2', 'r_3'] : ['r_3'], waiting: [three], messages: [line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.'), ...(other ? [line('m_3', 'him', 'From the laptop')] : [])] });
+      await whole(m.on(1), 'r_1', 'First.'); await tick(30);
+      assert.deepEqual([tab.snapshot().live.run, waits(tab), him(tab)], other ? ['r_2', ['Three r_3'], ['One', 'From the laptop']] : ['r_3', [], ['One', 'Three']]);
+      if (other) {
+        void tab.stop(); await tick();
+        assert.deepEqual(m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run), ['r_2']);
+        // Then it is this one's turn, on its own line.
+        Object.assign(m.she, { runs: ['r_3'], waiting: [], messages: [...m.she.messages, line('m_4', 'him', 'Three')] });
+        m.on(2).say({ event: 'text', add: 'Third' }); await tick(30);
+        assert.deepEqual([tab.snapshot().live.run, tab.snapshot().live.text, tab.snapshot().live.attached, waits(tab)], ['r_3', 'Third', true, []]);
+      }
+      tab.close();
+    }
+  });
+});
+
+test('Stop from the menus also stops one of which only the beginning is known here, and says so', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    let her;
+    function Menu() { her = useHer(); return null; }
+    await d.mount(d.React.createElement(Menu));
+    const m = madeUp(), tab = new (await load(d))('u1', m.deps);
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1', 'r_2'], messages: [line('m_1', 'him', 'One')], waiting: [{ run: 'r_2', message_id: 'id-9', since: Date.now(), why: 'behind', text: 'A long beginning', cut: true }] });
+    m.she.answer['/stop'] = () => { const { run } = m.asked.at(-1).body; m.she.runs = m.she.runs.filter((r) => r !== run); m.she.waiting = m.she.waiting.filter((w) => w.run !== run); return new Response('{"stopping":true}', { status: 200 }); };
+    await d.act(async () => { await tab.open(); await tick(); });
+    let done;
+    await d.act(async () => { done = her.stop(); await tick(30); });
+    assert.deepEqual([await done, m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run)], [true, ['r_2', 'r_1']]);
+    const { draft, note } = tab.snapshot();
+    assert.deepEqual([draft, note], ['A long beginning', { code: 'not_read', cameBack: true, retryAfter: null, cut: true }]);
+    await d.act(async () => { tab.close(); });
+  });
+});
+
+test('two taken back without wanting them in the box: both are still at hand, as he wrote them', async () => {
+  await withDom(server, {}, async (d) => {
+    const { m, tab } = await three(await load(d));
+    m.she.messages = [line('m_1', 'him', 'One')];
+    for (const n of [3, 2]) {
+      void tab.takeBack(tab.snapshot().waiting.find((w) => w.run === `r_${n}`).id, false); await tick();
+      m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20);
+    }
+    assert.deepEqual([tab.snapshot().tookBack, tab.snapshot().draft], ['Two\n\nThree', '']);
+    tab.type('and this');
+    tab.putBack();
+    assert.deepEqual([tab.snapshot().tookBack, tab.snapshot().draft], [null, 'Two\n\nThree\n\nand this']);
+    tab.close();
+  });
+});
+
+test('a hint in the same words as his message a moment ago does not count as read for that', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const reload of [false, true]) for (const read of [true, false]) {
+      const m = madeUp(), what = `${reload ? 'after a reload' : 'the line broke'}, ${read ? 'read' : 'nowhere'}`;
+      Object.assign(m.she, { steer: true, added: [], waiting: [] });
+      let tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      tab.type('ok'); void tab.send(); await tick(); m.on(1).say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }); await tick();
+      tab.type('ok'); void tab.tellNow(); await tick();
+      m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); await tick();
+      Object.assign(m.she, { runs: ['r_1'], novie: 'answering', messages: [line('m_1', 'him', 'ok'), ...(read ? [line('m_2', 'him', 'ok')] : [])] });
+      if (reload) {
+        const kept = d.w.localStorage.getItem('noevia.v2.novieTab.hints');
+        tab.close(); d.w.localStorage.setItem('noevia.v2.novieTab.hints', kept);
+        m.deps.now = () => Date.now() + 15_000; // long enough ago that no other tab is just sending it
+        tab = new NovieTab('u1', m.deps);
+      } else { m.on(1).cut(); m.on(2).cut(); await tick(30); }
+      for (let i = 0; i < 3; i += 1) { await tab.open(); await tick(20); }
+      assert.deepEqual([him(tab).length, told(tab), tab.snapshot().draft], read ? [2, [], ''] : [1, [], 'ok'], what);
+      tab.close();
+    }
+  });
+});
+
 test('one may not have arrived: what he sends next does not overtake it', async () => {
   await withDom(server, {}, async (d) => {
     const { m, tab } = await three(await load(d));

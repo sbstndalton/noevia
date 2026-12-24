@@ -102,6 +102,10 @@ A hint has at most 4 KB, because `added` tells other devices no more than that: 
 says so while he writes, and it can wait as a message. One that something else has sent and that is known only in part says so.
 `steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
 
+When he writes on two devices, the other one's message can be before the next one of this page. The page asks once when
+his answer ends, so that Stop means the answer she is at. Stop from the menus also stops a waiting message of which only
+the beginning is known here; the beginning is in the box, and the page says that it is not the whole.
+
 ## Her notes about her work
 
 Between the steps of a longer task she writes small notes ("Let me look into the folder first."). They come as `text` like
