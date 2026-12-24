@@ -55,7 +55,6 @@ use http_body::Frame;
 use http_body_util::BodyExt;
 use tokio::sync::{mpsc, watch, Notify};
 
-use crate::live_state::{Doing, Live};
 use crate::{identity, reply, App};
 
 /// The request header a client sends on `POST /api/chat` to have its turn outlive it.
@@ -128,7 +127,7 @@ pub struct Detach {
     /// turn when it ended without one, so nobody waits for a turn that is gone.
     save: watch::Sender<Option<Save>>,
     /// What the turn is doing now (live_state.rs); `None` until it is known, and always with the switch off.
-    live: Mutex<Option<Live>>,
+    live: Mutex<Option<serde_json::Value>>,
 }
 
 /// A chat's newest detached turn, as the registry knows it: comparing its name must not need the turn itself, since
@@ -274,10 +273,10 @@ impl Detach {
         })
     }
 
-    /// What the turn is doing from now on (chat_native.rs, only with `NOEVIA_LIVE_STATUS=1`).
-    pub(crate) fn note_live(&self, doing: Doing) {
+    /// What the turn is doing from now on (engine_line.rs, only with `NOEVIA_LIVE_STATUS=1`).
+    pub(crate) fn note_live(&self, state: serde_json::Value) {
         if let Ok(mut live) = self.live.lock() {
-            *live = Some(Live::after(live.as_ref(), doing, identity::now_ms()));
+            *live = Some(state);
         }
     }
 
@@ -286,8 +285,7 @@ impl Detach {
         if !self.was_kept.load(Ordering::SeqCst) {
             return None;
         }
-        let live = self.live.lock().ok()?;
-        live.as_ref().map(Live::json)
+        self.live.lock().ok()?.clone()
     }
 
     /// What the store did with this turn's reply, told as it happens; [`Detach::saved`] publishes it.

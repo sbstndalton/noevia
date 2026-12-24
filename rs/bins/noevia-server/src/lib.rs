@@ -104,6 +104,7 @@ pub mod embedding_background;
 pub mod engine_architectures;
 pub mod engine_devices_routes;
 pub mod export_routes;
+pub mod engine_line;
 pub mod extraction;
 pub mod feature_context;
 pub mod feature_context_native;

@@ -122,6 +122,10 @@ impl Live {
         }
     }
 
+    pub fn doing(&self) -> &Doing {
+        &self.doing
+    }
+
     pub fn json(&self) -> Value {
         let (wait, write) = match &self.doing {
             Doing::Waiting { position, left_s } => (

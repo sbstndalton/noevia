@@ -34,6 +34,8 @@ const CODE: &str = "synthetic-nodeoff-chat-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
 const START: &str = "0123456789abcdef0123456789abcdef";
 const CARD_ASK: &str = "QA synthetic: ask me with a card";
+const GATE_ADMIN: &str = "synthetic-gate-admin-secret";
+const GATE_USER: &str = "synthetic-user-lane-secret";
 const SLOW_ASK: &str = "QA synthetic: answer piece by piece";
 const CARD: &str = r#"{"v":1,"nodes":[{"type":"choices","id":"drink","mode":"single","options":[{"id":"a","label":"Tea"},{"id":"b","label":"Coffee"}]}]}"#;
 const UNAVAILABLE_BODY: &str = r#"{"error":"The server is not answering. Please retry."}"#;
@@ -98,6 +100,13 @@ struct MockEngine {
     chat_requests: Mutex<Vec<serde_json::Value>>,
     /// An answer to [`SLOW_ASK`] takes one of these before each of its pieces.
     pieces: Arc<tokio::sync::Semaphore>,
+    /// The made-up gate's feed: whether there is one, who asked for it (ticket, lane secret, any other credential),
+    /// and where its lines go in.
+    feed: std::sync::atomic::AtomicBool,
+    feed_asked: Mutex<Vec<(String, String, bool)>>,
+    feed_lines: Mutex<Option<http_body_util::channel::Sender<Bytes, std::io::Error>>>,
+    /// The ticket each streamed model request carried.
+    tickets: Mutex<Vec<String>>,
 }
 
 /// Thinks, says a word, ends: each only when the test allows it, the answer's first byte included.
@@ -140,6 +149,10 @@ async fn mock_engine() -> Arc<MockEngine> {
         addr: listener.local_addr().unwrap(),
         chat_requests: Mutex::new(Vec::new()),
         pieces: Arc::new(tokio::sync::Semaphore::new(0)),
+        feed: std::sync::atomic::AtomicBool::new(false),
+        feed_asked: Mutex::default(),
+        feed_lines: Mutex::default(),
+        tickets: Mutex::default(),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -151,7 +164,30 @@ async fn mock_engine() -> Arc<MockEngine> {
                     async move {
                         let method = req.method().as_str().to_owned();
                         let path = req.uri().path().to_owned();
+                        let head = |k: &str| {
+                            let v = req.headers().get(k).and_then(|v| v.to_str().ok());
+                            v.unwrap_or("").to_owned()
+                        };
+                        let ticket = head("x-noevia-ticket");
+                        let lane = head("x-noevia-class-token");
+                        let admin = req
+                            .headers()
+                            .values()
+                            .any(|v| v.as_bytes() == GATE_ADMIN.as_bytes());
                         let raw = req.collect().await.unwrap().to_bytes();
+                        if path == "/gate/v1/events"
+                            && e.feed.load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            e.feed_asked.lock().unwrap().push((ticket, lane, admin));
+                            let (tx, body) =
+                                http_body_util::channel::Channel::<Bytes, std::io::Error>::new(8);
+                            *e.feed_lines.lock().unwrap() = Some(tx);
+                            return Ok(Response::builder()
+                                .status(200)
+                                .header("content-type", "text/event-stream")
+                                .body(body.boxed())
+                                .unwrap());
+                        }
                         if path.starts_with("/gate/") {
                             return Ok::<_, std::io::Error>(json_res(
                                 404,
@@ -218,6 +254,7 @@ async fn mock_engine() -> Arc<MockEngine> {
                                     .unwrap());
                             }
                             if v["messages"].to_string().contains(SLOW_ASK) {
+                                e.tickets.lock().unwrap().push(ticket);
                                 return Ok(piece_by_piece(Arc::clone(&e.pieces)).await);
                             }
                             let sse = format!(
@@ -1274,4 +1311,118 @@ async fn switched_off_a_running_answer_says_running_and_nothing_more() {
     assert_eq!(v, serde_json::json!({"running": true}));
     f.engine.pieces.add_permits(2);
     until(&f, chat, "over", |v| v["running"] == false).await;
+}
+
+/// One line of the made-up gate's feed.
+async fn gate_says(f: &TestFront, state: &str, more: serde_json::Value) {
+    let mut o = serde_json::json!({"v": 1, "seq": 1, "call": 1, "at": 5, "state": state, "since": 4, "final": false,
+        "wait": null, "read": null, "write": null, "slowedBy": null, "end": null, "ticket": "never pass this on"});
+    for (k, v) in more.as_object().unwrap() {
+        o[k] = v.clone();
+    }
+    let mut tx = loop {
+        if let Some(tx) = f.engine.feed_lines.lock().unwrap().take() {
+            break tx;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    let line = format!("event: status\ndata: {o}\n\n");
+    tx.send_data(Bytes::from(line)).await.unwrap();
+    f.engine.feed_lines.lock().unwrap().get_or_insert(tx);
+}
+
+fn with_the_feed() -> Vec<(&'static str, Option<&'static str>)> {
+    let mut switches = CARD_SWITCHES.to_vec();
+    switches.push(("NOEVIA_LIVE_STATUS", Some("1")));
+    switches.push(("INFERENCE_GATE_USER_TOKEN", Some(GATE_USER)));
+    switches.push(("INFERENCE_GATE_ADMIN_TOKEN", Some(GATE_ADMIN)));
+    switches
+}
+
+/// The gate's numbers go on the chat's own stream and to a page that comes back, with nothing that lets anybody follow
+/// the feed; the answer's end is said once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gates_feed_becomes_the_answers_one_line() {
+    let f = spawn_front(true, &with_the_feed()).await;
+    f.engine
+        .feed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let chat = "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9712";
+    let (addr, jar, csrf) = (f.addr, f.jar.clone(), f.csrf.clone());
+    let body = serde_json::json!({"chatId": chat, "message": SLOW_ASK, "history": []}).to_string();
+    let ask = tokio::spawn(async move {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        let head = format!("POST /api/chat HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {jar}\r\nx-csrf-token: {csrf}\r\nx-noevia-detach: 1\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+        s.write_all(head.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    });
+    gate_says(
+        &f,
+        "waiting",
+        serde_json::json!({"wait": {"position": 2, "behind": "chat", "leftS": 30}}),
+    )
+    .await;
+    until(&f, chat, "waiting", |v| v["engine"]["wait"]["position"] == 2).await;
+    gate_says(
+        &f,
+        "reading",
+        serde_json::json!({"read": {"total": 1000, "kept": 200, "done": 600, "pct": 50, "tokPerS": 90, "leftS": 4, "anew": "partly", "why": "slept"}}),
+    )
+    .await;
+    let v = until(&f, chat, "reading", |v| v["engine"]["read"]["pct"] == 50).await;
+    assert_eq!(v["engine"]["read"]["why"], "slept");
+    f.engine.pieces.add_permits(3);
+    let sse = ask.await.unwrap();
+    let all = events(&sse);
+    let line: Vec<_> = all.iter().filter(|e| e["type"] == "engine").collect();
+    let states: Vec<_> = line.iter().map(|e| e["state"].as_str().unwrap()).collect();
+    let at = |s: &str| states.iter().position(|x| *x == s).unwrap_or_else(|| panic!("no {s}: {states:?}"));
+    assert!(at("waiting") < at("reading") && at("reading") < at("writing"), "{states:?}");
+    assert_eq!(*states.last().unwrap(), "done");
+    let finals = line.iter().filter(|e| e["final"] == true).count();
+    assert_eq!(finals, 1, "{sse}");
+    let last = all.iter().position(|e| e["type"] == "engine" && e["final"] == true);
+    let done = all.iter().position(|e| e["type"] == "done");
+    assert!(last.is_some() && last < done, "{sse}");
+
+    // Followed with the turn's own ticket and the user lane's secret, never the gate's admin token.
+    let asked = f.engine.feed_asked.lock().unwrap().clone();
+    let ticket = f.engine.tickets.lock().unwrap()[0].clone();
+    assert!(!ticket.is_empty());
+    assert!(asked.contains(&(ticket.clone(), GATE_USER.into(), false)), "{asked:?}");
+    assert!(asked.iter().all(|(_, _, admin)| !admin));
+    for secret in [ticket.as_str(), GATE_USER, "never pass this on"] {
+        assert!(!sse.contains(secret), "{secret} went to the page");
+    }
+}
+
+/// A gate without the feed: the answer comes as ever, the line from what the turn itself knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_gates_feed_the_answer_is_as_before() {
+    let f = spawn_front(true, &with_the_feed()).await;
+    f.engine.pieces.add_permits(3);
+    let chat = "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9713";
+    let body = serde_json::json!({"chatId": chat, "message": SLOW_ASK, "history": []});
+    let (status, sse) = post(&f, "/api/chat", &body).await;
+    assert_eq!(status, 200, "{sse}");
+    let all = events(&sse);
+    assert!(all.iter().any(|e| e["type"] == "delta" && e["text"] == "Slowly."), "{sse}");
+    for e in all.iter().filter(|e| e["type"] == "engine") {
+        assert!(e["read"].is_null() && e["write"]["tokens"].is_null(), "made up: {e}");
+    }
+    assert!(all.iter().any(|e| e["type"] == "engine" && e["state"] == "done"), "{sse}");
+    assert!(f.engine.feed_asked.lock().unwrap().is_empty());
+
+    // Switched off: not a word of it, and the gate is not asked.
+    let f = spawn_front(true, &CARD_SWITCHES).await;
+    f.engine
+        .feed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.engine.pieces.add_permits(3);
+    let (status, sse) = post(&f, "/api/chat", &body).await;
+    assert_eq!(status, 200, "{sse}");
+    assert!(!events(&sse).iter().any(|e| e["type"] == "engine"), "{sse}");
+    assert!(f.engine.feed_asked.lock().unwrap().is_empty());
 }
