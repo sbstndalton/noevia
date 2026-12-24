@@ -67,6 +67,22 @@ test('never more than 30 pictures a second, on a fast screen either', () => with
   }
 }));
 
+test('a slow device draws fewer pictures, and everything arrives at the same time', () => withDom(server, {}, async (d) => {
+  const took = async (hz) => {
+    const e = await engine(d);
+    e.set({}); e.run(400, hz);
+    e.run(20_000, hz);
+    e.set({ messages: 5 });
+    const from = e.seen.clock;
+    while (e.seen.asked && e.seen.clock < from + 60_000) e.run(1000 / hz, hz);
+    e.dust.stop();
+    return e.seen.clock - from;
+  };
+  const [fast, slow] = [await took(60), await took(5)];
+  assert.ok(fast > 2000 && fast < 9000, `${fast} ms`);
+  assert.ok(Math.abs(slow - fast) < 900, `${fast} ms at 60 pictures offered, ${slow} ms at 5`);
+}));
+
 test('still: one picture for every change, and no frame between', () => withDom(server, {}, async (d) => {
   const e = await engine(d);
   e.set({ still: true });

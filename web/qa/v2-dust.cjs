@@ -70,6 +70,12 @@ const LOOK = () => {
 };
 const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t = 0; t < most; t += 250) { const n = await page.evaluate(() => window.qa.pictures); same = n === last ? same + 1 : 0; last = n; if (same >= 4) return true; await page.waitForTimeout(250); } return false; };
 
+async function few(n, jobs) {
+  const out = [], left = jobs.entries();
+  await Promise.all(Array.from({ length: n }, async () => { for (const [i, job] of left) [out[i]] = await Promise.allSettled([job()]); }));
+  return out;
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
@@ -305,7 +311,8 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
     } finally { on.child.kill(); }
   };
   try {
-    const all = await Promise.allSettled([pictures(phone, 'dark'), pictures(phone, 'light'), pictures(computer, 'dark'), pictures(computer, 'light'), rest(phone), rest(computer), still(), diary(phone, 'dark'), diary(phone, 'light'), diary(computer, 'dark'), diary(computer, 'light'), surprises(phone), surprises(computer)]);
+    // Six pages at a time: more of them wait for each other, and the pictures come late.
+    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => rest(phone), () => rest(computer), () => still(), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer)]);
     // Alone, so nothing else takes the processor.
     for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]));
     for (const r of all) if (r.status === 'rejected') check(false, `stopped: ${String(r.reason).slice(0, 400)}`);
