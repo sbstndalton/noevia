@@ -68,7 +68,9 @@ pub fn known(raw: &Value) -> Option<Map<String, Value>> {
         ("wait", &["position", "behind", "leftS"]),
         (
             "read",
-            &["total", "kept", "done", "pct", "tokPerS", "leftS", "anew", "why"],
+            &[
+                "total", "kept", "done", "pct", "tokPerS", "leftS", "anew", "why",
+            ],
         ),
         ("write", &["tokens", "tokPerS", "thinking"]),
         ("slowedBy", &["kind"]),
@@ -367,7 +369,10 @@ mod tests {
         l.gate(one, Some(told("reading", json!({"read": {"pct": 1}}))));
         l.own(Doing::Writing { thinking: false }, 2);
         l.gate(one, Some(told("writing", json!({"write": {"tokens": 3}}))));
-        l.gate(one, Some(told("between", json!({"end": {"why": "finished"}}))));
+        l.gate(
+            one,
+            Some(told("between", json!({"end": {"why": "finished"}}))),
+        );
         l.own(Doing::Tool, 3);
         // The tool runs on whatever the gate says, and a second lease in the middle of it changes nothing.
         let two = l.lease();
@@ -384,11 +389,17 @@ mod tests {
         let all = states(&sent);
         assert_eq!(
             all,
-            ["working", "waiting", "reading", "writing", "tool", "waiting", "reading", "working", "done"],
+            [
+                "working", "waiting", "reading", "writing", "tool", "waiting", "reading",
+                "working", "done"
+            ],
         );
         let sent = sent.lock().unwrap();
         let last = sent.last().unwrap();
-        assert_eq!((&last["final"], &last["end"]["why"]), (&json!(true), &json!("length")));
+        assert_eq!(
+            (&last["final"], &last["end"]["why"]),
+            (&json!(true), &json!("length"))
+        );
         assert_eq!(sent.iter().filter(|v| v["final"] == true).count(), 1);
         let seqs: Vec<u64> = sent.iter().map(|v| v["seq"].as_u64().unwrap()).collect();
         assert_eq!(seqs, (1..=9).collect::<Vec<u64>>());
@@ -406,8 +417,20 @@ mod tests {
         l.tick();
         assert_eq!(sent.lock().unwrap()[1]["read"]["pct"], 50);
         l.tick();
-        l.gate(n, Some(told("writing", json!({"write": {"tokens": 1, "thinking": true}}))));
-        l.gate(n, Some(told("writing", json!({"write": {"tokens": 2, "thinking": false}}))));
+        l.gate(
+            n,
+            Some(told(
+                "writing",
+                json!({"write": {"tokens": 1, "thinking": true}}),
+            )),
+        );
+        l.gate(
+            n,
+            Some(told(
+                "writing",
+                json!({"write": {"tokens": 2, "thinking": false}}),
+            )),
+        );
         l.gate(n, None);
         assert_eq!(states(&sent), ["reading", "reading", "writing", "writing"]);
     }
