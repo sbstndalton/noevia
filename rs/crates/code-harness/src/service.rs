@@ -38,7 +38,7 @@ use server_projects::task_store::LifecycleAuthority;
 use server_projects::task_store::{NewJob, Options as StoreOptions, Refusal, Store};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 /// `APPROVAL_TIMEOUT_MS`: a card nobody answers is refused after this.
@@ -193,7 +193,16 @@ pub struct Options {
 pub struct Project<'a> {
     pub id: &'a str,
     pub record: &'a JValue,
+    /// The person's own folder this task works in, found by the host among that person's. The id is then the folder's.
+    /// Such a task is told nothing of any project and has the sandbox to itself. `None`: a repository the operator
+    /// registered, named in the body.
+    pub folder: Option<&'a Repo>,
 }
+
+/// A start refused because of a task that may be another account's: all share one sandbox.
+pub const BUSY_ELSEWHERE: &str = "The Code sandbox is busy with another task. Try again when it has finished.";
+const FOLDER_NEEDS_SANDBOX: &str = "A folder of your own needs the Code sandbox, which is not set up on this server.";
+const FOLDER_NO_PLANNER: &str = "The Planner cannot work in a folder of your own yet.";
 
 /// What the host resolved for one start: the engine and the gate (else the service's own), and the
 /// project's shared context for Code.
@@ -437,6 +446,9 @@ pub struct Service {
     worktree_helper: Option<Arc<dyn WorktreeHelper>>,
     registry: Arc<Registry>,
     stores: Mutex<HashMap<String, Arc<Tenant>>>,
+    /// Held by every start: shared, but alone by one in a person's own folder, so that neither kind
+    /// begins between the other's look at what runs and its task.
+    starts: RwLock<()>,
 }
 
 /// The start of `patch` that fits in `max` bytes, in whole lines, and whether something was left out.
@@ -521,6 +533,13 @@ fn domain_like(d: &str) -> bool {
         && tld.chars().all(|c| c.is_ascii_lowercase())
 }
 
+fn ended(job: &Job) -> bool {
+    matches!(
+        job.status.as_str(),
+        Some("completed" | "failed" | "cancelled" | "interrupted")
+    )
+}
+
 /// shared-context.cjs `read(project).code`.
 pub fn shares_code(project: &JValue) -> bool {
     project.get("sharedContext").is_object()
@@ -551,6 +570,7 @@ impl Service {
             worktree_helper,
             registry,
             stores: Mutex::new(HashMap::new()),
+            starts: RwLock::new(()),
         })
     }
 
@@ -815,12 +835,17 @@ impl Service {
             return Err(Fail::new(None, "Cannot read properties of null"));
         }
         let wanted = text_of(body.get("repository"));
-        let Some(repo) = self.options.repos.iter().find(|r| r.id == wanted) else {
+        let registered = || self.options.repos.iter().find(|r| r.id == wanted);
+        let Some(repo) = project.folder.or_else(registered) else {
             return Err(fail(
                 400,
                 "Choose a repository the operator registered on this server.",
             ));
         };
+        let own = project.folder.is_some();
+        if own && !self.options.sandboxed {
+            return Err(fail(409, FOLDER_NEEDS_SANDBOX));
+        }
         let prompt = js_trim(&text_of(body.get("prompt"))).to_string();
         if prompt.is_empty() {
             return Err(fail(400, "Describe the task."));
@@ -867,6 +892,9 @@ impl Service {
         if !available {
             return Err(fail(409, reason));
         }
+        if own && *prep_id == PLANNER_PREPARATION.0 {
+            return Err(fail(409, FOLDER_NO_PLANNER));
+        }
         let domains: Vec<String> = match body.get("domains") {
             JValue::Arr(a) => a
                 .iter()
@@ -877,12 +905,22 @@ impl Service {
             _ => Vec::new(),
         };
         let tenant = self.tenant(dir)?;
+        let (_shared, _alone) = if own {
+            let alone = self.starts.write().unwrap_or_else(PoisonError::into_inner);
+            (None, Some(alone))
+        } else {
+            let shared = self.starts.read().unwrap_or_else(PoisonError::into_inner);
+            (Some(shared), None)
+        };
         let _one = tenant
             .starting
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if self.active(&tenant, project.id) {
             return Err(fail(409, "This project already has a task running."));
+        }
+        if self.busy_elsewhere(own) {
+            return Err(fail(409, BUSY_ELSEWHERE));
         }
         // What the host learns for this start (the engine, the gate, the shared context), where
         // Node first reads them: after the checks above.
@@ -921,7 +959,8 @@ impl Service {
             )?
         } else {
             // Planner review (#519) is decided once, here, for the life of this task.
-            let review = self.options.pipeline.as_ref().and_then(|p| {
+            // Not for a person's own folder: the reviewer is another model, which nobody was asked about.
+            let review = self.options.pipeline.as_ref().filter(|_| !own).and_then(|p| {
                 crate::review_gate::decide(&|| p.review_enabled(), &|| p.reviewer(&resolved))
             });
             tenant.executor.start(StartRequest {
@@ -937,8 +976,9 @@ impl Service {
                 } else {
                     "spawn".into()
                 },
+                alone: own,
                 prompt_preparation: prep_id.to_string(),
-                context: resolved.context,
+                context: if own { String::new() } else { resolved.context },
                 tenant_id: user_id.map(str::to_string),
                 engine: resolved.engine,
                 turn_opener: resolved.turn_opener,
@@ -969,7 +1009,10 @@ impl Service {
             ("domains", list(&domains)),
             ("harness", s(&harness)),
             ("promptPreparation", s(prep_id)),
-            ("sharedContext", JValue::Bool(shares_code(project.record))),
+            (
+                "sharedContext",
+                JValue::Bool(!own && shares_code(project.record)),
+            ),
         ] {
             wtf16::set(&mut out, k, v);
         }
@@ -1125,14 +1168,34 @@ impl Service {
                 Ok(Some(job)) => {
                     job.project_id.as_str() == Some(project_id)
                         && job.kind.as_str() == Some("code")
-                        && !matches!(
-                            job.status.as_str(),
-                            Some("completed" | "failed" | "cancelled" | "interrupted")
-                        )
+                        && !ended(&job)
                 }
                 Ok(None) => false,
                 Err(_) => true,
             })
+    }
+
+    /// Whether a task runs that this one may not run beside. One in a person's own folder runs beside none, whoever's;
+    /// any other beside all but those. Tasks of an account not seen since the start of this process have ended.
+    fn busy_elsewhere(&self, own: bool) -> bool {
+        let tenants: Vec<Arc<Tenant>> = self
+            .stores
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        tenants.iter().any(|tenant| {
+            tenant.store.ids().iter().any(|id| match tenant.store.get(id) {
+                Ok(Some(job)) => {
+                    job.kind.as_str() == Some("code")
+                        && !ended(&job)
+                        && (own || job.project_id.as_str().is_some_and(code_workspace::folders::valid_id))
+                }
+                Ok(None) => false,
+                Err(_) => own,
+            })
+        })
     }
 
     /// `decide(workspace, project, taskId, decision, approvalId)`.

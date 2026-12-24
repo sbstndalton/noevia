@@ -266,6 +266,7 @@ fn every_node_service_answer_replays() {
         let project = Project {
             id: &project_id,
             record: &record,
+            folder: None,
         };
         let shared = shares_code(&record);
         let resolved = || Resolved {
@@ -593,6 +594,7 @@ fn two_concurrent_starts_give_one_task() {
                 let project = Project {
                     id: "qa-project",
                     record: &record,
+                    folder: None,
                 };
                 // Slow to resolve, so both starts are past their body checks together.
                 let resolve = || {
@@ -676,6 +678,7 @@ fn a_start_runs_on_what_was_resolved_for_it_and_a_lost_lease_stops_it() {
     let project = Project {
         id: "qa-project",
         record: &record,
+        folder: None,
     };
     let g = gate.clone();
     let resolve = move || {
@@ -741,5 +744,151 @@ fn a_start_runs_on_what_was_resolved_for_it_and_a_lost_lease_stops_it() {
         .iter()
         .any(|l| l.get("event").as_str() == Some("code.lease_lost")
             && l.get("taskId").as_str() == Some(&task)));
+    agent.join().unwrap();
+}
+
+const OWN: &str = "f_0123456789abcdef0123456789abcdef";
+
+fn try_start(
+    service: &Service,
+    tenant: &str,
+    id: &str,
+    folder: Option<&code_harness::service::Repo>,
+    body: &str,
+) -> Result<JValue, Fail> {
+    let record = wtf16::parse(r#"{"id":"qa","sharedContext":{"code":true}}"#).unwrap();
+    let project = Project {
+        id,
+        record: &record,
+        folder,
+    };
+    let resolve = || {
+        Ok(Resolved {
+            engine: Some(Engine {
+                base_url: Some("http://qa-engine.invalid:8080/v1".into()),
+                model: Some("qa-model".into()),
+                ..Engine::default()
+            }),
+            context: "SHARED-CONTEXT-QA".into(),
+            ..Resolved::default()
+        })
+    };
+    service.start(
+        tenant,
+        Some("qa-user"),
+        &project,
+        &resolve,
+        &wtf16::parse(body).unwrap(),
+    )
+}
+
+/// A sandbox that confirms a clean start, answers the handshake and hands over the lines it got.
+fn clean_agent() -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut w, _) = listener.accept().unwrap();
+        let r = std::io::BufReader::new(w.try_clone().unwrap());
+        for (n, line) in r.lines().map_while(Result::ok).enumerate() {
+            let answer = match n {
+                0 => "{\"noevia\":\"clean\"}",
+                1 => r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+                2 => r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"qa"}}"#,
+                _ => "",
+            };
+            if tx.send(line).is_err() || (!answer.is_empty() && writeln!(w, "{answer}").is_err()) {
+                break;
+            }
+        }
+    });
+    (port, rx)
+}
+
+/// A person's own folder: the task has the sandbox to itself, whoever asks for the other one, is
+/// told nothing of a project, and its tree knows nothing of where it came from.
+#[test]
+fn a_task_in_an_own_folder_runs_alone_and_is_told_nothing_of_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (port, lines) = clean_agent();
+    let (service, mine, _) = quiet_service(&base, port);
+    let other = base.join("other-tenant");
+    fs::create_dir_all(&other).unwrap();
+    let other = other.to_str().unwrap();
+    let folders = code_workspace::folders::Folders::new(
+        Path::new(&mine),
+        code_workspace::git::Git::default(),
+    );
+    let file = code_workspace::folders::File {
+        path: "plan.md",
+        bytes: b"beds",
+    };
+    folders
+        .create(OWN, &[file], &JValue::obj([("name", JValue::Str("Garden".into()))]))
+        .unwrap();
+    let own = code_harness::service::Repo {
+        id: OWN.into(),
+        path: folders.repo(OWN).unwrap().to_str().unwrap().into(),
+    };
+    // The body names the operator's repository: the folder the host found is what counts.
+    let body = r#"{"repository":"qa-repo","prompt":"QA: water the beds."}"#;
+    let started = try_start(&service, &mine, OWN, Some(&own), body).unwrap();
+    assert_eq!(started.get("repository").as_str(), Some(OWN));
+    assert_eq!(started.get("sharedContext"), &JValue::Bool(false));
+    let mut seen = Vec::new();
+    while !seen.iter().any(|l: &String| l.contains("session/prompt")) {
+        seen.push(lines.recv_timeout(Duration::from_secs(20)).unwrap());
+    }
+    assert!(seen[0].contains("\"clean\":true"), "{}", seen[0]);
+    let all = seen.join("\n");
+    assert!(all.contains("water the beds") && !all.contains("SHARED-CONTEXT-QA"));
+    let tree = Path::new(started.get("workspace").as_str().unwrap());
+    assert_eq!(fs::read(tree.join("plan.md")).unwrap(), b"beds");
+    let config = fs::read_to_string(tree.join(".git/config")).unwrap();
+    assert!(!config.contains("code-folders") && !config.contains("remote"), "{config}");
+    assert!(!tree.join(".git/objects/info/alternates").exists());
+
+    // While it runs nobody else starts, in either kind of folder, from either account.
+    for (tenant, id, folder) in [
+        (mine.as_str(), "qa-project", None),
+        (other, "qa-project", None),
+        (other, OWN, Some(&own)),
+    ] {
+        let e = try_start(&service, tenant, id, folder, body).expect_err("beside it");
+        assert_eq!(
+            (e.status, e.message.as_str()),
+            (Some(409), code_harness::service::BUSY_ELSEWHERE)
+        );
+    }
+    let task = started.get("taskId").as_str().unwrap().to_string();
+    service.cancel(&mine, OWN, &task).unwrap();
+    assert_eq!(wait_ended(&mine, &task), "job.cancelled");
+}
+
+#[test]
+fn an_own_folder_waits_for_any_task_and_ordinary_ones_do_not_wait_for_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (port, agent) = silent_agent();
+    let (service, mine, _) = quiet_service(&base, port);
+    let other = base.join("other-tenant");
+    fs::create_dir_all(&other).unwrap();
+    let other = other.to_str().unwrap();
+    let body = r#"{"repository":"qa-repo","prompt":"QA"}"#;
+    let first = try_start(&service, &mine, "qa-project", None, body).unwrap();
+    let second = try_start(&service, other, "qa-project", None, body).unwrap();
+    let own = code_harness::service::Repo {
+        id: OWN.into(),
+        path: base.join("qa-repo").to_str().unwrap().into(),
+    };
+    let e = try_start(&service, &mine, OWN, Some(&own), body).expect_err("beside others");
+    assert_eq!(e.message, code_harness::service::BUSY_ELSEWHERE);
+    for (tenant, started) in [(mine.as_str(), first), (other, second)] {
+        let task = started.get("taskId").as_str().unwrap().to_string();
+        service.cancel(tenant, "qa-project", &task).unwrap();
+        assert_eq!(wait_ended(tenant, &task), "job.cancelled");
+    }
     agent.join().unwrap();
 }

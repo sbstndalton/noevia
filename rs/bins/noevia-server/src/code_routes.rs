@@ -1205,6 +1205,7 @@ async fn start(
         let project = Project {
             id: &project_id,
             record: &record,
+            folder: None,
         };
         let resolve = || {
             rt.block_on(resolve(
