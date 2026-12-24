@@ -35,6 +35,8 @@ export function claimed(page: Page): (x: number, y: number) => number {
 const PLANET = 0, MOON = 1, PATH = 2, LOOSE = 3;
 const MOST = { planet: 3300, moon: 260, path: 280, loose: 190 };
 const COUNT = MOST.planet + MOST.moon + MOST.path + MOST.loose;
+/** How many grains there are, for every shape together. */
+export const GRAINS = COUNT;
 export interface Grains {
   n: number; kind: Uint8Array;
   /** Where in its shape, how bright, how large, how tinted; when it sets out, how long it travels, and the two halves of its detour. */

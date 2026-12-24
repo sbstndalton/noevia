@@ -4,8 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { usePrefersReducedMotion } from '../lib/motion';
 import { readDustColors, type Colors } from './dust-colors';
 import { createDust, type Dust, type DustInput } from './dust-engine';
-import { useDustFacts } from './dust-facts';
+import { useDustFacts, type DustRoom } from './dust-facts';
 import type { Box, Page } from './dust-world';
+import { ROOMS } from './rooms';
+import type { Shape } from './shape';
 import './dust.css';
 
 const LOW = 0.2;
@@ -36,17 +38,16 @@ function linesIn(root: Element, add: (r: DOMRect) => void) {
   }
 }
 
-const WORDS = '.thread, .dock, .chat-home .suggest, .chat-home .greet';
-const BOX = ':is(.dock, .home-box) .composer';
 
-export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) {
+/** `room`: the page he sees, if it has a background. */
+export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const facts = useDustFacts();
   const reduced = usePrefersReducedMotion();
   const low = useLowBattery();
   const [on, setOn] = useState(false);
   const still = !moving || reduced || low;
-  const known = useRef({ here, ...facts, still });
+  const known = useRef({ room, facts, still });
   const look = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -63,7 +64,7 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again);
     const page = (): Page => {
       const all = main.getBoundingClientRect(), k = known.current;
-      const bar = main.querySelector('.top')?.getBoundingClientRect(), box = main.querySelector(BOX), words = k.here ? [...main.querySelectorAll(WORDS)] : [];
+      const bar = main.querySelector('.top')?.getBoundingClientRect(), home = k.room && ROOMS[k.room], box = home && main.querySelector(home.box), words = home ? [...main.querySelectorAll(home.words)] : [];
       const next = [main, box, ...words].filter((e): e is Element => !!e);
       if (next.length !== watched.length || next.some((e, i) => e !== watched[i])) { sizes?.disconnect(); for (const e of next) sizes?.observe(e); watched = next; }
       // The box grows with a long draft; the planet stays where it was.
@@ -90,10 +91,11 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       const k = known.current, now = page();
       if (!now.width || !now.height) return;
       // While it leaves it stays where it was: the next page's bar and box have nothing to do with it.
-      const seen = k.here || !left ? now : { ...left, width: now.width, height: now.height };
-      if (k.here) left = now;
-      const next: DustInput = { ...k, page: seen, colors };
-      const said = JSON.stringify([k, seen, colors.key]);
+      const seen = k.room || !left ? now : { ...left, width: now.width, height: now.height };
+      if (k.room) left = now;
+      const facts = k.room ? k.facts[k.room] : { waiting: 0 };
+      const next: DustInput = { shape: k.room && (ROOMS[k.room].shape as Shape), facts, waiting: facts.waiting > 0, still: k.still, page: seen, colors };
+      const said = JSON.stringify([k.room, facts, k.still, seen, colors.key]);
       if (said === told) return;
       told = said;
       dust.set(next);
@@ -105,7 +107,7 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
     return () => { look.current = null; dust.stop(); sizes?.disconnect(); theme.disconnect(); main.removeEventListener('scroll', again, { capture: true }); };
   }, []);
-  useEffect(() => { known.current = { here, ...facts, still }; look.current?.(); }, [here, facts, still]);
+  useEffect(() => { known.current = { room, facts, still }; look.current?.(); }, [room, facts, still]);
 
   return <canvas ref={canvas} className="dust print:hidden" data-on={on ? '' : undefined} aria-hidden="true" />;
 }

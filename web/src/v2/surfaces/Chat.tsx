@@ -574,7 +574,7 @@ function ChatScreen() {
   // The background gets two numbers and never a word (dust/dust-facts.ts). While a chat is still being read they stay as they were.
   const said = chat.archived + messages.length;
   const waits = chat.approvalsElsewhere.waiting || messages.some(openApproval) ? 1 : 0;
-  useLayoutEffect(() => { if (!chat.loading) tellDust({ messages: said, waiting: waits }); }, [chat.loading, said, waits, chatId]);
+  useLayoutEffect(() => { if (!chat.loading) tellDust('chat', { messages: said, waiting: waits }); }, [chat.loading, said, waits, chatId]);
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusComposer = useCallback(() => { composerTextareaRef.current?.focus(); }, []);

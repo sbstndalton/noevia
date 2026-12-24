@@ -1,32 +1,39 @@
 // Draws the dust, and stops. A frame is asked for only while something still moves or something on the page has changed; once it has settled there is no frame and no
-// timer until the next change. At most 30 pictures a second.
+// timer until the next change. At most 30 pictures a second. What it draws is a shape (shape.ts); from one shape to the next the same grains travel.
 import type { Colors } from './dust-colors';
 import { STEPS, TINTS } from './dust-colors';
-import { chatPlace, claimed, clamp, grains, mix, riseOf, sky, type Page } from './dust-world';
+import { claimed, clamp, grains, GRAINS, mix, type Page } from './dust-world';
+import type { Numbers, Shape } from './shape';
 
 const EVERY_MS = 30; // so every second frame of a 60 Hz screen, every fourth of a 120 Hz one
-const GATHERED = 2.95; // seconds until the last grain has arrived (dust-world.ts: delay + time)
-const LEAVING = 3.5; // times faster than it came
+const THERE = 2.95; // seconds until the last grain has arrived (dust-world.ts: delay + time)
+const LEAVING = 3.5; // times faster when there is nowhere to go
 
 /** A value on its way: a spring that never swings past, and goes on smoothly when its goal changes meanwhile. */
 interface Way { now: number; speed: number; goal: number; pull: number }
+const way = (goal: number, pull: number): Way => ({ now: goal, speed: 0, goal, pull });
 function walk(w: Way, dt: number) {
   const d = w.now - w.goal, c = w.speed + w.pull * d, e = Math.exp(-w.pull * dt);
   w.now = w.goal + (d + c * dt) * e;
   w.speed = (w.speed - w.pull * c * dt) * e;
 }
-const arrived = (w: Way, near: number) => Math.abs(w.now - w.goal) < near && Math.abs(w.speed) < near * 3;
+const arrived = (w: Way) => Math.abs(w.now - w.goal) < 0.001 && Math.abs(w.speed) < 0.003;
 const arrive = (w: Way) => { w.now = w.goal; w.speed = 0; };
 
 export interface DustInput {
-  /** Whether the page he sees is one with a background. */
-  here: boolean;
-  messages: number; waiting: number;
+  /** The background of the page he sees; `null` for a page without one. */
+  shape: Shape | null;
+  facts: Numbers;
+  /** Something waits for him: everything goes down to a fifth. */
+  waiting: boolean;
   page: Page; colors: Colors;
   /** One still picture instead of a moving one. */
   still: boolean;
 }
 export interface Dust { set: (next: DustInput) => void; stop: () => void }
+
+/** For each grain x, y, light, size, tint. */
+const FIELDS = 5;
 
 /** `shown` hears whether there is anything on the canvas. */
 export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => void): Dust | null {
@@ -35,69 +42,83 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   let input: DustInput | null = null;
   let frame = 0;
   let last = 0;
-  let gathered = 0;
   let on = false;
+  let travel = THERE; // seconds since the shape changed
+  let seconds = 0;
+  let ways: Way[] = [];
+  const calm = way(1, 7);
   let words: { page: Page; at: (x: number, y: number) => number } | null = null;
-  const rise: Way = { now: 0, speed: 0, goal: 0, pull: 4 / 3 };
-  const calm: Way = { now: 1, speed: 0, goal: 1, pull: 7 };
-  const spot = new Float32Array(3);
-  let xs = new Float32Array(0), ys = xs, order = new Uint16Array(0), bucket = new Uint8Array(0);
+  const spot = new Float32Array(FIELDS);
+  let here = new Float32Array(0); // where every grain is now, before anything is dimmed
+  let from = here; // where it was when the shape changed
+  const xs = new Float32Array(GRAINS), ys = new Float32Array(GRAINS), sizes = new Float32Array(GRAINS), order = new Uint16Array(GRAINS), bucket = new Uint16Array(GRAINS);
   const starts = new Uint16Array(STEPS * TINTS + 1);
 
-  const settle = () => { arrive(rise); arrive(calm); gathered = input?.here ? GATHERED : 0; };
-  const moving = () => !!input && (!arrived(rise, 0.001) || !arrived(calm, 0.004) || gathered !== (input.here ? GATHERED : 0));
-  const gone = () => !!input && !input.here && gathered === 0;
+  const settle = () => { ways.forEach(arrive); arrive(calm); travel = THERE; };
+  const restless = () => !!input?.shape?.restless?.(input.facts);
+  const moving = () => !!input && (travel < THERE || !ways.every(arrived) || !arrived(calm) || restless());
   const step = (dt: number) => {
-    walk(rise, dt);
-    walk(calm, dt);
-    gathered = clamp(gathered + (input!.here ? dt : -dt * LEAVING), 0, GATHERED);
-    if (arrived(rise, 0.001)) arrive(rise);
-    if (arrived(calm, 0.004)) arrive(calm);
-    if (gone()) settle();
+    for (const w of [...ways, calm]) { walk(w, dt); if (arrived(w)) arrive(w); }
+    travel = Math.min(THERE, travel + (input!.shape ? dt : dt * LEAVING));
+    if (restless()) seconds += dt;
+  };
+
+  /** Where grain `i` is between its two places: written to `spot`. A grain that has only one of them comes out of, or goes into, the dark around it. */
+  const between = (i: number, wide: number) => {
+    const g = grains(input!.colors.day), o = i * FIELDS, there = from[o + 2]!, light = spot[2]!;
+    if (there <= 0 && light <= 0) return;
+    const [ox, oy] = [g.dx[i]! * wide, g.dy[i]! * wide];
+    const x0 = there > 0 ? from[o]! : spot[0]! + ox, y0 = there > 0 ? from[o + 1]! : spot[1]! + oy, x1 = light > 0 ? spot[0]! : x0 + ox, y1 = light > 0 ? spot[1]! : y0 + oy;
+    const k = clamp((travel - g.delay[i]!) / g.time[i]!), e = k < 0.5 ? 4 * k ** 3 : 1 - (2 - 2 * k) ** 3 / 2;
+    // Not in a straight line, and not all to the same side.
+    const bow = Math.sin(Math.PI * e) * (0.18 + 0.16 * g.dx[i]!) * (g.dy[i]! < 0.3 ? 1 : -1);
+    spot[0] = mix(x0, x1, e) - (y1 - y0) * bow;
+    spot[1] = mix(y0, y1, e) + (x1 - x0) * bow;
+    spot[2] = mix(Math.max(0, there), Math.max(0, light), e);
+    if (light <= 0) { spot[3] = from[o + 3]!; spot[4] = from[o + 4]!; } else if (there > 0) { spot[3] = mix(from[o + 3]!, spot[3]!, e); spot[4] = mix(from[o + 4]!, spot[4]!, e); }
   };
 
   const draw = () => {
-    const { page, colors, here } = input!, ratio = Math.min(2, window.devicePixelRatio || 1);
+    const { page, colors, shape, facts } = input!, ratio = Math.min(2, window.devicePixelRatio || 1);
     const [w, h] = [Math.round(page.width * ratio), Math.round(page.height * ratio)];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     pen.setTransform(ratio, 0, 0, ratio, 0, 0);
     pen.clearRect(0, 0, page.width, page.height);
-    if ((gathered > 0) !== on) { on = gathered > 0; shown(on); }
-    if (!on) return;
+    const any = !!shape || travel < THERE;
+    if (any !== on) { on = any; shown(on); }
+    if (!on) { here.fill(0); return; }
+    if (!here.length) { here = new Float32Array(GRAINS * FIELDS); from = new Float32Array(GRAINS * FIELDS); }
     if (words?.page !== page) words = { page, at: claimed(page) };
-    const g = grains(colors.day), s = sky(page, rise.now), under = (colors.underWords + 0.5) / STEPS;
-    if (xs.length !== g.n) { xs = new Float32Array(g.n); ys = new Float32Array(g.n); order = new Uint16Array(g.n); bucket = new Uint8Array(g.n); }
+    const place = shape?.scene(page, ways.map((x) => x.now), facts, seconds, colors.day), count = shape?.count ?? 0;
+    const under = (colors.underWords + 0.5) / STEPS, wide = Math.min(600, page.width) * 0.75;
     starts.fill(0);
-    for (let i = 0; i < g.n; i += 1) {
+    for (let i = 0; i < GRAINS; i += 1) {
       bucket[i] = 0;
-      chatPlace(g, i, s, spot);
-      let x = spot[0]!, y = spot[1]!, light = spot[2]!;
-      if (light <= 0) continue;
-      if (gathered < GATHERED) {
-        const k = clamp((gathered - g.delay[i]!) / g.time[i]!), e = k < 0.5 ? 4 * k ** 3 : 1 - (2 - 2 * k) ** 3 / 2, off = (1 - e) * s.r * 4;
-        x += g.dx[i]! * off - g.dy[i]! * off * 0.5 * Math.sin(Math.PI * e);
-        y += g.dy[i]! * off + g.dx[i]! * off * 0.5 * Math.sin(Math.PI * e);
-        light *= e;
-      }
-      if (x < 1 || x > page.width - 1 || y < page.top || y > page.floor) continue;
-      light *= calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 20) * clamp((page.floor - y) / 24);
+      spot[2] = 0;
+      if (place && i < count) place(i, spot);
+      if (travel < THERE) between(i, wide);
+      here.set(spot, i * FIELDS);
+      const x = spot[0]!, y = spot[1]!;
+      let light = spot[2]!;
+      if (!(light > 0) || x < 1 || x > page.width - 1 || y < page.top || y > page.floor) continue;
+      light = Math.min(1, light) * calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 20) * clamp((page.floor - y) / 24);
       // Where words stand it is dimmed, so text is read, not deciphered. While it leaves, another page's words may stand anywhere.
-      if (!here) light = Math.min(light, under);
+      if (!shape) light = Math.min(light, under);
       else { const much = words.at(x, y); if (much > 0) light = Math.min(light, mix(1, under, much)); }
       const level = Math.min(STEPS - 1, Math.floor(light * STEPS));
       if (level < 1) continue;
-      const b = level * TINTS + Math.min(TINTS - 1, Math.floor((g.warm[i]! / 0.35) * TINTS));
-      xs[i] = x; ys[i] = y; bucket[i] = b; starts[b + 1]! += 1;
+      const b = level * TINTS + Math.round(clamp(spot[4]!) * (TINTS - 1));
+      xs[i] = x; ys[i] = y; sizes[i] = spot[3]!; bucket[i] = b; starts[b + 1]! += 1;
     }
     // Colour by colour: changing the pen is what costs.
     for (let b = 1; b < starts.length; b += 1) starts[b]! += starts[b - 1]!;
     const next = starts.slice();
-    for (let i = 0; i < g.n; i += 1) if (bucket[i]) order[next[bucket[i]!]!++] = i;
+    for (let i = 0; i < GRAINS; i += 1) if (bucket[i]) order[next[bucket[i]!]!++] = i;
     const least = ratio < 1.5 ? 0.8 : 0;
     for (let b = TINTS; b < starts.length - 1; b += 1) {
       if (starts[b] === starts[b + 1]) continue;
       pen.fillStyle = colors.paint[b]!;
-      for (let k = starts[b]!; k < starts[b + 1]!; k += 1) { const i = order[k]!, z = Math.max(least, g.size[i]!); pen.fillRect(xs[i]!, ys[i]!, z, z); }
+      for (let k = starts[b]!; k < starts[b + 1]!; k += 1) { const i = order[k]!, z = Math.max(least, sizes[i]!); pen.fillRect(xs[i]!, ys[i]!, z, z); }
     }
   };
 
@@ -108,10 +129,10 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     last = at;
     if (input!.still) settle(); else if (moving()) step(dt);
     draw();
-    if (moving()) ask();
+    if (!input!.still && moving()) ask();
   };
   const ask = () => { if (!frame && input) frame = window.requestAnimationFrame(tick); };
-  // Out of sight it is where it was going, and nothing runs. Back again: one picture.
+  // Out of sight it is where it was going, and nothing runs. Back again: one picture, and on from there.
   const turn = () => {
     if (document.visibilityState !== 'hidden') { ask(); return; }
     if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
@@ -121,13 +142,20 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
 
   return {
     set: (next) => {
-      const begin = !input;
+      const begin = !input, goals = next.shape?.goals(next.facts) ?? [];
+      if (begin || next.shape !== input!.shape) {
+        // The shape stands where it belongs from the start; it is the grains that travel there. On a page opened first of all they lie there already.
+        ways = goals.map((goal, i) => way(goal, next.shape!.pulls[i]!));
+        seconds = 0;
+        travel = begin ? THERE : 0;
+        from.set(here);
+      }
       input = next;
-      rise.goal = riseOf(next.messages);
+      ways.forEach((x, i) => { x.goal = goals[i]!; });
       calm.goal = next.waiting ? 0.2 : 1;
       if (begin) settle();
+      if (!next.shape && !on) { settle(); return; }
       if (document.visibilityState === 'hidden') { settle(); return; }
-      if (gone() && !on) { settle(); return; }
       ask();
     },
     stop: () => { document.removeEventListener('visibilitychange', turn); if (frame) window.cancelAnimationFrame(frame); frame = 0; input = null; },
