@@ -763,7 +763,7 @@ mod tests {
     fn a_stopped_turn_no_longer_says_what_it_does() {
         let body = br#"{"chatId":"qa-live"}"#;
         let d = Detach::start("qa-live-user", body).unwrap();
-        d.note_live(crate::live_state::Doing::Working);
+        d.note_live(serde_json::json!({"state": "working"}));
         let asked = || running("qa-live-user", "qa-live", None);
         // Not kept (yet): it runs, and its client sees what it does.
         assert_eq!(asked(), serde_json::json!({"running": true}));

@@ -243,8 +243,8 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// The objects that `bytes` completed. `Err`: this is no such feed.
-    pub fn take(&mut self, bytes: &[u8]) -> Result<Vec<Value>, ()> {
+    /// The objects that `bytes` completed. `None`: this is no such feed.
+    pub fn take(&mut self, bytes: &[u8]) -> Option<Vec<Value>> {
         self.held.extend_from_slice(bytes);
         let mut out = Vec::new();
         while let Some(end) = self.held.iter().position(|b| *b == b'\n') {
@@ -253,12 +253,12 @@ impl Reader {
             let Some(data) = line.strip_prefix(b"data:") else {
                 continue;
             };
-            out.push(serde_json::from_slice(data).map_err(|_| ())?);
+            out.push(serde_json::from_slice(data).ok()?);
         }
         if self.held.len() > EVENT_CAP {
-            return Err(());
+            return None;
         }
-        Ok(out)
+        Some(out)
     }
 }
 
@@ -275,7 +275,7 @@ pub async fn follow(
         };
         let mut reader = Reader::default();
         while let Ok(Ok(Some(bytes))) = tokio::time::timeout(SILENT, res.chunk()).await {
-            let Ok(objects) = reader.take(&bytes) else {
+            let Some(objects) = reader.take(&bytes) else {
                 break;
             };
             let Some(line) = line.upgrade() else { return };
@@ -423,7 +423,7 @@ mod tests {
             let states: Vec<_> = got.iter().map(|v| v["state"].clone()).collect();
             assert_eq!(states, ["waiting", "reading"], "{size}");
         }
-        assert!(Reader::default().take(&vec![b'x'; EVENT_CAP + 1]).is_err());
-        assert!(Reader::default().take(b"data: <html>\n").is_err());
+        assert!(Reader::default().take(&vec![b'x'; EVENT_CAP + 1]).is_none());
+        assert!(Reader::default().take(b"data: <html>\n").is_none());
     }
 }
