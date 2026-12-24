@@ -58,7 +58,6 @@ test('Off is how the page is drawn; the choice never touches a place, a size, a 
   const chosen = [...block.matchAll(/data-transparency[^{]*\{([\s\S]*?)\}/g)].map((m) => m[1]).join(';');
   assert.doesNotMatch(chosen, /(?:^|[;\s])(?:margin|padding|width|height|inset|top|bottom|border|border-radius|box-shadow|display|position|font-size)[\w-]*:/);
   for (const m of css.matchAll(/([^{}]*)\{[^{}]*--bar-(?:top|bottom):/g)) assert.doesNotMatch(m[1], /data-transparency|data-glass/, m[1].trim());
-  assert.match(css, /::before \{\s*--past: calc\(var\(--see-blur\) \* -4\);[^}]*inset: var\(--past\); clip-path: inset\(calc\(var\(--see-blur\) \* 4\)\);/, 'the blur reaches past the bar, so no letter is sharp at its edge');
   assert.match(css, /prefers-reduced-transparency: reduce\) \{\s*:root:root:root:root:root :is\(\.top, [^{]*\{ background-color: var\(--see\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
   assert.match(css, /forced-colors: active\) \{\s*:root:root:root:root:root :is\(\.top, [^{]*\{ background-color: Canvas;/);
 });

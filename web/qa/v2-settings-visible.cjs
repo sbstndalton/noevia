@@ -15,7 +15,8 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
 
 (async () => {
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
-  const chromium = await pw.chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  // Drawn the way a device with a graphics chip does it: without one the browser's blur leaves sharp letters at the edge of a bar.
+  const chromium = await pw.chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-gpu-rasterization'], ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}) });
   const ruler = await (await chromium.newContext()).newPage(); // compares two pictures
   /** The share of pixels, in percent, that differ by more than a hair, in a band of the picture (fractions of its height). */
   const differs = (a, b, from = 0, to = 1) => ruler.evaluate(async ([x, y, f, t]) => {
@@ -39,7 +40,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
     }, [FILL, fill]);
     await p.waitForTimeout(200);
   };
-  const look = (p) => p.evaluate(() => { const one = (q) => { const e = document.querySelector(q); if (!e) return null; const layer = getComputedStyle(e, '::before'); const c = layer.content !== 'none' && layer.content !== 'normal' ? layer : getComputedStyle(e); const r = e.getBoundingClientRect(); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none', at: [r.left, r.top, r.width, r.height].map(Math.round).join(' ') }; }; return { top: one('.top'), bar: one('.tabbar'), foot: one('.run-foot'), box: one('.composer'), page: getComputedStyle(document.querySelector('.phone-page') ?? document.body).backgroundColor }; });
+  const look = (p) => p.evaluate(() => { const one = (q) => { const e = document.querySelector(q); if (!e) return null; const c = getComputedStyle(e); const r = e.getBoundingClientRect(); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none', at: [r.left, r.top, r.width, r.height].map(Math.round).join(' ') }; }; return { top: one('.top'), bar: one('.tabbar'), foot: one('.run-foot'), box: one('.composer'), page: getComputedStyle(document.querySelector('.phone-page') ?? document.body).backgroundColor }; });
   const black = (c) => /^(rgb\(0, 0, 0\)|#000000|color\(srgb 0 0 0\)|oklab\(0 0 0\))$/.test(c ?? ''); const clear = (c) => /\/ 0?\.\d+\)$|^rgba\(.*, 0?\.\d+\)$/.test(c ?? '');
   try {
     for (let i = 0; i < 200; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }

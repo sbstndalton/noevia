@@ -2235,17 +2235,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
       --danger: var(--danger-lift); --warning: var(--warning-lift); --success: var(--success-lift);
       background-color: color-mix(in oklab, var(--see) var(--see-strength), transparent);
     }
-    /* A blur fades out at its own edges, and what is behind shows sharp there again: letters. So the bars are blurred by a layer that reaches well past them and is cut
-       to their shape. */
-    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box) { background-color: transparent; }
-    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box)::before {
-      --past: calc(var(--see-blur) * -4); content: ""; position: absolute; z-index: -1; inset: var(--past); clip-path: inset(calc(var(--see-blur) * 4)); pointer-events: none;
-      background-color: color-mix(in oklab, var(--see) var(--see-strength), transparent);
-      -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour));
-    }
-    /* Inside a scroller only upwards: a layer that reaches out to the sides or down would make it scroll further. */
-    & [data-home-docked] .home-box::before { inset: var(--past) 0 0; clip-path: inset(calc(var(--see-blur) * 4) 0 0); }
-    & :is(.side-scroll .side-label, .side-archive) { background-color: color-mix(in oklab, var(--see) 90%, transparent); -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
+    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .side-scroll .side-label, .side-archive) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); }
     & .composer.composer.composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
     & .top .back-btn { color: var(--text); }
@@ -2264,11 +2254,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .shell-row > main { position: relative; background: var(--bg); }
 @media (prefers-reduced-transparency: reduce) {
   :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
-  :root:root:root:root:root :is(.top, .tabbar, .run-foot, .home-box)::before { content: none; }
 }
 @media (forced-colors: active) {
   :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive) { background-color: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; }
-  :root:root:root:root:root :is(.top, .tabbar, .run-foot, .home-box)::before { content: none; }
 }
 
 /* A page runs on beneath its head, and on a phone beneath the bottom bar and the message box: the scroller is as tall as the screen and keeps what they cover free inside
