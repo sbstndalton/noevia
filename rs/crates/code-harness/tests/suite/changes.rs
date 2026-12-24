@@ -248,7 +248,10 @@ fn a_call_with_two_files_shows_both_in_order() {
         )
     );
     assert_eq!(total(&q), 2.0);
-    assert!(whole(&q), "a null oldText is not cut: nothing is missing (new file or an overwrite)");
+    assert!(
+        whole(&q),
+        "a null oldText is not cut: nothing is missing (new file or an overwrite)"
+    );
     assert_eq!(q.get("diff").get("path").as_str(), Some("/ws/b.txt"));
 }
 
@@ -361,7 +364,10 @@ fn what_is_no_change_that_can_be_shown_counts_and_is_marked() {
 fn say(t: &str) -> JValue {
     JValue::obj([
         ("type", s("content")),
-        ("content", JValue::obj([("type", s("text")), ("text", s(t))])),
+        (
+            "content",
+            JValue::obj([("type", s("text")), ("text", s(t))]),
+        ),
     ])
 }
 
@@ -450,7 +456,11 @@ fn notes_share_one_room_and_say_when_they_end_early() {
 
 #[test]
 fn notes_past_the_last_are_one_that_says_so_and_hide_no_change() {
-    for (n, listed) in [(MAX_NOTES, MAX_NOTES), (MAX_NOTES + 1, MAX_NOTES + 1), (500, MAX_NOTES + 1)] {
+    for (n, listed) in [
+        (MAX_NOTES, MAX_NOTES),
+        (MAX_NOTES + 1, MAX_NOTES + 1),
+        (500, MAX_NOTES + 1),
+    ] {
         let mut blocks: Vec<JValue> = (0..n).map(|i| say(&format!("n{i}"))).collect();
         blocks.push(diff("/ws/a.txt", s("a"), "b"));
         let q = question(JValue::Arr(blocks));
