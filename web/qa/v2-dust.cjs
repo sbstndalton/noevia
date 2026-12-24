@@ -18,9 +18,9 @@ const PRESETS = ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 
 let passed = 0, failed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 
-async function stub() {
+async function stub(env = {}) {
   const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, ...env, QA_DIST: DIST }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
   throw new Error('stub server did not start');
@@ -44,11 +44,11 @@ const LOOK = () => {
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   // Every line of text there is, found another way than the page does it. What stands in a bubble has the bubble behind it.
   const marks = new Uint8Array(c.width * c.height), range = document.createRange();
-  for (const root of document.querySelectorAll('.thread, .dock, .chat-home .suggest, .chat-home .greet')) {
+  for (const root of [document.querySelector('main')]) {
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
       const n = walk.currentNode;
-      if (!n.nodeValue.trim() || n.parentElement.closest('.msg-u, .composer, .nv-approval, .sr-only')) continue;
+      if (!n.nodeValue.trim() || n.parentElement.closest('.top, .msg-u, .composer, .nv-approval, .sr-only')) continue;
       range.selectNodeContents(n);
       for (const r of range.getClientRects()) for (let y = Math.max(0, Math.floor((r.top - main.top) * k)); y < Math.min(c.height, (r.bottom - main.top) * k); y += 1) for (let x = Math.max(0, Math.floor((r.left - main.left) * k)); x < Math.min(c.width, (r.right - main.left) * k); x += 1) marks[y * c.width + x] = 1;
     }
@@ -180,6 +180,107 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
     } finally { on.child.kill(); }
   };
 
+  // The lines that stand on the page by themselves, right where the planet is: each measured in its own colour, in three palettes.
+  const alone = async (scheme) => {
+    const run = async (name, env, before, line) => {
+      const on = await stub(env), at = `line/${scheme}/${name}`;
+      try {
+        const { ctx, page, to, wrong } = await open(on, phone, scheme);
+        await before(page, on, to);
+        await page.locator(line).first().waitFor({ timeout: 30_000 });
+        await page.waitForTimeout(1500);
+        await settled(page);
+        for (const preset of ['burgundy', 'cobalt', 'graphite']) {
+          await page.evaluate((id) => { const d = document.documentElement.dataset; if (id === 'burgundy') delete d.preset; else d.preset = id; }, preset);
+          await page.waitForTimeout(400);
+          const l = await page.evaluate((sel) => {
+            const c = document.querySelector('canvas.dust'), k = c.width / c.clientWidth, main = c.parentElement.getBoundingClientRect(), one = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+            const rgb = (v) => { one.clearRect(0, 0, 1, 1); one.fillStyle = v; one.fillRect(0, 0, 1, 1); return [...one.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+            const lum = (p) => { const [r, h, b] = p.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * h + 0.0722 * b; };
+            const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+            const bg = rgb(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, range = document.createRange();
+            let under = 0, worst = 99, plain = 99;
+            for (const e of document.querySelectorAll(sel)) {
+              const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+              while (walk.nextNode()) {
+                const n = walk.currentNode;
+                if (!n.nodeValue.trim() || n.parentElement.closest('button.bg-surface, [data-variant="secondary"]')) continue;
+                const ink = rgb(getComputedStyle(n.parentElement).color);
+                plain = Math.min(plain, ratio(ink, bg));
+                range.selectNodeContents(n);
+                for (const r of range.getClientRects()) for (let y = Math.floor((r.top - main.top) * k); y < (r.bottom - main.top) * k; y += 1) for (let x = Math.floor((r.left - main.left) * k); x < (r.right - main.left) * k; x += 1) {
+                  const o = (y * c.width + x) * 4, a = d[o + 3] / 255;
+                  if (!a) continue;
+                  under += 1;
+                  worst = Math.min(worst, ratio(ink, [0, 1, 2].map((i) => d[o + i] * a + bg[i] * (1 - a))));
+                }
+              }
+            }
+            return { under, worst: Math.round(worst * 100) / 100, plain: Math.round(plain * 100) / 100 };
+          }, line);
+          check(l.worst >= 4.5, `${at}/${preset}: ${l.under} points of dust under it, ${l.worst}:1 (${l.plain}:1 without)`, l);
+          if (preset === 'burgundy') await page.screenshot({ path: path.join(OUT, `line-${name}-${scheme}.png`) });
+        }
+        check((await page.evaluate(LOOK)).worst >= 4.5, `${at}: and so does everything else there`);
+        check(wrong.length === 0, `${at}: no errors`, wrong);
+        await ctx.close();
+      } finally { on.child.kill(); }
+    };
+    const say = async (page) => { const box = page.locator('.dock textarea'); await box.fill('A balcony wants ferns.'); await box.press('Control+Enter'); if (await box.inputValue()) await page.getByRole('button', { name: /^Send/ }).first().click(); };
+    await run('no-model', { QA_NOMODEL: '1' }, async (page, on) => { await page.goto(`${on.base}/ui-v2.html#/chat`); }, '.chat-home-body > p[role="status"]');
+    await run('not-saved', {}, async (page, on) => {
+      await page.route('**/api/chats/*/history', (route) => (route.request().method() === 'GET' ? route.fallback() : route.fulfill({ status: 500, json: { error: 'QA' } })));
+      await page.goto(`${on.base}/ui-v2.html#/chat/qa-c1`);
+      await page.locator('.thread').waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(3500);
+      await say(page);
+    }, 'main p.text-danger[role="status"]');
+    await run('too-long', { QA_TOO_LONG: '1' }, async (page, on) => {
+      await page.goto(`${on.base}/ui-v2.html#/chat/qa-too-long`);
+      await page.locator('.thread').waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(3500);
+      await say(page);
+    }, 'main div.text-fg-muted[role="status"]:has(button)');
+  };
+
+  // What the layer adds to scrolling a chat of 300 messages, with the processor four times slower. Without: the canvas gives no pen, so nothing of it runs.
+  const scrolls = async (size) => {
+    const on = await stub(), much = {};
+    try {
+      const say = 'A balcony wants ferns, ivy and a little patience; the light comes round at about four and goes again before the kettle is done. ';
+      const history = Array.from({ length: 300 }, (_, i) => (i % 2 ? { role: 'assistant', model: 'Synthetic-27B', content: `${say.repeat(2 + (i % 5))}\n\n- one **fern**\n- two \`pots\`\n- a third thing\n\n${i % 12 === 5 ? `\`\`\`js\n${'const pot = water(fern, 3);\n'.repeat(60)}\`\`\`\n\n` : ''}${say}` } : { role: 'user', content: `QA ${i}: ${say}` }));
+      for (const way of ['without', 'with', 'without', 'with', 'without', 'with']) {
+        const { ctx, page } = await open(on, size, 'dark');
+        if (way === 'without') await page.addInitScript(() => { const was = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function none(...a) { return this.classList.contains('dust') ? null : was.apply(this, a); }; });
+        await page.route('**/api/chats/qa-c1/history', (route) => (route.request().method() === 'GET' ? route.fulfill({ json: { history, revision: 'r0' } }) : route.fallback()));
+        await page.goto(`${on.base}/ui-v2.html#/chat/qa-c1`);
+        await page.locator('.thread').waitFor({ timeout: 20_000 });
+        await page.waitForTimeout(5000);
+        const cdp = await ctx.newCDPSession(page);
+        await cdp.send('Performance.enable');
+        await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+        const read = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
+        const go = (ms) => page.evaluate((time) => new Promise((done) => {
+          let s = document.querySelector('.thread');
+          while (s && s.scrollHeight <= s.clientHeight + 1) s = s.parentElement;
+          const from = performance.now(); let n = 0;
+          const step = (t) => { s.scrollTop -= 20; n += 1; if (t - from < time) requestAnimationFrame(step); else done({ frames: n, messages: document.querySelectorAll('.thread > *').length }); };
+          requestAnimationFrame(step);
+        }), ms);
+        await go(1500);
+        const pictures = await page.evaluate(() => window.qa.pictures), a = await read(), ran = await go(5000), b = await read();
+        const script = ((b.ScriptDuration - a.ScriptDuration) * 1000) / 5, all = ((b.TaskDuration - a.TaskDuration) * 1000) / 5;
+        (much[way] ??= []).push({ script, all, frames: ran.frames / 5, pictures: (await page.evaluate(() => window.qa.pictures) - pictures) / 5, messages: ran.messages });
+        if (way === 'with') { await page.screenshot({ path: path.join(OUT, `scroll-${size.name}.png`) }); const l = await page.evaluate(LOOK); check(l.worst >= 4.5, `scroll/${size.name}: stopped in the middle it reads at 4.5:1 or more`, l); }
+        await ctx.close();
+      }
+      const mid = (way, k) => much[way].map((x) => x[k]).sort((x, y) => x - y)[1], round = (v) => Math.round(v * 100) / 100;
+      const more = mid('with', 'script') - mid('without', 'script'), whole = mid('with', 'all') - mid('without', 'all'), frames = mid('with', 'frames');
+      check(mid('with', 'messages') >= 300 && mid('with', 'pictures') > 5, `scroll/${size.name}: ${mid('with', 'messages')} messages, ${round(mid('with', 'pictures'))} pictures a second`, much);
+      check(more / frames <= 1, `scroll/${size.name}, processor 4x slower: scripts ${round(mid('without', 'script'))} ms a second without the layer, ${round(mid('with', 'script'))} with it: ${round(more / frames)} ms more a frame at ${round(frames)} frames a second (all work of the page: ${round(whole / frames)} ms more a frame)`, much);
+    } finally { on.child.kill(); }
+  };
+
   const cost = async (size) => {
     const on = await stub();
     try {
@@ -229,9 +330,9 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
     } finally { on.child.kill(); }
   };
   try {
-    const all = await Promise.allSettled([pictures(phone, 'dark'), pictures(phone, 'light'), pictures(computer, 'dark'), pictures(computer, 'light'), rest(phone), rest(computer), still()]);
+    const all = await Promise.allSettled([pictures(phone, 'dark'), pictures(phone, 'light'), pictures(computer, 'dark'), pictures(computer, 'light'), rest(phone), rest(computer), still(), alone('dark'), alone('light')]);
     // Alone, so nothing else takes the processor.
-    for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]));
+    for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]), ...await Promise.allSettled([scrolls(size)]));
     for (const r of all) if (r.status === 'rejected') check(false, `stopped: ${String(r.reason).slice(0, 400)}`);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);

@@ -2,7 +2,8 @@
 // timer until the next change. At most 30 pictures a second.
 import type { Colors } from './dust-colors';
 import { STEPS, TINTS } from './dust-colors';
-import { chatPlace, claimed, clamp, grains, mix, riseOf, sky, type Page } from './dust-world';
+import { chatPlace, claimed, clamp, grains, mix, riseOf, sky, type Claimed, type Page } from './dust-world';
+import { createVeil, paint, spots } from './veil';
 
 const EVERY_MS = 30; // so every second frame of a 60 Hz screen, every fourth of a 120 Hz one
 const GATHERED = 2.95; // seconds until the last grain has arrived (dust-world.ts: delay + time)
@@ -37,12 +38,13 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   let last = 0;
   let gathered = 0;
   let on = false;
-  let words: { page: Page; at: (x: number, y: number) => number } | null = null;
+  let words: { page: Page; claims: Claimed } | null = null;
+  let base = ''; // everything but the words, as it is on the canvas; empty while anything moves
+  const veil = createVeil();
   const rise: Way = { now: 0, speed: 0, goal: 0, pull: 4 / 3 };
   const calm: Way = { now: 1, speed: 0, goal: 1, pull: 7 };
   const spot = new Float32Array(3);
-  let xs = new Float32Array(0), ys = xs, order = new Uint16Array(0), bucket = new Uint8Array(0);
-  const starts = new Uint16Array(STEPS * TINTS + 1);
+  let seen = spots(0);
 
   const settle = () => { arrive(rise); arrive(calm); gathered = input?.here ? GATHERED : 0; };
   const moving = () => !!input && (!arrived(rise, 0.001) || !arrived(calm, 0.004) || gathered !== (input.here ? GATHERED : 0));
@@ -56,20 +58,24 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     if (gone()) settle();
   };
 
+  const without = () => { const { page, colors, ...rest } = input!; return JSON.stringify([rest, { ...page, words: 0 }, colors.key]); };
   const draw = () => {
     const { page, colors, here } = input!, ratio = Math.min(2, window.devicePixelRatio || 1);
     const [w, h] = [Math.round(page.width * ratio), Math.round(page.height * ratio)];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    if (words?.page !== page) words = { page, claims: claimed(page) };
+    const under = (colors.underWords + 0.5) / STEPS, claims = words.claims, rests = !moving() && here ? `${ratio}${without()}` : '';
+    if (rests && rests === base && veil.lay(pen, seen, colors, ratio, page, claims, under)) return;
+    base = rests;
+    veil.drop();
     pen.setTransform(ratio, 0, 0, ratio, 0, 0);
     pen.clearRect(0, 0, page.width, page.height);
     if ((gathered > 0) !== on) { on = gathered > 0; shown(on); }
     if (!on) return;
-    if (words?.page !== page) words = { page, at: claimed(page) };
-    const g = grains(colors.day), s = sky(page, rise.now), under = (colors.underWords + 0.5) / STEPS;
-    if (xs.length !== g.n) { xs = new Float32Array(g.n); ys = new Float32Array(g.n); order = new Uint16Array(g.n); bucket = new Uint8Array(g.n); }
-    starts.fill(0);
+    const g = grains(colors.day), s = sky(page, rise.now);
+    if (seen.n !== g.n) seen = spots(g.n);
     for (let i = 0; i < g.n; i += 1) {
-      bucket[i] = 0;
+      seen.light[i] = 0;
       chatPlace(g, i, s, spot);
       let x = spot[0]!, y = spot[1]!, light = spot[2]!;
       if (light <= 0) continue;
@@ -81,24 +87,13 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       }
       if (x < 1 || x > page.width - 1 || y < page.top || y > page.floor) continue;
       light *= calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 20) * clamp((page.floor - y) / 24);
-      // Where words stand it is dimmed, so text is read, not deciphered. While it leaves, another page's words may stand anywhere.
-      if (!here) light = Math.min(light, under);
-      else { const much = words.at(x, y); if (much > 0) light = Math.min(light, mix(1, under, much)); }
-      const level = Math.min(STEPS - 1, Math.floor(light * STEPS));
-      if (level < 1) continue;
-      const b = level * TINTS + Math.min(TINTS - 1, Math.floor((g.warm[i]! / 0.35) * TINTS));
-      xs[i] = x; ys[i] = y; bucket[i] = b; starts[b + 1]! += 1;
+      seen.x[i] = x; seen.y[i] = y; seen.light[i] = light; seen.size[i] = g.size[i]!; seen.tint[i] = Math.min(TINTS - 1, Math.floor((g.warm[i]! / 0.35) * TINTS));
     }
-    // Colour by colour: changing the pen is what costs.
-    for (let b = 1; b < starts.length; b += 1) starts[b]! += starts[b - 1]!;
-    const next = starts.slice();
-    for (let i = 0; i < g.n; i += 1) if (bucket[i]) order[next[bucket[i]!]!++] = i;
-    const least = ratio < 1.5 ? 0.8 : 0;
-    for (let b = TINTS; b < starts.length - 1; b += 1) {
-      if (starts[b] === starts[b + 1]) continue;
-      pen.fillStyle = colors.paint[b]!;
-      for (let k = starts[b]!; k < starts[b + 1]!; k += 1) { const i = order[k]!, z = Math.max(least, g.size[i]!); pen.fillRect(xs[i]!, ys[i]!, z, z); }
-    }
+    // Where words stand it is dimmed, so text is read, not deciphered. While it leaves, another page's words may stand anywhere.
+    paint(pen, seen, colors, ratio, (i) => {
+      const light = seen.light[i]!, much = here ? claims.at(seen.x[i]!, seen.y[i]!) : 1;
+      return much > 0 ? Math.min(light, mix(1, under, much)) : light;
+    });
   };
 
   const tick = (at: number) => {
@@ -116,6 +111,8 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     if (document.visibilityState !== 'hidden') { ask(); return; }
     if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
     settle();
+    base = '';
+    veil.drop();
   };
   document.addEventListener('visibilitychange', turn);
 
@@ -130,6 +127,6 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       if (gone() && !on) { settle(); return; }
       ask();
     },
-    stop: () => { document.removeEventListener('visibilitychange', turn); if (frame) window.cancelAnimationFrame(frame); frame = 0; input = null; },
+    stop: () => { document.removeEventListener('visibilitychange', turn); if (frame) window.cancelAnimationFrame(frame); frame = 0; input = null; veil.drop(); },
   };
 }
