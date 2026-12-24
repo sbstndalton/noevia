@@ -838,7 +838,7 @@ function streamReply(res, text, opts = {}) {
 }
 // The engine's state in the chat's own stream (made up; the shape of the gate's status). "QA engine <case>": see the cases below.
 const engineState = { shortened: false };
-function streamEngine(res, which) {
+function streamEngineStates(res, which) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
   const t0 = Date.now();
   const st = (state, more = {}, agoS = 0) => ({ type: 'engine', v: 1, call: 1, at: t0 + agoS * 1000, since: t0, state, final: false, wait: null, read: null, write: null, slowedBy: null, end: null, ...more });
@@ -1860,7 +1860,7 @@ http.createServer(async (req, res) => {
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
     // A53: "QA steps" streams made-up steps with times between them, "QA steps diary" one with the Diary, "QA steps many" twenty-two quick ones.
-    if (msg.startsWith('QA engine')) return streamEngine(res, msg.slice('QA engine'.length).trim());
+    if (msg.startsWith('QA engine')) return streamEngineStates(res, msg.slice('QA engine'.length).trim());
     if (msg.startsWith('QA steps')) return streamSteps(res, msg.slice('QA steps'.length).trim());
     if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webMode === 'off' ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webMode === 'off' ? 'off' : 'on' });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });

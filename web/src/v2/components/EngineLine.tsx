@@ -73,7 +73,7 @@ export function EngineLine({ view, said, since }: { view: EngineView; said: Engi
           </button>
         ) : <div className="flex min-w-0">{words}</div>}
       {open && numbers.length > 0 && (
-        <dl id={`${id}-n`} data-engine-numbers="" className="grid w-fit max-w-full grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-1 text-xs">
+        <dl id={`${id}-n`} data-engine-numbers="" className="nv-engine-numbers text-xs">
           {numbers.map((r) => <div key={r.row} data-row={r.row} className="contents"><dt className="text-fg-subtle">{t(`chat.engine.row.${r.row}`)}</dt><dd className="text-fg-muted tabular-nums">{numberText(t, r.value)}</dd></div>)}
         </dl>
       )}

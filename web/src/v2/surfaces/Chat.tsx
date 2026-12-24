@@ -66,7 +66,7 @@ import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { useFreshInk } from '../lib/fresh-ink';
-import { serverHas } from '../data/server-copy';
+import { serverHas, serverHasMessage } from '../data/server-copy';
 import { isResident } from '../../shared/model-residency';
 import { isSystemModel } from '../../shared/model-system';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
@@ -369,7 +369,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
   const engineSaid = live && !m.content && !atCard && !asks && m.engine && (engineFirst(m.engine) || !steps.length) ? engineSays(m.engine, { firstMessage }) : null;
   const waitsForEngine = !!engineSaid || (!m.engine && (!!m.queue || (!!m.processingStatus && ENGINE_WAITS.includes(m.processingStatusId ?? ''))));
   const stepping = live && !m.content && steps.length > 0 && !waitsForEngine;
-  const ended = live ? null : engineEnd(m.engine, { failed: !!m.error, saved: !chat.saveError && !chat.tooLong, canShorten: last && !!shorten });
+  const ended = live ? null : engineEnd(m.engine, { failed: !!m.error, saved: serverHasMessage(chat.chatId, prev), canShorten: last && !!shorten });
   const cards = m.toolCalls?.filter((c) => c.status === 'pending' || stoppedPageSave(c)) ?? [];
   const callParts: CallParts = {
     status: (c) => toolStatusText(t, c, ranOut),

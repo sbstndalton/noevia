@@ -154,7 +154,7 @@ async function send(d) {
 const line = (d) => d.q('[data-engine-line]');
 
 test('nothing for two seconds, then one line in place of every other wait; it goes when the words come', async () => {
-  const w = world();
+  const w = world({ saved: turns(2) });
   await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
     await mount(d); await send(d);
     w.push({ type: 'detach', kept: false }, { type: 'status', id: 'loadingModel', text: 'Loading' }, wait('chat', 62));
@@ -165,7 +165,7 @@ test('nothing for two seconds, then one line in place of every other wait; it go
     assert.match(line(d).textContent, /^Another chat is first\.About a minute\./);
     assert.equal(line(d).querySelector('[data-engine-said]').textContent, 'Another chat is first. About a minute.');
     w.push(read({ why: 'slept' }));
-    await d.waitFor(() => /I was asleep/.test(line(d).textContent));
+    await d.waitFor(() => /I was asleep/.test(line(d)?.textContent ?? ''), { what: 'the reading state' });
     await d.click(line(d).querySelector('button'));
     assert.match(line(d).querySelector('dl').textContent, /Kept from beforenothingTo read180,960 tokens.*Why againI was asleep, the copy was gone/);
     w.push({ type: 'tool', index: 0, name: 'tavily_search', args: '{"query":"ferns"}' }, st('tool'));
@@ -218,6 +218,19 @@ test('no "Shorten it" where it cannot help: a short chat, the message alone too 
     await d.waitFor(() => fails.compacts === 1 && !d.q('[data-engine-end] button'));
     assert.equal(fails.chats.length, 1, 'nothing is sent when it was not shortened');
   });
+});
+
+test('"Your message is still here" only when the server really has it', async () => {
+  for (const [saves, words] of [[true, /^Something in the engine broke\.Your message is still here\.Try again$/], [false, /^Something in the engine broke\.Try again$/]]) {
+    const w = world({ saved: turns(2), answers: [[st('failed', { final: true, end: { why: 'engine_error', retry: true } }), { type: 'error', text: 'x' }]] });
+    const handler = (rel, method, body) => (!saves && /\/history$/.test(rel) && method === 'POST' ? json({ error: 'no' }, 500) : w.handler(rel, method, body));
+    await withDom(server, { hash: w.hash, handler }, async (d) => {
+      await mount(d); await send(d);
+      await d.waitFor(() => d.q('[data-engine-end="broke"]'), { what: 'how it ended' });
+      await d.settle(300);
+      assert.match(d.q('[data-engine-end]').textContent, words);
+    });
+  }
 });
 
 test('coming back to a running answer: its state now, from the server, and gone when it no longer runs', async () => {

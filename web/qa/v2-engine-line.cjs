@@ -97,6 +97,14 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
     await answered();
     check(await p.locator('[data-engine-end="too-long"]').count() === 0, `${tag}: "Shorten it" shortens and brings the answer`);
     await shot('8-shortened');
+  } catch (e) {
+    // What the page really showed, so that a failure explains itself.
+    const page = ctx?.pages()[0];
+    if (page) {
+      await page.screenshot({ path: path.join(SHOTS, `engine-${tag}-failed.png`) }).catch(() => undefined);
+      console.log(`SEEN ${tag}: ${(await page.evaluate(() => document.body.innerText).catch(() => '')).slice(-600).replace(/\s+/g, ' ')}`);
+    }
+    throw e;
   } finally {
     if (ctx) await ctx.close();
     server.kill();

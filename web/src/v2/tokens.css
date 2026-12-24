@@ -2273,6 +2273,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .nv-steps[data-open="false"] > .nv-steps-window { height: var(--step-row); }
 .nv-steps[data-open="false"] > .nv-steps-window > ol { translate: 0 calc(var(--at, 0) * -1 * var(--step-row)); }
 .nv-steps[data-open="false"] [data-step-inside] { display: none; }
+.nv-engine-numbers { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-1) var(--sp-6); width: fit-content; max-width: 100%; }
 .nv-step-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; height: var(--step-row); text-align: start; }
 /* To the finger, a row that opens is as high as any button; with a mouse, and for rows that do not open, it stays as drawn. */
 @media (pointer: coarse) { .nv-steps[data-open="true"] button.nv-step-row { height: var(--tap); } }
