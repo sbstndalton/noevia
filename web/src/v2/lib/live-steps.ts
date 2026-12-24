@@ -4,7 +4,7 @@
 // What a step may show is decided here, not where it is drawn. `hideForDiary` is the last thing every list goes through: an answer that used the
 // Diary keeps only the kinds of its steps, also of the ones before the Diary: no words, no times, nothing to open. Keys and folders in a command
 // are hidden by `plainCommand`. The folded line, the list and what a screen reader hears all read the same `detail`.
-import type { ToolCallView } from '../../shared/types';
+import type { StepMark, ToolCallView } from '../../shared/types';
 
 export const STEP_KINDS = [
   'thinking', 'planning', 'diary', 'memory', 'reading', 'looking', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen',
@@ -184,19 +184,6 @@ export const mayUseDiary = (m: DiaryTrace): boolean => usedDiary(m) || !!m.toolS
 
 // ── A reply's own steps, kept in the order they happened ──
 
-/** One step as the stream showed it: when, and which part of the reply it is. This session only, never saved. */
-export interface StepMark {
-  id: string;
-  type: 'thinking' | 'tool' | 'looking' | 'shortening';
-  since: number;
-  until?: number;
-  /** 'thinking': which part of the reply's thinking. */
-  from?: number;
-  to?: number;
-  /** 'tool': which of the reply's calls. */
-  call?: number;
-}
-
 const STATUS_STEP: Record<string, StepMark['type']> = { readingImages: 'looking', compactingOlder: 'shortening', compactingTools: 'shortening' };
 
 /** Writes down a reply's steps while its events arrive. */
@@ -283,10 +270,12 @@ export function lineStep(steps: readonly LiveStep[]): LiveStep | null {
   return open.find((s) => s.kind === 'asking') ?? open[open.length - 1] ?? steps[steps.length - 1] ?? null;
 }
 
-/** Whole seconds from the first step's start to the last one's end; null when any of it is not known. */
+/** Whole seconds from the first step's start to the last one's end; null when any of it is not known, or when
+ *  it was less than one. */
 export function stepsSeconds(steps: readonly LiveStep[]): number | null {
   if (!steps.length || steps.some((s) => s.since === null || s.until === null)) return null;
-  return Math.max(1, Math.round((Math.max(...steps.map((s) => s.until!)) - Math.min(...steps.map((s) => s.since!))) / 1000));
+  const ms = Math.max(...steps.map((s) => s.until!)) - Math.min(...steps.map((s) => s.since!));
+  return ms < 1000 ? null : Math.round(ms / 1000);
 }
 
 // ── Novie's own steps: `step` events, version 1 ──

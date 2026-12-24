@@ -81,7 +81,7 @@ export interface Message {
   reasoningMs?: number;
   toolCalls?: ToolCallView[];
   /** What this reply did, in order and with times, as its stream showed it (the live line). This session only, never saved. */
-  steps?: import('../v2/lib/live-steps').StepMark[];
+  steps?: StepMark[];
   error?: boolean;
   /** #1547: the failure sentence for a reply that failed. Set beside `content`, which then holds only the
    *  text that had streamed in before the failure (shown as incomplete); absent on older error replies,
@@ -198,6 +198,19 @@ export interface MessageStats {
   elapsedMs?: number;
   /** Seconds until the first word (noevia#4498). Only on a saved reply: a live one has it in `replyExtras`. */
   firstTokenSeconds?: number;
+}
+
+/** One step as the stream showed it: when, and which part of the reply it is. This session only, never saved. */
+export interface StepMark {
+  id: string;
+  type: 'thinking' | 'tool' | 'looking' | 'shortening';
+  since: number;
+  until?: number;
+  /** 'thinking': which part of the reply's thinking. */
+  from?: number;
+  to?: number;
+  /** 'tool': which of the reply's calls. */
+  call?: number;
 }
 
 export interface ToolCallView {
