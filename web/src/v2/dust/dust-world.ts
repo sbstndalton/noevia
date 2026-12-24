@@ -17,7 +17,7 @@ export interface Page {
 }
 export type Box = readonly [left: number, top: number, right: number, bottom: number];
 
-const CELL = 6, PAD = 9, SOFT = 26;
+const CELL = 6, PAD = 6, SOFT = 14;
 /** How much words claim each place on the page: 1 on and close around them, falling to 0 a little further off. */
 export function claimed(page: Page): (x: number, y: number) => number {
   const across = Math.ceil(page.width / CELL) + 1, down = Math.ceil(page.height / CELL) + 1, much = new Float32Array(across * down);

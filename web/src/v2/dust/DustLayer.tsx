@@ -66,10 +66,14 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     let wake: Wake | null = null;
     const again = () => wake?.again();
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again);
+    const arrives = new MutationObserver(again);
     const page = (): Page => {
       const all = main.getBoundingClientRect(), k = known.current;
       const bar = main.querySelector('.top')?.getBoundingClientRect(), home = k.room && ROOMS[k.room], box = home?.box ? main.querySelector(home.box) : null, words = home ? [...main.querySelectorAll(home.words)] : [];
-      const next = [main, box, ...words].filter((e): e is Element => !!e);
+      // Their parents too: a new part makes them longer.
+      const next = [...new Set([main, box, ...words, ...words.map((e) => e.parentElement)])].filter((e): e is Element => !!e);
+      // A page often arrives after its address, and the Diary doesn't say so: its parts are waited for, whatever they are.
+      if (home && !words.length) arrives.observe(main, { childList: true, subtree: true }); else arrives.disconnect();
       if (next.length !== watched.length || next.some((e, i) => e !== watched[i])) { sizes?.disconnect(); for (const e of next) sizes?.observe(e); watched = next; }
       // The box grows with a long draft; the planet stays where it was.
       const now = `${k.room} ${all.width}x${all.height}`;
@@ -113,7 +117,7 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     main.addEventListener('scroll', again, { capture: true, passive: true });
     const theme = new MutationObserver(() => { const next = readDustColors(); if (next?.key === colors?.key) return; colors = next; again(); });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
-    return () => { look.current = null; wake?.stop(); dust.stop(); sizes?.disconnect(); theme.disconnect(); main.removeEventListener('scroll', again, { capture: true }); };
+    return () => { look.current = null; wake?.stop(); dust.stop(); sizes?.disconnect(); arrives.disconnect(); theme.disconnect(); main.removeEventListener('scroll', again, { capture: true }); };
   }, []);
   useEffect(() => { known.current = { room, facts, still }; look.current?.(); }, [room, facts, still]);
 
