@@ -45,7 +45,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
     for (let i = 0; i < 200; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
     for (const engine of (process.env.QA_ENGINES || 'chromium').split(' ')) {
       const browser = engine === 'chromium' ? chromium : await pw[engine].launch();
-      if (PARTS.includes('measure')) for (const mode of ['dark', 'light']) for (const theme of THEMES) {
+      if (PARTS.includes('measure')) for (const mode of (process.env.QA_MODES || 'dark light').split(' ')) for (const theme of THEMES) {
         const got = {}; const pic = {};
         for (const [name, look1] of [...(mode === 'dark' ? [['black', { trueBlack: true, glass: 'off' }]] : []), ['off', { trueBlack: false, glass: 'off' }], ['little', { trueBlack: false, glass: 'little' }], ['more', { trueBlack: false, glass: 'more' }]]) {
           const ctx = await context(browser, true, mode, { appearance: { preset: theme, ...look1 } }); const p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${engine} ${theme}: page error ${e.message}`));
@@ -67,7 +67,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
         const [a, b] = [await differs(pic['off menu'], pic['little menu']), await differs(pic['off menu'], pic['more menu'])]; check(a >= 2 && b >= a, `${at}: the menu shows the choice (${a}%, ${b}%)`);
         if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
       }
-      if (PARTS.includes('controls') && engine === 'chromium') for (const phone of [true, false]) {
+      if (PARTS.includes('controls') && engine === 'chromium') for (const phone of { phone: [true], computer: [false] }[process.env.QA_SIZE] ?? [true, false]) {
         const size = phone ? 'phone' : 'computer'; const VIEWS = [['new chat', '#/chat'], ['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['settings', '#/settings/about']];
         const views = async (p) => { const out = {}; for (const [n, h] of VIEWS) { await stand(p, h, false); out[n] = await p.screenshot(); if (phone && n !== 'settings' && n !== 'new chat') { await p.locator('main [data-menu-button]').first().tap(); await p.waitForTimeout(400); out[`${n} menu`] = await p.screenshot(); } } return out; };
         const appearance = '#/settings/appearance'; const open = (g) => `[data-ap="${g}"]`; const modes = ['dark', 'light'];
