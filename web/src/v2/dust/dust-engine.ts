@@ -2,8 +2,9 @@
 // timer until the next change. At most 30 pictures a second. What it draws is a shape (shape.ts); from one shape to the next the same grains travel.
 import type { Colors } from './dust-colors';
 import { STEPS, TINTS } from './dust-colors';
-import { claimed, clamp, grains, GRAINS, mix, type Page } from './dust-world';
+import { claimed, clamp, grains, GRAINS, mix, type Claimed, type Page } from './dust-world';
 import type { Numbers, Shape } from './shape';
+import { createVeil, paint, spots } from './veil';
 
 const EVERY_MS = 30; // so every second frame of a 60 Hz screen, every fourth of a 120 Hz one
 const THERE = 2.95; // seconds until the last grain has arrived (dust-world.ts: delay + time)
@@ -48,12 +49,13 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   let seconds = 0;
   let ways: Way[] = [];
   const calm = way(1, 7);
-  let words: { page: Page; at: (x: number, y: number) => number } | null = null;
+  let words: { page: Page; claims: Claimed } | null = null;
+  let base = ''; // everything but the words, as it is on the canvas; empty while anything moves
+  const veil = createVeil();
+  const seen = spots(GRAINS);
   const spot = new Float32Array(FIELDS);
   let here = new Float32Array(0); // where every grain is now, before anything is dimmed
   let from = here; // where it was when the shape changed
-  const xs = new Float32Array(GRAINS), ys = new Float32Array(GRAINS), sizes = new Float32Array(GRAINS), order = new Uint16Array(GRAINS), bucket = new Uint16Array(GRAINS);
-  const starts = new Uint16Array(STEPS * TINTS + 1);
 
   const settle = () => { ways.forEach(arrive); arrive(calm); travel = THERE; };
   const restless = () => !!input?.shape?.restless?.(input.facts);
@@ -79,22 +81,26 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     if (light <= 0) { spot[3] = from[o + 3]!; spot[4] = from[o + 4]!; } else if (there > 0) { spot[3] = mix(from[o + 3]!, spot[3]!, e); spot[4] = mix(from[o + 4]!, spot[4]!, e); }
   };
 
+  const without = () => { const { page, colors, ...rest } = input!; return JSON.stringify([rest, { ...page, words: 0 }, colors.key]); };
   const draw = () => {
     const { page, colors, shape, facts } = input!, ratio = Math.min(2, window.devicePixelRatio || 1);
     const [w, h] = [Math.round(page.width * ratio), Math.round(page.height * ratio)];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    if (words?.page !== page) words = { page, claims: claimed(page) };
+    const under = (colors.underWords + 0.5) / STEPS, claims = words.claims, rests = !moving() && shape ? `${ratio}${without()}` : '';
+    if (rests && rests === base && veil.lay(pen, seen, colors, ratio, page, claims, under)) return;
+    base = rests;
+    veil.drop();
     pen.setTransform(ratio, 0, 0, ratio, 0, 0);
     pen.clearRect(0, 0, page.width, page.height);
     const any = !!shape || travel < THERE;
     if (any !== on) { on = any; shown(on); }
     if (!on) { here.fill(0); return; }
     if (!here.length) { here = new Float32Array(GRAINS * FIELDS); from = new Float32Array(GRAINS * FIELDS); }
-    if (words?.page !== page) words = { page, at: claimed(page) };
     const place = shape?.scene(page, ways.map((x) => x.now), facts, seconds, colors.day), count = shape?.count ?? 0;
-    const under = (colors.underWords + 0.5) / STEPS, wide = Math.min(600, page.width) * 0.75;
-    starts.fill(0);
+    const wide = Math.min(600, page.width) * 0.75;
     for (let i = 0; i < GRAINS; i += 1) {
-      bucket[i] = 0;
+      seen.light[i] = 0;
       spot[2] = 0;
       if (place && i < count) place(i, spot);
       if (travel < THERE) between(i, wide);
@@ -103,24 +109,13 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       let light = spot[2]!;
       if (!(light > 0) || x < 1 || x > page.width - 1 || y < page.top || y > page.floor) continue;
       light = Math.min(1, light) * calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 20) * clamp((page.floor - y) / 24);
-      // Where words stand it is dimmed, so text is read, not deciphered. While it leaves, another page's words may stand anywhere.
-      if (!shape) light = Math.min(light, under);
-      else { const much = words.at(x, y); if (much > 0) light = Math.min(light, mix(1, under, much)); }
-      const level = Math.min(STEPS - 1, Math.floor(light * STEPS));
-      if (level < 1) continue;
-      const b = level * TINTS + Math.round(clamp(spot[4]!) * (TINTS - 1));
-      xs[i] = x; ys[i] = y; sizes[i] = spot[3]!; bucket[i] = b; starts[b + 1]! += 1;
+      seen.x[i] = x; seen.y[i] = y; seen.light[i] = light; seen.size[i] = spot[3]!; seen.tint[i] = Math.round(clamp(spot[4]!) * (TINTS - 1));
     }
-    // Colour by colour: changing the pen is what costs.
-    for (let b = 1; b < starts.length; b += 1) starts[b]! += starts[b - 1]!;
-    const next = starts.slice();
-    for (let i = 0; i < GRAINS; i += 1) if (bucket[i]) order[next[bucket[i]!]!++] = i;
-    const least = ratio < 1.5 ? 0.8 : 0;
-    for (let b = TINTS; b < starts.length - 1; b += 1) {
-      if (starts[b] === starts[b + 1]) continue;
-      pen.fillStyle = colors.paint[b]!;
-      for (let k = starts[b]!; k < starts[b + 1]!; k += 1) { const i = order[k]!, z = Math.max(least, sizes[i]!); pen.fillRect(xs[i]!, ys[i]!, z, z); }
-    }
+    // Where words stand it is dimmed, so text is read, not deciphered. While it leaves, another page's words may stand anywhere.
+    paint(pen, seen, colors, ratio, (i) => {
+      const light = seen.light[i]!, much = shape ? claims.at(seen.x[i]!, seen.y[i]!) : 1;
+      return much > 0 ? Math.min(light, mix(1, under, much)) : light;
+    });
   };
 
   const tick = (at: number) => {
@@ -141,6 +136,8 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
     rested = true;
     settle();
+    base = '';
+    veil.drop();
   };
   document.addEventListener('visibilitychange', turn);
 
@@ -162,6 +159,6 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       if (document.visibilityState === 'hidden') { settle(); return; }
       ask();
     },
-    stop: () => { document.removeEventListener('visibilitychange', turn); if (frame) window.cancelAnimationFrame(frame); frame = 0; input = null; },
+    stop: () => { document.removeEventListener('visibilitychange', turn); if (frame) window.cancelAnimationFrame(frame); frame = 0; input = null; veil.drop(); },
   };
 }
