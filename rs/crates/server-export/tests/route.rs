@@ -15,8 +15,8 @@
 use base64::Engine as _;
 use serde_json::Value;
 use server_export::route::{export, Outcome};
-use std::io::Read;
 use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::Path;
 
 fn fixture() -> Value {
@@ -99,7 +99,10 @@ fn every_node_case_is_answered_as_node_answers_it() {
         let got = export(root.path(), user, now);
         let node = &c["node"];
         if c.get("refusal").is_some() {
-            assert!(matches!(got, Outcome::Internal), "{id}: the front's refusal");
+            assert!(
+                matches!(got, Outcome::Internal),
+                "{id}: the front's refusal"
+            );
             checked += 1;
             continue;
         }
@@ -128,14 +131,22 @@ fn every_node_case_is_answered_as_node_answers_it() {
                 let (zip, _) = whole(got);
                 let files = entries(&zip);
                 assert!(!files["README.md"].contains("Not in this export"));
-                assert_eq!(files["conversations.json"].matches("abcdefgh").count(), 2 * 2_097_152);
+                assert_eq!(
+                    files["conversations.json"].matches("abcdefgh").count(),
+                    2 * 2_097_152
+                );
             }
             413 => {
                 let Outcome::TooLarge(message) = got else {
                     panic!("{id}: Node answered 413, the front {got:?}");
                 };
                 let body: Value = serde_json::from_str(node["body"].as_str().unwrap()).unwrap();
-                let chats = body["error"].as_str().unwrap().split(" and ").nth(1).unwrap();
+                let chats = body["error"]
+                    .as_str()
+                    .unwrap()
+                    .split(" and ")
+                    .nth(1)
+                    .unwrap();
                 assert_eq!(
                     message,
                     format!("You have too many conversations to export in one file (the limit is {chats} and try again."),
@@ -277,11 +288,7 @@ fn history_symlinks_and_fifos_are_not_followed_and_only_their_chat_is_missing() 
 fn value_count_and_depth_are_refused_before_parsing() {
     use server_export::route::{MAX_FILE_DEPTH, MAX_FILE_VALUES};
     let (root, dir, user) = tenant();
-    std::fs::write(
-        dir.join("free-chats.json"),
-        r#"[{"id":"v","title":"V"}]"#,
-    )
-    .unwrap();
+    std::fs::write(dir.join("free-chats.json"), r#"[{"id":"v","title":"V"}]"#).unwrap();
     let with = |x: &str| {
         let text = format!(
             r#"{{"history":[{{"role":"user","content":"a"}},{{"role":"user","content":"b","x":{x}}},{{"role":"user","content":"c"}}]}}"#
@@ -315,9 +322,21 @@ fn history(texts: &[&str]) -> String {
 fn said(json: &str, id: &str) -> Vec<String> {
     let v: Value = serde_json::from_str(json).unwrap();
     assert_eq!(v["format"], "noevia-conversations-v1");
-    let chat = v["chats"].as_array().unwrap().iter().find(|c| c["id"] == id);
+    let chat = v["chats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id);
     let messages = chat.unwrap()["history"].as_array().unwrap();
-    let word = |m: &Value| m["content"].as_str().unwrap().split(' ').next().unwrap().to_owned();
+    let word = |m: &Value| {
+        m["content"]
+            .as_str()
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
     messages.iter().map(word).collect()
 }
 
@@ -353,6 +372,28 @@ fn a_very_long_chat_is_exported_whole_beside_small_ones() {
         assert_eq!(said(&files["conversations.json"], id), [id]);
     }
     assert_eq!(files.len(), 5);
+    assert!(!files["README.md"].contains("Not in this export"));
+}
+
+/// A message carries its other versions, each with the chat that followed. They are never exported, so their size does not
+/// count: neither in a transcript nor in an archive.
+#[test]
+fn a_message_with_very_large_versions_is_exported() {
+    use server_export::route::MAX_FILE_VALUES;
+    let (root, dir, user) = tenant();
+    std::fs::write(dir.join("free-chats.json"), r#"[{"id":"v","title":"V"}]"#).unwrap();
+    let tail = vec!["0"; MAX_FILE_VALUES].join(",") + &",\"x\"".repeat(6 * 1024 * 1024);
+    let with = |text: &str| {
+        format!(r#"{{"role":"user","branches":[{{"tail":[{tail}]}}],"content":"{text}","branch":0}}"#)
+    };
+    let text = format!(r#"{{"history":[{},{}]}}"#, with("c"), message("d"));
+    std::fs::write(dir.join("history-v.json"), text).unwrap();
+    let lines = format!("{}\n{}\n", message("a"), with("b"));
+    std::fs::write(dir.join("history-v.archive.jsonl"), lines).unwrap();
+    let files = entries(&whole(export(root.path(), user, 0)).0);
+    let json = &files["conversations.json"];
+    assert_eq!(said(json, "v"), ["a", "b", "c", "d"]);
+    assert!(!json.contains("branch") && json.len() < 2000);
     assert!(!files["README.md"].contains("Not in this export"));
 }
 
@@ -433,7 +474,10 @@ fn many_large_chats_come_out_in_parts_that_import_again() {
     };
     for name in parts {
         assert!(files[name].len() <= import::MAX_BYTES, "{name}");
-        assert_eq!(import::post(ctx, files[name].as_bytes(), false, &env).status, 200);
+        assert_eq!(
+            import::post(ctx, files[name].as_bytes(), false, &env).status,
+            200
+        );
     }
     let want: Vec<String> = (0..100).map(|i| format!("m{i}")).collect();
     let (zip, _) = whole(export(root.path(), other, 0));
@@ -458,16 +502,30 @@ fn a_chat_with_no_room_left_is_named_and_the_others_come_out() {
         max_bytes: 1024 * 1024,
         ..Limits::default()
     };
-    let (zip, _) = whole(server_export::route::export_within(root.path(), user, 0, limits));
+    let (zip, _) = whole(server_export::route::export_within(
+        root.path(),
+        user,
+        0,
+        limits,
+    ));
     let files = entries(&zip);
     let json = &files["conversations.json"];
-    assert_eq!((said(json, "a"), said(json, "z")), (vec!["a".to_owned()], vec!["z".to_owned()]));
-    assert!(!json.contains("\"b\""), "an empty chat would be imported as one");
+    assert_eq!(
+        (said(json, "a"), said(json, "z")),
+        (vec!["a".to_owned()], vec!["z".to_owned()])
+    );
+    assert!(
+        !json.contains("\"b\""),
+        "an empty chat would be imported as one"
+    );
     assert!(files["README.md"].contains("2 chats."));
     let why = "- Big one: the whole chat is missing, because there was no more room (an export holds 1 MB).";
     assert!(files["README.md"].contains(why), "{}", files["README.md"]);
     let note = &files["chats/big-one-b.md"];
-    assert!(note.contains("not in this export") && note.len() < 300, "{note}");
+    assert!(
+        note.contains("not in this export") && note.len() < 300,
+        "{note}"
+    );
 }
 
 /// noevia#4507: a chat's archived entries are in the export, before the rest, in order and once each; an archive that
@@ -484,7 +542,13 @@ fn archived_entries_are_exported_first_in_order_and_once() {
     .unwrap();
     // Every third message says the same words: a repeat is a message of its own.
     let texts: Vec<String> = (0..HISTORY_CAP + 7)
-        .map(|i| if i % 3 == 0 { "ok".to_owned() } else { format!("m{i}") })
+        .map(|i| {
+            if i % 3 == 0 {
+                "ok".to_owned()
+            } else {
+                format!("m{i}")
+            }
+        })
         .collect();
     let entries_of: Vec<_> = texts
         .iter()

@@ -199,20 +199,27 @@ fn list(v: &JValue) -> Result<&[JValue], Error> {
     }
 }
 
+/// Whether an entry's field is in the export at all.
+pub(crate) fn exported_field(key: &str) -> bool {
+    key != "reasoning" && !VARIANT_FIELDS.contains(&key)
+}
+
 /// `exportedEntry(entry)`.
-fn exported_entry(entry: &JValue) -> JValue {
-    let keep = |k: &str| k != "reasoning" && !VARIANT_FIELDS.contains(&k);
+fn exported_entry(entry: JValue) -> JValue {
     match entry {
-        JValue::Obj(items) => JValue::Obj(items.iter().filter(|(k, _)| keep(k)).cloned().collect()),
+        JValue::Obj(mut items) => {
+            items.retain(|(k, _)| exported_field(k));
+            JValue::Obj(items)
+        }
         // `{ ...array }`: its index keys, in order.
         JValue::Arr(items) => JValue::Obj(
             items
-                .iter()
+                .into_iter()
                 .enumerate()
-                .map(|(i, v)| (i.to_string(), v.clone()))
+                .map(|(i, v)| (i.to_string(), v))
                 .collect(),
         ),
-        other => other.clone(),
+        other => other,
     }
 }
 
@@ -404,20 +411,17 @@ impl Builder {
             .ok_or(Error::Type)?
             .replace('\n', "\n    ");
         // The empty history is the record's last value: the messages go between its brackets.
-        let frame = frame
-            .strip_suffix("[]\n    }")
-            .ok_or(Error::Unsupported)?;
+        let frame = frame.strip_suffix("[]\n    }").ok_or(Error::Unsupported)?;
         self.record(frame)?;
         let mut first = true;
         for item in messages {
             // Both texts exist before either is written, so a message is in both files or in neither.
-            let made = item.and_then(|message| {
+            let made = item.map(exported_entry).and_then(|message| {
                 let md = markdown::message(&message).map_err(|e| match e {
                     markdown::Error::Limit | markdown::Error::Allocation => Hole::Large,
                     _ => Hole::Damaged,
                 })?;
-                let json = js_json::wtf16::stringify_pretty(&exported_entry(&message))
-                    .ok_or(Hole::Damaged)?;
+                let json = js_json::wtf16::stringify_pretty(&message).ok_or(Hole::Damaged)?;
                 Ok((md, json))
             });
             match made {
@@ -435,7 +439,11 @@ impl Builder {
                 }
             }
         }
-        self.record(if first { "[]\n    }" } else { "\n      ]\n    }" })
+        self.record(if first {
+            "[]\n    }"
+        } else {
+            "\n      ]\n    }"
+        })
     }
 
     /// The records of each `conversations.json`, as ranges of `records`.

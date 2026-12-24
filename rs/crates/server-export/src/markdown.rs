@@ -28,11 +28,22 @@ pub enum Error {
     UnsupportedInput,
 }
 
+/// The text of one message in the export ([`message`]).
+pub const MAX_MESSAGE_BYTES: usize = 20 * 1024 * 1024;
+
 struct Budget {
     nodes: usize,
     bytes: usize,
+    most_bytes: usize,
 }
 impl Budget {
+    fn of(most_bytes: usize) -> Self {
+        Budget {
+            nodes: 2,
+            bytes: 0,
+            most_bytes,
+        }
+    }
     fn nodes(&mut self, n: usize) -> Result<(), Error> {
         self.nodes = self.nodes.checked_add(n).ok_or(Error::Limit)?;
         if self.nodes > MAX_NODES {
@@ -42,7 +53,7 @@ impl Budget {
     }
     fn bytes(&mut self, n: usize) -> Result<(), Error> {
         self.bytes = self.bytes.checked_add(n).ok_or(Error::Limit)?;
-        if self.bytes > MAX_INPUT_BYTES {
+        if self.bytes > self.most_bytes {
             return Err(Error::Limit);
         }
         Ok(())
@@ -229,7 +240,7 @@ fn iso(v: &JValue) -> Result<[u8; 24], Error> {
 /// fields/roles, is preflight-bounded before any formatting. See README for date refusals.
 /// This is the workspace export's admission; the single-chat download uses [`render_as_node`].
 pub fn render(chat: &JValue, history: &JValue) -> Result<String, Error> {
-    let mut budget = Budget { nodes: 2, bytes: 0 };
+    let mut budget = Budget::of(MAX_INPUT_BYTES);
     preflight(chat, 0, &mut budget)?;
     preflight(history, 0, &mut budget)?;
     write(chat, history, admitted_date)
@@ -243,15 +254,15 @@ fn admitted_date(v: &JValue) -> Result<String, Error> {
 
 /// The start of [`render`]'s text, before the first message.
 pub fn head(chat: &JValue) -> Result<String, Error> {
-    preflight(chat, 0, &mut Budget { nodes: 2, bytes: 0 })?;
+    preflight(chat, 0, &mut Budget::of(MAX_INPUT_BYTES))?;
     let mut out = Buffer::new();
     write_head(chat, admitted_date, &mut out)?;
     Ok(out.0)
 }
 
-/// What [`render`] writes for one message of a history, within the same bounds.
+/// What [`render`] writes for one message of a history, within the same bounds but [`MAX_MESSAGE_BYTES`].
 pub fn message(message: &JValue) -> Result<String, Error> {
-    preflight(message, 1, &mut Budget { nodes: 2, bytes: 0 })?;
+    preflight(message, 1, &mut Budget::of(MAX_MESSAGE_BYTES))?;
     let mut out = Buffer::new();
     write_message(message, &mut out, &mut Buffer::new())?;
     Ok(out.0)

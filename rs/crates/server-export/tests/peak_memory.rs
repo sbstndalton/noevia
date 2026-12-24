@@ -9,6 +9,8 @@
 //!   ~6.5 MiB of reasoning is read and dropped;
 //! - `content`: a full history that is all message;
 //! - `values`: a history at the value cap (the largest tree);
+//! - `message`: one message of 19 MiB, more than the app stores in one;
+//! - `versions`: one message with 30 MiB of other versions, which are not exported;
 //! - `long`: one chat of 60 MiB, 40 of them archived, beside two small ones;
 //! - `many`: ten chats of 20 MiB each, an export of about 400 MiB.
 #![allow(
@@ -51,6 +53,8 @@ fn history(content: usize, reasoning: usize) -> String {
 enum Spec {
     Message(usize, usize),
     Values,
+    /// One message with so many bytes of other versions.
+    Versions(usize),
     /// So many messages of 1 MiB; the first so many of them are in the archive.
     Mib(usize, usize),
 }
@@ -58,9 +62,8 @@ enum Spec {
 /// Writes a [`Spec::Mib`] a message at a time.
 fn write_mib(dir: &std::path::Path, id: &str, count: usize, archived: usize) {
     use std::io::Write;
-    let file = |name: String| {
-        std::io::BufWriter::new(std::fs::File::create(dir.join(name)).unwrap())
-    };
+    let file =
+        |name: String| std::io::BufWriter::new(std::fs::File::create(dir.join(name)).unwrap());
     let message = format!(
         r#"{{"role":"user","content":"{}"}}"#,
         "abcdefgh".repeat(MIB / 8)
@@ -84,6 +87,10 @@ fn text(spec: &Spec) -> String {
         Spec::Values => format!(
             r#"{{"history":[{{"role":"tool","content":"t","x":[{}]}}]}}"#,
             vec!["1"; MAX_FILE_VALUES - 20].join(",")
+        ),
+        Spec::Versions(bytes) => format!(
+            r#"{{"history":[{{"role":"user","content":"x","branches":[{{"tail":[{}]}}]}}]}}"#,
+            vec![r#"{"role":"user","content":"abcdefgh"}"#; bytes / 38].join(",")
         ),
         Spec::Mib(..) => String::new(), // written by write_mib
     }
@@ -116,10 +123,6 @@ fn layout(name: &str, files: Vec<(&str, Spec)>) -> tempfile::TempDir {
             continue;
         }
         let text = text(&spec);
-        assert!(
-            text.len() as u64 <= HISTORY_READ_CAP,
-            "{name}: {id} over the cap"
-        );
         std::fs::write(dir.join(format!("history-{id}.json")), text).unwrap();
     }
     root
@@ -209,6 +212,8 @@ fn scenario(name: &str) -> usize {
                 ("last", Spec::Values),
             ],
         ),
+        "message" => run("message", vec![("m", Spec::Message(19 * MIB, 0))]),
+        "versions" => run("versions", vec![("v", Spec::Versions(30 * MIB))]),
         "long" => run(
             "long",
             vec![
@@ -230,7 +235,9 @@ fn scenario(name: &str) -> usize {
     }
 }
 
-const SCENARIOS: [&str; 5] = ["held", "content", "values", "long", "many"];
+const SCENARIOS: [&str; 7] = [
+    "held", "content", "values", "message", "versions", "long", "many",
+];
 
 /// Runs `name` in a fresh process with `trim` ("1"/"0"); its stdout.
 fn child(name: &str, trim: &str) -> String {
@@ -307,6 +314,8 @@ fn the_largest_admitted_exports_stay_under_150_mib() {
     if let Ok(name) = std::env::var("NOEVIA_PEAK_SCENARIO") {
         let len = scenario(&name);
         let least = match name.as_str() {
+            "message" => 37,
+            "versions" => 0,
             "long" => 120,
             "many" => 400,
             _ => 58,

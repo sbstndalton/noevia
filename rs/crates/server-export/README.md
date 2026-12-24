@@ -146,7 +146,7 @@ as `zip_store`), so memory does not grow with the export. Its limits:
 
 | Limit | Protects | Past it |
 |---|---|---|
-| one message: 12 MiB, 500,000 values, depth 40 | the server's memory | that message is left out, and named |
+| one message: 20 MiB (the app stores about 16), 500,000 values, depth 40, not counting its other versions and thinking, which are never exported | the server's memory | that message is left out, and named |
 | one export: 1 GiB | the server's disk, the browser that holds the download | the chat that no longer fits is left out, and named; later ones that fit go in |
 | one `conversations.json`: 64 MiB, what an import takes | importing it again | the next chats go to `conversations-2.json`, … |
 | 20,000 chats | the ZIP's own format | 413, as in Node (`too_large_message`) |
@@ -188,7 +188,7 @@ is a 500 (Node would export less, its in-memory copy, or follow the link). A cha
 refuse the export: what cannot be read of them is left out and named.
 
 Memory (#1824): a transcript up to 12 MiB and 500,000 values is parsed as a whole, as Node does; a
-larger one, and every archive, is read message by message. `tests/peak_memory.rs` (#1830) runs five
+larger one, and every archive, is read message by message. `tests/peak_memory.rs` (#1830) runs seven
 cases, each in its own process, among them one chat of 60 MiB and ten of 20 MiB (an export of about
 400 MiB); on Linux it asserts `VmHWM` < 150 MiB for each.
 
