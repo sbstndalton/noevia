@@ -5,7 +5,8 @@
 //! access token (`nvs_…`, no refresh token). server-auth restricts such a grant to the operations its
 //! scopes name (`chat`: `POST /api/chat`, `agent`: `POST /api/agents/runs`, `brain_read`:
 //! `GET /api/brain/pages/<name>`; `inference` is reserved and grants nothing here; `workspace:hermes`,
-//! always alone, opens only `/app/hermes/`), whether or not the
+//! always alone, opens only `/app/hermes/`; `workspace:novie`, always alone and only for the account Novie's door is
+//! set up for, opens nothing on this listener), whether or not the
 //! nativeClientAuth switch is on. Issuing, listing and revoking need an administrator's signed-in
 //! browser session: not a device, service or legacy credential.
 //!
@@ -380,6 +381,10 @@ fn create(
             .collect(),
         _ => None,
     };
+    // For every other account, and while Novie's door isn't set up, that scope is no scope at all.
+    let scopes = scopes.filter(|s| {
+        !s.contains(&Scope::WorkspaceNovie) || acct.novie_account.as_deref() == Some(uid)
+    });
     let Some(mut scopes) = scopes else {
         return reply(Reply::error(
             400,
@@ -392,6 +397,12 @@ fn create(
         return reply(Reply::error(
             400,
             "workspace:hermes cannot be combined with other scopes",
+        ));
+    }
+    if scopes.contains(&Scope::WorkspaceNovie) && scopes.len() != 1 {
+        return reply(Reply::error(
+            400,
+            "workspace:novie cannot be combined with other scopes",
         ));
     }
     if scopes.contains(&Scope::WebSearch) && scopes.len() != 1 {

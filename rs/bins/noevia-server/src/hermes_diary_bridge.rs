@@ -75,6 +75,7 @@ pub const BIND_ENV: &str = "NOEVIA_HERMES_DIARY_BIND";
 pub const ALLOW_LOOPBACK_ENV: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK";
 
 mod novie_switch;
+pub(crate) use novie_switch::{chats_open, note_chat_read};
 pub use novie_switch::{
     pickup_message, proof_message, CALLER_HEADER, PROOF_HEADER, PROOF_WINDOW_MS, SWITCH_SESSION_ID,
 };
@@ -497,7 +498,7 @@ fn probe_udp_local_v4(gateway: Ipv4Addr) -> Result<Ipv4Addr, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn resolve_default_route_v4_live(allow_loopback: bool) -> Result<Ipv4Addr, String> {
+pub(crate) fn resolve_default_route_v4_live(allow_loopback: bool) -> Result<Ipv4Addr, String> {
     let proc_route = std::fs::read_to_string("/proc/net/route").map_err(|e| {
         format!("{BIND_ENV} auto:default-route failed to read /proc/net/route: {e}")
     })?;
@@ -505,7 +506,7 @@ fn resolve_default_route_v4_live(allow_loopback: bool) -> Result<Ipv4Addr, Strin
 }
 
 #[cfg(not(target_os = "linux"))]
-fn resolve_default_route_v4_live(_allow_loopback: bool) -> Result<Ipv4Addr, String> {
+pub(crate) fn resolve_default_route_v4_live(_allow_loopback: bool) -> Result<Ipv4Addr, String> {
     Err(format!(
         "{BIND_ENV} auto:default-route:<port> is only supported on Linux (/proc/net/route)"
     ))

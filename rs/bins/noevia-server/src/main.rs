@@ -643,6 +643,13 @@ async fn server_main(
                 return ExitCode::from(1);
             }
         };
+    let _novie_door = match noevia_server::novie_door::start(&app, stop_rx.clone()).await {
+        Ok(handle) => handle,
+        Err(e) => {
+            eprintln!("noevia-server: {e}");
+            return ExitCode::from(1);
+        }
+    };
     // sbstndalton/noevia#1264: Node's projects.json / free-chats.json writes, loopback only.
     let switch = app.config.rust_projects;
     if let (Some(cfg), Some(data_dir)) = (
