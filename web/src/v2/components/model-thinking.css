@@ -1,7 +1,7 @@
 /* Model and thinking in the message box (ModelThinking.tsx): the word in the box's row, and the place that opens above the text. Solid, in the theme's colours. */
 .mt-word { display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; min-height: 36px; padding-inline: var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; white-space: nowrap }
 .mt-word > .mt-model { min-width: 2ch; overflow: hidden; text-overflow: ellipsis }
-.mt-word > .mt-level { flex: none; white-space: pre }
+.mt-word > :is(.mt-level, .mt-dot) { flex: none; white-space: pre }
 .mt-word > svg { flex: none; width: 14px; height: 14px; margin-inline-start: var(--sp-1); transition: transform var(--dur-sm) var(--ease-out) }
 .mt-word[aria-expanded="true"] { color: var(--text) }
 .mt-word[aria-expanded="true"] > svg { transform: rotate(180deg) }

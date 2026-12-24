@@ -74,6 +74,20 @@ async function walk(browser, size, scheme) {
     await page.locator(word).waitFor({ timeout: 8000 });
     check((await page.locator(word).innerText()).replace(/\s+/g, ' ').trim() === `Made-up 35B · ${de ? 'Niedrig' : 'Low'}`, `${at}: what is set stands in the box`, await page.locator(word).innerText());
     await fits('closed'); await shot('1-closed');
+    // While she works, two more buttons with words come into this row (Queue and Steer).
+    for (const [what, words] of [['two words', de ? ['Einreihen', 'Lenken'] : ['Queue', 'Steer']], ['a long one', de ? ['Einreihen', 'Stoppen und neu beginnen'] : ['Queue', 'Stop and start again']]]) {
+      const l = await page.evaluate((names) => {
+        const acts = document.querySelector('.nt-acts');
+        const added = names.map((n) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = n; b.style.cssText = 'min-height:44px;padding:0 10px;font-size:14px;white-space:nowrap'; acts.prepend(b); return b; });
+        const box = document.querySelector('.nt-box .composer').getBoundingClientRect(), all = [...document.querySelectorAll('.nt-box .comp-row button, .nt-box .mt-level')].filter((e) => e.getClientRects().length), at = all.map((e) => e.getBoundingClientRect());
+        const res = { out: at.some((r) => r.left < box.left || r.right > box.right + 0.5), lines: new Set(at.map((r) => Math.round((r.top + r.bottom) / 2 / 8))).size, over: document.documentElement.scrollWidth - innerWidth, level: (document.querySelector('.mt-level').getClientRects()[0]?.width ?? 0) > 10,
+          meet: at.some((a, i) => at.some((b, k) => k > i && !all[i].contains(all[k]) && !all[k].contains(all[i]) && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1)) };
+        window.qaAdded = added; return res;
+      }, words);
+      check(!l.out && !l.meet && l.over <= 0 && l.level && l.lines <= (what === 'two words' && size.width >= 390 ? 1 : 3), `${at}: room for ${what} beside it`, l);
+      await shot(what === 'two words' ? '6-two-more' : '7-long-more');
+      await page.evaluate(() => { for (const b of window.qaAdded) b.remove(); });
+    }
     const box = page.locator('[data-novie-box]');
     await box.fill('And the basil?'); await box.focus();
     await page.locator(word).click(); await page.waitForTimeout(350);

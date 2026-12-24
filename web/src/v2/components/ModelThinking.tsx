@@ -110,7 +110,7 @@ const canChoose = (p: ModelThinkingProps) => p.steps.length > 1 && p.now !== nul
 /** In the box's row: "Model · Level", always what is really set. A plain word where there is nothing to choose. */
 export function ModelThinkingButton({ panel, ...p }: ModelThinkingProps & { panel: Panel }) {
   const level = p.steps.find((s) => s.id === p.now)?.name ?? null;
-  const words = <>{p.model && <span className="mt-model" dir="auto">{p.model}</span>}{level && <span className="mt-level">{p.model ? ` · ${level}` : level}</span>}</>;
+  const words = <>{p.model && <><span className="mt-model" dir="auto">{p.model}</span>{level && <span className="mt-model mt-dot"> · </span>}</>}{level && <span className="mt-level">{level}</span>}</>;
   if (!p.model && !level) return null;
   if (!canChoose(p)) return <span className="mt-word" data-model-thinking="">{words}</span>;
   return (

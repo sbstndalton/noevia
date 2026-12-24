@@ -479,9 +479,10 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
         />
         <div className="comp-row">
           {choices && <>{plus}<ModelThinkingButton {...choices} panel={panel} /></>}
-          <span className="flex-1" />
+          <span className="nt-acts">
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {(!live || live.lost || something) && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready}><ArrowUp className="i s" /></button>}
+          </span>
         </div>
       </form>
     </div>
