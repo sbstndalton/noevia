@@ -196,6 +196,7 @@ fn an_older_database_gets_made_with_and_loses_nothing() {
     .unwrap();
     let before = rows(&db, "SELECT * FROM passkeys");
     ensure(&dir, &Context::default(), &mut fill).unwrap();
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
     let mut after = rows(&db, "SELECT * FROM passkeys");
     assert_eq!(
         after[0].as_object_mut().unwrap().remove("made_with"),

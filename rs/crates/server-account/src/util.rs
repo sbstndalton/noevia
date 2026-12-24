@@ -254,7 +254,8 @@ pub fn slice16(s: &str, n: usize) -> String {
 
 /// device-auth.cjs `cleanClientName`: printable, single-line, at most 60 units, trimmed.
 pub fn clean_client_name(v: &JValue) -> String {
-    v.as_str().map_or_else(String::new, |raw| single_line(raw, 60))
+    v.as_str()
+        .map_or_else(String::new, |raw| single_line(raw, 60))
 }
 
 /// Printable, single-line, at most `units` UTF-16 units, trimmed.

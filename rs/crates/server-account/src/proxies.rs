@@ -185,7 +185,13 @@ mod tests {
     #[test]
     fn one_proxy() {
         assert_eq!(visitor(TLS, TLS, &[VISITOR]), VISITOR);
-        for sent in ["198.51.100.1", "198.51.100.1, 198.51.100.2", "junk", TLS, ""] {
+        for sent in [
+            "198.51.100.1",
+            "198.51.100.1, 198.51.100.2",
+            "junk",
+            TLS,
+            "",
+        ] {
             let line = format!("{sent}, {VISITOR}");
             assert_eq!(visitor(TLS, TLS, &[&line]), VISITOR, "{sent}");
             // The proxy may also add a line of its own instead of extending the visitor's.
@@ -198,7 +204,13 @@ mod tests {
         let both = format!("{TLS},{TUNNEL}");
         let line = format!("{VISITOR}, {TUNNEL}");
         assert_eq!(visitor(&both, TLS, &[&line]), VISITOR);
-        for sent in ["198.51.100.1", "198.51.100.1, 198.51.100.2", "junk", TUNNEL, TLS] {
+        for sent in [
+            "198.51.100.1",
+            "198.51.100.1, 198.51.100.2",
+            "junk",
+            TUNNEL,
+            TLS,
+        ] {
             let line = format!("{sent}, {VISITOR}, {TUNNEL}");
             assert_eq!(visitor(&both, TLS, &[&line]), VISITOR, "{sent}");
             assert_eq!(

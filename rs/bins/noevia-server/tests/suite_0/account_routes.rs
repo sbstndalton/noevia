@@ -370,7 +370,10 @@ async fn a_sign_in_keeps_the_visitors_own_address() {
         ("NOEVIA_TRUSTED_PROXIES", "127.0.0.1"),
     ])
     .await;
-    assert_eq!(one.sign_in(&["198.51.100.1, 203.0.113.7"], PASSWORD).await, 200);
+    assert_eq!(
+        one.sign_in(&["198.51.100.1, 203.0.113.7"], PASSWORD).await,
+        200
+    );
     assert_eq!(one.newest(), "203.0.113.7");
     // Somebody connects directly, not through the named proxy.
     let direct = Site::new(&[
@@ -439,9 +442,7 @@ async fn the_limit_counts_visitors_and_nobody_picks_a_new_address() {
         assert_eq!(shared.sign_in(&sent, "wrong password 0001").await, 401);
     }
     assert_eq!(
-        shared
-            .sign_in(&["203.0.113.8, 192.0.2.20"], PASSWORD)
-            .await,
+        shared.sign_in(&["203.0.113.8, 192.0.2.20"], PASSWORD).await,
         429
     );
 }

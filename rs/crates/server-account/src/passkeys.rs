@@ -307,7 +307,10 @@ pub fn registration_verify(
             "passkey.add",
             Some(user_id),
             Some(user_id),
-            &req.seen(JValue::obj([("credentialId", JValue::from(cred.id.as_str()))])),
+            &req.seen(JValue::obj([(
+                "credentialId",
+                JValue::from(cred.id.as_str()),
+            )])),
             now,
         )
     })?;
@@ -513,7 +516,10 @@ pub fn authentication_verify(
             "auth.passkey",
             Some(&key.user_id),
             Some(&key.user_id),
-            &req.seen(JValue::obj([("credentialId", JValue::from(key.id.as_str()))])),
+            &req.seen(JValue::obj([(
+                "credentialId",
+                JValue::from(key.id.as_str()),
+            )])),
             now,
         )
     })?;

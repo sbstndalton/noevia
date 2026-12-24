@@ -666,7 +666,7 @@ fn password_limits_by_ipv6_network() {
     for (by_network, last) in [(true, 429), (false, 200)] {
         let w = world_limits(false, server_account::DavEnv::default(), by_network);
         setup(&w, &mut Browser::new("192.0.2.1"));
-        let mut sign_in = |ip: &str, body: &str| {
+        let sign_in = |ip: &str, body: &str| {
             let mut b = Browser::new(ip);
             call(&w, &mut b, "POST", "/api/auth/login/password", body, T0).0
         };
@@ -1286,6 +1286,10 @@ fn audit_detail(w: &World, action: &str) -> String {
         .unwrap()
 }
 
+fn parsed(json: &str) -> serde_json::Value {
+    serde_json::from_str(json).unwrap()
+}
+
 /// noevia#4561: on a database the start-up has given the new column.
 #[test]
 fn a_passkey_registers_and_signs_in() {
@@ -1395,9 +1399,8 @@ fn passkey_round(new_column: bool) {
         ("noevia.example.test", key, r#"["internal"]"#)
     );
     assert_eq!(
-        audit_detail(&w, "passkey.add"),
+        parsed(&audit_detail(&w, "passkey.add")),
         serde_json::json!({"credentialId": id, "address": "192.0.2.1", "userAgent": kept})
-            .to_string()
     );
     let listed = |owner: &mut Browser| {
         let (_, v, _) = call(&w, owner, "GET", "/api/profile", "", T0 + 5);
@@ -1452,9 +1455,8 @@ fn passkey_round(new_column: bool) {
     assert_eq!(v["user"]["username"], "Owner");
     assert_eq!(count(&w, "SELECT counter FROM passkeys"), 1);
     assert_eq!(
-        audit_detail(&w, "auth.passkey"),
+        parsed(&audit_detail(&w, "auth.passkey")),
         serde_json::json!({"credentialId": id, "address": "192.0.2.7", "userAgent": "synthetic-test"})
-            .to_string()
     );
     let row = listed(&mut owner);
     assert_eq!(row["lastUsedAt"], T0 + 4);
