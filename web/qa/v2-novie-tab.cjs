@@ -62,7 +62,9 @@ const layout = (page) => page.evaluate(() => {
   const root = document.querySelector('.nt');
   const small = [...root.querySelectorAll('button, textarea')].filter((b) => b.getClientRects().length).map((b) => { const r = b.getBoundingClientRect(); return { what: b.getAttribute('aria-label') || b.textContent.trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; });
   const inside = [...root.querySelectorAll('button, textarea, pre, p, .msg-u')].filter((b) => b.getClientRects().length).every((b) => { const r = b.getBoundingClientRect(); return r.left >= -1 && r.right <= innerWidth + 1; });
-  return { over: document.documentElement.scrollWidth - document.documentElement.clientWidth, inside, small, unnamed: [...root.querySelectorAll('button, textarea')].filter((b) => !(b.getAttribute('aria-label') || b.textContent.trim())).length };
+  // Two lines of his, and what is said about them stands below.
+  const lies = [...root.querySelectorAll('.nt-queue li')].filter((li) => li.children[0].getBoundingClientRect().bottom > li.children[1].getBoundingClientRect().top + 0.5).length;
+  return { lies, over: document.documentElement.scrollWidth - document.documentElement.clientWidth, inside, small, unnamed: [...root.querySelectorAll('button, textarea')].filter((b) => !(b.getAttribute('aria-label') || b.textContent.trim())).length };
 });
 
 async function walk(browser, size, scheme) {
@@ -80,6 +82,7 @@ async function walk(browser, size, scheme) {
     page.on('request', (r) => { if (!r.url().startsWith(base) && !/^(data|blob):/.test(r.url())) wrong.push(`elsewhere: ${r.url()}`); });
     const fits = async (what) => {
       const l = await layout(page);
+      check(l.lies === 0, `${at}: ${what}: nothing lies over his words`);
       check(l.over <= 1 && l.inside, `${at}: ${what}: nothing sticks out`, l);
       check(l.unnamed === 0, `${at}: ${what}: every button has a name`);
       if (size.phone || size.touch) check(l.small.every((b) => b.h >= 44 && b.w >= 44), `${at}: ${what}: big enough for a thumb`, l.small.filter((b) => b.h < 44 || b.w < 44));
@@ -415,6 +418,10 @@ async function narrow(browser) {
         const seen = await page.evaluate(() => [...document.querySelectorAll('.nt-box .nt-acts button, .nt-queue button, .nt-queue p')].map((b) => { const r = b.getBoundingClientRect(); return { what: b.textContent.trim() || b.getAttribute('aria-label'), cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1, out: r.left < 0 || r.right > innerWidth + 0.5, h: Math.round(r.height), button: b.tagName === 'BUTTON' }; }));
         check(seen.length >= 6 && seen.every((x) => !x.cut && !x.out && (!x.button || x.h >= 44)), `${locale} at ${width}: every word of the buttons is there`, seen);
         check(locale === 'en-GB' || seen.some((x) => x.what === 'Novie jetzt sagen'), `${locale} at ${width}: in his language`, seen.map((x) => x.what));
+        const l = await layout(page);
+        check(l.lies === 0, `${locale} at ${width}: nothing lies over his words`);
+        const near = await page.evaluate(() => { const b = [...document.querySelectorAll('.nt-box .nt-acts button')].map((x) => x.getBoundingClientRect()); return b.some((x, i) => b.slice(i + 1).some((y) => Math.max(y.left - x.right, x.left - y.right, y.top - x.bottom, x.top - y.bottom) < 7)); });
+        check(!near, `${locale} at ${width}: the buttons don't touch`);
         await page.screenshot({ path: path.join(OUT, `narrow-${width}-${locale}.png`) });
       }
     } catch (e) { check(false, `${locale}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `narrow-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
