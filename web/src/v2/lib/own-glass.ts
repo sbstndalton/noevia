@@ -7,7 +7,7 @@ import { contrast, mix, normalizeColor, toHex, type CustomColors } from '../shel
 export type GlassChoice = 'little' | 'more';
 /** What the choice lets through at most: the strengths of the themes. */
 export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 64, light: 74 }, more: { dark: 48, light: 62 } };
-export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 76, light: 75 }, more: { dark: 68, light: 58 } };
+export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 76, light: 75 }, more: { dark: 68, light: 62 } };
 /** Above this there is nothing to see through any more: then it is solid, and Settings says so. */
 export const STILL_GLASS = 90;
 

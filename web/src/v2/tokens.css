@@ -2222,7 +2222,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-colour: 2.2; }
 :root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; }
 :root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; }
-:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 58%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; }
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
 .slim-menu { --see: var(--menu-slim); }
