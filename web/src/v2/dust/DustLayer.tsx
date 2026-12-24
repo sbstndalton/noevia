@@ -68,7 +68,7 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
       const next = [main, box, ...words].filter((e): e is Element => !!e);
       if (next.length !== watched.length || next.some((e, i) => e !== watched[i])) { sizes?.disconnect(); for (const e of next) sizes?.observe(e); watched = next; }
       // The box grows with a long draft; the planet stays where it was.
-      const now = `${all.width}x${all.height}`;
+      const now = `${k.room} ${all.width}x${all.height}`;
       const at = box?.getBoundingClientRect(), top = at ? at.top - all.top : all.height;
       // While the page is still being put together there is no box, and its place isn't remembered.
       if (at) { foot = now === size ? Math.max(foot, top) : top; size = now; }
