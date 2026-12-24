@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+// What Settings > Appearance, Layout and Mods promise is seen on the page. 1. Transparency and True black, measured on Chat, Agents, Code and Settings in all ten themes,
+// dark and light: the colours of the bars and the menu, how many pixels differ, and that nothing moves. 2. Every control is pressed and the pages are compared before and
+// after. Chromium and WebKit (QA_ENGINES). Synthetic data.
+//   npm run build && QA_SHOTS=<dir> QA_PART=measure|controls QA_ENGINES="chromium webkit" node qa/v2-settings-visible.cjs
+'use strict';
+const path = require('node:path'); const fs = require('node:fs'); const { spawn } = require('node:child_process');
+const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')); const PORT = Number(process.env.QA_PORT || 31893); const BASE = `http://127.0.0.1:${PORT}`; const SHOTS = process.env.QA_SHOTS || '';
+const PARTS = (process.env.QA_PART || 'measure controls').split(' ');
+let failed = 0; const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+const THEMES = ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'];
+const PAGES = [['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['code', '#/code'], ['settings', '#/settings/appearance']];
+const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanterns hung along the pier, one for each day.', 'Somebody had left a blue scarf on the bench.'];
+
+(async () => {
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
+  const chromium = await pw.chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  const ruler = await (await chromium.newContext()).newPage(); // compares two pictures
+  /** The share of pixels, in percent, that differ by more than a hair, in a band of the picture (fractions of its height). */
+  const differs = (a, b, from = 0, to = 1) => ruler.evaluate(async ([x, y, f, t]) => {
+    const px = async (s) => { const i = new Image(); i.src = `data:image/png;base64,${s}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); return g.getImageData(0, Math.floor(i.height * f), i.width, Math.max(1, Math.floor(i.height * (t - f)))).data; };
+    const [p, q] = [await px(x), await px(y)]; if (p.length !== q.length) return 100; let n = 0; for (let k = 0; k < p.length; k += 4) if (Math.abs(p[k] - q[k]) + Math.abs(p[k + 1] - q[k + 1]) + Math.abs(p[k + 2] - q[k + 2]) > 9) n++; return Math.round(n / (p.length / 4) * 1000) / 10;
+  }, [a.toString('base64'), b.toString('base64'), from, to]);
+  const context = async (browser, phone, mode, store = {}) => {
+    const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, colorScheme: mode, reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+    await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    await ctx.addInitScript((s) => { if (sessionStorage.getItem('qa-set')) return; sessionStorage.setItem('qa-set', '1'); for (const [k, v] of Object.entries(s)) localStorage.setItem(`noevia.v2.${k}`, JSON.stringify(v)); }, { theme: mode, ...store });
+    return ctx;
+  };
+  /** Opens a page, makes it long enough to scroll, and stands in the middle of it. */
+  const stand = async (p, hash, fill = true) => {
+    await p.goto(`${BASE}/ui-v2.html${hash}`); await p.locator('main').waitFor({ timeout: 20000 }); await p.waitForTimeout(650);
+    await p.evaluate(([lines, on]) => {
+      delete document.documentElement.dataset.glass; // a software-drawn browser is slow: that is not what is looked at here
+      const all = [...document.querySelectorAll('.run [data-slot="scroll-area-viewport"], .run-scroll')].filter((e) => e.clientHeight > 100); const s = all[0]; if (!s || !on) return;
+      if (!document.getElementById('qa-fill')) { const i = document.createElement('div'); i.id = 'qa-fill'; i.style.padding = '0 16px'; i.innerHTML = Array.from({ length: 40 }, (_, k) => `<p style="margin:10px 0">${lines[k % 3]}</p>`).join(''); (s.dataset.slot ? s.firstElementChild : s).append(i); }
+      s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) / 2);
+    }, [FILL, fill]);
+    await p.waitForTimeout(200);
+  };
+  const look = (p) => p.evaluate(() => { const one = (q) => { const e = document.querySelector(q); if (!e) return null; const c = getComputedStyle(e); const r = e.getBoundingClientRect(); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none', at: [r.left, r.top, r.width, r.height].map(Math.round).join(' ') }; }; return { top: one('.top'), bar: one('.tabbar'), foot: one('.run-foot'), box: one('.composer'), page: getComputedStyle(document.querySelector('.phone-page') ?? document.body).backgroundColor }; });
+  const black = (c) => /^(rgb\(0, 0, 0\)|#000000|color\(srgb 0 0 0\)|oklab\(0 0 0\))$/.test(c ?? ''); const clear = (c) => /\/ 0?\.\d+\)$|^rgba\(.*, 0?\.\d+\)$/.test(c ?? '');
+  try {
+    for (let i = 0; i < 200; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+    for (const engine of (process.env.QA_ENGINES || 'chromium').split(' ')) {
+      const browser = engine === 'chromium' ? chromium : await pw[engine].launch();
+      if (PARTS.includes('measure')) for (const mode of ['dark', 'light']) for (const theme of THEMES) {
+        const got = {}; const pic = {};
+        for (const [name, look1] of [...(mode === 'dark' ? [['black', { trueBlack: true, glass: 'off' }]] : []), ['off', { trueBlack: false, glass: 'off' }], ['little', { trueBlack: false, glass: 'little' }], ['more', { trueBlack: false, glass: 'more' }]]) {
+          const ctx = await context(browser, true, mode, { appearance: { preset: theme, ...look1 } }); const p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${engine} ${theme}: page error ${e.message}`));
+          for (const [page, hash] of PAGES) { await stand(p, hash); got[`${name} ${page}`] = await look(p); pic[`${name} ${page}`] = await p.screenshot(); }
+          await p.goto(`${BASE}/ui-v2.html#/chat/qa-c1`); await p.locator('main [data-menu-button]').first().tap(); await p.waitForTimeout(500);
+          got[`${name} menu`] = await p.evaluate(() => getComputedStyle(document.querySelector('.phone-menu')).backgroundColor); pic[`${name} menu`] = await p.screenshot(); await ctx.close();
+        }
+        const at = `${engine} ${mode} ${theme}`;
+        for (const [page] of PAGES) {
+          const [o, l, m] = ['off', 'little', 'more'].map((n) => got[`${n} ${page}`]); const parts = ['top', 'bar', ...(page === 'chat' ? ['foot', 'box'] : [])];
+          for (const w of parts) check(o[w] && !clear(o[w].bg) && o[w].blur === 'none' && clear(l[w]?.bg) && clear(m[w]?.bg) && l[w].bg !== m[w].bg, `${at} ${page}: ${w} is solid, a little and more see-through (${o[w]?.bg}, ${l[w]?.bg}, ${m[w]?.bg})`);
+          check(['top', 'bar', 'foot', 'box'].every((w) => o[w]?.at === l[w]?.at && o[w]?.at === m[w]?.at), `${at} ${page}: nothing moves`);
+          // The top bar and the bottom bar are the bands of the picture the choice is about.
+          const bands = [[0, 0.055], [0.935, 1]]; const [ol, om, lm] = [['off', 'little'], ['off', 'more'], ['little', 'more']].map(([a, b]) => Promise.all(bands.map(([f, t]) => differs(pic[`${a} ${page}`], pic[`${b} ${page}`], f, t))));
+          const [d1, d2, d3] = [await ol, await om, await lm]; check([d1, d2, d3].every((d) => Math.max(...d) >= 2), `${at} ${page}: the choices differ on the bars (off/little ${d1}%, off/more ${d2}%, little/more ${d3}%)`);
+          if (mode === 'dark') { const b = got[`black ${page}`]; check(black(b.page) && black(b.top.bg) && black(b.bar.bg), `${at} ${page}: True black, page and bars (${b.page}, ${b.top.bg}, ${b.bar.bg})`); const d = await differs(pic[`black ${page}`], pic[`off ${page}`]); check(d > 50, `${at} ${page}: True black off is another picture (${d}%)`); }
+        }
+        if (mode === 'dark') check(black(got['black menu']) && !black(got['off menu']), `${at}: the menu is black, and the theme's own without (${got['black menu']}, ${got['off menu']})`);
+        const [a, b] = [await differs(pic['off menu'], pic['little menu']), await differs(pic['off menu'], pic['more menu'])]; check(a >= 2 && b >= a, `${at}: the menu shows the choice (${a}%, ${b}%)`);
+        if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
+      }
+      if (PARTS.includes('controls') && engine === 'chromium') for (const phone of [true, false]) {
+        const size = phone ? 'phone' : 'computer'; const VIEWS = [['new chat', '#/chat'], ['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['settings', '#/settings/about']];
+        const views = async (p) => { const out = {}; for (const [n, h] of VIEWS) { await stand(p, h, false); out[n] = await p.screenshot(); if (phone && n !== 'settings' && n !== 'new chat') { await p.locator('main [data-menu-button]').first().tap(); await p.waitForTimeout(400); out[`${n} menu`] = await p.screenshot(); } } return out; };
+        const appearance = '#/settings/appearance'; const open = (g) => `[data-ap="${g}"]`; const modes = ['dark', 'light'];
+        /** [what, page, group to open, what to press, start values, modes it is tried in] */
+        const LIST = [
+          ...['light', 'system'].map((x) => [`Themes: ${x}`, appearance, 'themes', `[data-theme-choice="${x}"]`, {}, ['dark'], x === 'system' ? 'light' : 'dark']), ['Themes: dark', appearance, 'themes', '[data-theme-choice="dark"]', {}, ['light']],
+          ...THEMES.filter((t) => t !== 'burgundy').map((t, i) => [`Themes: ${t}`, appearance, 'themes', `.swatch >> nth=${THEMES.indexOf(t)}`, {}, i ? ['dark'] : modes]), ['Themes: Burgundy', appearance, 'themes', '.swatch >> nth=0', { appearance: { preset: 'pine' } }, modes],
+          ['Logo: Two phases', appearance, 'themes', '[data-logo-choice="phases"]', {}, modes],
+          ['Colors: True black', appearance, 'colors', '[data-testid="settings-true-black"]', {}, ['dark']],
+          ...[['Background', '#24303a'], ['Surface', '#345566'], ['Text', '#e0ffd0'], ['Accent', '#33aa55']].map(([n, hex], i) => [`Colors: ${n}`, appearance, 'colors', { fill: `.ap-hex >> nth=${i}`, hex }, {}, ['dark']]),
+          ['Colors: Back to the theme', appearance, 'colors', '[data-colors-back]', { appearance: { custom: { bg: '#24303a', surface: '#2f3d49', text: '#f0f0f0', accent: '#33aa55' }, trueBlack: false } }, ['dark']],
+          ...['classic', 'onest', 'suse'].map((f) => [`Fonts: ${f}`, appearance, 'fonts', `[data-font-set="${f}"]`, {}, ['dark']]), ['Fonts: soft', appearance, 'fonts', '[data-font-set="soft"]', { appearance: { font: 'classic' } }, ['dark']],
+          ...[0, 2].map((i) => [`Shape: ${['Sharp', 'Default', 'Round'][i]}`, appearance, 'shape', `[data-ap="shape"] [role="radio"] >> nth=${i}`, {}, ['dark']]),
+          ...['little', 'more'].map((k) => [`Transparency: ${k}`, appearance, 'transparency', `[data-transparency-choice="${k}"]`, {}, modes]), ['Transparency: off', appearance, 'transparency', '[data-transparency-choice="off"]', { appearance: { glass: 'more' } }, modes],
+          ...['simple', 'pro'].map((k) => [`Layout: ${k}`, '#/settings/layout', null, `[data-layout-preset="${k}"]`, {}, ['dark']]), ['Layout: standard', '#/settings/layout', null, '[data-layout-preset="standard"]', { layout: { density: 'compact', preset: 'pro', suggestions: 'hide' } }, ['dark']],
+          ['Layout: move a section', '#/settings/layout', null, '[data-rail-move$=":down"] >> nth=0', {}, ['dark']], ...[0, 1].map((i) => [`Layout: hide section ${i + 1}`, '#/settings/layout', null, `li[draggable] [role="switch"] >> nth=${i}`, {}, ['dark']]),
+          ['Layout: Sessions in the Agents menu', '#/settings/layout', null, '[data-agent-rail-settings] [role="radio"] >> nth=1', {}, ['dark']],
+        ];
+        const base = {};
+        for (const [what, hash, group, press, store, tried, scheme] of LIST) for (const mode of tried) {
+          const start = { theme: mode, ...store }; const key = JSON.stringify([mode, store]);
+          if (!base[key]) { const c = await context(browser, phone, mode, start); const p = await c.newPage(); base[key] = await views(p); await c.close(); }
+          const ctx = await context(browser, phone, scheme ?? mode, start); const p = await ctx.newPage(); const at = `${size} ${mode} ${what}`;
+          try {
+            await p.goto(`${BASE}/ui-v2.html${hash}`); await p.waitForTimeout(900);
+            if (group) { const head = p.locator(`${open(group)} h3 button`); await head.waitFor({ timeout: 15000 }); if ((await head.getAttribute('aria-expanded')) !== 'true') { await head.click(); await p.waitForTimeout(200); } }
+            const live = await p.screenshot(); if (typeof press === 'string') await p.locator(press).first().click({ timeout: 8000 }); else await p.locator(press.fill).first().fill(press.hex);
+            await p.waitForTimeout(400); const seen = await differs(live, await p.screenshot()); const after = await views(p); const where = [];
+            for (const [n, pic] of Object.entries(after)) { const d = await differs(base[key][n], pic); if (d >= 0.1) where.push(`${n} ${d}%`); }
+            check(where.length > 0, `CONTROL ${at}: ${where.join(', ') || 'no page changes'}; on its own page ${seen}%`);
+          } catch (e) { check(false, `CONTROL ${at}: ${e.message.split('\n')[0]}`); }
+          await ctx.close();
+        }
+      }
+      if (engine !== 'chromium') await browser.close();
+    }
+  } catch (e) { check(false, e.message.split('\n')[0]); } finally { await chromium.close(); server.kill(); }
+  console.log(failed ? `${failed} check(s) failed` : 'v2-settings-visible: all checks passed'); process.exit(failed ? 1 : 0);
+})();
