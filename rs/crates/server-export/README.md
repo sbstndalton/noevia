@@ -190,7 +190,7 @@ refuse the export: what cannot be read of them is left out and named.
 Memory (#1824): a transcript up to 12 MiB and 500,000 values is parsed as a whole, as Node does; a
 larger one, and every archive, is read message by message. `tests/peak_memory.rs` (#1830) runs seven
 cases, each in its own process, among them one chat of 60 MiB and ten of 20 MiB (an export of about
-400 MiB); on Linux it asserts `VmHWM` < 150 MiB for each.
+400 MiB); on Linux it asserts `VmHWM` < 150 MiB for each and < 40 MiB for those two.
 
 Reproduce the Node oracle (core's own workspace store, readHistory, route and http.cjs; flock(1)
 on PATH, as the M4 switches need) and the differential test:

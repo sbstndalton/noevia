@@ -12,7 +12,7 @@
 //! - `message`: one message of 19 MiB, more than the app stores in one;
 //! - `versions`: one message with 30 MiB of other versions, which are not exported;
 //! - `long`: one chat of 60 MiB, 40 of them archived, beside two small ones;
-//! - `many`: ten chats of 20 MiB each, an export of about 400 MiB.
+//! - `many`: ten chats of 20 MiB each, an export of about 400 MiB. These two stay under 40 MiB.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -99,7 +99,7 @@ fn text(spec: &Spec) -> String {
 /// Lays out `files` (chat id, history; exported in this order), each made, written and dropped in
 /// turn so the test's own data is not counted, and exports them.
 fn run(name: &str, files: Vec<(&str, Spec)>) -> usize {
-    let root = layout(name, files);
+    let root = layout(files);
     let out = export(root.path(), USER, 1_800_000_000_000);
     let Outcome::Zip { len, .. } = &out else {
         panic!("{name}: {out:?}");
@@ -108,7 +108,7 @@ fn run(name: &str, files: Vec<(&str, Spec)>) -> usize {
     *len as usize
 }
 
-fn layout(name: &str, files: Vec<(&str, Spec)>) -> tempfile::TempDir {
+fn layout(files: Vec<(&str, Spec)>) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("users").join(USER);
     std::fs::create_dir_all(&dir).unwrap();
@@ -157,14 +157,11 @@ fn rss_bytes() -> Option<u64> {
 /// each (with `NOEVIA_PEAK_TRIM=0` the allocator is not asked to return memory: the "before").
 fn repeat(times: usize) -> usize {
     let full = HISTORY_READ_CAP as usize - 64 * 1024;
-    let root = layout(
-        "repeat",
-        vec![
-            ("a", Spec::Message(19 * MIB / 2, 0)),
-            ("b", Spec::Message(19 * MIB / 2, 0)),
-            ("last", Spec::Message(full - 100, 0)),
-        ],
-    );
+    let root = layout(vec![
+        ("a", Spec::Message(19 * MIB / 2, 0)),
+        ("b", Spec::Message(19 * MIB / 2, 0)),
+        ("last", Spec::Message(full - 100, 0)),
+    ]);
     let trim = std::env::var("NOEVIA_PEAK_TRIM").as_deref() != Ok("0");
     let mut len = 0;
     for n in 1..=times {
@@ -353,6 +350,11 @@ fn the_largest_admitted_exports_stay_under_150_mib() {
             continue;
         };
         println!("{name}: peak RSS {:.1} MiB", peak as f64 / MIB as f64);
-        assert!(peak < 150 * MIB as u64, "{name}: peak RSS {peak}");
+        // Messages of 1 MiB, however many and in however many chats: nothing may grow with them.
+        let most = match name {
+            "long" | "many" => 40,
+            _ => 150,
+        };
+        assert!(peak < most * MIB as u64, "{name}: peak RSS {peak}");
     }
 }
