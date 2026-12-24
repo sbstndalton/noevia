@@ -245,6 +245,9 @@ async fn what_a_chat_wrote_and_what_nobody_can_say_stay_out() {
         }
         // Projects the app keeps for itself, and one that isn't his, are the same.
         for id in ["cowork-diary-extras", "cowork-chat-context-qa", "specialist-qa", "diary-qa", "nobody"] {
+            if id != "nobody" {
+                r.project(OWNER, garden(), &json!({"id": id}));
+            }
             let (status, v) = r.call(OWNER, "POST", "/api/code/folders/preview", Some(json!({"projectId": id}))).await;
             assert_eq!((status, &v["code"]), (404, &json!("gone")), "{id}");
         }
