@@ -17,7 +17,7 @@ function walk(w: Way, dt: number) {
   w.now = w.goal + (d + c * dt) * e;
   w.speed = (w.speed - w.pull * c * dt) * e;
 }
-const arrived = (w: Way) => Math.abs(w.now - w.goal) < 0.001 && Math.abs(w.speed) < 0.003;
+const arrived = (w: Way) => Math.abs(w.now - w.goal) < 0.002 && Math.abs(w.speed) < 0.006; // a third of a point on the page
 const arrive = (w: Way) => { w.now = w.goal; w.speed = 0; };
 
 export interface DustInput {
@@ -42,6 +42,7 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   let input: DustInput | null = null;
   let frame = 0;
   let last = 0;
+  let rested = true;
   let on = false;
   let travel = THERE; // seconds since the shape changed
   let seconds = 0;
@@ -146,17 +147,20 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   const tick = (at: number) => {
     frame = 0;
     if (at - last < EVERY_MS) { ask(); return; }
-    const dt = Math.min(0.05, (at - last) / 1000);
+    // A slow device draws fewer pictures, but everything arrives at the same time. After a rest the clock starts anew.
+    const dt = rested ? EVERY_MS / 1000 : Math.min(0.5, (at - last) / 1000);
     last = at;
     if (input!.still) settle(); else if (moving()) step(dt);
     draw();
-    if (!input!.still && moving()) ask();
+    rested = input!.still || !moving();
+    if (!rested) ask();
   };
   const ask = () => { if (!frame && input) frame = window.requestAnimationFrame(tick); };
   // Out of sight it is where it was going, and nothing runs. Back again: one picture, and on from there.
   const turn = () => {
     if (document.visibilityState !== 'hidden') { ask(); return; }
     if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
+    rested = true;
     settle();
   };
   document.addEventListener('visibilitychange', turn);

@@ -68,6 +68,22 @@ test('never more than 30 pictures a second, on a fast screen either', () => with
   }
 }));
 
+test('a slow device draws fewer pictures, and everything arrives at the same time', () => withDom(server, {}, async (d) => {
+  const took = async (hz) => {
+    const e = await engine(d);
+    e.set({}); e.run(400, hz);
+    e.run(20_000, hz);
+    e.set({ messages: 5 });
+    const from = e.seen.clock;
+    while (e.seen.asked && e.seen.clock < from + 60_000) e.run(1000 / hz, hz);
+    e.dust.stop();
+    return e.seen.clock - from;
+  };
+  const [fast, slow] = [await took(60), await took(5)];
+  assert.ok(fast > 2000 && fast < 9000, `${fast} ms`);
+  assert.ok(Math.abs(slow - fast) < 900, `${fast} ms at 60 pictures offered, ${slow} ms at 5`);
+}));
+
 test('still: one picture for every change, and no frame between', () => withDom(server, {}, async (d) => {
   const e = await engine(d);
   e.set({ still: true });
@@ -395,21 +411,21 @@ test("Novie's page: a light only when her door has said how she is, where she is
   be('unknown'); look(300);
   assert.equal(strong(), 0, 'nobody knows: no light');
   assert.ok(e.seen.dots.length > 300 && e.seen.dots.every((x) => { const [r, g] = [1, 3].map((i) => parseInt(x.paint.slice(i, i + 2), 16)); return r - g < 12; }), 'only the grey edge');
-  be('awake', 6); look(6000);
+  be('awake', 6); look(12_000);
   const early = e.seen.sun;
   assert.ok(strong() > 50 && early < 120, `in the morning at the left: ${strong()} at ${early}`);
   assert.equal(look(30_000), 0, 'and still');
-  be('awake', 26); look(8000);
+  be('awake', 26); look(12_000);
   assert.ok(e.seen.sun > 280, `late at the right: ${e.seen.sun}`);
   be('answering', 26); look(1000);
   const n = look(10_000);
   assert.ok(n > 280 && n <= 310, `breathing: ${n}`);
-  be('awake', 26); look(8000);
+  be('awake', 26); look(12_000);
   assert.equal(look(30_000), 0, 'still again when she has answered');
   const bright = strong() || 1;
-  be('asleep', 26); look(8000); be('asleep', 26); look(100);
+  be('asleep', 26); look(12_000); be('asleep', 26); look(100);
   assert.ok(look(20_000) === 0);
-  be('unknown'); look(8000); assert.equal(look(5000), 0);
+  be('unknown'); look(12_000); assert.equal(look(5000), 0);
   assert.ok(bright);
 }));
 
