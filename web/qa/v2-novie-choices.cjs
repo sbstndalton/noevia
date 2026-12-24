@@ -51,7 +51,7 @@ async function open(browser, size, scheme, set = {}, motion = 'reduce') {
   await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 });
   return { page, ctx, base, done: async () => { await ctx.close().catch(() => {}); child.kill(); } };
 }
-const word = '[data-model-thinking]', slider = '[data-step-slider]';
+const word = '.nt-box [data-control="model"] button', slider = '[data-step-slider]', menu = '[data-model-picker]', row = '[data-effort-column] .model-picker-options-row', words = (t) => t.replace(/\s+/g, ' ').trim();
 const said = (page) => page.evaluate(async () => { const r = await fetch('/api/novie-tab/choices'); return (await r.json()).thinking.now; });
 
 async function walk(browser, size, scheme) {
@@ -63,7 +63,7 @@ async function walk(browser, size, scheme) {
       const row = [...document.querySelectorAll('.nt-box .comp-row > *')].filter((e) => e.getClientRects().length && e.tagName !== 'INPUT').map((e) => e.getBoundingClientRect());
       const box = document.querySelector('.nt-box .composer').getBoundingClientRect();
       return { over: document.documentElement.scrollWidth - innerWidth, rows: new Set(row.map((r) => Math.round((r.top + r.bottom) / 2))).size, out: row.some((r) => r.left < box.left || r.right > box.right + 0.5),
-        level: (() => { const e = document.querySelector('.mt-word .mt-level'); return e.scrollWidth <= e.clientWidth + 1; })(),
+        level: (() => { const e = document.querySelector('.nt-box [data-control="model"] .text-fg-subtle'); return e.scrollWidth <= e.clientWidth + 1; })(),
         small: [...document.querySelectorAll('.nt-box .comp-row button, [data-open] [role="slider"]')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)).filter((h) => h < 44) };
     });
     check(l.over <= 0 && l.rows === 1 && !l.out && l.level, `${at}: ${what}: one row, the level is whole`, l);
@@ -71,15 +71,15 @@ async function walk(browser, size, scheme) {
   };
   try {
     await page.locator(word).waitFor({ timeout: 8000 });
-    check((await page.locator(word).innerText()).replace(/\s+/g, ' ').trim() === `Made-up 35B · ${de ? 'Niedrig' : 'Low'}`, `${at}: what is set stands in the box`, await page.locator(word).innerText());
+    check(words(await page.locator(word).innerText()) === `Made-up 35B ${de ? 'Niedrig' : 'Low'}`, `${at}: what is set stands in the box`, await page.locator(word).innerText());
     await fits('closed'); await shot('1-closed');
     // While she works, two more buttons with words come into this row (Queue and Steer).
     for (const [what, words] of [['two words', de ? ['Einreihen', 'Lenken'] : ['Queue', 'Steer']], ['a long one', de ? ['Einreihen', 'Stoppen und neu beginnen'] : ['Queue', 'Stop and start again']]]) {
       const l = await page.evaluate((names) => {
         const acts = document.querySelector('.nt-acts');
         const added = names.map((n) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = n; b.style.cssText = 'min-height:44px;padding:0 10px;font-size:14px;white-space:nowrap'; acts.prepend(b); return b; });
-        const box = document.querySelector('.nt-box .composer').getBoundingClientRect(), all = [...document.querySelectorAll('.nt-box .comp-row button, .nt-box .mt-level')].filter((e) => e.getClientRects().length), at = all.map((e) => e.getBoundingClientRect());
-        const res = { out: at.some((r) => r.left < box.left || r.right > box.right + 0.5), lines: new Set(at.map((r) => Math.round((r.top + r.bottom) / 2 / 8))).size, over: document.documentElement.scrollWidth - innerWidth, level: (document.querySelector('.mt-level').getClientRects()[0]?.width ?? 0) > 10,
+        const box = document.querySelector('.nt-box .composer').getBoundingClientRect(), all = [...document.querySelectorAll('.nt-box .comp-row button, .nt-box [data-control="model"] .text-fg-subtle')].filter((e) => e.getClientRects().length), at = all.map((e) => e.getBoundingClientRect());
+        const res = { out: at.some((r) => r.left < box.left || r.right > box.right + 0.5), lines: new Set(at.map((r) => Math.round((r.top + r.bottom) / 2 / 8))).size, over: document.documentElement.scrollWidth - innerWidth, level: (document.querySelector('.nt-box [data-control="model"] .text-fg-subtle').getClientRects()[0]?.width ?? 0) > 10,
           meet: at.some((a, i) => at.some((b, k) => k > i && !all[i].contains(all[k]) && !all[k].contains(all[i]) && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1)) };
         window.qaAdded = added; return res;
       }, words);
@@ -89,14 +89,16 @@ async function walk(browser, size, scheme) {
     }
     const box = page.locator('[data-novie-box]');
     await box.fill('And the basil?'); await box.focus();
-    await page.locator(word).click(); await page.waitForTimeout(350);
-    check(await page.evaluate(() => document.activeElement?.matches('[data-novie-box]')) && await box.inputValue() === 'And the basil?', `${at}: the words stay, and so does the keyboard`);
-    check(await page.evaluate(() => { const b = document.querySelector('.composer').getBoundingClientRect(), s = document.querySelector('[data-step-slider]').getBoundingClientRect(), x = document.querySelector('[data-novie-box]').getBoundingClientRect(); return s.top > b.top && s.bottom <= x.top + 1; }), `${at}: it opens in the box, above the text`);
-    await fits('open'); await shot('2-open');
+    await page.locator(word).click(); await page.locator(slider).waitFor(); await page.waitForTimeout(700);
+    check(await page.locator(`${menu}[data-model-picker="${size.phone ? 'mobile' : 'desktop'}"] ${slider}`).count() === 1 && await page.locator(`.nt-box ${slider}`).count() === 0, `${at}: the usual model menu opens, ${size.phone ? 'as a sheet' : 'as a menu'}`);
+    check(await page.locator(`${menu} :is([data-provider-rail], input, [data-star-toggle])`).count() === 0 && words(await page.locator('[data-offered-model]').innerText()) === 'Made-up 35B', `${at}: her one model, no rail and nothing to search`);
+    check(await page.evaluate(() => { const m = document.querySelector('[data-model-picker]').getBoundingClientRect(), n = document.querySelector('.nt-think-note'), r = n.getBoundingClientRect(); return m.left >= 0 && m.right <= innerWidth && m.bottom <= innerHeight + 1 && r.bottom <= m.bottom && n.scrollWidth <= n.clientWidth + 1; }), `${at}: all of it is in sight`);
+    if (size.phone) check((await page.locator(slider).boundingBox()).height >= 44, `${at}: the slider is big enough for a thumb`);
+    await shot('2-open');
     const r = await page.locator(slider).boundingBox(), y = r.y + r.height / 2, x = (p) => r.x + 24 + p * (r.width - 48);
     await page.mouse.move(x(0.5), y); await page.mouse.down(); await page.mouse.move(x(0.7), y, { steps: 4 }); await page.mouse.move(x(0.86), y, { steps: 4 });
     check(await said(page) === 'low', `${at}: nothing is chosen while it slides`);
-    check(new RegExp(de ? 'Hoch' : 'High').test(await page.locator('.mt-line').innerText()), `${at}: the line says where it would rest`);
+    check(new RegExp(de ? 'Hoch' : 'High').test(await page.locator(row).innerText()), `${at}: the line says where it would rest`);
     await page.mouse.up(); await page.waitForTimeout(400);
     check(await said(page) === 'high' && new RegExp(de ? 'Hoch' : 'High').test(await page.locator(word).innerText()), `${at}: let go, it rests on the nearest step, and that is set`);
     const knob = await page.locator('.step-knob').boundingBox();
@@ -110,55 +112,58 @@ async function walk(browser, size, scheme) {
     await page.keyboard.press('Home'); await page.waitForTimeout(800);
     check(await said(page) === 'off' && await page.locator(slider).getAttribute('aria-valuetext') === (de ? 'Aus' : 'Off'), `${at}: Home, and a screen reader hears the level by name`);
     await door(base, { levels: ['off', 'low'] });
-    await page.mouse.click(x(1), y); await page.locator('.mt-note[data-refused]').waitFor({ timeout: 5000 }); await page.waitForTimeout(300);
+    await page.mouse.click(x(1), y); await page.locator('.nt-think-note[data-refused]').waitFor({ timeout: 5000 }); await page.waitForTimeout(300);
     check(new RegExp(de ? 'Aus' : 'Off').test(await page.locator(word).innerText()) && Math.abs((await page.locator('.step-knob').boundingBox()).x + 20 - x(0)) <= 1.5 && await page.locator('.step-dot').count() === 2, `${at}: no longer offered: said so, the knob is back at what is set, and that dot is gone`);
     await shot('5-refused');
-    await page.keyboard.press('Escape'); await page.waitForTimeout(300);
-    check(await page.locator(word).getAttribute('aria-expanded') === 'false', `${at}: Escape closes it`);
-    await page.locator(word).click(); await page.locator('.nt-scroll').click({ position: { x: 10, y: 10 } }); await page.waitForTimeout(300);
-    check(await page.locator(word).getAttribute('aria-expanded') === 'false', `${at}: a press outside closes it`);
+    await page.keyboard.press('Escape'); await page.waitForTimeout(700);
+    check(await page.locator(slider).count() === 0 && await box.inputValue() === 'And the basil?', `${at}: Escape closes it, and what he wrote is still there`);
+    await page.locator(word).click(); await page.locator(slider).waitFor(); await page.waitForTimeout(600); await page.mouse.click(size.width - 8, 90); await page.waitForTimeout(700);
+    check(await page.locator(slider).count() === 0, `${at}: a press outside closes it`);
     await door(base, { older: 'choices' }); await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(600);
     check(await page.locator(`${word}, ${slider}`).count() === 0, `${at}: a door that says nothing of it: the box is as it was`);
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot('broken').catch(() => {}); } finally { await done(); }
 }
 
-/** Open, slide, snap, close. The dot is the finger; only this script draws it. */
-async function film(browser) {
+/** Open, slide, snap, close: on her page, and in the ordinary Chat's menu, where only the thinking setting is another one. The dot is the finger; only this script draws it. */
+async function film(browser, name) {
   const size = { name: 'film', width: 393, height: 852, phone: true };
-  const { page, ctx, done } = await open(browser, size, 'dark', {}, 'no-preference');
-  const dir = path.join(OUT, 'film'); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+  const { page, ctx, base, done } = await open(browser, size, 'dark', {}, 'no-preference');
+  const dir = path.join(OUT, `film-${name}`); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+  const button = name === 'chat' ? 'button[aria-label^="Model "]' : word;
   try {
-    await page.locator(word).waitFor({ timeout: 8000 });
-    await page.locator('[data-novie-box]').fill('And the basil?');
-    await page.evaluate(() => { const f = document.createElement('i'); f.id = 'finger'; f.style.cssText = 'position:fixed;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;background:#fff;opacity:0;pointer-events:none;z-index:99999;transition:opacity .15s'; document.body.append(f);
+    if (name === 'chat') { await page.goto(`${base}/ui-v2.html#/chat`); await page.reload(); }
+    await page.locator(button).first().waitFor({ timeout: 15000 }); await page.waitForTimeout(500);
+    if (name !== 'chat') await page.locator('[data-novie-box]').fill('And the basil?');
+    await page.evaluate(() => { const f = document.createElement('i'); f.id = 'finger'; f.style.cssText = 'position:fixed;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;background:#fff;opacity:0;pointer-events:none;z-index:99999;transition:opacity .15s'; document.documentElement.append(f);
       addEventListener('pointermove', (e) => { f.style.transform = `translate(${e.clientX}px,${e.clientY}px)`; }, true); addEventListener('pointerdown', () => { f.style.opacity = '.35'; }, true); addEventListener('pointerup', () => { f.style.opacity = '0'; }, true); });
     const cdp = await ctx.newCDPSession(page), frames = [];
     cdp.on('Page.screencastFrame', ({ data, metadata, sessionId }) => { frames.push({ at: metadata.timestamp, data }); void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {}); });
     await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 92, everyNthFrame: 1 });
     const rest = (ms) => page.waitForTimeout(ms);
-    const w = await page.locator(word).boundingBox(), wx = w.x + w.width / 2, wy = w.y + w.height / 2;
-    await rest(600); await page.mouse.move(wx, wy); await page.mouse.down(); await rest(110); await page.mouse.up(); await rest(800);
+    const w = await page.locator(button).first().boundingBox();
+    await rest(500); await page.mouse.move(w.x + w.width / 2, w.y + w.height / 2); await page.mouse.down(); await rest(110); await page.mouse.up();
+    await page.locator(slider).waitFor({ timeout: 5000 }); await rest(1100);
     const r = await page.locator(slider).boundingBox(), y = r.y + r.height / 2, x = (p) => r.x + 24 + p * (r.width - 48);
     const slide = async (from, to, ms) => { const n = Math.round(ms / 16); for (let i = 1; i <= n; i += 1) { const k = i / n, e = k * k * (3 - 2 * k); await page.mouse.move(x(from + (to - from) * e), y); await rest(12); } };
     await page.mouse.move(x(0.5), y); await page.mouse.down(); await rest(140); await slide(0.5, 0.84, 700); await rest(60); await page.mouse.up(); await rest(750);
-    await page.screenshot({ path: path.join(OUT, 'still.png') });
-    await page.mouse.move(x(1), y); await page.mouse.down(); await rest(80); await slide(1, 0.12, 800); await page.mouse.up(); await rest(600);
-    await page.mouse.move(x(0.5), y); await page.mouse.down(); await rest(60); await page.mouse.up(); await rest(650);
-    await page.mouse.move(190, 300); await page.mouse.down(); await rest(80); await page.mouse.up(); await rest(800);
+    await page.screenshot({ path: path.join(OUT, `still-${name}.png`) });
+    await page.mouse.move(x(1), y); await page.mouse.down(); await rest(80); await slide(1, 0.12, 800); await page.mouse.up(); await rest(700);
+    await page.mouse.move(190, 60); await page.mouse.down(); await rest(80); await page.mouse.up(); await rest(1000);
+    check(await page.locator(slider).count() === 0, `film ${name}: closed at the end`);
     await cdp.send('Page.stopScreencast');
     const list = [];
-    frames.forEach((f, i) => { const name = `${String(i).padStart(4, '0')}.jpg`; fs.writeFileSync(path.join(dir, name), Buffer.from(f.data, 'base64')); list.push(`file '${name}'`, `duration ${Math.max(0.001, (frames[i + 1]?.at ?? f.at + 0.6) - f.at).toFixed(4)}`); });
+    frames.forEach((f, i) => { const file = `${String(i).padStart(4, '0')}.jpg`; fs.writeFileSync(path.join(dir, file), Buffer.from(f.data, 'base64')); list.push(`file '${file}'`, `duration ${Math.max(0.001, (frames[i + 1]?.at ?? f.at + 0.6) - f.at).toFixed(4)}`); });
     list.push(`file '${String(frames.length - 1).padStart(4, '0')}.jpg'`);
     fs.writeFileSync(path.join(dir, 'frames.txt'), `${list.join('\n')}\n`);
-    check(frames.length > 60, `film: ${frames.length} pictures in ${(frames.at(-1).at - frames[0].at).toFixed(1)} s`);
-  } catch (e) { check(false, `film: ${String(e).split('\n')[0]}`); await page.screenshot({ path: path.join(OUT, 'film-broken.png') }).catch(() => {}); } finally { await done(); }
+    check(frames.length > 60, `film ${name}: ${frames.length} pictures in ${(frames.at(-1).at - frames[0].at).toFixed(1)} s`);
+  } catch (e) { check(false, `film ${name}: ${String(e).split('\n')[0]}`); await page.screenshot({ path: path.join(OUT, `broken-${name}.png`) }).catch(() => {}); } finally { await done(); }
 }
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
-    if (process.env.QA_FILM === '1') await film(browser);
+    if (process.env.QA_FILM === '1') for (const name of ['novie', 'chat']) await film(browser, name);
     else await Promise.all(SIZES.map(async (size) => { for (const scheme of size.schemes) await walk(browser, size, scheme); }));
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
