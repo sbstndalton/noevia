@@ -20,10 +20,10 @@ import { StatusDot } from '../components/StatusDot';
 import { Button } from '../components/ui/button';
 
 import { Badge } from '../components/ui/badge';
-import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeDiff, WholeText } from '../components/ApprovalCard';
-import { showDirectionControls } from '../../shared/visible-controls';
-import { hasStandingAnswer } from '../lib/task-model';
+import { WholeDiff } from '../components/ApprovalCard';
+import { TaskApproval } from '../components/TaskApproval';
 import { plainError } from '../lib/errors';
+import { actionName } from '../lib/task-model';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -393,38 +393,49 @@ function Wrapper({ onOpen, children }: { onOpen?: () => void; children: ReactNod
 
 const liveStatus = (status: string): string => (status === 'queued' ? t('agents.state.queued') : status === 'running' ? t('agents.state.running') : status === 'waiting_approval' ? t('agents.live.waiting') : status);
 
-/** The step a code task is waiting on, read from the task itself, with the same three answers the classic Code view gives. */
-function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string }; onDone: () => void }) {
+/** The question a code task waits on, read from the task itself and drawn by the one card the chat has too (TaskApproval): what is allowed there is allowed here, by the
+ *  same rule. After an answer, and whenever the list says that the task has moved, it is read again: the next question is a new card, and an old one never stays. */
+function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string; updatedAt: number }; onDone: () => void }) {
   const t = useT();
   const [approval, setApproval] = useState<CodeApproval | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    fetchTask(task.projectId, task.id).then((got) => { if (live) setApproval(isUnreadableTask(got) ? null : got.approval); }).catch((e: unknown) => { if (live) { setApproval(null); setError(e instanceof Error ? e.message : t('agents.code.readFailed')); } });
-    return () => { live = false; };
-  }, [task.id, task.projectId]);
-  const decide = async (decision: 'approve' | 'approve_all' | 'deny') => {
-    if (!approval) return;
-    setBusy(true); setError(null);
-    try { await decideTask(task.projectId, task.id, approval.id, decision); onDone(); }
-    catch (e) { setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : e instanceof Error ? e.message : t('agents.code.sendFailed')); onDone(); }
-    finally { setBusy(false); }
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  // `at`: the latest reading, for two can cross. `open`: a question that nobody has answered yet stands here. `failed`: the sentence below is about a reading.
+  const now = useRef({ at: 0, open: false, failed: false });
+  const read = useCallback(async () => {
+    const mine = ++now.current.at;
+    const last = () => live.current && mine === now.current.at;
+    try {
+      const got = await fetchTask(task.projectId, task.id);
+      if (!last()) return;
+      const next = isUnreadableTask(got) ? null : got.approval;
+      if (now.current.failed) setError(null);
+      now.current = { at: mine, open: !!next, failed: false };
+      setApproval(next);
+    } catch (e) {
+      if (!last() || now.current.open) return; // a reading that fails takes away no question that still waits
+      now.current.failed = true;
+      setApproval(null); setError(e instanceof Error ? e.message : t('agents.code.readFailed'));
+    }
+  }, [task.id, task.projectId, t]);
+  useEffect(() => { void read(); }, [read, task.updatedAt]);
+  const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
+    setBusy(true); setError(null); now.current.open = false;
+    try { await decideTask(task.projectId, task.id, approvalId, decision); }
+    catch (e) { if (live.current) setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : e instanceof Error ? e.message : t('agents.code.sendFailed')); }
+    onDone();
+    await read();
+    if (live.current) setBusy(false);
   };
   if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">{t('agents.code.loading')}</p>;
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
-    <ApprovalCard title={showDirectionControls(approval.title)} actions={<>
-      <ApproveButton disabled={busy} onClick={() => void decide('approve')}>{t('agents.approve')}</ApproveButton>
-      <DenyButton disabled={busy} onClick={() => void decide('deny')}>{t('agents.deny')}</DenyButton>
-      {hasStandingAnswer(approval) && <AllowMoreButton disabled={busy} onClick={() => void decide('approve_all')}>{t('agents.code.allowTask')}</AllowMoreButton>}
-    </>}>
-      {approval.command && <WholeText text={approval.command} />}
-      {approval.paths.length > 0 && <div className="break-words font-mono text-xs">{showDirectionControls(approval.paths.join(', '))}</div>}
-      {approval.reason && <p className="break-words text-fg-muted">{approval.reason}</p>}
-      {approval.diff && <WholeText label={approval.diff.path} text={`${approval.diff.path}\n${approval.diff.newText ?? t('agents.code.fileRemoved')}`} />}
+    <div className="flex min-w-0 flex-col gap-2">
+      <TaskApproval key={approval.id} approval={approval} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-    </ApprovalCard>
+    </div>
   );
 }
 
@@ -453,7 +464,7 @@ function LiveCodeTasks() {
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-sm">{row.title || t('agents.code.untitled')}</span>
                 <span className={cn('text-xs text-fg-subtle', row.status === 'waiting_approval' && 'text-warning')}>
-                  {liveStatus(row.status)}{row.approvalAction ? ` · ${row.approvalAction}` : ''} · {row.projectName}{row.stage ? ` · ${row.stage}` : ''} · {shortAge(row.updatedAt)}
+                  {liveStatus(row.status)}{row.approvalAction ? ` · ${actionName(row.approvalAction)}` : ''} · {row.projectName}{row.stage ? ` · ${row.stage}` : ''} · {shortAge(row.updatedAt)}
                 </span>
               </span>
               <Button size="sm" variant="ghost" disabled={busy === row.id} onClick={() => void cancel(row)}>{t('common.cancel')}</Button>
