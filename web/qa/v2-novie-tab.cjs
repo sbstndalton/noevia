@@ -425,7 +425,7 @@ async function narrow(browser) {
       await page.locator('[data-novie-unlock]').click();
       const box = page.locator('[data-novie-box]');
       await box.waitFor({ timeout: 15000 });
-      await box.fill('#slow'); await page.locator('[data-novie-send]').tap();
+      await box.fill('#tillstop #slow'); await page.locator('[data-novie-send]').tap();
       await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
       await box.fill('Schau bitte auch im linken Ordner nach');
       await page.locator('[data-novie-send="later"]').tap();
@@ -450,6 +450,17 @@ async function narrow(browser) {
       const row = await page.locator('[data-novie-long]').boundingBox();
       check(await page.locator('[data-novie-tell]').count() === 0 && await page.locator('[data-novie-send="later"]').isVisible() && row.x >= 0 && row.x + row.width <= 320.5, `${locale} at 320: too long for now is said, and it can wait`);
       await page.screenshot({ path: path.join(OUT, `narrow-320-${locale}-long.png`) });
+      // Sent, and after a reload only its beginning is here: one button with many words.
+      await page.locator('[data-novie-waits] [data-novie-take-back]').first().tap();
+      await page.waitForFunction(() => !document.querySelector('[data-novie-waits]'), null, { timeout: 8000 });
+      await page.locator('[data-novie-send="later"]').tap();
+      await page.locator('[data-novie-waits="there"]').waitFor({ timeout: 8000 });
+      await page.reload();
+      const anyway = page.locator('[data-novie-stop-anyway]');
+      await anyway.waitFor({ timeout: 15000 });
+      const b = await anyway.boundingBox(), whole = await anyway.evaluate((x) => x.scrollWidth <= x.clientWidth + 1 && x.scrollHeight <= x.clientHeight + 1);
+      check(whole && b.x >= 0 && b.x + b.width <= 320.5 && b.height >= 44 && (await layout(page)).lies === 0, `${locale} at 320: a long message that waits says what stopping it costs`, b);
+      await page.screenshot({ path: path.join(OUT, `narrow-320-${locale}-anyway.png`) });
     } catch (e) { check(false, `${locale}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `narrow-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
   }
 }

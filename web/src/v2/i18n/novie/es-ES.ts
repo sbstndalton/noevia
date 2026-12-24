@@ -97,6 +97,8 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.waits.changeThis": "Cambiar: {text}",
   "novie.waits.taken": "Retirado. No lo leerá.",
   "novie.waits.toBox": "Ponerlo en el cuadro",
+  "novie.waits.long": "Este mensaje largo sigue esperando. Novie lo lee a continuación.",
+  "novie.waits.stopAnyway": "Detenerlo igualmente, el resto del texto se pierde",
   "novie.send.now": "Decírselo a Novie ya",
   "novie.send.long": "Es demasiado largo para decírselo a Novie ahora. Puede leerlo cuando termine.",
   "novie.told.step": "Novie lo leerá en el próximo paso.",

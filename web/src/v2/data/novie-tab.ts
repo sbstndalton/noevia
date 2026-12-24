@@ -278,14 +278,13 @@ export class NovieTab {
   }
   private readonly openHers = (day: string | null): void => { if (day) void this.openDay(day); else this.backToNow(); };
   private readonly loadHers = (): void => { void this.loadDays(); };
-  /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
-  private readonly stopHer = async (): Promise<boolean> => {
-    // Also one of which only the beginning is known here: Stop means Stop. The page says that it is not the whole.
-    const cut = this.talks.filter((t) => t.cut);
-    await Promise.all(this.talks.map((t) => this.takeBack(t.id, true, true)));
-    const stopped = await this.stop();
-    if (cut.some((t) => this.cameBack.some((b) => b.nth === t.nth))) this.set({ note: { code: 'not_read', cameBack: true, retryAfter: null, cut: true } });
-    return stopped && !this.state.more && this.talks.every((t) => t.taking);
+  /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. 'waits': all but a long message of which this
+   *  page has only the beginning. Stopped, its end would be gone, so nobody but he decides that (`Waits` in NovieChat). */
+  private readonly stopHer = async (): Promise<boolean | 'waits'> => {
+    await Promise.all(this.talks.map((t) => this.takeBack(t.id)));
+    const stopped = await this.stop(), left = this.talks.filter((t) => !t.taking);
+    if (!stopped || this.state.more || left.some((t) => !t.cut)) return false;
+    return left.length ? 'waits' : true;
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
@@ -968,9 +967,9 @@ export class NovieTab {
   }
 
   /** Takes back a message that still waits: she never reads it. His words are in the box again (to change them), or kept at hand. */
-  async takeBack(id: string, toBox = true, all = false): Promise<void> {
+  async takeBack(id: string, toBox = true, anyway = false): Promise<void> {
     const talk = this.talks.find((t) => t.id === id);
-    if (!talk || talk.taking || (talk.cut && !all) || (talk.posted && !talk.run)) return;
+    if (!talk || talk.taking || (talk.cut && !anyway) || (talk.posted && !talk.run)) return;
     talk.toBox = toBox;
     if (!talk.run) { this.dropTo(talk, true); return; }
     talk.taking = true;
@@ -1008,7 +1007,7 @@ export class NovieTab {
   private dropTo(talk: Talk, box: boolean): void {
     this.talks = this.talks.filter((t) => t !== talk);
     if (box && !talk.toBox) { this.aside.push(talk); this.aside.sort(asWritten); this.set({ tookBack: joined(this.aside.map((t) => t.text)) }); }
-    else if (box) this.toBox(talk); // sent again it is a new message: her door remembers the number of this one
+    else if (box) { this.toBox(talk); if (talk.cut) this.set({ note: { code: 'not_read', cameBack: true, retryAfter: null, cut: true } }); } // sent again it is a new message: her door remembers the number of this one
     this.tellWaiting();
   }
   /** Before what stands in the box. Several that come back stand there as he wrote them, whichever is first to come. */

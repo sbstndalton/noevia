@@ -311,6 +311,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.one": "La sua risposta non è stata fermata. 1 attività precedente terminata.",
   "rail.hers.notStopped.other": "La sua risposta non è stata fermata. {count} attività precedenti terminate.",
   "rail.hers.onlyHers": "La sua risposta è stata fermata, le attività precedenti no. Riprova.",
+  "rail.hers.longWaits": "Un messaggio lungo aspetta ancora e Novie lo legge subito dopo. Nella conversazione puoi fermare anche quello.",
   "shell.notLoaded": "Non è stato possibile caricare questa pagina. Noevia riprova da sola.",
   "rail.hers.days": "Giorni precedenti",
   "rail.hers.dayMessages.one": "1 messaggio",

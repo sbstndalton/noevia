@@ -498,21 +498,55 @@ test('two devices: the other one\u2019s message is before his next one here, and
   });
 });
 
-test('Stop from the menus also stops one of which only the beginning is known here, and says so', async () => {
+test('Stop from the menus leaves a long message of which only the beginning is here; the page says so, and only he can lose its end', async () => {
+  await withDom(server, { handler: (p) => (p === '/api/agents/settings' ? { paused: false } : p === '/api/agents/stop' ? { cancelled: 0 } : p.startsWith('/api/agents') ? {} : undefined) }, async (d) => {
+    const { useAgentStop } = await d.ssr('/src/v2/shell/AgentStop.tsx');
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    let her, stop;
+    function Menu() { her = useHer(); stop = useAgentStop(); return stop.dialog; }
+    const m = madeUp(), tab = new NovieTab('u1', m.deps), h = d.React.createElement;
+    const wait = (n, text, cut) => ({ run: `r_${n}`, message_id: `id-w${n}`, since: Date.now() - 60000 + n, why: 'behind', text, cut });
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1', 'r_2', 'r_3'], messages: [line('m_1', 'him', 'One')], waiting: [wait(2, 'A long beginning', true), wait(3, 'Short', false)] });
+    m.she.answer['/stop'] = () => { const { run } = m.asked.at(-1).body; m.she.runs = m.she.runs.filter((r) => r !== run || run === 'r_1'); m.she.waiting = m.she.waiting.filter((w) => w.run !== run); return new Response('{"stopping":true}', { status: 200 }); };
+    await d.mount(h(NovieHomeContext.Provider, { value: { on: true, known: true } }, h(Menu), h(NovieChat, { tab })));
+    await d.waitFor(() => d.qa('[data-novie-waits]').length === 2, { what: 'what waits' });
+    let done;
+    await d.act(async () => { done = her.stop(); await tick(30); });
+    assert.deepEqual([await done, m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run), tab.snapshot().draft, waits(tab)], ['waits', ['r_3', 'r_1'], 'Short', ['A long beginning r_2']], 'nothing he typed is lost');
+    const row = d.q('[data-novie-waits]');
+    assert.match(row.textContent, /This long message still waits\. Novie reads it next\./);
+    assert.deepEqual([...row.querySelectorAll('button')].map((b) => b.textContent), ['Stop it anyway, the rest of the text is gone'], 'one button');
+    // The menu says it too, and not that her answer could not be stopped.
+    await d.act(async () => { stop.askStop(); });
+    await d.click(d.qa('[role=alertdialog] button').at(-1));
+    await d.act(async () => { await tick(30); });
+    assert.match(stop.note.text, /A long message still waits, and Novie reads it next\./);
+    // He decides.
+    await d.click(row.querySelector('button'));
+    await d.act(async () => { await tick(30); });
+    assert.deepEqual([m.asked.filter((a) => a.p === '/stop').at(-1).body.run, waits(tab), tab.snapshot().draft], ['r_2', [], 'A long beginning\n\nShort']);
+    assert.match(d.q('[data-novie-note]').textContent, /longer than shown here/);
+    await d.act(async () => { tab.close(); });
+  });
   await withDom(server, {}, async (d) => {
+    // On the page that sent it the whole text is there: then it comes back, whole.
     const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
     let her;
     function Menu() { her = useHer(); return null; }
     await d.mount(d.React.createElement(Menu));
-    const m = madeUp(), tab = new (await load(d))('u1', m.deps);
-    Object.assign(m.she, { novie: 'answering', runs: ['r_1', 'r_2'], messages: [line('m_1', 'him', 'One')], waiting: [{ run: 'r_2', message_id: 'id-9', since: Date.now(), why: 'behind', text: 'A long beginning', cut: true }] });
-    m.she.answer['/stop'] = () => { const { run } = m.asked.at(-1).body; m.she.runs = m.she.runs.filter((r) => r !== run); m.she.waiting = m.she.waiting.filter((w) => w.run !== run); return new Response('{"stopping":true}', { status: 200 }); };
-    await d.act(async () => { await tab.open(); await tick(); });
+    const m = madeUp(), tab = new (await load(d))('u1', m.deps), LONG = `${'word '.repeat(2000)}end`;
+    await d.act(async () => {
+      await tab.open();
+      tab.type('One'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick();
+      tab.type(LONG); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_2' }); await tick();
+      m.she.messages = [line('m_1', 'him', 'One')];
+    });
     let done;
-    await d.act(async () => { done = her.stop(); await tick(30); });
-    assert.deepEqual([await done, m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run)], [true, ['r_2', 'r_1']]);
-    const { draft, note } = tab.snapshot();
-    assert.deepEqual([draft, note], ['A long beginning', { code: 'not_read', cameBack: true, retryAfter: null, cut: true }]);
+    await d.act(async () => { done = her.stop(); await tick(); m.on(2).say({ event: 'reply', run: 'r_2', result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(2).cut(); await tick(20); });
+    assert.deepEqual([await done, tab.snapshot().draft === LONG], [true, true]);
     await d.act(async () => { tab.close(); });
   });
 });

@@ -306,8 +306,9 @@ function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab 
     <li data-novie-waits={it.run ? 'there' : 'going'}>
       <div dir="auto" className="nt-queued">{it.text}</div>
       <p className="nt-over">
-        <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
+        <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first && it.cut ? 'novie.waits.long' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
         {it.cut && <span>{t('novie.cut')}</span>}
+        {it.run && it.cut && !it.taking && <button type="button" className="text-start" data-novie-stop-anyway="" onClick={() => void tab.takeBack(it.id, true, true)}>{t('novie.waits.stopAnyway')}</button>}
         {it.run && !it.cut && !it.taking && (
           <>
             <button type="button" data-novie-change="" aria-label={t('novie.waits.changeThis', { text })} onClick={() => { void tab.takeBack(it.id); document.querySelector<HTMLTextAreaElement>('[data-novie-box]')?.focus(); }}>{t('novie.waits.change')}</button>
