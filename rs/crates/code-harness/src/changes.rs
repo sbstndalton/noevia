@@ -12,6 +12,15 @@
 //! `changesTotal` 0 says only that the call described no change: a command, or an edit whose harness
 //! puts it in `arguments` alone (opencode does), which the request holds uncut.
 //!
+//! **Notes.** A plain text block beside a call is no change: the assistant says something. It goes into
+//! `notes`, `{text, cut}` each, in the call's order, and counts in neither `changes` nor
+//! `changesTotal`. A note is the assistant's words and never something that is run: what runs is in
+//! `command` and `arguments`, what changes is in `changes`. Only a block that is exactly
+//! `{type: "content", content: {type: "text", text}}` is one ([`note_in`]); with any other field, or
+//! any other kind, it counts as a change that can't be shown, as before. Notes have limits of their
+//! own ([`MAX_NOTES`], [`MAX_NOTES_TEXT`]), so that no talk takes room from a change. A note that
+//! doesn't fit ends early and is `cut`; those past the last one are one empty, `cut` note together.
+//!
 //! **The limits.** The request is one line of the task's journal. A journal ends at 64 MiB
 //! (`server_projects::task_journals::MAX_JOURNAL_BYTES`; a full one takes no question, and the
 //! call is then refused) and is read and parsed whole at every event and every list; the waiting
@@ -35,21 +44,76 @@ pub const MAX_CHANGES: usize = 100;
 /// A longer path is not shown: half a path names another file.
 pub const MAX_CHANGE_PATH: usize = 4096;
 
-/// `changes` and `changesTotal` of a call. Every block of its `content` counts, also one that is no
-/// diff; content that is not a list is one block.
-pub(crate) fn changes_of(tool_call: &JValue) -> (JValue, JValue) {
+/// How many notes one request lists; one more, empty and cut, stands for all the rest.
+pub const MAX_NOTES: usize = 20;
+/// What the notes of one request keep together.
+pub const MAX_NOTES_TEXT: usize = 16 * 1024;
+
+/// What a call says about itself.
+pub(crate) struct Said {
+    pub changes: JValue,
+    /// How many changes the call has, listed or not.
+    pub total: JValue,
+    pub notes: JValue,
+}
+
+/// `changes`, `changesTotal` and `notes` of a call. Every block of its `content` that is no note counts
+/// as a change, also one that is no diff; content that is not a list is one block.
+pub(crate) fn changes_of(tool_call: &JValue) -> Said {
     let blocks = match tool_call.get("content") {
         JValue::Arr(blocks) => blocks.as_slice(),
         none if none.is_nullish() => &[],
         one => std::slice::from_ref(one),
     };
-    let mut left = MAX_CHANGES_TEXT;
-    let shown = blocks
-        .iter()
-        .take(MAX_CHANGES)
-        .map(|b| change_of(b, &mut left))
-        .collect();
-    (JValue::Arr(shown), JValue::Num(blocks.len() as f64))
+    let (mut left, mut talk) = (MAX_CHANGES_TEXT, MAX_NOTES_TEXT);
+    let (mut changes, mut notes, mut total) = (Vec::new(), Vec::new(), 0usize);
+    for block in blocks {
+        if let Some(text) = note_in(block) {
+            if notes.len() < MAX_NOTES {
+                notes.push(note(text, &mut talk));
+            } else if notes.len() == MAX_NOTES {
+                notes.push(note_entry("", true));
+            }
+            continue;
+        }
+        total += 1;
+        if changes.len() < MAX_CHANGES {
+            changes.push(change_of(block, &mut left));
+        }
+    }
+    Said {
+        changes: JValue::Arr(changes),
+        total: JValue::Num(total as f64),
+        notes: JValue::Arr(notes),
+    }
+}
+
+/// The words of a block that is clearly nothing but text: these fields and no others.
+fn note_in(block: &JValue) -> Option<&str> {
+    let only = |v: &JValue, kind: &str, field: &str| {
+        matches!(v, JValue::Obj(items) if items.len() == 2)
+            && v.get("type").as_str() == Some(kind)
+            && *v.get(field) != JValue::Undefined
+    };
+    let inner = block.get("content");
+    (only(block, "content", "content") && only(inner, "text", "text"))
+        .then(|| inner.get("text").as_str())
+        .flatten()
+}
+
+fn note(text: &str, left: &mut usize) -> JValue {
+    let units = wtf16::len(text);
+    let room = *left;
+    *left -= units.min(room);
+    if units <= room {
+        note_entry(text, false)
+    } else {
+        note_entry(&wtf16::slice(text, room), true)
+    }
+}
+
+fn note_entry(text: &str, cut: bool) -> JValue {
+    JValue::obj([("text", JValue::from(text)), ("cut", JValue::Bool(cut))])
 }
 
 /// One entry: `{path, oldText, newText, oldCut, newCut}`. A block that is no diff, or names no path

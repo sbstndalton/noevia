@@ -669,7 +669,7 @@ impl Session {
                 data: None,
             });
         }
-        let (changes, changes_total) = changes_of(&tool_call);
+        let said = changes_of(&tool_call);
         let request = JValue::obj([
             ("taskId", s(&self.task.task_id)),
             ("action", action.clone()),
@@ -683,8 +683,9 @@ impl Session {
                 nullish_or(tool_call.get("rawInput"), JValue::Null),
             ),
             ("diff", diff_of(&tool_call)),
-            ("changes", changes),
-            ("changesTotal", changes_total),
+            ("changes", said.changes),
+            ("changesTotal", said.total),
+            ("notes", said.notes),
         ]);
         self.event("approval.requested", request.clone())?;
         let answer = if self.ended.is_ended() {

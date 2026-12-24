@@ -1,7 +1,7 @@
 //! What this port writes into a question that Node never did (noevia#4607), so that the recordings
 //! made from Node stay as they are and everything else in them is still compared byte for byte.
 //!
-//! - A question of the coding agent has `changes` and `changesTotal`.
+//! - A question of the coding agent has `changes`, `changesTotal` and `notes`.
 //! - The review card (`review_change`) has `filesCut`, when code-harness's review gate made it; the
 //!   pipeline's own card has not.
 use js_json::JValue;
@@ -18,13 +18,16 @@ pub fn without_added(v: &JValue) -> JValue {
                 .all(|k| has(k));
             let kind = v.get("kind").as_str();
             if question && !matches!(kind, Some("review" | "plan")) {
-                assert!(has("changes") && has("changesTotal"), "{v:?}");
+                assert!(
+                    has("changes") && has("changesTotal") && has("notes"),
+                    "{v:?}"
+                );
             }
             let added: &[&str] = match kind {
                 _ if !question => &[],
                 Some("review") => &["filesCut"],
                 Some("plan") => &[],
-                _ => &["changes", "changesTotal"],
+                _ => &["changes", "changesTotal", "notes"],
             };
             JValue::Obj(
                 items

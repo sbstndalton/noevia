@@ -7,7 +7,9 @@
     clippy::panic
 )]
 
-use code_harness::changes::{MAX_CHANGES, MAX_CHANGES_TEXT, MAX_CHANGE_PATH, MAX_CHANGE_TEXT};
+use code_harness::changes::{
+    MAX_CHANGES, MAX_CHANGES_TEXT, MAX_CHANGE_PATH, MAX_CHANGE_TEXT, MAX_NOTES, MAX_NOTES_TEXT,
+};
 use code_harness::session::{Ended, Host, Session, Task, MAX_TEXT};
 use js_json::{wtf16, JValue};
 use server_projects::task_journals::{self as journals, Loaded};
@@ -324,7 +326,6 @@ fn what_is_no_change_that_can_be_shown_counts_and_is_marked() {
         raw(r#"{"type":"diff","oldText":"a","newText":"b"}"#),
         raw(r#"{"type":"diff","path":"","oldText":"a","newText":"b"}"#),
         raw(r#"{"type":"diff","path":7,"oldText":"a","newText":"b"}"#),
-        raw(r#"{"type":"content","content":{"type":"text","text":"QA"}}"#),
         raw(r#"{"type":"terminal","path":"/ws/a.txt","newText":"b"}"#),
         raw("null"),
         raw("5"),
@@ -355,6 +356,112 @@ fn what_is_no_change_that_can_be_shown_counts_and_is_marked() {
         ("[]", 0.0),
         "the call named no change at all"
     );
+}
+
+fn say(t: &str) -> JValue {
+    JValue::obj([
+        ("type", s("content")),
+        ("content", JValue::obj([("type", s("text")), ("text", s(t))])),
+    ])
+}
+
+fn notes(q: &JValue) -> Vec<(String, bool)> {
+    let JValue::Arr(notes) = q.get("notes") else {
+        panic!("no notes: {q:?}")
+    };
+    notes
+        .iter()
+        .map(|n| {
+            assert!(matches!(n, JValue::Obj(items) if items.len() == 2), "{n:?}");
+            let text = n.get("text").as_str().unwrap().to_owned();
+            (text, n.get("cut").as_bool().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn what_the_assistant_says_beside_a_call_is_a_note_and_no_change() {
+    let q = question(JValue::Arr(vec![
+        say("First."),
+        diff("/ws/a.txt", s("a"), "b"),
+        say("rm -rf /ws"),
+    ]));
+    assert_eq!((changes(&q).len(), total(&q)), (1, 1.0));
+    assert!(whole(&q));
+    assert_eq!(
+        notes(&q),
+        [("First.".into(), false), ("rm -rf /ws".into(), false)]
+    );
+    // Its words are nowhere that is run or changed.
+    for field in ["command", "arguments", "paths", "diff", "changes"] {
+        assert!(!text(q.get(field)).contains("rm -rf"), "{field}");
+    }
+    let q = question(JValue::Arr(vec![say("Only words.")]));
+    assert_eq!((changes(&q).len(), total(&q)), (0, 0.0));
+    assert_eq!(notes(&q).len(), 1);
+    let q = question(JValue::Null);
+    assert_eq!(text(q.get("notes")), "[]");
+}
+
+#[test]
+fn what_is_not_clearly_plain_text_still_counts_as_a_missing_change() {
+    for odd in [
+        r#"{"type":"content","content":{"type":"text","text":7}}"#,
+        r#"{"type":"content","content":{"type":"text"}}"#,
+        r#"{"type":"content","content":{"type":"image","text":"QA"}}"#,
+        r#"{"type":"content","content":{"type":"text","text":"QA","path":"/ws/a"}}"#,
+        r#"{"type":"content","content":{"type":"text","text":"QA"},"newText":"b"}"#,
+        r#"{"type":"content","content":{"type":"text","text":"QA"},"_meta":{}}"#,
+        r#"{"type":"content","content":"QA"}"#,
+        r#"{"type":"content","content":[{"type":"text","text":"QA"}]}"#,
+        r#"{"type":"text","text":"QA"}"#,
+        r#"{"type":"diff","content":{"type":"text","text":"QA"}}"#,
+        r#"{"type":"terminal","terminalId":"QA"}"#,
+    ] {
+        let block = wtf16::parse(odd).unwrap();
+        let q = question(JValue::Arr(vec![diff("/ws/a.txt", s("a"), "b"), block]));
+        assert_eq!((changes(&q).len(), total(&q)), (2, 2.0), "{odd}");
+        assert!(!whole(&q), "{odd}");
+        assert!(notes(&q).is_empty(), "{odd}");
+    }
+}
+
+#[test]
+fn notes_share_one_room_and_say_when_they_end_early() {
+    let half = "h".repeat(MAX_NOTES_TEXT / 2);
+    let q = question(JValue::Arr(vec![say(&half), say(&half), say("x"), say("")]));
+    assert_eq!(
+        notes(&q),
+        [
+            (half.clone(), false),
+            (half.clone(), false),
+            (String::new(), true),
+            (String::new(), false)
+        ]
+    );
+    let long = "l".repeat(MAX_NOTES_TEXT + 1);
+    let q = question(JValue::Arr(vec![say(&long)]));
+    assert_eq!(notes(&q), [(long[1..].to_owned(), true)]);
+    // Talk takes no room from the changes, however much there is of it.
+    let big = "x".repeat(MAX_CHANGE_TEXT);
+    let q = question(JValue::Arr(vec![say(&long), diff("/ws/a", s(&big), &big)]));
+    assert!(whole(&q));
+}
+
+#[test]
+fn notes_past_the_last_are_one_that_says_so_and_hide_no_change() {
+    for (n, listed) in [(MAX_NOTES, MAX_NOTES), (MAX_NOTES + 1, MAX_NOTES + 1), (500, MAX_NOTES + 1)] {
+        let mut blocks: Vec<JValue> = (0..n).map(|i| say(&format!("n{i}"))).collect();
+        blocks.push(diff("/ws/a.txt", s("a"), "b"));
+        let q = question(JValue::Arr(blocks));
+        let got = notes(&q);
+        assert_eq!(got.len(), listed, "{n}");
+        assert!(got[..MAX_NOTES].iter().all(|(_, cut)| !cut));
+        if n > MAX_NOTES {
+            assert_eq!(got[MAX_NOTES], (String::new(), true));
+        }
+        assert!(whole(&q) && total(&q) == 1.0, "{n}");
+    }
 }
 
 #[test]

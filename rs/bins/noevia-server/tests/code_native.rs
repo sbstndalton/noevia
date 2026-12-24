@@ -1529,6 +1529,7 @@ async fn a_question_reaches_the_page_with_all_changes_of_its_call() {
             ])
         );
         assert_eq!(card["changesTotal"], 2);
+        assert_eq!(card["notes"], json!([]));
         assert_eq!(
             card["diff"],
             json!({"path": format!("{tree}/src/qa.js"), "oldText": "QA old", "newText": "n".repeat(4000)}),
