@@ -82,6 +82,8 @@ export interface Message {
   toolCalls?: ToolCallView[];
   /** What this reply did, in order and with times, as its stream showed it (the live line). This session only, never saved. */
   steps?: import('../v2/lib/live-steps').StepMark[];
+  /** What the engine does for this reply, or how it ended, from the stream's `engine` events. This session only, never saved. */
+  engine?: import('../v2/lib/engine-line').EngineView;
   error?: boolean;
   /** #1547: the failure sentence for a reply that failed. Set beside `content`, which then holds only the
    *  text that had streamed in before the failure (shown as incomplete); absent on older error replies,

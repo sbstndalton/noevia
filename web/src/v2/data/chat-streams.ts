@@ -36,6 +36,7 @@ import { loopDepthRequest } from '../../shared/loop-adapter';
 import { clientTimeFields } from '../../shared/turn-time';
 import { loopDepthForTurn } from './loop-depth';
 import { createStepLog, endSteps } from '../lib/live-steps';
+import { endedEngine, nextEngine } from '../lib/engine-line';
 import { markChatStreaming, registerChatStreamClearer, resetStreamingState } from './streaming-state';
 import type { ChatRow } from './workspace';
 
@@ -588,7 +589,7 @@ export async function startChatStream(opts: {
     const leftUnanswered = pageUnloading && !run.answered && !turn.uiAnswer;
     if (leftUnanswered) forgetKeptTurn(chatId);
     else dropUnanswered(chatId, run.turnId);
-    entry.messages = entry.messages.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: undefined, queue: undefined, steps: endSteps(m.steps) }) : m.id === userMsg.id && m.uiAnswerPending ? { ...m, uiAnswerPending: undefined } : m));
+    entry.messages = entry.messages.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: undefined, queue: undefined, steps: endSteps(m.steps), engine: endedEngine(m.engine) }) : m.id === userMsg.id && m.uiAnswerPending ? { ...m, uiAnswerPending: undefined } : m));
     emitEntry(entry);
     // web#301: a kept turn's reply is the server's to save, finished or not; this tab saving its own copy could land
     // first and keep the server's from being appended (rs#951). The chat reads the saved copy back (use-chat).
@@ -647,6 +648,7 @@ export async function startChatStream(opts: {
       if (ev.type === 'meta' && ev.brain === 'off') patchEntryReply(entry, replyId, { warning: t('chat.cloud.brainOff') });
       if (ev.type === 'meta' && ev.answeredBy !== undefined) { const by = parseAnsweredBy(ev.answeredBy); if (by) patchEntryReply(entry, replyId, { answeredBy: by }); }
       if (ev.type === 'status' && ev.text) patchEntryReply(entry, replyId, { processingStatus: ev.text, processingStatusId: typeof ev.id === 'string' ? ev.id : undefined, processingStatusDetail: statusDetail(ev.detail), ...(endsQueue(ev.id) ? { queue: undefined } : {}), ...(log.status(ev.id) ? stepped() : {}) });
+      else if (ev.type === 'engine') patchEntryReply(entry, replyId, (m) => ({ ...m, engine: nextEngine(m.engine, ev, run.kept) }));
       else if (ev.type === 'queue') { const queue = parseQueueEvent(ev); if (queue || isPrefill(ev)) patchEntryReply(entry, replyId, { queue: queue ?? undefined }); }
       else if (ev.type === 'meta' && ev.model) {
         // #3505: roles whose saved model is gone answered with another model; read defensively (an older server sends none).
@@ -740,6 +742,8 @@ export async function startChatStream(opts: {
           acc = ev.trimmedContent;
           patchEntryReply(entry, replyId, { content: acc });
         }
+        // The newest message alone is too long: that is what the error says, and shortening the chat would not help.
+        if (ev.code === 'message_too_long') patchEntryReply(entry, replyId, { engine: undefined });
         // #3627: a too-long refusal is terminal before any model call; clear the kept wait immediately
         // so Stop clears on that event instead of staying visible while polling history.
         if (ev.code === 'message_too_long') clearKeptTurn(chatId);
@@ -851,7 +855,7 @@ function stopChatStreamInternal(chatId: string): Promise<Stopped> {
       if (m.uiAnswerPending) return { ...m, uiAnswerPending: undefined };
       if (m.id !== replyId) return m;
       const stopped = m.content ? { ...m, stopped: true } : { ...m, stopped: true, senderLabel: STOPPED_SENDER };
-      return settleReply({ ...stopped, processingStatus: undefined, queue: undefined, steps: endSteps(m.steps) });
+      return settleReply({ ...stopped, processingStatus: undefined, queue: undefined, steps: endSteps(m.steps), engine: undefined });
     });
   }
   emitEntry(entry);
