@@ -210,6 +210,9 @@ pub struct Options {
     pub base_lang: Option<String>,
     pub grace: Duration,
     pub handshake: Duration,
+    /// The sandbox must say it holds nothing of an earlier task before this one starts; one that
+    /// cannot say so (an older one, or an agent started here) is refused.
+    pub clean: bool,
     pub log: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -228,6 +231,7 @@ impl Options {
             base_lang: std::env::var("LANG").ok(),
             grace: GRACE,
             handshake: HANDSHAKE,
+            clean: false,
             log: Box::new(|_| {}),
         }
     }
@@ -796,6 +800,50 @@ fn reach(host: &str, port: u16, deadline: Instant, cancel: &Cancel) -> Result<Tc
     }
 }
 
+/// What the sandbox answers to a clean start, before the agent runs.
+const CLEAN_LINE: &[u8] = b"{\"noevia\":\"clean\"}\n";
+
+fn not_clean() -> Error {
+    Error::public(
+        "The coding sandbox did not confirm a clean start.",
+        "The coding sandbox could not start clean, so nothing was run.",
+    )
+}
+
+/// Reads exactly the sandbox's answer to a clean start. Anything else, silence included, is a
+/// refusal: an older sandbox starts its agent, which says nothing before it is spoken to.
+fn read_clean(
+    stream: &TcpStream,
+    reader: &mut Box<dyn Read + Send>,
+    deadline: Instant,
+    cancel: &Cancel,
+) -> Result<(), Error> {
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let mut seen = 0;
+    while let Some(expected) = CLEAN_LINE.get(seen) {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        if Instant::now() >= deadline {
+            return Err(not_clean());
+        }
+        let mut byte = [0u8; 1];
+        match reader.read(&mut byte) {
+            Ok(1) if byte.first() == Some(expected) => seen += 1,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            _ => return Err(not_clean()),
+        }
+    }
+    // The agent may be silent for as long as it works.
+    stream.set_read_timeout(None).map_err(|_| not_clean())
+}
+
 /// code-acp.cjs `connectAcp`: the handshake (`initialize`, then `session/new` with no MCP
 /// servers), refused or abandoned after `options.handshake` (connecting included).
 pub fn connect(
@@ -825,10 +873,13 @@ pub fn connect(
     if cancel.is_cancelled() {
         return Err(cancelled());
     }
+    if options.clean && !matches!(transport, Transport::Socket(_)) {
+        return Err(not_clean());
+    }
     let deadline = Instant::now() + options.handshake;
     let log = options.log;
     let mut child_parts: Option<(Child, Option<std::process::ChildStderr>)> = None;
-    let (writer, reader, stopper): (Box<dyn Write + Send>, Box<dyn Read + Send>, Stopper) =
+    let (writer, mut reader, stopper): (Box<dyn Write + Send>, Box<dyn Read + Send>, Stopper) =
         match transport {
             Transport::Socket(endpoint) => {
                 let (host, port) = split_endpoint(&endpoint)?;
@@ -907,12 +958,15 @@ pub fn connect(
     };
     // The socket's first line is noevia's own start message; everything after it is ACP.
     if let Stopper::Socket(_) = shared.stopper {
-        let mut line = wtf16::stringify(&JValue::obj([
-            ("noevia", JValue::Str("start".into())),
-            ("cwd", JValue::Str(options.cwd.clone())),
-            ("env", child_env.clone()),
-        ]))
-        .unwrap_or_default();
+        let mut first = vec![
+            ("noevia".to_string(), JValue::Str("start".into())),
+            ("cwd".to_string(), JValue::Str(options.cwd.clone())),
+            ("env".to_string(), child_env.clone()),
+        ];
+        if options.clean {
+            first.push(("clean".to_string(), JValue::Bool(true)));
+        }
+        let mut line = wtf16::stringify(&JValue::Obj(first)).unwrap_or_default();
         line.push('\n');
         if let Ok(out) = shared.out.lock() {
             if let Some(tx) = out.as_ref() {
@@ -941,6 +995,9 @@ pub fn connect(
         Box::new(move || write_loop(shared2, out_rx, writer, done_tx)),
     )
     .map_err(give_up)?;
+    if let (true, Stopper::Socket(stream)) = (options.clean, &shared.stopper) {
+        read_clean(stream, &mut reader, deadline, &cancel).map_err(give_up)?;
+    }
     let shared2 = shared.clone();
     start("reader", Box::new(move || read_loop(shared2, reader))).map_err(give_up)?;
     if let Some(mut stderr) = stderr {
