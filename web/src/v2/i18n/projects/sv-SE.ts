@@ -539,6 +539,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.q.plan": "Börja med den här planen?",
   "projects.code.q.anything": "Tillåta det här?",
   "projects.code.q.newText": "Det här är den nya texten. Vad som stod där förut är inte känt.",
+  "projects.code.q.empty": "Filen blir tom. Vad som stod där förut är inte känt.",
   "projects.code.q.notWhole": "Det här kan inte visas i sin helhet, så du kan bara neka; assistenten fortsätter då och kan försöka i mindre steg.",
   "projects.code.q.linesMissing": "De ändrade raderna kunde inte läsas, så ändringen kan inte godkännas just nu. Försök igen eller avböj den.",
   "projects.code.q.linesCut": "Alla ändrade rader kan inte visas här, så ändringen kan inte godkännas. Du kan bara avböja den.",

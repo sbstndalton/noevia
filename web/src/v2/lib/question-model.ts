@@ -10,7 +10,7 @@ import '../i18n/common';
 import { t, tPlural } from '../i18n';
 
 /** One change of the call. `known`: with removed and added lines; otherwise the new text as it came, and what was there before isn't known. `cut`: part of it is missing, and the page says so. */
-export interface ShownChange { path: string | null; rows: DiffRow[]; known: boolean; cut: boolean }
+export interface ShownChange { path: string | null; rows: DiffRow[]; known: boolean; cut: boolean; /** The whole new text is empty, and what was there before isn't known: no line to show, so it is said. */ empty?: boolean }
 
 /** The parts of the action itself, whole: what stands above the question. */
 export interface ActionParts {
@@ -64,7 +64,7 @@ function editInCall(a: CodeApproval): CallEdit | null {
     const edits = args.edits.map(pair);
     return edits.length > 0 && edits.every((e) => e !== null) ? { path, keys: ['edits'], edits, content: '' } : null;
   }
-  return typeof args.content === 'string' && args.content !== '' && !('edits' in args) ? { path, keys: ['content'], edits: null, content: args.content } : null;
+  return typeof args.content === 'string' && !('edits' in args) ? { path, keys: ['content'], edits: null, content: args.content } : null;
 }
 /** A list of edits in the call of which one lacks a text: nobody can say what it would do. Another assistant's names for the two texts are not judged, only that there is text. */
 const editsLackText = (a: CodeApproval): boolean => {
@@ -74,8 +74,8 @@ const editsLackText = (a: CodeApproval): boolean => {
     return !e || (('oldText' in e || 'newText' in e) && (typeof e.oldText !== 'string' || typeof e.newText !== 'string')) || !textsOf(e).some((x) => x !== '');
   }));
 };
-/** Only the name of the assistant's own tool ("edit", "write"): no word for a person, and what it does is said anyway. */
-export const isToolName = (a: CodeApproval): boolean => { const title = (a.title ?? '').trim(); return title !== '' && (title === a.kind || (a.action === 'edit_file' && /^(edit|write)$/.test(title))); };
+/** Only the name of the assistant's own tool for an edit ("edit", "write"): no word for a person, and what it does is said anyway. Of another action it may be all there is. */
+export const isToolName = (a: CodeApproval): boolean => { const title = (a.title ?? '').trim(); return a.action === 'edit_file' && title !== '' && (title === a.kind || /^(edit|write)$/.test(title)); };
 
 /** The same question is read several times for one drawing; comparing long texts once is enough. */
 const seen = new WeakMap<CodeApproval, ShownChange[]>();
@@ -86,10 +86,12 @@ function shownChanges(a: CodeApproval): ShownChange[] {
   seen.set(a, now);
   return now;
 }
+/** The new text of a file, whole, with nothing to compare it with. */
+const newFile = (path: string, text: string): ShownChange => (text === '' ? { path, rows: [], known: false, cut: false, empty: true } : { path, rows: plainRows(text), known: false, cut: false });
 function compare(a: CodeApproval): ShownChange[] {
   const own = editInCall(a);
   if (own) {
-    if (!own.edits) return [{ path: own.path, rows: plainRows(own.content), known: false, cut: false }];
+    if (!own.edits) return [newFile(own.path, own.content)];
     // Pieces of a file: where in it they stand is not known, so they have no line numbers.
     return own.edits.map((e) => ({ path: own.path, rows: lineDiff(e.oldText, e.newText).map((r) => ({ ...r, before: null, after: null })), known: true, cut: false }));
   }
@@ -100,7 +102,7 @@ function compare(a: CodeApproval): ShownChange[] {
   }
   return listOf(a).map((v) => {
     const all = wholeChange(v);
-    if (all) return { path: all.path, rows: all.oldText === null ? plainRows(all.newText) : lineDiff(all.oldText, all.newText), known: all.oldText !== null, cut: false };
+    if (all) return all.oldText === null ? newFile(all.path, all.newText) : { path: all.path, rows: lineDiff(all.oldText, all.newText), known: true, cut: false };
     const c = record(v);
     return { path: typeof c?.path === 'string' && c.path !== '' ? c.path : null, rows: typeof c?.newText === 'string' ? plainRows(c.newText) : [], known: false, cut: true };
   });
@@ -149,7 +151,7 @@ export function isWhole(a: CodeApproval): boolean {
     const others = all.length > 0 ? paths.filter((p) => !all.some((c) => c!.path === p)) : [];
     if (others.length > 0 && !(others.every((p) => texts.some((v) => v.includes(p))) && texts.some((v) => v !== '' && !said.has(v)))) return false;
     // No change listed says only that the call described none: an edit must then stand in the call itself.
-    return enough(a, all.length > 0, all.length > 0 || texts.some((v) => v !== '' && !paths.includes(v)), paths, texts);
+    return enough(a, all.length > 0, all.length > 0 || !!editInCall(a) || texts.some((v) => v !== '' && !paths.includes(v)), paths, texts);
   }
   const { diff } = a;
   // Each text that may be cut must stand in the call from its first character on, not just any long text. Old and new often begin alike: then each needs its own.
@@ -158,7 +160,7 @@ export function isWhole(a: CodeApproval): boolean {
   // Another file than the first change's: the call must name it, and hold more than names and that first change.
   const others = diff ? paths.filter((p) => p !== diff.path) : [];
   if (others.length > 0 && !(others.every((p) => texts.some((v) => v.includes(p))) && texts.some((v) => v !== '' && !paths.includes(v) && v !== diff?.oldText && v !== diff?.newText))) return false;
-  return enough(a, !!diff, typeof diff?.newText === 'string' || texts.some((v) => v !== '' && v !== diff?.path && !paths.includes(v)), paths, texts);
+  return enough(a, !!diff, typeof diff?.newText === 'string' || !!editInCall(a) || texts.some((v) => v !== '' && v !== diff?.path && !paths.includes(v)), paths, texts);
 }
 /** What must be there at least, by what is asked. */
 function enough(a: CodeApproval, change: boolean, edit: boolean, paths: string[], texts: string[]): boolean {
@@ -176,7 +178,7 @@ export function actionLines(a: CodeApproval): number {
   // A plan is read field by field: a list has its name on a line of its own, and what makes a step done stands under it.
   if (a.action === 'approve_plan') return planParts(isPlan(a.plan) ? a.plan : a.arguments).reduce((n, p) => n + (p.list ? 1 : 0) + p.items.reduce((m, x) => m + lines(x.text) + lines(x.doneWhen), 0), 0);
   const p = actionParts(a);
-  return lines(p.command) + p.notes.reduce((n, x) => n + lines(x.text), 0) + p.changes.reduce((n, c) => n + c.rows.length, 0) + p.paths.length + p.rest.reduce((n, [, text]) => n + lines(text), 0);
+  return lines(p.command) + p.notes.reduce((n, x) => n + lines(x.text), 0) + p.changes.reduce((n, c) => n + (c.empty ? 1 : c.rows.length), 0) + p.paths.length + p.rest.reduce((n, [, text]) => n + lines(text), 0);
 }
 
 export interface QuestionWords {
@@ -223,7 +225,7 @@ export function questionWords(a: CodeApproval): QuestionWords {
   const standing = !review && !plan && hasStandingAnswer(a);
   const lines = changes.length > 0 && changes.every((c) => c.known) ? countRows(changes.flatMap((c) => c.rows)) : null;
   const detail = !whole ? t('projects.code.q.notWhole') : review ? t('projects.approval.advice')
-    : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : changes.length > 0 ? t('projects.code.q.newText') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
+    : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : changes.length > 0 ? t(changes.filter((c) => !c.known).every((c) => c.empty) ? 'projects.code.q.empty' : 'projects.code.q.newText') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
   return {
     title: titleOf(a), detail, whole, decline: t('projects.approval.decline'),
     approve: !whole ? null : review ? (isPipelineCard(a) ? acceptLabel(a) : t('projects.code.q.acceptDo')) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce'),

@@ -31,7 +31,7 @@ export function ActionCode({ approval, explain = false }: { approval: CodeApprov
         <section key={`change ${i}`} data-action-change="">
           {c.path !== null && <CodeHead name={c.path}>{c.known && <LineCount rows={c.rows} />}</CodeHead>}
           {c.rows.length > 0 && <CodeLines plain={!c.known} label={t('projects.approval.changesTo', { path: c.path ?? '' })} rows={c.rows} />}
-          {!c.known && !c.cut && (explain || changes.length > 1) && <p data-action-before="">{t('projects.code.q.newText')}</p>}
+          {!c.known && !c.cut && (explain || changes.length > 1 || c.empty) && <p data-action-before="">{t(c.empty ? 'projects.code.q.empty' : 'projects.code.q.newText')}</p>}
           {c.cut && <p className="code-missing" data-action-cut="">{t(c.path === null ? 'projects.code.q.changeUnshown' : 'projects.code.q.changeCut')}</p>}
         </section>
       ))}

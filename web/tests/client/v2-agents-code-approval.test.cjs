@@ -115,6 +115,11 @@ test('an edit as pi sends it, only in the call: both pieces stand on the card as
     assert.doesNotMatch(card().textContent, /— edit/, 'the name of its tool is no title');
     assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
   });
+  await page(pi({ content: '' }), async (d, w, { card, answers }) => {
+    assert.match(card().textContent, /The file will be empty\. What was there before isn.t known\./);
+    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+  });
+  await page(ask({ action: 'network', kind: 'fetch', title: 'fetch', command: '', arguments: null, paths: [] }), async (d, w, { card }) => assert.match(card().textContent, /— fetch/, 'all that is known of it stays'));
   await page(pi({}), async (d, w, { answers }) => assert.deepEqual(answers(), ['Decline', 'Open in Code']));
 });
 

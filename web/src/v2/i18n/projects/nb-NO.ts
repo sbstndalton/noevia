@@ -539,6 +539,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.q.plan": "Begynne med denne planen?",
   "projects.code.q.anything": "Tillate dette?",
   "projects.code.q.newText": "Dette er den nye teksten. Hva som sto der før, er ikke kjent.",
+  "projects.code.q.empty": "Filen blir tom. Hva som sto der før, er ikke kjent.",
   "projects.code.q.notWhole": "Dette kan ikke vises i sin helhet, så du kan bare avslå; assistenten fortsetter da og kan prøve i mindre steg.",
   "projects.code.q.linesMissing": "De endrede linjene kunne ikke leses, så endringen kan ikke godtas nå. Prøv igjen, eller avslå den.",
   "projects.code.q.linesCut": "Ikke alle de endrede linjene kan vises her, så endringen kan ikke godtas. Du kan bare avslå den.",

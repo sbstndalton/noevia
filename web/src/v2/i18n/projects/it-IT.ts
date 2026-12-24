@@ -539,6 +539,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.q.plan": "Iniziare con questo piano?",
   "projects.code.q.anything": "Consentire questo?",
   "projects.code.q.newText": "Questo è il nuovo testo. Non si sa cosa ci fosse prima.",
+  "projects.code.q.empty": "Il file sarà vuoto. Non si sa cosa ci fosse prima.",
   "projects.code.q.notWhole": "Non si può mostrare per intero, quindi puoi solo rifiutare; l’assistente poi continua e può provare con passi più piccoli.",
   "projects.code.q.linesMissing": "Non è stato possibile leggere le righe modificate, quindi ora la modifica non può essere accettata. Riprova o rifiutala.",
   "projects.code.q.linesCut": "Qui non si possono mostrare tutte le righe modificate, quindi la modifica non può essere accettata. Puoi solo rifiutarla.",
