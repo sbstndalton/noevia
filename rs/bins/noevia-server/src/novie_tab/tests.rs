@@ -577,7 +577,9 @@ fn a_choice_that_cannot_be_read_is_not_shown() {
     let good = json!({"now": "low", "list": ["off", "low"], "holds": "talk", "rereads": true});
     let told = json!({"now": "m", "name": "Made up"});
     assert_eq!(
-        read(json!({"event": "choices", "model": model, "thinking": good, "permissions": {"now": "MARKER"}})),
+        read(
+            json!({"event": "choices", "model": model, "thinking": good, "permissions": {"now": "MARKER"}})
+        ),
         (told.clone(), good.clone())
     );
     for (field, bad) in [
@@ -592,7 +594,10 @@ fn a_choice_that_cannot_be_read_is_not_shown() {
         let said = read(json!({"event": "choices", "model": model, "thinking": thinking}));
         assert_eq!(said, (told.clone(), Value::Null), "{field}");
     }
-    assert_eq!(read(json!({"event": "choices"})), (Value::Null, Value::Null));
+    assert_eq!(
+        read(json!({"event": "choices"})),
+        (Value::Null, Value::Null)
+    );
 }
 
 #[test]

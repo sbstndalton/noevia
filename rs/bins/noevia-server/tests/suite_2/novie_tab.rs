@@ -1370,14 +1370,16 @@ async fn stop_everything_says_what_it_could_not_stop() {
 async fn he_sets_how_much_she_thinks() {
     let (_data, door, him) = tab().await;
     let now = him.get("/choices").await.json();
-    let thinking =
-        |now: &str| json!({"now": now, "list": ["off", "low", "high"], "holds": "talk", "rereads": true});
+    let thinking = |now: &str| json!({"now": now, "list": ["off", "low", "high"], "holds": "talk", "rereads": true});
     assert_eq!(
         now,
         json!({"model": {"now": "made-up-model", "name": "Made-up 35B"}, "thinking": thinking("low")})
     );
     assert_eq!(him.get("/status").await.json()["choice"], 0);
-    let chosen = him.post("/choose", json!({"thinking": "high"})).await.json();
+    let chosen = him
+        .post("/choose", json!({"thinking": "high"}))
+        .await
+        .json();
     assert_eq!(chosen["thinking"], thinking("high"));
     assert_eq!(him.get("/choices").await.json(), chosen);
     assert_eq!(him.get("/status").await.json()["choice"], 1);
@@ -1422,7 +1424,10 @@ async fn he_sets_how_much_she_thinks() {
     // Doors from before this have none of it, and the talk goes on.
     for older in [json!("choices"), json!("days"), json!(true)] {
         door.set(json!({"older": older}));
-        assert_eq!(code(&him.get("/choices").await), (400, "bad_request".into()));
+        assert_eq!(
+            code(&him.get("/choices").await),
+            (400, "bad_request".into())
+        );
         assert_eq!(him.get("/status").await.json()["choice"], Value::Null);
         assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
     }
