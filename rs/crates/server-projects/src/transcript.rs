@@ -2302,7 +2302,11 @@ mod tests {
     fn a_line_cut_short_by_a_power_failure_does_not_swallow_the_next_entry() {
         let (root, dir) = setup();
         let file = archive_file(&dir, "c1");
-        std::fs::write(&file, "{\"role\":\"user\",\"content\":\"m0\"}\n{\"role\":\"us").unwrap();
+        std::fs::write(
+            &file,
+            "{\"role\":\"user\",\"content\":\"m0\"}\n{\"role\":\"us",
+        )
+        .unwrap();
         let all = many(1, HISTORY_CAP + 2);
         write(root.path(), USER, "c1", &all, &Base::Any, None).unwrap();
         let whole = read_whole(root.path(), USER, "c1").unwrap();

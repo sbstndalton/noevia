@@ -370,12 +370,7 @@ fn read_history(dir: &Path, id: &JValue, total: &mut u64) -> Result<JValue, Hist
     .map_err(|_| HistoryFault::Unsupported)?
 }
 
-fn read_both(
-    dir: &Path,
-    id: &JValue,
-    safe: &str,
-    total: &mut u64,
-) -> Result<JValue, HistoryFault> {
+fn read_both(dir: &Path, id: &JValue, safe: &str, total: &mut u64) -> Result<JValue, HistoryFault> {
     let before = *total;
     let mut values_left = MAX_FILE_VALUES;
     let history = read_transcript(dir, id, total, &mut values_left)?;
