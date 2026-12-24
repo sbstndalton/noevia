@@ -1375,7 +1375,10 @@ async fn the_gates_feed_becomes_the_answers_one_line() {
         serde_json::json!({"wait": {"position": 2, "behind": "chat", "leftS": 30}}),
     )
     .await;
-    until(&f, chat, "waiting", |v| v["engine"]["wait"]["position"] == 2).await;
+    until(&f, chat, "waiting", |v| {
+        v["engine"]["wait"]["position"] == 2
+    })
+    .await;
     gate_says(
         &f,
         "reading",
@@ -1389,12 +1392,22 @@ async fn the_gates_feed_becomes_the_answers_one_line() {
     let all = events(&sse);
     let line: Vec<_> = all.iter().filter(|e| e["type"] == "engine").collect();
     let states: Vec<_> = line.iter().map(|e| e["state"].as_str().unwrap()).collect();
-    let at = |s: &str| states.iter().position(|x| *x == s).unwrap_or_else(|| panic!("no {s}: {states:?}"));
-    assert!(at("waiting") < at("reading") && at("reading") < at("writing"), "{states:?}");
+    let at = |s: &str| {
+        states
+            .iter()
+            .position(|x| *x == s)
+            .unwrap_or_else(|| panic!("no {s}: {states:?}"))
+    };
+    assert!(
+        at("waiting") < at("reading") && at("reading") < at("writing"),
+        "{states:?}"
+    );
     assert_eq!(*states.last().unwrap(), "done");
     let finals = line.iter().filter(|e| e["final"] == true).count();
     assert_eq!(finals, 1, "{sse}");
-    let last = all.iter().position(|e| e["type"] == "engine" && e["final"] == true);
+    let last = all
+        .iter()
+        .position(|e| e["type"] == "engine" && e["final"] == true);
     let done = all.iter().position(|e| e["type"] == "done");
     assert!(last.is_some() && last < done, "{sse}");
 
@@ -1402,7 +1415,10 @@ async fn the_gates_feed_becomes_the_answers_one_line() {
     let asked = f.engine.feed_asked.lock().unwrap().clone();
     let ticket = f.engine.tickets.lock().unwrap()[0].clone();
     assert!(!ticket.is_empty());
-    assert!(asked.contains(&(ticket.clone(), GATE_USER.into(), false)), "{asked:?}");
+    assert!(
+        asked.contains(&(ticket.clone(), GATE_USER.into(), false)),
+        "{asked:?}"
+    );
     assert!(asked.iter().all(|(_, _, admin)| !admin));
     for secret in [ticket.as_str(), GATE_USER, "never pass this on"] {
         assert!(!sse.contains(secret), "{secret} went to the page");
@@ -1419,11 +1435,22 @@ async fn without_the_gates_feed_the_answer_is_as_before() {
     let (status, sse) = post(&f, "/api/chat", &body).await;
     assert_eq!(status, 200, "{sse}");
     let all = events(&sse);
-    assert!(all.iter().any(|e| e["type"] == "delta" && e["text"] == "Slowly."), "{sse}");
+    assert!(
+        all.iter()
+            .any(|e| e["type"] == "delta" && e["text"] == "Slowly."),
+        "{sse}"
+    );
     for e in all.iter().filter(|e| e["type"] == "engine") {
-        assert!(e["read"].is_null() && e["write"]["tokens"].is_null(), "made up: {e}");
+        assert!(
+            e["read"].is_null() && e["write"]["tokens"].is_null(),
+            "made up: {e}"
+        );
     }
-    assert!(all.iter().any(|e| e["type"] == "engine" && e["state"] == "done"), "{sse}");
+    assert!(
+        all.iter()
+            .any(|e| e["type"] == "engine" && e["state"] == "done"),
+        "{sse}"
+    );
     assert!(f.engine.feed_asked.lock().unwrap().is_empty());
 
     // Switched off: not a word of it, and the gate is not asked.

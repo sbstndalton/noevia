@@ -124,9 +124,10 @@ impl State {
 /// Whether going from one to the other is a change to tell at once.
 fn turns(from: Option<&Value>, to: &Value) -> bool {
     from.is_none_or(|f| {
-        ["/state", "/write/thinking"]
-            .iter()
-            .any(|at| f.pointer(at) != to.pointer(at))
+        let thinks = |v: &Value| v.pointer("/write/thinking").and_then(Value::as_bool);
+        // One that doesn't say whether it thinks tells no change.
+        let turned = matches!((thinks(f), thinks(to)), (Some(a), Some(b)) if a != b);
+        f.get("state") != to.get("state") || turned
     })
 }
 
