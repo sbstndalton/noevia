@@ -118,6 +118,6 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.think.high": "Élevée",
   "novie.think.next": "Dès votre prochain message.",
   "novie.think.everywhere": "Dès votre prochain message, pour Novie partout.",
-  "novie.think.rereads": "Novie relit cette conversation une fois, cela peut prendre un moment.",
+  "novie.think.rereads": "Novie relit cette conversation une fois. Si elle est longue, cela peut prendre des minutes.",
   "novie.think.refused": "Non modifié. Son côté a refusé ou n’a pas répondu.",
 };

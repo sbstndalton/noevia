@@ -14,7 +14,6 @@ const SIZES = [
   { name: '393', width: 393, height: 852, phone: true, schemes: ['dark', 'light'] }, { name: '320', width: 320, height: 640, phone: true, schemes: ['dark', 'light'] },
   { name: '320-de', width: 320, height: 640, phone: true, schemes: ['dark'], locale: 'de-DE' }, { name: '1440', width: 1440, height: 900, schemes: ['dark', 'light'] },
 ];
-const CHOICES = { model: { now: 'made-up', name: 'Made-up 35B', list: [] }, thinking: { now: 'low', list: ['off', 'low', 'high'], holds: 'talk', rereads: true } };
 let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 
@@ -47,7 +46,7 @@ async function open(browser, size, scheme, set = {}, motion = 'reduce') {
   const page = await ctx.newPage();
   page.on('pageerror', (e) => check(false, `${size.name}/${scheme}: page error ${String(e).slice(0, 160)}`));
   await passkey(ctx, page, base);
-  await door(base, { history: TALK, choices: CHOICES, ...set });
+  await door(base, { history: TALK, ...set });
   await page.goto(`${base}/`);
   await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 });
   return { page, ctx, base, done: async () => { await ctx.close().catch(() => {}); child.kill(); } };
@@ -110,15 +109,15 @@ async function walk(browser, size, scheme) {
     check(await said(page) === 'high', `${at}: arrow keys`);
     await page.keyboard.press('Home'); await page.waitForTimeout(800);
     check(await said(page) === 'off' && await page.locator(slider).getAttribute('aria-valuetext') === (de ? 'Aus' : 'Off'), `${at}: Home, and a screen reader hears the level by name`);
-    await door(base, { refuses: true });
+    await door(base, { levels: ['off', 'low'] });
     await page.mouse.click(x(1), y); await page.locator('.mt-note[data-refused]').waitFor({ timeout: 5000 }); await page.waitForTimeout(300);
-    check(new RegExp(de ? 'Aus' : 'Off').test(await page.locator(word).innerText()) && Math.abs((await page.locator('.step-knob').boundingBox()).x + 20 - x(0)) <= 1.5, `${at}: refused: said so, and the knob is back at what is set`);
+    check(new RegExp(de ? 'Aus' : 'Off').test(await page.locator(word).innerText()) && Math.abs((await page.locator('.step-knob').boundingBox()).x + 20 - x(0)) <= 1.5 && await page.locator('.step-dot').count() === 2, `${at}: no longer offered: said so, the knob is back at what is set, and that dot is gone`);
     await shot('5-refused');
     await page.keyboard.press('Escape'); await page.waitForTimeout(300);
     check(await page.locator(word).getAttribute('aria-expanded') === 'false', `${at}: Escape closes it`);
     await page.locator(word).click(); await page.locator('.nt-scroll').click({ position: { x: 10, y: 10 } }); await page.waitForTimeout(300);
     check(await page.locator(word).getAttribute('aria-expanded') === 'false', `${at}: a press outside closes it`);
-    await door(base, { choices: null }); await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(600);
+    await door(base, { older: 'choices' }); await page.reload(); await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 20000 }); await page.waitForTimeout(600);
     check(await page.locator(`${word}, ${slider}`).count() === 0, `${at}: a door that says nothing of it: the box is as it was`);
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot('broken').catch(() => {}); } finally { await done(); }
 }

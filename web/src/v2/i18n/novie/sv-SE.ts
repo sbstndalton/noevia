@@ -118,6 +118,6 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.think.high": "Hög",
   "novie.think.next": "Från ditt nästa meddelande.",
   "novie.think.everywhere": "Från ditt nästa meddelande, för Novie överallt.",
-  "novie.think.rereads": "Novie läser det här samtalet en gång till, det kan ta en stund.",
+  "novie.think.rereads": "Novie läser det här samtalet på nytt en gång. Är det långt kan det ta minuter.",
   "novie.think.refused": "Inte ändrat. Hennes sida nekade eller svarade inte.",
 };

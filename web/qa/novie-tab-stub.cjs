@@ -6,13 +6,13 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429 };
+const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, too_many: 429 };
 
 module.exports = (on, port) => {
   if (!on) return { flag: {}, serve: () => false };
   const { makeDoor, signed, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
-  let gone = false, choices = null, refuses = false;
+  let gone = false;
   /** The door's lines for one request, without what belongs to the line itself. */
   const ask = (fields, each, over) => {
     if (gone) { over('lost'); return; }
@@ -34,13 +34,9 @@ module.exports = (on, port) => {
     const one = async (fields, good) => { const [first] = await all(fields); if (first.event === 'error') refuse(first); else { const { event, for: _, ...rest } = first; good(rest); } };
     // As the front does: his passkey never signs the door's own bytes.
     const toSign = (purpose, x) => ({ ...x, options: { ...x.options, challenge: signed(purpose, Buffer.from(x.options.challenge, 'base64url')).toString('base64url') } });
-    // Model and thinking. Only here so far, not in the made-up door: her side builds it next.
-    if (route === 'GET /choices') { if (!choices) refuse({ event: 'error', code: 'bad_request', retry_after: null }); else if (!pass) locked(); else said(200, choices); return; }
-    if (route === 'POST /choose' && choices) {
-      if (!pass) { locked(); return; }
-      if (refuses || !choices.thinking.list.includes(b.thinking)) { refuse({ event: 'error', code: 'door_failed', retry_after: null }); return; }
-      choices = { ...choices, thinking: { ...choices.thinking, now: b.thinking } };
-      setTimeout(() => said(200, { ...choices, from: 'next_message' }), 120);
+    if (route === 'GET /choices' || route === 'POST /choose') {
+      if (!pass) locked();
+      else await one({ do: route === 'GET /choices' ? 'choices' : 'choose', pass, ...(route === 'GET /choices' ? {} : b) }, ({ model, thinking }) => said(200, { model: model ? { now: model.now, name: model.name } : null, thinking: thinking ?? null }));
       return;
     }
     if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => said(200, s)); return; }
@@ -92,7 +88,7 @@ module.exports = (on, port) => {
     flag: { novieTab: true },
     serve(req, res, p, b) {
       if (p === '/api/qa-novie-tab') {
-        if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('choices' in b.set) choices = b.set.choices; if ('refuses' in b.set) refuses = b.set.refuses; }
+        if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history }));
         return true;

@@ -187,6 +187,8 @@ async fn the_examples_of_the_format_are_understood() {
             "stop_all" => "stop_all",
             "file" => "file",
             "picture" => "picture",
+            "choices" => "choices",
+            "choose" => "choose",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -272,7 +274,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 15);
+    assert_eq!(words.len(), 16);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -560,6 +562,37 @@ fn something_that_is_left_is_never_kept_quiet() {
     ] {
         assert_eq!(doing(none.clone()), Value::Null, "{none}");
     }
+}
+
+/// A part of the choices that isn't the format is left out; the other one stays.
+#[test]
+fn a_choice_that_cannot_be_read_is_not_shown() {
+    let read = |v: Value| {
+        let Event::Choices { model, thinking } = serde_json::from_value(v).unwrap() else {
+            unreachable!()
+        };
+        (json!(model), json!(thinking))
+    };
+    let model = json!({"now": "m", "name": "Made\nup", "list": [], "holds": "everywhere", "path": "MARKER"});
+    let good = json!({"now": "low", "list": ["off", "low"], "holds": "talk", "rereads": true});
+    let told = json!({"now": "m", "name": "Made up"});
+    assert_eq!(
+        read(json!({"event": "choices", "model": model, "thinking": good, "permissions": {"now": "MARKER"}})),
+        (told.clone(), good.clone())
+    );
+    for (field, bad) in [
+        ("now", json!("a level")),
+        ("now", json!("x".repeat(21))),
+        ("list", json!(["off", ""])),
+        ("holds", json!("sometimes")),
+        ("rereads", json!("yes")),
+    ] {
+        let mut thinking = good.clone();
+        thinking[field] = bad;
+        let said = read(json!({"event": "choices", "model": model, "thinking": thinking}));
+        assert_eq!(said, (told.clone(), Value::Null), "{field}");
+    }
+    assert_eq!(read(json!({"event": "choices"})), (Value::Null, Value::Null));
 }
 
 #[test]

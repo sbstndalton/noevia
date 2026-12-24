@@ -353,6 +353,13 @@ struct Stop {
     run: Id,
 }
 
+/// One thing at a time, and never the model.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choose {
+    thinking: door::Level,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Nothing {}
@@ -440,6 +447,8 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "days",
             days(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/choices") => ("choices", choices(&settings, pass).await),
+        ("POST", "/choose") => ("choose", choose(&settings, pass, body).await),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
         ("POST", "/file") => {
@@ -497,7 +506,7 @@ fn refuse(why: &Refusal) -> Response<Body> {
                 StatusCode::CONFLICT
             }
             Code::TooMany => StatusCode::TOO_MANY_REQUESTS,
-            Code::Unfinished | Code::FileBroken => StatusCode::CONFLICT,
+            Code::Unfinished | Code::FileBroken | Code::NotOffered => StatusCode::CONFLICT,
             Code::NoRoom | Code::NoFolder | Code::Away | Code::DoorFailed => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -588,6 +597,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         waiting,
         doing,
         approval,
+        choice,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -600,7 +610,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         return Ok(res);
     }
     ok(
-        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing, "approval": approval}),
+        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing, "approval": approval, "choice": choice}),
     )
 }
 
@@ -661,6 +671,33 @@ async fn days(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
     let ask = Ask::new("days", json!({"pass": pass.secret(), "zone": zone}));
     match only(door::once(settings, ask).await?)? {
         Event::Days { days, more } if days.len() <= DAYS => ok(json!({"days": days, "more": more})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// What is set for his next messages. A door from before this says `bad_request`, and the page shows nothing of it.
+async fn choices(settings: &Settings, pass: Option<Pass>) -> Reply {
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("choices", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Choices { model, thinking } => ok(json!({"model": model, "thinking": thinking})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// How much she thinks, from his next message on. The answer is what the door says is set now; one that names another
+/// level than he chose is no answer.
+async fn choose(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let Choose { thinking: level } = body_of(body).await?;
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let fields = json!({"pass": pass.secret(), "thinking": level});
+    match only(door::once(settings, Ask::new("choose", fields)).await?)? {
+        Event::Chosen {
+            model,
+            thinking: Some(thinking),
+        } if thinking.is(&level) => ok(json!({"model": model, "thinking": thinking})),
         _ => Err(Refusal::Odd),
     }
 }
