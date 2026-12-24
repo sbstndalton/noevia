@@ -347,19 +347,19 @@ async fn a_sign_in_keeps_the_visitors_own_address() {
     for (sent, want) in [
         (&["203.0.113.7, 192.0.2.20"][..], "203.0.113.7"),
         (
-            &["198.51.100.1, 203.0.113.7, 192.0.2.20"],
+            &["198.51.100.1, 203.0.113.7, 192.0.2.20"][..],
             "203.0.113.7",
         ),
         (
-            &["198.51.100.1", "junk", "203.0.113.7, 192.0.2.20"],
+            &["198.51.100.1", "junk", "203.0.113.7, 192.0.2.20"][..],
             "203.0.113.7",
         ),
-        (&[long.as_str()], "203.0.113.7"),
-        (&["2001:db8::7, 192.0.2.20"], "2001:db8::7"),
+        (&[long.as_str()][..], "203.0.113.7"),
+        (&["2001:db8::7, 192.0.2.20"][..], "2001:db8::7"),
         // Past the tunnel: still nobody's choice.
-        (&["198.51.100.1, 203.0.113.7"], "203.0.113.7"),
-        (&["203.0.113.7, junk"], "127.0.0.1"),
-        (&[], "127.0.0.1"),
+        (&["198.51.100.1, 203.0.113.7"][..], "203.0.113.7"),
+        (&["203.0.113.7, junk"][..], "127.0.0.1"),
+        (&[][..], "127.0.0.1"),
     ] {
         assert_eq!(site.sign_in(sent, PASSWORD).await, 200);
         assert_eq!(site.newest(), want, "{sent:?}");
@@ -388,10 +388,10 @@ async fn without_the_setting_the_address_is_what_it_was() {
     for (env, want) in [
         (&[("TRUST_PROXY", "true")][..], TUNNEL),
         (
-            &[("TRUST_PROXY", "true"), ("NOEVIA_TRUSTED_PROXIES", "")],
+            &[("TRUST_PROXY", "true"), ("NOEVIA_TRUSTED_PROXIES", "")][..],
             TUNNEL,
         ),
-        (&[], "127.0.0.1"),
+        (&[][..], "127.0.0.1"),
     ] {
         let site = Site::new(env).await;
         assert_eq!(
