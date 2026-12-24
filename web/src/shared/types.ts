@@ -211,7 +211,7 @@ export interface EngineStatus {
   since: number | null;
   wait: { position: number | null; behind: string | null; leftS: number | null } | null;
   read: { total: number | null; kept: number | null; done: number | null; pct: number | null; tokPerS: number | null; leftS: number | null; anew: string | null; why: string | null } | null;
-  write: { tokens: number | null; tokPerS: number | null; thinking: boolean } | null;
+  write: { tokens: number | null; tokPerS: number | null; thinking: boolean | null } | null;
   slowed: boolean;
   end: { why: string | null; retry: boolean | null } | null;
 }

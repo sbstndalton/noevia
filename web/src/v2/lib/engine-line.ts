@@ -18,11 +18,13 @@ export function parseEngine(raw: unknown): EngineStatus | null {
   const state = word(o.state);
   if (!state) return null;
   const w = bag(o.wait); const r = bag(o.read); const x = bag(o.write); const e = bag(o.end);
+  // A reading with nothing filled in is one the engine says nothing about.
+  const told = r && Object.values(r).some((v) => v !== null && v !== undefined);
   return {
     state, call: num(o.call, 1e6), at: num(o.at), since: num(o.since),
     wait: w && { position: num(w.position, 10000), behind: word(w.behind), leftS: num(w.leftS, 86400) },
-    read: r && { total: num(r.total), kept: num(r.kept), done: num(r.done), pct: num(r.pct, 100), tokPerS: num(r.tokPerS), leftS: num(r.leftS, 86400), anew: word(r.anew), why: word(r.why) },
-    write: x && { tokens: num(x.tokens), tokPerS: num(x.tokPerS), thinking: x.thinking === true },
+    read: r && told ? { total: num(r.total), kept: num(r.kept), done: num(r.done), pct: num(r.pct, 100), tokPerS: num(r.tokPerS), leftS: num(r.leftS, 86400), anew: word(r.anew), why: word(r.why) } : null,
+    write: x && { tokens: num(x.tokens), tokPerS: num(x.tokPerS), thinking: typeof x.thinking === 'boolean' ? x.thinking : null },
     slowed: bag(o.slowedBy) !== null,
     end: e && { why: word(e.why), retry: typeof e.retry === 'boolean' ? e.retry : null },
   };
@@ -37,6 +39,8 @@ export function nextEngine(prev: EngineView | undefined, raw: unknown, keeps: bo
   const same = !!prev && prev.status.state === status.state && prev.status.call === status.call && prev.status.since === status.since;
   const leftS = status.state === 'reading' ? status.read?.leftS ?? null : status.state === 'waiting' || status.state === 'loading' ? status.wait?.leftS ?? null : null;
   const pct = status.state === 'reading' && status.read?.pct != null ? Math.floor(status.read.pct / 5) * 5 : null;
+  // Silence about thinking is no change, as on the server.
+  if (same && status.write && status.write.thinking === null) status.write.thinking = prev.status.write?.thinking ?? null;
   const early = BEFORE_WORDS.includes(status.state);
   return {
     status, keeps,

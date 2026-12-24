@@ -56,6 +56,12 @@ test('percent in fives, minutes whole; within one reading neither goes the wrong
 test('writing, tools, shortening, slower, starting over, and states nobody knows', () => {
   assert.equal(text(view(st('writing', { write: { tokens: 5, tokPerS: 40, thinking: true } }))), 'Thinking it over.');
   assert.equal(text(view(st('writing', { write: { tokens: 5, tokPerS: 40, thinking: false } }))), null);
+  // As the server passes the gate's words on: a part with nothing in it, or without the field, says nothing new.
+  assert.equal(text(view(st('writing', { write: { thinking: true } }), st('writing', { write: { tokens: 9 } }))), 'Thinking it over.');
+  assert.equal(text(view(st('writing', { write: { thinking: false } }), st('writing', { write: {} }))), null);
+  assert.equal(text(view(st('writing', { write: {} }))), null);
+  assert.equal(text(view(st('reading', { read: {} }))), 'Reading what you sent.');
+  assert.equal(m.engineFirst(view(st('reading', { read: { total: null, pct: null } }))), false);
   assert.equal(text(view(st('writing', { slowedBy: { kind: 'reading' }, write: { thinking: true } }))), 'Thinking it over. A bit slower right now, something else is running too.');
   assert.equal(text(view(st('tool'))), 'Getting something for the answer.');
   assert.equal(text(view(st('shortening'))), 'Making our long chat shorter. Everything you wrote stays.');
