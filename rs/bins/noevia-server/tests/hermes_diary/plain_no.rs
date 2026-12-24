@@ -230,12 +230,7 @@ async fn only_the_one_who_was_asked_in_their_browser_or_phone_app() {
     ask(&b, "qa-write", Kind::Write);
     lock(&b, d.path(), OWNER_A);
     lock(&b, d.path(), OWNER_B);
-    for key in [
-        SVC_A_LOCAL,
-        SVC_B_CHAT,
-        SVC_MULTI_OWNER,
-        LEGACY_TOKEN,
-    ] {
+    for key in [SVC_A_LOCAL, SVC_B_CHAT, SVC_MULTI_OWNER, LEGACY_TOKEN] {
         for body in [DENY, r#"{"decision":"approve"}"#] {
             let r = answer(&b, "qa-write", &bearer(key), body).await;
             assert_eq!(r.status, 403, "{key} {body}: {}", r.body);

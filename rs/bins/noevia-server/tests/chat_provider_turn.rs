@@ -414,7 +414,11 @@ async fn chat_told(
                     );
             }
             let (path, body) = answer(&id);
-            let res = connect().await.send_request(post(path, body)).await.unwrap();
+            let res = connect()
+                .await
+                .send_request(post(path, body))
+                .await
+                .unwrap();
             let status = res.status().as_u16();
             let said = res.into_body().collect().await.unwrap().to_bytes();
             told = Some((status, String::from_utf8_lossy(&said).into_owned()));
