@@ -205,7 +205,9 @@ fn one(
 fn text_of(dir: &Path, id: &str, file: &JValue) -> Option<String> {
     match file.get("content") {
         JValue::Str(text) => Some(text.clone()),
-        _ => sources::text(dir, id, file),
+        // Without a stored text there is nothing to read; `sources::text` would say empty.
+        _ if hex(file.get("textRef")).is_none() => None,
+        _ => sources::text(dir, id, file).ok(),
     }
 }
 

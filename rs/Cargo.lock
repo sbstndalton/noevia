@@ -4441,6 +4441,7 @@ dependencies = [
  "genui-spec",
  "js-json",
  "libc",
+ "policy-leaves",
  "project-file-names",
  "prompt-framing",
  "proptest",
