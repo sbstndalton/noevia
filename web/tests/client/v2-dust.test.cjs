@@ -133,6 +133,11 @@ test('where words stand every grain stays below the step at which text can still
     for (let i = 0; i < 6; i += 1) { e.run(100); check('leaving'); }
     e.set({ here: true });
     for (let i = 0; i < 20; i += 1) { e.run(150); check('coming'); }
+    // Nothing is known of the next page's words, so all of it is dim at once.
+    e.set({ page: { ...PAGE, words: [] } }); e.run(200);
+    e.set({ here: false }); e.run(60);
+    assert.ok(e.seen.dots.length > 100);
+    check('leaving a page with free room');
     e.dust.stop();
   }
   const e = await engine(d);
@@ -213,6 +218,26 @@ test('on the page: unseen by a screen reader, untouched by a finger, and it read
   await d.act(() => { d.q('.thread').dispatchEvent(new d.w.Event('scroll')); });
   await d.settle(80);
   assert.equal(pictures, same, 'nothing changed: nothing is drawn');
+}));
+
+test('looked at before the writing box is there, it finds its place once it is', () => withDom(server, {}, async (d) => {
+  const { DustLayer } = await d.ssr('/src/v2/dust/DustLayer.tsx');
+  const { tellDust } = await d.ssr('/src/v2/dust/dust-facts.ts');
+  let dots = [];
+  d.w.HTMLCanvasElement.prototype.getContext = () => ({ setTransform() {}, clearRect() { dots = []; }, fillRect(x, y) { dots.push(y); }, fillStyle: '' });
+  for (const [k, v] of Object.entries({ '--bg': '#000', '--text': '#fff', '--text-subtle': '#999', '--accent': '#d97a8b' })) d.w.document.documentElement.style.setProperty(k, v);
+  d.w.Element.prototype.getBoundingClientRect = function rect() { const [left, top, right, bottom] = this.tagName === 'MAIN' ? [0, 0, 393, 760] : this.className === 'composer' ? [16, 640, 377, 740] : [0, 0, 0, 0]; return { left, top, right, bottom, width: right - left, height: bottom - top }; };
+  d.w.Range.prototype.getClientRects = () => [];
+  const h = d.React.createElement;
+  const main = (box) => h('main', null, box ? h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })) : null, h(DustLayer, { key: 'dust', here: true, moving: false }));
+  await d.act(() => tellDust({ messages: 0, waiting: 0 }));
+  await d.mount(main(false));
+  await d.settle(80);
+  await d.mount(main(true));
+  await d.act(() => tellDust({ messages: 0, waiting: 0 }));
+  await d.settle(80);
+  const above = dots.filter((y) => y > 575 && y < 640).length;
+  assert.ok(above > 200, `the top of the planet looks over the box: ${above}`);
 }));
 
 test('the switch: on by default, also for a look saved before there was one', async () => {

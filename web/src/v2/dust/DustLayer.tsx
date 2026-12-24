@@ -69,8 +69,8 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       // The box grows with a long draft; the planet stays where it was.
       const now = `${all.width}x${all.height}`;
       const at = box?.getBoundingClientRect(), top = at ? at.top - all.top : all.height;
-      foot = now === size ? Math.max(foot, top) : top;
-      size = now;
+      // While the page is still being put together there is no box, and its place isn't remembered.
+      if (at) { foot = now === size ? Math.max(foot, top) : top; size = now; }
       const lines: Box[] = [];
       const add = (r: DOMRect) => { if (r.width > 1 && r.height > 1 && r.bottom > all.top && r.top < all.bottom) lines.push([Math.round(r.left - all.left), Math.round(r.top - all.top), Math.round(r.right - all.left), Math.round(r.bottom - all.top)]); };
       // Of a long chat only the messages in sight, from the newest up.
@@ -81,7 +81,7 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       }
       const whole = (v: number) => Math.round(Math.min(all.height, Math.max(0, v)));
       return {
-        width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.bottom - all.top : 0), foot: whole(foot), floor: whole(at ? at.bottom - all.top : all.height),
+        width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.bottom - all.top : 0), foot: whole(at ? foot : top), floor: whole(at ? at.bottom - all.top : all.height),
         words: lines,
       };
     };

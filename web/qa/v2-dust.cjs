@@ -154,6 +154,10 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
       await to('#/chat');
       for (const [i, ms] of [500, 500, 600].entries()) { await page.waitForTimeout(ms); await shot(`5-coming-${i + 1}`); }
       check(await settled(page), `${at}: it has gathered again`);
+      await page.waitForTimeout(300);
+      const again = await page.evaluate(LOOK);
+      check(again.free > 0.3, `${at}: and stands above the writing box as before`, again);
+      await shot('5-coming-4');
       check(wrong.length === 0, `${at}: no errors`, wrong);
       await ctx.close();
     } finally { on.child.kill(); }
