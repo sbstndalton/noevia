@@ -368,9 +368,9 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
   return (
     <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {!isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
-      <LiveSteps steps={steps} live={live} last={last} alone={!live && !m.content && !!m.reasoning} running={stepping} parts={callParts}
+      {!(live && !m.content && waitsForEngine) && <LiveSteps steps={steps} live={live} last={last} alone={!live && !m.content && !!m.reasoning} running={stepping} parts={callParts}
         thought={(text) => <div className="text-sm text-fg-muted"><MarkdownPreview text={text} /></div>}
-        note={m.toolCalls?.some((c) => c.notRunReason === 'webOff') ? t('chat.tool.notRunWebOff') : null} />
+        note={m.toolCalls?.some((c) => c.notRunReason === 'webOff') ? t('chat.tool.notRunWebOff') : null} />}
       {/* What asks something of the person, or says what they must know, is never folded away. */}
       {cards.length > 0 && <ToolCalls calls={cards} ranOut={ranOut} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {!live && !m.error && m.paused && m.paused.reason !== 'stopped' && <PausedNote pause={m.paused} />}

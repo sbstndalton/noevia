@@ -278,6 +278,21 @@ test('a question stays a card outside the folded list, and the line says so', as
   });
 });
 
+test('never two lines: while the answer waits for the engine between its steps, only the wait is said', async () => {
+  const w = world();
+  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+    await mount(d); await send(d);
+    w.push({ type: 'tool', index: 0, name: 'tavily_search', args: '{"query":"trains"}' });
+    await lineIs(d, 'Searching: trains');
+    w.push({ type: 'tool_result', index: 0, name: 'tavily_search', text: 'x' }, { type: 'status', id: 'loadingModel', text: 'Loading' });
+    await d.waitFor(() => !box(d) && d.q('[data-wait="loadingModel"]'), { what: 'only the wait' });
+    w.push({ type: 'tool', index: 1, name: 'project_read_file', args: '{"path":"a.md"}' });
+    await lineIs(d, 'Reading: a.md');
+    assert.equal(d.q('[data-wait]'), null);
+    w.end();
+  });
+});
+
 test('it stays the way he left it, for the newest reply only; many steps fold their older ones', async () => {
   const many = { role: 'assistant', content: 'Done.', toolCalls: Array.from({ length: 21 }, (_, i) => call('tavily_search', { query: `q${i}` })) };
   const w = world({ saved: [{ role: 'user', content: 'a' }, many, { role: 'user', content: 'b' }, many] });
