@@ -83,7 +83,8 @@ test('a chat on the Claude subscription row sends only the typed message to the 
   assert.equal(seen.length, 1, JSON.stringify(r.replies));
   assert.equal(seen[0].url, '/v1/cli/turn');
   const sent = JSON.parse(seen[0].body);
-  assert.deepEqual(Object.keys(sent).sort(), ['prompt', 'userId']);
+  assert.deepEqual(Object.keys(sent).sort(), ['chatId', 'prompt', 'userId']);
+  assert.equal(sent.chatId, 'fixture-chat', 'the chat the front looks up');
   assert.equal(sent.prompt, 'What I typed for Claude');
   assert.equal(sent.userId, 'synthetic-user');
   assert.ok(JSON.stringify(r.events).includes('from claude'), JSON.stringify(r.events).slice(0, 400));
@@ -120,7 +121,7 @@ test('T2 #3997 H2: earlier turns never reach the CLI, compaction is refused, and
   ];
   const r = await run(t, { history });
   assert.equal(seen.length, 1, JSON.stringify(r.replies));
-  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude' });
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', chatId: 'fixture-chat', prompt: 'What I typed for Claude' });
   assert.ok(!seen[0].body.includes('EARLIER'), seen[0].body);
   const compact = await run(t, { compactOnly: true, message: '', history });
   assert.equal(seen.length, 1, 'compaction sent nothing');
@@ -134,7 +135,7 @@ test('a chat on the ChatGPT subscription row sends only the typed message, names
   const r = await run(t, { history }, codex);
   assert.equal(r.requests.length, 0, `no provider URL was fetched: ${JSON.stringify(r.requests)}`);
   assert.equal(seen.length, 1, JSON.stringify(r.replies));
-  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude', cli: 'codex' });
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', chatId: 'fixture-chat', prompt: 'What I typed for Claude', cli: 'codex' });
   const device = await run(t, {}, { ...codex, authn: { user: { id: 'synthetic-user', role: 'member' }, device: { id: 'service', clientName: 'service' } } });
   const diary = await run(t, { spaceId: 'diary' }, codex);
   const compact = await run(t, { compactOnly: true, message: '', history }, codex);
@@ -149,7 +150,7 @@ test('a Diary chat on the Gemini subscription row sends nothing anywhere', async
   const gemini = { project: { model: 'gemini-cli', provider: 'gemini-cli' } };
   const sent = await run(t, {}, gemini);
   assert.equal(seen.length, 1, JSON.stringify(sent.replies));
-  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude', cli: 'agy' });
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', chatId: 'fixture-chat', prompt: 'What I typed for Claude', cli: 'agy' });
   for (const [label, body, over] of [
     ['diary space', { spaceId: 'diary' }, gemini],
     ['diary project', {}, { project: { ...gemini.project, id: require('./diary-extras.cjs').PROJECT_ID } }],

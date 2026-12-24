@@ -1716,6 +1716,56 @@ async fn only_the_account_s_own_browser_session_runs_a_subscription_turn() {
     assert_eq!(status, 200, "{text}");
 }
 
+/// The chat's stored files decide, not what the caller says: a chat that ever used the Diary, also when only its archive
+/// or its mark still shows it, and one that cannot be read, is refused before anything reaches the runner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_used_the_diary_or_cannot_be_read_never_reaches_the_program() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let router = store_router(&w, true);
+    let user = w.data.join("users").join(B);
+    let plain = r#"{"history":[{"role":"user","content":"hi"}]}"#;
+    let call = r#"{"role":"assistant","content":"x","toolCalls":[{"name":"diary_read","args":"{}"}]}"#;
+    let write = |name: &str, text: &str| std::fs::write(user.join(name), text).unwrap();
+    write(
+        "history-called.json",
+        &format!(r#"{{"history":[{call}]}}"#),
+    );
+    write("history-archived.json", plain);
+    write("history-archived.archive.jsonl", &format!("{call}\n"));
+    write("history-damaged.json", "{\"history\":[");
+    write("history-marked.json", plain);
+    std::fs::create_dir_all(user.join("diary-touched")).unwrap();
+    write(&format!("diary-touched/{}", hex("marked")), "");
+    let body = |chat: &str| {
+        serde_json::json!({"userId": B, "prompt": "hi", "chatId": chat}).to_string()
+    };
+    for chat in ["called", "archived", "damaged", "marked", "diary-2026"] {
+        let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &body(chat)).await;
+        assert_eq!(status, 409, "{chat}: {text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["code"], "diary_chat", "{chat}");
+        assert_eq!(v["error"], "This chat has used your Diary, so it stays on this server. Nothing was sent. Start a new chat to use that model.");
+    }
+    for bad in ["", "a\u{1}b", &"x".repeat(201)] {
+        let (status, _) = internal_turn(&router, Some(STORE_TOKEN), &body(bad)).await;
+        assert_eq!(status, 400, "{bad:?}");
+    }
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "nothing reached a sidecar"
+    );
+    // A plain chat runs, and so does one that is not stored yet; the program is never told which chat it is.
+    write("history-plain.json", plain);
+    for chat in ["plain", "new-one"] {
+        let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &body(chat)).await;
+        assert_eq!(status, 200, "{chat}: {text}");
+    }
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    assert_eq!(sent.lines().count(), 2);
+    assert!(!sent.contains("plain") && !sent.contains("new-one"), "{sent}");
+}
+
 /// T2 #3997 L3: a model name never starts with `-` (it reaches the CLI's options).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_name_that_starts_with_a_dash_is_refused() {

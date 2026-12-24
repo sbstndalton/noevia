@@ -234,6 +234,23 @@ test('a 409 provider_disabled from the front reads "turned off in Settings", not
   } finally { store.server.close(); }
 });
 
+test("a 409 diary_chat from the front says the chat used the Diary; the chat's id goes only when there is one", async () => {
+  const seen = [];
+  const store = await fakeStore((_req, body, res) => {
+    seen.push(typeof body === 'string' ? JSON.parse(body) : body);
+    res.writeHead(409, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'x', code: 'diary_chat' }));
+  });
+  try {
+    for (const chatId of ['chat-1', null, undefined, '', 7]) {
+      const r = await shim(store.env, { chatId })('http://claude-cli.invalid/v1/chat/completions', { method: 'POST', body: chatBody({ model: 'claude-cli', stream: false }) });
+      assert.equal(r.status, 409);
+      assert.equal((await r.json()).error.message, require('./chat-model-choice.cjs').PICK_DIARY_CHAT_TEXT);
+    }
+    assert.deepEqual(seen.map((b) => b.chatId), ['chat-1', undefined, undefined, undefined, undefined]);
+  } finally { store.server.close(); }
+});
+
 test('#920: an oversized 409 body is capped by readCappedJson and falls back safely', async () => {
   const store = await fakeStore((_req, _body, res) => {
     res.writeHead(409, { 'content-type': 'application/json' });

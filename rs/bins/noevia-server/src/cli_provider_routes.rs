@@ -1204,14 +1204,28 @@ struct InternalTurnBody {
     /// Which subscription: `claude` (the default), `codex` or `agy` (Gemini).
     #[serde(default)]
     cli: Option<String>,
+    /// The chat the message belongs to. Only looked up here, never handed to the runner.
+    #[serde(default, rename = "chatId")]
+    chat_id: Option<String>,
+}
+
+/// The chat's words when it stays here (chat-model-choice.cjs `PICK_DIARY_CHAT_TEXT`).
+const DIARY_CHAT: &str = "This chat has used your Diary, so it stays on this server. Nothing was sent. Start a new chat to use that model.";
+
+/// Whether the chat ever used the Diary, from what is on disk, its archive included. What cannot be read counts as yes.
+async fn diary_chat(app: &App, user: &str, chat: &str) -> bool {
+    match app.config.data_dir.as_deref() {
+        Some(dir) => crate::chat_graph::history_tainted(dir, user, chat).await,
+        None => true,
+    }
 }
 
 /// `POST /v1/cli/turn` on the internal store listener (project_store.rs: loopback, `x-noevia-store-token`; slice 3c).
 /// Node's chat calls it for a chat on the account's Claude subscription row, with the signed-in person's own account
 /// and only the message they typed; Rust-native dispatch will call the same path once the native executor runs chats.
 /// The same rules as `POST …/{claude,codex}/turn`: `cliSignIn` and `cliTurns` on (404 otherwise), the body exactly
-/// `{userId, prompt, model?, effort?, cli?}` (400 otherwise), and the same SSE answer; the caller going away cancels
-/// the turn.
+/// `{userId, prompt, model?, effort?, cli?, chatId?}` (400 otherwise), and the same SSE answer; the caller going away
+/// cancels the turn. A chat that ever used the Diary is refused (409 `diary_chat`) before anything reaches the runner.
 pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Response<Body> {
     if !app.config.cli_sign_in || !app.config.cli_turns {
         return not_found();
@@ -1223,6 +1237,12 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
         return refused(Refusal::BadRequest);
     };
     if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
+        return refused(Refusal::BadRequest);
+    }
+    if b.chat_id
+        .as_deref()
+        .is_some_and(|c| c.is_empty() || c.len() > 200 || c.chars().any(char::is_control))
+    {
         return refused(Refusal::BadRequest);
     }
     // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
@@ -1248,6 +1268,11 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     let Some(role) = session_role else {
         return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
     };
+    if let Some(chat) = &b.chat_id {
+        if diary_chat(app, &b.user_id, chat).await {
+            return coded(StatusCode::CONFLICT, DIARY_CHAT, "diary_chat");
+        }
+    }
     let cli = match b.cli.as_deref() {
         None | Some("claude") => Cli::Claude,
         Some("codex") => Cli::Codex,
