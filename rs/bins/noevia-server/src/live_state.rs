@@ -151,7 +151,7 @@ mod tests {
     use chat_turn::js;
 
     fn ev(pairs: &[(&'static str, JValue)]) -> JValue {
-        js::obj(pairs.iter().cloned().collect::<Vec<_>>())
+        js::obj(pairs.to_vec())
     }
 
     #[test]

@@ -762,6 +762,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_turn_no_longer_says_what_it_does() {
+        let body = br#"{"chatId":"qa-live"}"#;
+        let d = Detach::start("qa-live-user", body).unwrap();
+        d.note_live(crate::live_state::Doing::Working);
+        let asked = || running("qa-live-user", "qa-live", None);
+        // Not kept (yet): it runs, and its client sees what it does.
+        assert_eq!(asked(), serde_json::json!({"running": true}));
+        assert!(d.keep());
+        assert_eq!(asked().pointer("/engine/state"), Some(&"working".into()));
+        assert!(d.stop());
+        assert_eq!(asked(), serde_json::json!({"running": false}));
+    }
+
+    #[test]
     fn the_event_is_one_ndjson_line() {
         assert_eq!(
             event(true),
