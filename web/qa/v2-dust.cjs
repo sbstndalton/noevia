@@ -311,14 +311,15 @@ async function few(n, jobs) {
     } finally { on.child.kill(); }
   };
 
-  const novie = async (size, scheme) => {
-    const on = await stub({ AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }), at = `novie/${size.name}/${scheme}`;
+  const novie = async (size, scheme, [name, appearance] = []) => {
+    const on = await stub({ AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }), at = `novie/${size.name}/${name ?? scheme}`;
     const door = async (set) => (await fetch(`${on.base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set }) })).json();
     try {
       const { ctx, page, wrong, to } = await open(on, size, scheme);
+      if (name) await page.addInitScript((a) => { localStorage.setItem('noevia.v2.appearance', JSON.stringify(a)); }, appearance);
       // The page asks by itself only with the focus; here the button is pressed.
       await page.addInitScript(() => { Document.prototype.hasFocus = () => false; });
-      const shot = (name) => page.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-${name}.png`) });
+      const shot = (what) => page.screenshot({ path: path.join(OUT, name ? `look-${name}-${what}.png` : `${size.name}-${scheme}-${what}.png`) });
       // How much colour there is above the edge: her light is the only thing on this page's canvas that has any.
       const rose = () => page.evaluate(() => { const c = document.querySelector('canvas.dust'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0, x = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 40 && Math.abs(d[i] - d[i + 1]) > 40) { n += 1; x += (i / 4) % c.width; } return { n, x: n ? x / n / c.width : 0 }; });
       await page.goto(`${on.base}/ui-v2.html#/agents`);
@@ -434,7 +435,7 @@ async function few(n, jobs) {
   };
   try {
     // Six pages at a time: more of them wait for each other, and the pictures come late.
-    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => rest(phone), () => rest(computer), () => still(), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer), () => novie(phone, 'dark'), () => novie(phone, 'light'), () => novie(computer, 'dark'), () => novie(computer, 'light'), () => looks('cobalt', { preset: 'cobalt' }, true), () => looks('not-black', { trueBlack: false }, false), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false), ...[[{ name: 'small', width: 320, height: 640, phone: true }, 'en-GB'], [{ name: 'small', width: 320, height: 640, phone: true }, 'de-DE'], [phone, 'en-GB'], [phone, 'fr-FR'], [{ name: 'laptop', width: 1280, height: 800 }, 'en-GB']].map(([s, l]) => () => nowhere(s, l))]);
+    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => rest(phone), () => rest(computer), () => still(), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer), () => novie(phone, 'dark'), () => novie(phone, 'light'), () => novie(computer, 'dark'), () => novie(computer, 'light'), () => novie(phone, 'dark', ['cobalt', { preset: 'cobalt' }]), () => novie(phone, 'dark', ['not-black', { trueBlack: false }]), () => looks('cobalt', { preset: 'cobalt' }, true), () => looks('not-black', { trueBlack: false }, false), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false), ...[[{ name: 'small', width: 320, height: 640, phone: true }, 'en-GB'], [{ name: 'small', width: 320, height: 640, phone: true }, 'de-DE'], [phone, 'en-GB'], [phone, 'fr-FR'], [{ name: 'laptop', width: 1280, height: 800 }, 'en-GB']].map(([s, l]) => () => nowhere(s, l))]);
     // Alone, so nothing else takes the processor.
     for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]));
     for (const r of all) if (r.status === 'rejected') check(false, `stopped: ${String(r.reason).slice(0, 400)}`);
