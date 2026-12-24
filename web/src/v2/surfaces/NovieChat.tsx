@@ -6,6 +6,7 @@ import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalC
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
+import { useRunFoot } from '../lib/run-foot';
 import { useIsMobile } from '../lib/use-mobile';
 import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
@@ -43,7 +44,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
-    <SurfaceLayout bare ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+    <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
       <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
         {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
         {/* The quiet place under her name. */}
@@ -157,6 +158,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (atEnd.current || justSent) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
   }, [newest, last, live, card, sent]);
   useLayoutEffect(lookBelow, [lookBelow, newest, live, card]);
+  const foot = useRunFoot(() => { const el = scroll.current; if (el && atEnd.current) el.scrollTop = el.scrollHeight; });
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
@@ -167,7 +169,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
 
   return (
     <>
-      <div ref={scroll} className="nt-scroll" tabIndex={-1} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); }}>
+      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); }}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={older}>{t('novie.older')}</Button>}
           {!lines.length && !live && <Hello name={name} />}
@@ -184,10 +186,12 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {card && <Ask key={card.request} card={card} state={state} tab={tab} scroller={scroll} />}
         </div>
       </div>
+      <div ref={foot} className="run-foot nt-foot-run">
       <div className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
       <Box state={state} tab={tab} />
+      </div>
     </>
   );
 }

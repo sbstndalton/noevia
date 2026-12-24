@@ -41,6 +41,7 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
+import { useRunFoot } from '../lib/run-foot';
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { useAgentStop } from '../shell/AgentStop';
@@ -478,6 +479,7 @@ export function EverythingFeed({
   const liveCode = useActiveTasks();
   const fileInput = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const foot = useRunFoot();
   const prevLenRef = useRef(0);
   const effortName = useId();
   const scopeKey = activeChannel ? `channel:${activeChannel.id}` : '__everything__';
@@ -798,7 +800,7 @@ export function EverythingFeed({
         </div>
       )}
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-6">
+      <div ref={scrollRef} className="run-scroll run-scroll-feed min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
         <div className="mx-auto flex w-full max-w-chat flex-col gap-5">
           {errorText && (
             <div data-agent-banner="" data-tone="error" role="alert" className="flex items-center gap-2.5 rounded-xl bg-danger/10 px-4 py-3 text-sm text-danger">
@@ -1056,7 +1058,7 @@ export function EverythingFeed({
       </div>
 
       {/* Bottom-pinned bare composer: + | Message Noevia | mic (unavailable) | send */}
-      <div className="shrink-0 px-4 pb-4 pt-2 md:px-6">
+      <div ref={foot} className="run-foot px-4 pb-4 pt-2 md:px-6">
         <div className="mx-auto flex w-full max-w-chat flex-col gap-1.5">
           {files.length > 0 && (
             <div data-draft-files="" className="flex flex-wrap gap-1.5 px-1">

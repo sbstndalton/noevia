@@ -124,6 +124,8 @@ export const EN_GB_SETTINGS = {
   "settings.motion.title": "Reduce motion",
   "settings.motion.hint": "Follows your system setting until you switch it on",
   "settings.oled.title": "True black (OLED)",
+  "settings.oled.onlyDark": "Only in dark",
+  "settings.oled.setBy": "{name} sets the background",
   "settings.reset.title": "Reset UI to default?",
   "settings.reset.body": "This puts the theme, logo, custom colours, fonts, glow, corner radius and the modular layout (rail order, hidden sections, workspace modules, density and inspector) back to Noevia's stock defaults on this device. Your chats, projects and Diary are not touched.",
   "settings.reset.confirm": "Reset UI",

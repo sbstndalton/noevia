@@ -16,6 +16,11 @@ export function tooSlow(gaps: readonly number[]): boolean {
 let decided = false;
 const solid = () => { decided = true; document.documentElement.dataset.glass = 'solid'; };
 
+/** At the start: a device that says it is small gets the bars solid as well, before any sheet was open. */
+export function startGlass(): void {
+  if (smallDevice(navigator as Device)) solid();
+}
+
 /** Called from inside whatever draws glass, so only while that is on screen: frames of a loading page say nothing about it. Decides once. */
 export function useGlass(): void {
   useEffect(() => {

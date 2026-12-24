@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
-import { ownGlassStrength } from '../lib/own-glass';
+import { ownBarStrength, ownGlassStrength } from '../lib/own-glass';
 import type { ThemeModTokens } from './mods-model';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
@@ -56,13 +56,9 @@ export const RADII = [
   { id: 'soft', label: 'Soft' },
 ] as const;
 
-/** Settings > Transparency: the frosted glass and the lights together. "little" is the app as it was. */
-export const TRANSPARENCIES = {
-  off: { glass: 'off', ambient: 'off' },
-  little: { glass: 'little', ambient: 'subtle' },
-  more: { glass: 'more', ambient: 'vivid' },
-} as const;
-export type Transparency = keyof typeof TRANSPARENCIES;
+/** Settings > Transparency: how much of what is behind comes through. An extra on top of a solid page, so Off unless it was chosen. */
+export const TRANSPARENCIES = ['off', 'little', 'more'] as const;
+export type Transparency = (typeof TRANSPARENCIES)[number];
 
 export type CustomColors = { bg: string; surface: string; text: string; accent: string };
 export const CUSTOM_KEYS = ['bg', 'surface', 'text', 'accent'] as const;
@@ -89,7 +85,7 @@ export type Appearance = {
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, font: 'soft', fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', glass: 'little', radius: 'default', reduceMotion: false, trueBlack: true,
+  preset: 'burgundy', custom: null, font: 'soft', fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', glass: 'off', radius: 'default', reduceMotion: false, trueBlack: true,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
@@ -347,7 +343,8 @@ export function readScreenColors(): CustomColors | null {
 export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueBlack = false): CustomColors | null {
   const probe = document.createElement('div');
   probe.dataset.theme = mode;
-  if (preset !== 'burgundy') probe.dataset.preset = preset;
+  probe.dataset.preset = preset;
+  if (mode === 'dark' && trueBlack) probe.dataset.black = '';
   probe.hidden = true;
   document.body.appendChild(probe);
   const cs = getComputedStyle(probe);
@@ -478,9 +475,12 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         const colours = modded ?? studioOnScreen(custom!, appearance.trueBlack);
         const cs = getComputedStyle(root);
         const signal = (k: string) => normalizeColor(cs.getPropertyValue(`--${k}`), (n) => cs.getPropertyValue(n)) ?? colours.text;
-        const strength = ownGlassStrength(colours, dark, appearance.glass === 'more' ? 'more' : 'little', { danger: signal('danger'), warning: signal('warning'), success: signal('success') });
-        if (strength === null) { delete ds.ownGlass; root.style.removeProperty('--glass-strength'); } else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); }
-        setOwnGlass(strength === null ? 'solid' : 'works');
+        const choice = appearance.glass === 'more' ? 'more' : 'little'; const signals = { danger: signal('danger'), warning: signal('warning'), success: signal('success') };
+        const strength = ownGlassStrength(colours, dark, choice, signals);
+        const bars = strength === null ? null : ownBarStrength(colours, dark, choice, signals);
+        if (strength === null || bars === null) { delete ds.ownGlass; root.style.removeProperty('--glass-strength'); root.style.removeProperty('--see-strength'); }
+        else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); root.style.setProperty('--see-strength', `${bars}%`); }
+        setOwnGlass(strength === null || bars === null ? 'solid' : 'works');
       } else {
         ds.theme = resolveMode(theme, mql.matches);
         delete ds.custom;
@@ -491,6 +491,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         root.style.removeProperty('--ink-fresh');
         delete ds.ownGlass;
         root.style.removeProperty('--glass-strength');
+        root.style.removeProperty('--see-strength');
         setOwnGlass(null);
       }
       const set = FONT_SETS[appearance.font];
@@ -498,7 +499,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
       ds.fontDisplay = set?.display ?? appearance.fontDisplay;
       ds.fontMono = set?.mono ?? appearance.fontMono;
       ds.ambient = appearance.ambient;
-      if (appearance.glass === 'off' || appearance.glass === 'more') ds.transparency = appearance.glass; else delete ds.transparency;
+      ds.transparency = TRANSPARENCIES.includes(appearance.glass) ? appearance.glass : DEFAULT_APPEARANCE.glass;
       ds.radius = appearance.radius;
       if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
       root.style.removeProperty('--accent-fg');

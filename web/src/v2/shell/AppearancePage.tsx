@@ -13,8 +13,8 @@ import type { ThemeModTokens, useMods } from './mods';
 import { LogoPicker } from './LogoPicker';
 import { ThemePicker } from './ThemePicker';
 import {
-  contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, TRANSPARENCIES,
-  type Appearance, type CustomColors, type FontSet, type ThemeChoice, type Transparency, type useTheme,
+  contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, studioOnScreen, TRANSPARENCIES,
+  type Appearance, type CustomColors, type FontSet, type ThemeChoice, type useTheme,
 } from './theme';
 import './appearance.css';
 
@@ -90,16 +90,20 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const [open, setOpen] = useState<Group | null>(asked?.group ?? 'themes');
   useEffect(() => { if (asked) setOpen(asked.group); }, [asked]);
   // What was there before a set was picked, when it is not a set itself: one tap would be the end of it otherwise.
-  const [before, setBefore] = useState<{ font?: Pick<Appearance, 'font'>; glass?: Pick<Appearance, 'glass' | 'ambient'> }>({});
+  const [before, setBefore] = useState<{ font?: Pick<Appearance, 'font'> }>({});
   const [syncFailed, setSyncFailed] = useState(false);
   const { theme, setTheme, appearance, setAppearance, mode, ownGlass } = themeState;
   const colors = useColorSource(themeState, modsState);
   const lessGlass = useMedia('(prefers-reduced-transparency: reduce)');
   const set = (part: Partial<Appearance>) => setAppearance({ ...appearance, ...part });
   const { custom } = appearance;
-  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack);
+  // What is on screen: true black takes the page of your own colours as well.
+  const current: CustomColors | null = custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, mode, appearance.trueBlack);
   const issues = custom ? contrastIssues(custom) : [];
-  const glass = (Object.keys(TRANSPARENCIES) as Transparency[]).find((k) => TRANSPARENCIES[k].glass === appearance.glass && TRANSPARENCIES[k].ambient === appearance.ambient) ?? null;
+  const { glass } = appearance;
+  // True black is of a dark page only, and a change of yours that sets the page has the last word on it.
+  const pageSetBy = modsState.mods.filter((m) => m.enabled && !m.colorsOff && m.theme.bg).map((m) => `“${m.name}”`);
+  const noBlack = pageSetBy.length ? t('settings.oled.setBy', { name: formatList(pageSetBy, t.locale) }) : mode === 'light' ? t('settings.oled.onlyDark') : null;
   const tooSlow = appearance.glass !== 'off' && document.documentElement.dataset.glass === 'solid';
   const ownSolid = appearance.glass !== 'off' && ownGlass === 'solid';
   const ownMix = (['fontUi', 'fontDisplay', 'fontMono'] as const).some((k) => appearance[k] !== DEFAULT_APPEARANCE[k]);
@@ -107,8 +111,10 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const setBy = (keys: readonly (keyof ThemeModTokens)[]) => { const m = modsState.mods.filter((x) => x.enabled && keys.some((k) => x.theme[k] !== undefined)); return m.length ? formatList(m.map((x) => `“${x.name}”`), t.locale) : null; };
 
   const editColor = (key: keyof CustomColors, hex: string) => {
-    const base = custom ?? current;
-    if (base) { colors.take('all', false); set({ custom: { ...base, [key]: hex } }); }
+    // A page or a card colour of your own would not be seen under true black: picking one switches it off.
+    const page = key === 'bg' || key === 'surface';
+    const base = page ? current : custom ?? current;
+    if (base) { colors.take('all', false); set({ custom: { ...base, [key]: hex }, ...(page && mode === 'dark' ? { trueBlack: false } : {}) }); }
   };
   const pickMode = (choice: ThemeChoice) => {
     colors.take('page'); // a change that sets the page would keep it light or dark
@@ -124,7 +130,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
 
   const names = colors.setting.length ? formatList(colors.setting.map((n) => `“${n}”`), t.locale) : null;
   const TITLE: Record<Group, string> = { themes: t('settings.ap.themes'), colors: t('settings.ap.colors'), fonts: t('settings.ap.fonts'), shape: t('settings.ap.shape'), transparency: t('settings.ap.transparency') };
-  const glassNow = glass === 'off' ? t('common.off') : glass ? t(`settings.glass.${glass}`) : t('settings.type.mix');
+  const glassNow = glass === 'off' ? t('common.off') : t(`settings.glass.${glass}`);
   const VALUE: Record<Group, string> = {
     themes: t(`settings.preset.short.${appearance.preset}` as V2Key),
     colors: names ?? t(custom ? 'settings.ap.ownColors' : 'settings.ap.fromTheme'),
@@ -149,8 +155,8 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
     colors: (
       <>
         <label className="ap-line">
-          <span className="min-w-0 flex-1">{t('settings.oled.title')}</span>
-          <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} checked={appearance.trueBlack} onCheckedChange={(v) => set({ trueBlack: v })} />
+          <span className="min-w-0 flex-1">{t('settings.oled.title')}{noBlack && <small id={`${id}-black`} data-black-note="" className="block text-sm text-fg-muted">{noBlack}</small>}</span>
+          <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} aria-describedby={noBlack ? `${id}-black` : undefined} disabled={noBlack !== null} checked={noBlack === null && appearance.trueBlack} onCheckedChange={(v) => set({ trueBlack: v })} />
         </label>
         {CUSTOM_KEYS.map((k) => <ColorLine key={k} label={t(COLOR_KEYS[k])} value={current?.[k] ?? ''} onChange={(hex) => editColor(k, hex)} />)}
         {custom ? (
@@ -206,14 +212,13 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
       <>
         {(lessGlass || tooSlow || ownSolid) && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(lessGlass ? 'settings.glass.deviceNote' : tooSlow ? 'settings.glass.slowNote' : 'settings.glass.ownNote')}</p>}
         <div role="radiogroup" aria-label={TITLE.transparency} className="ap-three">
-          {(Object.keys(TRANSPARENCIES) as Transparency[]).map((k) => (
-            <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => { if (glass === null) setBefore((b) => ({ ...b, glass: { glass: appearance.glass, ambient: appearance.ambient } })); set(TRANSPARENCIES[k]); }}>
+          {TRANSPARENCIES.map((k) => (
+            <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => set({ glass: k, ambient: 'subtle' })}>
               <i className="glass-mini" data-t={lessGlass || tooSlow || ownSolid ? 'off' : k} aria-hidden><b /><u /><u /><u /><em /></i>
               <span>{k === 'off' ? t('common.off') : t(`settings.glass.${k}`)}</span>
             </button>
           ))}
         </div>
-        {before.glass && glass !== null && <UndoLine name="transparency" onUndo={() => { set(before.glass!); setBefore((b) => ({ ...b, glass: undefined })); }} />}
       </>
     ),
   };

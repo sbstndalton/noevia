@@ -2,8 +2,8 @@
    parts for as long as they move; everything here is where they rest. */
 .phone-shell { position: relative; overflow: clip }
 .phone-page { position: relative; background: var(--bg) }
-.phone-menu { position: absolute; inset-block: 0; inset-inline-start: 0; display: flex; flex-direction: column; width: min(18rem, 100% - 4.5rem); padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); outline: none; background: var(--surface); visibility: hidden }
-.phone-shell[data-menu-out] { background: var(--surface) }
+.phone-menu { position: absolute; inset-block: 0; inset-inline-start: 0; display: flex; flex-direction: column; width: min(18rem, 100% - 4.5rem); padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); outline: none; background: var(--menu); visibility: hidden }
+.phone-shell[data-menu-out] { background: var(--menu) }
 .phone-shell[data-menu-out] > .phone-menu { visibility: visible }
 .phone-shell[data-menu-out] > .phone-page { overflow: clip; border-radius: var(--radius-xl); box-shadow: 0 0 0 1px var(--border), var(--shadow-overlay); will-change: transform }
 /* While the menu is out the page is one picture under the shade: nothing in it may come through. */

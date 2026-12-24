@@ -125,6 +125,8 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.motion.title": "Réduire les animations",
   "settings.motion.hint": "Suit le réglage de votre système jusqu’à ce que vous l’activiez",
   "settings.oled.title": "Noir pur (OLED)",
+  "settings.oled.onlyDark": "Seulement en sombre",
+  "settings.oled.setBy": "{name} définit le fond",
   "settings.reset.title": "Rétablir l’interface par défaut ?",
   "settings.reset.body": "Cela rétablit sur cet appareil le thème, le logo, les couleurs personnalisées, les polices, la lueur, le rayon des coins et la disposition modulaire (ordre de la barre latérale, sections masquées, modules de l’espace de travail, densité et inspecteur) aux valeurs par défaut de Noevia. Vos discussions, projets et votre Journal ne sont pas touchés.",
   "settings.reset.confirm": "Rétablir l’interface",

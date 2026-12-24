@@ -18,6 +18,7 @@ import { patchRows } from '../lib/code-diff';
 import { isActiveCode, rowEnd, taskBadge, taskTitle } from '../lib/code-tab-model';
 import { actionLines, questionWords } from '../lib/question-model';
 import { usePref } from '../lib/persist';
+import { useRunFoot } from '../lib/run-foot';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useShell } from '../shell/shell-context';
@@ -90,7 +91,7 @@ export function CodeSurface() {
   const stop = task && canAct && isActiveCode(task)
     ? <button type="button" className="code-stop" aria-label={t('projects.code.stopThis')} disabled={!!code.busy} onClick={() => setStopping(task)}>{t('projects.code.stop')}</button> : null;
   return (
-    <SurfaceLayout bare calm ownHeading title={title} actions={stop}>
+    <SurfaceLayout bare runs calm ownHeading title={title} actions={stop}>
       <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
         project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} own={!!projectId} onProject={(id) => { setLast(id); goPath('code', 'new'); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
@@ -151,6 +152,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   // An action that is longer than the page is met at its start, once: he reads down to its end, and can then allow it.
   const atEnd = useRef(true);
   const met = useRef('');
+  const foot = useRunFoot(() => { const el = scroller.current; if (el && task && !approval && atEnd.current) el.scrollTop = el.scrollHeight; });
   useEffect(() => {
     const el = scroller.current;
     if (!el || !task || !atEnd.current) return;
@@ -162,10 +164,10 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     el.scrollTop = from - 12;
   }, [task, read]);
   return (
-    <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
+    <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-asks={approval ? '' : undefined} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
         {head}
-        <div ref={scroller} tabIndex={-1} className="code-scroll" onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+        <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}
             {missing === 'paused' && <PausedNotice />}
@@ -185,11 +187,11 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {state && !taskId && <NewTask project={project} state={state} canAct={canAct} own={own} />}
           </div>
         </div>
-        <div className="code-bottom">
+        <div ref={foot} className="run-foot"><div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
           {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
-        </div>
+        </div></div>
       </div>
       {split && <aside aria-label={t('projects.code.changes')} tabIndex={0} className="code-paper">{block}</aside>}
     </div>

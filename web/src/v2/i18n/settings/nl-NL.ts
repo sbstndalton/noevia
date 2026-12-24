@@ -125,6 +125,8 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.motion.title": "Beweging verminderen",
   "settings.motion.hint": "Volgt je systeeminstelling totdat je het aanzet",
   "settings.oled.title": "Puur zwart (OLED)",
+  "settings.oled.onlyDark": "Alleen bij donker",
+  "settings.oled.setBy": "{name} bepaalt de achtergrond",
   "settings.reset.title": "Interface terugzetten naar standaard?",
   "settings.reset.body": "Hiermee gaan thema, logo, eigen kleuren, lettertypen, gloed, hoekafronding en de modulaire indeling (volgorde van de zijbalk, verborgen onderdelen, werkruimtemodules, dichtheid en inspecteur) op dit apparaat terug naar de standaardwaarden van Noevia. Je chats, projecten en Dagboek blijven ongemoeid.",
   "settings.reset.confirm": "Interface terugzetten",
