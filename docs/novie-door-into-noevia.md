@@ -1,0 +1,116 @@
+# Novie's door into Noevia
+
+Novie, the assistant on her own machine, may read the projects of one account with a command in her terminal
+(`noevia projects`, `noevia read …`). Off by default. This is step 1: **reading only**. Nothing here writes a project, a
+chat or a document, and no card can be answered here.
+
+The code: `rs/bins/noevia-server/src/novie_door.rs` (listener, key, signature, switch), `novie_door/pieces.rs` (the list of
+addresses), `rs/crates/server-projects/src/door_read.rs` (what is read, and who wrote it) and `door_files.rs` (what is kept).
+
+## What she can read, and what not
+
+| Yes | No |
+|---|---|
+| all projects of the one account: name, goal, instructions, memory, documents, chats | another account, and the app's own hidden projects |
+| code tasks: state, the task, what its model said, changes, the open question | starting, answering or stopping one |
+| what waits for a yes: in code tasks, and the tool's name in a project's chats | chats outside projects, goals |
+| chats that used the Diary, while the owner's Diary switch for her is on | the same chats while it is off: listed without a title, not readable |
+| | the Diary itself, in any way; copies of files out of the Diary's folder; deleted chats; chats with "don't record" (they are stored nowhere) |
+
+There is no search. A chat that used the Diary never has its title in a list, also not while the Diary switch is on: the title
+can be Diary text. Reading such a chat counts as a Diary read: before its text leaves, her model key gets the same lock, and
+the Diary's log the same kind of line, as when she reads a day. If either fails, nothing leaves. A chat with nothing stored to
+look at counts as one that used the Diary.
+
+Known limit: a document, a memory line or a code task into which somebody copied Diary text by hand isn't marked anywhere, so it
+is read like any other.
+
+## Who wrote it
+
+Every piece says `by`: `him`, `novie`, `assistant` or `foreign`. What isn't known for sure is `foreign`.
+
+| Piece | `by` | Because |
+|---|---|---|
+| a project's name, goal, instructions, memory lines | `him` | only his signed-in pages write them (a test fails when another writer is added) |
+| a chat message with the role `user` | `him` | only his signed-in clients save it |
+| the same in an imported chat, or while the list of imports can't be read | `foreign` | an import is a file |
+| a chat message with the role `assistant` | `assistant` | a model's reply |
+| a tool's answer, a message without a role | `foreign` | |
+| a chat's title | `foreign` | typed or made by a model; which isn't stored |
+| a document | `foreign` | upload, synced file, saved page or a model's text; which isn't stored |
+| a code task, its changes, its questions | `foreign` | they quote files and commands |
+| what a code task's model said | `assistant` | |
+
+Two exceptions are known: an import of conversations creates missing projects with the names in the file, and those names count
+as `him`; chats imported before the list of imports existed aren't on it, so their user messages do too. Nothing is `novie`
+yet, because she can't write.
+
+## Who gets in
+
+The door is a listener of its own, with TLS. The public listener doesn't know its addresses. A request needs all of this, in
+this order: it comes from the one allowed address (others get no byte); no header of a proxy or tunnel; a `workspace:novie`
+service token of the one account; a signature by the key on her machine; a time at most 60 seconds off; a number never used
+before (kept on disk, so also after a restart); the switch on.
+
+- **The token** is made by the account itself, as an administrator, with `workspace:novie` as its only scope. No other account
+  can make one, it opens no other address, and no other key opens this list. A cookie beside it changes nothing.
+- **The signature** is Ed25519 over six lines joined by `\n`, with none at the end: `noevia-novie-1`, the method, the address as
+  sent, the SHA-256 of the body in hex, the time (seconds), the number (32 hex digits). Headers: `X-Novie-Time`,
+  `X-Novie-Nonce`, `X-Novie-Signature` (base64).
+- **The public half of her key comes from a file, not from the page:** a stolen browser session could otherwise put in a key of
+  its own. A new key means a new file and a restart.
+- **A key with the Diary lock** is refused by the front gate everywhere. This list is the one exception, and it stands here,
+  not in the gate's list: the listener never passes that gate. It may be, because the list only reads what is stored and
+  makes no request of its own.
+
+## The answers
+
+`GET /api/novie/v1/…`: `projects`, `projects/{id}`, `projects/{id}/items/{item}`, `code`, `code/{id}`, `waiting`. Every
+answer is `{"pieces": [{"id", "kind", "by", "title", "text", "at", "state", "size"}], "next": "<cursor>" or null}`; a field that
+isn't known is left out. The next page is the same address with `?after=<cursor>`. At most 200 pieces and 1 MiB of text come at
+once; a longer text goes on under the same id.
+
+A no is `{"error": "<word>"}`: `key` (401), `signature`, `late`, `twice`, `off`, `diary_off` (403), `missing` (404, also for
+another account's id), `slow` (429, with `until`), `unavailable` (503). Limits: 120 requests a minute, 8 connections, and 30 requests
+a minute without a good key or signature.
+
+## The switch
+
+In the signed-in browser of the one account, as an administrator; for everybody else the addresses don't exist.
+
+- `GET /api/novie-door`: `{"on", "changedAt", "token": {"id", "label", "lastUsedAt"} or null, "diary"}`
+- `POST /api/novie-door` with `{"on": true}` or `{"on": false}`: the same, as it is afterwards
+- `GET /api/novie-door/last`: what she did last
+
+Off ends every open connection and refuses the next request. It holds until the next "on" or restart even if it can't be
+stored; the answer is then 503.
+
+**The log** (`novie-door-log.jsonl` in the account's folder) has the time, one word for what it was, the project's id, whether
+it was a chat that used the Diary, and one word for how it went. No title, no text, no id of a chat. It keeps the newest 500.
+If it can't be written, nothing is answered.
+
+## Setting it up
+
+| Setting of `web` | Value |
+|---|---|
+| `NOEVIA_NOVIE_DOOR` | `1`. Unset, empty or `0` is off |
+| `NOEVIA_NOVIE_DOOR_ACCOUNT` | The account's id |
+| `NOEVIA_NOVIE_DOOR_BIND` | `<private address>:<port>`, or `auto:<port>` in a container with an address of its own |
+| `NOEVIA_NOVIE_DOOR_CLIENT` | The one private address she comes from |
+| `NOEVIA_NOVIE_DOOR_CERT_FILE` | The certificate (PEM, one) |
+| `NOEVIA_NOVIE_DOOR_KEY_FILE` | Its private key (PEM), `0400`, owned by the app's user (`10001`) |
+| `NOEVIA_NOVIE_DOOR_HER_KEY_FILE` | The public half of her key (PEM), as `noevia key` shows it |
+
+With the switch on and a setting missing or wrong, the server doesn't start and names the setting.
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+  -subj "/CN=novie-door" -addext "subjectAltName=IP:192.0.2.10" -keyout server.key -out server.pem
+```
+
+`192.0.2.10` stands for the private address of the server. Her machine gets `server.pem`, and her command trusts exactly that
+file. In a container with an address of its own, publish the port on the private address only
+(`"192.0.2.10:8098:8098"`) and never through a proxy. The address she comes from must reach the container unchanged;
+if Docker replaces it with the bridge's address, every request ends without an answer.
+
+To turn it off: his switch, at once. To take it away: `NOEVIA_NOVIE_DOOR=0`, recreate `web`, revoke the token.
