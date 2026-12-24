@@ -1,18 +1,16 @@
 //! #1824 / #1830: the peak resident memory of the largest exports the route admits, measured in
 //! its own process (this test binary holds only this test). Synthetic data only.
 //!
-//! Worst case: a full history file (the 12 MiB cap minus a little) is read last, while the payload made
-//! so far is held; its text, the parser's rewritten copy, its tree and its Markdown and JSON then
-//! exist together. Every scenario stays under Node's 64 MiB payload limit, so it is exported:
+//! Worst case for one chat: a transcript parsed whole, just under 12 MiB (#1830); its text, its tree and
+//! one message's Markdown and JSON then exist together. What is made goes to a temporary file, so
+//! neither the chats before it nor their number count (noevia#4507):
 //!
-//! - `held`: ~48 MiB of payload first (three ~8 MiB messages), then a full history whose
-//!   ~5.5 MiB message is exported and whose ~6.5 MiB of reasoning is read and dropped;
-//! - `content`: ~38 MiB of payload first, then a full history that is all message (~24 MiB of
-//!   payload from it alone);
-//!
-//! With a 16 MiB history cap the `content` case peaked at ~168 MiB (macOS), over the 150 MiB
-//! budget, so the cap is 12 MiB (#1830).
-//! - `values`: ~54 MiB of payload first, then a history at the value cap (the largest tree).
+//! - `held`: three ~8 MiB messages, then a full history whose ~5.5 MiB message is exported and whose
+//!   ~6.5 MiB of reasoning is read and dropped;
+//! - `content`: a full history that is all message;
+//! - `values`: a history at the value cap (the largest tree);
+//! - `long`: one chat of 60 MiB, 40 of them archived, beside two small ones;
+//! - `many`: ten chats of 20 MiB each, an export of about 400 MiB.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -53,6 +51,31 @@ fn history(content: usize, reasoning: usize) -> String {
 enum Spec {
     Message(usize, usize),
     Values,
+    /// So many messages of 1 MiB; the first so many of them are in the archive.
+    Mib(usize, usize),
+}
+
+/// Writes a [`Spec::Mib`] a message at a time.
+fn write_mib(dir: &std::path::Path, id: &str, count: usize, archived: usize) {
+    use std::io::Write;
+    let file = |name: String| {
+        std::io::BufWriter::new(std::fs::File::create(dir.join(name)).unwrap())
+    };
+    let message = format!(
+        r#"{{"role":"user","content":"{}"}}"#,
+        "abcdefgh".repeat(MIB / 8)
+    );
+    let mut archive = file(format!("history-{id}.archive.jsonl"));
+    for _ in 0..archived {
+        writeln!(archive, "{message}").unwrap();
+    }
+    let mut transcript = file(format!("history-{id}.json"));
+    write!(transcript, r#"{{"history":["#).unwrap();
+    for i in archived..count {
+        let comma = if i > archived { "," } else { "" };
+        write!(transcript, "{comma}{message}").unwrap();
+    }
+    write!(transcript, "]}}").unwrap();
 }
 
 fn text(spec: &Spec) -> String {
@@ -62,6 +85,7 @@ fn text(spec: &Spec) -> String {
             r#"{{"history":[{{"role":"tool","content":"t","x":[{}]}}]}}"#,
             vec!["1"; MAX_FILE_VALUES - 20].join(",")
         ),
+        Spec::Mib(..) => String::new(), // written by write_mib
     }
 }
 
@@ -74,7 +98,7 @@ fn run(name: &str, files: Vec<(&str, Spec)>) -> usize {
         panic!("{name}: {out:?}");
     };
     println!("{name}: export of {:.1} MiB", *len as f64 / MIB as f64);
-    *len
+    *len as usize
 }
 
 fn layout(name: &str, files: Vec<(&str, Spec)>) -> tempfile::TempDir {
@@ -87,6 +111,10 @@ fn layout(name: &str, files: Vec<(&str, Spec)>) -> tempfile::TempDir {
         .collect();
     std::fs::write(dir.join("free-chats.json"), format!("[{}]", list.join(","))).unwrap();
     for (id, spec) in files {
+        if let Spec::Mib(count, archived) = spec {
+            write_mib(&dir, id, count, archived);
+            continue;
+        }
         let text = text(&spec);
         assert!(
             text.len() as u64 <= HISTORY_READ_CAP,
@@ -106,7 +134,7 @@ fn export_once(name: &str, root: &std::path::Path) -> usize {
         let Outcome::Zip { len, .. } = &out else {
             panic!("{out:?}");
         };
-        *len
+        *len as usize
     })
     .join()
     .unwrap_or_else(|_| panic!("{name}: export failed"));
@@ -181,6 +209,20 @@ fn scenario(name: &str) -> usize {
                 ("last", Spec::Values),
             ],
         ),
+        "long" => run(
+            "long",
+            vec![
+                ("a", Spec::Message(8, 0)),
+                ("long", Spec::Mib(60, 40)),
+                ("z", Spec::Message(8, 0)),
+            ],
+        ),
+        "many" => run(
+            "many",
+            ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+                .map(|id| (id, Spec::Mib(20, 0)))
+                .into(),
+        ),
         "repeat" => repeat(5),
         // One export, the same way (a worker thread): the reference peak for `repeat`.
         "single" => repeat(1),
@@ -188,7 +230,7 @@ fn scenario(name: &str) -> usize {
     }
 }
 
-const SCENARIOS: [&str; 3] = ["held", "content", "values"];
+const SCENARIOS: [&str; 5] = ["held", "content", "values", "long", "many"];
 
 /// Runs `name` in a fresh process with `trim` ("1"/"0"); its stdout.
 fn child(name: &str, trim: &str) -> String {
@@ -264,10 +306,12 @@ fn back_to_back_exports_return_memory() {
 fn the_largest_admitted_exports_stay_under_150_mib() {
     if let Ok(name) = std::env::var("NOEVIA_PEAK_SCENARIO") {
         let len = scenario(&name);
-        assert!(
-            len > 58 * MIB,
-            "{name}: the export is near the 64 MiB limit: {len}"
-        );
+        let least = match name.as_str() {
+            "long" => 120,
+            "many" => 400,
+            _ => 58,
+        };
+        assert!(len > least * MIB, "{name}: all of it is exported: {len}");
         if let Some(peak) = peak_rss_bytes() {
             println!("PEAK {name} {peak}");
         }

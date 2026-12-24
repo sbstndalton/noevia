@@ -4418,6 +4418,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "server-projects",
+ "server-store",
  "sha2",
  "tempfile",
  "unicode-normalization",

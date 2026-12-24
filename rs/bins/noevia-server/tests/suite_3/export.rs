@@ -195,10 +195,11 @@ async fn a_signed_in_export_is_the_users_own_audited_and_nodes_bytes() {
     assert_eq!(status, 200, "{head}");
     let when = exported_at(&body);
     let want = server_export::route::export(&f.data, &f.user, when);
-    let server_export::route::Outcome::Zip { chunks, day, .. } = want else {
+    let server_export::route::Outcome::Zip { mut zip, day, .. } = want else {
         panic!("{want:?}");
     };
-    let bytes = chunks.concat();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut zip, &mut bytes).unwrap();
     assert_eq!(body, bytes);
     for line in [
         "content-type: application/zip".to_string(),
@@ -240,7 +241,7 @@ async fn signed_out_is_refused_before_anything_is_read_or_audited() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn too_large_is_nodes_413_neither_audited_nor_sent() {
+async fn too_many_chats_is_a_413_neither_audited_nor_sent() {
     let f = front().await;
     let many = format!("[{}]", vec![r#"{"id":"c"}"#; 19_999].join(","));
     f.write(&f.user, "free-chats.json", &many);
@@ -248,11 +249,62 @@ async fn too_large_is_nodes_413_neither_audited_nor_sent() {
     assert_eq!(status, 413, "{head}");
     assert_eq!(
         String::from_utf8(body).unwrap(),
-        r#"{"error":"Your conversations are too large to export in one file (the limit is 64 MB and 20,000 chats). Delete conversations you no longer need and try again."}"#
+        r#"{"error":"You have too many conversations to export in one file (the limit is 20,000 chats). Delete conversations you no longer need and try again."}"#
     );
     assert!(head.lines().any(|l| l == "content-type: application/json"));
     assert!(head.lines().any(|l| l == "cache-control: no-store"));
     assert!(f.audits().is_empty());
+}
+
+/// noevia#4507: an export too large for memory is sent whole from its file, which leaves nothing behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_export_is_sent_whole_and_leaves_no_file() {
+    let f = front().await;
+    f.write(
+        &f.user,
+        "free-chats.json",
+        r#"[{"id":"c1","title":"Long"},{"id":"c2","title":"Small"}]"#,
+    );
+    let line = |i: usize| {
+        format!(
+            "{{\"role\":\"user\",\"content\":\"m{i} {}\"}}\n",
+            "x".repeat(1024 * 1024)
+        )
+    };
+    let archive: String = (0..14).map(line).collect();
+    f.write(&f.user, "history-c1.archive.jsonl", &archive);
+    f.write(
+        &f.user,
+        "history-c1.json",
+        r#"{"history":[{"role":"user","content":"m14 end"}]}"#,
+    );
+    f.write(
+        &f.user,
+        "history-c2.json",
+        r#"{"history":[{"role":"user","content":"small one"}]}"#,
+    );
+    let (status, head, body) = get(f.addr, "/api/export/conversations", Some(&f.jar)).await;
+    assert_eq!(status, 200, "{head}");
+    assert!(head
+        .lines()
+        .any(|l| l == format!("content-length: {}", body.len())));
+    let want = server_export::route::export(&f.data, &f.user, exported_at(&body));
+    let server_export::route::Outcome::Zip { mut zip, .. } = want else {
+        panic!("{want:?}");
+    };
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut zip, &mut bytes).unwrap();
+    assert!(body == bytes, "{} of {} bytes", body.len(), bytes.len());
+    let text = String::from_utf8_lossy(&body);
+    for said in ["m0 ", "m13 ", "m14 end", "small one"] {
+        assert_eq!(text.matches(said).count(), 2, "{said}");
+    }
+    let left: Vec<String> = std::fs::read_dir(&f.data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains("tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
