@@ -73,7 +73,7 @@ function Middle({ title, children }: { title?: string; children: ReactNode }) {
 /** One button. The sentence about a finger asked for out of nowhere is there until he has unlocked once. */
 function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
-  const [first] = useState(() => !tab.heard());
+  const [first] = useState(() => !tab.wasTold());
   return (
     <div className="nt-scroll">
       <Middle>

@@ -558,7 +558,7 @@ export class NovieTab {
     } finally { this.set({ unlocking: false }); }
   }
   /** Whether he has already been told about a finger asked for out of nowhere. */
-  heard(): boolean { return safeLocal.get(HEARD + this.userId) === '1'; }
+  wasTold(): boolean { return safeLocal.get(HEARD + this.userId) === '1'; }
 
   // ── Talking ───────────────────────────────────────────────────────────────────────────────
 
@@ -642,7 +642,7 @@ export class NovieTab {
 
   /** Something on the line of one message. Before its turn it is kept; that there is something at all can mean that the turn has come. */
   private heard(talk: Talk, e: Record<string, unknown>): void {
-    if (e.event === 'alive') return;
+    if (e.event === 'alive') { this.tell(); return; } // a long quiet step: she is still at it
     if (talk.taking && e.event === 'reply' && e.result === 'stopped' && !String(e.text).trim()) { talk.unread = true; return; }
     if (talk === this.now) { this.hear(e); return; }
     if (e.event === 'accepted') { this.tellWaiting(); return; }
@@ -817,7 +817,6 @@ export class NovieTab {
         this.set({ mood: line.why === 'kept' || line.why === 'away' ? 'away' : 'awake', live: null, card: null, lines: [...seen, line] });
         return;
       }
-      case 'alive': this.tell(); return; // a long quiet step: she is still at it
       default: // something newer than this page
     }
   }

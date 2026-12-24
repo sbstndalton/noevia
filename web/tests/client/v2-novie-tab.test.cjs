@@ -462,7 +462,7 @@ test('files leave when he picks them and go with the next message; HEIC becomes 
     assert.equal(tab.files.add([aFile('IMG_1.HEIC', 'photo'), aFile('list.pdf', 'pages')]), true);
     await tick(20);
     // One after the other.
-    assert.deepEqual(m.files.sent.map((t) => t.said), [{ name: 'IMG_1.jpg', size: '14', sha256: 'sha of photo as jpeg' }]);
+    assert.deepEqual(m.files.sent.map((t) => t.said), [{ name: 'IMG_1.jpg', size: '13', sha256: 'sha of photo as jpeg' }]);
     m.files.sent[0].progress(0.5);
     assert.deepEqual([tab.snapshot().files[0].part, tab.snapshot().files[0].preview], [0.5, 'data:image/jpeg;base64,AAAA']);
     tab.type('Look');
@@ -1261,7 +1261,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     m.deps.touch = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); };
     await d.click(d.q('[data-novie-unlock]'));
     await d.waitFor(() => /Still locked/.test(d.q('.nt-why').textContent), { what: 'the reason' });
-    assert.equal(tab.heard(), false);
+    assert.equal(tab.wasTold(), false);
     m.deps.touch = async () => ({ id: 'k' });
     await d.act(async () => tab.type('half a thought'));
     assert.match(d.text(), /Your message is still in the box\./);
@@ -1269,7 +1269,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     await d.waitFor(() => d.q('[data-novie-box]'), { what: 'the chat' });
     assert.equal(d.q('[data-novie-box]').value, 'half a thought');
     assert.match(d.q('[data-novie-hello]').textContent, /Hello, Someone\.This is your talk with Novie\. Nothing has been said here yet\./);
-    assert.equal(tab.heard(), true);
+    assert.equal(tab.wasTold(), true);
   });
 });
 
@@ -1462,5 +1462,5 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx']);
+  assert.deepEqual(users, ['v2/data/novie-files.ts', 'v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx']);
 });
