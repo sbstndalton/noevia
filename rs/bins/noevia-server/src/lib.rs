@@ -128,6 +128,7 @@ pub mod kiwix_tools;
 pub mod legacy_proxy;
 #[cfg(feature = "rust-storage-reads")]
 pub mod legacy_webdav;
+pub mod live_state;
 pub mod load_model;
 pub mod load_wait;
 pub mod local_search;

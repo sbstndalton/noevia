@@ -63,6 +63,7 @@ use http_body::Frame;
 use js_json::{wtf16, JValue};
 use tokio::sync::mpsc;
 
+use crate::live_state::Doing;
 use crate::{chat_graph, App};
 
 /// The header core reads to hand the turn off (rust-chat-native.cjs HANDOFF_HEADER).
@@ -2058,6 +2059,16 @@ impl FrontHost {
         }
     }
 
+    /// Keeps the turn's newest state for a page that comes back to it (live_state.rs).
+    fn note_live(&self, doing: impl FnOnce() -> Option<Doing>) {
+        if !self.app.config.live_status {
+            return;
+        }
+        if let (Some(d), Some(doing)) = (self.detach.as_ref(), doing()) {
+            d.note_live(doing);
+        }
+    }
+
     /// Resolves once an explicit Stop ended a detached turn (never for any other turn).
     async fn until_stopped(&self) {
         match &self.detach {
@@ -2451,6 +2462,7 @@ impl Host for FrontHost {
             journal.event(event);
         }
         self.observe(event, left);
+        self.note_live(|| Doing::told_by(event));
         if matches!(
             event.get("type").as_str(),
             Some("delta" | "reasoning" | "token")
@@ -2618,6 +2630,7 @@ impl Host for FrontHost {
         };
         match entered {
             Ok(lease) => {
+                self.note_live(|| Some(Doing::Working));
                 let mut headers = lease.headers().to_vec();
                 // The generation names the same ticket as the lease request, so the gate keeps
                 // tracking it (`prefill`) until its first token.
@@ -3593,6 +3606,7 @@ impl Host for FrontHost {
                 call._busy = Some(crate::chat_detach::counted());
             }
         }
+        self.note_live(|| Some(Doing::Tool));
         let ran = self.run_tool(run).await;
         // No answer from the tool is no proof that it did nothing, so only a refusal counts as not run.
         if held && matches!(&ran, Ran::Done { not_run: false, .. } | Ran::Threw(_)) {

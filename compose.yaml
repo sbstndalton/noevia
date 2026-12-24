@@ -301,6 +301,8 @@ services:
       # NOEVIA_NOVIE_TAB_DOOR: "<user>@<private address>:<port>"
       # NOEVIA_NOVIE_TAB_KEY_FILE: /run/novie-door/key
       # NOEVIA_NOVIE_TAB_HOST_KEY_FILE: /run/novie-door/host
+      # What a running answer is doing, for a page that comes back to it (default OFF; live_state.rs):
+      # NOEVIA_LIVE_STATUS: "1"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}

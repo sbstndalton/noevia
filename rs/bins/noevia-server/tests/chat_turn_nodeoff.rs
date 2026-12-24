@@ -34,6 +34,7 @@ const CODE: &str = "synthetic-nodeoff-chat-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
 const START: &str = "0123456789abcdef0123456789abcdef";
 const CARD_ASK: &str = "QA synthetic: ask me with a card";
+const SLOW_ASK: &str = "QA synthetic: answer piece by piece";
 const CARD: &str = r#"{"v":1,"nodes":[{"type":"choices","id":"drink","mode":"single","options":[{"id":"a","label":"Tea"},{"id":"b","label":"Coffee"}]}]}"#;
 const UNAVAILABLE_BODY: &str = r#"{"error":"The server is not answering. Please retry."}"#;
 
@@ -95,6 +96,42 @@ async fn sentinel_node() -> Arc<SentinelNode> {
 struct MockEngine {
     addr: SocketAddr,
     chat_requests: Mutex<Vec<serde_json::Value>>,
+    /// An answer to [`SLOW_ASK`] takes one of these before each of its pieces.
+    pieces: Arc<tokio::sync::Semaphore>,
+}
+
+/// Thinks, says a word, ends: each only when the test allows it, the answer's first byte included.
+async fn piece_by_piece(allowed: Arc<tokio::sync::Semaphore>) -> Response<UpBody> {
+    let delta = |d: serde_json::Value, why: Option<&str>| {
+        let choice = serde_json::json!({"index": 0, "delta": d, "finish_reason": why});
+        format!("data: {}\n\n", serde_json::json!({"id": "qa-s", "object": "chat.completion.chunk", "created": 0, "model": "good", "choices": [choice]}))
+    };
+    let pieces = [
+        delta(serde_json::json!({"reasoning_content": "Let me see."}), None),
+        delta(serde_json::json!({"content": "Slowly."}), None),
+        delta(serde_json::json!({}), Some("stop")) + "data: [DONE]\n\n",
+    ];
+    let one = || async { allowed.acquire().await.unwrap().forget() };
+    one().await;
+    let (mut tx, body) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+    let mut pieces = pieces.into_iter();
+    tx.send_data(Bytes::from(pieces.next().unwrap()))
+        .await
+        .unwrap();
+    let allowed = Arc::clone(&allowed);
+    tokio::spawn(async move {
+        for piece in pieces {
+            allowed.acquire().await.unwrap().forget();
+            if tx.send_data(Bytes::from(piece)).await.is_err() {
+                return;
+            }
+        }
+    });
+    Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .body(body.boxed())
+        .unwrap()
 }
 
 async fn mock_engine() -> Arc<MockEngine> {
@@ -102,6 +139,7 @@ async fn mock_engine() -> Arc<MockEngine> {
     let eng = Arc::new(MockEngine {
         addr: listener.local_addr().unwrap(),
         chat_requests: Mutex::new(Vec::new()),
+        pieces: Arc::new(tokio::sync::Semaphore::new(0)),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -178,6 +216,9 @@ async fn mock_engine() -> Arc<MockEngine> {
                                         .boxed(),
                                     )
                                     .unwrap());
+                            }
+                            if v["messages"].to_string().contains(SLOW_ASK) {
+                                return Ok(piece_by_piece(Arc::clone(&e.pieces)).await);
                             }
                             let sse = format!(
                                 "data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Hello Node-free.\"}},\"finish_reason\":null}}]}}\n\ndata: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}}}\n\ndata: [DONE]\n\n"
@@ -969,14 +1010,24 @@ async fn answer_and_leave(
     named: Option<&str>,
     after: std::time::Duration,
 ) {
+    let who = (f.addr, f.jar.clone(), f.csrf.clone());
+    send_and_leave(who, body, named, after).await;
+}
+
+async fn send_and_leave(
+    (addr, jar, csrf): (SocketAddr, String, String),
+    body: &serde_json::Value,
+    named: Option<&str>,
+    after: std::time::Duration,
+) {
     let body = body.to_string();
     let detach = named.map_or_else(String::new, |turn| {
         format!("x-noevia-detach: 1\r\nx-noevia-turn: {turn}\r\n")
     });
-    let mut s = TcpStream::connect(f.addr).await.unwrap();
+    let mut s = TcpStream::connect(addr).await.unwrap();
     let head = format!(
         "POST /api/chat HTTP/1.1\r\nhost: front.test\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {}\r\nx-csrf-token: {}\r\n{detach}content-length: {}\r\n\r\n",
-        f.jar, f.csrf, body.len()
+        jar, csrf, body.len()
     );
     s.write_all(head.as_bytes()).await.unwrap();
     s.write_all(body.as_bytes()).await.unwrap();
@@ -1095,4 +1146,132 @@ async fn with_the_card_switch_off_nothing_is_offered_or_checked() {
             .unwrap();
     let kept = js_json::wtf16::stringify(&kept.history).unwrap();
     assert!(kept.contains("1. Tea") && !kept.contains("spec"), "{kept}");
+}
+
+/// Another account of this server: its cookies and CSRF token.
+fn another_account(f: &TestFront) -> (String, String) {
+    let c = Connection::open(server_store::db_path(&f.data)).unwrap();
+    let id = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb";
+    let now = noevia_server::identity::now_ms();
+    c.execute("INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic QA','admin','x',?1,1,1)", [id]).unwrap();
+    c.execute(
+        "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+        (
+            server_auth::js::digest("qa-other"),
+            id,
+            server_auth::js::digest("qa-csrf"),
+            now,
+            now + 86_400_000,
+        ),
+    )
+    .unwrap();
+    let jar = "cowork_session=qa-other; cowork_csrf=qa-csrf".to_owned();
+    (jar, "qa-csrf".to_owned())
+}
+
+/// `POST /api/chat/running` as `who`.
+async fn running(f: &TestFront, chat: &str, who: (&str, &str)) -> serde_json::Value {
+    let body = serde_json::json!({ "chatId": chat }).to_string();
+    let (jar, csrf) = (Some(who.0), Some(who.1));
+    let path = "/api/chat/running";
+    let (status, _, text) = send_json(f.addr, "POST", path, jar, csrf, &body).await;
+    assert_eq!(status, 200, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Asks until the answer is `want`, for 20 s at most.
+async fn until(
+    f: &TestFront,
+    chat: &str,
+    what: &str,
+    want: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let mut last = serde_json::Value::Null;
+    for _ in 0..400 {
+        last = running(f, chat, (&f.jar, &f.csrf)).await;
+        if want(&last) {
+            return last;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("never {what}: {last}");
+}
+
+fn slow_turn(f: &TestFront, chat: &str) -> impl std::future::Future<Output = ()> {
+    let body = serde_json::json!({"chatId": chat, "message": SLOW_ASK, "history": []});
+    let wait = std::time::Duration::from_millis(1500);
+    let name = format!("qa-turn-{chat}");
+    let f = (f.addr, f.jar.clone(), f.csrf.clone());
+    async move { send_and_leave(f, &body, Some(&name), wait).await }
+}
+
+/// `NOEVIA_LIVE_STATUS=1`: a page that comes back to a running answer is told what it is doing, no more than is known, and
+/// nobody else is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_comes_back_is_told_what_its_answer_is_doing() {
+    let mut switches = CARD_SWITCHES.to_vec();
+    switches.push(("NOEVIA_LIVE_STATUS", Some("1")));
+    let f = spawn_front(true, &switches).await;
+    let other = another_account(&f);
+    let chat = "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9710";
+    let me = (f.jar.as_str(), f.csrf.as_str());
+    assert_eq!(
+        running(&f, chat, me).await,
+        serde_json::json!({"running": false})
+    );
+    slow_turn(&f, chat).await;
+
+    // The model has the request and is silent: no more than that is known.
+    let v = until(&f, chat, "at the model", |v| {
+        v["engine"]["state"] == "working" && !f.engine.chat_requests.lock().unwrap().is_empty()
+    })
+    .await;
+    let engine = &v["engine"];
+    assert_eq!((&v["running"], &engine["v"]), (&true.into(), &1.into()));
+    for unknown in ["wait", "read", "write", "slowedBy", "end"] {
+        assert!(engine[unknown].is_null(), "{unknown}: {v}");
+    }
+    let began = engine["since"].as_i64().unwrap();
+
+    f.engine.pieces.add_permits(1);
+    let v = until(&f, chat, "thinking", |v| v["engine"]["state"] == "writing").await;
+    assert_eq!(
+        v["engine"]["write"],
+        serde_json::json!({"tokens": null, "tokPerS": null, "thinking": true})
+    );
+    let writes = v["engine"]["since"].as_i64().unwrap();
+    assert!(writes >= began, "{v}");
+    assert!(!v.to_string().contains("Let me see"), "{v}");
+
+    f.engine.pieces.add_permits(1);
+    let v = until(&f, chat, "past thinking", |v| {
+        v["engine"]["write"]["thinking"] == false
+    })
+    .await;
+    assert_eq!(v["engine"]["since"].as_i64(), Some(writes), "{v}");
+    assert!(!v.to_string().contains("Slowly"), "{v}");
+
+    // Another account asks for the same chat, and nobody signed in.
+    let theirs = running(&f, chat, (&other.0, &other.1)).await;
+    assert_eq!(theirs, serde_json::json!({"running": false}));
+    let body = serde_json::json!({ "chatId": chat }).to_string();
+    let (status, _, text) =
+        send_json(f.addr, "POST", "/api/chat/running", None, None, &body).await;
+    assert_eq!(status, 401, "{text}");
+
+    f.engine.pieces.add_permits(1);
+    let v = until(&f, chat, "over", |v| v["running"] == false).await;
+    assert_eq!(v, serde_json::json!({"running": false}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_a_running_answer_says_running_and_nothing_more() {
+    let f = spawn_front(true, &CARD_SWITCHES).await;
+    let chat = "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9711";
+    slow_turn(&f, chat).await;
+    f.engine.pieces.add_permits(1);
+    let v = until(&f, chat, "running", |v| v["running"] == true).await;
+    assert_eq!(v, serde_json::json!({"running": true}));
+    f.engine.pieces.add_permits(2);
+    until(&f, chat, "over", |v| v["running"] == false).await;
 }

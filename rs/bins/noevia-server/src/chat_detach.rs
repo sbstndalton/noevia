@@ -55,6 +55,7 @@ use http_body::Frame;
 use http_body_util::BodyExt;
 use tokio::sync::{mpsc, watch, Notify};
 
+use crate::live_state::{Doing, Live};
 use crate::{identity, reply, App};
 
 /// The request header a client sends on `POST /api/chat` to have its turn outlive it.
@@ -126,6 +127,8 @@ pub struct Detach {
     /// What became of the reply, once the turn's end is through with it ([`Detach::saved`]). Dropped unset with the
     /// turn when it ended without one, so nobody waits for a turn that is gone.
     save: watch::Sender<Option<Save>>,
+    /// What the turn is doing now (live_state.rs); `None` until it is known, and always with the switch off.
+    live: Mutex<Option<Live>>,
 }
 
 /// A chat's newest detached turn, as the registry knows it: comparing its name must not need the turn itself, since
@@ -221,6 +224,7 @@ impl Detach {
             was_kept: AtomicBool::new(false),
             noted: Mutex::new(None),
             save: watch::Sender::new(None),
+            live: Mutex::new(None),
         });
         if let Some(turns) = turns.as_mut() {
             let detach = Arc::downgrade(&d);
@@ -243,6 +247,7 @@ impl Detach {
             was_kept: AtomicBool::new(false),
             noted: Mutex::new(None),
             save: watch::Sender::new(None),
+            live: Mutex::new(None),
         })
     }
 
@@ -267,6 +272,22 @@ impl Detach {
             }
             pending
         })
+    }
+
+    /// What the turn is doing from now on (chat_native.rs, only with `NOEVIA_LIVE_STATUS=1`).
+    pub(crate) fn note_live(&self, doing: Doing) {
+        if let Ok(mut live) = self.live.lock() {
+            *live = Some(Live::after(live.as_ref(), doing, identity::now_ms()));
+        }
+    }
+
+    /// What the turn is doing, when the front keeps it: any other turn ends with its client, who sees it.
+    fn live(&self) -> Option<serde_json::Value> {
+        if !self.was_kept.load(Ordering::SeqCst) {
+            return None;
+        }
+        let live = self.live.lock().ok()?;
+        live.as_ref().map(Live::json)
     }
 
     /// What the store did with this turn's reply, told as it happens; [`Detach::saved`] publishes it.
@@ -451,11 +472,19 @@ async fn stop_answer(stopping: Stopping, limit: Duration) -> serde_json::Value {
     serde_json::json!({ "stopped": stopped, "save": word })
 }
 
-/// Whether that detached turn is still there (being prepared or run), and not stopped.
-fn running(user: &str, chat: &str, id: Option<&str>) -> bool {
+/// Whether that detached turn of `user`'s is still there (being prepared or run), and not stopped; with what it is
+/// doing (`engine`) when that is known.
+fn running(user: &str, chat: &str, id: Option<&str>) -> serde_json::Value {
     let key = (user.to_string(), chat.to_string());
     let found = TURNS.lock().ok().and_then(|t| newest(&t, &key, id));
-    found.is_some_and(|d| !d.stopped())
+    let Some(d) = found.filter(|d| !d.stopped()) else {
+        return serde_json::json!({ "running": false });
+    };
+    let mut answer = serde_json::json!({ "running": true });
+    if let (Some(live), Some(o)) = (d.live(), answer.as_object_mut()) {
+        o.insert("engine".into(), live);
+    }
+    answer
 }
 
 /// `work`, ended when a named turn is stopped (`None`): before the answer there is no stream to drop, and its
@@ -679,7 +708,7 @@ pub fn not_kept(res: Response<Body>) -> Response<Body> {
 /// `POST /api/chat/stop` (lib.rs routes only POST here): the request gate (as for the turn: signed in, CSRF), then
 /// `{"chatId", "turn"?}`; answers `{"stopped": true}` when that stopped a detached turn of the person's in that chat,
 /// with what became of its reply (`save`, `revision`; module docs), which it waits for [`STOP_SAVE_WAIT`] at most.
-/// [`RUNNING_PATH`] goes the same way and answers `{"running": bool}`, changing nothing.
+/// [`RUNNING_PATH`] goes the same way and answers `{"running": bool, "engine"?}`, changing nothing.
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: &'static str) -> Response<Body> {
     let (parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
@@ -710,7 +739,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: &'static str) -> Re
     };
     let user = &authn.user.id;
     let answer = if path == RUNNING_PATH {
-        serde_json::json!({ "running": running(user, &chat, turn.as_deref()) })
+        running(user, &chat, turn.as_deref())
     } else {
         stop_answer(stop(user, &chat, turn.as_deref()), STOP_SAVE_WAIT).await
     };
