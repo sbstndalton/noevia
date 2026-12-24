@@ -310,6 +310,8 @@ export const EN_GB_SHELL = {
   "rail.hers.notStopped.one": "Her answer was not stopped. 1 earlier task ended.",
   "rail.hers.notStopped.other": "Her answer was not stopped. {count} earlier tasks ended.",
   "rail.hers.onlyHers": "Her answer was stopped, the earlier tasks were not. Try again.",
+  "rail.hers.longWaits": "A long message still waits, and Novie reads it next. In the talk you can stop it too.",
+  "rail.hers.longGoes": "A long message also waits. If it stops, only its beginning is left, and the rest of the text is gone.",
   "shell.notLoaded": "This page couldn’t be loaded. Noevia tries again by itself.",
   "rail.hers.days": "Earlier days",
   "rail.hers.dayMessages.one": "1 message",

@@ -311,6 +311,8 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.one": "Haar antwoord is niet gestopt. 1 eerdere taak beëindigd.",
   "rail.hers.notStopped.other": "Haar antwoord is niet gestopt. {count} eerdere taken beëindigd.",
   "rail.hers.onlyHers": "Haar antwoord is gestopt, de eerdere taken niet. Probeer het opnieuw.",
+  "rail.hers.longWaits": "Een lang bericht wacht nog, en Novie leest het hierna. In het gesprek kun je ook dat stoppen.",
+  "rail.hers.longGoes": "Er wacht ook een lang bericht. Als het stopt, blijft alleen het begin over en is de rest van de tekst weg.",
   "shell.notLoaded": "Deze pagina kon niet worden geladen. Noevia probeert het vanzelf opnieuw.",
   "rail.hers.days": "Eerdere dagen",
   "rail.hers.dayMessages.one": "1 bericht",

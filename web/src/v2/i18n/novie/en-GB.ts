@@ -99,6 +99,8 @@ export const EN_GB_NOVIE = {
   "novie.waits.changeThis": "Change: {text}",
   "novie.waits.taken": "Taken back. She won’t read it.",
   "novie.waits.toBox": "Put it in the box",
+  "novie.waits.long": "This long message still waits. Novie reads it next.",
+  "novie.waits.stopAnyway": "Stop it anyway, the rest of the text is gone",
   "novie.send.now": "Tell Novie now",
   "novie.send.long": "This is too long to tell Novie now. She can read it when she is done.",
   "novie.told.step": "Novie reads this at the next step.",

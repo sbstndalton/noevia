@@ -311,6 +311,8 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.one": "Ihre Antwort wurde nicht gestoppt. 1 frühere Aufgabe beendet.",
   "rail.hers.notStopped.other": "Ihre Antwort wurde nicht gestoppt. {count} frühere Aufgaben beendet.",
   "rail.hers.onlyHers": "Ihre Antwort wurde gestoppt, die früheren Aufgaben nicht. Versuche es noch einmal.",
+  "rail.hers.longWaits": "Eine lange Nachricht wartet noch, und Novie liest sie als Nächstes. Im Gespräch kannst du auch sie stoppen.",
+  "rail.hers.longGoes": "Auch eine lange Nachricht wartet. Wird sie gestoppt, bleibt nur ihr Anfang, der Rest des Textes ist weg.",
   "shell.notLoaded": "Diese Seite konnte nicht geladen werden. Noevia versucht es von selbst noch einmal.",
   "rail.hers.days": "Frühere Tage",
   "rail.hers.dayMessages.one": "1 Nachricht",

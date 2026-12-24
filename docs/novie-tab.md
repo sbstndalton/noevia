@@ -105,8 +105,11 @@ says so while he writes, and it can wait as a message. One that something else h
 `steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
 
 When he writes on two devices, the other one's message can be before the next one of this page. The page asks once when
-his answer ends, so that Stop means the answer she is at. Stop from the menus also stops a waiting message of which only
-the beginning is known here; the beginning is in the box, and the page says that it is not the whole.
+his answer ends, so that Stop means the answer she is at.
+
+Nothing he typed is ever lost without him. Stop from the menus takes back what waits, whole. A message over 4 KB that was
+sent from another device, or before a reload, is there only with its beginning: it is not taken back, the page and the menu
+say that it still waits, and one button stops it all the same, with the end of the text gone.
 
 ## Her notes about her work
 
