@@ -84,7 +84,7 @@
      at AA over a white page (dark) or a black one (light), on every preset: tests/client/v2-glass.test.cjs. */
   --glass-base: color-mix(in oklab, var(--bg) 25%, color-mix(in oklab, #000000 71%, var(--text)));
   --glass-strength: 64%;
-  --glass-blur: 18px;
+  --glass-blur: 26px;
   /* Solid steps on the glass: a card, a field, the chosen row. Black needs bigger steps than paper to read as the same step. */
   --glass-card: color-mix(in oklab, var(--glass-base) 88%, var(--text));
   --glass-field: color-mix(in oklab, var(--glass-base) 85%, var(--text));
@@ -1184,7 +1184,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .row { display: flex; align-items: center; gap: var(--sp-2) }
 .logo { width: 22px; height: 22px; flex: none }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-subtle) }
-.dot.ok { background: var(--success) } .dot.warn { background: var(--warning) } .dot.err { background: var(--danger) } .dot.acc { background: var(--accent) }
+.dot.ok { background: var(--dot-ok) } .dot.warn { background: var(--dot-warn) } .dot.err { background: var(--dot-bad) } .dot.acc { background: var(--accent) }
 .icon-btn { display: inline-grid; place-items: center; width: var(--control-sm); height: var(--control-sm); border-radius: var(--radius-md); color: var(--text-muted); flex: none; transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease }
 .icon-btn.xs { width: var(--control-xs); height: var(--control-xs); border-radius: var(--radius-sm) }
 .icon-btn:active { transform: scale(.94) }
@@ -2199,7 +2199,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* A bottom sheet has no bottom edge. */
 /* Settings > Transparency. Off: solid. More: lets more of the page through; the quiet greys and the signal words step up with it, so every word stays at AA over the worst
    page there can be (tests/client/v2-glass.test.cjs measures it on every theme). */
-:root[data-transparency="more"] { --glass-blur: 8px; }
+:root[data-transparency="more"] { --glass-blur: 18px; }
 :root[data-transparency="more"]:not([data-custom]) { --glass-strength: 48%; }
 :root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --glass-strength: 62%; }
 :root[data-transparency="more"][data-own-glass] .nv-glass, :root[data-transparency="more"]:not([data-custom]) .nv-glass { --text-muted: var(--text); --text-subtle: var(--text); --danger: color-mix(in oklab, var(--danger-lift) 65%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 48%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 48%, var(--text)); }
@@ -2216,11 +2216,13 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    the choice moves nothing. With Transparency chosen each lets through what is behind it: the page behind the bars and the foot, the theme's light behind the menus.
    Nothing dims the page behind them as a sheet's shade does, so the strengths are higher; every word is AA over a white page (dark) or a black one (light):
    tests/client/v2-see-through.test.cjs. */
-:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 84%; --see-blur: 9px; }
-:root[data-transparency="more"] { --see-blur: 3px; }
-:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 74%; }
-:root[data-theme="light"]:not([data-custom]) { --see-strength: 78%; }
-:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 64%; }
+:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 75%; --see-box: 60%; --see-blur: 22px; --see-colour: 1.6;
+  /* A light that tells a state keeps its colour, also where the words around it are lifted. */
+  --dot-ok: var(--success); --dot-warn: var(--warning); --dot-bad: var(--danger); }
+:root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-colour: 2.2; }
+:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; }
+:root[data-theme="light"]:not([data-custom]) { --see-strength: 72%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 58%; }
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
 .slim-menu { --see: var(--menu-slim); }
@@ -2233,13 +2235,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
       --danger: var(--danger-lift); --warning: var(--warning-lift); --success: var(--success-lift);
       background-color: color-mix(in oklab, var(--see) var(--see-strength), transparent);
     }
-    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .side-scroll .side-label, .side-archive) { -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
+    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .side-scroll .side-label, .side-archive) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); }
+    & .composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
+    & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
     & .top .back-btn { color: var(--text); }
     & .top::after { background: none; }
   }
   :root[data-transparency="more"]:is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive) {
     --text-muted: var(--text); --text-subtle: var(--text);
-    --danger: color-mix(in oklab, var(--danger-lift) 40%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 36%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 30%, var(--text));
+    --danger: color-mix(in oklab, var(--danger-lift) 20%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 20%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 20%, var(--text));
   }
 }
 /* The theme's light behind the menus. A solid menu covers it. */
@@ -2260,6 +2264,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .run { position: relative; z-index: 0; display: flex; flex: 1; flex-direction: column; min-block-size: 0; isolation: isolate; }
 [data-shell] .top { z-index: var(--z-raise); }
 .phone-page > .tabbar { z-index: var(--z-raise); }
+/* The theme's light lies on the page under the bars, so there is something behind them on a short page too. Solid bars cover it, and it ends where they end. */
+.run::before { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none; background-repeat: no-repeat; background-position: 0 0, 0 100%; background-size: 100% var(--bar-top, 0px), 100% var(--bar-bottom, 0px);
+  background-image: linear-gradient(90deg, var(--accent), transparent 80%), linear-gradient(270deg, var(--accent), transparent 80%); }
 .top + .run { --bar-top: var(--topbar-h); margin-top: calc(-1 * var(--bar-top)); }
 [data-shell="desktop"] .top + .run { --bar-top: calc(var(--topbar-h) + var(--sp-4)); }
 @media (max-height: 30rem) { [data-shell="desktop"] .top + .run { --bar-top: var(--topbar-h); } }

@@ -13,8 +13,8 @@
 @media (hover: hover) and (pointer: fine) { .slim-item:not([aria-current]):hover { background: var(--hover); color: var(--text) } }
 .slim-badge { position: absolute; top: 6px; inset-inline-end: 8px; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: var(--radius-full); background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 1 }
 .slim-dot { position: absolute; top: 9px; inset-inline-end: 15px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-subtle); box-shadow: 0 0 0 2px var(--menu-slim) }
-.slim-dot[data-state="up"] { background: var(--success) }
-.slim-dot[data-state="down"] { background: var(--danger) }
+.slim-dot[data-state="up"] { background: var(--dot-ok) }
+.slim-dot[data-state="down"] { background: var(--dot-bad) }
 :root[data-density="compact"] .slim-item { min-height: 48px }
 
 /* The second menu is drawn beside the slim one and clipped there, so it comes out from under it. Closed it is out of sight, out of the tab order (inert) and still

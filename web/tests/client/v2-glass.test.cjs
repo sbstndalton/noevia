@@ -77,9 +77,9 @@ test('a phone lets more of the page through than a desktop', () => {
   assert.ok(pct(phone[1]) < pct(desktop[0]) && pct(phone[2]) < pct(desktop[1]));
 });
 
-test('what is behind is seen: a light blur, lighter with More, and no edge or rim of its own (owner, 2026-12-24)', () => {
+test('what is behind is seen: its colour and shape through a blur no word can be read through, and no edge or rim of its own (owner, 2026-12-24)', () => {
   const px = [...css.matchAll(/--glass-blur: (\d+)px/g)].map((m) => Number(m[1]));
-  assert.equal(px.length, 2, 'A little, and More'); assert.ok(px[0] <= 20 && px[1] < px[0], String(px));
+  assert.equal(px.length, 2, 'A little, and More'); assert.ok(px[0] <= 28 && px[1] < px[0] && px[1] >= 16, String(px));
   assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(1\.4\)/); assert.doesNotMatch(css, /--glass-(?:edge|rim)/);
 });
 

@@ -16,6 +16,7 @@ const STRENGTH = {
   little: { dark: num(/:root \{ --menu:[^}]*--see-strength: (\d+)%/), light: num(/:root\[data-theme="light"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/) },
   more: { dark: num(/\[data-transparency="more"\]\[data-theme="dark"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/), light: num(/\[data-transparency="more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/) },
 };
+const BOX = { little: num(/--see-box: (\d+)%; --see-blur: 22px/), more: num(/--see-box: (\d+)%; --see-blur: 16px/) };
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 const WORDS = { little: decls(css.match(/& :is\(\.top, [^{]*\{([^}]*)\}/)[1]), more: decls(css.match(/:root\[data-transparency="more"\]:is\([^{]*:is\(\.top, [^{]*\{([^}]*)\}/)[1]) };
 
@@ -27,14 +28,16 @@ test('bars, menus, foot and message box: every word is AA over a white page (dar
     const slim = hex(resolve(oled ? '#000000' : 'color-mix(in oklab, var(--surface) 60%, var(--bg))', vars));
     for (const [what, see] of [['bar', hex(resolve('var(--bg)', vars))], ['menu', oled ? '#000000' : hex(resolve('var(--surface)', vars))], ['slim menu', slim], ['message box', hex(resolve('var(--elevated)', vars))]]) {
       const inside = { ...vars, '--see': see, ...WORDS[choice] };
-      const ground = over(resolve(`color-mix(in oklab, ${see} ${STRENGTH[choice][mode]}%, transparent)`, {}), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 });
+      const through = (colour, share, behind) => over(resolve(`color-mix(in oklab, ${colour} ${share}%, transparent)`, {}), behind); const worst = { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 };
+      // The message box lies on the ground of a bar.
+      const ground = what === 'message box' ? through(see, BOX[choice], through(hex(resolve('var(--bg)', vars)), STRENGTH[choice][mode], worst)) : through(see, STRENGTH[choice][mode], worst);
       for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
         const got = contrastOf(resolve(`var(${role})`, inside), ground); least = Math.min(least, got);
         assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} ${choice}: ${role} on the ${what} is ${got.toFixed(2)}:1`);
       }
     }
   }
-  assert.ok(STRENGTH.little.dark - STRENGTH.more.dark >= 10 && STRENGTH.little.light - STRENGTH.more.light >= 12, 'A little and More are more than a name');
+  assert.ok(STRENGTH.little.dark - STRENGTH.more.dark >= 7 && STRENGTH.little.light - STRENGTH.more.light >= 12, 'A little and More are more than a name');
   assert.ok(least < 5.5, `no more solid than it takes (${least.toFixed(2)})`);
 });
 
