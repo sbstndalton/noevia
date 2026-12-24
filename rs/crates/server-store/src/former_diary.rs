@@ -96,6 +96,16 @@ fn address(base: &str) -> String {
     format!("{scheme}://{host}{path}")
 }
 
+/// The `scheme://host:port` of an address, host lowercased, no path or login. Two addresses with
+/// the same authority are the same endpoint; a different port or scheme is a different one — even
+/// where [`tree`]'s port-fuzzy host treats them as the same host (one NAS reached two ways).
+fn authority(base: &str) -> String {
+    let a = address(base);
+    let (scheme, rest) = a.split_once("://").map_or(("", a.as_str()), |(s, r)| (s, r));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    format!("{scheme}://{}", host.to_lowercase())
+}
+
 /// Where an address leads.
 struct Tree {
     host: String,
@@ -166,6 +176,10 @@ fn shut(now: &str, then: &str, folder: &str) -> Vec<String> {
     if address(now) == address(then) {
         return vec![named];
     }
+    // The drop-the-old-name shortcut below is safe only on a proven-identical endpoint: a mere
+    // port or scheme change (`tree` strips the port, so `same_host` can't see it) is a different
+    // server where the former folder may still live under its old name, and must be kept (#4584).
+    let same_endpoint = authority(now) == authority(then);
     let (now, then) = (tree(now), tree(then));
     let same_host = now.host == then.host;
     if now.known != then.known {
@@ -185,8 +199,9 @@ fn shut(now: &str, then: &str, folder: &str) -> Vec<String> {
     }
     if within(&place, &now.path) {
         let below = place.get(now.path.len()..).unwrap_or(&[]).join("/");
-        // Another server: the files may have been moved there either way.
-        return if same_host || below == named {
+        // Another server (or the same host on a different port/scheme): the files may still be
+        // there under the old name, so keep it. Drop it only on a proven-identical endpoint.
+        return if same_endpoint || below == named {
             vec![below]
         } else {
             vec![below, named]
@@ -268,6 +283,20 @@ mod tests {
                 "https://nas.example/a/b",
                 "Diary",
                 &["b/Diary"],
+            ),
+            // A port (or scheme) change is a different endpoint: the former folder is kept under
+            // its old name, not dropped by the port-fuzzy same-host shortcut (#4584 follow-up 1).
+            (
+                "https://nas.example:8443/a",
+                "https://nas.example/a/Notes",
+                "Diary",
+                &["Notes/Diary", "Diary"],
+            ),
+            (
+                "https://nas.example/a/Notes",
+                "https://nas.example:8443/a",
+                "Diary",
+                &[""],
             ),
             // The top of the storage, and names that are none.
             (NC, NC, "", &[""]),
