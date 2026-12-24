@@ -68,7 +68,7 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again);
     const page = (): Page => {
       const all = main.getBoundingClientRect(), k = known.current;
-      const bar = main.querySelector('.top')?.getBoundingClientRect(), home = k.room && ROOMS[k.room], box = home?.box ? main.querySelector(home.box) : null, words = home ? [...main.querySelectorAll(home.words)] : [];
+      const home = k.room && ROOMS[k.room], bar = main.querySelector(home?.bar ?? '.top')?.getBoundingClientRect(), box = home?.box ? main.querySelector(home.box) : null, words = home ? [...main.querySelectorAll(home.words)] : [];
       const next = [main, box, ...words].filter((e): e is Element => !!e);
       if (next.length !== watched.length || next.some((e, i) => e !== watched[i])) { sizes?.disconnect(); for (const e of next) sizes?.observe(e); watched = next; }
       // The box grows with a long draft; the planet stays where it was.

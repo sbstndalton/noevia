@@ -3,7 +3,7 @@
 import type { Colors } from './dust-colors';
 import { STEPS, TINTS } from './dust-colors';
 import { claimed, clamp, grains, GRAINS, mix, type Page } from './dust-world';
-import type { Numbers, Shape } from './shape';
+import type { Glow, Numbers, Shape } from './shape';
 
 const EVERY_MS = 30; // so every second frame of a 60 Hz screen, every fourth of a 120 Hz one
 const THERE = 2.95; // seconds until the last grain has arrived (dust-world.ts: delay + time)
@@ -47,6 +47,8 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   let seconds = 0;
   let ways: Way[] = [];
   const calm = way(1, 7);
+  const haze = way(0, 2.5); // how much of a shape's light there is: it comes and goes with the shape
+  let light: Glow | null = null;
   let words: { page: Page; at: (x: number, y: number) => number } | null = null;
   const spot = new Float32Array(FIELDS);
   let here = new Float32Array(0); // where every grain is now, before anything is dimmed
@@ -54,11 +56,11 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
   const xs = new Float32Array(GRAINS), ys = new Float32Array(GRAINS), sizes = new Float32Array(GRAINS), order = new Uint16Array(GRAINS), bucket = new Uint16Array(GRAINS);
   const starts = new Uint16Array(STEPS * TINTS + 1);
 
-  const settle = () => { ways.forEach(arrive); arrive(calm); travel = THERE; };
+  const settle = () => { ways.forEach(arrive); arrive(calm); arrive(haze); travel = THERE; };
   const restless = () => !!input?.shape?.restless?.(input.facts);
-  const moving = () => !!input && (travel < THERE || !ways.every(arrived) || !arrived(calm) || restless());
+  const moving = () => !!input && (travel < THERE || !ways.every(arrived) || !arrived(calm) || !arrived(haze) || restless());
   const step = (dt: number) => {
-    for (const w of [...ways, calm]) { walk(w, dt); if (arrived(w)) arrive(w); }
+    for (const w of [...ways, calm, haze]) { walk(w, dt); if (arrived(w)) arrive(w); }
     travel = Math.min(THERE, travel + (input!.shape ? dt : dt * LEAVING));
     if (restless()) seconds += dt;
   };
@@ -78,15 +80,34 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
     if (light <= 0) { spot[3] = from[o + 3]!; spot[4] = from[o + 4]!; } else if (there > 0) { spot[3] = mix(from[o + 3]!, spot[3]!, e); spot[4] = mix(from[o + 4]!, spot[4]!, e); }
   };
 
+  /** One gradient above the edge of the ball it stands behind, and nowhere over the page's bar. */
+  const shine = (g: Glow, color: string, much: number, page: Page) => {
+    pen.save();
+    pen.beginPath();
+    pen.rect(0, page.top, page.width, page.height);
+    pen.arc(g.behind.x, g.behind.y, g.behind.r, 0, Math.PI * 2);
+    pen.clip('evenodd');
+    pen.translate(g.x, g.y);
+    pen.scale(g.wide / g.high, 1);
+    const soft = pen.createRadialGradient(0, 0, 0, 0, 0, g.high);
+    // Falls off quickly near its middle and slowly at the end, so no edge can be seen.
+    for (const [at, share] of [[0, 1], [0.18, 0.72], [0.4, 0.36], [0.7, 0.09], [1, 0]] as const) soft.addColorStop(at, `${color}${Math.round(255 * much * share).toString(16).padStart(2, '0')}`);
+    pen.fillStyle = soft;
+    pen.fillRect(-g.high, -g.high, g.high * 2, g.high * 2);
+    pen.restore();
+  };
+
   const draw = () => {
     const { page, colors, shape, facts } = input!, ratio = Math.min(2, window.devicePixelRatio || 1);
     const [w, h] = [Math.round(page.width * ratio), Math.round(page.height * ratio)];
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     pen.setTransform(ratio, 0, 0, ratio, 0, 0);
     pen.clearRect(0, 0, page.width, page.height);
-    const any = !!shape || travel < THERE;
+    const any = !!shape || travel < THERE || haze.now > 0;
     if (any !== on) { on = any; shown(on); }
     if (!on) { here.fill(0); return; }
+    light = shape?.glow?.(page, ways.map((x) => x.now)) ?? light;
+    if (light && colors.glow && haze.now * light.strength > 0.01) shine(light, colors.glow.color, colors.glow.most * haze.now * light.strength * calm.now, page);
     if (!here.length) { here = new Float32Array(GRAINS * FIELDS); from = new Float32Array(GRAINS * FIELDS); }
     if (words?.page !== page) words = { page, at: claimed(page) };
     const place = shape?.scene(page, ways.map((x) => x.now), facts, seconds, colors.day), count = shape?.count ?? 0;
@@ -152,7 +173,9 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
       }
       input = next;
       ways.forEach((x, i) => { x.goal = goals[i]!; });
+      for (const i of next.shape?.atOnce?.(ways.map((x) => x.now)) ?? []) arrive(ways[i]!);
       calm.goal = next.waiting ? 0.2 : 1;
+      haze.goal = next.shape?.glow ? 1 : 0;
       if (begin) settle();
       if (!next.shape && !on) { settle(); return; }
       if (document.visibilityState === 'hidden') { settle(); return; }

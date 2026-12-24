@@ -7,7 +7,10 @@ import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
+import { useHer } from '../data/novie-mood';
 import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
+import { tellDust } from '../dust/dust-facts';
+import { MOODS } from '../dust/shapes/novie';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -40,6 +43,9 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.live && !state.live.asleepUntil ? t('novie.answering')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : state.mood === 'asleep' ? t('novie.asleep') : t('novie.here');
+  // The light behind her page: only how she is, as her door said it and while that is not too old.
+  const her = useHer(), mood = MOODS.indexOf(her.mood === null ? 'unknown' : her.mood === 'asleep' ? 'asleep' : her.working ? 'answering' : 'awake'), waits = state.card ? 1 : 0;
+  useLayoutEffect(() => { tellDust('novie', { mood, waiting: waits }); }, [mood, waits, at]);
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (

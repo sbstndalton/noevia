@@ -4,6 +4,8 @@ import type { Page } from './dust-world';
 
 /** Writes where grain `i` lies: x, y (points on the page), light (0 to 1, 0 is not there), size (points), tint (0 to 1, how much of the theme's colour). */
 export type Place = (i: number, out: Float32Array) => void;
+/** A soft light under the grains, one gradient: its middle, how far it reaches to the sides and up, how strong it is (0 to 1), and the ball it stands behind. */
+export interface Glow { x: number; y: number; wide: number; high: number; strength: number; behind: { x: number; y: number; r: number } }
 /** The numbers a page tells; nothing else fits in here. */
 export type Numbers = Readonly<Record<string, number>>;
 
@@ -13,8 +15,12 @@ export interface Shape<F extends Numbers = Numbers> {
   /** What moves softly when the numbers change, each about 0 to 1, and how hard each is pulled (4 divided by the seconds it should take). Always as many as `pulls`. */
   readonly pulls: readonly number[];
   goals(facts: F): readonly number[];
+  /** Which of the goals are taken without a way, because nobody can see them now. */
+  atOnce?(now: readonly number[]): readonly number[];
   /** Whether it moves by itself, without a number changing. Asked again after each change; only for something that really goes on. */
   restless?(facts: F): boolean;
   /** One picture: `now` is where the `goals` are at this moment, `seconds` runs only while it is restless. */
   scene(page: Page, now: readonly number[], facts: F, seconds: number, day: boolean): Place;
+  /** Only drawn at night: by day there is no light to show. */
+  glow?(page: Page, now: readonly number[]): Glow;
 }

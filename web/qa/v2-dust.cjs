@@ -4,6 +4,7 @@
 // - what a picture costs with the processor slowed down four times, and how much memory the canvas takes
 // - true black where nothing is drawn; under words every pixel leaves the quietest text at 4.5:1 or more, in every theme, by night and by day
 // - the Diary: tonight's moon, still, and never a line of it looked at; from Chat to there the same grains travel
+// - Novie: a light only when her door says how she is; it moves only while she answers
 // - after midnight a window, after ten quiet minutes a moon on the writing box, and only then
 // - never in the way of a finger; steps back while something waits; goes and comes with the page; still with "reduce motion" and with the switch off
 //   npm run build && QA_SHOTS=<dir> node qa/v2-dust.cjs
@@ -20,10 +21,10 @@ const PRESETS = ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 
 let passed = 0, failed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 
-async function stub() {
+async function stub(more = {}) {
   const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
-  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, ...more }, stdio: 'ignore' });
+  const base = `http://localhost:${port}`; // a passkey needs a name
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
   throw new Error('stub server did not start');
 }
@@ -48,7 +49,7 @@ const LOOK = () => {
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   // Every line of text there is, found another way than the page does it. What stands in a bubble has the bubble behind it.
   const marks = new Uint8Array(c.width * c.height), range = document.createRange();
-  for (const root of document.querySelectorAll('.thread, .dock, .chat-home .suggest, .chat-home .greet, .journal-column')) {
+  for (const root of document.querySelectorAll('.thread, .dock, .chat-home .suggest, .chat-home .greet, .journal-column, .nt-col, .nt-middle, .nt-stop, .nt-box')) {
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
       const n = walk.currentNode;
@@ -239,6 +240,62 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
     } finally { on.child.kill(); }
   };
 
+  const novie = async (size, scheme) => {
+    const on = await stub({ AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_NOVIE_TAB: '1' }), at = `novie/${size.name}/${scheme}`;
+    const door = async (set) => (await fetch(`${on.base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set }) })).json();
+    try {
+      const { ctx, page, wrong, to } = await open(on, size, scheme);
+      // The page asks by itself only with the focus; here the button is pressed.
+      await page.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+      const shot = (name) => page.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-${name}.png`) });
+      // How much colour there is above the edge: her light is the only thing on this page's canvas that has any.
+      const rose = () => page.evaluate(() => { const c = document.querySelector('canvas.dust'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0, x = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 40 && Math.abs(d[i] - d[i + 1]) > 40) { n += 1; x += (i / 4) % c.width; } return { n, x: n ? x / n / c.width : 0 }; });
+      await page.goto(`${on.base}/ui-v2.html#/agents`);
+      await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20_000 });
+      check(await settled(page), `${at}: locked, it settles`);
+      await shot('10-locked');
+      check((await rose()).n < 20, `${at}: locked: the grey edge, no light`, await rose());
+      const { key } = await door();
+      const cdp = await ctx.newCDPSession(page);
+      await cdp.send('WebAuthn.enable');
+      const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+      await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+      await page.locator('[data-novie-unlock]').click();
+      await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15_000 });
+      await page.waitForTimeout(1500);
+      check(await settled(page), `${at}: awake, it is still`);
+      await shot('11-awake');
+      const awake = await rose(), l = await page.evaluate(LOOK);
+      check(awake.n > 300, `${at}: awake: her light`, awake);
+      check(l.worst >= 4.5, `${at}: words there read at 4.5:1 or more`, l);
+      const n = await page.evaluate(() => window.qa.pictures);
+      await page.locator('[data-novie-box]').fill('Good morning');
+      if (size.phone) await page.locator('[data-novie-send]').tap(); else await page.locator('[data-novie-box]').press('Enter');
+      await page.locator('[data-novie-live]').waitFor({ timeout: 8000 }).catch(() => {});
+      await page.waitForTimeout(500);
+      await shot('12-answering');
+      await page.waitForFunction(() => !document.querySelector('[data-novie-live]'), null, { timeout: 30_000 });
+      check(await page.evaluate(() => window.qa.pictures) > n + 5, `${at}: it moves while she answers`);
+      check(await settled(page), `${at}: and stops when she has`);
+      await door({ novie: 'asleep', wakes: Date.now() + 3_600_000 });
+      await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
+      await page.reload();
+      await page.locator('[data-novie-tab]').waitFor({ timeout: 20_000 });
+      if (await page.locator('[data-novie-tab="locked"]').count()) await page.locator('[data-novie-unlock]').click();
+      await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15_000 });
+      await page.waitForTimeout(1500);
+      await settled(page);
+      await shot('13-asleep');
+      const asleep = await rose();
+      check(asleep.n < awake.n / 2, `${at}: asleep: a trace at most`, { asleep, awake });
+      await to('#/chat');
+      await page.waitForTimeout(500);
+      check(await settled(page) && (await page.evaluate(LOOK)).free > 0.3, `${at}: and on to the planet of Chat`);
+      check(wrong.length === 0, `${at}: no errors`, wrong);
+      await ctx.close();
+    } finally { on.child.kill(); }
+  };
+
   const rest = async (size) => {
     const on = await stub();
     try {
@@ -305,7 +362,7 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
     } finally { on.child.kill(); }
   };
   try {
-    const all = await Promise.allSettled([pictures(phone, 'dark'), pictures(phone, 'light'), pictures(computer, 'dark'), pictures(computer, 'light'), rest(phone), rest(computer), still(), diary(phone, 'dark'), diary(phone, 'light'), diary(computer, 'dark'), diary(computer, 'light'), surprises(phone), surprises(computer)]);
+    const all = await Promise.allSettled([pictures(phone, 'dark'), pictures(phone, 'light'), pictures(computer, 'dark'), pictures(computer, 'light'), rest(phone), rest(computer), still(), diary(phone, 'dark'), diary(phone, 'light'), diary(computer, 'dark'), diary(computer, 'light'), surprises(phone), surprises(computer), novie(phone, 'dark'), novie(phone, 'light'), novie(computer, 'dark'), novie(computer, 'light')]);
     // Alone, so nothing else takes the processor.
     for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]));
     for (const r of all) if (r.status === 'rejected') check(false, `stopped: ${String(r.reason).slice(0, 400)}`);
