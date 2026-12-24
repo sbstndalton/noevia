@@ -109,9 +109,9 @@
 .suggest button { transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
 .suggest button:active { transform: scale(.985) }
 @media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } .suggest button:hover .i { color: var(--accent) } }
-/* A new chat: the mark's inner stone comes on once, like a machine waking. One short play; nothing loops. */
+/* A new chat: the logo comes on once, like a machine waking. One short play; nothing loops. */
 @media (prefers-reduced-motion: no-preference) {
-  .chat-home .greet[data-wake] .logo circle { transform-box: fill-box; transform-origin: center; animation: mark-wake var(--dur-md) var(--ease-emphasized) backwards }
+  .chat-home .greet[data-wake] .logo { animation: mark-wake var(--dur-md) var(--ease-emphasized) backwards }
   @keyframes mark-wake { from { opacity: 0; transform: scale(0.88) } to { opacity: 1; transform: scale(1) } }
 }
 .thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); width: 100%; min-width: 0; margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6) }
@@ -197,7 +197,11 @@
 
 /* Diary head (prototype .diary-head) */
 .diary-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3) var(--sp-4) }
-.diary-head-t { flex: 1 1 240px; min-width: 0 }
+.diary-head-t { position: relative; flex: 1 1 240px; min-width: 0 }
+/* The moon stands here and nowhere else in the Diary: behind a day it would seem to mark it. The two lines beside it never reach it. */
+.diary-sky { --sky: 64px; position: absolute; inset: -2px 0 auto auto; width: var(--sky); height: var(--sky); pointer-events: none }
+.diary-head-t > .diary-sky ~ :is(span, h1) { width: fit-content; max-width: calc(100% - 76px) }
+@media (min-width: 768px) { .diary-sky { --sky: 72px } .diary-head-t > .diary-sky ~ :is(span, h1) { max-width: calc(100% - 88px) } }
 .diary-priv-line { margin-top: var(--sp-2); font-size: var(--fs-row); color: var(--text-muted); line-height: 1.5; max-width: 66ch }
 
 /* Diary composer card (prototype .dcomp) */

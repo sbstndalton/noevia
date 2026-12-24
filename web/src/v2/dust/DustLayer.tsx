@@ -80,6 +80,7 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
       const at = box?.getBoundingClientRect(), top = at ? at.top - all.top : all.height;
       // While the page is still being put together there is no box, and its place isn't remembered.
       if (at) { foot = now === size ? Math.max(foot, top) : top; size = now; }
+      const own = home?.place ? main.querySelector(home.place)?.getBoundingClientRect() : undefined;
       const lines: Box[] = [];
       const add = (r: DOMRect) => { if (r.width > 1 && r.height > 1 && r.bottom > all.top && r.top < all.bottom) lines.push([Math.round(r.left - all.left), Math.round(r.top - all.top), Math.round(r.right - all.left), Math.round(r.bottom - all.top)]); };
       // Of a long chat only the messages in sight, from the newest up.
@@ -92,7 +93,7 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
       const whole = (v: number) => Math.round(Math.min(all.height, Math.max(0, v)));
       return {
         width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.bottom - all.top : 0), foot: whole(at ? foot : top), floor: whole(at ? at.bottom - all.top : all.height),
-        words: lines, ...(at && { box: { left: Math.round(at.left - all.left), right: Math.round(at.right - all.left), top: Math.round(top) } }),
+        words: lines, ...(own?.width && { place: [Math.round(own.left - all.left), Math.round(own.top - all.top), Math.round(own.right - all.left), Math.round(own.bottom - all.top)] as const }), ...(at && { box: { left: Math.round(at.left - all.left), right: Math.round(at.right - all.left), top: Math.round(top) } }),
       };
     };
     /** Looks at everything once; returns when something will change by itself. */
