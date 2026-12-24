@@ -411,8 +411,13 @@ test("Novie's page: a light only when her door has said how she is, where she is
   be('unknown'); look(300);
   assert.equal(strong(), 0, 'nobody knows: no light');
   assert.ok(e.seen.dots.length > 300 && e.seen.dots.every((x) => { const [r, g] = [1, 3].map((i) => parseInt(x.paint.slice(i, i + 2), 16)); return r - g < 12; }), 'only the grey edge');
-  be('awake', 6); look(12_000);
+  be('awake', 6);
+  // It rises where she is: as soon as anything of it can be seen it stands there.
+  let at = null;
+  for (let i = 0; i < 60 && at === null; i += 1) { look(100); if (strong() > 0) at = e.seen.sun; }
+  look(12_000);
   const early = e.seen.sun;
+  assert.ok(Math.abs(at - early) < 1, `it rose at ${at} and stands at ${early}`);
   assert.ok(strong() > 50 && early < 120, `in the morning at the left: ${strong()} at ${early}`);
   assert.equal(look(30_000), 0, 'and still');
   be('awake', 26); look(12_000);
