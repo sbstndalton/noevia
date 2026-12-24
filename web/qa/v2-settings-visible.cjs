@@ -70,6 +70,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
       if (PARTS.includes('controls') && engine === 'chromium') for (const phone of { phone: [true], computer: [false] }[process.env.QA_SIZE] ?? [true, false]) {
         const size = phone ? 'phone' : 'computer'; const VIEWS = [['new chat', '#/chat'], ['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['settings', '#/settings/about']];
         const views = async (p) => { const out = {}; for (const [n, h] of VIEWS) { await stand(p, h, false); out[n] = await p.screenshot(); if (phone && n !== 'settings' && n !== 'new chat') { await p.locator('main [data-menu-button]').first().tap(); await p.waitForTimeout(400); out[`${n} menu`] = await p.screenshot(); } } return out; };
+        const seg = (label) => `[role="radiogroup"][aria-label="${label}"] [role="radio"]`; const PAPER = { id: 'qa-paper', name: 'Paper', version: '1.0.0', enabled: true, theme: { bg: '#faf8f4', surface: '#f0ece3', text: '#1f1d1a', accent: '#8c2d4a' } };
         const appearance = '#/settings/appearance'; const open = (g) => `[data-ap="${g}"]`; const modes = ['dark', 'light'];
         /** [what, page, group to open, what to press, start values, modes it is tried in] */
         const LIST = [
@@ -85,6 +86,15 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           ...['simple', 'pro'].map((k) => [`Layout: ${k}`, '#/settings/layout', null, `[data-layout-preset="${k}"]`, {}, ['dark']]), ['Layout: standard', '#/settings/layout', null, '[data-layout-preset="standard"]', { layout: { density: 'compact', preset: 'pro', suggestions: 'hide' } }, ['dark']],
           ['Layout: move a section', '#/settings/layout', null, '[data-rail-move$=":down"] >> nth=0', {}, ['dark']], ...[0, 1].map((i) => [`Layout: hide section ${i + 1}`, '#/settings/layout', null, `li[draggable] [role="switch"] >> nth=${i}`, {}, ['dark']]),
           ['Layout: Sessions in the Agents menu', '#/settings/layout', null, '[data-agent-rail-settings] [role="radio"] >> nth=1', {}, ['dark']],
+          ['Layout: suggestions', '#/settings/layout', null, `${seg('Home suggestion prompts')} >> nth=1`, {}, ['dark']], ['Layout: density', '#/settings/layout', null, `${seg('Interface density')} >> nth=1`, {}, ['dark']],
+          ...[1, 2].map((i) => [`Layout: inspector ${i}`, '#/settings/layout', null, `${seg('Right inspector default')} >> nth=${i}`, i === 1 ? { inspectorOpen: false } : {}, ['dark']]),
+          [phone ? 'Layout: Desktop layout' : 'Layout: Phone layout', '#/settings/layout', null, `${seg('Screen layout')} >> nth=${phone ? 2 : 1}`, {}, ['dark']],
+          ['Layout: reset', '#/settings/layout', null, '[data-layout-reset]', { layout: { density: 'compact', suggestions: 'hide' } }, ['dark']],
+          ['Layout: save, change, apply', '#/settings/layout', null, [{ fill: '[data-layout-save-input]', hex: 'Mine' }, '[data-layout-save-btn]', '[data-layout-preset="standard"]', '[data-layout-apply] >> nth=0', '[data-layout-undo]'], { layout: { density: 'compact', suggestions: 'hide' } }, ['dark']],
+          ['Layout: import', '#/settings/layout', null, [{ fill: '[data-layout-import-input]', hex: JSON.stringify({ density: 'compact', suggestions: 'hide' }) }, '[data-layout-import-btn]'], {}, ['dark']],
+          ...['oled-ink', 'paper-editorial', 'compact-technical', 'forest-calm'].map((m) => [`Mods: ${m}`, '#/settings/mods', null, [`[data-mods-choice="${m}"]`, '[data-mods-apply]'], {}, ['dark']]),
+          ...[['switch off', '[data-mods-toggle]'], ['remove', '[data-mods-remove]']].map(([n, s]) => [`Mods: ${n}`, '#/settings/mods', null, s, { mods: [PAPER] }, ['dark']]), ['Mods: use its colors', '#/settings/mods', null, '[data-mods-colors-on]', { mods: [{ ...PAPER, colorsOff: true }] }, ['dark']],
+          ['Mods: import', '#/settings/mods', null, [{ fill: '[data-mods-import-input]', hex: JSON.stringify({ name: 'Paper', version: '1.0.0', theme: PAPER.theme }) }, '[data-mods-import-btn]'], {}, ['dark']],
         ];
         const base = {};
         for (const [what, hash, group, press, store, tried, scheme] of LIST) for (const mode of tried) {
@@ -94,7 +104,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           try {
             await p.goto(`${BASE}/ui-v2.html${hash}`); await p.waitForTimeout(900);
             if (group) { const head = p.locator(`${open(group)} h3 button`); await head.waitFor({ timeout: 15000 }); if ((await head.getAttribute('aria-expanded')) !== 'true') { await head.click(); await p.waitForTimeout(200); } }
-            const live = await p.screenshot(); if (typeof press === 'string') await p.locator(press).first().click({ timeout: 8000 }); else await p.locator(press.fill).first().fill(press.hex);
+            const live = await p.screenshot(); for (const step of [press].flat()) { if (typeof step === 'string') await p.locator(step).first().click({ timeout: 8000 }); else await p.locator(step.fill).first().fill(step.hex); await p.waitForTimeout(150); }
             await p.waitForTimeout(400); const seen = await differs(live, await p.screenshot()); const after = await views(p); const where = [];
             for (const [n, pic] of Object.entries(after)) { const d = await differs(base[key][n], pic); if (d >= 0.1) where.push(`${n} ${d}%`); }
             check(where.length > 0, `CONTROL ${at}: ${where.join(', ') || 'no page changes'}; on its own page ${seen}%`);
