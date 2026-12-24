@@ -1311,8 +1311,14 @@ async fn switched_off_a_running_answer_says_running_and_nothing_more() {
     let f = spawn_front(true, &CARD_SWITCHES).await;
     let chat = "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9711";
     slow_turn(&f, chat).await;
+    // Well into the answer: there would be something to say.
+    until(&f, chat, "at the model", |v| {
+        v["running"] == true && !f.engine.chat_requests.lock().unwrap().is_empty()
+    })
+    .await;
     f.engine.pieces.add_permits(1);
-    let v = until(&f, chat, "running", |v| v["running"] == true).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let v = running(&f, chat, (&f.jar, &f.csrf)).await;
     assert_eq!(v, serde_json::json!({"running": true}));
     f.engine.pieces.add_permits(2);
     until(&f, chat, "over", |v| v["running"] == false).await;
