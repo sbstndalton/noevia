@@ -429,7 +429,11 @@ test('one timer, for ten quiet minutes: then the moon sits on the box; with the 
 }));
 
 test('the Diary: the moon stands there, no timer, and not one line of it is looked at', () => withDom(server, {}, async (d) => {
+  const inside = new Set(), { observe, disconnect } = d.w.MutationObserver.prototype;
+  d.w.MutationObserver.prototype.observe = function on(e, how) { if (how.subtree) inside.add(this); return observe.call(this, e, how); };
+  d.w.MutationObserver.prototype.disconnect = function off() { inside.delete(this); return disconnect.call(this); };
   const p = await layered(d, 'diary');
+  assert.equal(inside.size, 0, 'nor is it noticed when something in it changes');
   assert.ok(p.dots.length > 300 && p.dots.every((x) => x.x >= 313 && x.x <= 377 && x.y >= 84 && x.y <= 148), `all of it in its own place: ${p.dots.length}`);
   assert.deepEqual([p.ranges, p.timers.size], [0, 0]);
   const n = p.pictures;
