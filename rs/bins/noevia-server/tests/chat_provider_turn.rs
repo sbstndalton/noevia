@@ -889,7 +889,7 @@ async fn provider_row_turns_stay_in_node_with_the_switch_off_and_run_here_with_i
     assert_eq!(said.get("stopped"), &JValue::Bool(true), "{sse}");
     assert_eq!(said.get("save").as_str(), Some("saved"), "{sse}");
     let kept = server_projects::transcript::read(&f.data, &f.user, chat_id).unwrap();
-    let kept = js::stringify(&JValue::Arr(kept.history));
+    let kept = js::stringify(&kept.history);
     assert!(kept.contains("Let me clear that up."), "{kept}");
     assert!(kept.contains(r#""stopped":true"#), "{kept}");
     tokio::time::sleep(Duration::from_millis(500)).await;
