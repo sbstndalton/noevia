@@ -623,6 +623,10 @@ impl FrontPipeline {
             client,
             local_auth,
             gate: app.as_ref().and_then(|a| a.config.maint.gate.clone()),
+            person: resolved
+                .facts
+                .as_ref()
+                .is_some_and(|f| f.get(BY_PERSON).as_bool() == Some(true)),
         });
         let roles = EngineRoles {
             engine: Arc::new(engine),
@@ -713,7 +717,15 @@ pub struct FrontRoles {
     local_auth: Option<(String, LocalAuthKey)>,
     /// The front's inference gate. A model call to its origin waits for its turn (noevia#4659).
     gate: Option<Arc<crate::model_maint::gate::Gate>>,
+    /// A person started the task: its calls to the gate wait in the person's lane.
+    person: bool,
 }
+
+/// The start's own fact for [`FrontRoles::person`]: set by `resolve` from [`started_by_person`], never read
+/// from the request or from core.
+const BY_PERSON: &str = "startedByPerson";
+/// How often a waiting call asks the gate whether it still waits.
+const PLACE_LOOK: Duration = Duration::from_secs(1);
 
 /// Whether server-side `local_auth` permits attaching the local router Bearer key to `(method, url)`.
 /// Both `base` and `url` are parsed strictly with `url::Url::parse` (rejecting userinfo, query,
@@ -789,6 +801,36 @@ impl role_engine::Body for FrontBody {
     }
 }
 
+/// `work`, and while the gate says that the request with `ticket` stands in its queue, `cancel` is told so. A
+/// gate that does not say leaves it untold: the call's deadlines then run as ever.
+async fn in_line<T>(
+    gate: Option<&crate::model_maint::gate::Gate>,
+    ticket: Option<&str>,
+    cancel: &role_engine::Cancel,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    let (Some(gate), Some(ticket)) = (gate, ticket) else {
+        return work.await;
+    };
+    let watch = async {
+        let mut waiting = None;
+        loop {
+            tokio::time::sleep(PLACE_LOOK).await;
+            let place = gate.queue_ticket(ticket).await;
+            if place.is_some_and(|p| crate::inference_queue::waits(&p)) {
+                waiting.get_or_insert_with(|| cancel.waiting());
+            } else {
+                waiting = None;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        out = work => out,
+        never = watch => never,
+    }
+}
+
 impl role_engine::Deps for FrontRoles {
     type Body = FrontBody;
 
@@ -827,6 +869,18 @@ impl role_engine::Deps for FrontRoles {
                     }
                 }
             }
+            let mut ticket = None;
+            if self.person {
+                // The relay's rule and function: a new ticket each time, the gate's own origin only.
+                for (name, value) in
+                    crate::chat_classify_native::local_gate_user_headers(gate, &req.url)
+                {
+                    if name == crate::inference_queue::TICKET_HEADER {
+                        ticket = value.to_str().ok().map(str::to_string);
+                    }
+                    b = b.header(name, value);
+                }
+            }
             if let Some(body) = &req.body {
                 b = b.body(body.clone());
             }
@@ -834,7 +888,7 @@ impl role_engine::Deps for FrontRoles {
                 b = b.timeout(Duration::from_millis(ms));
             }
             let sent = tokio::select! {
-                r = b.send() => r.map_err(transport)?,
+                r = in_line(gate, ticket.as_deref(), &cancel, b.send()) => r.map_err(transport)?,
                 () = cancel.cancelled() => return Err(transport("aborted")),
             };
             let busy = gate.and_then(|_| crate::code_relay::not_now(&sent));
@@ -1079,6 +1133,9 @@ async fn resolve(
     } else {
         None
     };
+    if let JValue::Obj(items) = &mut facts {
+        wtf16::set(items, BY_PERSON, JValue::Bool(person));
+    }
     // The front's own answer, used for a start that goes on (code_facts.rs marker).
     native.store(true, std::sync::atomic::Ordering::Relaxed);
     let e = facts.get("engine");
