@@ -311,5 +311,6 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.one": "A resposta dela não foi parada. 1 tarefa anterior encerrada.",
   "rail.hers.notStopped.other": "A resposta dela não foi parada. {count} tarefas anteriores encerradas.",
   "rail.hers.onlyHers": "A resposta dela foi parada, as tarefas anteriores não. Tente de novo.",
+  "rail.hers.longWaits": "Uma mensagem longa ainda está esperando, e a Novie lê em seguida. Na conversa você também pode pará-la.",
   "shell.notLoaded": "Não foi possível carregar esta página. O Noevia tenta de novo sozinho.",
 };

@@ -97,6 +97,8 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.waits.changeThis": "Endre: {text}",
   "novie.waits.taken": "Tatt tilbake. Hun leser det ikke.",
   "novie.waits.toBox": "Legg det i feltet",
+  "novie.waits.long": "Denne lange meldingen venter fortsatt. Novie leser den som neste.",
+  "novie.waits.stopAnyway": "Stopp den likevel, resten av teksten er da borte",
   "novie.send.now": "Si det til Novie nå",
   "novie.send.long": "Dette er for langt til å si til Novie nå. Hun kan lese det når hun er ferdig.",
   "novie.told.step": "Novie leser dette ved neste steg.",

@@ -311,5 +311,6 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.one": "Svaret hennes ble ikke stoppet. 1 tidligere oppgave avsluttet.",
   "rail.hers.notStopped.other": "Svaret hennes ble ikke stoppet. {count} tidligere oppgaver avsluttet.",
   "rail.hers.onlyHers": "Svaret hennes ble stoppet, men ikke de tidligere oppgavene. Prøv igjen.",
+  "rail.hers.longWaits": "En lang melding venter fortsatt, og Novie leser den som neste. I samtalen kan du stoppe den også.",
   "shell.notLoaded": "Denne siden kunne ikke lastes. Noevia prøver igjen av seg selv.",
 };

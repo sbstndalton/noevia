@@ -311,5 +311,6 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.one": "Hennes svar stoppades inte. 1 tidigare uppgift avslutad.",
   "rail.hers.notStopped.other": "Hennes svar stoppades inte. {count} tidigare uppgifter avslutade.",
   "rail.hers.onlyHers": "Hennes svar stoppades, men inte de tidigare uppgifterna. Försök igen.",
+  "rail.hers.longWaits": "Ett långt meddelande väntar fortfarande, och Novie läser det härnäst. I samtalet kan du stoppa det också.",
   "shell.notLoaded": "Sidan kunde inte läsas in. Noevia försöker igen av sig själv.",
 };

@@ -14,7 +14,8 @@ export interface Her {
   /** ... but she sleeps, over the answer or before it. */
   asleepOver: boolean;
   /** Stops what she is doing, and says whether that worked. */
-  stop: (() => Promise<boolean>) | null;
+  /** 'waits': stopped, but a long message still waits, and only he can decide to lose its end. */
+  stop: (() => Promise<boolean | 'waits'>) | null;
 }
 /** Older than this, nobody knows any more how she is: the page asks every two minutes. */
 const STALE_MS = 180_000;
