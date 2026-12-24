@@ -14,6 +14,8 @@ export interface Page {
   words: readonly Box[];
   /** The writing box as it stands at this moment; `foot` keeps its place while a long draft lets it grow. */
   box?: { readonly left: number; readonly right: number; readonly top: number };
+  /** An empty place the page keeps for the picture. */
+  place?: Box;
 }
 export type Box = readonly [left: number, top: number, right: number, bottom: number];
 

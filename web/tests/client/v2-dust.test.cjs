@@ -334,7 +334,7 @@ async function layered(d, room, more = {}) {
   const seen = { pictures: 0, dots: [], ranges: 0, timers: new Map() };
   d.w.HTMLCanvasElement.prototype.getContext = () => ({ setTransform() {}, clearRect() { seen.pictures += 1; seen.dots = []; }, fillRect(x, y, z) { seen.dots.push({ x, y, z, paint: this.fillStyle }); }, fillStyle: '' });
   for (const [k, v] of Object.entries({ '--bg': '#000', '--text': '#fff', '--text-subtle': '#999', '--accent': '#d97a8b' })) d.w.document.documentElement.style.setProperty(k, v);
-  const box = { MAIN: [0, 0, 393, 760], composer: [16, 640, 377, 740], 'diary-head': [0, 0, 393, 300], ...more };
+  const box = { MAIN: [0, 0, 393, 760], composer: [16, 640, 377, 740], 'diary-head-t': [0, 0, 393, 300], text: [16, 20, 200, 300], 'diary-sky': [313, 84, 377, 148], ...more };
   d.w.Element.prototype.getBoundingClientRect = function rect() { const [left, top, right, bottom] = box[this.tagName === 'MAIN' ? 'MAIN' : this.className] ?? [0, 0, 0, 0]; return { left, top, right, bottom, width: right - left, height: bottom - top }; };
   d.w.Range.prototype.getClientRects = () => { seen.ranges += 1; return []; };
   let id = 1000;
@@ -342,7 +342,7 @@ async function layered(d, room, more = {}) {
   d.w.clearTimeout = (n) => { seen.timers.delete(n); };
   const h = d.React.createElement;
   await d.act(() => tellDust('chat', { ...FACTS, opened: Date.now(), last: Date.now() }));
-  const main = (late) => h('main', null, h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })), late ? null : h('div', { key: 'head', className: 'diary-head' }, h('p', null, 'A secret of the day')), h(DustLayer, { key: 'dust', room, moving: false }));
+  const main = (late) => h('main', null, h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })), late ? null : h('div', { key: 'head', className: 'diary-head-t' }, more.none ? null : h('span', { className: 'diary-sky' }), h('p', { className: 'text' }, 'A secret of the day')), h(DustLayer, { key: 'dust', room, moving: false }));
   await d.mount(main(!!more.late));
   await d.settle(80);
   seen.arrive = async () => { await d.mount(main(false)); await d.settle(80); };
@@ -369,7 +369,7 @@ test('one timer, for ten quiet minutes: then the moon sits on the box; with the 
 
 test('the Diary: the moon stands there, no timer, and not one line of it is looked at', () => withDom(server, {}, async (d) => {
   const p = await layered(d, 'diary');
-  assert.ok(p.dots.length > 5 && p.dots.every((x) => x.x > 0));
+  assert.ok(p.dots.length > 300 && p.dots.every((x) => x.x >= 313 && x.x <= 377 && x.y >= 84 && x.y <= 148), `all of it in its own place: ${p.dots.length}`);
   assert.deepEqual([p.ranges, p.timers.size], [0, 0]);
   const n = p.pictures;
   await p.tell({ ...FACTS, messages: 50 });
@@ -377,17 +377,16 @@ test('the Diary: the moon stands there, no timer, and not one line of it is look
   assert.equal(p.pictures, n, 'what happens in a chat is nothing to it');
 }));
 
-test('a page that arrives later than its address: the moon is dimmed under it as soon as it is there', () => withDom(server, {}, async (d) => {
-  const { dustColors } = await d.ssr('/src/v2/dust/dust-colors.ts');
-  const { contrast } = await d.ssr('/src/v2/shell/theme.ts');
-  const p = await layered(d, 'diary', { late: true, 'diary-head': [0, 0, 393, 760] });
-  const worst = () => Math.min(...p.dots.map((x) => contrast('#999999', x.paint)));
-  assert.ok(dustColors('#000000', '#ffffff', '#999999', '#d97a8b').underWords > 0);
-  assert.ok(worst() < 4.5, `free: ${worst()}`);
-  await p.arrive();
-  assert.ok(worst() >= 4.5, `under the page: ${worst()}`);
-  assert.equal(p.ranges, 0);
-}));
+test('the Diary without an empty place: no moon at all; and a page that arrives later than its address is seen once it is there', async () => {
+  await withDom(server, {}, async (d) => { const p = await layered(d, 'diary', { none: true }); assert.equal(p.dots.length, 0); });
+  await withDom(server, {}, async (d) => {
+    const p = await layered(d, 'diary', { late: true });
+    assert.equal(p.dots.length, 0);
+    await p.arrive();
+    assert.ok(p.dots.length > 300, `${p.dots.length}`);
+    assert.equal(p.ranges, 0);
+  });
+});
 
 test('the window is one grain more, bright, and dark again when it is over', () => withDom(server, {}, async (d) => {
   const e = await engine(d);
