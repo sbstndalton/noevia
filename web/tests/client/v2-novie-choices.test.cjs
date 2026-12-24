@@ -42,19 +42,23 @@ async function page({ set = { model: MODEL, thinking: thinking('low') }, choice 
     } finally { clearChatStreams(); }
   });
 }
-const word = (d) => d.q('[data-model-thinking]');
+const word = (d) => d.q('.nt-box [data-control="model"] button') ?? d.q('[data-novie-model]');
+const words = (d) => [...word(d).querySelectorAll('span')].map((e) => e.textContent).join(' · ') || word(d).textContent;
+const openMenu = async (d) => { await d.click(word(d)); await d.waitFor(() => slider(d), { what: 'the menu' }); };
 const slider = (d) => d.q('[data-step-slider]');
 const press = (d, key) => d.act(async () => { slider(d).dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
 
 test('what is set stands in the box, and quick steps are one choice', async () => {
   await page({}, async (d, w) => {
     await d.waitFor(() => word(d), { what: 'the word' });
-    assert.equal(word(d).textContent, 'Made-up 35B · Low');
-    await d.click(word(d));
+    assert.equal(words(d), 'Made-up 35B · Low');
+    await openMenu(d);
+    assert.ok(slider(d).closest('[data-model-picker="desktop"]'), 'in the usual model menu, not in the box');
+    assert.equal(d.q('[data-model-picker] :is([data-provider-rail], input)'), null, 'nothing to look for with one model');
     assert.equal(slider(d).getAttribute('aria-valuetext'), 'Low');
-    assert.match(d.q('.mt-note').textContent, /From your next message\. Novie reads this talk again once/, 'said before he chooses');
+    assert.match(d.q('.nt-think-note').textContent, /From your next message\. Novie reads this talk again once/, 'said before he chooses');
     await press(d, 'Home'); await press(d, 'End');
-    await d.waitFor(() => word(d).textContent === 'Made-up 35B · High', { what: 'High' });
+    await d.waitFor(() => words(d) === 'Made-up 35B · High', { what: 'High' });
     await d.settle(600);
     assert.deepEqual(w.chosen, [{ thinking: 'high' }]);
   });
@@ -63,18 +67,18 @@ test('what is set stands in the box, and quick steps are one choice', async () =
 test('the door has the last word: refused, or another level than he chose', async () => {
   await page({}, async (d, w) => {
     await d.waitFor(() => word(d), { what: 'the word' });
-    await d.click(word(d));
+    await openMenu(d);
     w.answer = () => { w.set = { model: MODEL, thinking: thinking('low', { list: ['off', 'low'] }) }; return refuse('not_offered', 409); };
     await press(d, 'End');
-    await d.waitFor(() => d.q('.mt-note[data-refused]'), { what: 'the refusal' });
+    await d.waitFor(() => d.q('.nt-think-note[data-refused]'), { what: 'the refusal' });
     await d.waitFor(() => slider(d).getAttribute('aria-valuemax') === '1', { what: 'the new list' });
-    assert.equal(word(d).textContent, 'Made-up 35B · Low');
+    assert.equal(words(d), 'Made-up 35B · Low');
     assert.equal(slider(d).getAttribute('aria-valuetext'), 'Low');
     w.answer = () => ({ model: MODEL, thinking: thinking('low') });
     await press(d, 'Home');
     await d.waitFor(() => w.chosen.length === 2, { what: 'the second choice' });
     await d.settle(100);
-    assert.equal(word(d).textContent, 'Made-up 35B · Low', 'what is set, not what he pressed');
+    assert.equal(words(d), 'Made-up 35B · Low', 'what is set, not what he pressed');
   });
 });
 
@@ -86,7 +90,7 @@ test('a choice from another page arrives with the next look, and nothing is aske
     assert.equal(w.asked, asked, 'the number is the same');
     w.set = { model: MODEL, thinking: thinking('off') }; w.choice = 5;
     await d.act(async () => { await tab.look(); });
-    await d.waitFor(() => word(d).textContent === 'Made-up 35B · Off', { what: 'Off' });
+    await d.waitFor(() => words(d) === 'Made-up 35B · Off', { what: 'Off' });
     assert.equal(w.asked, asked + 1);
   });
 });
@@ -94,13 +98,13 @@ test('a choice from another page arrives with the next look, and nothing is aske
 test('a part her door leaves out is not shown, and an older door is never asked', async () => {
   await page({ set: { model: MODEL, thinking: null } }, async (d) => {
     await d.waitFor(() => word(d), { what: 'the model' });
-    assert.equal(word(d).textContent, 'Made-up 35B');
+    assert.equal(words(d), 'Made-up 35B');
     assert.equal(word(d).tagName, 'SPAN', 'a plain word, nothing to press');
     assert.equal(slider(d), null);
   });
   await page({ set: { model: null, thinking: thinking('low') } }, async (d) => {
     await d.waitFor(() => word(d), { what: 'the level' });
-    assert.equal(word(d).textContent, 'Low');
+    assert.equal(words(d), 'Low');
   });
   await page({ choice: undefined }, async (d, w) => {
     assert.equal(word(d), null);
