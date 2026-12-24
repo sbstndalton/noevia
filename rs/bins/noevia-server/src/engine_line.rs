@@ -380,7 +380,7 @@ mod tests {
         l.own(Doing::Working, 4);
         l.gate(two, Some(told("reading", json!({}))));
         // The first lease's feed is no longer listened to.
-        l.gate(one, Some(told("failed", json!({}))));
+        l.gate(one, Some(told("loading", json!({}))));
         l.gate(two, Some(told("done", json!({"end": {"why": "length"}}))));
         l.own(Doing::Working, 5);
         l.end("done", 6);
