@@ -9,8 +9,10 @@ import type { Box, Page } from './dust-world';
 import { ROOMS, type Room } from './rooms';
 import type { Numbers } from './shape';
 import { createWake, type Wake } from './shapes/whimsy';
+import { wordsOf } from './words';
 import './dust.css';
 
+const EVERY_MS = 30; // no more often than there is a new picture
 const LOW = 0.2;
 interface Battery extends EventTarget { charging: boolean; level: number }
 /** A battery that runs low, where the browser tells (an iPhone's doesn't, and neither says so when it saves power). */
@@ -24,21 +26,6 @@ function useLowBattery(): boolean {
     return () => { over = true; for (const e of ['chargingchange', 'levelchange']) battery?.removeEventListener(e, read); };
   }, []);
   return low;
-}
-
-/** Where the lines of what stands in `root` are, and its small signs: rectangles only. That there is a text is asked of the page, never what it says. */
-function linesIn(root: Element, box: Element | null, add: (r: DOMRect) => void) {
-  const range = document.createRange();
-  for (const el of [root, ...root.querySelectorAll(':not(svg *)')]) {
-    // What is in the writing box has the box behind it.
-    if (box?.contains(el)) continue;
-    if (el.matches('svg, img, video, input, textarea')) { add(el.getBoundingClientRect()); continue; }
-    for (const node of el.childNodes) {
-      if (node.nodeType !== Node.TEXT_NODE) continue;
-      range.selectNode(node);
-      for (const r of range.getClientRects()) add(r);
-    }
-  }
 }
 
 
@@ -64,16 +51,24 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     let watched: Element[] = [];
     let left: Page | null = null;
     let wake: Wake | null = null;
-    const again = () => wake?.again();
+    let frame = 0, last = 0;
+    const words = wordsOf(main);
+    const soon = () => { if (!frame) frame = window.requestAnimationFrame((at) => { frame = 0; if (at - last < EVERY_MS) { soon(); return; } last = at; wake?.again(); }); };
+    const again = () => { words.forget(); soon(); };
+    // Scrolling moves whole messages, and what they are made of isn't measured again. Something small that scrolls moves what is in it.
+    const scrolled = (e: Event) => { if (e.target instanceof Element && e.target.clientHeight > main.clientHeight / 2) soon(); else again(); };
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again);
-    const arrives = new MutationObserver(again);
+    const changes = new MutationObserver(again);
+    let listens = false;
     const page = (): Page => {
       const all = main.getBoundingClientRect(), k = known.current;
-      const home = k.room && ROOMS[k.room], bar = main.querySelector(home?.bar ?? '.top')?.getBoundingClientRect(), box = home?.box ? main.querySelector(home.box) : null, words = home ? [...main.querySelectorAll(home.words)] : [];
+      const home = k.room && ROOMS[k.room], bar = main.querySelector(home?.bar ?? '.top'), box = home?.box ? main.querySelector(home.box) : null, parts = home ? [...main.querySelectorAll(home.words)] : [];
       // Their parents too: a new part makes them longer.
-      const next = [...new Set([main, box, ...words, ...words.map((e) => e.parentElement)])].filter((e): e is Element => !!e);
-      // A page often arrives after its address, and the Diary doesn't say so: its parts are waited for, whatever they are.
-      if (home && !words.length) arrives.observe(main, { childList: true, subtree: true }); else arrives.disconnect();
+      const next = [...new Set([main, box, ...parts, ...parts.map((e) => e.parentElement)])].filter((e): e is Element => !!e);
+      // A line that comes, goes or grows says so by itself, whatever line it is: that something changed is all that is asked. The Diary is only waited for, until its
+      // parts are there; then nothing in it is watched but their size.
+      const listen = !!home && (home.lines || !parts.length);
+      if (listen !== listens) { listens = listen; if (listen) changes.observe(main, { childList: true, characterData: true, subtree: true }); else changes.disconnect(); }
       if (next.length !== watched.length || next.some((e, i) => e !== watched[i])) { sizes?.disconnect(); for (const e of next) sizes?.observe(e); watched = next; }
       // The box grows with a long draft; the planet stays where it was.
       const now = `${k.room} ${all.width}x${all.height}`;
@@ -81,19 +76,11 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
       // While the page is still being put together there is no box, and its place isn't remembered.
       if (at) { foot = now === size ? Math.max(foot, top) : top; size = now; }
       const own = home?.place ? main.querySelector(home.place)?.getBoundingClientRect() : undefined;
-      const lines: Box[] = [];
-      const add = (r: DOMRect) => { if (r.width > 1 && r.height > 1 && r.bottom > all.top && r.top < all.bottom) lines.push([Math.round(r.left - all.left), Math.round(r.top - all.top), Math.round(r.right - all.left), Math.round(r.bottom - all.top)]); };
-      // Of a long chat only the messages in sight, from the newest up.
-      if (home && !home.lines) for (const e of words) add(e.getBoundingClientRect());
-      else for (const e of words) for (let i = e.children.length - 1; i >= 0; i -= 1) {
-        const part = e.children[i]!, r = part.getBoundingClientRect();
-        if (r.bottom < all.top) break;
-        if (r.top < all.bottom) linesIn(part, box, add);
-      }
+      const from = (r: DOMRect): Box => [Math.round(r.left - all.left), Math.round(r.top - all.top), Math.round(r.right - all.left), Math.round(r.bottom - all.top)];
       const whole = (v: number) => Math.round(Math.min(all.height, Math.max(0, v)));
       return {
-        width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.bottom - all.top : 0), foot: whole(at ? foot : top), floor: whole(at ? at.bottom - all.top : all.height),
-        words: lines, ...(own?.width && { place: [Math.round(own.left - all.left), Math.round(own.top - all.top), Math.round(own.right - all.left), Math.round(own.bottom - all.top)] as const }), ...(at && { box: { left: Math.round(at.left - all.left), right: Math.round(at.right - all.left), top: Math.round(top) } }),
+        width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.getBoundingClientRect().bottom - all.top : 0), foot: whole(at ? foot : top), floor: whole(at ? at.bottom - all.top : all.height),
+        words: !home ? [] : home.lines ? words.find([bar, box, el]) : parts.map((e) => e.getBoundingClientRect()).filter((r) => r.width > 1 && r.height > 1 && r.bottom > all.top && r.top < all.bottom).map(from), ...(own?.width && { place: from(own) }), ...(at && { box: { left: Math.round(at.left - all.left), right: Math.round(at.right - all.left), top: Math.round(top) } }),
       };
     };
     /** Looks at everything once; returns when something will change by itself. */
@@ -114,11 +101,11 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     // The one timer there is, for the moment something changes by itself: midnight, five o'clock, ten quiet minutes. None while the page is out of sight.
     wake = createWake(see);
     look.current = wake.again;
-    // Scrolling moves the words. It doesn't bubble, so it is heard on the way down.
-    main.addEventListener('scroll', again, { capture: true, passive: true });
+    // It doesn't bubble, so it is heard on the way down.
+    main.addEventListener('scroll', scrolled, { capture: true, passive: true });
     const theme = new MutationObserver(() => { const next = readDustColors(); if (next?.key === colors?.key) return; colors = next; again(); });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
-    return () => { look.current = null; wake?.stop(); dust.stop(); sizes?.disconnect(); arrives.disconnect(); theme.disconnect(); main.removeEventListener('scroll', again, { capture: true }); };
+    return () => { look.current = null; wake?.stop(); dust.stop(); sizes?.disconnect(); changes.disconnect(); if (frame) window.cancelAnimationFrame(frame); theme.disconnect(); main.removeEventListener('scroll', scrolled, { capture: true }); };
   }, []);
   useEffect(() => { known.current = { room, facts, still }; look.current?.(); }, [room, facts, still]);
 
