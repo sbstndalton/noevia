@@ -35,7 +35,7 @@ pub mod engine;
 pub use engine::{
     sse_deltas, AdmissionError, Answer, Blocking, Body, BudgetRefusal, CallRequest, Cancel, Deps,
     Endpoint, Failure, MachineReady, Outcome, PinRequest, Request, Response, RoleEngine, Session,
-    SseEnd, TransportError, Work,
+    SseEnd, TransportError, Work, MODEL_BUSY,
 };
 
 use js_json::{wtf16, JValue};

@@ -44,6 +44,7 @@ impl Body for ScriptBody {
 struct Local {
     make: Box<dyn Fn() -> ScriptBody + Send + Sync>,
     log: Mutex<Vec<JValue>>,
+    status: u16,
 }
 
 impl Deps for Local {
@@ -61,7 +62,7 @@ impl Deps for Local {
         _cancel: Cancel,
     ) -> Result<Response<ScriptBody>, TransportError> {
         Ok(Response {
-            status: 200,
+            status: self.status,
             body: (self.make)(),
         })
     }
@@ -136,7 +137,46 @@ fn answering() -> RoleEngine<Local> {
             ])
         }),
         log: Mutex::default(),
+        status: 200,
     })
+}
+
+/// noevia#4659: the transport's 409 (the engine stayed taken for as long as it waits) has its own sentence.
+#[tokio::test]
+async fn an_engine_that_stayed_busy_is_said_in_plain_words() {
+    let mut engine = Local {
+        make: Box::new(|| body(Vec::new())),
+        log: Mutex::default(),
+        status: 409,
+    };
+    for (status, code, reason) in [
+        (409, "busy", MODEL_BUSY),
+        (500, "error", "The model could not be reached."),
+    ] {
+        engine.status = status;
+        let asked = RoleEngine::new(engine);
+        let session = asked
+            .pin_model(PinRequest {
+                task_id: "qa-task-1".into(),
+                ..PinRequest::default()
+            })
+            .await
+            .map_err(|f| f.code)
+            .unwrap();
+        let req = CallRequest::new("planner", state(), "Act as the QA planner.", schema());
+        let Err(f) = session.call(req).await else {
+            panic!("an answer");
+        };
+        assert_eq!((f.code.as_str(), f.reason.as_str()), (code, reason));
+        engine = Local {
+            make: Box::new(|| body(Vec::new())),
+            log: Mutex::default(),
+            status,
+        };
+    }
+    // The page shows a sentence with a capital, three words, an end mark and at most 160 characters.
+    let shown = format!("The Planner could not plan this task: {MODEL_BUSY}");
+    assert!(shown.len() <= 160 && shown.ends_with('.'), "{shown}");
 }
 
 #[test]
@@ -206,6 +246,7 @@ fn a_cancel_wins_over_an_always_ready_reasoning_body() {
             cancelled: k.clone(),
         }),
         log: Mutex::default(),
+        status: 200,
     });
     let got = Blocking::new()
         .unwrap()
@@ -291,6 +332,7 @@ fn d4_a_call_past_the_line_cap_fails_as_error() {
             b
         }),
         log: Mutex::default(),
+        status: 200,
     });
     let got = Blocking::new().unwrap().block_on(one_call(&engine, None));
     assert_eq!(got, Err("error".to_owned()));

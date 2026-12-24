@@ -622,6 +622,7 @@ impl FrontPipeline {
             app: self.app.clone(),
             client,
             local_auth,
+            gate: app.as_ref().and_then(|a| a.config.maint.gate.clone()),
         });
         let roles = EngineRoles {
             engine: Arc::new(engine),
@@ -710,6 +711,8 @@ pub struct FrontRoles {
     /// `POST {base}/v1/chat/completions` when `NOEVIA_RUST_CODE_RELAY_LOCAL=1` scrubbed
     /// `facts.role.apiKey` (noevia#3599 R3). Never exposed in `facts`, `endpoint`, or the sandbox.
     local_auth: Option<(String, LocalAuthKey)>,
+    /// The front's inference gate. A model call to its origin waits for its turn (noevia#4659).
+    gate: Option<Arc<crate::model_maint::gate::Gate>>,
 }
 
 /// Whether server-side `local_auth` permits attaching the local router Bearer key to `(method, url)`.
@@ -803,35 +806,53 @@ impl role_engine::Deps for FrontRoles {
         } else {
             reqwest::Method::POST
         };
-        let mut b = self.client.request(method, &req.url);
-        let mut has_auth = false;
-        for (k, v) in &req.headers {
-            if k.eq_ignore_ascii_case("authorization") {
-                has_auth = true;
+        let gate = self
+            .gate
+            .as_deref()
+            .filter(|g| req.method == "POST" && g.same_origin(&req.url));
+        let until = tokio::time::Instant::now() + code_engine_relay::REQUEST_TIMEOUT;
+        loop {
+            let mut b = self.client.request(method.clone(), &req.url);
+            let mut has_auth = false;
+            for (k, v) in &req.headers {
+                if k.eq_ignore_ascii_case("authorization") {
+                    has_auth = true;
+                }
+                b = b.header(k.as_str(), v.as_str());
             }
-            b = b.header(k.as_str(), v.as_str());
-        }
-        if !has_auth && local_auth_allows(&self.local_auth, req.method, &req.url) {
-            if let Some((_, key)) = &self.local_auth {
-                if let Some(value) = crate::bearer::bearer(key.expose()) {
-                    b = b.header(reqwest::header::AUTHORIZATION, value);
+            if !has_auth && local_auth_allows(&self.local_auth, req.method, &req.url) {
+                if let Some((_, key)) = &self.local_auth {
+                    if let Some(value) = crate::bearer::bearer(key.expose()) {
+                        b = b.header(reqwest::header::AUTHORIZATION, value);
+                    }
                 }
             }
+            if let Some(body) = &req.body {
+                b = b.body(body.clone());
+            }
+            if let Some(ms) = req.timeout_ms {
+                b = b.timeout(Duration::from_millis(ms));
+            }
+            let sent = tokio::select! {
+                r = b.send() => r.map_err(transport)?,
+                () = cancel.cancelled() => return Err(transport("aborted")),
+            };
+            let busy = gate.and_then(|_| crate::code_relay::not_now(&sent));
+            if let Some(code_engine_relay::NotNow { wait, .. }) = busy {
+                if tokio::time::Instant::now() + wait < until {
+                    drop(sent);
+                    let _waiting = cancel.waiting();
+                    tokio::select! {
+                        () = tokio::time::sleep(wait) => continue,
+                        () = cancel.cancelled() => return Err(transport("aborted")),
+                    }
+                }
+            }
+            return Ok(role_engine::Response {
+                status: sent.status().as_u16(),
+                body: FrontBody(Some(sent)),
+            });
         }
-        if let Some(body) = req.body {
-            b = b.body(body);
-        }
-        if let Some(ms) = req.timeout_ms {
-            b = b.timeout(Duration::from_millis(ms));
-        }
-        let sent = tokio::select! {
-            r = b.send() => r.map_err(transport)?,
-            () = cancel.cancelled() => return Err(transport("aborted")),
-        };
-        Ok(role_engine::Response {
-            status: sent.status().as_u16(),
-            body: FrontBody(Some(sent)),
-        })
     }
 
     async fn keep(&self) -> Option<Vec<String>> {

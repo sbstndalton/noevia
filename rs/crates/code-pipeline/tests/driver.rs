@@ -681,6 +681,32 @@ fn a_stage_deadline_fires_its_signal_and_a_cancel_reaches_it() {
     assert!(!d.timed_out());
 }
 
+/// noevia#4659: time the work only waited for the model's turn does not run its deadline down, nor the one of
+/// the stage around it; what it needed for itself does, and a cancel gets through a hold.
+#[test]
+fn a_held_deadline_stands_still_and_goes_on_afterwards() {
+    let job = Signal::new();
+    let stage = Deadline::start(&job, 400);
+    let call = Deadline::start(&stage.signal, 300);
+    {
+        let _one = call.signal.hold();
+        let _two = call.signal.hold();
+        assert!(!call.signal.wait(Duration::from_millis(900)), "held");
+        assert!(!stage.timed_out(), "the stage around it is held too");
+    }
+    let went_on = std::time::Instant::now();
+    assert!(call.signal.wait(Duration::from_secs(5)));
+    assert!(call.timed_out());
+    assert!(went_on.elapsed() >= Duration::from_millis(100));
+    assert!(stage.signal.wait(Duration::from_secs(5)) && stage.timed_out());
+
+    let d = Deadline::start(&job, 60_000);
+    let _held = d.signal.hold();
+    job.abort();
+    assert!(d.signal.wait(Duration::from_secs(5)));
+    assert!(!d.timed_out());
+}
+
 // ── Stand-ins for what Node cannot show ─────────────────────────────────────────────────────
 
 const PLAN: &str = r#"{"goal":"Add the QA greeting","context":["The QA project."],"constraints":["Keep it small."],"investigation":["Read src/qa.js."],"steps":[{"n":1,"do":"Edit src/qa.js","done_when":"The QA greeting prints"}],"capabilities":["read_repository","edit_file"],"approval_boundaries":["Every write asks."],"verification":["Run the QA tests."],"completion":"The QA greeting prints.","non_goals":["No other QA files."]}"#;
