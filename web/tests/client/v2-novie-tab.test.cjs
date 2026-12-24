@@ -267,7 +267,7 @@ test('her menu lists earlier days; one opens the talk there, says which it is, a
     await d.mount(h(NovieHomeContext.Provider, { value: { on: true, known: true } }, h(RailList, { mode: 'agents', surface: 'agents', collapsed: false, rail: [], agentNav: {} }), h(NovieChat, { tab })));
     await d.waitFor(() => d.q('[data-her-days]'), { what: 'the days' });
     const rows = () => d.qa('[data-her-days] .nav-i');
-    assert.deepEqual([rows().length, rows()[0].textContent, rows()[7].textContent], [8, 'Yesterday2', 'Show all 9'], 'today is the talk itself');
+    assert.deepEqual([rows().length, rows()[0].textContent, rows()[7].textContent], [8, 'Yesterday', 'Show all 9'], 'today is the talk itself, and no number: her door still counts her notes');
     await d.click(rows()[7]);
     assert.equal(rows().length, 9);
     assert.match(d.q('[data-her-days]').textContent, /Even older ones are further up/);

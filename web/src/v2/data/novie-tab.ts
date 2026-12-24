@@ -74,7 +74,7 @@ type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; /** Her notes about her work so far, in their order. */ notes: string[]; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
 
 /** A day of this chat; `before` opens the page of history that ends with it, null is the newest one. */
-export interface Day { day: string; messages: number; before: string | null }
+export interface Day { day: string; before: string | null }
 /** An earlier day, open instead of now. */
 export interface Past { day: string; lines: Line[]; older: string | null }
 
@@ -269,11 +269,11 @@ export class NovieTab {
     tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, 
       days: at === 'open' ? this.earlier() : null, moreDays: this.state.moreDays, day: this.state.past?.day ?? null, openDay: this.openHers, loadDays: this.loadHers, stop: this.stopHer });
   }
-  private listed: { from: Day[] | null; days: { day: string; messages: number }[] | null } = { from: null, days: null };
+  private listed: { from: Day[] | null; days: { day: string }[] | null } = { from: null, days: null };
   /** The same list as long as it is the same, so the menu is not drawn for nothing. */
-  private earlier(): { day: string; messages: number }[] | null {
+  private earlier(): { day: string }[] | null {
     const { days } = this.state;
-    if (this.listed.from !== days) this.listed = { from: days, days: days && days.filter((d) => d.before).map(({ day, messages }) => ({ day, messages })) };
+    if (this.listed.from !== days) this.listed = { from: days, days: days && days.filter((d) => d.before).map(({ day }) => ({ day })) };
     return this.listed.days;
   }
   private readonly openHers = (day: string | null): void => { if (day) void this.openDay(day); else this.backToNow(); };

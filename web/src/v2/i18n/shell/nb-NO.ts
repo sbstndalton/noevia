@@ -314,8 +314,6 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.longWaits": "En lang melding venter fortsatt, og Novie leser den som neste. I samtalen kan du stoppe den også.",
   "shell.notLoaded": "Denne siden kunne ikke lastes. Noevia prøver igjen av seg selv.",
   "rail.hers.days": "Tidligere dager",
-  "rail.hers.dayMessages.one": "1 melding",
-  "rail.hers.dayMessages.other": "{count} meldinger",
   "rail.hers.allDays": "Vis alle {count}",
   "rail.hers.olderDays": "Enda eldre står lenger opp i samtalen.",
 };

@@ -128,6 +128,7 @@ Her menu lists the days that have messages, from `GET /days`, in the browser's t
 where that day begins; "What came next" goes on to the day after it, "Back to now" and anything he writes lead back.
 A question of hers is announced there too. Her door forgets old marks after a while: when a day can't be opened, the
 page asks for the days once more by itself before it says anything. An older door has no list, and the menu shows none.
+The menu shows no number beside a day: `messages` still counts her small notes about her work.
 
 ## When an answer fails, and what she is doing
 
