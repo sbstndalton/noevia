@@ -1,12 +1,13 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from './ui/drawer';
+import { StepSlider, type Step } from './StepSlider';
 
 // The model menu's outside: the button in the message box (model and level), a sheet from below on a phone, a menu on a computer. What is in it, the caller
-// says (ModelPicker.tsx).
+// says: Chat's picker (ModelPicker.tsx), or the little that a side with its own model offers (OfferedModel below; Novie).
 
 /** Computes the bottom edge (px) of all visible top chrome bars so the desktop popover never overlaps them. */
 function topChromeBottom(): number {
@@ -20,8 +21,10 @@ function topChromeBottom(): number {
 }
 
 /** `children` gets whether this is a phone, and how to close the menu. */
-export function ModelMenu({ label, name, tag, level, title, hint, className, children }: {
-  label: string; name: string; tag?: string; level?: string; title: string; hint: string;
+export function ModelMenu({ label, name, tag, level, title, hint, short = false, className, children }: {
+  label: string; name: string | null; tag?: string; level?: string; title: string; hint: string;
+  /** Only as high as what is in it. */
+  short?: boolean;
   className?: string; children: (isMobile: boolean, done: () => void) => ReactNode;
 }) {
   const isMobile = useIsMobile();
@@ -50,7 +53,7 @@ export function ModelMenu({ label, name, tag, level, title, hint, className, chi
       onMouseDown={(e) => e.preventDefault()}
       className={cn('chip-btn min-w-0 max-w-36 @lg:max-w-48', className)}
     >
-      <span className="truncate">{name}</span>
+      {name && <span data-chip-model="" className="truncate">{name}</span>}
       {tag && <span className="shrink-0 rounded-sm bg-hover px-1 text-xs text-fg-muted">{tag}</span>}
       {level && <span className="text-fg-subtle">{level}</span>}
       <ChevronDown className="i s" />
@@ -61,7 +64,7 @@ export function ModelMenu({ label, name, tag, level, title, hint, className, chi
     return (
       <Drawer open={open} onOpenChange={setOpen} repositionInputs={false}>
         <DrawerTrigger asChild>{trigger}</DrawerTrigger>
-        <DrawerContent data-model-picker="mobile" className="model-picker-sheet">
+        <DrawerContent data-model-picker="mobile" className={cn('model-picker-sheet', short && 'is-short')}>
           <DrawerTitle className="sr-only">{title}</DrawerTitle>
           <DrawerDescription>{hint}</DrawerDescription>
           {list}
@@ -85,9 +88,40 @@ export function ModelMenu({ label, name, tag, level, title, hint, className, chi
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverAnchor virtualRef={anchorRef} />
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent side={preferredSide} align="end" sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className="model-picker-pop">
+      <PopoverContent side={preferredSide} align={short ? 'start' : 'end'} sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className={cn('model-picker-pop', short && 'is-short')}>
         {list}
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** The same menu for a side that has its own model: what it runs on, and the options it offers. Nothing to look for, so no rail and no search. */
+export function OfferedModel({ isMobile, onDone, words, model, steps, now, busy, note, onStep }: {
+  isMobile: boolean; onDone: () => void; words: { model: string; options: string; thinking: string; close: string };
+  model: string | null; steps: readonly Step[]; now: string; busy?: boolean; note?: ReactNode; onStep: (id: string) => unknown;
+}) {
+  const [over, setOver] = useState<string | null>(null);
+  return (
+    <div data-model-picker-root="" data-offered="" className="flex min-h-0 flex-col overflow-y-auto pb-2">
+      <div data-mobile-pane-head={isMobile ? '' : undefined} className="model-picker-pane-head">
+        <span className="min-w-0 flex-1 truncate">{words.model}</span>
+        {isMobile && <button type="button" data-picker-close="" aria-label={words.close} onClick={onDone} className="model-picker-close"><X aria-hidden className="size-4" /></button>}
+      </div>
+      {model && (
+        <div className="px-2 pb-2">
+          <p data-offered-model="" className="model-picker-row-wrap is-selected flex min-h-11 items-center gap-2 rounded-lg px-2.5 text-sm font-medium text-fg"><span className="min-w-0 flex-1 truncate" dir="auto">{model}</span><Check aria-hidden className="size-4 shrink-0" /></p>
+        </div>
+      )}
+      <div className="model-picker-options-wrap">
+        <p className="model-picker-options-label">{words.options}</p>
+        <div className="model-picker-options-card">
+          <div data-effort-column="">
+            <p className="model-picker-options-row min-h-11"><span className="text-sm font-medium text-fg">{words.thinking}</span><span className="text-sm text-fg-muted">{steps.find((s) => s.id === (over ?? now))?.name}</span></p>
+            <div className="px-2 pb-2"><StepSlider title={words.thinking} steps={steps} now={now} busy={busy} onStep={onStep} onOver={setOver} /></div>
+            {note}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

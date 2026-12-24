@@ -48,6 +48,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 |---|---|
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs; what was said |
 | `GET /days?zone=` | The days that have messages in that time zone, each with the `before` of its page of history |
+| `GET /choices` | Which model she runs on and how much she thinks, with the levels there are. A part her door can't tell is `null` |
+| `POST /choose` | `thinking`: one of those levels, for this chat, from his next message on. The answer is what is set now |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop_all` | Everything of hers, also her other chats: how many ran, and `left`, what still goes on and where. Only an empty `left` means that everything has stopped |

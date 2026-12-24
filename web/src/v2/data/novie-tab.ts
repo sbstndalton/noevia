@@ -16,6 +16,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { safeLocal } from '../../shared/safe-storage';
 import { NovieFiles, realFileDeps, type Attached, type FileDeps, type Held } from './novie-files';
+import { readChoices, type ChoiceKind, type NovieChoices } from './novie-choices';
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
 import { stillOpening, takeOpening } from '../shell/novie-opening';
@@ -49,7 +50,7 @@ const PAGE = 50;
 
 /** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
 export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
-  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now' | 'full' | 'unfinished';
+  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'full' | 'unfinished' | 'not_now' | 'not_offered';
 export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
 /** Why an answer of hers failed. `kept`: she has the message and answers later, so it is never to be sent again; the page makes `back` of it once she is there
  *  again, and `silent` when nothing has come for an hour. `away`: she may have it and still answer; `gone` is what becomes of that when nothing has come. */
@@ -89,6 +90,11 @@ export interface NovieState {
   /** What goes with his next message, and whether her door takes files at all. */
   files: Attached[];
   takesFiles: boolean;
+  /** What he can choose for her, and what is set now; null with a door that doesn't tell. */
+  choices: NovieChoices | null;
+  /** What he has just chosen and her door hasn't answered yet, and why the last choice didn't work. */
+  choosing: ChoiceKind | null;
+  chooseWhy: { kind: ChoiceKind; code: Code } | null;
   doing: Doing | null;
   /** Her door can stop everything of hers. An older one can't, and then there is no button for it. */
   stopsAll: boolean;
@@ -142,7 +148,7 @@ class Refused extends Error {
   constructor(readonly code: Code, readonly retryAfter: number | null = null, readonly run: string | null = null) { super(code); }
 }
 
-const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'unfinished']);
+const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'unfinished', 'not_offered']);
 const refusedBy = (body: unknown): Refused => {
   const b = (body ?? {}) as { code?: unknown; retry_after?: unknown; run?: unknown };
   return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null);
@@ -170,7 +176,7 @@ interface Talk {
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, sent: null, files: [], takesFiles: false, doing: null, stopsAll: false, days: null, moreDays: false, past: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, sent: null, files: [], takesFiles: false, choices: null, choosing: null, chooseWhy: null, doing: null, stopsAll: false, days: null, moreDays: false, past: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -349,6 +355,8 @@ export class NovieTab {
       this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, stopsAll: status.waiting != null, takesFiles: status.waiting != null, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.withMine(this.withOwed(page.messages.map(said), !!page.older, mood !== 'away')), older: page.older } : {}) });
       if (page) { this.gap = false; this.settle(before, !!run); }
       this.show(status.approval ?? null);
+      // Her door counts his choices, also those from another page. One that doesn't count has none to offer.
+      if (status.choice == null) { this.choice = null; if (this.state.choices) this.set({ choices: null }); } else if (whole || status.choice !== this.choice) { this.choice = status.choice; void this.loadChoices(); }
       const now = this.now as Talk | null; // `sort` may have found it
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
       const same = live?.run === run ? live : null;
@@ -499,6 +507,32 @@ export class NovieTab {
       else if (code === 'not_found') { if (still()) put([], null); } // her door was restarted and no longer knows the page; a reload starts afresh
       else this.set({ note: { code, cameBack: false, retryAfter } });
     } finally { this.set({ loadingOlder: false }); }
+  }
+
+  // ── What he chooses for her ───────────────────────────────────────────────────────────────
+
+  private choice: number | null = null;
+  /** What is set and what there is to choose. A door from before this refuses, and then nothing of it is shown. */
+  private async loadChoices(): Promise<void> {
+    try {
+      const choices = readChoices(await this.ask<unknown>('GET', '/choices'));
+      if (this.state.at === 'open' && !this.state.choosing) this.set({ choices });
+    } catch (e) { if (codeOf(e).code === 'bad_request') this.set({ choices: null }); }
+  }
+  /** Only his own press on the page comes here. What is shown afterwards is what her door answers, not what he pressed. */
+  async choose(kind: ChoiceKind, id: string): Promise<void> {
+    if (this.state.choosing || !this.state.choices || this.state.at !== 'open') return;
+    this.set({ choosing: kind, chooseWhy: null });
+    try {
+      const choices = readChoices(await this.ask<unknown>('POST', '/choose', { [kind]: id }));
+      if (choices) this.set({ choices }); else throw new Refused('door_failed');
+    } catch (e) {
+      const { code } = codeOf(e);
+      if (code === 'locked') this.lock();
+      this.set({ chooseWhy: { kind, code } });
+    } finally { this.set({ choosing: null }); }
+    // Nobody knows what is set after a choice that didn't work: her door says it.
+    if (this.state.chooseWhy && this.state.at === 'open') await this.loadChoices();
   }
 
   // ── Earlier days ──────────────────────────────────────────────────────────────────────────
@@ -936,7 +970,7 @@ export class NovieTab {
   }
 }
 
-interface Status { unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; doing?: Doing | null;
+interface Status { unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; choice?: number | null; doing?: Doing | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean }[] | null }
 interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; files?: string[]; shown?: Shown[] }[]; older: string | null }
 /** Several messages of his in a row and then at least as many answers: she has read them all before the first answer was written down. */

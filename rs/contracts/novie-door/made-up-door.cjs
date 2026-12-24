@@ -46,6 +46,8 @@ const SHAPES = {
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
   days: [[{ zone: text(64), ...pass }]],
   status: [[{}, pass]],
+  choices: [[{}, pass]],
+  choose: [[{ thinking: text(20) }, pass]],
 };
 
 /** A passkey that exists only while this door runs. */
@@ -76,13 +78,13 @@ const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</scr
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0 };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, thinking: 'low', levels: ['off', 'low', 'high'], choice: 0 };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   const files = new Map(), pictures = new Map();
   const show = (bytes) => { const picture = `p_${sha(bytes).toString('base64url').slice(0, 22)}`; pictures.set(picture, bytes); return { picture, type: kindOf(bytes), size: bytes.length }; };
   let refused = 0;
-  /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6). */
-  const lacks = (what) => door.older === true || (door.older === 'days' && what !== 'steps' && what !== 'days');
+  /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'choices' one that only lacks what he can set. */
+  const lacks = (what) => door.older === true || (door.older === 'days' && what !== 'steps' && what !== 'days') || (door.older === 'choices' && what === 'choices');
   const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
@@ -192,7 +194,17 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     next();
   }
 
+  const set = () => ({ model: { now: 'made-up-model', name: 'Made-up 35B', list: [], holds: 'everywhere' }, ...(door.levels ? { thinking: { now: door.thinking, list: door.levels, holds: 'talk', rereads: true } } : {}) });
   const answers = {
+    choices(body) { needPass(body); return [{ event: 'choices', ...set() }]; },
+    choose(body) {
+      needPass(body);
+      if (!door.levels?.includes(body.thinking)) throw new Problem('not_offered');
+      if (body.thinking !== door.thinking) { door.thinking = body.thinking; door.choice += 1; }
+      const now = set();
+      if (door.falsely?.chosen) now.thinking.now = door.falsely.chosen;
+      return [{ event: 'chosen', ...now, from: 'next_message' }];
+    },
     unlock(body) {
       if (body.step === 'begin') return [challenge('unlock', [])];
       if (body.step === 'lock') { door.passes.delete(sha(body.pass).toString('hex')); return [{ event: 'locked' }]; }
@@ -256,7 +268,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('waiting') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null), waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null }];
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('waiting') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null), waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null, ...(lacks('choices') ? {} : { choice: door.choice }) }];
     },
   };
 
@@ -313,7 +325,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if ((['days', 'stop_all', 'file', 'picture'].includes(what) || (what === 'send' && 'files' in rest)) && lacks(what === 'send' ? 'files' : what)) throw new Problem('bad_request');
+      if ((['days', 'stop_all', 'file', 'picture', 'choices', 'choose'].includes(what) || (what === 'send' && 'files' in rest)) && lacks({ send: 'files', choose: 'choices' }[what] ?? what)) throw new Problem('bad_request');
       if (v !== 1 || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what === 'file') return takeFile(rest, out, done, fail);
@@ -340,7 +352,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'left_after', 'fileFail', 'breakFile']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetPictures) pictures.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'left_after', 'fileFail', 'breakFile', 'thinking', 'levels', 'choice']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetPictures) pictures.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 

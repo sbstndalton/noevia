@@ -114,4 +114,13 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.asleep": "Dorme",
   "novie.past.back": "Torna a ora",
   "novie.past.next": "Quello che è venuto dopo",
+  "novie.think.title": "Modello e ragionamento",
+  "novie.think.thinking": "Ragionamento",
+  "novie.think.off": "Disattivato",
+  "novie.think.low": "Basso",
+  "novie.think.high": "Alto",
+  "novie.think.next": "Dal tuo prossimo messaggio.",
+  "novie.think.everywhere": "Dal tuo prossimo messaggio, per Novie ovunque.",
+  "novie.think.rereads": "Novie rilegge questa conversazione una volta. Se è lunga, può richiedere minuti.",
+  "novie.think.refused": "Non modificato. Il suo lato ha rifiutato o non ha risposto.",
 };

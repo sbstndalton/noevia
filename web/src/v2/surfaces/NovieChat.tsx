@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, FileText, KeyRound, Plus, RotateCw, Square, X } fro
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
+import { ModelMenu, OfferedModel } from '../components/ModelMenu';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
 import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Past, type Shown, type Waiting } from '../data/novie-tab';
@@ -17,12 +18,13 @@ import { dayName, dayOf } from '../lib/day-name';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
 import { formatDay, formatLongDay, formatTime } from '../i18n/format';
+import '../i18n/chat';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
 
 const WHY = {
-  bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
+  bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_offered: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', unfinished: 'novie.why.filesAgain',
 } as const satisfies Record<Code, string>;
@@ -413,6 +415,26 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
   );
 }
 
+/** The levels this version has words for. Another one is left out: it couldn't be said what it does. */
+const LEVEL = { off: 'novie.think.off', low: 'novie.think.low', high: 'novie.think.high' } as const;
+/** What stands in her box: which model she runs on and how much she thinks, as her door says it. A press opens the usual model menu with what the door
+ *  offers; where it offers nothing it is a plain word. */
+function Choices({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const t = useT();
+  const { choices: c, choosing, chooseWhy } = state;
+  const steps = (c?.thinking?.list ?? []).filter((id): id is keyof typeof LEVEL => id in LEVEL).map((id) => ({ id, name: t(LEVEL[id]) }));
+  const now = steps.find((s) => s.id === c?.thinking?.now) ?? null, model = c?.model?.name ?? null;
+  if (!now || steps.length < 2) return <span className="nt-model" data-novie-model="">{[model, now?.name].filter(Boolean).join(' · ')}</span>;
+  const holds = [t(c?.thinking?.holds === 'everywhere' ? 'novie.think.everywhere' : 'novie.think.next'), c?.thinking?.rereads && t('novie.think.rereads')].filter(Boolean).join(' ');
+  const note = <p role="status" className="nt-think-note" data-refused={chooseWhy ? '' : undefined}>{chooseWhy ? t('novie.think.refused') : holds}</p>;
+  const words = { model: t('chat.model.title'), options: t('chat.model.options'), thinking: t('novie.think.thinking'), close: t('common.close') };
+  return (
+    <ModelMenu short className="max-w-56" label={[t('novie.think.title'), model, now.name].filter(Boolean).join(', ')} name={model} level={now.name} title={t('novie.think.title')} hint={holds}>
+      {(isMobile, done) => <OfferedModel isMobile={isMobile} onDone={done} words={words} model={model} steps={steps} now={now.id} busy={choosing !== null} note={note} onStep={(id) => tab.choose('thinking', id)} />}
+    </ModelMenu>
+  );
+}
+
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. */
 function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
@@ -428,6 +450,14 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   useEffect(() => {
     if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches && (!document.activeElement || document.activeElement === document.body)) box.current?.focus({ preventScroll: true });
   }, []);
+  const choices = !!(state.choices?.model || state.choices?.thinking);
+  // With model and thinking in the box the text has a row of its own.
+  const plus = state.takesFiles && (
+    <>
+      <input ref={picker} type="file" multiple hidden data-novie-files="" aria-label={t('novie.file.add')} onChange={(e) => { const chosen = Array.from(e.target.files ?? []); e.target.value = ''; add(chosen); }} />
+      <button type="button" className="nt-plus" data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES} onClick={() => picker.current?.click()}><Plus aria-hidden className="size-5" /></button>
+    </>
+  );
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   return (
     <div className="nt-box">
@@ -438,13 +468,8 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
         </ul>
       )}
       {tooMany && <p role="alert" className="nt-note">{t('novie.file.tooMany', { count: MOST_FILES })}</p>}
-      <form className="composer forced-outline" onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
-        {state.takesFiles && (
-          <>
-            <input ref={picker} type="file" multiple hidden data-novie-files="" aria-label={t('novie.file.add')} onChange={(e) => { const chosen = Array.from(e.target.files ?? []); e.target.value = ''; add(chosen); }} />
-            <button type="button" className="nt-plus" data-novie-plus="" aria-label={t('novie.file.add')} disabled={files.length >= MOST_FILES} onClick={() => picker.current?.click()}><Plus aria-hidden className="size-5" /></button>
-          </>
-        )}
+      <form className="composer forced-outline" data-rows={choices ? '' : undefined} onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
+        {!choices && plus}
         <Textarea
           ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
@@ -458,9 +483,11 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
           }}
         />
         <div className="comp-row">
-          <span className="flex-1" />
+          {choices && <>{plus}<span data-control="model" className="contents"><Choices state={state} tab={tab} /></span></>}
+          <span className="nt-row-end">
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {(!live || live.lost || something) && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!something || !ready}><ArrowUp className="i s" /></button>}
+          </span>
         </div>
       </form>
     </div>

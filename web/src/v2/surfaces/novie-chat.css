@@ -100,6 +100,16 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-box .composer { border-radius: var(--radius-xl); display: flex; align-items: flex-end; gap: var(--sp-2); padding: var(--sp-2) }
 .nt-box .composer > textarea { flex: 1; width: auto; min-width: 0; min-height: 44px; padding-block: 10px }
 .nt-box .composer > .comp-row { flex: none; min-height: 44px; margin: 0 }
+/* With model and thinking: what opens on top, then the words, then everything else in one row. */
+.nt-box .composer[data-rows] { flex-direction: column; align-items: stretch; gap: 0 }
+.nt-box .composer[data-rows] > textarea { flex: none; width: 100%; padding-inline: var(--sp-2) }
+.nt-box .composer[data-rows] > .comp-row { display: flex; align-items: center; gap: 0; min-width: 0 }
+.nt-row-end { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: var(--sp-1); max-width: 100%; margin-inline-start: auto }
+.nt-model { min-width: 0; overflow: hidden; padding-inline: var(--sp-2); color: var(--text-muted); font-size: 14px; text-overflow: ellipsis; white-space: nowrap }
+.nt-think-note { margin: 0; padding: 0 14px 12px; color: var(--text-muted); font-size: 13px; line-height: 1.4; text-wrap: pretty }
+.nt-think-note[data-refused] { color: var(--danger) }
+/* Buttons with words beside Stop, on a phone: the model's name goes, the level stays; what still has no room gets a line of its own. */
+@media (max-width: 640px) { .nt-box .comp-row:has(.nt-row-end > :not(.send)) { flex-wrap: wrap } .nt-box .comp-row:has(.nt-row-end > :not(.send)) [data-chip-model] { display: none } .nt-row-end:has(> :not(.send)) { flex: 0 1 auto; flex-wrap: wrap } }
 @media (pointer: coarse) { .nt-more, .nt-below button, .nt-waits button, .nt-past button, .nt-stop .nav-i { min-height: 44px } .nt-file button { width: 44px; height: 44px } }
 /* A phone on its side: the words need the height. */
 @media (max-height: 480px) { .nt-sky { display: none } .nt-scroll { mask-image: none } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) }

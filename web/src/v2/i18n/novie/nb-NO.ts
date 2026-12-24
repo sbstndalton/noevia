@@ -114,4 +114,13 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.asleep": "Sover",
   "novie.past.back": "Tilbake til nå",
   "novie.past.next": "Det som kom etter",
+  "novie.think.title": "Modell og tenking",
+  "novie.think.thinking": "Tenking",
+  "novie.think.off": "Av",
+  "novie.think.low": "Lav",
+  "novie.think.high": "Høy",
+  "novie.think.next": "Fra din neste melding.",
+  "novie.think.everywhere": "Fra din neste melding, for Novie overalt.",
+  "novie.think.rereads": "Novie leser denne samtalen på nytt én gang. Er den lang, kan det ta minutter.",
+  "novie.think.refused": "Ikke endret. Hennes side avslo eller svarte ikke.",
 };

@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429 };
+const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, too_many: 429 };
 
 module.exports = (on, port) => {
   if (!on) return { flag: {}, serve: () => false };
@@ -34,6 +34,11 @@ module.exports = (on, port) => {
     const one = async (fields, good) => { const [first] = await all(fields); if (first.event === 'error') refuse(first); else { const { event, for: _, ...rest } = first; good(rest); } };
     // As the front does: his passkey never signs the door's own bytes.
     const toSign = (purpose, x) => ({ ...x, options: { ...x.options, challenge: signed(purpose, Buffer.from(x.options.challenge, 'base64url')).toString('base64url') } });
+    if (route === 'GET /choices' || route === 'POST /choose') {
+      if (!pass) locked();
+      else await one({ do: route === 'GET /choices' ? 'choices' : 'choose', pass, ...(route === 'GET /choices' ? {} : b) }, ({ model, thinking }) => said(200, { model: model ? { now: model.now, name: model.name } : null, thinking: thinking ?? null }));
+      return;
+    }
     if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => said(200, s)); return; }
     if (route === 'GET /history') {
       if (!pass) { locked(); return; }
@@ -66,7 +71,7 @@ module.exports = (on, port) => {
       res.end(bytes);
       return;
     }
-    if (route === 'POST /stop_all') { await one({ do: 'stop_all' }, (x) => said(200, x)); return; }
+    if (route === 'POST /stop_all') { await one({ do: 'stop_all', ...(pass ? { pass } : {}) }, (x) => said(200, x)); return; }
     if (route === 'POST /approval') {
       if (b.choice === 'once' && !pass) { locked(); return; }
       await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));

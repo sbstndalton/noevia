@@ -114,4 +114,13 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.asleep": "Schläft",
   "novie.past.back": "Zurück zu jetzt",
   "novie.past.next": "Was danach kam",
+  "novie.think.title": "Modell und Denken",
+  "novie.think.thinking": "Denken",
+  "novie.think.off": "Aus",
+  "novie.think.low": "Niedrig",
+  "novie.think.high": "Hoch",
+  "novie.think.next": "Ab deiner nächsten Nachricht.",
+  "novie.think.everywhere": "Ab deiner nächsten Nachricht, für Novie überall.",
+  "novie.think.rereads": "Novie liest dieses Gespräch einmal neu. Bei einem langen kann das Minuten dauern.",
+  "novie.think.refused": "Nicht geändert. Ihre Seite hat abgelehnt oder nicht geantwortet.",
 };
