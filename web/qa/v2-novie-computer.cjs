@@ -93,7 +93,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
   check(act.map((b) => b.text).join() === (touch ? 'Give back to Novie,Keyboard,Paste' : 'Give back to Novie,Paste'), `${at}: the buttons`, act);
   check(act.every((b) => b.x >= 0 && b.right <= p.w + 1 && b.bottom <= p.h + 1 && (!size.phone || (b.h >= 44 && b.w >= 44))), `${at}: all of them on the page and big enough`, act);
   // The line that something waits stands above her page and takes its height from the picture, which is 1.6 times as wide as high.
-  check(p.over <= 1 && p.frame.bottom <= p.h && p.frame.w > size.width * (size.height < 400 ? 0.55 : 0.6) - p.line * 1.6, `${at}: the picture is all there`, p);
+  check(p.over <= 1 && p.frame.bottom <= p.h && p.frame.w > size.width * (size.height < 400 ? 0.55 : 0.6) - (size.width > size.height ? p.line * 1.6 : 0), `${at}: the picture is all there`, p);
 
   await hand(on.base);
   const [cx, cy] = [p.canvas.x + p.canvas.w / 4, p.canvas.y + p.canvas.h / 2];

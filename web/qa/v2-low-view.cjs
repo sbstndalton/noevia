@@ -79,6 +79,25 @@ async function waitsWithHer(browser, servers, [width, height], locale, scheme) {
     check(two, `${at}: pressed, and the second one waits too`);
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); } finally { await ctx.close(); }
 }
+/** A phone with a notch, turned either way: the strip stands right beside the notch, not under it and with no gap, and the page ends where the strip begins. */
+async function notch(browser, servers, side) {
+  const [width, height, inset] = [844, 390, 47]; const at = `${width}x${height}, the notch at the ${side}`; const right = side === 'right' ? inset : 0; const left = side === 'left' ? inset : 0;
+  const { child, base } = await stub({}); servers.push(child);
+  const ctx = await browser.newContext({ viewport: { width, height }, locale: 'en-GB', colorScheme: 'dark', isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+    await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    const p = await ctx.newPage(); await (await ctx.newCDPSession(p)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, right, bottom: 21, left } });
+    for (const [room, hash] of [['a chat', '#/chat/qa-c1'], ["Novie's computer", '#/workspace/novie-computer']]) {
+      await p.goto('about:blank'); await p.goto(`${base}/ui-v2.html${hash}`); await p.locator('main [data-waiting-line]').waitFor({ timeout: 20000 }); await p.waitForTimeout(900);
+      if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${width}-notch-${side}-${room.replace(/\W+/g, '-')}.png`) }); }
+      const m = await p.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); const l = r('[data-waiting-line]'); const main = document.querySelector('main'); const c = getComputedStyle(main); const root = getComputedStyle(document.getElementById('root')); return { inset: [parseFloat(root.paddingLeft), parseFloat(root.paddingRight)], strip: [l.left, l.right], page: main.getBoundingClientRect().right - parseFloat(c.paddingRight) - parseFloat(c.borderRightWidth) }; });
+      check(m.inset[0] === left && m.inset[1] === right, `${at}, ${room}: the page knows of the notch (${m.inset})`);
+      check(Math.abs(m.strip[1] - (width - right)) <= 1 && Math.abs(m.strip[1] - m.strip[0] - 44) <= 1 && Math.abs(m.page - m.strip[0]) <= 1, `${at}, ${room}: the strip is 44 px, beside the notch, without a gap (${JSON.stringify(m)})`);
+      const o = await p.evaluate(outside); check(o.bad.length === 0 && o.side <= 0, `${at}, ${room}: nothing outside (${o.bad.join('; ') || 'all in'}, ${o.side})`);
+    }
+  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); } finally { await ctx.close(); }
+}
 (async () => {
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   const servers = [];
@@ -102,7 +121,7 @@ async function waitsWithHer(browser, servers, [width, height], locale, scheme) {
       }
       await ctx.close();
     })));
-    await Promise.all([[[568, 320], 'en-GB', 'dark'], [[568, 320], 'de-DE', 'dark'], [[568, 320], 'de-DE', 'light'], [[844, 390], 'de-DE', 'dark']].map((x) => waitsWithHer(browser, servers, ...x)));
+    await Promise.all([[[568, 320], 'en-GB', 'dark'], [[568, 320], 'de-DE', 'dark'], [[568, 320], 'de-DE', 'light'], [[844, 390], 'de-DE', 'dark']].map((x) => waitsWithHer(browser, servers, ...x)).concat(['right', 'left'].map((side) => notch(browser, servers, side))));
   } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); for (const s of servers) s.kill(); }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
