@@ -114,6 +114,50 @@ fn ensure_secrets_key_cli(data_dir: Option<OsString>, err: &mut impl Write) -> E
     }
 }
 
+/// `--ensure-vapid-key [path]`: creates a root-only (mode 0600) raw 32-byte P-256 VAPID private
+/// key if missing. Uses the given absolute path, else `NOEVIA_NOTICES_KEY_FILE`, else
+/// `UI_DATA_DIR/notices-vapid.key`. Never overwrites an existing valid key and never prints key bytes.
+fn ensure_vapid_key_cli(
+    mut args: impl Iterator<Item = OsString>,
+    key_env: Option<OsString>,
+    data_dir: Option<OsString>,
+    err: &mut impl Write,
+) -> ExitCode {
+    let explicit = args.next();
+    if args.next().is_some() {
+        let _ = writeln!(err, "usage: noevia-server --ensure-vapid-key [absolute-path]");
+        return ExitCode::from(2);
+    }
+    let path = if let Some(p) = explicit.filter(|s| !s.is_empty()) {
+        PathBuf::from(p)
+    } else if let Some(p) = key_env.filter(|s| !s.is_empty()) {
+        PathBuf::from(p)
+    } else if let Some(d) = data_dir.filter(|s| !s.is_empty()) {
+        PathBuf::from(d).join(noevia_server::notices::DEFAULT_KEY_FILE_NAME)
+    } else {
+        let _ = writeln!(
+            err,
+            "noevia-server: set path argument, NOEVIA_NOTICES_KEY_FILE, or UI_DATA_DIR"
+        );
+        return ExitCode::FAILURE;
+    };
+    match noevia_server::notices::crypto::ensure_key_file(&path) {
+        Ok(noevia_server::notices::crypto::Ensured::Created) => {
+            let _ = writeln!(
+                err,
+                "Generated VAPID key: {} (keep private; include in backups)",
+                path.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(noevia_server::notices::crypto::Ensured::Existed) => ExitCode::SUCCESS,
+        Err(why) => {
+            let _ = writeln!(err, "noevia-server: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `--ensure-schema`: core's start-up steps on `UI_DATA_DIR/cowork.db` (boot-schema), with core's two
 /// first-run lines when a setup code is made, then the store's own guards (reader and writer) on the
 /// result.
@@ -244,6 +288,15 @@ fn main() -> ExitCode {
     // removal release calls it from the web supervisor). Before the runtime and any listener.
     if command.as_deref() == Some(OsStr::new("--ensure-secrets-key")) {
         return ensure_secrets_key_cli(std::env::var_os("UI_DATA_DIR"), &mut io::stderr().lock());
+    }
+    // Phone notices (NOEVIA_FEATURE_NOTICES): generate the P-256 VAPID private key once at install.
+    if command.as_deref() == Some(OsStr::new("--ensure-vapid-key")) {
+        return ensure_vapid_key_cli(
+            args,
+            std::env::var_os(noevia_server::config::NOTICES_KEY_FILE),
+            std::env::var_os("UI_DATA_DIR"),
+            &mut io::stderr().lock(),
+        );
     }
     // Track R12: core's boot of cowork.db (crates/boot-schema), for the start-up once Node no longer runs
     // first (the removal release calls it from the web supervisor). Before the runtime and any listener.

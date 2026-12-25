@@ -136,6 +136,11 @@ impl Settings {
         self.account == account
     }
 
+    /// The account id that has her page.
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
     /// Whether there is somewhere to send his voice.
     pub fn hears(&self) -> bool {
         self.hear.is_some()

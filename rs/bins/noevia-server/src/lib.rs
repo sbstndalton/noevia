@@ -283,6 +283,7 @@ pub mod hermes_diary_bridge;
 pub mod node_presence;
 pub mod novie_hand;
 pub mod novie_screen;
+pub mod notices;
 pub mod novie_tab;
 pub mod novies_place_routes;
 #[cfg(feature = "rust-storage-browse")]
@@ -913,6 +914,8 @@ pub struct App {
     pub egress_source: Arc<egress::TaintSource>,
     /// The validated identity for Rust-owned routes.
     pub identity: Arc<identity::IdentityLayer>,
+    /// Phone push notices (`/api/notices/*`, NOEVIA_FEATURE_NOTICES=1).
+    pub notices: Option<Arc<notices::Service>>,
     /// The cowork.db writer (M3).
     pub writes: Arc<upkeep::WriterLayer>,
     /// The account routes (M3).
@@ -1130,6 +1133,16 @@ impl App {
         if let (Some(_), Some(dir)) = (&config.hermes_diary_bridge, &config.data_dir) {
             hermes_diary_bridge::start_records(&hermes_diary_bridge, dir);
         }
+        let notices = match (config.notices.clone(), config.data_dir.as_deref()) {
+            (Some(settings), Some(dir)) => match notices::Service::new(settings, dir) {
+                Ok(svc) => Some(svc),
+                Err(_) => {
+                    eprintln!("noevia-server: notices store unavailable; notices disabled");
+                    None
+                }
+            },
+            _ => None,
+        };
         let app = Arc::new(App {
             approvals,
             turn_fences,
@@ -1180,6 +1193,7 @@ impl App {
             #[cfg(feature = "rust-storage-browse")]
             storage_writes: server_storage_reads::admission::Admission::default(),
             identity,
+            notices,
             writes,
             accounts,
             feature_context,
@@ -1314,6 +1328,14 @@ impl App {
                             *slot = Some(handle);
                         }
                     }
+                }
+            }
+        }
+        if let Some(svc) = app.notices.as_ref() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                svc.start();
+                if let Some(nt) = app.config.novie_tab.clone() {
+                    svc.start_door_listener(nt);
                 }
             }
         }
@@ -1572,6 +1594,8 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         }
         None => None,
     };
+    // Phone push notices (notices.rs; off unless NOEVIA_FEATURE_NOTICES=1).
+    let notice_creds = notices::knock(&app, &req);
     let top_raw_path = req.uri().path();
     let allow_conditional_rust = gateway::owns(&app, top_raw_path)
         || watcher.is_some()
@@ -1620,6 +1644,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     }
     if let Some((him, creds)) = talker {
         return novie_tab::serve(&app, him, creds, req).await;
+    }
+    if let Some(creds) = notice_creds {
+        return notices::serve(&app, creds, req).await;
     }
     // Owner-account loop Slice 1 (AT-1 / AT-45): internal loop turn paths are never reachable
     // through the public listener (regardless of Host header or headers sent by the caller).
@@ -1964,8 +1991,13 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                 .map(|v| v.as_bytes()),
         ))
         .then(|| Arc::clone(&app));
+        let notices_app = Arc::clone(&app);
         let _ = tokio::task::spawn_blocking(move || {
-            let user = writes.upkeep_blocking(identity.authenticator(), &creds, now);
+            let (user, deleted_session) =
+                writes.upkeep_with_deleted_session_blocking(identity.authenticator(), &creds, now);
+            if let Some(session_hash) = deleted_session {
+                notices::on_session_ended(&notices_app, &session_hash);
+            }
             // Track R14: core's legacy WebDAV storage setup for this account (NOEVIA_RUST_LEGACY_WEBDAV).
             #[cfg(feature = "rust-storage-reads")]
             if let (Some(user), Some(app)) = (&user, &legacy) {

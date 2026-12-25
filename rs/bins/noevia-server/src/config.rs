@@ -38,6 +38,12 @@ pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
 pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
 /// The `signInHistory` flag (see [`Config::sign_in_history`]). An operator switch only, default off; it needs `cliTurns`.
 pub const SIGN_IN_HISTORY: &str = "NOEVIA_FEATURE_SIGN_IN_HISTORY";
+/// Phone push notices (`/api/notices/*`, see [`Config::notices`]). Off by default.
+pub const NOTICES: &str = "NOEVIA_FEATURE_NOTICES";
+/// Path to the raw 32-byte P-256 VAPID private key file (default `UI_DATA_DIR/notices-vapid.key`).
+pub const NOTICES_KEY_FILE: &str = "NOEVIA_NOTICES_KEY_FILE";
+/// Optional VAPID JWT `sub` claim (`mailto:` or `https:` URL).
+pub const NOTICES_SUBJECT: &str = "NOEVIA_NOTICES_SUBJECT";
 /// Owner-explicit read-only Hermes Diary bridge (default OFF, held in release-kit).
 pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
 /// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
@@ -262,6 +268,8 @@ pub struct Config {
     /// `NOEVIA_NOVIE_TAB=1` and its four settings: the Agents tab is a chat with Novie for one account
     /// (novie_tab.rs). Default off.
     pub novie_tab: Option<crate::novie_tab::Settings>,
+    /// `NOEVIA_FEATURE_NOTICES=1`: phone push notices (notices.rs). Default off.
+    pub notices: Option<crate::notices::Settings>,
     /// `NOEVIA_LIVE_STATUS=1`: a running answer's newest state goes with `POST /api/chat/running` (live_state.rs).
     pub live_status: bool,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
@@ -1406,6 +1414,10 @@ impl Config {
         )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
+        let notices_dir = get("UI_DATA_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        let notices = crate::notices::Settings::read(&get, notices_dir.as_deref())?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
         if ai_slots && !ai_providers {
@@ -1468,6 +1480,7 @@ impl Config {
             workspace_novies_place,
             novie_screen,
             novie_tab,
+            notices,
             live_status,
             provider_status_interval_secs,
             chat_executor,
