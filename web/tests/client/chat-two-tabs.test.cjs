@@ -133,24 +133,25 @@ test('#4638: a new answer that comes while its question is still being saved: bo
 });
 
 test('#4581: in an archived chat, a message whose save failed is never left out, however the server\'s copy begins', async () => {
-  const old = [user('q1', { at: 1 }), reply('a1'), user('q2', { at: 2 }), reply('Done.')];
-  const unsaved = [user('never saved', { at: 3 }), reply('Done.')];
+  const saved = [user('q1', { at: 1 }), reply('a1'), user('q2', { at: 2 }), reply('a2')];
+  const own = [...saved, user('asked last', { at: 3 }), reply('Done.')];
   const theirs = [reply('Done.'), user('from the other tab', { at: 9 }), reply('its answer')];
-  for (const [what, own, left] of [
-    ['a message the server never had', [...old, ...unsaved], ['never saved', 'mine']],
-    ['only messages the server has had', old, ['mine']],
+  // The reply "Done." is the only thing the two copies share, so everything before it looks archived.
+  for (const [what, known, left] of [
+    ['a message the server never had', saved, ['asked last', 'mine']],
+    ['only messages the server has had', own, ['mine']],
   ]) {
     const s = store(theirs);
     s.archived = 3;
     await withTab(s, own, async (tab) => {
       const { rememberServerCopy } = await tab.d.ssr('/src/v2/data/server-copy.ts');
-      rememberServerCopy('c1', old); // what the page read when the chat was opened
+      rememberServerCopy('c1', known);
       await tab.send('mine');
       // The first save gives way to the one that holds the reply, so one save is enough.
       await tab.d.waitFor(() => s.saves >= 1 && !tab.streams.getChatStreamSnapshot('c1').streaming && s.history.at(-1).content === 'Noted.', { what: `${what}: the reply saved` });
       const mine = s.history.filter((h) => h.role === 'user').map((h) => h.content);
       for (const text of [...left, 'from the other tab']) assert.equal(mine.filter((c) => c === text).length, 1, `${what}: ${text}`);
-      if (own === old) assert.deepEqual(contents(s.history), [...contents(theirs), 'mine', 'Noted.'], `${what}: nothing archived comes back`);
+      if (known === own) assert.deepEqual(contents(s.history), [...contents(theirs), 'mine', 'Noted.'], `${what}: nothing archived comes back`);
     });
   }
 });
