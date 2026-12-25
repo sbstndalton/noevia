@@ -1098,6 +1098,40 @@ async fn today_reads_a_day_or_a_month_and_encodes_the_month() {
     verify(&seen[3], TENANT_KEY, MEMBER, &sha(b""));
 }
 
+/// noevia#2775: the month's other address carries the count of files still being processed too.
+#[tokio::test]
+async fn history_says_how_many_files_are_still_processing() {
+    let w = World::new(&[]);
+    for (body, expect) in [
+        (
+            r#"{"log":"T","standing":"","stillProcessing":2}"#,
+            r#"{"todayLog":"T","standing":"","stillProcessing":2}"#,
+        ),
+        (
+            r#"{"log":"T","standing":"","stillProcessing":"x"}"#,
+            r#"{"todayLog":"T","standing":""}"#,
+        ),
+        (
+            r#"{"log":"T","standing":""}"#,
+            r#"{"todayLog":"T","standing":""}"#,
+        ),
+    ] {
+        let stub = Stub::start(move |_, _| Out::json(200, body)).await;
+        let d = diary(&stub, TENANT_KEY);
+        let got = run(
+            &d,
+            &w,
+            MEMBER,
+            Route::History,
+            "GET",
+            "/api/diary/history?month=2026-09",
+            b"",
+        )
+        .await;
+        assert_eq!(got.text(), expect, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn today_takes_js_truthiness_of_the_sidecars_fields() {
     let w = World::new(&[]);
