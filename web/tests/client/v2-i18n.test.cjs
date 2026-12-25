@@ -589,7 +589,7 @@ const CONVERTED = [
   { file: 'components/ContextMeter.tsx' }, { file: 'components/LiveSteps.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
   { file: 'components/AccountReply.tsx' }, { file: 'components/AccountEarlier.tsx' }, { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' }, { file: 'components/EngineLine.tsx' },
   { file: 'components/SecretInput.tsx' }, { file: 'components/SkillPin.tsx' }, { file: 'components/RouteWhy.tsx' }, { file: 'components/QuickToggles.tsx' }, { file: 'components/ui/dialog.tsx' }, { file: 'components/ui/sheet.tsx' }, { file: 'components/ui/toast.tsx' },
-  { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
+  { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/transcript-copy.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
   { file: 'shell/LayoutEditor.tsx' },
   { file: 'shell/ModsPane.tsx' }, { file: 'shell/DescribeChange.tsx' }, { file: 'shell/ThemePicker.tsx' }, { file: 'shell/LogoPicker.tsx' }, { file: 'shell/ModsPreview.tsx' },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane'] },

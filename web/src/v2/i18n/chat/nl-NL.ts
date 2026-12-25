@@ -357,6 +357,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.refreshEmpty": "ChatGPT gaf geen modellen terug, dus de lijst is ongewijzigd.",
   "chat.model.refreshFailed": "De lijst kon niet worden vernieuwd. Probeer het opnieuw.",
   "chat.frame.aria": "Voorgesteld project en tags",
+  "chat.frame.line": "Deze chat indelen:",
   "chat.frame.intro": "Noevia stelt voor deze chat zo te ordenen. Er verandert niets totdat je akkoord gaat.",
   "chat.frame.accept": "Accepteren",
   "chat.frame.saveFailed": "Het voorstel is niet opgeslagen. Kies opnieuw Accepteren.",
