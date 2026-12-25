@@ -203,3 +203,18 @@ test('#4581: what the server is known to have had: by mark, with every text of t
     assert.equal(serverHad('c2', user('ok')), false, 'signed out');
   });
 });
+
+test('an edited chat is saved with what followed its shown version, for a page from before; not once the chat has an archive', async () => {
+  const chat = [user('new', { at: 5, branches: [{ content: 'old', tail: [reply('old answer')] }, { content: 'new', at: 5, tail: [] }], branch: 1 }), reply('new answer')];
+  for (const [archive, tail] of [[false, ['new answer', 'more', 'Noted.']], [true, []]]) {
+    const s = store(chat);
+    await withTab(s, chat, async (tab) => {
+      if (archive) (await tab.d.ssr('/src/v2/data/server-copy.ts')).noteArchive('c1');
+      await tab.send('more', { initialRevision: 'r2' });
+      await tab.saved(2);
+      assert.deepEqual(contents(s.history), ['new', 'new answer', 'more', 'Noted.']);
+      assert.deepEqual(contents(s.history[0].branches[1].tail), tail);
+      assert.deepEqual(contents(s.history[0].branches[0].tail), ['old answer']);
+    });
+  }
+});

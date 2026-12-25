@@ -18,7 +18,7 @@ import '../i18n/chat';
 import { t } from '../i18n';
 import type { ResendOutcome } from '../../shared/regenerate';
 import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from '../../shared/tool-call-state';
-import { keptMark, lacksStart, markOf, mergeTranscripts, sameChat } from '../../shared/transcript-merge';
+import { forOldPages, keptMark, lacksStart, markOf, mergeTranscripts, sameChat } from '../../shared/transcript-merge';
 import { declineOnStop } from '../../shared/stop-approvals';
 import { contextMeterFromEvent, utf8Bytes } from '../../shared/context-meter';
 import { isRouteTarget } from '../../shared/route-target';
@@ -449,7 +449,7 @@ export async function runTranscriptSave(opts: {
   let asked = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (opts.isCancelled?.() || tooLong.has(chatId)) return;
-    const result = await saveChatHistory(chatId, next, opts.getRevision());
+    const result = await saveChatHistory(chatId, goneFrom(chatId) ? next : forOldPages(next), opts.getRevision());
     if (opts.isCancelled?.()) return;
     if (result.ok) { rememberServerCopy(chatId, next, result.revision); opts.setRevision(result.revision); opts.onError(null); return; }
     if ('tooLong' in result) { opts.onError(null); markTooLong(chatId); return; }

@@ -454,7 +454,7 @@ function mergeVersions(x: { list: Version[]; live: number }, y: { list: Version[
 }
 
 /** The stored copy of each turn's shown version, brought up to date. What followed that version is the chat itself and is not stored a second time: such a
- *  message would change with every new one, and the server could not tell that it is in the archive already. */
+ *  message would change with every new one, and the server could not tell that it is in the archive already. While older pages are open: see `forOldPages`. */
 export function synced(list: HistoryEntry[]): HistoryEntry[] {
   return list.map((e) => {
     if (e.role !== 'user' || !e.branches) return e;
@@ -462,6 +462,11 @@ export function synced(list: HistoryEntry[]): HistoryEntry[] {
     return { ...e, branches: versions, branch: live };
   });
 }
+
+/** The chat as it is sent to the server: with each shown version, a copy of what followed it. A page from before Release 45 needs that copy to see that its own
+ *  chat went on differently; without it, it drops its own last answer. Can go once no such page is open any more. */
+export const forOldPages = (list: HistoryEntry[]): HistoryEntry[] => list.map((e, at) => (
+  e.role === 'user' && e.branches ? { ...e, branches: e.branches.map((v, n) => (v && n === (e.branch ?? 0) ? { ...v, tail: list.slice(at + 1) } : v)) } : e));
 
 /** Merge the server's copy of a chat with ours. Every message, answer and version of both is in the result once, each answer with its question.
  *  What this page shows stays shown; the other device's new turns come before ours. */
