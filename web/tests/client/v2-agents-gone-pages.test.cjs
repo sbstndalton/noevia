@@ -42,6 +42,9 @@ async function open(hash, { flags, agents }, fn) {
   };
   await withDom(server, { role: 'admin', hash, handler }, async (d) => {
     d.w.matchMedia = (q) => ({ matches: q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
+    // The wide page's panels measure themselves; jsdom has nothing for that.
+    d.w.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+    globalThis.ResizeObserver ??= d.w.ResizeObserver;
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const streams = await d.ssr('/src/v2/data/streaming-state.ts');
     streams.clearChatStreams();
