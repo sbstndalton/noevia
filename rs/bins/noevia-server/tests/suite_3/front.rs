@@ -1074,6 +1074,7 @@ async fn a_half_sent_request_is_closed_within_the_header_bound() {
         header_read: Duration::from_millis(500),
         keep_alive_idle: Duration::from_secs(60),
         max_connections: 16,
+        ..Limits::default()
     };
     let front = start_front_with(up_addr, &dist_dir("slow"), &[], limits, "127.0.0.1").await;
     // A request line and part of the headers, then nothing.
@@ -1117,6 +1118,7 @@ async fn idle_keep_alive_closes_but_a_live_stream_does_not() {
         header_read: Duration::from_secs(30),
         keep_alive_idle: Duration::from_millis(400),
         max_connections: 16,
+        ..Limits::default()
     };
     let front = start_front_with(up_addr, &dist_dir("idle"), &[], limits, "127.0.0.1").await;
     // One full request, then idle: answered, then closed after the idle bound.
@@ -1162,6 +1164,7 @@ async fn connections_past_the_cap_wait_for_a_free_slot() {
         header_read: Duration::from_secs(30),
         keep_alive_idle: Duration::from_secs(60),
         max_connections: 1,
+        ..Limits::default()
     };
     let front = start_front_with(up_addr, &dist_dir("cap1"), &[], limits, "127.0.0.1").await;
     let first = client(front).await;
