@@ -332,7 +332,7 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "rail.hers.olderDays": "Noch ältere stehen weiter oben im Gespräch.",
   "rail.hers.stopEverything": "Alles von Novie stoppen",
   "rail.hers.stopEverythingTitle": "Alles von Novie stoppen?",
-  "rail.hers.stopEverythingBody": "Novie stoppt, was sie gerade tut, hier und in ihren anderen Chats. Was du geschrieben hast und sie noch nicht gelesen hat, steht wieder im Feld. Jede frühere Aufgabe, die läuft, endet, und keine beginnt, bis du sie fortsetzt. Code läuft weiter.",
+  "rail.hers.stopEverythingBody": "Novie stoppt, was sie gerade tut, hier und in ihren anderen Chats. Später kann sie wieder etwas beginnen. Was du geschrieben hast und sie noch nicht gelesen hat, steht wieder im Feld. Jede frühere Aufgabe, die läuft, endet, und keine beginnt, bis du sie fortsetzt. Code läuft weiter.",
   "rail.hers.allStopped": "Von ihr läuft nichts mehr.",
   "rail.hers.goesOn": "Es läuft noch: {list}.",
   "rail.hers.notKnown": "Ob sonst noch etwas von ihr läuft, weiß die App nicht.",

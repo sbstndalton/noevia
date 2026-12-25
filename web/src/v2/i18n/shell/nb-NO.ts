@@ -332,7 +332,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.hers.olderDays": "Enda eldre står lenger opp i samtalen.",
   "rail.hers.stopEverything": "Stopp alt Novie gjør",
   "rail.hers.stopEverythingTitle": "Stoppe alt Novie gjør?",
-  "rail.hers.stopEverythingBody": "Novie stopper det hun gjør, her og i de andre samtalene. Det du har skrevet og hun ikke har lest, kommer tilbake i feltet. Hver tidligere oppgave som kjører, avsluttes, og ingen starter før du gjenopptar dem. Kode går videre.",
+  "rail.hers.stopEverythingBody": "Novie stopper det hun gjør, her og i de andre samtalene. Senere kan hun begynne på noe igjen. Det du har skrevet og hun ikke har lest, kommer tilbake i feltet. Hver tidligere oppgave som kjører, avsluttes, og ingen starter før du gjenopptar dem. Kode går videre.",
   "rail.hers.allStopped": "Ingenting av hennes kjører lenger.",
   "rail.hers.goesOn": "Kjører fortsatt: {list}.",
   "rail.hers.notKnown": "Appen vet ikke om noe annet av hennes kjører.",
