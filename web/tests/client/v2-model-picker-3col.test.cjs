@@ -1711,3 +1711,22 @@ test('2-5: every word of the search counts by itself, in any order', async () =>
     assert.ok(d.qa('[data-slot="popover-content"] [role="menuitemradio"]').some((n) => n.textContent.includes('alpha-think')), 'outside models too');
   });
 });
+
+test('a level that could not be saved: plain words, never the browser\'s own, and "only an administrator" only when that is why', async () => {
+  for (const [answer, want] of [
+    [() => { throw new TypeError('Failed to fetch'); }, 'Could not change the effort.'],
+    [() => new Response('{}', { status: 503 }), 'Could not change the effort.'],
+    [() => new Response('{}', { status: 403 }), 'Only an administrator can change the default effort.'],
+  ]) {
+    await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+      const before = globalThis.fetch;
+      globalThis.fetch = async (url, init) => (String(url).includes('/api/reasoning-settings') && (init?.method || 'GET').toUpperCase() === 'PUT' ? answer() : before(url, init));
+      try {
+        await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+        await pickLevel(d, 'high');
+        await d.waitFor(() => d.q('[data-slot="popover-content"] [role="alert"]'), { what: 'the words' });
+        assert.equal(d.q('[data-slot="popover-content"] [role="alert"]').textContent, want);
+      } finally { globalThis.fetch = before; }
+    });
+  }
+});

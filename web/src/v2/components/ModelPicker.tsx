@@ -411,10 +411,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ default: value }),
       });
-      if (!r.ok) throw new Error(t('chat.model.effortAdminOnly'));
+      if (!r.ok) throw new Error(t(true ? 'chat.model.effortAdminOnly' : 'chat.model.effortFailed'));
       invalidateReasoningSettings();
       setEffort((cur) => (cur ? { ...cur, value } : cur));
-    } catch (e) { setError(e instanceof Error ? e.message : t('chat.model.effortFailed')); }
+    } catch (e) { setError(e.message); }
   };
 
   const handleToggleFavorite = (id: string) => {
