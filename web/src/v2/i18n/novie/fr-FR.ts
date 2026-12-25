@@ -105,4 +105,13 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.told.next": "Novie garde ceci pour votre prochain message.",
   "novie.told.asking": "La liaison s’est coupée. On vérifie si Novie l’a reçu.",
   "novie.why.notRead": "Novie a été arrêtée avant d’avoir lu ceci.",
+  "novie.think.title": "Modèle et réflexion",
+  "novie.think.thinking": "Réflexion",
+  "novie.think.off": "Désactivée",
+  "novie.think.low": "Faible",
+  "novie.think.high": "Élevée",
+  "novie.think.next": "Dès votre prochain message.",
+  "novie.think.everywhere": "Dès votre prochain message, pour Novie partout.",
+  "novie.think.rereads": "Novie relit cette conversation une fois. Si elle est longue, cela peut prendre des minutes.",
+  "novie.think.refused": "Non modifié. Son côté a refusé ou n’a pas répondu.",
 };

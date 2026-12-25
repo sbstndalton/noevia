@@ -105,4 +105,13 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.told.next": "Novie lo tiene per il tuo prossimo messaggio.",
   "novie.told.asking": "La linea si è interrotta. Si sta verificando se Novie ce l’ha.",
   "novie.why.notRead": "Novie è stata fermata prima di leggerlo.",
+  "novie.think.title": "Modello e ragionamento",
+  "novie.think.thinking": "Ragionamento",
+  "novie.think.off": "Disattivato",
+  "novie.think.low": "Basso",
+  "novie.think.high": "Alto",
+  "novie.think.next": "Dal tuo prossimo messaggio.",
+  "novie.think.everywhere": "Dal tuo prossimo messaggio, per Novie ovunque.",
+  "novie.think.rereads": "Novie rilegge questa conversazione una volta. Se è lunga, può richiedere minuti.",
+  "novie.think.refused": "Non modificato. Il suo lato ha rifiutato o non ha risposto.",
 };

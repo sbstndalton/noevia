@@ -105,4 +105,13 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.told.next": "Novie har det här till ditt nästa meddelande.",
   "novie.told.asking": "Förbindelsen bröts. Det kontrolleras om Novie har det här.",
   "novie.why.notRead": "Novie stoppades innan hon läste det här.",
+  "novie.think.title": "Modell och tänkande",
+  "novie.think.thinking": "Tänkande",
+  "novie.think.off": "Av",
+  "novie.think.low": "Låg",
+  "novie.think.high": "Hög",
+  "novie.think.next": "Från ditt nästa meddelande.",
+  "novie.think.everywhere": "Från ditt nästa meddelande, för Novie överallt.",
+  "novie.think.rereads": "Novie läser det här samtalet på nytt en gång. Är det långt kan det ta minuter.",
+  "novie.think.refused": "Inte ändrat. Hennes sida nekade eller svarade inte.",
 };

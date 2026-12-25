@@ -47,6 +47,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | Route under `/api/novie-tab` | Does |
 |---|---|
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs; what was said |
+| `GET /choices` | Which model she runs on and how much she thinks, with the levels there are. A part her door can't tell is `null` |
+| `POST /choose` | `thinking`: one of those levels, for this chat, from his next message on. The answer is what is set now |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |

@@ -1390,6 +1390,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-theme="dark"] [data-slot="popover-content"].model-picker-pop {
   background: color-mix(in oklab, var(--bg) 90%, var(--elevated));
 }
+[data-slot="popover-content"].model-picker-pop.is-short {
+  width: min(340px, calc(100vw - 1.5rem));
+}
 [data-slot="popover-content"].model-picker-pop:has([data-no-effort="true"]) {
   width: min(404px, calc(100vw - 1.5rem));
 }
@@ -1604,6 +1607,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   border-top: 1px solid var(--border);
   border-top-left-radius: 22px;
   border-top-right-radius: 22px;
+}
+[data-slot="drawer-content"].model-picker-sheet.is-short {
+  height: auto;
 }
 [data-theme="dark"] [data-slot="drawer-content"].model-picker-sheet {
   background: color-mix(in oklab, var(--bg) 94%, var(--elevated));

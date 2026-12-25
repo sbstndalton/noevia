@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, KeyRound, Square } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
+import { ModelMenu, OfferedModel } from '../components/ModelMenu';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
 import { tooLongForNow, useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
@@ -15,12 +16,13 @@ import { composerKeyAction, useAccountPreferences } from '../../shared/user-pref
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
 import { formatDay, formatLongDay, formatTime } from '../i18n/format';
+import '../i18n/chat';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
 
 const WHY = {
-  bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
+  bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_offered: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead',
 } as const satisfies Record<Code, string>;
@@ -350,6 +352,25 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
   );
 }
 
+const LEVEL = { off: 'novie.think.off', low: 'novie.think.low', high: 'novie.think.high' } as const;
+/** What stands in her box: which model she runs on and how much she thinks, as her door says it. A press opens the usual model menu with what the door
+ *  offers; where it offers nothing it is a plain word. */
+function Choices({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const t = useT();
+  const { choices: c, choosing, chooseWhy } = state;
+  const steps = (c?.thinking?.list ?? []).filter((id): id is keyof typeof LEVEL => id in LEVEL).map((id) => ({ id, name: t(LEVEL[id]) }));
+  const now = steps.find((s) => s.id === c?.thinking?.now) ?? null, model = c?.model?.name ?? null;
+  if (!now || steps.length < 2) return <span className="nt-model" data-novie-model="">{[model, now?.name].filter(Boolean).join(' · ')}</span>;
+  const holds = [t(c?.thinking?.holds === 'everywhere' ? 'novie.think.everywhere' : 'novie.think.next'), c?.thinking?.rereads && t('novie.think.rereads')].filter(Boolean).join(' ');
+  const note = <p role="status" className="nt-think-note" data-refused={chooseWhy ? '' : undefined}>{chooseWhy ? t('novie.think.refused') : holds}</p>;
+  const words = { model: t('chat.model.title'), options: t('chat.model.options'), thinking: t('novie.think.thinking'), close: t('common.close') };
+  return (
+    <ModelMenu short className="max-w-56" label={[t('novie.think.title'), model, now.name].filter(Boolean).join(', ')} name={model} level={now.name} title={t('novie.think.title')} hint={holds}>
+      {(isMobile, done) => <OfferedModel isMobile={isMobile} onDone={done} words={words} model={model} steps={steps} now={now.id} busy={choosing !== null} note={note} onStep={(id) => tab.choose('thinking', id)} />}
+    </ModelMenu>
+  );
+}
+
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. */
 function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
@@ -365,12 +386,14 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   // Or he tells her now, and she reads it after the step she is at. Only where her door can, and not while she sleeps.
   const now = waits && state.steers && !!live.run && !live.stopping && !live.asleepUntil;
   const long = now && tooLongForNow(draft);
+  // With model and level in the box the text has a row of its own.
+  const choices = !!(state.choices?.model || state.choices?.thinking);
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   return (
     <div className="nt-box">
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
       {long && <p role="status" className="nt-note" data-novie-long="">{t('novie.send.long')}</p>}
-      <form className="composer forced-outline" data-novie-composer={waits ? 'waits' : undefined} onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
+      <form className="composer forced-outline" data-novie-composer={waits ? 'waits' : undefined} data-rows={choices ? '' : undefined} onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
         <Textarea
           ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
@@ -383,7 +406,7 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
           }}
         />
         <div className="comp-row">
-          {/* One group: what she may do and how long she thinks get their places before it (feat/novie-choices). */}
+          {choices && <span data-control="model" className="contents"><Choices state={state} tab={tab} /></span>}
           <div className="nt-acts">
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}

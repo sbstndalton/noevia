@@ -105,4 +105,13 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.told.next": "Novie har dette til din neste melding.",
   "novie.told.asking": "Forbindelsen ble brutt. Det sjekkes om Novie har dette.",
   "novie.why.notRead": "Novie ble stoppet før hun leste dette.",
+  "novie.think.title": "Modell og tenking",
+  "novie.think.thinking": "Tenking",
+  "novie.think.off": "Av",
+  "novie.think.low": "Lav",
+  "novie.think.high": "Høy",
+  "novie.think.next": "Fra din neste melding.",
+  "novie.think.everywhere": "Fra din neste melding, for Novie overalt.",
+  "novie.think.rereads": "Novie leser denne samtalen på nytt én gang. Er den lang, kan det ta minutter.",
+  "novie.think.refused": "Ikke endret. Hennes side avslo eller svarte ikke.",
 };

@@ -104,5 +104,14 @@ export const EN_GB_NOVIE = {
   "novie.told.next": "Novie has this for your next message.",
   "novie.told.asking": "The line broke. Finding out whether Novie has this.",
   "novie.why.notRead": "Novie was stopped before she read this.",
+  "novie.think.title": "Model and thinking",
+  "novie.think.thinking": "Thinking",
+  "novie.think.off": "Off",
+  "novie.think.low": "Low",
+  "novie.think.high": "High",
+  "novie.think.next": "From your next message.",
+  "novie.think.everywhere": "From your next message, for Novie everywhere.",
+  "novie.think.rereads": "Novie reads this talk again once. In a long one that can take minutes.",
+  "novie.think.refused": "Not changed. Her side refused or didn’t answer.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

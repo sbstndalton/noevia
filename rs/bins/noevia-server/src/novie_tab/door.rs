@@ -304,6 +304,56 @@ pub struct Hint {
     cut: bool,
 }
 
+/// The name of a thinking level. Only a small word can be one, and only the door says which there are.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Level(String);
+
+impl TryFrom<String> for Level {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = (1..=20).contains(&v.len()) && v.bytes().all(is_plain);
+        good.then_some(Level(v)).ok_or("not a level")
+    }
+}
+
+impl From<Level> for String {
+    fn from(v: Level) -> String {
+        v.0
+    }
+}
+
+/// Where a choice counts. A place this version does not know leaves the whole part out: the page could not say it.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holds {
+    Talk,
+    Everywhere,
+}
+
+/// Which model she runs on. Only told: nothing here sets it.
+#[derive(Serialize, Deserialize)]
+pub struct Model {
+    now: Words<120>,
+    name: Words<60>,
+}
+
+/// How much she thinks.
+#[derive(Serialize, Deserialize)]
+pub struct Thinking {
+    now: Level,
+    list: Vec<Level>,
+    holds: Holds,
+    /// After a change she reads the whole chat again once.
+    rereads: bool,
+}
+
+impl Thinking {
+    pub fn is(&self, level: &Level) -> bool {
+        self.now == *level
+    }
+}
+
 /// What the door wants signed. Not `Serialize` on purpose: a browser only ever gets [`Options::for_browser`].
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -375,6 +425,8 @@ pub enum Code {
     NotFound,
     ApprovalOver,
     AlreadySent,
+    /// This level isn't in the list, or no longer.
+    NotOffered,
     TooMany,
     Away,
     /// She was stopped before she read a hint: it went nowhere.
@@ -395,6 +447,7 @@ impl Code {
             Code::NotFound => "not_found",
             Code::ApprovalOver => "approval_over",
             Code::AlreadySent => "already_sent",
+            Code::NotOffered => "not_offered",
             Code::TooMany => "too_many",
             Code::Away => "away",
             Code::NotRead => "not_read",
@@ -493,6 +546,20 @@ pub enum Event {
     Page {
         older: Option<Id>,
     },
+    /// What is set for his next messages and what there is to choose. A part the door can't tell is missing.
+    Choices {
+        #[serde(default, deserialize_with = "if_good")]
+        model: Option<Model>,
+        #[serde(default, deserialize_with = "if_good")]
+        thinking: Option<Thinking>,
+    },
+    /// The same after he has chosen.
+    Chosen {
+        #[serde(default, deserialize_with = "if_good")]
+        model: Option<Model>,
+        #[serde(default, deserialize_with = "if_good")]
+        thinking: Option<Thinking>,
+    },
     State {
         unlocked: bool,
         until: Option<Time>,
@@ -509,6 +576,9 @@ pub enum Event {
         #[serde(default, deserialize_with = "if_good")]
         added: Option<Vec<Hint>>,
         approval: Option<Card>,
+        /// Goes up with every choice of his, on whichever page.
+        #[serde(default, deserialize_with = "if_good")]
+        choice: Option<u64>,
     },
     Error {
         code: Code,
@@ -587,6 +657,8 @@ impl Event {
             | Event::Answered { .. }
             | Event::Message { .. }
             | Event::Page { .. }
+            | Event::Choices { .. }
+            | Event::Chosen { .. }
             | Event::State { .. }
             | Event::Unknown => return None,
         })
@@ -646,7 +718,7 @@ impl Refusal {
     }
 }
 
-/// One of the six requests. `fields` is put together by this app, never taken over from a page.
+/// One of the door's requests. `fields` is put together by this app, never taken over from a page.
 pub struct Ask {
     pub id: String,
     line: Vec<u8>,

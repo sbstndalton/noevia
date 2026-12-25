@@ -105,4 +105,13 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.told.next": "Novie heeft dit voor je volgende bericht.",
   "novie.told.asking": "De verbinding viel weg. Er wordt nagegaan of Novie dit heeft.",
   "novie.why.notRead": "Novie werd gestopt voordat ze dit las.",
+  "novie.think.title": "Model en denken",
+  "novie.think.thinking": "Denken",
+  "novie.think.off": "Uit",
+  "novie.think.low": "Laag",
+  "novie.think.high": "Hoog",
+  "novie.think.next": "Vanaf je volgende bericht.",
+  "novie.think.everywhere": "Vanaf je volgende bericht, voor Novie overal.",
+  "novie.think.rereads": "Novie leest dit gesprek één keer opnieuw. Bij een lang gesprek kan dat minuten duren.",
+  "novie.think.refused": "Niet gewijzigd. Haar kant weigerde of antwoordde niet.",
 };
