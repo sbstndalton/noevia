@@ -905,7 +905,10 @@ async fn a_file_tool_in_the_diary_folder_marks_the_chat_before_it_runs() {
     let ask = |tool: &str, path: &str| {
         let x = w.exchange();
         let run = w.tool(tool, json!({ "path": path }), Some("notes"), &x);
-        tool_runner::run(w.call(A, run, None, false, Arc::new(|| false)))
+        let mut call = w.call(A, run, None, false, Arc::new(|| false));
+        // On any other turn the front refuses such a path itself (brain_path_deny.rs).
+        call.local_turn = Some(true);
+        tool_runner::run(call)
     };
     let text = |ended: Option<Ended>| match ended {
         Some(Ended {
@@ -937,7 +940,10 @@ async fn a_file_tool_in_the_diary_folder_marks_the_chat_before_it_runs() {
     std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("diary-touched")).unwrap();
     let before = stub.calls.load(Ordering::SeqCst);
     let (said, not_run) = text(ask("nc_webdav_read_file", "Diary/a.md").await);
-    assert!(not_run && said == noevia_server::diary_place::UNMARKED, "{said}");
+    assert!(
+        not_run && said == noevia_server::diary_place::UNMARKED,
+        "{said}"
+    );
     assert_eq!(stub.calls.load(Ordering::SeqCst), before);
     assert!(!text(ask("nc_webdav_read_file", "Work/a.md").await).1);
 }

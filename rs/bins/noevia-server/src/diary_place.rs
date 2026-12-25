@@ -95,9 +95,7 @@ fn plain(key: &str, value: &JValue, strange: &mut bool) -> JValue {
                 .collect();
             JValue::Str(parts.join("/"))
         }
-        JValue::Arr(items) => {
-            JValue::Arr(items.iter().map(|v| plain("", v, strange)).collect())
-        }
+        JValue::Arr(items) => JValue::Arr(items.iter().map(|v| plain("", v, strange)).collect()),
         JValue::Obj(pairs) => JValue::Obj(
             pairs
                 .iter()
@@ -177,8 +175,7 @@ mod tests {
             let s = &table["storages"][row["storage"].as_str().unwrap()];
             // Nothing to read, or a list that can't be read: the projection is an error here.
             let unread = s.is_null() || s.get("formerFolders").is_some_and(Value::is_null);
-            let storage = (!unread)
-            .then(|| EgressStorage {
+            let storage = (!unread).then(|| EgressStorage {
                 kind: text(&s["kind"]),
                 corpus_root: text(&s["corpusRoot"]),
                 base_url: text(&s["baseUrl"]),
@@ -201,6 +198,9 @@ mod tests {
             ran += 1;
             inside += usize::from(got);
         }
-        assert!(ran > 60 && inside > 30 && ran - inside > 20, "{ran} {inside}");
+        assert!(
+            ran > 60 && inside > 30 && ran - inside > 20,
+            "{ran} {inside}"
+        );
     }
 }
