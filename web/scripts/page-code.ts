@@ -6,13 +6,14 @@ import type { HtmlTagDescriptor, Plugin } from 'vite';
 export const PAGE_CODE = { novie: 'src/v2/surfaces/NovieChat.tsx', code: 'src/v2/surfaces/Code.tsx' } as const;
 const APP = 'src/v2/shell/SignedIn.tsx';
 
-interface Chunk { type: string; fileName: string; imports?: string[]; facadeModuleId?: string | null; viteMetadata?: { importedCss?: Iterable<string> } }
+interface Chunk { type: string; fileName: string; imports?: string[]; moduleIds?: string[]; viteMetadata?: { importedCss?: Iterable<string> } }
 
 /** Every file a page adds to what the app has brought already. */
 export function pageCodeTags(bundle: Record<string, Chunk>): HtmlTagDescriptor[] {
+  // By what is in it: a file whose code others share too has no entry of its own named (Rollup's facadeModuleId is null then).
   const chunkOf = (file: string) => {
-    const found = Object.values(bundle).find((c) => c.type === 'chunk' && c.facadeModuleId?.replace(/\\/g, '/').endsWith('/' + file));
-    if (!found) throw new Error(`page-code: ${file} has no file of its own in the build`);
+    const found = Object.values(bundle).find((c) => c.type === 'chunk' && c.moduleIds?.some((id) => id.replace(/\\/g, '/').endsWith('/' + file)));
+    if (!found) throw new Error(`page-code: ${file} is in no file of the build`);
     return found.fileName;
   };
   const files = (start: string): Set<string> => {

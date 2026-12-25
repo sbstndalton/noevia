@@ -33,7 +33,7 @@ export function fetchPageAhead(page: 'novie' | 'code' | null): void {
   for (const link of document.querySelectorAll<HTMLLinkElement>(`link[rel="code-of-page"][data-page="${page}"]`)) {
     const sheet = link.getAttribute('href')!.endsWith('.css');
     link.crossOrigin = '';
-    if (sheet) link.as = 'style';
+    if (sheet) link.setAttribute('as', 'style');
     link.rel = sheet ? 'preload' : 'modulepreload';
   }
 }

@@ -180,7 +180,7 @@ test('while an answer comes in, the finished rows are not drawn again', async ()
   });
 });
 
-test('an older reply is drawn again when the answer to its own question arrives late: a write approval and a routing choice', async () => {
+test('an older reply is drawn again when the answer to its own question arrives late, and the closed question stays closed: a write approval and a routing choice', async () => {
   const streams = []; const held = {};
   const stream = () => new Response(new ReadableStream({ start(c) { const e = new TextEncoder(); streams.push({ push: (x) => c.enqueue(e.encode(`data: ${JSON.stringify(x)}\n\n`)), end: () => c.close() }); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   const h = (rel, method) => {
@@ -221,14 +221,26 @@ test('an older reply is drawn again when the answer to its own question arrives 
     assert.match(older.textContent, /First/); assert.notEqual(older, d.q('[data-streaming=true]'), 'it is not the newest any more');
     for (const id of ['a1', 'r1']) {
       await d.settle(60);
-      const drawn = props(older); const text = older.textContent;
+      const drawn = props(older);
       held[id]();
       await d.waitFor(() => props(older) !== drawn, { timeout: 3000, what: `the older reply to be drawn again (${id})` });
-      if (id === 'a1') assert.notEqual(older.textContent, text, 'and it shows the new state of its tool');
+      // The reply has ended, so its questions died with it (settleReply): a late answer brings neither card back.
+      assert.match(older.textContent, /Stopped/);
+      assert.equal([...older.querySelectorAll('button')].some((b) => /^(Approve|Keep local)$/.test(b.textContent.trim())), false);
     }
     streams[1].push({ type: 'done', model: 'm' }); streams[1].end();
     await d.waitFor(() => !d.q('[data-streaming=true]'), { what: 'the end' });
   });
+});
+
+test('the page names a start page\'s own files only, also when the bundler gave a chunk no entry name', async () => {
+  const { pageCodeTags } = await server.ssrLoadModule('/scripts/page-code.ts');
+  const chunk = (fileName, moduleIds, imports = [], css = []) => [fileName, { type: 'chunk', fileName, imports, moduleIds: moduleIds.map((id) => `/w/src/v2/${id}`), facadeModuleId: null, viteMetadata: { importedCss: new Set(css) } }];
+  const bundle = Object.fromEntries([chunk('a/app.js', ['shell/SignedIn.tsx', 'surfaces/Chat.tsx'], ['a/shared.js'], ['a/app.css']), chunk('a/shared.js', ['lib/utils.ts']),
+    chunk('a/novie.js', ['surfaces/NovieChat.tsx'], ['a/app.js', 'a/shared.js', 'a/more.js'], ['a/novie.css']), chunk('a/more.js', ['lib/more.ts']), chunk('a/code.js', ['surfaces/Code.tsx'], ['a/app.js']),
+    ['a/novie.css', { type: 'asset', fileName: 'a/novie.css' }]]);
+  assert.deepEqual(pageCodeTags(bundle).map((x) => `${x.attrs['data-page']} ${x.attrs.href}`).sort(), ['code /a/code.js', 'novie /a/more.js', 'novie /a/novie.css', 'novie /a/novie.js']);
+  assert.throws(() => pageCodeTags({}), /is in no file of the build/);
 });
 
 test('the build: the scripts that run before the first paint have a name of their content, in both pages, and stay at their plain address', () => {
