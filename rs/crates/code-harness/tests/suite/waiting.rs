@@ -1190,7 +1190,11 @@ fn a_rewriting_turn_that_does_not_end_still_names_its_branch() {
         let files = git(&w.repo(), &["ls-tree", "--name-only", &new]);
         assert!(files.contains("B.md"), "{files}");
         let row = w.job(&task).checkpoint;
-        assert_eq!(row.get("branch").as_str(), Some(&*new), "stopped: {stopped}");
+        assert_eq!(
+            row.get("branch").as_str(),
+            Some(&*new),
+            "stopped: {stopped}"
+        );
         let tip = git(&w.repo(), &["rev-parse", &new]);
         assert_eq!(row.get("headSha").as_str(), Some(&*tip));
     }
