@@ -418,7 +418,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.switch.routingModes": "Cada pessoa escolhe para onde o Auto envia os chats: este servidor, um provedor na nuvem ou ambos. Com ambos, você é perguntado antes de enviar uma mensagem que parece privada. O texto do Diário nunca vai para um modelo na nuvem.",
   "settings.switch.engineView": "Modelos ganha uma página Ao vivo que mostra o que os processadores estão fazendo agora.",
   "settings.switch.systemOneRouting": "No Auto, um pequeno ajudante escolhe o modelo para cada nova mensagem.",
-  "settings.switch.toolGate": "O Noevia decide primeiro se uma mensagem precisa de uma ferramenta e pode consultar algo antes de responder. Para escrever, ele ainda pergunta.",
+  "settings.switch.toolGate": "O Noevia decide primeiro se uma mensagem precisa de uma ferramenta e pode consultar algo antes de responder. Para escrever, o app ainda pergunta.",
   "settings.switch.toolRouter": "Cada mensagem recebe só as ferramentas que combinam com ela, em vez de todas.",
   "settings.switch.stepSupervision": "Respostas mais longas são verificadas entre as etapas e podem pausar para você olhar.",
   "settings.switch.provenancePolicy": "Antes de escrever algo, você é perguntado de novo se o destino veio de uma página da web, um documento ou outro texto de fora.",

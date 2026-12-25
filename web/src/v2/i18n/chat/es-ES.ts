@@ -202,7 +202,7 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.memory.part.reserve": "Espacio reservado para pensar y responder",
   "chat.memory.part.safety": "Margen de seguridad",
   "chat.memory.part.free": "Espacio libre",
-  "chat.memory.estimates": "Son estimaciones para el siguiente mensaje. Cuando la memoria pasa de un {percent} aproximado, Noevia resume por sí sola los mensajes más antiguos.",
+  "chat.memory.estimates": "Son estimaciones para el siguiente mensaje. Cuando la memoria pasa de un {percent} aproximado, Noevia resume automáticamente los mensajes más antiguos.",
   "chat.memory.covered.one": "{count} mensaje antiguo está resumido. Tu chat completo se conserva.",
   "chat.memory.covered.other": "{count} mensajes antiguos están resumidos. Tu chat completo se conserva.",
   "chat.memory.notMeasuredBody": "Noevia mide lo llena que está la memoria la próxima vez que envíes un mensaje. Ya puedes compactar un chat largo.",

@@ -12,7 +12,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.lock.waiting": "In attesa della passkey…",
   "novie.lock.kept": "Il tuo messaggio è ancora nella casella.",
   "novie.reach.title": "Novie non risponde",
-  "novie.reach.updateTitle": "Noevia va aggiornato",
+  "novie.reach.updateTitle": "Noevia ha bisogno di un aggiornamento",
   "novie.reach.body": "Il suo computer potrebbe essere spento, o la connessione è caduta. Questa pagina continua a provare.",
   "novie.hello.title": "Ciao, {name}.",
   "novie.hello.titleNoName": "Ciao.",

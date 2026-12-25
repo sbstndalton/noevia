@@ -300,7 +300,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.del2.missing": "De app vindt het bestand van {name} niet, dus dit haalt alleen het item uit de lijst met zijn opgeslagen instellingen. Het bestand wordt niet verwijderd: staat het nog ergens, bijvoorbeeld in een map die de app niet doorzoekt, dan blijft het onaangeroerd op de schijf.",
   "engine.del2.removedListOnly": "{name} is uit de lijst gehaald. Er is geen bestand verwijderd.",
   "engine.del2.checking": "Controleren welk bestand dit model gebruikt…",
-  "engine.del2.notFound": "Noevia vindt het bestand van {name} niet in zijn modellenmap en kan het hier dus niet verwijderen. Er wordt niets verwijderd. Staat het bestand in een andere map, verwijder het daar dan met de hand.",
+  "engine.del2.notFound": "Noevia vindt het bestand van {name} niet in de modellenmap en kan het hier dus niet verwijderen. Er wordt niets verwijderd. Staat het bestand in een andere map, verwijder het daar dan met de hand.",
   "engine.del2.unknown": "De modellenmap kon nu niet worden gelezen, dus Noevia weet niet welk bestand te verwijderen. Er is niets verwijderd. Sluit dit en probeer het zo opnieuw.",
   "engine.get.title": "Model ophalen",
   "engine.get.errEmpty": "Plak eerst een Hugging Face-link of een model-id.",

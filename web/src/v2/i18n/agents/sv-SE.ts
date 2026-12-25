@@ -622,7 +622,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.review.saved": "{name} har sparats.",
   "agents.flows.review.editorTimetable": "När du sparar ställs även schemat in. {when}",
   "agents.flows.out.heading": "Lämnar ditt nätverk",
-  "agents.flows.out.none": "Inget lämnar din Noevia.",
+  "agents.flows.out.none": "Inget lämnar din Noevia-app.",
   "agents.flows.out.askedDefault": "Om du inte anger någon: {url}",
   "agents.flows.out.sends": "Skickas med: {list}",
   "agents.flows.out.body": "Vad som skickas",

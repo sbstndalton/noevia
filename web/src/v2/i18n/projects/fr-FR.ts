@@ -670,7 +670,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.starting": "Démarrage…",
   "projects.sync.skipped.one": "Un fichier des dossiers liés n’a pas pu être lu.",
   "projects.sync.skipped.other": "{count} fichiers des dossiers liés n’ont pas pu être lus.",
-  "projects.sync.failed": "Les dossiers liés n’ont pas pu être actualisés à l’instant. Noevia réessaie d’elle-même.",
+  "projects.sync.failed": "Les dossiers liés n’ont pas pu être actualisés à l’instant. Noevia réessaie automatiquement.",
   "projects.sync.dismiss": "Ignorer",
   "projects.sync.title": "Dossiers liés",
   "projects.lib.sortAria": "Trier les projets",

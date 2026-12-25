@@ -621,7 +621,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.web.saveAnywayAction": "Spara ändå",
   "account.storage.saved": "Sparat.",
   "account.storage.couldNotLoad": "Det här kunde inte läsas in just nu. Försök igen.",
-  "account.link.refused": "Servern skickade en inloggningsadress som inte är en säker webbadress, så Noevia öppnade den inte. Försök igen eller fråga den som driver ditt Noevia.",
+  "account.link.refused": "Servern skickade en inloggningsadress som inte är en säker webbadress, så Noevia öppnade den inte. Försök igen eller fråga den som driver din Noevia-app.",
   "account.memory.changedElsewhere": "Det assistenten minns har ändrats på annat håll sedan du öppnade det här, så inget sparades. Listan nedan är den aktuella. Titta igenom den och gör ändringen igen.",
   "account.brain.title": "Brain-minne",
   "account.brain.hint": "Dina egna reglage för Brain (din anteckningsgraf). De sparar än så länge bara ditt val; inget använder dem ännu.",

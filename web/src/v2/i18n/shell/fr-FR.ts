@@ -46,8 +46,8 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.newTab": "Ouvrir dans un nouvel onglet",
   "shell.workspaces.frameTitle": "Espace de travail {name}",
   "shell.workspaces.unavailable": "{name} n’est pas disponible pour le moment. Vous êtes sur la page du chat.",
-  "shell.notice.spaces": "Les espaces ne sont pas disponibles sur ce Noevia. Vous êtes sur la page de discussion.",
-  "shell.notice.assistants": "Les assistants ne sont pas disponibles sur ce Noevia. Vous êtes sur la page de discussion.",
+  "shell.notice.spaces": "Les espaces ne sont pas disponibles ici. Vous êtes sur la page de discussion.",
+  "shell.notice.assistants": "Les assistants ne sont pas disponibles ici. Vous êtes sur la page de discussion.",
   "rail.quickActions": "Actions rapides",
   "rail.surfaces": "Sections",
   "rail.waiting": "{count} en attente de vous",
@@ -311,5 +311,5 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.one": "Sa réponse n’a pas été arrêtée. 1 tâche précédente interrompue.",
   "rail.hers.notStopped.other": "Sa réponse n’a pas été arrêtée. {count} tâches précédentes interrompues.",
   "rail.hers.onlyHers": "Sa réponse a été arrêtée, mais pas les tâches précédentes. Réessayez.",
-  "shell.notLoaded": "Cette page n’a pas pu être chargée. Noevia réessaie d’elle-même.",
+  "shell.notLoaded": "Cette page n’a pas pu être chargée. Noevia réessaie automatiquement.",
 };

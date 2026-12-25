@@ -154,7 +154,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "engine.ctl.delete": "Supprimer",
   "engine.ctl.deleteName": "Supprimer {name}",
   "engine.ctl.asleep": "En veille après inactivité. Il se réveille tout seul au prochain message.",
-  "engine.ctl.system": "Noevia utilise ce modèle lui-même pour aiguiller les messages ; il n’est donc pas chargé ni déchargé à la main.",
+  "engine.ctl.system": "Noevia utilise ce modèle pour aiguiller les messages ; il n’est donc pas chargé ni déchargé à la main.",
   "engine.ctl.protected": "Un service en arrière-plan (comme la recherche dans le journal) exécute ce modèle ; il n’est donc pas chargé ni déchargé à la main.",
   "engine.ctl.busyAria": "{name} est occupé",
   "engine.ctl.busyForce": "{name} répond à une requête en ce moment. Vous pouvez attendre qu’il termine, ou le décharger quand même, ce qui interrompt cette réponse en cours de route.",

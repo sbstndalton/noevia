@@ -67,7 +67,7 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.asleepShort": "Duerme hasta las {time}",
   "novie.seen": "Visto",
   "novie.lock.now": "Desbloqueando a Novie",
-  "novie.lock.firstOpening": "Noevia pide tu huella o tu cara una vez al abrirla, para desbloquear a Novie. Si lo pide en otro momento y no acabas de pulsar nada, pulsa Denegar.",
+  "novie.lock.firstOpening": "Noevia pide tu huella o tu cara una vez al abrir la app, para desbloquear a Novie. Si lo pide en otro momento y no acabas de pulsar nada, pulsa Denegar.",
   "novie.new": "Novedades de Novie",
   "novie.newQuestion": "Novie tiene una pregunta para ti",
   "novie.noLine": "Sin conexión",

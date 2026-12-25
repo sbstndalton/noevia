@@ -171,7 +171,7 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "engine.del.alsoSettings": "Rimuovi anche le impostazioni salvate ({sections})",
   "engine.del.roles.one": "Noevia usa attualmente {name} per {roles}. Se lo elimini, quel ruolo viene svuotato e l’instradamento automatico sceglierà un altro modello.",
   "engine.del.roles.other": "Noevia usa attualmente {name} per {roles}. Se lo elimini, quei ruoli vengono svuotati e l’instradamento automatico sceglierà un altro modello.",
-  "engine.del.rolesUnknown": "Noevia non è riuscito a controllare se {name} è scelto per Veloce, Intelligente, Visione, Codice o Creativo. Se lo è, quel ruolo viene svuotato e l’instradamento automatico sceglie un altro modello.",
+  "engine.del.rolesUnknown": "Noevia non ha potuto controllare se {name} è scelto per Veloce, Intelligente, Visione, Codice o Creativo. Se lo è, quel ruolo viene svuotato e l’instradamento automatico sceglie un altro modello.",
   "engine.del.waiting": "In attesa che il servizio rilasci questo modello…",
   "engine.del.stopWaiting": "Smetti di aspettare",
   "engine.del.keepIt": "Tienilo",

@@ -300,7 +300,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.del2.missing": "Die App findet die Datei für {name} nicht, daher wird nur der Listeneintrag samt gespeicherten Einstellungen entfernt. Die Datei wird nicht gelöscht: Falls sie noch irgendwo liegt, etwa in einem Ordner, den die App nicht durchsucht, bleibt sie unberührt auf der Festplatte.",
   "engine.del2.removedListOnly": "{name} wurde aus der Liste entfernt. Keine Datei wurde gelöscht.",
   "engine.del2.checking": "Es wird geprüft, welche Datei dieses Modell nutzt…",
-  "engine.del2.notFound": "Noevia findet die Datei für {name} nicht in seinem Modellordner und kann sie daher hier nicht löschen. Es wird nichts entfernt. Liegt die Datei in einem anderen Ordner, löschen Sie sie dort von Hand.",
+  "engine.del2.notFound": "Noevia findet die Datei für {name} nicht im Modellordner und kann sie daher hier nicht löschen. Es wird nichts entfernt. Liegt die Datei in einem anderen Ordner, löschen Sie sie dort von Hand.",
   "engine.del2.unknown": "Der Modellordner konnte gerade nicht gelesen werden, daher weiß Noevia nicht, welche Datei zu löschen ist. Es wurde nichts entfernt. Schließen Sie dies und versuchen Sie es gleich noch einmal.",
   "engine.get.title": "Modell holen",
   "engine.get.errEmpty": "Fügen Sie zuerst einen Hugging-Face-Link oder eine Modell-ID ein.",
