@@ -84,6 +84,12 @@ const BOX = '#diary-entry-box';
         check(b.day === day && b.top >= 0 && b.bottom <= b.floor + 1, `${at}: back in the month that day has the focus and is in view (${JSON.stringify(b)})`); await shot('4-back');
         check(await p.locator(BOX).inputValue() === 'Made-up words, not saved yet.', `${at}: and today still has its unsaved words`);
       }
+      // A half-made note edit whose note has changed since: his words stand beside it, the note as it is now.
+      const toToday = async () => { await p.locator(`[data-day="${today}"]`).click(); await p.locator('[data-diary-notes]').waitFor(); };
+      await toToday(); await p.locator('[data-diary-writing] button[aria-label*="1"]').click(); await p.locator('[data-diary-note="0"] textarea').fill('Made-up half of a thought.');
+      await p.locator('[data-back-month]').click(); await p.locator(BOX).fill('Made-up words, and newer ones.'); await toToday(); await p.locator('[data-diary-kept]').waitFor(); await p.waitForTimeout(200); await shot('6-kept');
+      const k = await p.evaluate(() => ({ side: document.documentElement.scrollWidth - innerWidth, words: document.querySelector('[data-diary-kept]').textContent.includes('half of a thought'), note: document.querySelector('[data-diary-note="0"]').textContent.includes('newer ones'), open: document.querySelectorAll('[data-diary-note] textarea').length, low: Math.min(...[...document.querySelectorAll('[data-diary-kept] button')].map((e) => e.getBoundingClientRect().height)) }));
+      check(k.side <= 0 && k.words && k.note && k.open === 0 && (!phone || k.low >= 43.5), `${at}: an old edit is shown beside the newer note, not over it (${JSON.stringify(k)})`);
       check(wrote.length === 0 && asked.filter((x) => x.includes(today)).length <= 2, `${at}: nothing was written, today was read only when it opened (${asked.length} reads)`);
 
       await p.evaluate(() => sessionStorage.clear()); slow = 0;
