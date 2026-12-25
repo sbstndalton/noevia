@@ -71,6 +71,8 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.glass.more": "Plus",
   "settings.glass.device": "Non, comme sur cet appareil",
   "settings.glass.deviceNote": "Cet appareil demande moins de transparence : tout est opaque.",
+  "settings.glass.browser": "Non dans ce navigateur",
+  "settings.glass.browserNote": "Ce navigateur ne sait pas flouter ce qui est derrière : tout est opaque.",
   "settings.glass.slow": "Non sur cet appareil",
   "settings.glass.slowNote": "Cet appareil est trop lent pour cela : les panneaux sont opaques jusqu’au rechargement.",
   "settings.words.themes": "thème thèmes sombre clair aspect",

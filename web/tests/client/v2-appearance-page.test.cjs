@@ -111,6 +111,31 @@ test('on a phone the page is his five groups and nothing beside them; Layout and
   });
 });
 
+test('a dark page colour of one\'s own is seen, picked in light mode too: True black goes off for it, and a light one leaves True black as it was', async () => {
+  const light = { bg: '#faf8f4', surface: '#f0ece3', text: '#1f1d1a', accent: '#8c2d4a' }, dark = { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' };
+  for (const [custom, hex, black] of [[light, '#182030', false], [dark, '#182030', false], [dark, '#fdf6e3', true]]) await withDom(server, world(), async (d) => {
+    const p = await open(d, { preset: 'cobalt', trueBlack: true, custom });
+    await d.setValue(d.qa('[data-ap="colors"] .ap-hex')[0], hex); await d.settle(60);
+    assert.equal(d.qa('[data-ap="colors"] .ap-hex')[0].value, hex, 'the row keeps it'); assert.equal(p.root.dataset.oled, undefined, 'the page is not black'); assert.equal(p.root.style.getPropertyValue('--bg'), hex); assert.equal(p.look().trueBlack, black);
+  });
+});
+
+test('a browser that cannot blur says so beside the choice, instead of where it can be seen', async () => {
+  for (const can of [true, false]) await withDom(server, world(), async (d) => {
+    if (!can) d.w.document.documentElement.style.setProperty('--blurs', 'no'); // what tokens.css says there
+    await open(d, { glass: 'more' }); assert.equal(d.q('[data-glass-note]')?.textContent ?? null, can ? null : 'This browser can\u2019t blur what is behind, so everything is solid.'); assert.equal(!!d.q('[data-glass-where]'), can); assert.equal(d.q('[data-ap-value="transparency"]').textContent, can ? 'More' : 'Off in this browser');
+  });
+});
+
+test('the note about True black calls it what its switch is called, in every language', () => {
+  const dir = path.join(V2, 'i18n', 'settings'); const word = (s, k) => s.match(new RegExp(`"settings\\.${k}": "([^"]*)"`))[1].toLowerCase();
+  for (const f of fs.readdirSync(dir).filter((x) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(x) && x !== 'en-US.ts')) {
+    const s = fs.readFileSync(path.join(dir, f), 'utf8'); const name = word(s, 'oled\\.title').replace(' (oled)', '');
+    // German bends the first word ("Echtes Schwarz", "mit echtem Schwarz").
+    assert.ok(word(s, 'glass\\.blackNote').includes(f === 'de-DE.ts' ? 'echtem schwarz' : name), `${f}: ${name}`);
+  }
+});
+
 test('nine languages', () => {
   const dir = path.join(V2, 'i18n', 'settings'); const files = fs.readdirSync(dir).filter((f) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(f) && f !== 'en-US.ts'); assert.equal(files.length, 9);
   const en = [...fs.readFileSync(path.join(dir, 'en-GB.ts'), 'utf8').matchAll(/"(settings\.(?:ap|glass|preset\.short)\.\w+)"/g)].map((m) => m[1]); assert.ok(en.length >= 24);

@@ -58,9 +58,9 @@ test('exactly three elevation steps, and blur only in the one glass recipe and o
   const shadows = new Set([...tokens.matchAll(/--shadow-([a-z]+):/g)].map((m) => m[1]));
   assert.deepEqual([...shadows].sort(), ['overlay', 'raised']); // plus the implicit none
   const plain = tokens.replace(/\/\*[\s\S]*?\*\//g, '');
-  const blurred = [...plain.matchAll(/([^{}]+)\{([^{}]*(?:blur\(|backdrop-filter)[^{}]*)\}/g)].map((m) => m[1].trim());
-  assert.ok(blurred.length > 0);
-  for (const sel of blurred) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^& :is\(\.side-scroll \.side-label, \.side-archive\)$|^& \.nv-float (?::is\(\[data-slot|:has)|^& \.nv-float(?::has|$| \[data-slot="dialog-close-pin"\] > :not\(:hover\))|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
+  // A rule that only takes the blur away is none.
+  const blurring = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /backdrop-filter:(?!\s*none)|blur\(/.test(m[2])).map((m) => m[1].trim()); assert.ok(blurring.length >= 6);
+  for (const sel of blurring) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^& :is\(\.side-scroll \.side-label, \.side-archive\)$|^& \.nv-float (?::is\(\[data-slot|:has)|^& \.nv-float(?::has|$| \[data-slot="dialog-close-pin"\] > :not\(:hover\))|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
 });
 
 test('lint:v2 passes on the shell', () => {

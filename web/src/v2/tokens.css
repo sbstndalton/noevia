@@ -2260,13 +2260,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
 .slim-menu { --see: var(--menu-slim); }
-.composer { --see: var(--elevated); }
+.composer { --see: var(--elevated); --see-fill: var(--see-box); }
 /* Everything that floats over the page (components/ui: dialog, popover, menu, select, side sheet, tray, notice): one surface, so none is forgotten. A question that has to be
    answered (alert dialog, an approval inside) and the small black name of a button (tooltip) stay solid. */
 .nv-float { --see: var(--elevated); --see-fill: var(--see-float); }
 .nv-float:is([data-slot="sheet-content"], [data-inf-dialog]) { --see: var(--surface); }
 .run-foot { background: var(--see); }
+:root { --blurs: no; } /* Settings says so (shell/glass.ts) */
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root { --blurs: yes; }
   :root:is([data-transparency="little"], [data-transparency="more"]):is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) {
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float) {
       --text-muted: color-mix(in oklab, var(--text) 94%, var(--see)); --text-subtle: color-mix(in oklab, var(--text) 90%, var(--see));
@@ -2279,8 +2281,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     & :is(.side-scroll .side-label, .side-archive) { background-color: transparent; -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
     /* A fine light edge, where the fill alone no longer says where a surface ends. */
     & .nv-float { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 16%, transparent), var(--shadow-overlay); }
-    & .composer.composer.composer { --border: color-mix(in oklab, var(--text) 18%, transparent); }
-    & .composer.composer.composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
+    & .composer { --border: color-mix(in oklab, var(--text) 18%, transparent); }
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
     /* The shade over the page behind a window lets more of it through as well: under the full one there would be nothing left to see. */
     & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
@@ -2289,7 +2290,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     & .nv-float [data-slot="dialog-close-pin"] > :not(:hover) { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
     /* What stays at the top of one while the rest scrolls beneath it. */
     & .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"]) { background-color: color-mix(in oklab, var(--see) 88%, transparent); -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
-    & .nv-float:has([data-approval="open"], [data-action-end]) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
     & .top .back-btn { color: var(--text); }
     & .top::after { background: none; }
   }
@@ -2306,11 +2306,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .shell-row::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: calc(var(--slim-w) + var(--rail-w)); background-image: var(--light); }
 .shell-row:not([data-menu-open])::before { width: var(--slim-w); }
 .shell-row > main { position: relative; background: var(--bg); }
+/* While something asks, the window it stands in is solid, its head and its close button too: nothing that has to be read shines through or passes beneath a blur. */
+:root:root:root:root:root .nv-float:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]), :root:root:root:root:root .nv-float:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) :is([data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root:root:root:root:root .nv-glass:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* Less transparency and forced colours: stronger than every rule above, for each of the surfaces and each part of a window (tests/client/v2-see-through.test.cjs works out which rule wins). */
 @media (prefers-reduced-transparency: reduce) {
-  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float), :root:root:root:root:root:root .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (forced-colors: active) {
-  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float) { background-color: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float), :root:root:root:root:root:root .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"], [data-slot="dialog-close-pin"] > *), :root:root:root:root:root:root .nv-glass:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) { background-color: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
 /* A page runs on beneath its head, and on a phone beneath the bottom bar and the message box: the scroller is as tall as the screen and keeps what they cover free inside

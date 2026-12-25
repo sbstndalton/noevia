@@ -475,7 +475,9 @@ export function EverythingFeed({
   const liveCode = useActiveTasks();
   const fileInput = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const foot = useRunFoot();
+  const atEnd = useRef(true);
+  // The box grows over the end of the feed (a long draft, a file): whoever is there stays there. While something asks nobody is moved.
+  const foot = useRunFoot(() => { const el = scrollRef.current; if (el && atEnd.current && !el.querySelector('[data-asks]')) el.scrollTop = el.scrollHeight; });
   const heightRef = useRef(0);
   const metRef = useRef(new Set<string>());
   const prevLenRef = useRef(0);
@@ -801,7 +803,7 @@ export function EverythingFeed({
         </div>
       )}
 
-      <div ref={scrollRef} onScroll={(e) => metByHim(e.currentTarget, metRef.current)} className="run-scroll run-scroll-feed min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
+      <div ref={scrollRef} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; metByHim(el, metRef.current); }} className="run-scroll run-scroll-feed min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
         <div className="mx-auto flex w-full max-w-chat flex-col gap-5">
           {errorText && (
             <div data-agent-banner="" data-tone="error" role="alert" className="flex items-center gap-2.5 rounded-xl bg-danger/10 px-4 py-3 text-sm text-danger">

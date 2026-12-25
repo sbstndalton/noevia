@@ -126,12 +126,17 @@ test('the frames are counted while a sheet is on screen: a closed one decides no
     const h = d.React.createElement;
     let show;
     const Host = () => { const [open, setOpen] = d.React.useState(false); show = setOpen; return h(Drawer, { open, onOpenChange: setOpen }, h(DrawerContent, null, h(DrawerTitle, null, 'More'), 'Hello')); };
+    const root = d.w.document.documentElement;
     try {
       await d.mount(h(Host));
       await frames(60, 120);
       assert.equal(glass(), undefined, 'a slow page load with every sheet closed decides nothing');
       await d.act(async () => { show(true); });
       assert.ok(d.w.document.querySelector('[data-slot="drawer-content"]'), 'the sheet is open');
+      assert.equal(queue.size, 0, 'with Transparency off nothing is counted'); await frames(60, 80); assert.equal(glass(), undefined);
+      await d.act(async () => { root.dataset.transparency = 'off'; await new Promise((r) => setTimeout(r, 0)); }); assert.equal(queue.size, 0);
+      // Switched on while the sheet is open (that is where Settings has the choice): now it looks.
+      await d.act(async () => { root.dataset.transparency = 'more'; await new Promise((r) => setTimeout(r, 0)); });
       await frames(10, 80);
       assert.equal(glass(), undefined, 'not after a few frames');
       await frames(30, 80);

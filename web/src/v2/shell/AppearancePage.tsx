@@ -15,8 +15,9 @@ import { SafeColors } from './SafeColors';
 import { ThemePicker } from './ThemePicker';
 import {
   contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, studioOnScreen, TRANSPARENCIES,
-  type Appearance, type ColorKey, type CustomColors, type FontSet, type ThemeChoice, type useTheme,
+  type Appearance, type ColorKey, type CustomColors, type FontSet, type ThemeChoice, type useTheme, isLightPage,
 } from './theme';
+import { canBlur } from './glass';
 import './appearance.css';
 
 const GROUPS = APPEARANCE_GROUPS;
@@ -106,7 +107,9 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const pageSetBy = modsState.mods.filter((m) => m.enabled && !m.colorsOff && m.theme.bg).map((m) => `“${m.name}”`);
   const noBlack = pageSetBy.length ? t('settings.oled.setBy', { name: formatList(pageSetBy, t.locale) }) : mode === 'light' ? t('settings.oled.onlyDark') : null;
   const tooSlow = appearance.glass !== 'off' && document.documentElement.dataset.glass === 'solid';
+  const cannotBlur = appearance.glass !== 'off' && !canBlur();
   const ownSolid = appearance.glass !== 'off' && ownGlass === 'solid';
+  const solid = cannotBlur || lessGlass || tooSlow || ownSolid;
   const ownMix = (['fontUi', 'fontDisplay', 'fontMono'] as const).some((k) => appearance[k] !== DEFAULT_APPEARANCE[k]);
   // A change of one's own can set fonts and corners as well: then the row names it, as Colors does.
   const setBy = (keys: readonly (keyof ThemeModTokens)[]) => { const m = modsState.mods.filter((x) => x.enabled && keys.some((k) => x.theme[k] !== undefined)); return m.length ? formatList(m.map((x) => `“${x.name}”`), t.locale) : null; };
@@ -117,8 +120,8 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
     if (!base) return;
     const own = custom ? custom.own && [...new Set([...custom.own, key])] : [key];
     colors.take('all', false);
-    // A page colour of your own would not be seen under true black: picking one switches it off.
-    set({ custom: { ...base, [key]: hex, ...(own ? { own } : {}) }, ...(key === 'bg' && mode === 'dark' ? { trueBlack: false } : {}) });
+    // A dark page colour of your own would not be seen under true black: picking one switches it off, in light mode too, where the page turns dark with it.
+    set({ custom: { ...base, [key]: hex, ...(own ? { own } : {}) }, ...(key === 'bg' && !isLightPage(hex) ? { trueBlack: false } : {}) });
   };
   const pickMode = (choice: ThemeChoice) => {
     colors.take('page'); // a change that sets the page would keep it light or dark
@@ -140,7 +143,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
     colors: names ?? t(custom ? 'settings.ap.ownColors' : 'settings.ap.fromTheme'),
     fonts: setBy(['fontUi', 'fontDisplay', 'fontMono']) ?? t(FONT_NAMES[appearance.font]),
     shape: setBy(['radius']) ?? t(`settings.radius.${appearance.radius}` as V2Key),
-    transparency: lessGlass ? t('settings.glass.device') : tooSlow ? t('settings.glass.slow') : ownSolid ? t('settings.glass.own') : glassNow,
+    transparency: cannotBlur ? t('settings.glass.browser') : lessGlass ? t('settings.glass.device') : tooSlow ? t('settings.glass.slow') : ownSolid ? t('settings.glass.own') : glassNow,
   };
 
   const PANEL: Record<Group, ReactNode> = {
@@ -214,17 +217,17 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
     ),
     transparency: (
       <>
-        {(lessGlass || tooSlow || ownSolid) && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(lessGlass ? 'settings.glass.deviceNote' : tooSlow ? 'settings.glass.slowNote' : 'settings.glass.ownNote')}</p>}
+        {solid && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(cannotBlur ? 'settings.glass.browserNote' : lessGlass ? 'settings.glass.deviceNote' : tooSlow ? 'settings.glass.slowNote' : 'settings.glass.ownNote')}</p>}
         <div role="radiogroup" aria-label={TITLE.transparency} className="ap-three">
           {TRANSPARENCIES.map((k) => (
             <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => set({ glass: k, ambient: 'subtle' })}>
-              <i className="glass-mini" data-t={lessGlass || tooSlow || ownSolid ? 'off' : k} aria-hidden><b /><u /><u /><u /><em /></i>
+              <i className="glass-mini" data-t={solid ? 'off' : k} aria-hidden><b /><u /><u /><u /><em /></i>
               <span>{k === 'off' ? t('common.off') : t(`settings.glass.${k}`)}</span>
             </button>
           ))}
         </div>
         {/* Below the choice: it comes and goes with a tap, and what is tapped must not move. */}
-        {glass !== 'off' && !(lessGlass || tooSlow || ownSolid) && <p role="status" data-glass-where="" className="text-sm text-fg-muted">{t(appearance.trueBlack && noBlack === null ? 'settings.glass.blackNote' : 'settings.glass.whereNote')}</p>}
+        {glass !== 'off' && !solid && <p role="status" data-glass-where="" className="text-sm text-fg-muted">{t(appearance.trueBlack && noBlack === null ? 'settings.glass.blackNote' : 'settings.glass.whereNote')}</p>}
       </>
     ),
   };

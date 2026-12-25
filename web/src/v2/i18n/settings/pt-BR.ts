@@ -71,6 +71,8 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.glass.more": "Mais",
   "settings.glass.device": "Não, como neste dispositivo",
   "settings.glass.deviceNote": "Este dispositivo pede menos transparência, então tudo é opaco.",
+  "settings.glass.browser": "Não neste navegador",
+  "settings.glass.browserNote": "Este navegador não consegue desfocar o que está atrás, então tudo é opaco.",
   "settings.glass.slow": "Não neste dispositivo",
   "settings.glass.slowNote": "Este dispositivo é lento demais para isso: os painéis ficam opacos até recarregar.",
   "settings.words.themes": "tema temas escuro claro visual",

@@ -76,6 +76,22 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
         const [a, b] = [await differs(pic['off menu'], pic['little menu']), await differs(pic['off menu'], pic['more menu'])]; check(a >= 2 && b >= a, `${at}: the menu shows the choice (${a}%, ${b}%)`);
         if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
       }
+      // What sticks inside a page that runs on beneath the bars keeps clear of them by itself: the box of a new chat above the bottom bar, the Engine's line under the top bar.
+      if (PARTS.includes('measure')) {
+        const ctx = await context(browser, true, 'dark', { appearance: { preset: 'cobalt', trueBlack: false, glass: 'more' } }); const p = await ctx.newPage(); await p.setViewportSize({ width: 390, height: 470 });
+        const edges = (sel, bar) => p.evaluate(([x, y]) => { const e = document.querySelector(x); const b = document.querySelector(y)?.getBoundingClientRect(); if (!e || !b) return null; let s = e.parentElement; while (s && !(s.scrollHeight > s.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(s).overflowY))) s = s.parentElement; const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, barTop: b.top, barBottom: b.bottom, scrolls: s ? s.scrollHeight - s.clientHeight : 0 }; }, [sel, bar]);
+        await p.goto(`${BASE}/ui-v2.html#/chat`); await p.locator('[data-home-docked] textarea').waitFor(); await p.locator('[data-home-docked] textarea').fill(Array.from({ length: 12 }, (_, i) => `Line ${i}`).join('\n')); await p.locator('[data-home-docked] textarea').blur(); await p.waitForTimeout(400);
+        await p.evaluate(() => { document.querySelector('[data-home-docked]').scrollTop = 0; }); await p.waitForTimeout(200);
+        const box = await edges('[data-home-docked] .home-box', '.tabbar'); check(box && box.bottom <= box.barTop + 1, `${engine} phone, low: the box of a new chat stands above the bottom bar (${JSON.stringify(box)})`);
+        await p.goto('about:blank'); await p.goto(`${BASE}/ui-v2.html#/engine`); await p.locator('[data-engine-jump]').first().waitFor({ timeout: 10000 }).catch(() => undefined); await p.waitForTimeout(500);
+        await p.evaluate(() => { let s = document.querySelector('[data-engine-jump]')?.parentElement; while (s && !(s.scrollHeight > s.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(s).overflowY))) s = s.parentElement; if (s) s.scrollTop = 400; }); await p.waitForTimeout(200);
+        const line = await edges('[data-engine-jump]', '.top'); check(line && line.top >= line.barBottom - 1, `${engine} phone, low: the Engine's line stands under the top bar (${JSON.stringify(line)})`);
+        // Less transparency and forced colours win over More.
+        if (engine === 'chromium') { const cdp = await ctx.newCDPSession(p); for (const [name, value] of [['prefers-reduced-transparency', 'reduce'], ['forced-colors', 'active']]) {
+          await cdp.send('Emulation.setEmulatedMedia', { features: [{ name, value }] }); await p.goto('about:blank'); await p.goto(`${BASE}/ui-v2.html#/chat/qa-c1`); await p.locator('.composer').first().waitFor(); await p.waitForTimeout(400);
+          const seen = await p.evaluate(() => ['.top', '.tabbar', '.run-foot', '.composer'].map((q) => { const c = getComputedStyle(document.querySelector(q)); return [q, c.backgroundColor, c.backdropFilter]; })); check(seen.every(([, bg, blur]) => !clear(bg) && blur === 'none'), `chromium ${name}: everything is solid (${JSON.stringify(seen)})`); } }
+        await ctx.close();
+      }
       // The end of a talk stands above the message box, not under it: chat, Code and the start of a chat, on a phone and on a computer.
       if (PARTS.includes('floats') && process.env.QA_FLOAT_THEMES !== 'cobalt') for (const phone of [true, false]) {
         const ctx = await context(browser, phone, 'dark', { appearance: { preset: 'cobalt', trueBlack: false, glass: 'more' } }); const p = await ctx.newPage();

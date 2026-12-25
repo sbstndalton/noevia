@@ -71,6 +71,8 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.glass.more": "Mehr",
   "settings.glass.device": "Aus, wie auf diesem Gerät",
   "settings.glass.deviceNote": "Dieses Gerät möchte weniger Transparenz, darum ist alles deckend.",
+  "settings.glass.browser": "Aus in diesem Browser",
+  "settings.glass.browserNote": "Dieser Browser kann nicht weichzeichnen, was dahinter liegt, darum ist alles deckend.",
   "settings.glass.slow": "Aus auf diesem Gerät",
   "settings.glass.slowNote": "Dieses Gerät ist dafür zu langsam, darum sind Fenster bis zum Neuladen deckend.",
   "settings.words.themes": "Design Thema dunkel hell Aussehen",

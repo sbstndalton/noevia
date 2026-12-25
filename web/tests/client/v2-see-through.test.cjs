@@ -5,6 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { JSDOM } = require('jsdom');
+const { winner, rules } = require('./css-cascade.cjs');
 const { filtered, rootVars, resolve, over, contrastOf } = require('./css-color-eval.cjs');
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -20,7 +22,7 @@ const FLOAT = {
   little: { dark: num(/:root \{ --menu:[^}]*--see-float: (\d+)%/), light: num(/:root\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
   more: { dark: num(/"more"\]\[data-theme="dark"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/), light: num(/"more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
 };
-const BOX = { little: num(/--see-box: (\d+)%; --see-float: \d+%; --see-blur: 22px/), black: { little: num(/\[data-oled\] \{ --bar-tame[^}]*--see-box: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{[^}]*--see-box: (\d+)%/) } };
+const BOX = { little: num(/--see-box: (\d+)%; --see-float: \d+%; --see-blur: 22px/), more: num(/\n:root\[data-transparency="more"\] \{ --see-box: (\d+)%/), black: { little: num(/\[data-oled\] \{ --bar-tame[^}]*--see-box: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{[^}]*--see-box: (\d+)%/) } };
 const BLACK = { little: num(/\[data-theme="dark"\]\[data-oled\] \{ --bar-tame[^}]*--see-strength: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{ --see-strength: (\d+)%/) };
 const BLACK_FLOAT = { little: num(/\[data-oled\] \{ --bar-tame[^}]*--see-float: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{[^}]*--see-float: (\d+)%/) };
 const TAME = { dark: css.match(/--see-tame: (brightness\([\d.]+\)); --bar-tame/)[1], light: css.match(/:root\[data-theme="light"\] \{ --see-tame: ([^;]+);/)[1], bar: css.match(/\[data-oled\] \{ --bar-tame: ([^;]+);/)[1] };
@@ -75,12 +77,42 @@ test('True black: page and menus are #000 and cards keep the theme\'s tint; with
 
 test('Off is how the page is drawn; the choice never touches a place, a size, a shape or a shadow, and a page runs on beneath the bars whatever is chosen', () => {
   assert.match(src, /glass: 'off', radius/);
-  const block = css.slice(css.indexOf(':root { --menu:'), css.indexOf('--light:'));
-  const chosen = [...block.matchAll(/data-transparency[^{]*\{([\s\S]*?)\}/g)].map((m) => m[1]).join(';');
-  assert.doesNotMatch(chosen, /(?:^|[;\s])(?:margin|padding|width|height|inset|top|bottom|border|border-radius|box-shadow|display|position|font-size)[\w-]*:/);
+  // Every rule that depends on the choice, also the nested ones. The only shadow is the fine edge of what floats: it takes no room.
+  const chosen = rules().filter((r) => /data-transparency/.test(r.sel)); assert.ok(chosen.length > 20, `${chosen.length} rules`);
+  for (const { sel, decls } of chosen) for (const [k, v] of Object.entries(decls)) {
+    assert.doesNotMatch(k, /^(?:margin|padding|(?:min-|max-)?(?:width|height|inline-size|block-size)|inset|top|bottom|left|right|border(?!-color)|display|position|font|line-height|transform|gap)/, `${sel} ${k}`);
+    if (k === 'box-shadow') assert.match(`${sel.split(' ').pop()} ${v}`, /^\.nv-float inset 0 0 0 1px color-mix\([^;]*\), var\(--shadow-overlay\)$/);
+  }
   for (const m of css.matchAll(/([^{}]*)\{[^{}]*--bar-(?:top|bottom):/g)) assert.doesNotMatch(m[1], /data-transparency|data-glass/, m[1].trim());
   assert.match(css, /prefers-reduced-transparency: reduce\) \{\s*:root:root:root:root:root :is\(\.top, [^{]*\{ background-color: var\(--see\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
   assert.match(css, /forced-colors: active\) \{\s*:root:root:root:root:root :is\(\.top, [^{]*\{ background-color: Canvas;/);
+});
+
+const page = (marks, html) => new JSDOM(`<html ${marks}><body>${html}</body></html>`).window.document;
+const clear = (v) => /transparent|#0000\b|rgba?\([^)]*[/,]\s*0?\.\d+\)/.test(v ?? '');
+const LOOKS = ['data-theme="dark" data-oled="on"', 'data-theme="dark"', 'data-theme="light"', 'data-theme="dark" data-custom="on" data-own-glass="on"'].flatMap((l) => ['little', 'more'].map((c) => `${l} data-transparency="${c}"`));
+const FLOAT_PARTS = '<h2 data-slot="sheet-title">a</h2><div data-slot="dialog-header">b</div><div data-slot="dialog-close-pin"><button data-slot="dialog-close">x</button></div>';
+const PARTS = ['[data-slot="sheet-title"]', '[data-slot="dialog-header"]', '[data-slot="dialog-close-pin"] > *'];
+
+test('less transparency and forced colours win over the choice, for the message box and every part of a window as well', () => {
+  for (const look of LOOKS) {
+    const d = page(look, `<div class="top"></div><div class="tabbar"></div><div class="run-foot"><div class="composer"></div></div><div class="nv-float">${FLOAT_PARTS}</div><div class="nv-drawer nv-glass"></div>`);
+    for (const sel of ['.composer', '.nv-float', '.nv-glass']) assert.ok(clear(winner(d.querySelector(sel), 'background-color').value), `${look} ${sel}: see-through as chosen`);
+    for (const media of ['(prefers-reduced-transparency: reduce)', '(forced-colors: active)']) for (const sel of ['.top', '.tabbar', '.run-foot', '.composer', '.nv-float', '.nv-glass', ...PARTS]) {
+      const el = d.querySelector(sel); const bg = winner(el, 'background-color', [media]); const blur = winner(el, 'backdrop-filter', [media]);
+      assert.ok(bg && !clear(bg.value), `${look} ${media} ${sel}: ${bg?.value}`); assert.ok(!blur || blur.value === 'none', `${look} ${media} ${sel}: ${blur?.value}`);
+    }
+  }
+});
+
+test('while something asks, the window it stands in is solid, its head and its close button too: a sheet from the bottom of a phone as well as one at the side', () => {
+  for (const look of LOOKS) for (const asks of ['data-approval="open"', 'data-action-end=""', 'data-novie-ask="q"', 'data-asks="q"']) {
+    const d = page(look, `<div class="nv-float">${FLOAT_PARTS}<p ${asks}></p></div><div class="nv-drawer nv-glass"><p ${asks}></p></div>`);
+    for (const sel of ['.nv-float', '.nv-glass', ...PARTS]) {
+      const el = d.querySelector(sel); const bg = winner(el, 'background-color'); const blur = winner(el, 'backdrop-filter');
+      assert.ok(bg && !clear(bg.value), `${look} ${asks} ${sel}: ${bg?.value}`); assert.ok(!blur || blur.value === 'none', `${look} ${asks} ${sel}: ${blur?.value}`);
+    }
+  }
 });
 
 test('with a question to answer on the page nothing runs on beneath the bars: what has to be read before Allow is never under anything', () => {
@@ -100,7 +132,6 @@ test('everything that floats has the one shared surface; only questions, approva
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const own = walk(V2).filter((f) => f.endsWith('.tsx') && !f.startsWith(ui) && /shadow-overlay/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(V2, f));
   assert.deepEqual(own, ['surfaces/ProviderDetail.tsx'], 'a new floating surface goes through components/ui (this one is a line inside its page)');
-  assert.match(css, /& \.nv-float:has\(\[data-approval="open"\], \[data-action-end\]\) \{ background-color: var\(--see\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
 });
 
 test('every page that runs on beneath a foot has a scroller that keeps the foot\'s height free: the end of a talk is never under the message box', () => {

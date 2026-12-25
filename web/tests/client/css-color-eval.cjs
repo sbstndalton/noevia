@@ -69,7 +69,9 @@ function fromOklab([L, a, b]) {
   const lin = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
   return lin.map((v) => Math.min(255, Math.max(0, fromLinear(Math.min(1, Math.max(0, v))) * 255)));
 }
-const hex = (h) => { const x = h.replace('#', ''); const n = x.length === 3 ? [...x].map((c) => c + c).join('') : x.slice(0, 6); return { rgb: [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16)), alpha: x.length === 8 ? parseInt(x.slice(6, 8), 16) / 255 : 1 }; };
+const hex = (h) => {
+  if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(h)) throw new Error(`not a colour: ${h}`); // half a colour once passed for a whole one, and a missing share for 50 %
+  const x = h.replace('#', ''); const n = x.length === 3 ? [...x].map((c) => c + c).join('') : x.slice(0, 6); return { rgb: [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16)), alpha: x.length === 8 ? parseInt(x.slice(6, 8), 16) / 255 : 1 }; };
 
 /** Splits "a, b, c" at the commas outside brackets. */
 function splitTop(s) {

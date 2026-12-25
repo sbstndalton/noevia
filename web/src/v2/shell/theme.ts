@@ -370,6 +370,8 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
   return CUSTOM_KEYS.every((k) => out[k]) ? (out as unknown as CustomColors) : null;
 }
 
+/** Whether a page of this colour is a light one. */
+export const isLightPage = (bg: string): boolean => luminance(bg) > 0.4;
 /**
  * What a Theme Studio palette puts on :root: the page mode, whether true black applies, the dark/light text on the accent, and the inline custom
  * properties (null = not set, so tokens.css decides). Besides the four picked colours it carries the Engine Live bar tones (src/v2/lib/seg-tones.ts):
@@ -377,7 +379,7 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
  * battery of palettes through the same path the shell uses.
  */
 export function customRootState(custom: CustomColors, trueBlack: boolean) {
-  const mode: 'light' | 'dark' = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
+  const mode: 'light' | 'dark' = isLightPage(custom.bg) ? 'light' : 'dark';
   const oled = trueBlack && mode === 'dark';
   // A card colour somebody picked shows on true black too; only the page is black by itself.
   const ownCards = oled && custom.own?.includes('surface') === true;
@@ -436,7 +438,7 @@ export function followTheme(custom: CustomColors | null, preset: PresetId, mode:
     if (picked.length === 1 || picked.length === 2) own = picked;
   }
   if (!own) return custom;
-  const theme = readPresetColors(preset, own.includes('bg') ? (luminance(custom.bg) > 0.4 ? 'light' : 'dark') : mode);
+  const theme = readPresetColors(preset, own.includes('bg') ? (isLightPage(custom.bg) ? 'light' : 'dark') : mode);
   return theme && { ...theme, ...Object.fromEntries(own.map((k) => [k, custom[k]])), own: [...own] } || custom;
 }
 
@@ -481,7 +483,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
   const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
   const modOverrides = useMemo(() => (peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [peeked, savedMods]);
   const { custom } = appearance;
-  const mode = saved.custom ? (luminance(saved.custom.bg) > 0.4 ? 'light' : 'dark') : themeMode;
+  const mode = saved.custom ? (isLightPage(saved.custom.bg) ? 'light' : 'dark') : themeMode;
 
   useEffect(() => {
     const root = document.documentElement;
