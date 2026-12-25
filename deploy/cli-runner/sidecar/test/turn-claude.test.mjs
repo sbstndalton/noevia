@@ -154,6 +154,9 @@ test("classify: sign-in problems and other failures get fixed sentences", () => 
   for (const said of ["Claude AI usage limit reached|1900000000", "You've hit your usage limit", "You've hit your weekly limit · resets 3pm", "5-hour limit reached", "You've reached your Fable limit for this week", "You're out of extra usage"]) assert.equal(classify(said).kind, "usage_limit", said);
   assert.deepEqual(classify("API Error: 429", { status: "rejected", resetsAt: 1900000000 }), { kind: "usage_limit", message: "The subscription's usage limit is reached. Pick another provider until it resets.", resetsAt: 1900000000 });
   for (const said of ["429 too many requests", "rate_limit_error", "API rate limit reached", "You have hit your rate limit", "quota"]) assert.equal(classify(said, { status: "allowed" }).kind, "turned_down", said);
+  assert.equal(classify("API Error", { status: "rejected", rateLimitType: "seven_day" }).kind, "usage_limit", "the window is named");
+  // What the program reports for a 429 that names no limit.
+  for (const said of ["API Error: 429", "success"]) assert.equal(classify(said, { status: "rejected" }).kind, "turned_down", said);
   for (const said of ["529 overloaded_error", "The request was rejected"]) assert.equal(classify(said).kind, "failed", said);
   assert.ok(!JSON.stringify(classify("429 SECRET")).includes("SECRET"));
 });
