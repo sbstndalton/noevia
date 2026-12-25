@@ -2060,6 +2060,29 @@ test('a fetch that is overtaken changes nothing: never a hole between what he ha
       assert.deepEqual([numbers()[0], whole(numbers())], [50, true], `${how}: and the earlier ones belong there`);
       tab.close();
     }
+    // So much has been said that the overtaken fetch doesn't reach what he has loaded. It must not take that place: the way to earlier ones on the page belongs to another message.
+    {
+      const m = madeUp(), her = forgetful(m, many(0, 200)), tab = new NovieTab('u1', m.deps);
+      const numbers = () => tab.snapshot().lines.filter((l) => /^Line/.test(l.text)).map((l) => Number(l.text.slice(5)));
+      const row = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+      await tab.open(); await tab.loadOlder();
+      her.all = many(0, 900);
+      let come;
+      her.hold = (said) => new Promise((good) => { come = () => good(said); });
+      const back = tab.open(); await tick();
+      tab.type('Hello'); void tab.send(); await tick();
+      her.hold = null;
+      come(); await back; await tick();
+      assert.deepEqual(numbers(), row(100, 200), 'overtaken, and far behind: the talk stands as it was');
+      m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Hi.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(20);
+      her.all = many(0, 901);
+      await tab.open(); await tick();
+      const now = numbers();
+      assert.deepEqual([now, now[0] > 200, !!tab.snapshot().older], [row(now[0], 901), true, true], 'he starts again at the newest ones');
+      await tab.loadOlder();
+      assert.deepEqual(numbers(), row(now[0] - 50, 901), 'and the earlier ones are the ones right before them');
+      tab.close();
+    }
     // He presses for earlier ones, and before they come the page has started again at the newest: they are not put in front of those.
     const m = madeUp(), her = forgetful(m, many(0, 200)), tab = new NovieTab('u1', m.deps);
     await tab.open();
