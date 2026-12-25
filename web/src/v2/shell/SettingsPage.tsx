@@ -368,7 +368,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // A phone lists six groups; wider screens list every page in a sidebar and show one at a time.
   const resolved = resolveSettingsRoute(slug, isAdmin, fragment);
   const view = resolveSettingsPage(slug, isAdmin, fragment);
-  const arrival = isMobile ? resolved.sectionId : view.sectionId;
+  // A page of its own has nothing to jump to: it opens at its top.
+  const jump = resolved.sectionId === NOVIE_ASKS ? null : resolved.sectionId;
+  const arrival = isMobile ? jump : view.sectionId;
   const [targetSection, setTargetSection] = useState<string | null>(() => arrival);
   const [targetNonce, setTargetNonce] = useState(0);
   const [pendingScroll, setPendingScroll] = useState<string | null>(() => arrival);
@@ -391,11 +393,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     const away = slug === 'engine' ? modelsPhoneHash(fragment) : null;
     if (away) { window.location.replace(away); return; }
     if (resolved.redirected && resolved.groupId) {
-      triggerSection(resolved.sectionId);
+      triggerSection(jump);
       // The section stays in the address, so the next read of it (and a reload) still names where to land.
       window.location.replace(`#/settings/${resolved.groupId}${resolved.sectionId ? `#${resolved.sectionId}` : ''}`);
-    } else if (resolved.sectionId) {
-      triggerSection(resolved.sectionId);
+    } else if (jump) {
+      triggerSection(jump);
     }
   }, [slug, fragment, isMobile, resolved.redirected, resolved.groupId, resolved.sectionId, view.sectionId, view.canonical]);
 
@@ -561,7 +563,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   // A page opens at its top, not at the last page's scroll position.
   useEffect(() => {
-    if (isMobile || pendingScroll) return;
+    if ((isMobile && !asks) || pendingScroll) return;
     let pane = heading.current?.parentElement ?? null;
     while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
     if (pane) pane.scrollTop = 0;
@@ -768,7 +770,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   const body = (
     <div className="settings" data-settings-page="">
-      {isMobile ? searchBar : sidebar}
+      {isMobile ? !asks && searchBar : sidebar}
       {onList && (
         <nav aria-label={t('settings.pagesNav')} className="snav snav-list">
           <div role="group" data-settings-group="consolidated" className="snav-group">

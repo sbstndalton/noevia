@@ -48,7 +48,7 @@ const measure = () => {
   const box = document.querySelector('[data-novie-asks]'); const r = box.getBoundingClientRect(); const seen = (e) => e.getClientRects().length > 0 && !e.closest('.sr-only');
   // A switch is drawn small; what a finger reaches is its row of 44 px (phone:tap).
   const small = [...box.querySelectorAll('button:not([role="switch"]), input')].filter((e) => seen(e) && e.getBoundingClientRect().height < 43.5).map((e) => (e.textContent || e.getAttribute('aria-label') || e.tagName).slice(0, 24));
-  const wide = [...box.querySelectorAll('p, span, button, h3, label, input')].filter((e) => seen(e) && (e.getBoundingClientRect().right > r.right + 1 || e.getBoundingClientRect().left < r.left - 14)).map((e) => e.textContent.slice(0, 30));
+  const wide = [...box.querySelectorAll('p, span, button, h3, label, input')].filter((e) => seen(e) && (e.getBoundingClientRect().right > r.right + 14 || e.getBoundingClientRect().right > innerWidth || e.getBoundingClientRect().left < r.left - 14)).map((e) => e.textContent.slice(0, 30));
   const cut = [...box.querySelectorAll('p, span:not([class*="line-clamp"]), button')].filter((e) => seen(e) && getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 30));
   return { page: document.documentElement.scrollWidth - innerWidth, small, wide, cut };
 };
@@ -88,9 +88,9 @@ const measure = () => {
       } catch (e) { await shot('1-row-stopped'); check(false, `${tag} 1-row: ${e.message.split('\n')[0]}`); }
       await step('2-first', async () => {
         await press('[data-novie-asks-row]'); await p.locator('[data-novie-asks]').waitFor(); await p.locator('[data-asked-none]').waitFor({ state: 'attached' }); await p.waitForTimeout(500);
-        check(await p.locator('h1').first().evaluate((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }), `${tag}: the page opens at its top`);
+        check(await p.locator('h1:visible').last().evaluate((e) => { const r = e.getBoundingClientRect(); return /Novie/.test(e.textContent) && r.top >= 60 && r.bottom <= innerHeight / 2; }), `${tag}: the page opens at its top`);
       });
-      await step('3-before-on', async () => { await press('[data-ask-provider="claude"] [role="switch"]'); await p.locator('[data-sure="on"]').waitFor(); });
+      await step('3-before-on', async () => { await press('[data-ask-provider="claude"] [role="switch"]'); await p.locator('[data-sure="on"] [data-sure-yes]:enabled').waitFor(); });
       await step('4-key', async () => {
         await press('[data-sure-no]'); await press('[data-ask-provider="gemini"] [data-ask-more]'); await press('[data-ask-provider="gemini"] [data-ask-how] button[role="combobox"]');
         await p.getByRole('option').nth(1).click(); await p.locator('[data-ask-provider="gemini"] [data-ask-key]').waitFor(); await show('[data-ask-provider="gemini"] [data-ask-key]');
@@ -104,7 +104,7 @@ const measure = () => {
       await step('6-limits', () => show('[data-ask-limit="month"]'));
       await step('7-list', async () => { await p.locator('[data-asked]').first().waitFor(); await p.locator('[data-asked]').last().scrollIntoViewIfNeeded(); });
       await step('8-open', async () => { await press('[data-asked]:nth-child(2) [aria-expanded]'); await p.locator('[data-asked]:nth-child(2) [data-asked-answer]').waitFor(); await show('[data-asked]:nth-child(2) [data-asked-delete]'); });
-      await step('9-delete', async () => { await press('[data-asked]:nth-child(2) [data-asked-delete]'); await p.locator('[data-sure="one"]').waitFor(); await show('[data-sure="one"] button'); });
+      await step('9-delete', async () => { await press('[data-asked]:nth-child(2) [data-asked-delete]'); await p.locator('[data-sure="one"]').waitFor(); await show('[data-sure="one"] [data-sure-no]'); await p.locator('[data-sure="one"] [data-sure-yes]:enabled').waitFor(); });
       await step('10-stopped', async () => { await press('[data-asked-stop]'); await p.locator('[data-asked-stop]').waitFor({ state: 'detached', timeout: 8000 }); });
       if (!phone && lang === 'en-GB') {
         try {
@@ -114,7 +114,8 @@ const measure = () => {
           for (let i = 0; i < 30 && !(await on()); i++) await p.keyboard.press('Tab');
           check(await p.evaluate(() => { const c = getComputedStyle(document.activeElement); return c.outlineStyle !== 'none' || c.boxShadow !== 'none'; }), `${tag}: the focus is seen on a switch`);
           await p.keyboard.press('Space'); await p.locator('[data-sure="on"]').waitFor();
-          check(await p.evaluate(() => document.activeElement?.matches('[data-sure-yes]')), `${tag}: the question has the focus`);
+          check(await p.evaluate(() => document.activeElement?.matches('[data-sure="on"]')), `${tag}: the question has the focus`);
+          await p.locator('[data-sure-yes]:enabled').waitFor(); await p.keyboard.press('Tab'); check(await p.evaluate(() => document.activeElement?.matches('[data-sure-yes]')), `${tag}: and Tab leads to its yes`); await p.waitForTimeout(700);
           await p.keyboard.press('Enter'); await p.locator('[data-ask-provider="claude"] [role="switch"][aria-checked="true"]').waitFor({ timeout: 5000 }); await p.waitForTimeout(150);
           check(await on(), `${tag}: switched on by keyboard, and the focus is back on the switch`);
         } catch (e) { await shot('11-keyboard-stopped'); check(false, `${tag} keyboard: ${e.message.split('\n')[0]}`); }

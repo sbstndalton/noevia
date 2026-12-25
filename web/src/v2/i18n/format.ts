@@ -75,3 +75,8 @@ export function formatFixed(n: number, digits: number, locale: string = activeLo
 export function formatList(items: readonly string[], locale: string = activeLocale()): string {
   try { return new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(items); } catch { return items.join(', '); }
 }
+
+/** US dollars with cents ("$5.00", "5,00 $"). */
+export function formatDollars(amount: number, locale: string = activeLocale()): string { return new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' }).format(amount); }
+/** An amount for a box he types in: two decimals, no separators between the thousands. */
+export function formatTypedAmount(amount: number, locale: string = activeLocale()): string { return new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }).format(amount); }

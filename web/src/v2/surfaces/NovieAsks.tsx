@@ -7,6 +7,8 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Switch } from '../components/ui/switch';
+import { useArmed } from '../components/use-armed';
+import { showEnd, showStart, useSeen } from '../components/use-seen';
 import {
   changeAsk, deleteAllAsks, deleteAsk, joinAsked, loadAsk, readAsked, readWhole, removeAskKey, saveAskKey, stopAsk, useNovieAsks,
   type Asked, type AskedPage, type AskLimits, type AskProvider, type AskState, type Change, type Way,
@@ -15,25 +17,37 @@ import { useT, type Translate, type V2Key } from '../i18n';
 import '../i18n/asks';
 import '../i18n/chat';
 import '../i18n/common';
-import { formatDateTime, formatDay, formatList, formatMonthDay, formatTime } from '../i18n/format';
+import { formatDateTime, formatDay, formatDollars, formatList, formatMonthDay, formatTime, formatTypedAmount } from '../i18n/format';
 import { cn } from '../lib/utils';
 import { SettingCard } from '../shell/settings-ui';
 
-const money = (cents: number, locale: string) => new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' }).format(cents / 100);
+const money = (cents: number, locale: string) => formatDollars(cents / 100, locale);
 const when = (at: number, locale: string) => (new Date(at).toDateString() === new Date().toDateString() ? formatTime(at, locale) : formatDateTime(at, locale));
 
 const Failed = ({ children }: { children: ReactNode }) => <p role="alert" className="text-sm text-danger">{children}</p>;
 
-/** A question in place, before something that can't be taken back or that goes out. */
+/** A question in place, before something that can't be taken back or that goes out. Its yes works only once the whole question was in view and the button stood still, as everywhere (use-seen.ts, use-armed.ts). */
 function Sure({ id, text, yes, busy, danger, onYes, onNo }: { id: string; text: string; yes: string; busy: boolean; danger?: boolean; onYes: () => void; onNo: () => void }) {
   const t = useT();
   const said = useId();
+  const way = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const start = useRef<HTMLSpanElement>(null);
+  const end = useRef<HTMLSpanElement>(null);
+  const seen = useSeen(said, end, false, start);
+  const leads = seen === 'below' || seen === 'above';
+  const armed = useArmed('once', said, onYes);
+  useEffect(() => { box.current?.focus({ preventScroll: true }); }, []);
   return (
-    <div role="group" aria-labelledby={said} data-sure={id} className="flex flex-col gap-3">
+    <div ref={box} role="group" tabIndex={-1} aria-labelledby={said} data-sure={id} className="flex flex-col gap-3 outline-none">
+      <span ref={start} data-request-start="" aria-hidden="true" className="-mb-3 block h-px" />
       <p id={said} className="max-w-prose text-sm text-fg">{text}</p>
+      <span ref={end} data-request-end="" aria-hidden="true" className="-mt-3 block h-px" />
+      {leads && <Button type="button" size="sm" variant="ghost" id={way} data-question-more="" className="self-start pointer-coarse:min-h-touch"
+        onClick={() => { box.current?.focus({ preventScroll: true }); if (seen === 'above') showStart(start.current, end.current); else showEnd(end.current, start.current); }}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</Button>}
       <span className="flex flex-wrap gap-2">
-        <Button size="sm" variant={danger ? 'secondary' : 'brand'} className={danger ? 'text-danger' : undefined} autoFocus aria-describedby={said} disabled={busy} data-sure-yes="" onClick={onYes}>{yes}</Button>
-        <Button size="sm" variant="ghost" disabled={busy} data-sure-no="" onClick={onNo}>{t('common.cancel')}</Button>
+        <Button type="button" size="sm" variant={danger ? 'secondary' : 'brand'} className={cn('pointer-coarse:min-h-touch', danger && 'text-danger')} {...armed} aria-describedby={leads ? way : undefined} disabled={busy || seen !== 'seen'} data-sure-yes="">{yes}</Button>
+        <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" disabled={busy} data-sure-no="" onClick={onNo}>{t('common.cancel')}</Button>
       </span>
     </div>
   );
@@ -49,7 +63,7 @@ function hindrance(t: Translate, p: AskProvider, limits: AskLimits): string {
   if (p.state === 'no_limit') return t('asks.state.noLimit');
   if (p.state === 'paused') return p.until ? t('asks.state.pausedUntil', { name, time: when(p.until, t.locale) }) : t('asks.state.paused', { name });
   if (p.state === 'switched_off') {
-    const why = p.why === 'refused' ? t('asks.off.refused', { name }) : p.why === 'signed_out' ? t('asks.off.signedOut', { name }) : p.why === 'failures' ? t('asks.off.failures', { name }) : t('asks.off.other');
+    const why = p.why === 'refused' ? t('asks.out.refused', { name }) : p.why === 'signed_out' ? t('asks.out.signedOut', { name }) : p.why === 'failures' ? t('asks.out.failures', { name }) : t('asks.out.server');
     return p.at ? `${why} (${when(p.at, t.locale)})` : why;
   }
   return t('asks.state.unavailable');
@@ -103,7 +117,7 @@ function KeyPart({ p }: { p: AskProvider }) {
         <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); if (key.trim() && !busy) void run(() => saveAskKey(p.id, key.trim())); }}>
           <label htmlFor={id} className="text-sm text-fg-muted">{t('asks.key.label', { name: p.name })}</label>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="min-w-0 flex-1 basis-48 phone:[&_button]:size-11 phone:[&_input]:h-11"><SecretInput id={id} value={key} disabled={busy} onChange={(e) => setKey(e.target.value)} /></div>
+            <div className="min-w-0 flex-1 basis-48"><SecretInput id={id} value={key} disabled={busy} onChange={(e) => setKey(e.target.value)} /></div>
             <Button size="sm" type="submit" variant="secondary" disabled={busy || !key.trim()}>{t(busy ? 'common.saving' : 'common.save')}</Button>
           </div>
         </form>
@@ -157,7 +171,7 @@ function Company({ p, state, onAccounts }: { p: AskProvider; state: AskState; on
           </div>
         </div>
         <span className="flex min-h-touch items-center">
-          <Switch aria-label={t('asks.switch', { name: p.name })} aria-describedby={line} checked={p.on} disabled={busy || (!p.on && !can)}
+          <Switch aria-label={t('asks.switch', { name: p.name })} aria-describedby={line} className="disabled:opacity-50" checked={p.on} disabled={busy || (!p.on && !can)}
             onCheckedChange={(v) => { setProblem(''); if (v) setAsking(true); else void change({ provider: p.id, on: false }); }} />
         </span>
       </div>
@@ -168,7 +182,7 @@ function Company({ p, state, onAccounts }: { p: AskProvider; state: AskState; on
       )}
       {problem && <Failed>{problem}</Failed>}
       {(hasMore || p.state === 'not_signed_in') && (
-        <div className="flex flex-wrap gap-x-4">
+        <div className="-my-2 flex flex-wrap gap-x-4">
           {hasMore && (
             <button type="button" data-ask-more="" aria-expanded={open} aria-controls={more} aria-label={t('asks.howNamed', { name: p.name })} onClick={() => setOpen(!open)}
               className="-ml-1 flex min-h-8 items-center gap-1 rounded-md px-1 text-sm text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-brand phone:min-h-touch">
@@ -226,7 +240,7 @@ function Limit({ id, label, hint, value, shown, parse, wrong, unit, onSave }: {
         <span className="flex shrink-0 items-center gap-1.5 text-sm text-fg-muted">
           {unit}
           <Input id={field} aria-describedby={said} aria-invalid={problem === wrong && !!problem} inputMode={unit ? 'decimal' : 'numeric'} autoComplete="off" readOnly={busy} value={draft ?? shown}
-            className="w-20 text-right tabular-nums phone:h-11" onFocus={(e) => e.target.select()} onChange={(e) => { setDraft(e.target.value); setProblem(''); }} onBlur={() => void commit()}
+            className="w-20 text-right tabular-nums phone:min-h-touch" onFocus={(e) => e.target.select()} onChange={(e) => { setDraft(e.target.value); setProblem(''); }} onBlur={() => void commit()}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void commit(); } else if (e.key === 'Escape' && draft !== null) { e.preventDefault(); e.stopPropagation(); setDraft(null); setProblem(''); } }} />
         </span>
       </div>
@@ -258,9 +272,9 @@ function Limits({ state }: { state: AskState }) {
   const spent = [
     limits.monthCents === null ? t('asks.noMoneyLimit') : t('asks.spent', { used: money(used.monthCents, t.locale) }),
     used.reservedCents > 0 ? t('asks.reserved', { most: money(used.reservedCents, t.locale) }) : '',
-    limits.monthCents !== null && used.resets.month ? t('asks.monthAgain', { date: formatMonthDay(used.resets.month, t.locale) }) : '',
+    limits.monthCents !== null && used.resets.month ? t('asks.monthAgain', { date: formatMonthDay(used.resets.month, t.locale).replace(/ /g, '\u00a0') }) : '',
   ].filter(Boolean).join(' ');
-  const amount = limits.monthCents === null ? '' : new Intl.NumberFormat(t.locale, { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }).format(limits.monthCents / 100);
+  const amount = limits.monthCents === null ? '' : formatTypedAmount(limits.monthCents / 100, t.locale);
   return (
     <SettingCard title={t('asks.limits')}>
       <Limit id="hour" label={t('asks.perHour')} hint={count(used.hour, limits.hour, used.resets.hour)} value={limits.hour} shown={String(limits.hour)} parse={whole(HOUR_MAX)} wrong={t('asks.range', { max: HOUR_MAX })} onSave={(v) => save({ hour: v ?? limits.hour })} />
@@ -291,7 +305,7 @@ function ended(t: Translate, a: Asked, name: string): string {
     case 'failed': return t('asks.ask.failed');
     case 'too_long': return t('asks.ask.tooLong');
     case 'stopped': return t('asks.ask.stopped');
-    default: return t('asks.ask.other');
+    default: return t('asks.ask.unknown');
   }
 }
 
@@ -430,7 +444,7 @@ export function NovieAsks({ onAccounts, back }: { onAccounts: () => void; back?:
     <div data-novie-asks="" className="flex flex-col gap-8">
       <div className="flex flex-col gap-3">
         {back && (
-          <button type="button" data-novie-asks-back="" onClick={onAccounts} className="-ml-1 flex min-h-8 items-center gap-1 self-start rounded-md px-1 text-sm text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-brand">
+          <button type="button" data-novie-asks-back="" onClick={onAccounts} className="-ml-1 flex min-h-8 items-center gap-1 self-start rounded-md px-1 text-sm text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-brand phone:min-h-touch">
             <ChevronLeft aria-hidden strokeWidth={1.75} className="size-4" />{back}
           </button>
         )}

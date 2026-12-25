@@ -107,6 +107,49 @@ test('three switches, off at first; before one goes on it says what goes out, to
   });
 });
 
+test('a yes works only after the whole question was in view, everywhere on the page; Cancel always works', async () => {
+  const s = asksServer({ asks: [asked()] });
+  await settings(s, {}, async (d) => {
+    const before = globalThis.IntersectionObserver;
+    const watching = new Set();
+    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); } unobserve() {} disconnect() { watching.delete(this); } };
+    const look = (yes, only = '*') => d.act(async () => { for (const o of [...watching]) if (o.el.matches(only)) o.cb([{ isIntersecting: yes, target: o.el }]); });
+    try {
+      await d.waitFor(() => d.q('[data-asked]'), { what: 'the list' });
+      await press(d, d.q('[data-asked] [aria-expanded]'));
+      for (const open of [() => sw(d, 'claude'), () => d.q('[data-asked-delete]'), () => d.q('[data-asked-delete-all]')]) {
+        await press(d, open());
+        const yes = () => d.q('[data-sure-yes]');
+        assert.equal(d.w.document.activeElement, d.q('[data-sure]'), 'the question has the focus'); assert.equal(yes().disabled, true, 'nobody has looked yet');
+        await look(false); assert.equal(yes().disabled, true); assert.equal(yes().getAttribute('aria-describedby'), d.q('[data-question-more]').id);
+        await look(true, '[data-request-end]'); assert.equal(yes().disabled, true, 'its end alone');
+        assert.equal(d.q('[data-sure-no]').disabled, false);
+        await look(true); assert.equal(yes().disabled, false); assert.equal(d.q('[data-question-more]'), null);
+        await press(d, d.q('[data-sure-no]')); assert.equal(d.q('[data-sure]'), null);
+      }
+      assert.deepEqual(s.calls.filter((c) => c.method !== 'GET'), []);
+    } finally { globalThis.IntersectionObserver = before; }
+  });
+});
+
+test('taken away while the page is open: the page goes, and the accounts are back', async () => {
+  const s = asksServer();
+  await settings(s, {}, async (d) => {
+    s.off = true;
+    const { loadAsk } = await d.ssr('/src/v2/data/novie-asks.ts');
+    await d.act(async () => { await loadAsk(); });
+    await d.waitFor(() => d.q('[data-providers-models]'), { what: 'the accounts' }); assert.equal(d.q('[data-novie-asks]'), null); assert.equal(d.q('[data-novie-asks-row]'), null);
+  });
+  // A server that only fails for a moment takes nothing away, and it is said.
+  const t = asksServer();
+  await settings(t, {}, async (d) => {
+    t.refuse.state = { status: 503, body: { error: 'unavailable' } };
+    const { loadAsk } = await d.ssr('/src/v2/data/novie-asks.ts');
+    await d.act(async () => { await loadAsk(); }); await d.settle(50);
+    assert.ok(d.q('[data-asks-stale]')); assert.equal(d.qa('[data-ask-provider]').length, 3);
+  });
+});
+
 test('a change that is not saved leaves the old state and says so', async () => {
   const s = asksServer({ refuse: { change: { status: 503, body: { error: 'unavailable' } } } });
   await settings(s, {}, async (d) => {
