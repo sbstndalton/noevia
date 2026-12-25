@@ -288,7 +288,11 @@ fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
 
 fn view_of(surface: Surface, job: &journals::Job, card: &JValue) -> JValue {
     match surface {
-        Surface::Code => with_holds(journals::code_view(job, card), job),
+        Surface::Code => {
+            let mut view = with_holds(journals::code_view(job, card), job);
+            server_projects::task_failure::tell(job, &mut view);
+            view
+        }
         Surface::Browser => journals::browser_view(job, card),
     }
 }
@@ -827,6 +831,9 @@ fn task_view(
             // Only here, not in the lists.
             if let (Surface::Code, JValue::Obj(items)) = (surface, &mut view) {
                 items.push(("work".to_owned(), journals::work_view(&job)));
+                // The whole message; the lists have its start as `task`. Null in an older task.
+                let request = job.request.as_str().map_or(JValue::Null, JValue::from);
+                items.push(("request".to_owned(), request));
             }
             answer(StatusCode::OK, &view)
         }

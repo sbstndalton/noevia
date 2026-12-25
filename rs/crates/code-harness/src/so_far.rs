@@ -153,6 +153,9 @@ fn turn(number: usize, job: &Job, files: Option<&[String]>) -> String {
     }
     out.push_str(match job.status.as_str() {
         Some("cancelled") => "The person stopped it.\n",
+        Some("failed") if job.result.get("review").get("accepted").as_bool() == Some(true) => {
+            "It ended before it was finished. The person accepted what it had saved.\n"
+        }
         Some("failed" | "interrupted") => "It ended before it was finished.\n",
         _ if nothing => "Nothing was changed.\n",
         _ => match job.result.get("review").get("accepted").as_bool() {
