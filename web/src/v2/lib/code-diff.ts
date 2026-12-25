@@ -81,3 +81,6 @@ export function patchRows(patch: string): DiffRow[] {
 export const countRows = (rows: readonly DiffRow[]): { added: number; removed: number } => ({
   added: rows.filter((r) => r.kind === 'add').length, removed: rows.filter((r) => r.kind === 'del').length,
 });
+
+/** A change git shows no lines of: the file is no text. */
+export const isBinary = (patch: string): boolean => patchRows(patch).some((r) => r.kind === 'note' && r.text === 'binary');

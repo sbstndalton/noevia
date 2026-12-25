@@ -14,7 +14,9 @@ import { hasStandingAnswer, isNoChange } from '../lib/task-model';
 import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
 import '../i18n/projects';
+import '../i18n/folders';
 import { useT } from '../i18n';
+import { formatSize } from '../i18n/format';
 
 /** The server's title is the command, or a word before the path that the code and the question name anyway. */
 function saysNothingNew(approval: CodeApproval): boolean {
@@ -55,7 +57,7 @@ const refusal = (status: number | undefined): 'denied' | 'absent' | 'failed' => 
 export type ChangesRead = { state: 'loading' | 'absent' | 'denied' | 'failed'; changes: null } | { state: 'ready'; changes: CodeChanges };
 /** What a task changed, once it has stopped or waits to be accepted. A server from before this read answers 404: `absent`, and nothing is said. It is an
  *  administrator's to read: a member is told so and nothing is asked. */
-export function useChanges(projectId: string | null, task: CodeTask | undefined, wanted: boolean, mayRead: boolean): { read: ChangesRead; again: () => void } {
+export function useChanges(projectId: string | null, task: CodeTask | undefined, wanted: boolean, mayRead: boolean): { read: ChangesRead; again: () => void; whole: (changes: CodeChanges) => void } {
   const [read, setRead] = useState<ChangesRead>({ state: 'loading', changes: null });
   const [n, setN] = useState(0);
   const id = task?.id; const at = task?.updatedAt;
@@ -69,7 +71,7 @@ export function useChanges(projectId: string | null, task: CodeTask | undefined,
     );
     return () => { live = false; };
   }, [projectId, id, at, wanted, mayRead, n]);
-  return { read, again: () => setN((x) => x + 1) };
+  return { read, again: () => setN((x) => x + 1), /** The rest was read: only for the version that is still on the page. */ whole: (changes) => setRead((was) => (was.state === 'ready' && was.changes.available && changes.available && was.changes.headSha === changes.headSha ? { state: 'ready', changes } : was)) };
 }
 
 /** Whether the lines a finished change is accepted for are on the page: all of them, not yet, some missing because there are too many, or none (a failed read, a server
@@ -100,17 +102,21 @@ export function ChangedCode({ changes, waiting = false }: { changes: Extract<Cod
   const open = files.length === 1 || files.reduce((n, f) => n + f.rows.length, 0) <= OPEN_LINES;
   return (
     <section aria-label={t('projects.code.changes')} className="code-parts" data-changes="">
-      {files.map((f) => <ChangedFile key={f.path} path={f.path} rows={f.rows} cut={f.truncated} open={open} waiting={waiting} />)}
+      {files.map((f) => <ChangedFile key={f.path} path={f.path} rows={f.rows} binary={f.binary} cut={f.truncated} open={open} waiting={waiting} />)}
       {changes.truncated && <p>{t('projects.code.filesCut')}</p>}
     </section>
   );
 }
 
-function ChangedFile({ path, rows, cut, open, waiting }: { path: string; rows: ReturnType<typeof patchRows>; cut: boolean; open: boolean; waiting: boolean }) {
+function ChangedFile({ path, rows, binary, cut, open, waiting }: { path: string; rows: ReturnType<typeof patchRows>; binary?: { before: number | null; after: number | null }; cut: boolean; open: boolean; waiting: boolean }) {
   const t = useT();
   const [unfolded, setShown] = useState(open);
   const shown = waiting || unfolded;
   const head = <CodeHead name={path}><LineCount rows={rows} /></CodeHead>;
+  const size = (n: number | null) => formatSize(n ?? 0, t.locale);
+  const sizes = !binary ? '' : binary.before === null ? t('folders.binary.new', { size: size(binary.after) }) : binary.after === null ? t('folders.binary.gone', { size: size(binary.before) }) : t('folders.binary.changed', { before: size(binary.before), after: size(binary.after) });
+  // No line to read: its name, its sizes, and that this is all there is to see here.
+  if (binary) return <section data-must-see={path}>{head}<p>{sizes} {t('folders.binary.only')}</p></section>;
   return (
     <section>
       {waiting ? head : <button type="button" className="code-file" aria-expanded={shown} onClick={() => setShown(!shown)}>{head}</button>}

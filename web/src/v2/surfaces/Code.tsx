@@ -6,6 +6,7 @@ import type { Project } from '../../shared/types';
 import { Button } from '../components/ui/button';
 import { ActionCode, hasActionCode } from '../components/ActionCode';
 import { Question } from '../components/Question';
+import { useAllSeen } from '../components/use-all-seen';
 import { showEnd, useSeen } from '../components/use-seen';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -40,7 +41,7 @@ import { CodeBox, PausedNotice } from './CodeBox';
 import { FolderChoice } from './CodeChoices';
 import { CodeResult } from './CodeResult';
 import { CodeTalk, TaskDetails } from './CodeTalk';
-import { resultOf } from '../lib/code-result';
+import { resultOf, takeable } from '../lib/code-result';
 import './code.css';
 
 /** The Code tab: `#/code` is the list on a phone and a new task on a computer (whose list is the menu beside it), `#/code/new` a new task, `#/code/<project>` one in
@@ -165,13 +166,14 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
   const scope = alone ? null : project?.id ?? null;
   const [page, beside] = useBeside();
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
-  const { read, again } = useChanges(scope, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
+  const { read, again, whole } = useChanges(scope, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
   // No step, no word and no change: it never began. Lines that are there say otherwise, and one that he stopped himself may have been thinking.
   const empty = !!task && task.status !== 'cancelled' && neverBegan(task) && !(read.changes?.available && read.changes.files.length > 0);
   const result = canAct ? resultOf(task) : null;
   /** The version he would take into the folder, with its lines on the page. */
-  const takes = result?.canTake && changes?.headSha ? `${task!.id} ${changes.headSha}` : '';
+  const shown = result ? linesHere(read, result.head ? { headSha: result.head } : undefined) : 'none';
+  const takes = result && takeable(result, changes, shown) ? `${task!.id} ${result.head}` : '';
   const lies = !task ? '' : result?.state === 'taken' ? t('projects.code.workTaken') : whereWorkLies(task, read.changes, alone);
   const start = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLSpanElement>(null);
@@ -183,6 +185,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
   const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <div><ChangedCode changes={changes} waiting={review || !!takes} />{(lined || takes) && endMark}</div> : null;
   const split = beside && !!block;
   const seen = useSeen(approval && (!review || lined) ? approval.id : takes, end, split);
+  const noLines = useAllSeen(takes, takes ? changes!.files.filter((f) => f.binary).length : 0, page, split);
   const length = !approval ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);
   const scroller = useRef<HTMLDivElement>(null);
   // A task opens at its end, where the question or the result is, and stays there as more comes or what is there grows (a font, the Markdown, the box below). It follows only
@@ -251,7 +254,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
             {approval && !inCode && !lined && endMark}
             {!split && block}
             {lies && <p data-work-lies="" className="code-lies">{lies}</p>}
-            {task && result && <CodeResult task={task} projectId={scope} result={result} head={changes?.headSha ?? null} lines={linesHere(read)} seen={seen} onRead={() => showEnd(end.current)} onDone={async () => { await code.load(); again(); }} />}
+            {task && result && <CodeResult task={task} projectId={scope} result={result} changes={changes} lines={shown} seen={seen} filesSeen={noLines.all} onRead={() => showEnd(end.current)} onFile={() => showEnd(noLines.first())} onWhole={whole} onDone={async () => { await code.load(); again(); }} />}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
             {state && !taskId && <MemberStart state={state} />}
           </div>
@@ -326,7 +329,9 @@ function Again({ projectId, task, state, code, onStarted }: { projectId: string 
   useCodeFolders(); // a start in one of his own can be repeated once they are read
   const blocker = useBlocker(projectId ?? '', state, code);
   const user = useContext(SessionContext)?.user.id ?? '';
-  if (isActiveCode(task) || !(task.status === 'failed' || task.status === 'interrupted' || neverBegan(task))) return null;
+  // The folder has moved on, so its work can't be taken: the way on is the same task once more, from the folder as it is.
+  const moved = resultOf(task)?.code === 'moved';
+  if (isActiveCode(task) || !(task.status === 'failed' || task.status === 'interrupted' || neverBegan(task) || moved)) return null;
   const again = startAgain(user, task, state);
   if (!again) return null;
   if ('words' in again) {
@@ -337,7 +342,7 @@ function Again({ projectId, task, state, code, onStarted }: { projectId: string 
   const own = !!ownFolder(body.repository);
   const out = body.domains.length > 0 || body.capabilities.includes('network') ? wayOut(body.domains) : '';
   const start = async () => { const id = await code.start(body); if (id) { rememberStart(user, id, body); onStarted(id, own); } };
-  return <div data-again="start"><Button variant="secondary" className="h-auto max-w-full whitespace-normal py-2 text-start phone:min-h-touch" disabled={!!blocker(own) || !!code.busy} onClick={() => void start()}>{t('common.tryAgain')}{out && ` · ${out}`}</Button></div>;
+  return <div data-again="start"><Button variant="secondary" className="h-auto max-w-full whitespace-normal py-2 text-start phone:min-h-touch" disabled={!!blocker(own) || !!code.busy} onClick={() => void start()}>{t(moved ? 'folders.take.anew' : 'common.tryAgain')}{out && ` · ${out}`}</Button></div>;
 }
 
 /** A task is at work and the next one has to wait for it: which one, why, and the way to it. */

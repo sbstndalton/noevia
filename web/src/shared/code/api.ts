@@ -161,9 +161,11 @@ export const fetchCodeTasks = async (): Promise<CodeTaskList> => {
   const tasks = body.tasks.filter((x) => isRowOf(x) && typeof x.status === 'string');
   return { tasks, total: typeof body.total === 'number' ? body.total : tasks.length };
 };
+/** `binary`: of a file that is no text, how large it was and is (null: it isn't there); asked for apart (fetchChangePiece). */
+export interface ChangedFileLines { path: string; patch: string; truncated: boolean; binary?: { before: number | null; after: number | null } }
 /** What a stopped task changed. `available: false` carries why, as a code. */
 export type CodeChanges = { available: false; code: string }
-  | { available: true; baseSha: string | null; headSha: string | null; files: { path: string; patch: string; truncated: boolean }[]; truncated: boolean };
+  | { available: true; baseSha: string | null; headSha: string | null; files: ChangedFileLines[]; truncated: boolean };
 export const fetchChanges = async (projectId: string | null, id: string): Promise<CodeChanges> => {
   const body = await readApiJson<CodeChanges | null>(await apiFetch(`${base(projectId)}/${id}/changes`));
   if (body?.available === false) return { available: false, code: String(body.code) };
@@ -183,6 +185,18 @@ export const decideTask = (projectId: string | null, id: string, approvalId: str
 
 /** Puts a finished task's work into the folder: exactly the version whose lines he saw. */
 export const takeResult = (projectId: string | null, id: string, head: string) => act(`${base(projectId)}/${id}/accept`, { head }).then(r => readApiJson<unknown>(r));
+/** What a download holds, before he presses: what stays out of it and why, and what the task deleted. */
+export interface FilesAbout { files: number; bytes: number; leftOut: { reason: string; count: number; names: string[] }[]; deleted: { count: number; names: string[] }; allowed: boolean; code: string | null }
+export const fetchFilesAbout = async (projectId: string | null, id: string): Promise<FilesAbout> => {
+  const b = await readApiJson<Partial<FilesAbout> | null>(await apiFetch(`${base(projectId)}/${id}/files/about`));
+  const n = (v: unknown) => (typeof v === 'number' && v > 0 ? Math.floor(v) : 0);
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : []);
+  return { files: n(b?.files), bytes: n(b?.bytes), allowed: b?.allowed === true, code: typeof b?.code === 'string' ? b.code : null, deleted: { count: n(b?.deleted?.count), names: names(b?.deleted?.names) },
+    leftOut: (Array.isArray(b?.leftOut) ? b.leftOut : []).map((l) => ({ reason: String(l?.reason ?? ''), count: n(l?.count), names: names(l?.names) })).filter((l) => l.count > 0) };
+};
+/** One piece of one file's change, uncut; `next` is where the following one begins. */
+export interface ChangePiece { available: boolean; code?: string; files: number; path: string; patch: string; next: number | null; binary?: { before: number | null; after: number | null } | null }
+export const fetchChangePiece = (projectId: string | null, id: string, head: string, file: number, from: number) => apiFetch(`${base(projectId)}/${id}/changes/${encodeURIComponent(head)}/${file}/${from}`).then(r => readApiJson<ChangePiece>(r));
 /** The files a finished task changed, as one zip. */
 export const fetchResultFiles = async (projectId: string | null, id: string): Promise<Blob> => {
   const r = await apiFetch(`${base(projectId)}/${id}/files`);
