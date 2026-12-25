@@ -110,3 +110,27 @@ test('#4639: a failed, empty or cut-off copy of the shown reply is no answer of 
   assert.equal(out[1].content,'partial answer');assert.deepEqual(out[0].answers.map(x=>x.content),['old']);assert.equal(out[0].answer,1);
  }
 });
+test('#4638: folding a held merge: replies, new answers and edits land where they belong, once',()=>{
+ const fold=(merged,ours,current,live)=>texts(plain(m.foldDeferredMerge({merged,ours},current,live))).join(' ');
+ const before=chat('q a'),ours=[...before,u('mine')];
+ const merged=[...before,u('E'),a('rE'),u('mine')];
+ assert.equal(fold(merged,ours,[...ours,a('r'),u('next')]),'q a E rE mine r next');
+ assert.equal(fold([...merged,a('r')],ours,[...ours,a('r')]),'q a E rE mine r','the server has the reply already');
+ assert.equal(fold([...ours,u('E')],ours,[...ours,a('r')]),'q a mine r E','newer turns behind the message');
+ // The first message was edited, or answered anew, after its reply was queued.
+ const answered=[...ours,a('r')],held=[...merged,a('r')];
+ assert.equal(fold(held,answered,[...before,u('mine, edited'),a('r2')]),'q a E rE mine, edited r2');
+ const again={...u('mine'),answers:va('r'),answer:1};
+ const out=plain(m.foldDeferredMerge({merged:held,ours:answered},[...before,again,a('r2')]));
+ assert.deepEqual(texts(out),['q','a','E','rE','mine','r2']);assert.deepEqual(texts(out[4].answers),['r']);assert.equal(out[4].answer,1);
+ // A reply still being written stays, also when an earlier turn changed.
+ const live=a('');
+ assert.equal(fold([...before,u('E'),a('rE')],before,[u('q, edited'),live],live),'q a E rE q, edited ');
+});
+test('#4581: the server copy is matched by a message of the person, and no message it may never have had is left out',()=>{
+ const ours=chat('q1 Done. q2 a2 x');
+ assert.equal(m.fromServerStart([a('Done.'),u('E')],ours),ours,'a reply alone says little');
+ assert.deepEqual(texts(m.fromServerStart(chat('q2 a2'),ours)),['q2','a2','x']);
+ assert.equal(m.fromServerStart(chat('q2 a2'),ours,(e)=>e.content!=='q1'),ours);
+ assert.deepEqual(texts(m.fromServerStart([a('Done.'),u('E')],ours,()=>true)),['Done.','q2','a2','x']);
+});

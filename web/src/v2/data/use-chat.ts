@@ -19,7 +19,10 @@ import { useOpenApprovals } from './open-approvals';
 import {
   adoptChatStream,
   clearKeptTurn,
+  endSave,
   ensurePageHideListener,
+  foldIntoChatStream,
+  foldShown,
   getChatStreamMessages,
   getChatStreamSnapshot,
   hasChatStream,
@@ -30,6 +33,7 @@ import {
   keptTurnOf,
   patchChatStreamReply,
   persistChatStream,
+  queueSave,
   releaseChatViewer,
   replaceChatStreamMessages,
   retainChatViewer,
@@ -242,16 +246,20 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     if (historyFailedRef.current) return;
     if (hasChatStream(id)) { persistChatStream(id, msgs); return; }
     const box = revBox.current;
+    const ticket = queueSave(id);
     saves.current = saves.current
       .then(() => runTranscriptSave({
         chatId: id,
         messages: msgs,
         getRevision: () => box.rev,
         setRevision: (rev) => { box.rev = rev; },
-        onMerged: (merged) => { if (loadedFor.current === id) setMessages(merged); },
+        // #4638: a message sent since this save was queued runs in the chat's stream, with its own list.
+        onMerged: (_merged, merge) => { if (hasChatStream(id)) foldIntoChatStream(id, merge); if (loadedFor.current === id) setMessages((shown) => foldShown(shown, merge)); },
         onError: (err) => { if (loadedFor.current === id) setSaveError(err); },
+        ticket,
       }))
-      .catch(() => { if (loadedFor.current === id) setSaveError(t('chat.saveFailed')); });
+      .catch(() => { if (loadedFor.current === id) setSaveError(t('chat.saveFailed')); })
+      .finally(() => endSave(id, ticket));
   }, [setMessages]);
 
   // web#301: a kept turn that ended here without its `done`, or ran on while this chat was away or the page reloaded: the

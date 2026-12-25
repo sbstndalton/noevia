@@ -338,16 +338,18 @@ test('#4581: a reply the server keeps that ends while the archive is asked about
   const theirs = { role: 'user', content: 'elsewhere '.padEnd(400, '.') };
   const saved = [entry('user', 'from this tab'), { role: 'assistant', content: 'Noted.' }];
   const askedBefore = [...answered.slice(0, -2), saved[0], answered.at(-1)];
-  for (const [what, old, stored, regenerate] of [
+  for (const [what, old, stored, regenerate, end = 'Noted.'] of [
     ['a new message', full, [...full, theirs]],
     ['a new message, asked once before', askedBefore, [...askedBefore, theirs]],
     ['a new message the server has with its reply', full, [...full, ...saved]],
-    ['a regenerated answer', answered, [...answered, theirs], true],
+    // #4638: the new answer stands under its own question, not under the other device's message.
+    ['a regenerated answer', answered, [...answered, theirs], true, `Noted.,${theirs.content}`],
     ['a regenerated answer to a question edited elsewhere', answered, [...answered.slice(0, -2), theirs], true],
   ]) {
     const { store, mine, shown, tooLong: refused } = await replyDuringRead(old, stored, { kept: true, regenerate });
     for (const h of [stored.at(-1), mine]) assert.ok(contents(store.history).includes(h.content), `${what}: ${h.content}`);
-    assert.equal(shown.indexOf('Noted.'), shown.length - 'Noted.'.length, `${what}: the reply is shown last, and once`);
+    assert.equal(shown.indexOf('Noted.'), shown.length - end.length, `${what}: the reply is shown in its place, and once`);
+    assert.equal(shown.endsWith(end), true, what);
     assert.equal(refused, false, what);
   }
 });

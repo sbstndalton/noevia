@@ -6,7 +6,7 @@ import { turnImageIdsToSend } from '../../shared/turn-images';
 import { storablePin } from '../../shared/skill-pin-store';
 import type { SkillPin } from '../../shared/api-contract';
 import { notifyIfAway } from '../../shared/notify';
-import { declinedNames, modelHistory } from '../../shared/applied-writes';
+import { declinedNames, modelHistory, persistableMessage } from '../../shared/applied-writes';
 import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../shared/chat-title';
 import { STOPPED_SENDER, CODE_TASK_SENDER, statusDetail } from '../../shared/chat-labels';
 import { endsQueue, isPrefill, parseQueueEvent } from './inference-queue';
@@ -18,7 +18,7 @@ import '../i18n/chat';
 import { t } from '../i18n';
 import type { ResendOutcome } from '../../shared/regenerate';
 import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from '../../shared/tool-call-state';
-import { fromServerStart, mergeTranscripts, sameSent } from '../../shared/transcript-merge';
+import { foldDeferredMerge, fromServerStart, mergeTranscripts, type DeferredMerge } from '../../shared/transcript-merge';
 import { declineOnStop } from '../../shared/stop-approvals';
 import { contextMeterFromEvent, utf8Bytes } from '../../shared/context-meter';
 import { isRouteTarget } from '../../shared/route-target';
@@ -35,7 +35,7 @@ import { metaFields, requestFields, type ChatModelChoice } from '../lib/chat-mod
 import { loopDepthRequest } from '../../shared/loop-adapter';
 import { clientTimeFields } from '../../shared/turn-time';
 import { loopDepthForTurn } from './loop-depth';
-import { rememberServerCopy } from './server-copy';
+import { forgetServerCopies, noteServerHad, rememberServerCopy, serverHadIn } from './server-copy';
 import { markChatStreaming, registerChatStreamClearer, resetStreamingState } from './streaming-state';
 import type { ChatRow } from './workspace';
 
@@ -394,24 +394,72 @@ export function adoptChatStream(chatId: string, messages: Message[], revision: s
   emitEntry(entry);
 }
 
+// #4638: a save sends the list of messages as it was when the save was queued, with the chat's newest revision. When an earlier save met
+// a conflict meanwhile, that revision stands for the merged chat, so the server would accept the older list and drop the other device's
+// messages. So each merge is kept while saves are queued, and a queued save takes over the merges made since.
+interface SaveLog { queued: number; merges: DeferredMerge[] }
+const saveLogs = new Map<string, SaveLog>();
+/** A save's place in the queue: the merges from `from` on came after its list was made. */
+export interface SaveTicket { log: SaveLog; from: number }
+
+/** Call when a save is queued, with the list as it is at that moment. */
+export function queueSave(chatId: string): SaveTicket {
+  const log = saveLogs.get(chatId) ?? { queued: 0, merges: [] };
+  saveLogs.set(chatId, log);
+  log.queued += 1;
+  return { log, from: log.merges.length };
+}
+
+/** Call when that save is over, however it went. */
+export function endSave(chatId: string, { log }: SaveTicket): void {
+  log.queued -= 1;
+  if (log.queued === 0 && saveLogs.get(chatId) === log) saveLogs.delete(chatId);
+}
+
+/** #4638: the messages on screen once a save's merge is folded in. What was added since that save was queued stays the same message
+ *  (a reply that ended meanwhile, a task's card); `live` is the reply still being written. */
+export function foldShown(shown: Message[], merge: DeferredMerge, live?: Message): Message[] {
+  const savable = shown.filter((m) => persistableMessage(m) !== null);
+  const listed = entriesFor(shown); // one entry for each savable message, in the same order
+  const source = new Map(listed.map((entry, i) => [entry, savable[i]]));
+  const messages = foldDeferredMerge(merge, listed, live && listed[savable.indexOf(live)]).map((entry) => source.get(entry) ?? messageFromEntry(entry, uid()));
+  const last = shown[shown.length - 1];
+  // A task that did not start is never saved; its card with Retry stays on screen.
+  return withStoredAnswers(last && !savable.includes(last) ? [...messages, last] : messages, uid);
+}
+
+/** Folds a merge made by a save outside the stream into the chat's stream, when it has one. */
+export function foldIntoChatStream(chatId: string, merge: DeferredMerge): void {
+  const entry = entries.get(chatId);
+  if (!entry) return;
+  // A task's reply has no id of its own in the entry; it is the last message.
+  const live = entry.streaming ? entry.messages.find((m) => m.id === entry.streamingReplyId) ?? entry.messages[entry.messages.length - 1] : undefined;
+  entry.messages = foldShown(entry.messages, merge, live);
+  emitEntry(entry);
+}
+
 /** Shared history save loop with 3-attempt revision-conflict merge. A chat the server called too long (413) is marked
  *  so and is not saved again: every later save would send the same transcript and be refused the same way.
  *  #4581: when the server's copy seems to begin later than ours, the server is asked, once, whether the chat has an archive.
  *  Only then is ours merged from that place on; otherwise the merge keeps all of both. `overtaken` says that a newer save of
  *  the chat is queued behind this one: after the question this one then gives way, because the newer one was listed without
  *  the other device's turns and would write over them. It still has the old revision, so it meets the conflict itself.
- *  A caller that cannot tell leaves `overtaken` out, and the server is not asked. */
+ *  A caller that cannot tell leaves `overtaken` out, and the server is not asked. A message of the person that the server is not known
+ *  to have had is never left out. `ticket` (queueSave) brings the merges made since this save was queued. */
 export async function runTranscriptSave(opts: {
   chatId: string;
   messages: Message[];
   getRevision: () => string | null;
   setRevision: (rev: string | null) => void;
-  onMerged: (msgs: Message[]) => void;
+  /** `merge` is the same merge with the list it was made from, for a screen that has moved on (foldShown). */
+  onMerged: (msgs: Message[], merge: DeferredMerge) => void;
   onError: (err: string | null) => void;
   isCancelled?: () => boolean;
   overtaken?: () => boolean;
+  ticket?: SaveTicket;
 }): Promise<void> {
-  let next = entriesFor(opts.messages);
+  const { ticket } = opts;
+  let next = (ticket?.log.merges.slice(ticket.from) ?? []).reduce((list, merge) => foldDeferredMerge(merge, list), entriesFor(opts.messages));
   let archived: boolean | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (opts.isCancelled?.() || tooLong.has(opts.chatId)) return;
@@ -421,7 +469,8 @@ export async function runTranscriptSave(opts: {
     if ('tooLong' in result) { opts.onError(null); markTooLong(opts.chatId); return; }
     // Another device saved first: merge (nothing either side wrote is dropped) and save that.
     const theirs = result.conflict.history;
-    const aligned = opts.overtaken ? fromServerStart(theirs, next) : next;
+    noteServerHad(opts.chatId, theirs);
+    const aligned = opts.overtaken ? fromServerStart(theirs, next, serverHadIn(opts.chatId)) : next;
     if (aligned !== next) {
       archived ??= await fetchChatHistoryRevision(opts.chatId).then((saved) => saved.archived > 0, () => false);
       if (opts.isCancelled?.() || opts.overtaken?.()) return;
@@ -429,25 +478,19 @@ export async function runTranscriptSave(opts: {
     opts.setRevision(result.conflict.revision);
     const merged = mergeTranscripts(theirs, archived ? aligned : next);
     if (merged !== next) {
+      const merge = { merged, ours: next };
+      ticket?.log.merges.push(merge);
       next = merged;
-      opts.onMerged(withStoredAnswers(merged.map((h) => messageFromEntry(h, uid())), uid));
+      opts.onMerged(withStoredAnswers(merged.map((h) => messageFromEntry(h, uid())), uid), merge);
     }
   }
   // Three conflicts in a row: nothing was saved. Throwing reaches the save error line below.
   throw new Error('conflict');
 }
 
-/** #4581: whether a merged copy brought the reply to `asked`. An older answer of a regenerated turn is not that reply. */
-function repliedIn(merged: Message[], asked: Message): boolean {
-  const index = merged.map((m) => sameSent(m, asked)).lastIndexOf(true);
-  const next = index < 0 ? undefined : merged[index + 1];
-  return !!next && !asked.answers?.some((a) => a.content === next.content);
-}
-
 function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
   if (entries.get(entry.chatId) !== entry) return;
-  // The reply on screen that this save leaves out, if any.
-  const replyId = entry.messages[msgs.length]?.id;
+  const ticket = queueSave(entry.chatId);
   entry.pendingSaves += 1;
   entry.saveQueue = entry.saveQueue
     .then(() => {
@@ -457,20 +500,14 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
         messages: msgs,
         getRevision: () => entry.revision,
         setRevision: (rev) => { entry.revision = rev; },
-        onMerged: (merged) => {
-          if (entries.get(entry.chatId) !== entry) return;
-          const live = entry.streaming ? entry.streamingReplyId : null;
-          const reply = entry.messages.find((m) => m.id === (live ?? replyId));
-          // #4581: a reply that ended since this save was queued stays too, unless the server's copy brought it.
-          entry.messages = reply && (live || !repliedIn(merged, msgs[msgs.length - 1])) ? [...merged, reply] : merged;
-          emitEntry(entry);
-        },
+        onMerged: (_merged, merge) => { if (entries.get(entry.chatId) === entry) foldIntoChatStream(entry.chatId, merge); },
         onError: (err) => {
           if (entries.get(entry.chatId) !== entry) return;
           if (entry.saveError !== err) { entry.saveError = err; emitEntry(entry); }
         },
         isCancelled: () => entries.get(entry.chatId) !== entry,
         overtaken: () => entry.pendingSaves > 1,
+        ticket,
       });
     })
     .catch(() => {
@@ -479,6 +516,7 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
       emitEntry(entry);
     })
     .finally(() => {
+      endSave(entry.chatId, ticket);
       entry.pendingSaves -= 1;
       if (entry.pendingSaves === 0) emitEntry(entry); // the page may now say what is saved (data/server-copy.ts)
       maybeDropEntry(entry.chatId, entry);
@@ -1030,6 +1068,8 @@ export function clearChatStreams(): void {
   entries.clear();
   snapshots.clear();
   tooLong.clear();
+  saveLogs.clear();
+  forgetServerCopies();
   autoTitles.clear();
   safeSession.remove(AUTO_TITLES_KEY);
   clearAllKeptTurns();

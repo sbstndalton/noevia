@@ -84,8 +84,11 @@ export const sameSent = (a: Pick<HistoryEntry, 'role' | 'content' | 'at'>, b: Pi
  *  repeat ("ok", "Done."), so the place is the one where the two copies stay equal for longest, the earliest on a tie.
  *  `ours` itself when that is its first entry, or when the server's first entry is not in it.
  *  To be merged only for a chat known to have an archive: messages without a time are told apart by text alone, and a turn
- *  edited on another device to a text that ours holds later then looks the same as a cut. */
-export function fromServerStart(theirs: HistoryEntry[], ours: HistoryEntry[]): HistoryEntry[] {
+ *  edited on another device to a text that ours holds later then looks the same as a cut.
+ *  `had` says whether the server is known to have had a message. No message of the person that it may never have had (its save
+ *  failed) is left out: `ours` stays whole then. Without `had`, one of the person's messages must be among the equal ones, since
+ *  a reply alone ("Done.") says little about where the copy begins. */
+export function fromServerStart(theirs: HistoryEntry[], ours: HistoryEntry[], had?: (message: HistoryEntry) => boolean): HistoryEntry[] {
   let start = 0;
   let longest = 0;
   for (let k = 0; k + longest < ours.length; k++) {
@@ -93,7 +96,10 @@ export function fromServerStart(theirs: HistoryEntry[], ours: HistoryEntry[]): H
     while (run < theirs.length && k + run < ours.length && sameSent(theirs[run], ours[k + run])) run++;
     if (run > longest) { longest = run; start = k; }
   }
-  return start > 0 ? ours.slice(start) : ours;
+  if (start === 0) return ours;
+  const byPerson = (e: HistoryEntry) => e.role === 'user';
+  const safe = had ? ours.slice(0, start).filter(byPerson).every(had) : ours.slice(start, start + longest).some(byPerson);
+  return safe ? ours.slice(start) : ours;
 }
 
 /** A saved reply as one stored answer of its turn (the same fields as answerOf in transcript-variants.ts). */
@@ -187,12 +193,35 @@ export interface DeferredMerge { merged: HistoryEntry[]; ours: HistoryEntry[] }
 
 /** Fold a held-back merge into the transcript as it is now. The turns added since `ours` sit after it, so
  *  they are appended to `merged` as they are. Merging `merged` with `current` again would write the turns
- *  of `ours` a second time, because `merged` already holds them. Falls back to a plain merge when the
- *  transcript no longer starts with `ours` (an edit or a regenerate changed an earlier turn). */
-export function foldDeferredMerge(deferred: DeferredMerge, current: HistoryEntry[]): HistoryEntry[] {
+ *  of `ours` a second time, because `merged` already holds them.
+ *  #4638: a reply to the last turn of `ours` goes right behind that turn, also when `merged` holds newer turns or the server's
+ *  copy of the reply by then. Turns at the end of `ours` that a Regenerate or an Edit replaced since are replaced in `merged`
+ *  too. `live` is the entry of `current` still being written; it always stays. Falls back to a plain merge when an earlier
+ *  turn changed, one that `merged` holds other turns behind. */
+export function foldDeferredMerge(deferred: DeferredMerge, current: HistoryEntry[], live?: HistoryEntry): HistoryEntry[] {
   const { merged, ours } = deferred;
-  if (ours.length <= current.length && ours.every((entry, i) => same(entry, current[i]))) return [...merged, ...current.slice(ours.length)];
-  return mergeTranscripts(merged, current);
+  let kept = 0;
+  while (kept < ours.length && kept < current.length && same(ours[kept], current[kept])) kept++;
+  const replaced = ours.length - kept;
+  const end = merged.length - replaced;
+  if (end < 0 || !ours.slice(kept).every((entry, i) => same(entry, merged[end + i]))) {
+    return live ? [...mergeTranscripts(merged, current.filter((entry) => entry !== live)), live] : mergeTranscripts(merged, current);
+  }
+  const head = merged.slice(0, end);
+  const [first, ...rest] = current.slice(kept);
+  const asked = current[kept - 1];
+  let at = asked?.role === 'user' ? head.length - 1 : -1;
+  while (at >= 0 && !same(head[at], asked)) at--;
+  if (at < 0) return [...head, ...current.slice(kept)];
+  // Regenerate changes only what the turn keeps (its answers), so the turn is taken as it is now.
+  const turn = withVariantsOf(asked, head[at]);
+  if (first?.role !== 'assistant') return pointedAtShown([...head.slice(0, at), turn, ...head.slice(at + 1), ...current.slice(kept)]);
+  const there = head[at + 1]?.role === 'assistant' ? head[at + 1] : undefined;
+  // An answer the turn already keeps is the one that this reply replaced.
+  const older = !!there && !!asked.answers?.some((v) => v.content === there.content);
+  const shown = !there || first === live || older ? first : shownReply(there, first);
+  const left = shown === first ? there : first;
+  return pointedAtShown([...head.slice(0, at), left ? withDropped(turn, shown, left) : turn, shown, ...head.slice(there ? at + 2 : at + 1), ...rest]);
 }
 
 /** #1516: true when the saved copy is the transcript on screen plus newer turns (another tab added them).

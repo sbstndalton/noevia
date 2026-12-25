@@ -77,3 +77,79 @@ test('#4639: an answer regenerated on another device stays stored after an older
     });
   }
 });
+
+/** `send` in a stale tab whose first save is held back until `during` has run. */
+async function heldSave(stored, own, during, { chat, more } = {}) {
+  const s = store(stored);
+  if (chat) s.chat = chat;
+  let letGo;
+  const held = new Promise((resolve) => { letGo = resolve; });
+  s.beforeSave = () => held;
+  const out = { s };
+  await withTab(s, own, async (tab) => {
+    const sent = tab.send('mine', more?.(tab));
+    await tab.d.waitFor(() => s.posts === 1, { what: 'the first save on its way' });
+    await during(tab, sent);
+    letGo();
+    await tab.saved(2);
+    out.shown = tab.shown();
+    out.replyId = out.shown.find((m) => m.content === 'Noted.')?.id;
+  });
+  return out;
+}
+const EARLIER = [user('q'), reply('a')];
+const ELSEWHERE = user('from the other tab');
+
+test('#4638: a reply that finishes while its message is still being saved keeps the message from another tab', async () => {
+  const { s, shown } = await heldSave([...EARLIER, ELSEWHERE], EARLIER, (tab, sent) => sent);
+  const all = ['q', 'a', ELSEWHERE.content, 'mine', 'Noted.'];
+  assert.deepEqual(contents(s.history), all, 'stored');
+  assert.deepEqual(contents(shown), all, 'on screen');
+});
+
+test('#4638: Stop while the message is still being saved keeps the message from another tab', async () => {
+  const { s, shown } = await heldSave([...EARLIER, ELSEWHERE, reply('its answer')], EARLIER, (tab) => tab.streams.stopChatStream('c1'), { chat: () => new Promise(() => {}) });
+  const all = ['q', 'a', ELSEWHERE.content, 'its answer', 'mine', ''];
+  assert.deepEqual(contents(s.history), all, 'stored');
+  assert.equal(s.history.at(-1).stopped, true);
+  assert.deepEqual(contents(shown), all, 'on screen');
+});
+
+test('#4638: two messages sent before the first save is answered: every message once, in order', async () => {
+  const { s, shown } = await heldSave([...EARLIER, ELSEWHERE], EARLIER, async (tab, sent) => { await sent; await tab.send('mine again'); });
+  const all = ['q', 'a', ELSEWHERE.content, 'mine', 'Noted.', 'mine again', 'Noted.'];
+  assert.deepEqual(contents(shown), all, 'on screen');
+  assert.deepEqual(contents(s.history), all, 'stored');
+});
+
+test('#4638: a new answer that comes while its question is still being saved: both answers and the other tab\'s message stay', async () => {
+  const { s, shown } = await heldSave([user('mine'), reply('old'), ELSEWHERE], [user('mine'), reply('old')], (tab, sent) => sent, {
+    more: (tab) => ({ base: [], turn: { variantOf: { kind: 'answer', user: tab.loaded[0], reply: tab.loaded[1] } } }),
+  });
+  assert.deepEqual(contents(s.history), ['mine', 'Noted.', ELSEWHERE.content], 'the new answer stands under its question');
+  assert.deepEqual(answersOf(s.history[0]), ['old', 'Noted.']);
+  assert.equal(s.history[0].answer, 1);
+  assert.deepEqual(contents(shown), ['mine', 'Noted.', ELSEWHERE.content]);
+});
+
+test('#4581: in an archived chat, a message whose save failed is never left out, however the server\'s copy begins', async () => {
+  const old = [user('q1', { at: 1 }), reply('a1'), user('q2', { at: 2 }), reply('Done.')];
+  const unsaved = [user('never saved', { at: 3 }), reply('Done.')];
+  const theirs = [reply('Done.'), user('from the other tab', { at: 9 }), reply('its answer')];
+  for (const [what, own, left] of [
+    ['a message the server never had', [...old, ...unsaved], ['never saved', 'mine']],
+    ['only messages the server has had', old, ['mine']],
+  ]) {
+    const s = store(theirs);
+    s.archived = 3;
+    await withTab(s, own, async (tab) => {
+      const { rememberServerCopy } = await tab.d.ssr('/src/v2/data/server-copy.ts');
+      rememberServerCopy('c1', old); // what the page read when the chat was opened
+      await tab.send('mine');
+      await tab.saved(2);
+      const mine = s.history.filter((h) => h.role === 'user').map((h) => h.content);
+      for (const text of [...left, 'from the other tab']) assert.equal(mine.filter((c) => c === text).length, 1, `${what}: ${text}`);
+      if (own === old) assert.deepEqual(contents(s.history), [...contents(theirs), 'mine', 'Noted.'], `${what}: nothing archived comes back`);
+    });
+  }
+});

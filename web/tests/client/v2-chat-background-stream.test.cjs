@@ -1059,3 +1059,24 @@ test('#4581: a tab that has sent nothing since it loaded the chat switches a ver
     assert.equal(world.historyGets.length, reads);
   });
 });
+
+test('#4638: a second switch of a version, or a message, right after a first one keeps what another device wrote', async () => {
+  const question = { role: 'user', content: 'Q', answers: [{ content: 'first' }, { content: 'second' }], answer: 1 };
+  const stored = [question, { role: 'assistant', content: 'second' }];
+  const elsewhere = { role: 'user', content: 'Elsewhere' };
+  for (const [what, then, saves, end] of [
+    ['a second switch', (h) => h.chat.chooseAnswer(h.chat.messages[0].id, 1), 2, ['Q', 'second', 'Elsewhere']],
+    ['a message', (h) => { void h.chat.send('Mine'); }, 2, ['Q', 'first', 'Elsewhere', 'Mine']],
+  ]) {
+    const world = createWorld({ 'chat-a': { history: stored, revision: 'r1' } });
+    await withDom(server, { hash: '#/chat/chat-a', handler: world.handler }, async (d) => {
+      const h = await setupHarness(d, world);
+      world.chats['chat-a'] = { history: [...stored, elsewhere], revision: 'r2' };
+      await d.act(async () => { h.chat.chooseAnswer(h.chat.messages[0].id, 0); then(h); });
+      await d.waitFor(() => world.saves.length >= saves, { what: `${what}: both saves` });
+      await d.settle(40);
+      assert.deepEqual(world.chats['chat-a'].history.map((m) => m.content), end, `${what}: stored`);
+      assert.deepEqual(h.chat.messages.map((m) => m.content).filter(Boolean), end, `${what}: on screen`);
+    });
+  }
+});
