@@ -598,7 +598,9 @@ async fn marked_and_slow() -> SocketAddr {
     use axum::body::Body;
     use axum::http::{Request, Response};
     let router = axum::Router::new().fallback(|req: Request<Body>| async move {
-        let body = match req.uri().path() {
+        let path = req.uri().path().to_owned();
+        drop(req);
+        let body = match path.as_str() {
             "/whole" => Body::from(vec![b'x'; 1024 * 1024]),
             "/broken" => Body::new(Broken(false)),
             _ => {
@@ -607,7 +609,7 @@ async fn marked_and_slow() -> SocketAddr {
             }
         };
         let mut res = Response::new(body);
-        if req.uri().path() == "/broken" {
+        if path == "/broken" {
             res.headers_mut().insert(
                 "content-length",
                 axum::http::HeaderValue::from_static("100"),
