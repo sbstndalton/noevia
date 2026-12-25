@@ -156,22 +156,6 @@ async function stays(browser, size) {
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot(p, `stays-${size.name}-broken`).catch(() => {}); } finally { await ctx.close(); await stopStub(child); }
 }
 
-/** The level fails to save after the menu has closed: he reads it on the page, whole, and the send button is not under it for good. */
-async function saidOutside(browser, size, scheme) {
-  const at = `${size.name}/${scheme}: not saved`, { child, base } = await startStub(), { ctx, p } = await openChat(browser, base, size, scheme);
-  try {
-    await p.route('**/api/reasoning-settings', async (route) => { if (route.request().method() !== 'PUT') { await route.continue(); return; } await new Promise((r) => setTimeout(r, 900)); await route.fulfill({ status: 503, body: '{}' }); });
-    await p.locator(chip).click(); await p.locator(slider).waitFor({ timeout: 8000 }); await p.waitForTimeout(600);
-    await p.locator(slider).focus(); await p.keyboard.press('End'); await p.locator('[role="menuitemradio"]', { hasText: 'Synthetic-Flash' }).last().click();
-    await p.locator('[data-slot="toast"]').waitFor({ timeout: 6000 }); await p.waitForTimeout(400);
-    const seen = await p.evaluate(() => { const t = document.querySelector('[data-slot="toast"]'), r = t.getBoundingClientRect(); return { words: t.querySelector('span').textContent, role: t.getAttribute('role'), in: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, open: !!document.querySelector('[data-step-slider]') }; });
-    check(!seen.open && seen.in && seen.role === 'alert' && (size.locale ? /Denkstufe wurde nicht gespeichert/ : /thinking level was not saved/).test(seen.words), `${at}: said on the page, after the menu has closed (${JSON.stringify(seen)})`);
-    await shot(p, `said-${size.name}-${scheme}`);
-    await p.locator('[data-slot="toast"] button').last().click(); await p.waitForTimeout(400);
-    check(await p.locator('[data-slot="toast"]').count() === 0, `${at}: one press puts it away`);
-  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot(p, `said-${size.name}-${scheme}-broken`).catch(() => {}); } finally { await ctx.close(); await stopStub(child); }
-}
-
 /** Open, slide, snap, close. The dot is the finger; only this script draws it. */
 async function film(browser) {
   const OUT = SHOTS || path.join(ROOT, 'qa-shots'), dir = path.join(OUT, 'film-chat');
@@ -211,7 +195,6 @@ async function film(browser) {
     if (process.env.QA_FILM === '1') await film(browser);
     else {
       await Promise.all([{ name: '390', width: 390, height: 844, phone: true }, { name: '320', width: 320, height: 640, phone: true }, { name: '1440', width: 1440, height: 900 }].map((size) => stays(browser, size)));
-      await Promise.all(SIZES.map((size, i) => saidOutside(browser, size, i ? 'light' : 'dark')));
       if (process.env.QA_ONLY !== 'stays') await Promise.all(SIZES.map(async (size) => { for (const scheme of size.schemes) await walk(browser, size, scheme); }));
     }
   } finally { await browser.close(); }

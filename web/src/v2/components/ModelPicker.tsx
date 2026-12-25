@@ -5,7 +5,6 @@ import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import { ModelMenu } from './ModelMenu';
 import { StepSlider } from './StepSlider';
-import { showToast } from './ui/toast';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
 import { fetchMachines } from '../../shared/machines-api';
 import { fetchProviderStatus, isEndpointMissingError, type ProviderStatusEntry } from '../../shared/providers-api';
@@ -285,13 +284,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const [busy, setBusy] = useState(false);
   /** A project's level on its way. It locks no row: he may press a model meanwhile, and that is saved after it. */
   const levelSave = useRef<Promise<unknown> | null>(null);
-  /** Why his level was not saved. In the menu while it is open; when it closes first, on the page, or he would never hear of it. */
-  const levelWhy = useRef('');
-  const isOpen = useRef(true);
-  useEffect(() => { isOpen.current = true; return () => { isOpen.current = false; }; }, []);
-  const sayOutside = (why: string) => { if (why) showToast({ message: why, tone: 'danger', durationMs: 10_000 }); };
-  /** A model is chosen and the menu closes: what stood in it about the level goes on outside. */
-  const closeAfterPick = () => { onDone(); sayOutside(levelWhy.current); };
   const aiPane = useAiAvailable();
   const aiSettled = useAiProbeSettled();
   const signInsOn = useFeature('cliSignIn').on;
@@ -366,7 +358,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       await levelSave.current;
       await saveProjectConfig(project.id, patch);
       await refresh();
-      if (close) closeAfterPick();
+      if (close) onDone();
     } catch (e) { setError(plainError(e, PICK_WORDS.failed)); } finally { setBusy(false); }
   };
 
@@ -395,7 +387,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const memberPlainPerChat = !project && Boolean(chatModel) && Boolean(effort && !effort.admin);
 
   const pickEffort = async (value: Effort) => {
-    setError(''); levelWhy.current = '';
+    setError('');
     if (effort && !effort.admin && !effortAllowed(value, memberMaxEffort)) return;
     try {
       if (chatModel && ((project && effectiveScope === 'chat') || memberPlainPerChat)) {
@@ -436,10 +428,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       invalidateReasoningSettings();
       setEffort((cur) => (cur ? { ...cur, value } : cur));
       if (newest.current?.effort) { const { effort: _, ...rest } = newest.current; choose(rest); }
-    } catch (e) {
-      const why = plainError(e, t('chat.model.effortFailed'));
-      if (!isOpen.current) sayOutside(why); else { levelWhy.current = why; setError(why); }
-    }
+    } catch (e) { setError(plainError(e, t('chat.model.effortFailed'))); }
   };
 
   const handleToggleFavorite = (id: string) => {
@@ -746,7 +735,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
       chooseModel(AUTO_CHOICE);
-      closeAfterPick();
+      onDone();
       return;
     }
     if (project) {
@@ -761,7 +750,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
       chooseModel(modelChoice(name));
-      closeAfterPick();
+      onDone();
       return;
     }
     if (project) {
@@ -776,7 +765,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
       chooseModel(cloudChoiceFor(entry));
-      closeAfterPick();
+      onDone();
       return;
     }
     if (project) {
@@ -1194,7 +1183,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                     aria-selected={!useMenuRoles ? checked : undefined}
                     tabIndex={useMenuRoles ? (stopRole === r.id ? 0 : -1) : undefined}
                     disabled={readOnlyFree || busy}
-                    onClick={() => { if (!chatModel) return; chooseModel(roleChoice(r.id, r.model)); closeAfterPick(); }}
+                    onClick={() => { if (!chatModel) return; chooseModel(roleChoice(r.id, r.model)); onDone(); }}
                     title={`${t(ROLE_LABEL[r.id])} — ${labelFor(r.model)}`}
                     className={rowBtn}
                   >
@@ -1329,7 +1318,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           onPick={(m) => {
             if (effectiveScope === 'chat' && chatModel && focusedChatSource) {
               chooseModel(sourceChoice(focusedChatSource, m));
-              closeAfterPick();
+              onDone();
             } else if (project) {
               void save({ provider: focusedProvider.id, routing: 'manual', model: m }, true);
             }

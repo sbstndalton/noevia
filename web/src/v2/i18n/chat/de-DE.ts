@@ -338,7 +338,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.effortAdminOnly": "Nur ein Administrator kann den Standard-Aufwand ändern.",
   "chat.model.effortCapped": "Bis {max} (vom Administrator festgelegt)",
   "chat.model.effortKept": "Dieses Modell hat keine eigenen Denkstufen. Deine bleibt: {level}.",
-  "chat.model.effortFailed": "Die Denkstufe wurde nicht gespeichert.",
+  "chat.model.effortFailed": "Der Aufwand konnte nicht geändert werden.",
   "chat.model.moreInEngine": "Weitere Modelle …",
   "chat.model.thisServer": "Dieser Server",
   "chat.model.modelId": "Modellname",

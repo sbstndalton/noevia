@@ -1729,8 +1729,8 @@ test('2-5: every word of the search counts by itself, in any order', async () =>
 
 test('a level that could not be saved: plain words, never the browser\'s own, and "only an administrator" only when that is why', async () => {
   for (const [answer, want] of [
-    [() => { throw new TypeError('Failed to fetch'); }, 'The thinking level was not saved.'],
-    [() => new Response('{}', { status: 503 }), 'The thinking level was not saved.'],
+    [() => { throw new TypeError('Failed to fetch'); }, 'Could not change the effort.'],
+    [() => new Response('{}', { status: 503 }), 'Could not change the effort.'],
     [() => new Response('{}', { status: 403 }), 'Only an administrator can change the default effort.'],
   ]) {
     await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
@@ -1885,44 +1885,4 @@ test('small things of the menu: a touch that is taken away leaves the level as i
     assert.equal(levelNow(d.q('[data-step-slider]')), 'low', 'what is set');
     assert.deepEqual(w.puts, []);
   });
-});
-
-test('a level that could not be saved is said on the page when the menu has closed before he could read it', async () => {
-  const { getToasts, clearToasts } = await server.ssrLoadModule('/src/v2/components/ui/toast.tsx');
-  const project = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: 'low', createdAt: 1, updatedAt: 1 };
-  const isLevel = (p, method, body) => (method === 'PUT' && p === '/api/reasoning-settings') || (method === 'POST' && body?.reasoningEffort);
-  const run = async ({ proj = null, saves = false, then }) => {
-    clearToasts();
-    const w = world({ project: proj ?? undefined });
-    let answer;
-    const held = new Promise((r) => { answer = r; });
-    const handler = async (p, method, body) => {
-      if (!isLevel(p, method, body)) return w.handler(p, method, body);
-      await held;
-      return saves ? w.handler(p, method, body) : new Response('{}', { status: 503 });
-    };
-    let said;
-    await withDom(server, { hash: '#/chat', handler }, async (d) => {
-      await openPicker(d, proj ? { project: proj, onChoose: null } : { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
-      const slider = d.q('[data-step-slider]');
-      await d.act(async () => { slider.focus(); slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
-      if (then === 'stays') { await d.settle(500); answer(); await d.waitFor(() => d.q('[data-slot="popover-content"] [role="alert"]'), { what: 'the words in the menu' }); said = getToasts().map((x) => x.message); return; }
-      if (then === 'escape') await d.act(async () => { slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
-      else { const row = d.qa('[role="option"], [role="menuitemradio"]').find((r) => r.textContent.includes('Synth-Plain-8B')); await d.act(async () => { row.focus(); row.click(); }); }
-      if (!proj) assert.ok(!d.q('[data-step-slider]'), `${then}: the menu is closed before the answer`);
-      answer();
-      await d.waitFor(() => !d.q('[data-step-slider]'), { what: 'the menu closed' });
-      await d.settle(200);
-      said = getToasts().map((x) => x.message);
-      if (proj) assert.ok(w.puts.some((x) => x.model === 'Synth-Plain-8B'), 'the model is saved all the same');
-    });
-    clearToasts();
-    return said;
-  };
-  const WORDS = ['The thinking level was not saved.'];
-  assert.deepEqual(await run({ proj: project, then: 'model' }), WORDS, 'a project\'s default, then a model');
-  assert.deepEqual(await run({ then: 'model' }), WORDS, 'every chat, then a model');
-  assert.deepEqual(await run({ then: 'escape' }), WORDS, 'every chat, then Escape');
-  assert.deepEqual(await run({ then: 'stays' }), [], 'the menu is still open: said there, and once');
-  assert.deepEqual(await run({ proj: project, saves: true, then: 'model' }), [], 'saved: nothing to say');
 });
