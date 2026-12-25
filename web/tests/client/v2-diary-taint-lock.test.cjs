@@ -122,7 +122,7 @@ test('DiaryTaintStatus renders clean, cooldown, ready-to-clear, whole-account, c
   }, async (d) => {
     await mountDiaryLock(d);
     assert.ok(d.q('[data-diary-lock-state="clean"]'));
-    assert.match(d.w.document.body.textContent, /only the key that read it/);
+    assert.match(d.w.document.body.textContent, /only the key that read it, and its sessions/);
     assert.equal(d.qa('[data-diary-locked-badge]').length, 0);
   });
 
