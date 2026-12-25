@@ -282,7 +282,9 @@ async fn an_import_takes_only_what_was_shown_and_only_once() {
         assert!(!r.home(OWNER).join("code-folders").exists() || everything(&r.home(OWNER).join("code-folders")).is_empty());
         assert_eq!(r.make(ask("Garden", &token)).await.0, 201);
         assert_eq!(code(r.make(ask("Again", &token)).await), (409, "already_imported".into()));
-        assert_eq!(r.preview().await["code"], "already_imported");
+        let again = r.preview().await;
+        assert_eq!(again["code"], "already_imported");
+        assert!(!r.folder(again["folder"].as_str().unwrap()).await.is_null());
         assert_eq!(code(r.make(json!({"name": "garden", "empty": true})).await), (409, "name_taken".into()));
         let (status, v) = r.make(json!({"name": "Notes tool", "empty": true})).await;
         assert_eq!((status, &v["folder"]["kind"], &v["folder"]["files"]), (201, &json!("empty"), &json!(0)));

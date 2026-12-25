@@ -527,8 +527,9 @@ async fn preview(me: &Mine, body: &JValue) -> Done {
             Err(n) if [EMPTY, TOO_LARGE, TOO_MANY].contains(&n) => (None, Some(n)),
             Err(n) => return Err(n),
         };
+        let there = imported(&me, &project);
         let why = why
-            .or_else(|| imported(&me, &project).is_some().then_some(ALREADY))
+            .or_else(|| there.is_some().then_some(ALREADY))
             .or_else(|| found.as_ref().is_some_and(|f| place.cloud && !f.leaves).then_some(LOCAL_ONLY));
         let chosen = found.as_ref().map_or(&none, |f| &f.chosen);
         let left = chosen.left.iter().map(|(why, left)| {
@@ -552,6 +553,8 @@ async fn preview(me: &Mine, body: &JValue) -> Done {
             ("goesTo", goes_to(&place)),
             ("allowed", JValue::Bool(why.is_none())),
             ("code", why.map_or(JValue::Null, |n| JValue::from(n.1))),
+            // The one this project was brought into.
+            ("folder", there.map_or(JValue::Null, JValue::Str)),
             ("token", token),
         ]))
     })
