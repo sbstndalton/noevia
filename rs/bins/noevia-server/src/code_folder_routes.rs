@@ -5,6 +5,8 @@
 //! - `POST /api/code/folders/preview`: what of a project would go in. Changes nothing; its token names exactly that.
 //! - `POST /api/code/folders`: brings it in, or makes an empty folder. All is looked at again; anything else than what was
 //!   shown is `preview_changed`. Longer than [`WAIT`]: 202 with a job, `GET /api/code/folders/jobs/{job}`.
+//! - `GET|POST /api/code/folders/{id}/assistant`: which assistant a task there would go to now, and the person's yes to
+//!   exactly that one when it is outside the house.
 //! - `POST /api/code/tasks`: starts a task in a folder. `GET /api/code/tasks/{task}` and `/changes`, `POST …/approve`, `…/cancel`.
 //!
 //! Who: an administrator, signed in to the app itself (no device or service token), their own account. Anything of another
@@ -13,7 +15,7 @@
 //! What goes in is server-projects `code_import`'s to say, asked in the preview and again in the import. Where it goes is
 //! asked here: a model outside the house needs the person's yes for exactly that one (`cloudOk`), and none is ever given for
 //! a project (or account) whose work stays here. Both are asked again at every start, once the engine is chosen, because
-//! the assistant can change after the import. Such a task gets no goal, instructions, memories or chat titles, no Planner and
+//! the assistant can change after the import; a yes ends as soon as another one is seen there. Such a task gets no goal, instructions, memories or chat titles, no Planner and
 //! no reviewer, and the sandbox to itself (code-harness `Project::folder`).
 //!
 //! A refusal is a fixed code. No name, path or content goes into an error or a log line.
@@ -65,6 +67,10 @@ pub enum Ask {
     Preview,
     Make,
     Job(String),
+    /// Which assistant a folder's tasks go to.
+    Assistant(String),
+    /// The person's yes to that one.
+    Agree(String),
     Start,
     Task(String),
     Changes(String),
@@ -93,6 +99,10 @@ pub fn parse(method: &str, path: &str) -> Option<Ask> {
         return match rest.split_once('/') {
             None if rest == "preview" => only(post, Ask::Preview),
             Some(("jobs", job)) if !job.is_empty() => only(get, Ask::Job(job.to_owned())),
+            Some((id, "assistant")) if folders::valid_id(id) => match method {
+                "GET" => Some(Ask::Assistant(id.to_owned())),
+                _ => only(post, Ask::Agree(id.to_owned())),
+            },
             _ => Some(Ask::Unknown),
         };
     }
@@ -147,6 +157,11 @@ const CLOUD_YES: No = (
     409,
     "cloud_needs_yes",
     "The coding assistant runs outside this server, and nobody has agreed to that for this folder.",
+);
+const OTHER_ASSISTANT: No = (
+    409,
+    "assistant_changed",
+    "This is no longer the coding assistant that was shown. Look at it again.",
 );
 const EMPTY: No = (409, "empty", "Nothing of this project can go in.");
 const TOO_LARGE: No = (
@@ -253,6 +268,27 @@ impl Mine {
         Ok(facts)
     }
 
+    /// Whether the person's yes for this folder was for the assistant that is there now. One for another ends here, so it
+    /// doesn't count again should that one come back.
+    fn agreed(&self, id: &str, facts: &JValue, place: &Place) -> bool {
+        let given = facts.get("cloudFor");
+        let now = given.as_str() == Some(&agreed_to(place));
+        if !now && given.truthy() && self.agree_to(id, None).is_err() {
+            eprintln!("[code] an old yes to an assistant could not be taken back");
+        }
+        now
+    }
+
+    fn agree_to(&self, id: &str, to: Option<String>) -> Result<(), No> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _held = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let all = self.folders();
+        let mut facts = all.facts(id).map_err(|_| GONE)?;
+        let to = to.map_or(JValue::Null, JValue::Str);
+        server_projects::store::set(&mut facts, "cloudFor", to);
+        all.set_facts(id, &facts).map_err(|_| FAILED)
+    }
+
     /// Whether what is in this folder may leave the house: only if the routing mode in force for its project, or for the
     /// account, says so. A project that is gone can't be asked.
     fn may_leave(&self, project: Option<&str>) -> bool {
@@ -275,8 +311,9 @@ fn of_project(facts: &JValue) -> Option<&str> {
 }
 
 /// What a yes to a cloud assistant was said for.
+/// A yes to one is none to another, also when only its name or only its address is another.
 fn agreed_to(place: &Place) -> String {
-    hash(place.at.join("\n").as_bytes())
+    hash(format!("{}\n{}", place.at.join("\n"), place.name).as_bytes())
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -334,7 +371,7 @@ pub async fn serve(
         user,
     };
     let body = match ask {
-        Ask::Preview | Ask::Make | Ask::Start | Ask::Decide(_) => match read_json(body).await {
+        Ask::Preview | Ask::Make | Ask::Agree(_) | Ask::Start | Ask::Decide(_) => match read_json(body).await {
             Ok(b) if b.is_object() => b,
             Ok(_) => return no(BAD),
             Err(r) => return *r,
@@ -346,6 +383,8 @@ pub async fn serve(
         Ask::Preview => preview(&me, &body).await,
         Ask::Make => make(&me, &body).await,
         Ask::Job(job) => job_of(&me, &job),
+        Ask::Assistant(id) => assistant(&me, id).await,
+        Ask::Agree(id) => agree(&me, id, &body).await,
         Ask::Start => start(&me, body).await,
         Ask::Task(task) => view(&me, task).await,
         Ask::Changes(task) => changes(&me, task).await,
@@ -934,6 +973,63 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
     ))
 }
 
+// ── the assistant outside the house ─────────────────────────────────────────────────────────
+
+/// Where a task in this folder would go now, and whether the person agreed to that.
+async fn assistant(me: &Mine, id: String) -> Done {
+    let place = crate::code_facts::place(&me.app, &me.user)
+        .await
+        .ok_or(UNAVAILABLE)?;
+    let me = me.clone();
+    let body = off_thread(move || {
+        let facts = me.open(&id)?;
+        let agreed = me.agreed(&id, &facts, &place);
+        let stays = place.cloud && !me.may_leave(of_project(&facts));
+        let named = if place.cloud {
+            JValue::Str(agreed_to(&place))
+        } else {
+            JValue::Null
+        };
+        Ok(JValue::obj([
+            ("goesTo", goes_to(&place)),
+            ("assistant", named),
+            ("agreed", JValue::Bool(!place.cloud || agreed)),
+            ("allowed", JValue::Bool(!stays)),
+            (
+                "code",
+                if stays { JValue::from(LOCAL_ONLY.1) } else { JValue::Null },
+            ),
+        ]))
+    })
+    .await?;
+    Ok(answer(StatusCode::OK, &body))
+}
+
+/// The person's yes to the assistant they were shown, for this folder alone. Asked as at the import: a folder that is
+/// closed, or whose work stays here, gets none.
+async fn agree(me: &Mine, id: String, body: &JValue) -> Done {
+    let shown = body.get("assistant").as_str().ok_or(BAD)?.to_owned();
+    if body.get("cloudOk") != &JValue::Bool(true) {
+        return Err(BAD);
+    }
+    let place = crate::code_facts::place(&me.app, &me.user)
+        .await
+        .ok_or(UNAVAILABLE)?;
+    let me = me.clone();
+    off_thread(move || {
+        let facts = me.open(&id)?;
+        if !place.cloud || shown != agreed_to(&place) {
+            return Err(OTHER_ASSISTANT);
+        }
+        if !me.may_leave(of_project(&facts)) {
+            return Err(LOCAL_ONLY);
+        }
+        me.agree_to(&id, Some(shown))
+    })
+    .await?;
+    Ok(answer(StatusCode::OK, &JValue::obj([("ok", JValue::Bool(true))])))
+}
+
 // ── tasks ───────────────────────────────────────────────────────────────────────────────────
 
 /// Asked once the engine of a start in an own folder is chosen, with nothing started yet: whether that folder's files may go
@@ -974,7 +1070,7 @@ pub(crate) async fn checked(
         if (place.cloud || sites) && !me.may_leave(of_project(&facts)) {
             return Err(LOCAL_ONLY);
         }
-        if place.cloud && facts.get("cloudFor").as_str() != Some(&agreed_to(&place)) {
+        if !me.agreed(&id, &facts, &place) && place.cloud {
             return Err(CLOUD_YES);
         }
         Ok(())
@@ -1182,6 +1278,7 @@ mod tests {
     use super::*;
 
     const T: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    const ID: &str = "f_0123456789abcdef0123456789abcdef";
 
     #[test]
     fn the_addresses_and_their_methods() {
@@ -1211,6 +1308,26 @@ mod tests {
                 Some(Ask::Unknown),
             ),
             ("GET", "/api/code/tasks".to_owned(), None),
+            (
+                "GET",
+                format!("/api/code/folders/{ID}/assistant"),
+                Some(Ask::Assistant(ID.into())),
+            ),
+            (
+                "POST",
+                format!("/api/code/folders/{ID}/assistant"),
+                Some(Ask::Agree(ID.into())),
+            ),
+            (
+                "DELETE",
+                format!("/api/code/folders/{ID}/assistant"),
+                Some(Ask::NotAllowed),
+            ),
+            (
+                "POST",
+                "/api/code/folders/f_x/assistant".to_owned(),
+                Some(Ask::Unknown),
+            ),
             ("POST", "/api/code/tasks".to_owned(), Some(Ask::Start)),
             ("GET", task(""), Some(Ask::Task(T.into()))),
             ("GET", task("/changes"), Some(Ask::Changes(T.into()))),
