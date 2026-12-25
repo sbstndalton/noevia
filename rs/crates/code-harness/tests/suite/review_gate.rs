@@ -411,7 +411,14 @@ fn run(name: &str, sc: &JValue) -> Ran {
                 context_tokens: Some(8192.0),
             }
         }),
-        transport: Some(Transport::Socket(format!("127.0.0.1:{port}"))),
+        // `unreachable`: nobody listens there.
+        transport: Some(Transport::Socket(
+            if sc.get("unreachable").as_bool() == Some(true) {
+                "127.0.0.1:1".into()
+            } else {
+                format!("127.0.0.1:{port}")
+            },
+        )),
         log: Box::new(move |e| sink.lock().unwrap().push(e)),
         now: Box::new(|| 5000.0),
         inference: None,
@@ -445,11 +452,17 @@ fn run(name: &str, sc: &JValue) -> Ran {
         }
     };
     let review = review_gate::decide(&enabled, &make);
+    let bad_folder = sc.get("badFolder").as_bool() == Some(true);
+    let repo_path = if bad_folder {
+        base.join("not-there")
+    } else {
+        repo.clone()
+    };
     assert_eq!(review.is_none(), throws, "{name}: the flag");
     let started = executor
         .start(StartRequest {
             project_id: Some("qa-project".into()),
-            repo_path: repo.to_str().unwrap().to_string(),
+            repo_path: repo_path.to_str().unwrap().to_string(),
             prompt: sc
                 .get("prompt")
                 .as_str()
@@ -470,8 +483,17 @@ fn run(name: &str, sc: &JValue) -> Ran {
                 })
             }),
             ..StartRequest::default()
-        })
-        .unwrap();
+        });
+    if bad_folder || sc.get("unreachable").as_bool() == Some(true) {
+        // Nobody else will: the sandbox waits for its one connection.
+        drop(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+    }
+    let started = if bad_folder {
+        started.unwrap_err();
+        JValue::Null
+    } else {
+        started.unwrap()
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     while !matches!(
         jobs.status(TASK).as_deref(),
@@ -482,7 +504,11 @@ fn run(name: &str, sc: &JValue) -> Ran {
         std::thread::sleep(Duration::from_millis(10));
     }
     let lines = agent.join().unwrap();
-    let tree = started.get("workspace").as_str().unwrap().to_string();
+    let tree = started
+        .get("workspace")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let rows = fs::read_to_string(tenant.join("jobs").join(format!("{TASK}.jsonl"))).unwrap();
     let journal: Vec<JValue> = rows.lines().map(|l| wtf16::parse(l).unwrap()).collect();
     let all = |l: &Log| JValue::Arr(l.lock().unwrap().clone());
@@ -756,10 +782,12 @@ fn failing(name: &str, extra: Vec<JValue>, keys: Vec<(&str, JValue)>) -> Ran {
     let Some((_, JValue::Arr(script))) = items.iter_mut().find(|(k, _)| k == "script") else {
         panic!()
     };
-    let at = script
+    let Some(at) = script
         .iter()
         .position(|st| st.get("send").as_str().is_some_and(|l| l.contains("stopReason")))
-        .unwrap();
+    else {
+        return run(name, &sc);
+    };
     let failure = format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{{\"code\":-32010,\"message\":\"{MODEL_FAILED}\"}}}}\n"
     );
@@ -893,4 +921,44 @@ fn the_review_card_does_not_call_the_verdict_the_planners() {
         card.get("reason").as_str(),
         Some("Accepting records this reviewed head as accepted; nothing is merged automatically.")
     );
+}
+
+fn view(ran: &Ran) -> (server_projects::task_journals::Job, JValue) {
+    let job = server_projects::task_journals::derive(&ran.journal);
+    let view = server_projects::task_journals::code_view(&job, &JValue::Null);
+    (job, view)
+}
+
+/// noevia#4703: a long message is kept whole; only the title is cut.
+#[test]
+fn a_long_request_is_kept_whole() {
+    let long = format!("Write NEW.md. {} The end.", "Every word counts. ".repeat(30));
+    let ran = failing("approved-and-accepted", Vec::new(), vec![("prompt", s(&long))]);
+    let (job, seen) = view(&ran);
+    assert_eq!(job.request.as_str(), Some(long.as_str()));
+    let title = seen.get("task").as_str().unwrap();
+    assert_eq!(title.len(), 120);
+    assert!(long.starts_with(title));
+    let whole = ran
+        .journal
+        .iter()
+        .filter(|r| text(r).contains("The end."))
+        .count();
+    assert_eq!(whole, 1, "once in the journal");
+    // The agent got all of it as before.
+    assert!(ran.lines.iter().any(|l| l.contains("The end.")));
+
+    // A task that never began keeps its message too, and its title is not empty.
+    let ran = failing(
+        "approved-and-accepted",
+        Vec::new(),
+        vec![
+            ("prompt", s(&long)),
+            ("badFolder", JValue::Bool(true)),
+            ("script", JValue::Arr(Vec::new())),
+        ],
+    );
+    let (job, seen) = view(&ran);
+    assert_eq!(job.request.as_str(), Some(long.as_str()));
+    assert_eq!(seen.get("task").as_str(), Some(title));
 }

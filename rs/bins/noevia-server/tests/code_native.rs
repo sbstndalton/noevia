@@ -1406,7 +1406,12 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
         // checkpoint where code-harness.cjs writes its start and identity checkpoints (so the last
         // checkpoint is compared, not every one), and the stand-in verifier no `measuredBy`
         // (code-verify.cjs adds 'verifier').
-        let ours_rows = r.journal(&task);
+        let mut ours_rows = r.journal(&task);
+        // The whole message is this port's own (noevia#4703).
+        for row in ours_rows.iter_mut().filter(|r| r["type"] == "job.started") {
+            let request = row["data"].as_object_mut().unwrap().remove("request");
+            assert!(request.is_some_and(|r| r.is_string()));
+        }
         let gate = |rows: &[Value]| rows.iter().position(|j| j["type"] == "task.stage" && j["data"]["to"] == "reviewing").unwrap();
         let (mine, theirs) = (gate(&ours_rows), gate(journal.as_slice()));
         let inputs = |rows: &[Value]| -> Vec<Value> {

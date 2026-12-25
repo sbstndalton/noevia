@@ -559,6 +559,9 @@ fn task_view(
             // Only here, not in the lists.
             if let (Surface::Code, JValue::Obj(items)) = (surface, &mut view) {
                 items.push(("work".to_owned(), journals::work_view(&job)));
+                // The whole message; the lists have its start as `task`. Null in an older task.
+                let request = job.request.as_str().map_or(JValue::Null, JValue::from);
+                items.push(("request".to_owned(), request));
             }
             answer(StatusCode::OK, &view)
         }

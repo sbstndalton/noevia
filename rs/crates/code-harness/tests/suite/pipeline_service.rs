@@ -546,6 +546,7 @@ fn the_planner_preparation_answers_as_core_recorded_it() {
         assert_eq!(answers.len(), want.len(), "{name}");
         for t in &tasks {
             let got = journal(&dir, t).map_or(JValue::Null, JValue::Arr);
+            let got = crate::added::without_added(&got);
             assert_eq!(
                 text(&got),
                 text(sc.get("journals").get(t)),

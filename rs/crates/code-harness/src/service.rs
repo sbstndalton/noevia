@@ -995,6 +995,7 @@ impl Service {
             signal: Signal::new(),
             phase: Mutex::new(Phase::Queued),
             task: Mutex::new(None),
+            request: task.prompt.clone(),
             gate: gate.map(|g| Arc::new(move || g.enter()) as crate::executor::Gate),
             lease: Mutex::new(None),
             log: self.options.log.clone(),

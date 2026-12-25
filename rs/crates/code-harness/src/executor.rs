@@ -679,7 +679,10 @@ impl Executor {
         let handle = match self.claim(&task_id, &claim) {
             Ok(h) => h,
             Err((e, grant_failed)) => {
-                let data = JValue::obj([("error", s(&clip(&e.message, 500)))]);
+                let data = JValue::obj([
+                    ("error", s(&clip(&e.message, 500))),
+                    ("request", s(&req.prompt)),
+                ]);
                 let appended = self.deps.jobs.append(&task_id, "job.failed", data);
                 if !grant_failed {
                     appended?;
@@ -714,7 +717,10 @@ impl Executor {
                 let _ = self.deps.jobs.append(
                     &task_id,
                     "job.failed",
-                    JValue::obj([("error", s(&clip(&message, 500)))]),
+                    JValue::obj([
+                        ("error", s(&clip(&message, 500))),
+                        ("request", s(&req.prompt)),
+                    ]),
                 );
                 self.abandon(&task_id, &handle);
                 return Ok(started);
@@ -730,7 +736,12 @@ impl Executor {
                 && self
                     .deps
                     .jobs
-                    .append(&task_id, "job.started", JValue::Obj(Vec::new()))
+                    // The whole message, once; the checkpoints have its start as the title.
+                    .append(
+                        &task_id,
+                        "job.started",
+                        JValue::obj([("request", s(&req.prompt))]),
+                    )
                     .is_ok()
                 && live.insert(task_id.clone(), cancel.clone()).is_none()
         };

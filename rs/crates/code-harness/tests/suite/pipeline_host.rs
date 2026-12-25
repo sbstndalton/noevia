@@ -256,6 +256,7 @@ fn a_planner_task_runs_through_the_real_store_worktree_and_executor() {
             signal: Signal::new(),
             phase: Mutex::new(code_harness::pipeline_host::Phase::Queued),
             task: Mutex::new(None),
+            request: String::new(),
             gate: None,
             lease: Mutex::new(None),
             log: Arc::new(|_| {}),
