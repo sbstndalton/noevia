@@ -37,6 +37,11 @@ function claimQueuedMessages(userId: string): void {
 function clearDiaryDrafts(): void {
   try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p)) || key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key); } catch { /* nothing to clear */ }
 }
+// #1643, for the Diary: at sign-in only the account's own drafts are kept, as with chat drafts.
+function claimDiaryDrafts(userId: string): void {
+  const mine = V2_DIARY_DRAFT_PREFIXES.map((p) => `${p}${userId}:`);
+  try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p)) && !mine.some((m) => key.startsWith(m))) safeSession.remove(key); } catch { /* nothing to clear */ }
+}
 
 /** The ticks on checklist cards (v2/genui/ticks.ts): card ids and digits, no words. */
 export const CARD_TICKS_KEY = 'noevia.v2.card-ticks';
@@ -74,6 +79,7 @@ export function claimDeviceState(userId: string): void {
   claimFeatureFlags(userId);
   claimPreferences(userId);
   claimQueuedMessages(userId);
+  claimDiaryDrafts(userId);
   claimNovieHints(userId);
   claimNewChatFiles(userId);
 }
