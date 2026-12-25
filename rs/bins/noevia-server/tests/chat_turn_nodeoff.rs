@@ -1363,15 +1363,18 @@ async fn a_deferred_checklist_keeps_its_card_when_the_filter_takes_the_tools() {
         .iter()
         .map(|n| serde_json::json!([n, "qa-box"]))
         .collect();
-    let turn = handed_off(f.engine.addr, &serde_json::json!({"projectId": "p-document"}))
-        .replace(
-            r#""tools":[]"#,
-            &format!(r#""tools":{}"#, serde_json::json!(tools)),
-        )
-        .replace(
-            r#""routes":[]"#,
-            &format!(r#""routes":{}"#, serde_json::json!(routes)),
-        );
+    let turn = handed_off(
+        f.engine.addr,
+        &serde_json::json!({"projectId": "p-document"}),
+    )
+    .replace(
+        r#""tools":[]"#,
+        &format!(r#""tools":{}"#, serde_json::json!(tools)),
+    )
+    .replace(
+        r#""routes":[]"#,
+        &format!(r#""routes":{}"#, serde_json::json!(routes)),
+    );
     assert!(turn.contains("qa_tool_8"));
     *f.node.turn.lock().unwrap() = Some(turn);
     let (status, text) = post(
@@ -1394,7 +1397,11 @@ async fn a_deferred_checklist_keeps_its_card_when_the_filter_takes_the_tools() {
         .as_array()
         .map(|t| t.iter().map(|t| t["function"]["name"].clone()).collect())
         .unwrap_or_default();
-    assert_eq!(offered, ["render_ui"], "the filter took the eight, not the card");
+    assert_eq!(
+        offered,
+        ["render_ui"],
+        "the filter took the eight, not the card"
+    );
     assert_eq!(
         events(&text).iter().filter(|e| e["type"] == "ui").count(),
         1,
