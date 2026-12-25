@@ -253,6 +253,38 @@ fn a_rewritten_branch_is_saved_beside_the_old_one() {
     assert_eq!(git(&w.repo(), &["rev-parse", &branch(&one)]), tip);
     let files = git(&w.repo(), &["ls-tree", "--name-only", &branch(&two)]);
     assert!(files.contains("B.md") && files.contains("NEW.md"));
+    // It was given back cleanly, and the page is told the branch the work is on.
+    let stands = workspace(&w, &server, &two);
+    assert_eq!(stands.get("unsaved"), &JValue::Bool(false));
+    assert_eq!(stands.get("branch").as_str(), Some(branch(&two).as_str()));
+}
+
+/// The branch goes between the look at it and the claim: the claim itself refuses, too.
+#[test]
+fn a_claim_never_starts_from_main_in_silence() {
+    let w = World::new(false, 60_000, vec![finished_change()]);
+    let server = w.server();
+    let one = first(&w, &server);
+    git(&w.repo(), &["branch", "-q", "-D", &branch(&one)]);
+    let spaces = code_workspace::Workspaces::new(code_workspace::Options {
+        dir: w.tenant.clone(),
+        tree_root: None,
+        owner: None,
+        noevia: None,
+        mode: None,
+        epoch: "qa".into(),
+        change_max_buffer: None,
+    });
+    let repo = w.repo();
+    let claim = || code_workspace::Claim {
+        task_id: "00000000-0000-4000-8000-00000000000a",
+        repo_path: repo.to_str().unwrap(),
+        ..Default::default()
+    };
+    let refused = spaces.go_on(claim(), &one, false).unwrap_err();
+    assert_eq!(refused.code, Some("branch_gone"));
+    let (_, from) = spaces.go_on(claim(), &one, true).unwrap();
+    assert_eq!(from.name(), "main");
 }
 
 #[test]

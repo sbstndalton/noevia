@@ -301,12 +301,14 @@ mod tests {
         let mut nothing = job(Some("Go."), "Go.", "");
         let s = |t: &str| JValue::Str(t.into());
         nothing.review = Some(JValue::obj([("code", s("no_change"))]));
-        nothing.result = JValue::obj([(
-            "review",
-            JValue::obj([("accepted", JValue::Bool(false))]),
-        )]);
+        nothing.result =
+            JValue::obj([("review", JValue::obj([("accepted", JValue::Bool(false))]))]);
         let told = tell(&[nothing], &none, "");
-        assert!(told.text.ends_with("Nothing was changed.\n"), "{}", told.text);
+        assert!(
+            told.text.ends_with("Nothing was changed.\n"),
+            "{}",
+            told.text
+        );
         assert!(!told.text.contains("did not accept"));
     }
 }

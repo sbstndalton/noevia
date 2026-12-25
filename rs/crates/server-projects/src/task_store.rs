@@ -687,7 +687,7 @@ impl Store {
                 ));
             }
         }
-        self.prune_unlocked()?;
+        self.prune_unlocked(earlier)?;
         let id = (self.new_id)();
         let mut unique: Vec<JValue> = Vec::new();
         for cap in job.capabilities {
@@ -887,10 +887,11 @@ impl Store {
     /// a chain never loses its beginning or its middle, and one that still works loses nothing.
     pub fn prune(&self) -> Result<(), Refusal> {
         let _held = self.guard();
-        self.prune_unlocked()
+        self.prune_unlocked(None)
     }
 
-    fn prune_unlocked(&self) -> Result<(), Refusal> {
+    /// `going_on`: a job somebody goes on from at this moment. Its chain stays, however old it is.
+    fn prune_unlocked(&self, going_on: Option<&str>) -> Result<(), Refusal> {
         let mut jobs = Vec::new();
         for id in self.ids() {
             if let Some(job) = self.readable(&id)?.filter(|job| self.of_kind(job)) {
@@ -911,7 +912,8 @@ impl Store {
         };
         let mut done: Vec<(f64, Vec<(usize, String)>)> = Vec::new();
         let mut place: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        let mut working = std::collections::HashSet::new();
+        let mut working: std::collections::HashSet<String> =
+            going_on.map(|id| first(id).0).into_iter().collect();
         for (id, job) in &jobs {
             let (chain, steps) = first(id);
             if !finished(job) {
