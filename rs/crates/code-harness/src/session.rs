@@ -18,7 +18,7 @@
 //! and UTF-8 bytes exactly as Node does (a surrogate pair split across two message chunks is
 //! joined, a lone surrogate written as U+FFFD).
 
-use crate::changes::changes_of;
+use crate::changes::{changes_of, placed};
 use crate::files;
 use crate::tool_schemas::{reject_outcome, ExecutorGuard, GuardHooks, GuardOptions};
 use crate::{meta, Thrown};
@@ -670,6 +670,10 @@ impl Session {
             });
         }
         let said = changes_of(&tool_call);
+        // For the wording only: what may run was decided above.
+        let places = placed(classified.get("paths"), &said.changes, |path| {
+            self.host.contains(path)
+        });
         let request = JValue::obj([
             ("taskId", s(&self.task.task_id)),
             ("action", action.clone()),
@@ -686,6 +690,11 @@ impl Session {
             ("changes", said.changes),
             ("changesTotal", said.total),
             ("notes", said.notes),
+            (
+                "workspace",
+                s(self.task.workspace_path.trim_end_matches('/')),
+            ),
+            ("placed", places),
         ]);
         self.event("approval.requested", request.clone())?;
         let answer = if self.ended.is_ended() {

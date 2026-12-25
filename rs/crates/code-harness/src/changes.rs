@@ -21,6 +21,13 @@
 //! own ([`MAX_NOTES`], [`MAX_NOTES_TEXT`]), so that no talk takes room from a change. A note that
 //! doesn't fit ends early and is `cut`; those past the last one are one empty, `cut` note together.
 //!
+//! **Where the paths are.** `workspace` is the task's folder as the assistant sees it. `placed` has one
+//! `{path, inside}` for every different path in `paths` and `changes`, spelled as it is there. `inside`
+//! is the workspace's own answer (`Host::contains`, links followed) at the moment the question is asked:
+//! `true`, `false` also for what it can't follow (a link to nowhere, a loop), `null` when the task holds
+//! no folder to compare with. It is for the wording of the question only and decides nothing. A path
+//! without an entry ([`MAX_PLACED`], [`MAX_PLACED_TEXT`]) wasn't placed: the same as `null`.
+//!
 //! **The limits.** The request is one line of the task's journal. A journal ends at 64 MiB
 //! (`server_projects::task_journals::MAX_JOURNAL_BYTES`; a full one takes no question, and the
 //! call is then refused) and is read and parsed whole at every event and every list; the waiting
@@ -48,6 +55,37 @@ pub const MAX_CHANGE_PATH: usize = 4096;
 pub const MAX_NOTES: usize = 20;
 /// What the notes of one request keep together.
 pub const MAX_NOTES_TEXT: usize = 16 * 1024;
+
+/// How many paths one request places, and how much text they are together.
+pub const MAX_PLACED: usize = 200;
+pub const MAX_PLACED_TEXT: usize = 64 * 1024;
+
+/// `placed`: what `inside` says of each different path in `paths` and `changes`, in that order.
+pub(crate) fn placed(
+    paths: &JValue,
+    changes: &JValue,
+    inside: impl Fn(&JValue) -> Option<bool>,
+) -> JValue {
+    let list = |v: &JValue| match v {
+        JValue::Arr(items) => items.clone(),
+        _ => Vec::new(),
+    };
+    let changed = list(changes);
+    let changed = changed.iter().map(|c| c.get("path").clone());
+    let (mut seen, mut left) = (std::collections::HashSet::new(), MAX_PLACED_TEXT);
+    let mut out = Vec::new();
+    for path in list(paths).into_iter().chain(changed) {
+        let Some(text) = path.as_str() else { continue };
+        let units = wtf16::len(text);
+        if out.len() == MAX_PLACED || units > left || !seen.insert(text.to_owned()) {
+            continue;
+        }
+        left -= units;
+        let inside = inside(&path).map_or(JValue::Null, JValue::Bool);
+        out.push(JValue::obj([("path", path), ("inside", inside)]));
+    }
+    JValue::Arr(out)
+}
 
 /// What a call says about itself.
 pub(crate) struct Said {

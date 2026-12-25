@@ -1536,6 +1536,14 @@ async fn a_question_reaches_the_page_with_all_changes_of_its_call() {
         );
         assert_eq!(card["changesTotal"], 2);
         assert_eq!(card["notes"], json!([]));
+        assert_eq!(card["workspace"], json!(tree));
+        assert_eq!(
+            card["placed"],
+            json!([
+                {"path": format!("{tree}/src/qa.js"), "inside": true},
+                {"path": format!("{tree}/src/hidden.js"), "inside": true},
+            ])
+        );
         assert_eq!(
             card["diff"],
             json!({"path": format!("{tree}/src/qa.js"), "oldText": "QA old", "newText": "n".repeat(4000)}),

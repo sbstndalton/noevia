@@ -31,7 +31,7 @@ fn text(v: &JValue) -> String {
     wtf16::stringify(v).unwrap()
 }
 
-fn git(cwd: &Path, args: &[&str]) {
+pub fn git(cwd: &Path, args: &[&str]) {
     let ok = Command::new("git")
         .args(args)
         .current_dir(cwd)

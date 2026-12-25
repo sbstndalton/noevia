@@ -1,10 +1,12 @@
 //! What this port writes into a question that Node never did (noevia#4607), so that the recordings
 //! made from Node stay as they are and everything else in them is still compared byte for byte.
 //!
-//! - A question of the coding agent has `changes`, `changesTotal` and `notes`.
+//! - A question of the coding agent has `changes`, `changesTotal`, `notes`, `workspace` and `placed`.
 //! - The review card (`review_change`) has `filesCut`, when code-harness's review gate made it; the
 //!   pipeline's own card has not.
 use js_json::JValue;
+
+const AGENTS: [&str; 5] = ["changes", "changesTotal", "notes", "workspace", "placed"];
 
 /// `v` without those fields, wherever a question is in it. A question of the agent that lacks one
 /// of them is a failure of its own.
@@ -18,16 +20,13 @@ pub fn without_added(v: &JValue) -> JValue {
                 .all(|k| has(k));
             let kind = v.get("kind").as_str();
             if question && !matches!(kind, Some("review" | "plan")) {
-                assert!(
-                    has("changes") && has("changesTotal") && has("notes"),
-                    "{v:?}"
-                );
+                assert!(AGENTS.iter().all(|k| has(k)), "{v:?}");
             }
             let added: &[&str] = match kind {
                 _ if !question => &[],
                 Some("review") => &["filesCut"],
                 Some("plan") => &[],
-                _ => &["changes", "changesTotal", "notes"],
+                _ => &AGENTS,
             };
             JValue::Obj(
                 items

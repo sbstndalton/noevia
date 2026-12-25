@@ -9,8 +9,10 @@
 
 use code_harness::changes::{
     MAX_CHANGES, MAX_CHANGES_TEXT, MAX_CHANGE_PATH, MAX_CHANGE_TEXT, MAX_NOTES, MAX_NOTES_TEXT,
+    MAX_PLACED, MAX_PLACED_TEXT,
 };
 use code_harness::session::{Ended, Host, Session, Task, MAX_TEXT};
+use code_workspace::{Claim, Options as WsOptions, Workspaces};
 use js_json::{wtf16, JValue};
 use server_projects::task_journals::{self as journals, Loaded};
 use server_projects::task_store::{NewJob, Options as StoreOptions, Store};
@@ -22,6 +24,8 @@ const TASK: &str = "00000000-0000-4000-8000-0000000000cc";
 /// Writes the events to a real journal; every question is allowed.
 struct JournalHost {
     store: Store,
+    /// The task's real folder; without one every path is said to be inside.
+    ws: Option<Workspaces>,
     asked: Mutex<Vec<JValue>>,
 }
 
@@ -36,8 +40,11 @@ impl Host for JournalHost {
         self.asked.lock().unwrap().push(request.clone());
         "approve".into()
     }
-    fn contains(&self, _path: &JValue) -> Option<bool> {
-        Some(true)
+    fn contains(&self, path: &JValue) -> Option<bool> {
+        match &self.ws {
+            Some(ws) => ws.contains(TASK, path.as_str()?).ok().flatten(),
+            None => Some(true),
+        }
     }
     fn root(&self) -> Option<String> {
         Some("/ws".into())
@@ -95,8 +102,17 @@ fn journal_file(dir: &std::path::Path) -> PathBuf {
 
 /// A session whose events go to a real journal in `dir`.
 fn session_in(dir: &std::path::Path) -> (Arc<JournalHost>, Session) {
+    session_with(dir, "/ws", None)
+}
+
+fn session_with(
+    dir: &std::path::Path,
+    root: &str,
+    ws: Option<Workspaces>,
+) -> (Arc<JournalHost>, Session) {
     let host = Arc::new(JournalHost {
         store: store_at(dir),
+        ws,
         asked: Mutex::new(Vec::new()),
     });
     let session = Session::new(
@@ -107,7 +123,7 @@ fn session_in(dir: &std::path::Path) -> (Arc<JournalHost>, Session) {
             domains: Vec::new(),
             harness: "opencode".into(),
             model: JValue::Null,
-            workspace_path: "/ws".into(),
+            workspace_path: root.into(),
             guarded: false,
         },
     );
@@ -120,6 +136,17 @@ fn session_in(dir: &std::path::Path) -> (Arc<JournalHost>, Session) {
 fn question(content: JValue) -> JValue {
     let dir = tempfile::tempdir().unwrap();
     let (host, session) = session_in(dir.path());
+    asked(dir.path(), &host, &session, Vec::new(), content)
+}
+
+/// [`question`] in this session, for a call that names these `locations`.
+fn asked(
+    dir: &std::path::Path,
+    host: &JournalHost,
+    session: &Session,
+    locations: Vec<JValue>,
+    content: JValue,
+) -> JValue {
     let option = |id: &str| JValue::obj([("optionId", s(id)), ("kind", s(id)), ("name", s("QA"))]);
     let answer = session
         .request_permission(&JValue::obj([
@@ -129,6 +156,7 @@ fn question(content: JValue) -> JValue {
                     ("toolCallId", s("c1")),
                     ("kind", s("edit")),
                     ("title", s("QA edit")),
+                    ("locations", JValue::Arr(locations)),
                     ("content", content),
                 ]),
             ),
@@ -141,7 +169,7 @@ fn question(content: JValue) -> JValue {
     assert!(text(&answer).contains("allow_once"));
     let asked = host.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
-    let raw = std::fs::read_to_string(journal_file(dir.path())).unwrap();
+    let raw = std::fs::read_to_string(journal_file(dir)).unwrap();
     let rows: Vec<&str> = raw.lines().collect();
     let at = rows
         .iter()
@@ -151,11 +179,11 @@ fn question(content: JValue) -> JValue {
     assert_eq!(text(row.get("data")), text(&asked[0]), "the journal's row");
     // The journal as it was while the person was being asked.
     std::fs::write(
-        journal_file(dir.path()),
+        journal_file(dir),
         format!("{}\n", rows[..=at].join("\n")),
     )
     .unwrap();
-    let Loaded::Job(job) = journals::load(&journal_file(dir.path()), TASK) else {
+    let Loaded::Job(job) = journals::load(&journal_file(dir), TASK) else {
         panic!("the journal does not read")
     };
     let view = journals::code_view(&job, &asked[0]);
@@ -613,4 +641,127 @@ fn the_session_writes_files_and_lines_of_a_finished_call_into_the_journal() {
     };
     let work = text(&journals::work_view(&job));
     assert_eq!(work.matches(r#""files":2,"lines":4"#).count(), 2, "{work}");
+}
+
+/// A task in a real folder of its own, beside another task's, asks about `paths`: each with what `placed` says of it.
+fn places(more: impl Fn(&std::path::Path, &std::path::Path), paths: &[&str]) -> (String, Vec<Option<bool>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let repo = base.join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/qa.js"), "QA").unwrap();
+    crate::session::git(&repo, &["init", "-q", "--template=", "-b", "main"]);
+    crate::session::git(&repo, &["add", "."]);
+    crate::session::git(&repo, &["commit", "-qm", "QA"]);
+    let ws = Workspaces::new(WsOptions {
+        dir: base.join("tenant").to_str().unwrap().into(),
+        tree_root: None,
+        owner: None,
+        noevia: None,
+        mode: None,
+        epoch: "qa-epoch".into(),
+        change_max_buffer: None,
+    });
+    let claim = |task: &str| {
+        let made = ws.claim(Claim {
+            task_id: task,
+            repo_path: repo.to_str().unwrap(),
+            ..Claim::default()
+        });
+        made.unwrap().get("path").as_str().unwrap().to_owned()
+    };
+    let (root, other) = (claim(TASK), claim("00000000-0000-4000-8000-0000000000dd"));
+    more(std::path::Path::new(&root), std::path::Path::new(&other));
+    let named: Vec<String> = paths
+        .iter()
+        .map(|p| p.replace("{root}", &root).replace("{other}", &other))
+        .collect();
+    let blocks = named.iter().map(|p| diff(p, JValue::Null, "QA")).collect();
+    let (host, session) = session_with(dir.path(), &format!("{root}/"), Some(ws));
+    let q = asked(dir.path(), &host, &session, Vec::new(), JValue::Arr(blocks));
+    assert_eq!(q.get("workspace").as_str(), Some(root.as_str()));
+    let JValue::Arr(placed) = q.get("placed") else {
+        panic!("no placed")
+    };
+    let spelled: Vec<_> = placed.iter().map(|p| p.get("path").as_str().unwrap()).collect();
+    assert_eq!(spelled, named, "each as it is in the question");
+    (root, placed.iter().map(|p| p.get("inside").as_bool()).collect())
+}
+
+#[test]
+fn a_file_of_the_folder_is_inside_also_one_that_is_not_there_yet() {
+    let (_, inside) = places(
+        |_, _| {},
+        &["{root}/src/qa.js", "{root}/src/new.js", "{root}/new/deep/file.js", "src/qa.js"],
+    );
+    assert_eq!(inside, [Some(true); 4]);
+}
+
+#[test]
+fn a_link_that_leads_out_of_the_folder_is_outside() {
+    let (_, inside) = places(
+        |root, other| {
+            std::os::unix::fs::symlink(other, root.join("way-out")).unwrap();
+            std::os::unix::fs::symlink(other.join("src/qa.js"), root.join("file-out")).unwrap();
+            std::os::unix::fs::symlink(root.join("src"), root.join("stays")).unwrap();
+        },
+        &["{root}/way-out/src/qa.js", "{root}/way-out/new.js", "{root}/file-out", "{root}/stays/qa.js"],
+    );
+    assert_eq!(inside, [Some(false), Some(false), Some(false), Some(true)]);
+}
+
+#[test]
+fn dots_that_climb_out_of_the_folder_are_outside() {
+    let (_, inside) = places(|_, _| {}, &["{root}/../up.js", "{root}/src/../../up.js", "../up.js", "{root}/src/../src/qa.js"]);
+    assert_eq!(inside, [Some(false), Some(false), Some(false), Some(true)]);
+}
+
+#[test]
+fn another_tasks_folder_is_outside() {
+    let (_, inside) = places(|_, _| {}, &["{other}/src/qa.js", "{other}/new.js", "{root}-more/x.js", "/etc/hostname"]);
+    assert_eq!(inside, [Some(false); 4]);
+}
+
+#[test]
+fn what_cannot_be_checked_says_so_and_each_path_is_there_once() {
+    let dir = tempfile::tempdir().unwrap();
+    // A workspace that holds no folder for this task.
+    let ws = Workspaces::new(WsOptions {
+        dir: dir.path().join("tenant").to_str().unwrap().into(),
+        tree_root: None,
+        owner: None,
+        noevia: None,
+        mode: None,
+        epoch: "qa-epoch".into(),
+        change_max_buffer: None,
+    });
+    let (host, session) = session_with(dir.path(), "/ws", Some(ws));
+    let at = |p: &str| JValue::obj([("path", s(p))]);
+    let content = JValue::Arr(vec![
+        diff("/ws/b.js", JValue::Null, "QA"),
+        diff("/ws/a.js", JValue::Null, "QA"),
+        JValue::obj([("type", s("terminal"))]),
+    ]);
+    let q = asked(dir.path(), &host, &session, vec![at("/ws/a.js"), at("/ws/a.js")], content);
+    assert_eq!(
+        text(q.get("placed")),
+        r#"[{"path":"/ws/a.js","inside":null},{"path":"/ws/b.js","inside":null}]"#
+    );
+}
+
+#[test]
+fn very_many_paths_are_placed_up_to_a_limit() {
+    let many = |n: usize, long: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, session) = session_in(dir.path());
+        let at = |i: usize| JValue::obj([("path", s(&format!("/ws/{i:0long$}")))]);
+        let q = asked(dir.path(), &host, &session, (0..n).map(at).collect(), JValue::Null);
+        let JValue::Arr(placed) = q.get("placed") else {
+            panic!("no placed")
+        };
+        placed.len()
+    };
+    assert_eq!(many(MAX_PLACED, 5), MAX_PLACED);
+    assert_eq!(many(MAX_PLACED + 1, 5), MAX_PLACED);
+    assert_eq!(many(20, 3996), MAX_PLACED_TEXT / 4000);
 }
