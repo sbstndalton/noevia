@@ -571,8 +571,8 @@ async fn an_export_on_an_almost_full_drive_is_a_507_and_leaves_nothing() {
     assert_eq!(f.open_files(), 0);
 }
 
-/// Ten bytes of the hundred it says, then an error.
-struct Broken(bool);
+/// Ten bytes of the hundred it says, a pause in which they are sent, then an error.
+struct Broken(u8);
 
 impl http_body::Body for Broken {
     type Data = bytes::Bytes;
@@ -580,16 +580,21 @@ impl http_body::Body for Broken {
 
     fn poll_frame(
         mut self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        let sent = std::mem::replace(&mut self.0, true);
-        std::task::Poll::Ready(Some(if sent {
-            Err(std::io::Error::other("synthetic"))
-        } else {
-            Ok(http_body::Frame::data(bytes::Bytes::from_static(
-                b"0123456789",
-            )))
-        }))
+        use std::task::Poll;
+        self.0 += 1;
+        match self.0 {
+            1 => {
+                let data = bytes::Bytes::from_static(b"0123456789");
+                Poll::Ready(Some(Ok(http_body::Frame::data(data))))
+            }
+            2 => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            _ => Poll::Ready(Some(Err(std::io::Error::other("synthetic")))),
+        }
     }
 }
 
@@ -602,7 +607,7 @@ async fn marked_and_slow() -> SocketAddr {
         drop(req);
         let body = match path.as_str() {
             "/whole" => Body::from(vec![b'x'; 1024 * 1024]),
-            "/broken" => Body::new(Broken(false)),
+            "/broken" => Body::new(Broken(0)),
             _ => {
                 tokio::time::sleep(SHORT * 5 / 2).await;
                 return Response::new(Body::from("slow"));
