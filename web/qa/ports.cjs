@@ -5,9 +5,11 @@
 // the same port, and in between somebody else can get it. So a script takes a whole block. The block's first port is held open until the
 // script ends, however it ends, and whoever finds it taken goes on to the next block. The blocks lie below the ports the system hands
 // out to outgoing connections (a browser opens hundreds).
-// QA_PORT=<n> starts at n instead: the runner passes the block it holds for a script this way.
+// QA_PORT=<n> starts at n instead: the runner passes the block it holds for a script this way. Set by hand, nothing holds that block: only for a script
+// that runs by itself.
 'use strict';
 const net = require('node:net');
+const { spawnSync } = require('node:child_process');
 
 const FIRST = 25000, BLOCK = 40, BLOCKS = 160; // 25000 to 31399
 
@@ -20,7 +22,19 @@ function bind(port) {
   s.unref();
   return s;
 }
-const isFree = (port) => { const s = bind(port); if (s) s.close(); return !!s; };
+/**
+ * Free for everybody and also on this machine's own addresses, where the stubs listen and the browser looks: a Mac lets the first succeed while somebody
+ * holds the port on 127.0.0.1. Listening on one address can't be done at once here, so a small process of its own tries (a machine without ::1 is fine).
+ */
+const TRY = `const net = require('node:net'); for (const host of ['127.0.0.1', '::1']) net.createServer().on('error', (e) => { if (e.code !== 'EADDRNOTAVAIL' && e.code !== 'EAFNOSUPPORT') process.exit(3); }).listen({ port: Number(process.argv[1]), host }, function () { this.close(); });`;
+function isFree(port) {
+  const s = bind(port);
+  if (!s) return false;
+  s.close();
+  const { status, error } = spawnSync(process.execPath, ['-e', TRY, String(port)], { stdio: 'ignore', env: { ...process.env, NODE_OPTIONS: '' } });
+  if (status !== 0 && status !== 3) throw error || new Error(`could not look whether port ${port} is free (exit ${status})`);
+  return status === 0;
+}
 
 /** A block of ports of one's own: { first, last, release }. */
 function takeBlock() {

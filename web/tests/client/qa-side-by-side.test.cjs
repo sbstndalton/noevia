@@ -40,6 +40,18 @@ test('scripts running at the same time never share a port, and a killed one give
   } finally { for (const h of all) h.child.kill('SIGKILL'); }
 });
 
+test('a port that somebody holds on this machine only (127.0.0.1, as the stubs do) is not free', async () => {
+  // On a Mac looking without a host misses it, and the script would talk to somebody else's server.
+  const net = require('node:net');
+  const other = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => r(s)); });
+  const { port } = other.address();
+  try {
+    const r = spawnSync(process.execPath, ['-e', `console.log(require(${JSON.stringify(PORTS)}).takePort())`], { env: { ...process.env, QA_PORT: String(port) }, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.notEqual(Number(r.stdout), port, 'the taken one was handed out');
+  } finally { other.close(); }
+});
+
 /** A made-up tree with these scripts, run by qa/run.cjs. */
 function run(scripts, args = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-run-'));
@@ -115,4 +127,16 @@ test('every file in qa/ is a script or is named as something else', () => {
   const skip = fs.readFileSync(path.join(QA, '../scripts/qa-ci/skip.txt'), 'utf8').split('\n').map((l) => l.split(' ')[0]);
   const silent = fs.readdirSync(QA).filter((f) => f.endsWith('.cjs') && !skip.includes(f) && !/PASS/.test(fs.readFileSync(path.join(QA, f), 'utf8')));
   assert.deepEqual(silent, [], 'never prints PASS: name it in scripts/qa-ci/skip.txt');
+});
+
+test('a temp folder that cannot be removed costs neither the result nor the table', () => {
+  // As after a time limit, when the browser still writes into it.
+  const r = run({ stuck: "const fs = require('fs'), d = process.env.TMPDIR + '/held'; fs.mkdirSync(d); fs.writeFileSync(d + '/x', ''); fs.chmodSync(d, 0o500); console.log('PASS: a')", fine: "console.log('PASS: a')" }, ['--jobs', '1']);
+  const left = /left over: (\S+)/.exec(r.stdout)?.[1];
+  try {
+    assert.match(line(r, 'stuck'), /^pass +stuck +1 +0 /, r.stdout + r.stderr);
+    assert.match(line(r, 'fine'), /^pass /);
+    assert.equal(r.status, 0);
+    assert.ok(left && fs.existsSync(left), 'the folder left over is named');
+  } finally { if (left) { fs.chmodSync(path.join(left, 'held'), 0o700); fs.rmSync(left, { recursive: true, force: true }); } r.end(); }
 });

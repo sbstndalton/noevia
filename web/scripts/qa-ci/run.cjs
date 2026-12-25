@@ -143,7 +143,8 @@ function runScript(name, log = 'log.txt') {
       if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* nothing left */ } live.delete(child.pid); }
       block.release();
       fs.closeSync(out);
-      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      // After a time limit the browser may still write in there: a folder left over must not cost the result, let alone the table.
+      try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (e) { console.log(`  left over: ${tmp} (${name}: ${e.code || e.message})`); }
       const output = fs.readFileSync(logFile, 'utf8'), lines = output.split('\n');
       const failLines = lines.filter((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
       const passed = lines.filter((l) => /^\s*(PASS|ok)\b/.test(l)).length || lines.filter((l) => PASS_LINE.test(l.trim())).length;
