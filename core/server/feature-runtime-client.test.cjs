@@ -289,3 +289,75 @@ test('#3099: ready() immediately renews after decision settings change without w
   assert.equal(f.calls.at(-1).payload.op, 'renew');
   assert.equal(f.calls.at(-1).payload.snapshot.availability.chatFraming, null);
 });
+
+// noevia#2892: one lost answer inside the app must not cost a session that is still alive.
+test('#2892: a renewal without an answer keeps the live session readable, and the next tick renews the SAME one', async t => {
+  let lost = 2;
+  const f = fixture(t, p => { if (p.op === 'renew' && lost > 0) { lost--; throw Error('synthetic lost reply'); } });
+  await f.runtime.ready(); f.setTime(5000);
+  await assert.rejects(f.runtime.renew(), { status: 503 });
+  assert.equal(f.runtime.read(() => true), true, 'the lease runs until 15 s');
+  f.setTime(10000); await f.runtime.renew();
+  const renewals = f.calls.filter(c => c.payload.op === 'renew');
+  assert.equal(new Set(renewals.map(c => c.wire)).size, 1, 'the same request again: the front may have taken it already');
+  assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1, 'no new session is spent');
+  f.setTime(19999); assert.equal(f.runtime.read(() => true), true, 'counted from the FIRST send at 5 s');
+  f.setTime(20000); assert.throws(() => f.runtime.read(() => true), { status: 503 });
+});
+
+test('#2892: a session whose renewals stay without an answer still ends with its lease', async t => {
+  let lost = true;
+  const f = fixture(t, p => { if (p.op === 'renew' && lost) throw Error('synthetic outage'); });
+  await f.runtime.ready();
+  for (const at of [5000, 10000, 14999]) { f.setTime(at); await assert.rejects(f.runtime.renew(), { status: 503 }); assert.equal(f.runtime.read(() => true), true); }
+  f.setTime(15000); assert.throws(() => f.runtime.read(() => true), { status: 503 });
+  lost = false; await f.runtime.ready();
+  assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 2, 'only now a new session');
+  assert.equal(f.runtime.read(() => true), true);
+});
+
+// The front's rule (feature_context/lifecycle.rs renew): the next sequence, or the last request once more.
+function frontSequence() {
+  let sequence = 0, last = null, loseReplies = 0;
+  return {
+    lose(n) { loseReplies = n; },
+    answer(p, wire) {
+      if (p.op !== 'renew') return;
+      if (p.sequence === sequence ? wire !== last : p.sequence !== sequence + 1) throw Error('synthetic refusal');
+      sequence = p.sequence; last = wire;
+      if (loseReplies > 0) { loseReplies--; throw Error('synthetic lost reply'); }
+    },
+  };
+}
+for (const taken of [true, false]) {
+  test(`#2892: settings changed after a lost renewal (${taken ? 'the front had taken it' : 'it never arrived'}): the session goes on`, async t => {
+    const front = frontSequence(); let drop = taken ? 0 : 2;
+    const f = fixture(t, (p, api) => {
+      if (p.op === 'renew' && drop > 0) { drop--; throw Error('synthetic lost request'); }
+      front.answer(p, api.calls.at(-1).wire);
+    });
+    await f.runtime.ready(); f.setTime(5000);
+    if (taken) front.lose(2);
+    await assert.rejects(f.runtime.renew(), { status: 503 });
+    f.rustDecision(JSON.stringify({ url: 'http://127.0.0.1:8040', timeoutMs: 1500 }));
+    f.setTime(6000);
+    assert.equal(await f.runtime.ready(), true);
+    assert.equal(f.runtime.read(() => true), true);
+    assert.equal(f.calls.filter(c => c.payload.op === 'register').length, 1);
+    f.setTime(10000); await f.runtime.renew();
+    assert.equal(f.runtime.read(() => true), true, 'the count agrees again');
+  });
+}
+
+test('#2410: many requests during a lost renewal are all answered', async t => {
+  let lost = 2, held = false;
+  const f = fixture(t, async p => {
+    // As the front: no registration while a session is current.
+    if (p.op === 'register') { if (held) throw Error('synthetic refusal'); held = true; }
+    if (p.op === 'renew' && lost > 0) { lost--; await new Promise(setImmediate); throw Error('synthetic lost reply'); }
+  });
+  await f.runtime.ready(); f.setTime(5000); f.tick();
+  const answers = [];
+  for (let i = 0; i < 40; i++) { answers.push(f.runtime.ready().then(() => f.runtime.read(() => true))); if (i % 8 === 0) await new Promise(setImmediate); }
+  assert.deepEqual([...new Set(await Promise.all(answers))], [true]);
+});
