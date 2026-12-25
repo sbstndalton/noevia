@@ -1152,6 +1152,9 @@ async fn drive_prepared(
     if let Some(c) = &chat {
         // What core's saver left at the cut; the 4 s saver below goes on (noevia#2750: this once ended it).
         clear_partial(&host.user_dir, &chat_turn::after::safe_chat_id(c));
+        // noevia#2977: deleted while core prepared the turn: the engine is asked nothing.
+        let (h, safe) = (Arc::clone(&host), chat_turn::after::safe_chat_id(c));
+        let _ = tokio::task::spawn_blocking(move || h.look_for_delete(&safe, None)).await;
     }
     // Track R16: a Diary extras preparation's recovery journal, fed every event from here on.
     if let Some(handle) = &p.diary_journal {
@@ -1328,7 +1331,8 @@ struct ListStamp {
 impl ListStamp {
     /// `None`: there is no list, so nothing is deleted.
     fn of(user_dir: &Path) -> Option<Self> {
-        let meta = std::fs::metadata(user_dir.join(server_projects::chats::TOMBSTONES_FILE)).ok()?;
+        let meta =
+            std::fs::metadata(user_dir.join(server_projects::chats::TOMBSTONES_FILE)).ok()?;
         Some(Self {
             changed: meta.modified().ok(),
             length: meta.len(),
@@ -2258,9 +2262,7 @@ impl FrontHost {
     fn look_for_delete(&self, safe: &str, seen: Option<ListStamp>) -> Option<ListStamp> {
         use server_projects::transcript;
         let now = ListStamp::of(&self.user_dir);
-        if now != seen
-            && matches!(transcript::tombstoned(&self.user_dir, safe), Ok(true))
-        {
+        if now != seen && matches!(transcript::tombstoned(&self.user_dir, safe), Ok(true)) {
             if !transcript::deleted(&self.user_dir, safe) {
                 // Not certain (a delete still at work, or taken back): the next look asks again.
                 return seen;
@@ -2606,10 +2608,10 @@ impl Host for FrontHost {
         // chat's newest: a newer turn started since makes it left at once, at every check the gate makes.
         self.chat_deleted()
             || turn_is_left(
-            self.tx.is_closed(),
-            *self.hold.borrow(),
-            self.answers.as_ref().map(|(_, _, _, mark)| mark.as_ref()),
-        )
+                self.tx.is_closed(),
+                *self.hold.borrow(),
+                self.answers.as_ref().map(|(_, _, _, mark)| mark.as_ref()),
+            )
     }
 
     async fn cancelled(&self) {
@@ -3873,9 +3875,7 @@ impl FrontHost {
                 fence,
                 held,
                 local_turn: Some(self.local_turn),
-                stopped: Arc::new(move || {
-                    *deleted.borrow() || (tx.is_closed() && !*hold.borrow())
-                }),
+                stopped: Arc::new(move || *deleted.borrow() || (tx.is_closed() && !*hold.borrow())),
                 diary_turn: self.diary_turn.load(Ordering::SeqCst),
                 time_zone: self.time_zone.clone(),
             })
@@ -5527,12 +5527,66 @@ mod tests {
                 "{write}"
             );
             assert!(host.left(), "{write}: the turn ends");
-            for ended in [host.cancelled().boxed(), host.gone().boxed(), host.ended_early().boxed()] {
+            for ended in [
+                host.cancelled().boxed(),
+                host.gone().boxed(),
+                host.ended_early().boxed(),
+            ] {
                 tokio::time::timeout(Duration::from_millis(200), ended)
                     .await
                     .unwrap();
             }
         }
+    }
+
+    /// Runs a kept turn of `chat` against the engine at `addr` with a client that reads all the time.
+    fn drive_kept_turn(
+        data_dir: &Path,
+        addr: std::net::SocketAddr,
+        user: &str,
+        chat: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        let user_dir = data_dir.join("users").join(user);
+        let config = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
+            "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret-2977".into()),
+            "UI_DATA_DIR" => Some(data_dir.display().to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let app = App::new(config);
+        let frame = wtf16::parse(&format!(
+            r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://{addr}/v1/chat/completions","limitScope":"qa","messages":[{{"role":"user","content":"QA endless"}}],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"{chat}","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"{chat}","listId":null,"firstMessage":"QA endless","firstReply":false,"enabled":false}}}},
+"turn":{{"message":"QA endless","streamIdleMs":0,"record":true}}}}"#
+        ))
+        .unwrap();
+        let prepared = Prepared::read(&frame).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+        let detach =
+            crate::chat_detach::Detach::start(user, format!(r#"{{"chatId":"{chat}"}}"#).as_bytes())
+                .unwrap();
+        tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        tokio::spawn(drive_prepared(
+            Arc::clone(&app),
+            synthetic_identity(user),
+            user.into(),
+            user_dir,
+            data_dir.to_path_buf(),
+            tx,
+            Arc::new(Queued::default()),
+            approvals(&app),
+            Vec::new(),
+            frame,
+            prepared,
+            None,
+            Some(detach),
+            None,
+        ))
     }
 
     /// noevia#2977 end to end: a kept turn whose engine goes on answering without end. The chat is deleted: the engine's
@@ -5549,10 +5603,13 @@ mod tests {
         }
         let let_go = Arc::new(AtomicBool::new(false));
         let engine = Arc::clone(&let_go);
+        let asked_engine = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked_here = Arc::clone(&asked_engine);
         let stub = axum::Router::new()
             .route(
                 "/v1/chat/completions",
                 post(move || {
+                    asked_here.fetch_add(1, Ordering::SeqCst);
                     let guard = LetGo(Arc::clone(&engine));
                     async move {
                         let words = futures_util::stream::unfold((guard, 0u32), |(guard, n)| async move {
@@ -5600,47 +5657,7 @@ mod tests {
             server_projects::transcript::Origin::Turn,
         )
         .unwrap();
-        let config = crate::config::Config::from_lookup(|k| match k {
-            "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
-            "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret-2977".into()),
-            "UI_DATA_DIR" => Some(d.path().display().to_string()),
-            _ => None,
-        })
-        .unwrap();
-        let app = App::new(config);
-        let frame = wtf16::parse(&format!(
-            r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
-"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
-"upstreamUrl":"http://{addr}/v1/chat/completions","limitScope":"qa","messages":[{{"role":"user","content":"QA endless"}}],"tools":[],"routes":[],
-"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
-"chat":{{"id":"{chat}","grantScope":"chat","grantHolder":null,"recentWrites":[],
-"title":{{"chatId":"{chat}","listId":null,"firstMessage":"QA endless","firstReply":false,"enabled":false}}}},
-"turn":{{"message":"QA endless","streamIdleMs":0,"record":true}}}}"#
-        ))
-        .unwrap();
-        let prepared = Prepared::read(&frame).unwrap();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
-        let detach =
-            crate::chat_detach::Detach::start(user, format!(r#"{{"chatId":"{chat}"}}"#).as_bytes())
-                .unwrap();
-        let drive = tokio::spawn(drive_prepared(
-            Arc::clone(&app),
-            synthetic_identity(user),
-            user.into(),
-            user_dir.clone(),
-            d.path().to_path_buf(),
-            tx,
-            Arc::new(Queued::default()),
-            approvals(&app),
-            Vec::new(),
-            frame,
-            prepared,
-            None,
-            Some(detach),
-            None,
-        ));
-        // The client goes on reading all the time.
-        let reader = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        let drive = drive_kept_turn(d.path(), addr, user, chat);
         // Until the 4 s saver has written the reply so far once: that is what must not come back.
         tokio::time::timeout(Duration::from_secs(20), async {
             while files_with(&user_dir, CANARY).is_empty() {
@@ -5670,7 +5687,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(files_with(&user_dir, CANARY), Vec::<PathBuf>::new());
-        reader.await.unwrap();
+        // A turn that core prepared for the chat before it was deleted: the engine is asked nothing at all.
+        let before = asked_engine.load(Ordering::SeqCst);
+        let late = drive_kept_turn(d.path(), addr, user, chat);
+        tokio::time::timeout(Duration::from_secs(10), late)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asked_engine.load(Ordering::SeqCst), before);
+        assert_eq!(files_with(&user_dir, CANARY), Vec::<PathBuf>::new());
         srv.abort();
     }
 

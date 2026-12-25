@@ -188,12 +188,15 @@ pub fn tombstoned(dir: &Path, safe: &str) -> Result<bool, StoreError> {
     })
 }
 
+/// How long [`unless_deleted`] and [`deleted`] wait for the lock.
+const DELETE_CHECK_WAIT_MS: i64 = 200;
+
 /// Runs `write` for a file of the chat `safe`, unless the chat is deleted (noevia#2977): `None` then, and nothing is
 /// written. The check and the write share the lock every delete holds, so a delete comes before both (nothing is
-/// written) or after both (it removes the file). A lock that is busy for too long costs that exactness, not the write.
-/// `write` must not take the lock itself.
+/// written) or after both (it removes the file). A lock that is busy for longer than [`DELETE_CHECK_WAIT_MS`] costs that
+/// exactness, not the write: a Stop waits for the last of these writes. `write` must not take the lock itself.
 pub fn unless_deleted<R>(dir: &Path, safe: &str, write: impl FnOnce() -> R) -> Option<R> {
-    let _held = lock_user(dir);
+    let _held = lock::acquire_within(&dir.join(LOCK_NAME), DELETE_CHECK_WAIT_MS);
     if matches!(tombstoned(dir, safe), Ok(true)) {
         return None;
     }
@@ -203,7 +206,8 @@ pub fn unless_deleted<R>(dir: &Path, safe: &str, write: impl FnOnce() -> R) -> O
 /// Whether the chat `safe` is deleted for good: read under the lock, since a delete whose list could not be saved takes
 /// its tombstone back before it lets go.
 pub fn deleted(dir: &Path, safe: &str) -> bool {
-    lock_user(dir).is_ok_and(|_held| matches!(tombstoned(dir, safe), Ok(true)))
+    lock::acquire_within(&dir.join(LOCK_NAME), DELETE_CHECK_WAIT_MS)
+        .is_ok_and(|_held| matches!(tombstoned(dir, safe), Ok(true)))
 }
 
 /// The parsed file (`None`: missing, unreadable or not JSON, Node's catch).
