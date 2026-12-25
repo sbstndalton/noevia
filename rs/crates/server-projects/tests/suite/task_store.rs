@@ -795,6 +795,56 @@ fn a_cancel_that_meets_a_finished_run_keeps_its_end() {
     assert_eq!(job.status.as_str(), Some("completed"));
 }
 
+/// noevia#4688: a journal without room for another ordinary row still takes the one that ends its job.
+#[test]
+fn a_full_journal_still_takes_the_row_that_ends_the_job() {
+    let ends: [(&str, &str); 4] = [
+        ("job.completed", "completed"),
+        ("job.failed", "failed"),
+        ("job.cancelled", "cancelled"),
+        ("job.interrupted", "interrupted"),
+    ];
+    for (kind, status) in ends {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), Options::default());
+        let id = s
+            .create(NewJob {
+                kind: "code",
+                project_id: None,
+                parent_id: None,
+                capabilities: &[],
+            })
+            .unwrap();
+        let mebibyte = "x".repeat(1024 * 1024);
+        let fill = |text: &str| {
+            s.append(
+                &id,
+                "progress",
+                JValue::obj([("stage", JValue::Str(text.to_string()))]),
+            )
+        };
+        while fill(&mebibyte).is_ok() {}
+        // Smaller and smaller rows, until not one more fits.
+        let mut size = mebibyte.len();
+        while size > 0 {
+            size /= 2;
+            while fill(&mebibyte[..size]).is_ok() {}
+        }
+        assert_eq!(fill("").unwrap_err().message, "The job journal is full");
+        let long = JValue::obj([("result", JValue::Str(mebibyte.clone()))]);
+        assert_eq!(
+            s.append(&id, kind, long).unwrap_err().message,
+            "The job journal is full",
+            "past the reader's limit nothing is written"
+        );
+        let said = JValue::obj([("error", JValue::Str("y".repeat(500)))]);
+        s.append(&id, kind, said).unwrap();
+        assert_eq!(s.get(&id).unwrap().unwrap().status.as_str(), Some(status));
+        // And it ended once: what comes after is refused for that, not for the room.
+        assert_eq!(fill("").unwrap_err().message, "Job already finished");
+    }
+}
+
 #[test]
 fn difference_a_full_or_hard_linked_journal_takes_no_row() {
     let dir = tempfile::tempdir().unwrap();
