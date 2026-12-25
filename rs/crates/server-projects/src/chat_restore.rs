@@ -18,12 +18,15 @@
 //! free chats. Its own settings went with its list entry: the title is its first message again, and
 //! `forceLocal` is set, because a chat kept on the person's own machines must not lose that.
 //!
+//! The date shown stays the old one; `restoredAt` says when it came back, and "delete old chats" counts from there.
+//!
 //! Runs under the transcript lock, which every delete holds. A list that cannot be read is no proof that a
 //! chat is not listed: nothing is done, and the next load tries again.
 
 use crate::chat_delete::{ids_of, tombstone_list};
 use crate::chats::{self, FREE_CHATS_FILE};
 use crate::history::history_file;
+use crate::retention::RESTORED_AT;
 use crate::store::{self, StoreError};
 use crate::{free_chats, transcript, Ctx};
 use js_json::{wtf16, JValue};
@@ -31,7 +34,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 /// The account's note that this has been done.
-pub const DONE_FILE: &str = "chat-lists-restored.json";
+/// Its name says which rules it was done by: the first ones left imported chats out.
+pub const DONE_FILE: &str = "chat-lists-restored-2.json";
 /// How many chats a list kept.
 const OLD_CUT: usize = 1000;
 /// How many tombstones an account kept; at that many, older ones may be forgotten.
@@ -40,10 +44,14 @@ const OLD_TOMBSTONE_CUT: usize = 5000;
 const TOMBSTONED_SINCE: i64 = 1_791_158_400_000;
 const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// When the chat was made, from an id as the page (`<ms>-<random>`) or the server (`p-<ms>-<random>`)
-/// makes it; no other id is a person's chat.
+/// When the chat was made, from an id as the page (`<ms>-<random>`), the server (`p-<ms>-<random>`) or an import
+/// (`c-<ms>-<random>`) makes it; no other id is a person's chat.
 fn made_at(id: &str) -> Option<i64> {
-    let (ms, random) = id.strip_prefix("p-").unwrap_or(id).split_once('-')?;
+    let (ms, random) = ["p-", "c-"]
+        .iter()
+        .find_map(|made_by| id.strip_prefix(made_by))
+        .unwrap_or(id)
+        .split_once('-')?;
     let plain = !random.is_empty()
         && random.len() <= 12
         && random
@@ -54,7 +62,7 @@ fn made_at(id: &str) -> Option<i64> {
 
 /// The list entry for a transcript, or `None` when it holds no message.
 #[allow(clippy::cast_precision_loss)]
-fn meta_of(id: &str, made: i64, history: &JValue) -> Option<JValue> {
+fn meta_of(id: &str, made: i64, now_ms: i64, history: &JValue) -> Option<JValue> {
     let JValue::Arr(entries) = history else {
         return None;
     };
@@ -87,6 +95,7 @@ fn meta_of(id: &str, made: i64, history: &JValue) -> Option<JValue> {
         ("archived", JValue::Bool(false)),
         ("forceLocal", JValue::Bool(true)),
         ("createdAt", JValue::Num(made as f64)),
+        (RESTORED_AT, JValue::Num(now_ms as f64)),
     ]))
 }
 
@@ -188,7 +197,7 @@ fn restore_in(ctx: Ctx<'_>, dir: &Path) -> Result<usize, StoreError> {
         let Some(meta) = store::read_json(&history_file(dir, id))
             .ok()
             .flatten()
-            .and_then(|v| meta_of(id, made, v.get("history")))
+            .and_then(|v| meta_of(id, made, ctx.now_ms, v.get("history")))
         else {
             left += 1;
             continue;
@@ -365,13 +374,62 @@ mod tests {
         assert_eq!(
             free[1000],
             json!({"id": id, "title": "first question", "updatedAt": MADE + 9, "preview": "second question",
-                "pinned": false, "archived": false, "forceLocal": true, "createdAt": MADE})
+                "pinned": false, "archived": false, "forceLocal": true, "createdAt": MADE, "restoredAt": NOW})
         );
         assert!(a.is_done());
         // Once: a transcript that turns up later is not looked for again.
         a.talk(&format!("{MADE}-later1"));
         assert_eq!(a.run(), 0);
         assert_eq!(a.free().len(), 1001);
+    }
+
+    #[test]
+    fn an_imported_chat_comes_back_too() {
+        let a = Account::new(1000, 0, &[]);
+        let id = format!("c-{MADE}-abc123");
+        a.talk(&id);
+        a.talk("c-not-a-time");
+        assert_eq!(a.run(), 1);
+        assert_eq!(a.free()[1000]["id"], json!(id));
+    }
+
+    /// "Delete old chats" is on: the chat came back unseen, so the sweep leaves it for the whole time from then on, also
+    /// when it was renamed meanwhile, and takes it after that.
+    #[test]
+    fn the_sweep_of_old_chats_counts_from_the_day_it_came_back() {
+        let a = Account::new(1000, 0, &[]);
+        // The other chats are pinned, so the sweep has only this one to decide on.
+        let mut others = a.free();
+        for c in &mut others {
+            c["pinned"] = json!(true);
+        }
+        a.put(FREE_CHATS_FILE, &json!(others));
+        let id = format!("{MADE}-abc123");
+        a.talk(&id);
+        a.put(crate::retention::FILE, &json!({"days": 30, "lastSweep": 0}));
+        let ctx = |now_ms| Ctx {
+            data_dir: a.root.path(),
+            user_id: USER,
+            switch: server_store::RustProjects::owned(),
+            now_ms,
+        };
+        let listed = || a.free().into_iter().find(|c| c["id"] == json!(id));
+        let kept = || a.dir.join(format!("history-{id}.json")).exists();
+        const DAY_MS: i64 = 86_400_000;
+        // It is far older than 30 days on the day it comes back.
+        assert!(NOW - MADE > 31 * DAY_MS);
+        assert_eq!(restore(ctx(NOW)), 1);
+        assert_eq!(listed().unwrap()["updatedAt"], json!(MADE + 9));
+        let rename = json!({"chats": [{"id": id, "title": "Mine", "updatedAt": MADE + 9}]}).to_string();
+        assert_eq!(free_chats::post(ctx(NOW), rename.as_bytes(), false, false).status, 200);
+        for days in [0, 1, 30] {
+            crate::retention::sweep(ctx(NOW + days * DAY_MS)).unwrap();
+            assert_eq!(listed().unwrap()["title"], json!("Mine"), "day {days}");
+            assert!(kept(), "day {days}");
+        }
+        crate::retention::sweep(ctx(NOW + 31 * DAY_MS)).unwrap();
+        assert!(listed().is_none() && !kept());
+        assert_eq!(a.free().len(), 1000);
     }
 
     #[test]
