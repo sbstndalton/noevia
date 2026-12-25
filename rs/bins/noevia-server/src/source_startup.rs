@@ -7,7 +7,7 @@ pub fn keep_drafts(app: &Arc<App>) {
     let Some(data_dir) = app.config.data_dir.clone() else {
         return;
     };
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         loop {
             let dir = data_dir.clone();
             let swept = tokio::task::spawn_blocking(move || {
