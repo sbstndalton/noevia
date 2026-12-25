@@ -29,6 +29,7 @@ const ProvidersPagePane = lazyNamed(() => import('./AccountsAiPane'), 'Providers
 const EnginePagePane = lazyNamed(() => import('./AccountsAiPane'), 'EnginePagePane');
 const IntegrationsPagePane = lazyNamed(() => import('./AccountsAiPane'), 'IntegrationsPagePane');
 const HermesAppPagePane = lazyNamed(() => import('./AccountsAiPane'), 'HermesAppPagePane');
+const NovieAsks = lazyNamed(() => import('../surfaces/NovieAsks'), 'NovieAsks');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const ArchivedSection = lazyNamed(() => import('./DataPane'), 'ArchivedSection');
@@ -65,6 +66,7 @@ import {
   appearanceGroupFor,
   withLocalWords,
   type AppearanceGroup,
+  NOVIE_ASKS,
   resolveSettingsPage,
   resolveSettingsRoute,
   searchConsolidatedSettings,
@@ -80,6 +82,8 @@ import { AppearancePage } from './AppearancePage';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
+import { useNovieAsks } from '../data/novie-asks';
+import '../i18n/asks';
 import '../i18n/common';
 import '../i18n/shell';
 import '../i18n/settings';
@@ -405,7 +409,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // Going to Appearance from a search opens the group the typed word is about.
   const askGroup = () => { const g = appearanceGroupFor(queryNow.current.q, queryNow.current.words); if (g) setAskedGroup((a) => ({ group: g, n: (a?.n ?? 0) + 1 })); };
   const queryNow = useRef<{ q: string; words: Partial<Record<AppearanceGroup, string>> }>({ q: '', words: {} });
-  const viewKey: string = isMobile ? alone ?? activeGroup : view.page;
+  // "Novie may ask bigger models" takes the place of the accounts, and only where the server offers it: until it has said so, the accounts stay.
+  const asksAt = fragment === NOVIE_ASKS && (isMobile ? resolved.groupId === 'accounts-ai' : view.page === 'Providers');
+  const asks = !!useNovieAsks(asksAt).state && asksAt;
+  const closeAsks = () => { if (isMobile) triggerSection('providers'); selectSettingsPage(isMobile ? 'accounts-ai' : 'Providers'); };
+  const viewKey: string = asks ? NOVIE_ASKS : isMobile ? alone ?? activeGroup : view.page;
   const pageLabel = (p: SettingsPageName) => settingsPageLabel(t, p);
 
   const groupLabel = (id: SettingsGroupId) => t(GROUP_META[id].title);
@@ -558,7 +566,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
     if (pane) pane.scrollTop = 0;
     // Only a change of page does this: the end of a jump must not undo where it landed.
-  }, [view.page, isMobile]);
+  }, [asks, view.page, isMobile]);
 
   const noMatchNote = (
     <div role="status" data-testid="settings-no-match" className="flex flex-col items-start gap-3 text-sm text-fg-muted">
@@ -662,7 +670,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // On a phone inside a group page the search results (above the page) carry the no-match note instead of the page body.
   const phoneDetail = isMobile && !onList;
   const headSrOnly = noMatch && !phoneDetail;
-  const pane = noMatch && !phoneDetail ? noMatchNote : !isMobile ? (
+  const pane = noMatch && !phoneDetail ? noMatchNote : asks ? (
+    <Later><NovieAsks onAccounts={closeAsks} back={isMobile ? undefined : pageLabel('Providers')} /></Later>
+  ) : !isMobile ? (
     <section data-settings-section={settingsSlug(view.page)} className="flex flex-col gap-5">
       {renderSectionPane(view.page)}
       {isFeaturePlace(view.page) && <><FeatureRows key={view.page} place={view.page} from={switches} /><FeatureRowsFailed from={switches} /></>}
@@ -695,7 +705,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     </div>
   );
 
-  const pageTitle = !isMobile ? pageLabel(view.page) : alone ? pageLabel(alone) : groupLabel(activeGroup);
+  const pageTitle = asks ? t('asks.title') : !isMobile ? pageLabel(view.page) : alone ? pageLabel(alone) : groupLabel(activeGroup);
   // Appearance has it as the last line of Colors.
   const restoreInHead = (isMobile ? alone : view.page) === 'Layout';
 
@@ -812,11 +822,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
       )}
       {!onList && (
         // The whole page is the section here, title included, so an address for Layout lands on its title.
-        <div className={cn('sbody', isMobile && 'sbody-only')} data-settings-section={isMobile && activeGroup === 'appearance' ? settingsSlug(phonePage) : undefined}>
+        <div className={cn('sbody', isMobile && 'sbody-only')} data-settings-section={asks ? NOVIE_ASKS : isMobile && activeGroup === 'appearance' ? settingsSlug(phonePage) : undefined}>
           <div className={cn('row sbody-head', headSrOnly && 'sr-only')}>
             <div className="flex flex-col gap-1">
               <h1 ref={heading} tabIndex={-1} className="outline-none">{pageTitle}</h1>
-              {isMobile && !alone && <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>}
+              {isMobile && !alone && !asks && <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>}
             </div>
             <span className="sp" />
             {restoreInHead && !noMatch && <ResetUiButton onReset={onResetUi} />}
@@ -832,7 +842,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     return (
       <SettingsDialog
         onClose={closeSettingsPage}
-        onBack={isMobile && !onList ? () => selectSettingsPage(undefined) : undefined}
+        onBack={isMobile && !onList ? asks ? closeAsks : () => selectSettingsPage(undefined) : undefined}
         group={isMobile && !onList ? pageTitle : undefined}
         onEscape={(e) => {
           if (query && e.target instanceof HTMLElement && e.target.hasAttribute('data-settings-search')) { e.preventDefault(); setQuery(''); }
@@ -846,7 +856,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   return (
     <SurfaceLayout
       title={onList || !isMobile ? t('common.settings') : pageTitle}
-      back={isMobile && !onList ? { label: t('common.settings'), onClick: () => selectSettingsPage(undefined), testId: 'settings' } : undefined}
+      back={isMobile && !onList ? { label: asks ? groupLabel('accounts-ai') : t('common.settings'), onClick: asks ? closeAsks : () => selectSettingsPage(undefined), testId: 'settings' } : undefined}
     >
       {body}
     </SurfaceLayout>

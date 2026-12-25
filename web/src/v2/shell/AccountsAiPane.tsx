@@ -22,6 +22,7 @@ import { switchSection } from '../lib/feature-places';
 import { isHermesAppToken } from '../lib/hermes-app-model';
 import { cn } from '../lib/utils';
 import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
+import { NovieAsksRow } from '../surfaces/NovieAsksRow';
 import { AgentProvidersCard } from './AgentProvidersCard';
 import { ConnectorsSection } from './ConnectorsSection';
 import { FeatureRows, FeatureRowsFailed } from './FeatureRows';
@@ -526,6 +527,7 @@ export function AccountsAiPane({
   return (
     <div data-accounts-ai-pane="" className="flex flex-col gap-6">
       <SignInsSection checkedAt={checkedAt} onRecheck={recheck} />
+      <NovieAsksRow at="accounts-ai" />
       {switches && <FeatureRows place="Providers" from={switches} />}
 
       {/* Collapsible sub-sections with live one-line status summaries */}
