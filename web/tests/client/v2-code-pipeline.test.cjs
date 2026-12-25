@@ -172,19 +172,23 @@ test('a finished task says where its work lies: on its own copy, and the next ta
   await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task()], changes: LINES }).routes }, async (d) => assert.ok(!d.q('[data-work-lies]'), 'not while it works'));
 });
 
-const NOTHING = { steps: [], assistantOutput: null, meta: null, result: null };
+// What the server really writes at the start of every task (code-harness executor.rs), also of one that then does nothing.
+const CONFIG = { id: 'harness.config', title: 'Pin the harness configuration', status: 'completed' };
+const NOTHING = { steps: [CONFIG], assistantOutput: null, meta: null, result: null };
 const NEVER = 'The task ended before it began.';
 const SAID = 'The engine was busy with something else. Try again in a moment.';
 
 test('a task that ended without a step or a word never "made no changes": it ended before it began, in Code, in chat, and where a reviewer asks about nothing', async () => {
   const none = { available: false, code: 'no_change' };
   const open = (over, fn, changes = none) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...NOTHING, status: 'completed', ...over })], changes }).routes }, fn);
-  for (const [over, changes] of [[{}, none], [{}, undefined], [{ status: 'failed', error: null }, none], [{ status: 'cancelled' }, none], [{ review: { status: 'failed', reviewer: 'planner', code: 'no_change', reason: 'The task made no changes.' }, result: { review: { reviewed: false, verdict: null, accepted: false, decision: 'deny', headSha: null } } }, none]]) {
+  for (const [over, changes] of [[{}, none], [{}, undefined], [{ status: 'failed', error: null }, none], [{ review: { status: 'failed', reviewer: 'planner', code: 'no_change', reason: 'The task made no changes.' }, result: { review: { reviewed: false, verdict: null, accepted: false, decision: 'deny', headSha: null } } }, none]]) {
     await open(over, async (d) => {
       assert.equal(d.q('[data-never-began]').textContent, NEVER, JSON.stringify(over));
       assert.doesNotMatch(d.text(), /no changes|changed no files|no change to accept|Finished/, JSON.stringify(over));
     }, changes);
   }
+  // One he stopped himself may have been thinking: that it changed no files is all that is known.
+  await open({ status: 'cancelled' }, async (d) => { assert.ok(!d.q('[data-never-began]')); assert.match(d.text(), /This task changed no files\./); });
   // One that did something and changed nothing still says that, and lines that are there count as work.
   await open({ assistantOutput: { text: 'All is well.', truncated: false } }, async (d) => { assert.ok(!d.q('[data-never-began]')); assert.match(d.text(), /This task changed no files\./); });
   await open({}, async (d) => { assert.ok(!d.q('[data-never-began]')); assert.ok(d.q('[data-work-lies]')); }, LINES);
@@ -203,6 +207,38 @@ test('a task that ended without a step or a word never "made no changes": it end
       assert.doesNotMatch(d.text(), /made no changes/);
     });
   }
+});
+
+test('what the server notes for itself is no step of the assistant: not on the page, not in chat; its own steps are', async () => {
+  const mixed = task({ status: 'completed', steps: [CONFIG, { id: 'executor.guard', title: 'Tool-call guard', status: 'completed' }, { id: 's1', title: 'Read the notes', status: 'completed' }], result: { tools: 1 } });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [mixed] }).routes }, async (d) => {
+    assert.deepEqual(d.qa('.code-did li').map((x) => x.textContent), ['Read the notes']);
+    assert.doesNotMatch(d.text(), /Pin the harness|guard/);
+  });
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/projects/p1/code/t1' ? mixed : rel === '/api/features' ? { flags: FLAGS } : undefined) }, async (d) => {
+    const { TaskCard } = await d.ssr('/src/v2/components/TaskCard.tsx');
+    await d.mount(d.React.createElement(TaskCard, { task: { projectId: 'p1', taskId: 't1', repository: 'web' }, onRetry() {}, disabled: false })); await d.settle(150);
+    assert.match(d.text(), /Read the notes/); assert.doesNotMatch(d.text(), /Pin the harness|guard/);
+  });
+});
+
+test('a task whose words nobody knows has no bubble: neither "Task" nor its branch is put into his mouth', async () => {
+  for (const branch of [null, 'noevia/task-1']) await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...NOTHING, task: null, branch, status: 'failed', error: null })] }).routes }, async (d) => {
+    assert.ok(!d.q('.code-said'), String(branch));
+    assert.ok(d.q('h1').textContent, 'the page still has a name');
+  });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task()] }).routes }, async (d) => assert.equal(d.q('.code-said').textContent, 'Fix the failing test'));
+});
+
+test('he is said to have found a change all right only if there was one: an old record that holds his yes to nothing', async () => {
+  const said = { status: 'completed', review: { status: 'failed', reviewer: 'planner', code: 'no_change', reason: 'The task made no commits.' }, result: { tools: 2, review: { reviewed: false, verdict: null, accepted: true, decision: 'approve', headSha: null } } };
+  for (const [review, changes] of [[said.review, undefined], [{ ...said.review, code: undefined }, { available: false, code: 'no_change' }]]) {
+    await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...said, review })], changes }).routes }, async (d) => {
+      assert.doesNotMatch(d.text(), /all right/);
+      assert.match(d.text(), /There was no change to accept\./);
+    });
+  }
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...said, review: { status: 'completed', reviewer: 'planner', verdict: 'approve', summary: 'Good', findings: [] } })], changes: LINES }).routes }, async (d) => assert.match(d.text(), /You said this change is all right\./));
 });
 
 test('a task the server ended with a sentence: it stands there as it came, and Try again starts the same once more, in one press', async () => {

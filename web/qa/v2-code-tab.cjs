@@ -58,7 +58,7 @@ const TASKS = {
     { ...base, id: 'r2', status: 'failed', createdAt: now - 1700 * min, updatedAt: now - 1650 * min, task: 'Print one recipe on one page', steps: [], assistantOutput: null },
   ],
   // One the server ended before it began, with its sentence.
-  bikes: [{ ...base, id: 'b2', status: 'failed', error: 'The engine was busy with something else. Try again in a moment.', createdAt: now - 3 * min, updatedAt: now - 3 * min, task: 'Show the longest ride first', steps: [], assistantOutput: null },
+  bikes: [{ ...base, id: 'b2', status: 'failed', error: 'The engine was busy with something else. Try again in a moment.', createdAt: now - 3 * min, updatedAt: now - 3 * min, task: 'Show the longest ride first', steps: [{ id: 'harness.config', title: 'Pin the harness configuration', status: 'completed' }], assistantOutput: null },
     { ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
 };
 const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };

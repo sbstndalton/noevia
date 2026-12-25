@@ -471,6 +471,30 @@ test('every file it touches is listed, not the first five; "What each answer doe
   });
 });
 
+test('when a task was updated is a whole phrase, "59 min ago", in his language too; the first minute has its own words', async () => {
+  const at = async (ms, says) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'completed', updatedAt: Date.now() - ms })] }).routes }, async (d) => assert.match(d.q('[data-code-details]').textContent, says, String(ms)));
+  await at(5000, /updated just now/);
+  await at(59 * 60000, /updated 59 min ago/);
+  await at(3 * 3600000, /updated 3 hrs? ago/);
+  const { formatAgo } = await server.ssrLoadModule('/src/v2/i18n/format.ts');
+  const now = Date.UTC(2026, 11, 24, 20);
+  assert.equal(formatAgo(now - 59 * 60000, now, 'de-DE').replace(/\s/g, ' '), 'vor 59 Min.');
+  assert.equal(formatAgo(now - 3 * 86400000, now, 'fr-FR').replace(/\s/g, ' '), 'il y a 3 j');
+  assert.doesNotMatch(formatAgo(now - 30 * 86400000, now, 'en-GB'), /ago/, 'after a week the day itself');
+});
+
+test('stopping a task that asks says what happens to its question, not that work is cut off', async () => {
+  const asks = task({ status: 'waiting_approval', approval: { id: 'a1', action: 'execute_command', title: 'npm test', kind: 'execute', command: 'npm test', paths: [], reason: '', arguments: null, diff: null } });
+  const c = codeServer({ tasks: [asks] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
+    await d.click(d.button('Stop this task…'));
+    assert.match(d.q('[role="alertdialog"]').textContent, /The task ends, and its question is declined\. What it already did stays on its own copy\./);
+    assert.doesNotMatch(d.q('[role="alertdialog"]').textContent, /The assistant stops now|running/);
+    await d.click(d.dialogButton('Keep it waiting')); await d.settle(60);
+    assert.equal(c.cancels, 0);
+  });
+});
+
 test('stopping a task is confirmed first, with what stays and what is lost; Keep it running sends nothing', async () => {
   const c = codeServer({ tasks: [task()] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {

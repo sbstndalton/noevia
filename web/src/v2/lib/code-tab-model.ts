@@ -65,10 +65,11 @@ export function metaLine(meta: NonNullable<CodeTask['meta']>): string {
     meta.commands ? `${tPlural('projects.code.commands', meta.commands)}${meta.failedCommands ? t('projects.code.failedCommands', { count: meta.failedCommands }) : ''}` : '',
   ].filter(Boolean).join(' · ');
 }
-export function reviewDecision(task: CodeTask): string {
+/** What he said to the reviewer's question. Without a change there was nothing to say yes to, whatever an old record holds. */
+export function reviewDecision(task: CodeTask, unchanged = false): string {
   const d = task.result?.review;
   if (!d || !task.review || neverBegan(task)) return '';
-  return d.accepted ? t('projects.code.accepted') : task.review.code === 'no_change' ? t('projects.code.noChange') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
+  return unchanged || task.review.code === 'no_change' ? t('projects.code.noChange') : d.accepted ? t('projects.code.accepted') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
 }
 
 // ── Starting a task ──────────────────────────────────────────────────────────────────────────
