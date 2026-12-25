@@ -39,6 +39,11 @@ const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x',
       p.on('pageerror', (e) => errors.push(e.message));
       await p.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* private mode */ } }, scheme);
       await p.route(/\/api\/chats\/[^/]+\/history/, (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { history: HISTORY, revision: 'r1' } }) : r.continue()));
+      // Later in the run the switch is on and the chat is on Claude: the line at the message box.
+      let along = null;
+      await p.route(/\/api\/cli-providers\/earlier\//, (r) => (along ? r.fulfill({ json: along }) : r.fulfill({ status: 404, json: { error: 'not found' } })));
+      await p.route(/\/api\/features$/, async (r) => { const res = await r.fetch(); const v = await res.json(); if (along) v.flags = { ...v.flags, signInHistory: true, perChatModel: true }; await r.fulfill({ response: res, json: v }); });
+      await p.route(/\/api\/workspace$/, async (r) => { const res = await r.fetch(); const v = await res.json(); if (along) for (const c of [...v.freeChats, ...v.projects.flatMap((x) => x.chats)]) Object.assign(c, { source: 'cli:claude-cli', model: 'opus' }); await r.fulfill({ response: res, json: v }); });
       await p.route(/\/api\/chats\/[^/]+\/context-window/, (r) => r.fulfill({ json: { meter: METER } }));
       await p.goto(`${base}/#/chat`);
       await p.locator('textarea, input[autocomplete^="username"], button:has-text("Use a password instead")').first().waitFor({ state: 'visible', timeout: 30000 });
@@ -86,6 +91,23 @@ const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x',
         const clear = frames.filter((f) => f.opacity < 1 || /\/ 0?\.\d+\)|rgba\(.*, 0?\.?\d*\)$|transparent/.test(f.background));
         check(frames.length > 5 && clear.length === 0, `${label}: the menu is solid in all ${frames.length} frames (${clear.length} let the page through${clear[0] ? `, the first at ${clear[0].opacity} ${clear[0].background}` : ''})`);
         if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `menu-${where}-${scheme}.png`) });
+      }
+      check(await p.locator('[data-account-earlier]').count() === 0, `${label}: no line at the box while the switch is off`);
+      for (const [name, numbers, words] of [
+        ['some', { state: 'ok', sent: 12, total: 15, tooOld: 2, unproven: 1, from: ['claude', 'codex'] }, /reads 12 of your 15 earlier questions/],
+        ['none', { state: 'alone', sent: 0, total: 0, tooOld: 0, unproven: 0, from: [] }, /Only this message goes along/],
+      ]) {
+        along = numbers;
+        await p.reload();
+        const box = p.locator('[data-account-earlier]');
+        await box.waitFor({ timeout: 10000 }).catch(() => undefined);
+        const text = await box.innerText().catch(() => '');
+        check(words.test(text), `${label}: ${name}: ${text.replace(/\s+/g, ' ')}`);
+        const low = await box.locator('button').evaluateAll((all) => all.filter((b) => b.getBoundingClientRect().height < (matchMedia('(pointer: coarse)').matches ? 44 : 24)).length).catch(() => 9);
+        check(low === 0, `${label}: ${name}: buttons are high enough`);
+        if (name === 'some') { await box.locator('button').first().click({ timeout: 3000 }).catch(() => undefined); await p.waitForTimeout(350); check(await p.locator('[data-slot="popover-content"] li').count() === 3, `${label}: the press says what stays, and to whom answers go`); }
+        check(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${label}: ${name}: nothing sticks out sideways`);
+        if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `earlier-${name}-${where}-${scheme}.png`) });
       }
       check(errors.length === 0, `${label}: no page error ${errors.join(' ')}`);
       await ctx.close();
