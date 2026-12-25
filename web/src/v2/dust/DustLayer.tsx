@@ -9,7 +9,8 @@ import type { Box, Page } from './dust-world';
 import { ROOMS, type Room } from './rooms';
 import type { Numbers } from './shape';
 import { createWake, type Wake } from './shapes/whimsy';
-import { wordsOf } from './words';
+import { createScrolling } from './scrolling';
+import { wordsIn } from './words';
 import './dust.css';
 
 const EVERY_MS = 30; // no more often than there is a new picture
@@ -52,11 +53,10 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     let left: Page | null = null;
     let wake: Wake | null = null;
     let frame = 0, last = 0;
-    const words = wordsOf(main);
-    const soon = () => { if (!frame) frame = window.requestAnimationFrame((at) => { frame = 0; if (at - last < EVERY_MS) { soon(); return; } last = at; wake?.again(); }); };
-    const again = () => { words.forget(); soon(); };
-    // Scrolling moves whole messages, and what they are made of isn't measured again. Something small that scrolls moves what is in it.
-    const scrolled = (e: Event) => { if (e.target instanceof Element && e.target.clientHeight > main.clientHeight / 2) soon(); else again(); };
+    const again = () => { if (!frame && !scrolling.now()) frame = window.requestAnimationFrame((at) => { frame = 0; if (at - last < EVERY_MS) { again(); return; } last = at; wake?.again(); }); };
+    const scrolling = createScrolling(() => wake?.again(), again);
+    // The moon has a place on the page and moves with it, so it never stands behind anything else; where it can't be seen any more there is nothing to draw.
+    const scrolled = (e: Event) => { const { room: at } = known.current; if (at && ROOMS[at].place) again(); else scrolling.heard(e); };
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again);
     const changes = new MutationObserver(again);
     let listens = false;
@@ -80,7 +80,7 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
       const whole = (v: number) => Math.round(Math.min(all.height, Math.max(0, v)));
       return {
         width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.getBoundingClientRect().bottom - all.top : 0), foot: whole(at ? foot : top), floor: whole(at ? at.bottom - all.top : all.height),
-        words: !home ? [] : home.lines ? words.find([bar, box, el]) : parts.map((e) => e.getBoundingClientRect()).filter((r) => r.width > 1 && r.height > 1 && r.bottom > all.top && r.top < all.bottom).map(from), ...(own?.width && { place: from(own) }), ...(at && { box: { left: Math.round(at.left - all.left), right: Math.round(at.right - all.left), top: Math.round(top) } }),
+        words: !home ? [] : scrolling.now() && left ? left.words : home.lines ? wordsIn(main, [bar, box, el]) : parts.map((e) => e.getBoundingClientRect()).filter((r) => r.width > 1 && r.height > 1 && r.bottom > all.top && r.top < all.bottom).map(from), ...(own?.width && { place: from(own) }), ...(at && { box: { left: Math.round(at.left - all.left), right: Math.round(at.right - all.left), top: Math.round(top) } }),
       };
     };
     /** Looks at everything once; returns when something will change by itself. */
@@ -93,8 +93,8 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
       if (k.room) left = now;
       const home = k.room && (ROOMS[k.room] as Room<unknown, Numbers>), waiting = !!k.room && k.facts[k.room].waiting > 0;
       const drawn = home?.numbers(k.facts[k.room!], time, colors.day) ?? { numbers: {}, next: null };
-      const next: DustInput = { shape: home?.shape ?? null, facts: drawn.numbers, waiting, still: k.still, page: seen, colors };
-      const said = JSON.stringify([k.room, drawn.numbers, waiting, k.still, seen, colors.key]);
+      const next: DustInput = { shape: home?.shape ?? null, facts: drawn.numbers, waiting, scrolling: scrolling.now(), still: k.still, page: seen, colors };
+      const said = JSON.stringify([k.room, drawn.numbers, waiting, next.scrolling, k.still, seen, colors.key]);
       if (said !== told) { told = said; dust.set(next); }
       return drawn.next;
     };
@@ -105,7 +105,7 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     main.addEventListener('scroll', scrolled, { capture: true, passive: true });
     const theme = new MutationObserver(() => { const next = readDustColors(); if (next?.key === colors?.key) return; colors = next; again(); });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
-    return () => { look.current = null; wake?.stop(); dust.stop(); sizes?.disconnect(); changes.disconnect(); if (frame) window.cancelAnimationFrame(frame); theme.disconnect(); main.removeEventListener('scroll', scrolled, { capture: true }); };
+    return () => { look.current = null; scrolling.stop(); wake?.stop(); dust.stop(); sizes?.disconnect(); changes.disconnect(); if (frame) window.cancelAnimationFrame(frame); theme.disconnect(); main.removeEventListener('scroll', scrolled, { capture: true }); };
   }, []);
   useEffect(() => { known.current = { room, facts, still }; look.current?.(); }, [room, facts, still]);
 
