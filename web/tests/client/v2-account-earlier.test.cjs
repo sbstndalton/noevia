@@ -57,7 +57,9 @@ test('part of the chat goes along: how much, and on a press what stays and to wh
     await d.click(d.q('[data-account-earlier] button'));
     await d.waitFor(() => d.q('[data-slot="popover-content"]'), { what: 'the details' });
     const said = d.q('[data-slot="popover-content"]').textContent;
-    assert.match(said, /no answer from your accounts can be proven for them: 2/);
+    // The server counts them together, so every way it can happen is named and none is claimed for one answer: a stopped one was written with his sign-in.
+    assert.match(said, /the answer came from another model, was stopped or changed, or can’t be checked: 2/);
+    assert.doesNotMatch(said, /not written with your sign-ins|not from your accounts/i);
     assert.match(said, /Answers from ChatGPT in this chat go to Claude too\./);
     assert.doesNotMatch(said, /long/, 'nothing was left out for its length');
   });

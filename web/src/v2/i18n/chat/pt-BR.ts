@@ -496,7 +496,7 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.earlier.diary": "Este chat usou o seu Diário, então ele fica aqui. {name} não pode responder nele.",
   "chat.earlier.newChat": "Novo chat com {name}",
   "chat.earlier.tooOld": "Deixadas de fora porque o chat é longo: {count}",
-  "chat.earlier.unproven": "Não enviadas, porque não dá para comprovar uma resposta das suas contas para elas: {count}",
+  "chat.earlier.unproven": "Não enviadas, porque a resposta veio de outro modelo, foi interrompida ou alterada, ou não pode ser verificada: {count}",
   "chat.earlier.from": "As respostas de {others} neste chat também vão para {name}.",
   "chat.earlier.read": "{name} leu {sent} das suas {total} perguntas anteriores aqui.",
   "chat.earlier.readNone": "{name} viu apenas esta mensagem.",

@@ -496,7 +496,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.earlier.diary": "Den här chatten har använt din Dagbok, så den stannar här. {name} kan inte svara i den.",
   "chat.earlier.newChat": "Ny chatt med {name}",
   "chat.earlier.tooOld": "Utelämnade eftersom chatten är lång: {count}",
-  "chat.earlier.unproven": "Skickas inte, eftersom inget svar från dina konton kan bekräftas för dem: {count}",
+  "chat.earlier.unproven": "Skickas inte, eftersom svaret kom från en annan modell, stoppades eller ändrades, eller inte kan kontrolleras: {count}",
   "chat.earlier.from": "Svar från {others} i den här chatten skickas också till {name}.",
   "chat.earlier.read": "{name} läste {sent} av dina {total} tidigare frågor här.",
   "chat.earlier.readNone": "{name} såg bara det här meddelandet.",

@@ -496,7 +496,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.earlier.diary": "Deze chat heeft je Dagboek gebruikt en blijft daarom hier. {name} kan er niet in antwoorden.",
   "chat.earlier.newChat": "Nieuwe chat met {name}",
   "chat.earlier.tooOld": "Weggelaten omdat de chat lang is: {count}",
-  "chat.earlier.unproven": "Niet verstuurd, omdat er geen antwoord van je accounts voor te bewijzen is: {count}",
+  "chat.earlier.unproven": "Niet verstuurd, omdat het antwoord van een ander model kwam, is gestopt of gewijzigd, of niet te controleren is: {count}",
   "chat.earlier.from": "Antwoorden van {others} in deze chat gaan ook naar {name}.",
   "chat.earlier.read": "{name} las {sent} van je {total} eerdere vragen hier.",
   "chat.earlier.readNone": "{name} zag alleen dit bericht.",
