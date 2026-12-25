@@ -472,16 +472,20 @@ async function few(n, jobs) {
           const step = (t) => { s.scrollTop -= 20; n += 1; if (t - from < time) requestAnimationFrame(step); else done({ frames: n, messages: document.querySelectorAll('.thread > *').length }); };
           requestAnimationFrame(step);
         }), ms);
-        await go(1500);
+        const going = go(1500);
+        await page.waitForTimeout(800);
+        const during = way === 'with' ? await page.evaluate(LOOK) : null;
+        await going;
+        if (during) check(during.under > 0 && during.worst >= 4.5, `scroll/${size.name}: in the middle of it words read at 4.5:1 or more`, during);
         const pictures = await page.evaluate(() => window.qa.pictures), a = await read(), ran = await go(5000), b = await read();
         const script = ((b.ScriptDuration - a.ScriptDuration) * 1000) / 5, all = ((b.TaskDuration - a.TaskDuration) * 1000) / 5;
         (much[way] ??= []).push({ script, all, frames: ran.frames / 5, pictures: (await page.evaluate(() => window.qa.pictures) - pictures) / 5, messages: ran.messages });
-        if (way === 'with') { await page.screenshot({ path: path.join(OUT, `scroll-${size.name}.png`) }); const l = await page.evaluate(LOOK); check(l.worst >= 4.5, `scroll/${size.name}: stopped in the middle it reads at 4.5:1 or more`, l); }
+        if (way === 'with') { await page.waitForTimeout(3000); await page.screenshot({ path: path.join(OUT, `scroll-${size.name}.png`) }); const l = await page.evaluate(LOOK); check(l.worst >= 4.5 && l.free > during.free, `scroll/${size.name}: stopped, it is bright again, and words read at 4.5:1 or more`, l); }
         await ctx.close();
       }
       const mid = (way, k) => much[way].map((x) => x[k]).sort((x, y) => x - y)[1], round = (v) => Math.round(v * 100) / 100;
       const more = mid('with', 'script') - mid('without', 'script'), whole = mid('with', 'all') - mid('without', 'all'), frames = mid('with', 'frames');
-      check(mid('with', 'messages') >= 300 && mid('with', 'pictures') > 5, `scroll/${size.name}: ${mid('with', 'messages')} messages, ${round(mid('with', 'pictures'))} pictures a second`, much);
+      check(mid('with', 'messages') >= 300 && mid('with', 'pictures') < 1, `scroll/${size.name}: ${mid('with', 'messages')} messages, ${round(mid('with', 'pictures'))} pictures a second`, much);
       check(more / frames <= 1, `scroll/${size.name}, processor 4x slower: scripts ${round(mid('without', 'script'))} ms a second without the layer, ${round(mid('with', 'script'))} with it: ${round(more / frames)} ms more a frame at ${round(frames)} frames a second (all work of the page: ${round(whole / frames)} ms more a frame)`, much);
     } finally { on.child.kill(); }
   };
