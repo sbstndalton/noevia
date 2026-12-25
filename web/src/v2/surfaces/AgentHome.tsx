@@ -18,9 +18,11 @@ import { buttonVariants } from '../components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { go } from '../shell/routes';
 import { useAgentStop } from '../shell/AgentStop';
+import { plainLines } from '../lib/plain-lines';
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
+import { actionName, engineWords, waitsForEngine } from '../lib/task-model';
 import { useActiveTasks } from '../data/active-tasks';
 import { shortAge } from '../data/workspace';
 import { cancelTask } from '../../shared/code/api';
@@ -77,7 +79,7 @@ export interface AgentHomeProps {
   summary: AgentsSummary | null;
   onTask: (id: string) => void;
   renderDiff: (diff: AgentHomeDiff) => ReactNode;
-  renderCodeApproval: (task: { id: string; projectId: string }, onDone: () => void) => ReactNode;
+  renderCodeApproval: (task: { id: string; projectId: string; updatedAt: number }, onDone: () => void) => ReactNode;
   /** Personas (the Assistants page) is offered to this account. */
   personasAvailable?: boolean;
   /** The n8n workspace is switched on for this account, so Workflows has something behind it. */
@@ -511,9 +513,8 @@ export function AgentHome({
                     <h3 data-agent-row-title="" className="t">{task.title || t('agents.code.untitled')}</h3>
                     <p data-agent-row-meta="" className="m">
                       {liveCodeStatus(task.status)}
-                      {task.approvalAction ? ` · ${task.approvalAction}` : ''}
+                      {task.approvalAction ? ` · ${actionName(task.approvalAction)}` : ''}
                       {` · ${task.projectName}`}
-                      {task.stage ? ` · ${task.stage}` : ''}
                       {` · ${shortAge(task.updatedAt)}`}
                     </p>
                     {expanded && (
@@ -585,7 +586,7 @@ export function AgentHome({
               const meta = queuedWhy
                 ? `${t('agents.state.queued')} · ${queuedWhy}`
                 : feedMatch?.body
-                  ? feedMatch.body
+                  ? plainLines(feedMatch.body).join(' ')
                   : t(STATE_KEY[run.state]);
               return (
                 <li key={run.id} data-agent-row="" className="run-row">
@@ -627,7 +628,7 @@ export function AgentHome({
                   <div data-agent-row-main="">
                     <h3 data-agent-row-title="" className="t">{task.title || t('agents.code.untitled')}</h3>
                     <p data-agent-row-meta="" className="m">
-                      {`${liveCodeStatus(task.status)} · ${task.projectName}${task.stage ? ` · ${task.stage}` : ''}`}
+                      {`${waitsForEngine(task) ? engineWords() : liveCodeStatus(task.status)} · ${task.projectName}`}
                     </p>
                   </div>
                   {isRunning ? (
@@ -668,7 +669,7 @@ export function AgentHome({
                 : t(STATE_KEY[run.state]);
               const detailText = feedMatch?.kind === 'approval' && feedMatch.action
                 ? feedMatch.action
-                : feedMatch?.body || feedMatch?.points?.[0] || '';
+                : plainLines(feedMatch?.body || feedMatch?.points?.[0] || '').join(' ');
               return (
                 <li key={run.id} data-agent-row="" className="run-row">
                   <Lead tone={dotTone ?? ''} />
@@ -709,7 +710,7 @@ export function AgentHome({
             {standaloneEarlierFeed.map((item) => {
               const summaryText = item.kind === 'approval' && item.approval
                 ? `${approvalOutcome(item.approval.state)}${item.action ? ` · ${item.action}` : ''}`
-                : item.body || item.points?.[0] || '';
+                : plainLines(item.body || item.points?.[0] || '').join(' ');
               return (
                 <li key={item.id} data-agent-row="" className="run-row">
                   <Lead tone={item.kind === 'alert' ? 'needs' : ''} />

@@ -16,8 +16,14 @@ let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 
 const base = { id: 'ap', kind: 'edit', command: '', paths: [], reason: '', arguments: null, diff: null };
+const TREE = '/workspaces/trees/b0143b06-2f05-4dd6-85a9-7124faf8a0de';
 const CASES = {
+  paths: { ...base, action: 'edit_file', title: `Edit ${TREE}/src/tally.py`, paths: [`${TREE}/src/tally.py`, `${TREE}/link/hosts`], workspace: TREE, placed: [{ path: `${TREE}/src/tally.py`, inside: true }, { path: `${TREE}/link/hosts`, inside: false }], changesTotal: 2, changes: [{ path: `${TREE}/src/tally.py`, oldText: 'a\n', newText: 'b\n', oldCut: false, newCut: false }, { path: `${TREE}/link/hosts`, oldText: 'c\n', newText: 'd\n', oldCut: false, newCut: false }] },
   edit: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], reason: 'The short names are hard to read.', arguments: { replace_all: true }, diff: { path: 'src/units.ts', oldText: "export const G = 'g';\nexport const ML = 'ml';\n", newText: "export const G = 'gram';\nexport const ML = 'millilitre';\n" } },
+  pi: { ...base, action: 'edit_file', title: 'edit', paths: ['src/units.ts'], changes: [], changesTotal: 0, arguments: { path: 'src/units.ts', edits: [{ oldText: "export const G = 'g';\n", newText: "export const G = 'gram';\n" }, { oldText: "export const ML = 'ml';\n", newText: "export const ML = 'millilitre';\n" }] } },
+  empty: { ...base, action: 'edit_file', title: 'write', paths: ['notes/old.md'], changes: [], changesTotal: 0, arguments: { path: 'notes/old.md', content: '' } },
+  twice: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], diff: { path: 'src/units.ts', oldText: 'one\n', newText: 'two\n' }, changesTotal: 2, changes: [{ path: 'src/units.ts', oldText: 'one\n', newText: 'two\n', oldCut: false, newCut: false }, { path: 'src/units.ts', oldText: 'three\n', newText: 'four\n', oldCut: false, newCut: false }] },
+  hidden: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], diff: { path: 'src/units.ts', oldText: 'one\n', newText: 'two\n' }, changesTotal: 2, changes: [{ path: 'src/units.ts', oldText: 'one\n', newText: 'two\n', oldCut: false, newCut: false }] },
   long: { ...base, action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') },
   missing: { ...base, action: 'edit_file', title: 'Edit two files', paths: ['src/a.ts', 'src/b.ts'], diff: { path: 'src/a.ts', oldText: 'one\n', newText: 'two\n' } },
   finished: { ...base, action: 'review_change', title: 'Accept', kind: 'review', arguments: { branch: 'task/translate', baseSha: 'a1', headSha: 'b2' } },
@@ -42,7 +48,7 @@ const CASES = {
       await p.route(/\/api\/projects\/kitchen\/code\/qa-code$/, (route) => route.fulfill({ json: { id: 'qa-code', status: 'waiting_approval', approval: { ...CASES[now], id: `ap-${now}` } } }));
       await p.route(/\/api\/projects\/kitchen\/code\/qa-code\/approve$/, (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ json: { ok: true } }); });
       const card = p.locator('[data-approval="open"]').last();
-      const allows = card.locator('button').filter({ hasText: /^(Allow|Approve|Accept|Einmal|Für diese|Den Plan|Änderung annehmen)/ });
+      const allows = card.locator('button').filter({ hasText: /^(Allow|Approve|Accept|Einmal|Für diese|Den Plan|Änderung annehmen|It’s all right|Ist in Ordnung)/ });
       const shot = async (name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}-${at}.png`) }); } };
       const open = async (name) => {
         now = name;
@@ -72,6 +78,18 @@ const CASES = {
 
       await open('plan'); await end(); await shot('plan');
       check((await card.locator('[data-plan-field]').count()) === 10 && (await allows.count()) === 1 && await allows.first().isEnabled(), `${at} plan: ten fields, and it can be approved`);
+
+      await open('pi'); await end(); await shot('pi');
+      check((await card.locator('[data-action-change]').count()) === 2 && (await card.locator('[data-line="del"]').count()) === 2 && (await card.locator('[data-line="add"]').count()) === 2 && (await allows.count()) === 2 && !/oldText/.test(await card.innerText()), `${at} pi: an edit that stands only in the call is read as lines, both pieces`);
+      await open('empty'); await end(); await shot('empty');
+      check((await card.locator('[data-action-before]').count()) === 1 && (await card.locator('[data-line]').count()) === 0 && (await allows.count()) === 0 && /can’t be allowed here yet|noch nicht erlauben/.test(await card.innerText()), `${at} empty: a file written empty says so, and why it can only be declined`);
+      await open('paths'); await end(); await shot('paths');
+      const heads = await card.locator('.code-head > span:first-child').allInnerTexts();
+      check(heads[0] === 'src/tally.py' && heads[1] === `${TREE}/link/hosts` && (await card.locator('[data-unplaced]').count()) === 1 && (await card.locator('[data-full-paths]').count()) === 1, `${at} paths: inside the folder by its place in it, one not confirmed whole and marked (${heads})`);
+      await open('twice'); await end(); await shot('twice');
+      check((await card.locator('[data-action-change]').count()) === 2 && (await allows.count()) === 2 && await allows.first().isEnabled(), `${at} twice: both changes to the one file are there`);
+      await open('hidden'); await end(); await shot('hidden');
+      check((await card.locator('[data-action-cut]').count()) === 1 && (await allows.count()) === 0, `${at} hidden: a second change that is not listed is said, and nothing allows`);
 
       await open('missing'); await end(); await shot('missing');
       check((await allows.count()) === 0 && (await card.locator('button').count()) === 2, `${at} missing: only Decline and the way to Code`);

@@ -2181,12 +2181,27 @@ fn settle(v: &mut JValue, user: &str, window: (f64, f64)) {
             if reply && !user.is_empty() {
                 for (k, x) in pairs.iter_mut() {
                     if let ("stats", JValue::Obj(figures)) = (k.as_str(), x) {
-                        figures.retain(|(name, _)| name != "firstTokenSeconds");
+                        figures.retain(|(name, _)| {
+                            !matches!(
+                                name.as_str(),
+                                "firstTokenSeconds" | "mtpRate" | "contextUsed" | "contextSize"
+                            )
+                        });
                     }
                 }
+                // The model's name on a saved reply (noevia#4713; asserted in chat-turn record.rs).
                 pairs.retain(|(k, x)| {
-                    k != "warning" && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
+                    k != "warning"
+                        && !(k == "model" && x.as_str() != Some("Stopped"))
+                        && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
                 });
+            }
+            // A usage event also says how long the turn took (noevia#4713); the recorded Node did not.
+            if pairs
+                .iter()
+                .any(|(k, x)| k == "type" && x.as_str() == Some("usage"))
+            {
+                pairs.retain(|(k, _)| k != "elapsedMs");
             }
             for (k, x) in pairs.iter_mut() {
                 if let JValue::Num(n) = x {
@@ -4117,6 +4132,24 @@ async fn graph_page_with(root: &Path, needle: &str, secs: u64) -> Option<PathBuf
     None
 }
 
+/// Waits (at most `secs`) for a day's page under the graph's `journals/` that lists a chat.
+async fn journal_written(root: &Path, secs: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    while std::time::Instant::now() < deadline {
+        let listed = std::fs::read_dir(root.join("journals")).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                e.path().extension().is_some_and(|x| x == "md")
+                    && std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("[["))
+            })
+        });
+        if listed {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run by the_chat_graph_switch_drives_a_whole_turn, once per switch state"]
 async fn chat_graph_whole_turn_inner() {
@@ -4193,7 +4226,13 @@ async fn chat_graph_whole_turn_inner() {
         .expect("chat page written after the turn");
     let text = std::fs::read_to_string(&page).unwrap();
     assert!(text.contains(GRAPH_CANARY), "{text}");
-    assert!(root.join("journals").is_dir());
+    // The journal is written right after the page, by the same background write: the page being there does not
+    // say yet that it is done.
+    assert!(
+        journal_written(&root, 20).await,
+        "the chat is in no journal under {}",
+        root.display()
+    );
     if v2 {
         // Nothing of this chat in the v1 flat folders; the global scope is not made by a project chat.
         assert!(!brain.join("pages").exists(), "v2 wrote the flat graph");

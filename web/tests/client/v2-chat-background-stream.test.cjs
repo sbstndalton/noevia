@@ -3,6 +3,7 @@
 // so unmounting Chat or switching chats never aborts the reply or drops its save; returning to a live
 // stream re-attaches without refetching history; only Stop and pagehide abort; markChatStreaming stays
 // accurate while streaming in the background. jsdom through Vite SSR (not a real browser).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -69,14 +70,14 @@ function createWorld(initial = {}, opts = {}) {
         freeChatWaiters += 1;
         await freeChatsGate.promise;
       }
-      freeChatsList = body.chats;
+      freeChatsList = mergeSaved(freeChatsList, body.chats);
       freeChatPosts.push(body);
       return { ok: true, skipped: [] };
     }
     if ((m = /^\/api\/projects\/([^/]+)\/chats$/.exec(rel)) && method === 'POST') {
       const pid = decodeURIComponent(m[1]);
       const proj = projectsList.find((p) => p.id === pid);
-      if (proj) proj.chats = body.chats;
+      if (proj) proj.chats = mergeSaved(proj.chats, body.chats);
       projectChatPosts.push({ projectId: pid, chats: body.chats });
       return { ok: true, skipped: [] };
     }
@@ -1041,5 +1042,21 @@ test('#3546: project chat starting with New task placeholder adopts generated ti
     });
     await sRes;
     assert.equal(upserted.at(-1)?.title, 'QA Unlisted Title', 'missing meta on title event must adopt generated title');
+  });
+});
+
+test('#4581: a tab that has sent nothing since it loaded the chat switches a version: a conflict is merged at once, the archive is not asked about', async () => {
+  const question = { role: 'user', content: 'Q2', answers: [{ content: 'first' }, { content: 'second' }], answer: 1 };
+  const stored = [{ role: 'user', content: 'Q1' }, { role: 'assistant', content: 'A1' }, question, { role: 'assistant', content: 'second' }];
+  const world = createWorld({ 'chat-a': { history: stored, revision: 'r1' } });
+  await withDom(server, { hash: '#/chat/chat-a', handler: world.handler }, async (d) => {
+    const h = await setupHarness(d, world);
+    const reads = world.historyGets.length;
+    // Another device wrote on, and the first two messages were archived.
+    world.chats['chat-a'] = { history: [...stored.slice(2), { role: 'user', content: 'Elsewhere' }], revision: 'r2' };
+    await d.act(async () => { h.chat.chooseAnswer(h.chat.messages[2].id, 0); });
+    await d.waitFor(() => world.saves.length === 1, { what: 'the merged save' });
+    assert.deepEqual(world.saves[0].history.map((m) => m.content), ['Q2', 'second', 'Elsewhere', 'Q1', 'A1', 'Q2', 'first']);
+    assert.equal(world.historyGets.length, reads);
   });
 });

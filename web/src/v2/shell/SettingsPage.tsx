@@ -73,7 +73,7 @@ import {
   type SettingsPageName,
 } from '../lib/settings-search';
 import { useSettingsValues } from './settings-values';
-import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
+import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutSavedSection } from './LayoutEditor';
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
 import { AppearancePage } from './AppearancePage';
@@ -206,7 +206,6 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
   return (
     <>
       <LayoutHistoryBar layoutState={layoutState} />
-      <LayoutPreview layout={layout} />
 
       <ScreenLayout />
 
