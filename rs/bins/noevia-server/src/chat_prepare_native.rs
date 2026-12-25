@@ -5966,7 +5966,7 @@ mod project_code_tasks_tests {
         assert_eq!(plain_failure(&cases[2]), cases[2]);
         assert_eq!(plain_failure(&cases[10]), JValue::from(UNKNOWN));
         assert_eq!(plain_failure(&cases[12]), JValue::from(UNKNOWN));
-        assert_eq!(plain_failure(&cases[21]), JValue::from(UNKNOWN));
+        assert_eq!(plain_failure(&cases[23]), JValue::from(UNKNOWN));
 
         // Compare every case against core/server/code-tasks.cjs plainFailure (via view()).
         let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/server");
