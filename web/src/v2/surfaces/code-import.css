@@ -46,7 +46,7 @@
 .ci-home { display: flex; align-items: flex-start; gap: var(--sp-2) }
 .ci-name { display: flex; flex-direction: column; gap: var(--sp-1); color: var(--text-muted) }
 /* On a computer: wide enough that most of it needs no scrolling, and never past the window. */
-[data-slot="popover-content"]:has(.code-import) { width: min(420px, var(--radix-popover-content-available-width, 420px)) }
+[data-slot="popover-content"]:has(.code-import) { width: min(420px, calc(100vw - var(--sp-6))) }
 /* The words scroll, what he does stands under them. The sheet itself scrolls only where not even that fits. */
 [data-slot="popover-content"]:has(.ci-foot) { display: flex; flex-direction: column; overflow: hidden }
 :is(.choice-sheet, .code-import, .ci-text):has(> .code-import .ci-foot, > .ci-text > .ci-foot, > .ci-foot) { min-height: 0; flex: 0 1 auto }
