@@ -269,6 +269,34 @@ test('an installation with a named site reaches it without asking: the network l
   });
 });
 
+test('a finished change that waits for him holds nothing: the next task starts; a question in the middle, a planned task and one at work hold it, unless the server says otherwise', async () => {
+  const review = { id: 'r1', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null, review: { status: 'failed', reviewer: 'planner', reason: 'No answer.' } };
+  const asks = { id: 'a1', action: 'execute_command', title: 'npm test', kind: 'execute', command: 'npm test', paths: [], reason: '', arguments: null, diff: null };
+  const waits = (approval, over = {}) => task({ id: 'w1', status: 'waiting_approval', approval, ...over });
+  for (const [why, tasks, free] of [
+    ['a finished change', [waits(review)], true],
+    ['two of them', [waits(review), waits(review, { id: 'w2' })], true],
+    ['a question in the middle, no word from the server', [waits(asks)], false],
+    ['the same, its program is stopped', [waits(asks, { holds: false })], true],
+    ['a finished change the server still holds', [waits(review, { holds: true })], false],
+    ['a planned task: its card', [waits({ ...review, audit: { overall: 'complete', checks: [], writeUp: null } })], false],
+    ['one at work', [task({ id: 'x' })], false],
+    ['one at work that is said to hold nothing: only a question can', [task({ id: 'x', holds: false })], false],
+    ['a finished change, and one at work behind it', [waits(review), task({ id: 'x' })], false],
+  ]) {
+    const c = codeServer({ tasks });
+    await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
+      await d.setValue(d.q(WHAT), 'The next one');
+      assert.equal(d.button('Start task').disabled, !free, why);
+      const note = d.q('.code-box-busy').textContent;
+      assert.match(note, tasks.some((x) => x.status === 'running') ? /^A task is working\. Open it/ : /^A task waits for your answer\. Open it/, why);
+      if (!free) return;
+      await d.click(d.button('Start task')); await d.settle(100);
+      assert.deepEqual(c.starts.map((s) => s.prompt), ['The next one'], why);
+    });
+  }
+});
+
 test('while a task is at work the next one can be set up, not started', async () => {
   const c = codeServer({ tasks: [task()] });
   await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
@@ -446,6 +474,24 @@ test('a permission question has the three answers, the command stands whole abov
   });
 });
 
+const REFUSED = [[409, 'busy', /Another task of this project is working\. Your question still waits/], [409, 'work_missing', /can’t be taken up again.*you can stop the task/], [409, 'not_whole', /doesn’t show all that it would allow/], [503, undefined, /can’t take your answer right now\. The question still waits/], [409, 'answered', /already answered/], [409, 'ended', /The task has ended/], [409, undefined, /Your answer did not go through/], [409, 'something_new', /Your answer did not go through\. Try again\./]];
+test('an answer the server does not take: each reason in words, the question stays while it waits, and no code or server words are shown', async () => {
+  for (const [status, code, re] of REFUSED) {
+    const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })], fail: { decide: { status, code } } });
+    await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
+      await d.click(d.button('Allow once')); await d.settle(200);
+      const said = d.q('.code-problem').textContent; assert.match(said, re, String(code)); assert.doesNotMatch(d.text(), /Made-up|work_missing|not_whole|something_new/);
+      assert.ok(d.question(), 'it still waits, for the server still has it');
+    });
+  }
+});
+test('a question whose assistant has stopped says that the answer starts it again, and only that one', async () => {
+  for (const asleep of [true, undefined]) {
+    const c = codeServer({ tasks: [task({ status: 'waiting_approval', holds: !asleep, approval: { ...APPROVAL, asleep } })] });
+    await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => assert.equal(d.q('[data-asleep]')?.textContent, asleep && 'The assistant has stopped until you answer. Your answer starts it again.'));
+  }
+});
+
 test('a delete or a push is asked every time: no "Allow for this task", in the answers or in what they do', async () => {
   const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'delete', title: 'Remove notes.md', command: '', arguments: null, paths: ['notes.md'] } })] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
@@ -466,8 +512,32 @@ test('every file it touches is listed, not the first five; "What each answer doe
     assert.ok(scope && !scope.open, 'folded until he asks');
     assert.equal(scope.querySelector('summary').textContent, 'What each answer does');
     assert.match(scope.textContent, /Later actions of the same kind in this task run without asking, until the task ends\./);
-    assert.match(scope.textContent, /If nobody answers in time, the action is not run\./);
+    assert.match(scope.textContent, /As long as nobody answers, the action is not run\./);
     assert.doesNotMatch(d.text(), /expire|until \d/i, 'no expiry is invented');
+  });
+});
+
+test('when a task was updated is a whole phrase, "59 min ago", in his language too; the first minute has its own words', async () => {
+  const at = async (ms, says) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'completed', updatedAt: Date.now() - ms })] }).routes }, async (d) => assert.match(d.q('[data-code-details]').textContent, says, String(ms)));
+  await at(5000, /updated just now/);
+  await at(59 * 60000, /updated 59 min ago/);
+  await at(3 * 3600000, /updated 3 hrs? ago/);
+  const { formatAgo } = await server.ssrLoadModule('/src/v2/i18n/format.ts');
+  const now = Date.UTC(2026, 11, 24, 20);
+  assert.equal(formatAgo(now - 59 * 60000, now, 'de-DE').replace(/\s/g, ' '), 'vor 59 Min.');
+  assert.equal(formatAgo(now - 3 * 86400000, now, 'fr-FR').replace(/\s/g, ' '), 'il y a 3 j');
+  assert.doesNotMatch(formatAgo(now - 30 * 86400000, now, 'en-GB'), /ago/, 'after a week the day itself');
+});
+
+test('stopping a task that asks says what happens to its question, not that work is cut off', async () => {
+  const asks = task({ status: 'waiting_approval', approval: { id: 'a1', action: 'execute_command', title: 'npm test', kind: 'execute', command: 'npm test', paths: [], reason: '', arguments: null, diff: null } });
+  const c = codeServer({ tasks: [asks] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
+    await d.click(d.button('Stop this task…'));
+    assert.match(d.q('[role="alertdialog"]').textContent, /The task ends, and its question is declined\. What it already did stays on its own copy\./);
+    assert.doesNotMatch(d.q('[role="alertdialog"]').textContent, /The assistant stops now|running/);
+    await d.click(d.dialogButton('Keep it waiting')); await d.settle(60);
+    assert.equal(c.cancels, 0);
   });
 });
 
