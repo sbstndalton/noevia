@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { prefersReducedMotion } from '../lib/motion';
 import { readPref, writePref } from '../lib/persist';
-import { isDiaryAnswer, lineStep, stepsSeconds, type LiveStep } from '../lib/live-steps';
+import { diarySum, isDiaryAnswer, lineStep, stepsSeconds, type DiaryWord, type LiveStep } from '../lib/live-steps';
 import type { ToolCallView } from '../../shared/types';
 import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
@@ -23,8 +23,17 @@ const SAID_MS = 5000;
 const ROWS_MAX = 7;
 const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
+const DIARY_WORD = {
+  reading: 'chat.steps.kind.diary', writing: 'chat.steps.diary.writing', using: 'chat.steps.diary.using', asking: 'chat.steps.kind.asking',
+  read: 'chat.steps.diaryRead', wrote: 'chat.steps.diary.wrote', used: 'chat.steps.diary.used', declined: 'chat.steps.diary.declined', unfinished: 'chat.steps.diary.unfinished',
+} as const satisfies Record<DiaryWord, string>;
+
 export const stepWord = (t: Translate, s: LiveStep): string => (s.kind === 'other' ? s.title ?? t('chat.steps.kind.tool')
-  : s.kind === 'diary' && s.state !== 'open' ? t('chat.steps.diaryRead') : t(`chat.steps.kind.${s.kind}`));
+  : s.kind === 'diary' ? t(DIARY_WORD[s.diary ?? 'used']) : t(`chat.steps.kind.${s.kind}`));
+
+/** How it ended, when it did not do what its name says. A Diary step has that in its own words. */
+const stepEnd = (t: Translate, s: LiveStep, parts: CallParts): string => (!s.ended || s.kind === 'diary' ? ''
+  : s.ended === 'failed' ? t('chat.steps.failed') : s.call && s.call.status !== 'running' && s.call.status !== 'pending' ? parts.status(s.call) : t(s.ended === 'declined' ? 'chat.tool.denied' : 'chat.steps.unfinished'));
 
 const duration = (t: Translate, seconds: number): string => (seconds < 60 ? t('chat.steps.seconds', { s: seconds })
   : t('chat.steps.minutes', { m: Math.floor(seconds / 60), s: seconds % 60 }));
@@ -62,7 +71,7 @@ function StepRow({ step, detail, now, parts, thought, startOpen }: { step: LiveS
   const { call } = step;
   const inside = call ? () => parts.body(call) : step.thought ? () => thought(step.thought!) : null;
   const seconds = step.state === 'open' ? null : stepsSeconds([step]);
-  const end = step.state === 'failed' ? t('chat.steps.failed') : step.state === 'stopped' && call ? parts.status(call) : seconds === null ? '' : duration(t, seconds);
+  const end = stepEnd(t, step, parts) || (seconds === null ? '' : duration(t, seconds));
   const row = <>
     <Words word={stepWord(t, step)} detail={detail} strong={now} />
     {end && <span className="shrink-0 pr-8 text-xs text-fg-subtle tabular-nums">{end}</span>}
@@ -100,7 +109,8 @@ export function LiveSteps({ steps, live, running, last, alone, parts, thought, n
   const now = running ? steps.find((s) => s.id === shownId) ?? newest : null;
   const detail = useHeld(now?.detail ?? null, now?.id ?? '', DETAIL_MS);
   const word = now ? stepWord(t, now) : '';
-  const said = useHeld(live && now ? word : null, '', SAID_MS);
+  const end = now ? stepEnd(t, now, parts) : '';
+  const said = useHeld(live && now ? [word, end].filter(Boolean).join(', ') : null, '', SAID_MS);
 
   const folded = all || steps.length <= ROWS_MAX ? 0 : steps.length - ROWS_MAX + 1;
   const rows = steps.slice(folded);
@@ -141,7 +151,7 @@ export function LiveSteps({ steps, live, running, last, alone, parts, thought, n
 
   const seconds = stepsSeconds(steps);
   const count = t.plural('chat.steps.count', steps.length);
-  const sum = `${isDiaryAnswer(steps) ? t('chat.steps.diaryRead') : seconds === null ? count : t('chat.steps.withTime', { steps: count, time: duration(t, seconds) })}${note ? ` · ${note}` : ''}`;
+  const sum = `${isDiaryAnswer(steps) ? t(DIARY_WORD[diarySum(steps)]) : seconds === null ? count : t('chat.steps.withTime', { steps: count, time: duration(t, seconds) })}${note ? ` · ${note}` : ''}`;
   return (
     <div data-live-steps={now ? 'running' : 'over'} data-open={open} className="nv-steps min-w-0" style={{ '--at': at } as CSSProperties}>
       <div ref={box} className="nv-steps-window">
@@ -158,7 +168,7 @@ export function LiveSteps({ steps, live, running, last, alone, parts, thought, n
         </ol>
       </div>
       {/* The whole folded row is one button; opened beside running steps, only its arrow is, so that the first step can be opened too. */}
-      <button type="button" data-steps-toggle="" data-tap="own" aria-expanded={open} aria-controls={`${id}-list`} aria-label={now ? `${word}${detail ? `: ${detail}` : ''}` : sum} onClick={toggle}
+      <button type="button" data-steps-toggle="" data-tap="own" aria-expanded={open} aria-controls={`${id}-list`} aria-label={now ? `${word}${detail ? `: ${detail}` : ''}${end ? `, ${end}` : ''}` : sum} onClick={toggle}
         className={cn('absolute right-0 flex h-11 items-center justify-end rounded-sm text-fg-subtle hover:text-fg focus-visible:ring-2 focus-visible:ring-brand', open ? '-top-4 pt-4' : '-top-2', open && now ? 'w-11' : 'left-0')}>
         <ChevronDown aria-hidden className={cn('size-4 shrink-0 transition-transform duration-md ease-standard motion-reduce:transition-none', open && 'rotate-180')} strokeWidth={1.75} />
       </button>

@@ -12,6 +12,12 @@ export const STEP_KINDS = [
 ] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
 
+/** 'unfinished': stopped, or never run. */
+export type StepEnd = 'failed' | 'declined' | 'unfinished';
+/** Now: 'reading', 'writing', 'using' (which of the two is not known), 'asking' (it waits for a yes). After: 'read' and 'wrote' only when the call
+ *  says so, 'used' when nothing is known, else how it ended. */
+export type DiaryWord = 'reading' | 'writing' | 'using' | 'asking' | 'read' | 'wrote' | 'used' | 'declined' | 'unfinished';
+
 export interface LiveStep {
   id: string;
   /** 'other': a kind this page does not know yet; it is shown by its `title`. */
@@ -20,6 +26,10 @@ export interface LiveStep {
   /** One line of plain foreign text, or null. Never set on a Diary step. */
   detail: string | null;
   state: 'open' | 'done' | 'failed' | 'stopped';
+  /** How a step ended that did not do what its name says. Only a code: it stays when the words of a Diary answer go. */
+  ended?: StepEnd;
+  /** What a Diary step may be called, from its call's own state. Never a word from the Diary. */
+  diary?: DiaryWord;
   since: number | null;
   until: number | null;
   /** The reply's tool call this step is, for its row in the opened list. */
@@ -90,6 +100,28 @@ const plainName = (name: string) => name.normalize('NFKC').replace(/[\p{Cf}\p{Cc
 
 /** Wider than the server's own rule on purpose: any name with diary or journal in it. */
 export const isDiaryTool = (name: string): boolean => /diary|journal/.test(plainName(name));
+
+const DIARY_WRITES = /(?:^|_)(?:write|append|add|create|edit|update|save|delete|remove|replace|move)(?:_|$)/;
+const DIARY_READS = /(?:^|_)(?:read|search|list|find|get|look|open)(?:_|$)/;
+
+/** What a call to the Diary did. A write counts as one only once the server said it was applied; a name that tells neither is just "used". */
+export function diaryWord(call: Pick<ToolCallView, 'name' | 'status' | 'applied'>, live: boolean, end: StepEnd | undefined): DiaryWord {
+  const n = plainName(call.name).replace(/-/g, '_');
+  const does = DIARY_WRITES.test(n) ? 'write' : DIARY_READS.test(n) ? 'read' : null;
+  if (live && call.status === 'pending') return 'asking';
+  if (live && call.status === 'running') return does === 'write' ? 'writing' : does === 'read' ? 'reading' : 'using';
+  if (end) return end === 'declined' ? 'declined' : 'unfinished';
+  if (call.status !== 'done') return 'used';
+  return does === 'read' ? 'read' : does === 'write' && call.applied ? 'wrote' : 'used';
+}
+
+/** One word for a whole answer: what all its Diary steps have in common; else that it was used, if any of them did something. */
+export function diarySum(steps: readonly LiveStep[]): DiaryWord {
+  const words = new Set(steps.flatMap((s) => (s.kind === 'diary' ? [s.diary ?? 'used'] : [])));
+  const [only] = words;
+  if (words.size === 1) return only!;
+  return [...words].some((w) => w !== 'declined' && w !== 'unfinished' && w !== 'asking') ? 'used' : 'unfinished';
+}
 
 /** "mcp__github__search_issues" -> "search_issues": what is left for a person to read. */
 export const bareToolName = (name: string): string => name.split('__').filter(Boolean).pop() ?? name;
@@ -164,7 +196,7 @@ export type Thoughts = 'all' | 'word' | 'none';
 
 /** The last word on what a list of steps may show. */
 export function hideForDiary(steps: LiveStep[], thoughts: Thoughts = 'all'): LiveStep[] {
-  if (steps.some((s) => s.kind === 'diary')) return steps.map((s) => ({ id: s.id, kind: s.kind === 'other' ? 'tool' : s.kind, detail: null, state: s.state === 'open' ? 'open' : 'done', since: null, until: null }));
+  if (steps.some((s) => s.kind === 'diary')) return steps.map((s) => ({ id: s.id, kind: s.kind === 'other' ? 'tool' : s.kind, detail: null, state: s.state === 'open' ? 'open' : 'done', ...(s.ended ? { ended: s.ended } : {}), ...(s.kind === 'diary' ? { diary: s.diary ?? 'used' } : {}), since: null, until: null }));
   if (thoughts === 'all') return steps;
   return steps.map((s) => {
     if (s.kind !== 'thinking') return s;
@@ -224,23 +256,40 @@ export function createStepLog(now: () => number = Date.now) {
 /** Once a reply is over, so is each of its steps. */
 export const endSteps = (marks: StepMark[] | undefined, now = Date.now()): StepMark[] | undefined => marks?.map((m) => (m.until === undefined ? { ...m, until: now } : m));
 
+/** How a call ended that did not do what it is named after. Nobody declined a card that ran out of time. */
+function callEnd(call: ToolCallView, live: boolean, ranOut: boolean): StepEnd | undefined {
+  switch (call.status) {
+    case 'denied': return ranOut ? 'unfinished' : 'declined';
+    case 'error': return 'failed';
+    case 'stopped': return 'unfinished';
+    case 'running': case 'pending': return live ? undefined : 'unfinished';
+    default: return undefined;
+  }
+}
+
 type Reply = { reasoning?: string; reasoningMs?: number; toolCalls?: ToolCallView[]; steps?: StepMark[] };
 
-function callStep(id: string, call: ToolCallView, live: boolean, label: (name: string) => string, mark?: StepMark): LiveStep {
+function callStep(id: string, call: ToolCallView, { live, ranOut = false, label }: StepOpts, mark?: StepMark): LiveStep {
   const diary = isDiaryTool(call.name);
   const waiting = call.status === 'pending';
   const kind = diary ? 'diary' : waiting ? 'asking' : toolKind(call.name);
   const running = call.status === 'running' || waiting;
+  const ended = callEnd(call, live, ranOut);
   return {
     id, kind, call,
+    ...(ended ? { ended } : {}),
+    ...(diary ? { diary: diaryWord(call, live, ended) } : {}),
     detail: kind === 'asking' ? null : toolDetail(kind, call, label),
     state: running ? (live ? 'open' : 'stopped') : call.status === 'error' ? 'failed' : call.status === 'stopped' || call.status === 'denied' ? 'stopped' : 'done',
     since: mark?.since ?? null, until: mark?.until ?? null,
   };
 }
 
+/** `ranOut`: nobody answered this reply's cards in time. */
+interface StepOpts { live: boolean; ranOut?: boolean; thoughts?: Thoughts; label: (name: string) => string }
+
 /** A reply's steps in order. A saved reply has no times and holds its thinking in one piece, so that is one step there, before its tools. */
-export function replySteps(m: Reply, opts: { live: boolean; thoughts?: Thoughts; label: (name: string) => string }): LiveStep[] {
+export function replySteps(m: Reply, opts: StepOpts): LiveStep[] {
   const calls = m.toolCalls ?? [];
   const reasoning = m.reasoning ?? '';
   const marks = m.steps ?? [];
@@ -257,17 +306,17 @@ export function replySteps(m: Reply, opts: { live: boolean; thoughts?: Thoughts;
       if (text.trim()) steps.push(thought(x.id, text, open, x.since, x.until ?? null));
     } else if (x.type === 'tool') {
       const call = x.call === undefined ? undefined : calls[x.call];
-      if (call) { seen.add(x.call!); steps.push(callStep(x.id, call, opts.live, opts.label, x)); }
+      if (call) { seen.add(x.call!); steps.push(callStep(x.id, call, opts, x)); }
     } else steps.push({ id: x.id, kind: x.type, detail: null, state: open ? 'open' : 'done', since: x.since, until: x.until ?? null });
   }
-  calls.forEach((call, i) => { if (!seen.has(i)) steps.push(callStep(`call-${i}`, call, opts.live, opts.label)); });
+  calls.forEach((call, i) => { if (!seen.has(i)) steps.push(callStep(`call-${i}`, call, opts)); });
   return hideForDiary(steps, opts.thoughts);
 }
 
 /** The step the one line shows: the newest open one, else the last, until the next begins. A question to the person goes first. */
 export function lineStep(steps: readonly LiveStep[]): LiveStep | null {
   const open = steps.filter((s) => s.state === 'open');
-  return open.find((s) => s.kind === 'asking') ?? open[open.length - 1] ?? steps[steps.length - 1] ?? null;
+  return open.find((s) => s.kind === 'asking' || s.diary === 'asking') ?? open[open.length - 1] ?? steps[steps.length - 1] ?? null;
 }
 
 /** Whole seconds from the first step's start to the last one's end; null when any of it is not known, or when
@@ -299,7 +348,10 @@ export function readStep(raw: unknown): (LiveStep & { state: 'open' | 'done' | '
   const detail = kind === 'diary' ? null
     : kind === 'tool' ? oneLine(typeof o.detail === 'string' ? bareToolName(o.detail).replace(/_/g, ' ') : null)
     : oneLine(o.detail, kind === 'thinking' ? THOUGHT_MAX : DETAIL_MAX);
-  return { id: o.step, kind, ...(kind === 'other' ? { title } : {}), detail, state, since: typeof o.since === 'number' && Number.isFinite(o.since) && o.since > 0 ? o.since : null, until: null };
+  return { id: o.step, kind, ...(kind === 'other' ? { title } : {}), detail, state, ...(state === 'failed' ? { ended: 'failed' as const } : {}),
+    // Her event does not say whether she read or wrote.
+    ...(kind === 'diary' ? { diary: state === 'open' ? 'using' as const : state === 'failed' ? 'unfinished' as const : 'used' as const } : {}),
+    since: typeof o.since === 'number' && Number.isFinite(o.since) && o.since > 0 ? o.since : null, until: null };
 }
 
 /** The same `step` replaces the one before; a new one goes to the end. */
@@ -316,4 +368,4 @@ export function applyStep(steps: LiveStep[], raw: unknown, opts: { thoughts?: Th
 }
 
 /** When the answer ends, every open step is over, also without its own end. */
-export const endNovieSteps = (steps: LiveStep[], now = Date.now()): LiveStep[] => steps.map((s) => (s.state === 'open' ? { ...s, state: 'done', until: now } : s));
+export const endNovieSteps = (steps: LiveStep[], now = Date.now()): LiveStep[] => steps.map((s) => (s.state === 'open' ? { ...s, state: 'done', until: now, ...(s.kind === 'diary' ? { diary: 'used' as const } : {}) } : s));
