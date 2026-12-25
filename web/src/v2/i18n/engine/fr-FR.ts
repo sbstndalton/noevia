@@ -979,6 +979,8 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "ai.cli.old.choose": "Choisir un modèle",
   "ai.cli.old.noNames": "La nouvelle connexion ne nomme pas encore ses modèles. En attendant, ces projets utilisent le modèle standard de ChatGPT.",
   "ai.cli.old.moveLoses": "Dans ces projets, ChatGPT ne verra alors que le message que vous écrivez à ce moment-là, pas ce qui a été dit avant, ni les fichiers et instructions du projet. L'ancienne connexion envoie toute la conversation.",
+  "ai.cli.old.moveLosesBefore": "Dans ces projets, ChatGPT ne verra alors ni ce qui a été dit avant, ni les fichiers et instructions du projet. L'ancienne connexion envoie toute la conversation.",
+  "ai.cli.old.moveThen": "Après le changement, il pourra voir les questions précédentes auxquelles vos comptes ont répondu dans la même discussion.",
   "ai.cli.old.move.one": "Passer {count} projet à la nouvelle connexion",
   "ai.cli.old.move.other": "Passer {count} projets à la nouvelle connexion",
   "ai.cli.old.newFirst": "Connectez-vous d'abord ci-dessus, ils pourront ensuite changer.",

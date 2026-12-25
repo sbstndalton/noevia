@@ -8,7 +8,6 @@ import {
   CornerDownRight,
   FileText,
   Hash,
-  History,
   ListChecks,
   Paperclip,
   Pause,
@@ -20,7 +19,6 @@ import {
   ShieldCheck,
   TriangleAlert,
   Users,
-  Workflow,
   Wrench,
   X,
 } from 'lucide-react';
@@ -42,6 +40,7 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
+import { askAtStart, metByHim } from '../lib/ask-at-start';
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { useAgentStop } from '../shell/AgentStop';
@@ -98,8 +97,6 @@ export interface EverythingFeedProps {
   onTask: (id: string) => void;
   renderDiff: (diff: AgentHomeDiff) => ReactNode;
   personasAvailable?: boolean;
-  workflowsAvailable?: boolean;
-  missionsAvailable?: boolean;
   /** When set, strictly scopes this feed, session turns, and composer to the isolated `#channel`. */
   activeChannel?: AgentChannel | null;
   /** Known user channels so `Everything` can render clickable inline `#channel` links. */
@@ -209,7 +206,7 @@ function FeedApprovalCard({
 
   const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
-    <ApprovalCard as="article" data-feed-card="approval" data-feed-id={item.id} open={state === 'open'}
+    <ApprovalCard as="article" data-feed-card="approval" data-feed-id={item.id} asks={item.approval?.id ?? item.id} open={state === 'open'}
       title={<h3>{showDirectionControls(item.title)}</h3>}
       actions={<>
         {state === 'open' ? (
@@ -468,8 +465,6 @@ export function EverythingFeed({
   onTask,
   renderDiff,
   personasAvailable = false,
-  workflowsAvailable = false,
-  missionsAvailable = false,
   activeChannel = null,
   channels = [],
 }: EverythingFeedProps) {
@@ -479,6 +474,8 @@ export function EverythingFeed({
   const liveCode = useActiveTasks();
   const fileInput = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const heightRef = useRef(0);
+  const metRef = useRef(new Set<string>());
   const prevLenRef = useRef(0);
   const effortName = useId();
   const scopeKey = activeChannel ? `channel:${activeChannel.id}` : '__everything__';
@@ -627,8 +624,11 @@ export function EverythingFeed({
   useEffect(() => {
     const el = scrollRef.current;
     if (el && timeline.length > prevLenRef.current) {
-      el.scrollTop = el.scrollHeight;
+      // While a question waits, something new doesn't take him away from where he reads; what he sent himself does.
+      const reads = prevLenRef.current > 0 && timeline[timeline.length - 1]?.kind !== 'user' && !!el.querySelector('[data-asks]') && heightRef.current - el.scrollTop - el.clientHeight > 80;
+      if (!reads && !askAtStart(el, metRef.current)) el.scrollTop = el.scrollHeight;
     }
+    heightRef.current = el?.scrollHeight ?? 0;
     prevLenRef.current = timeline.length;
   }, [timeline.length, scopeKey]);
   const tasksSummary = useMemo(
@@ -799,7 +799,7 @@ export function EverythingFeed({
         </div>
       )}
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-6">
+      <div ref={scrollRef} onScroll={(e) => metByHim(e.currentTarget, metRef.current)} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-6">
         <div className="mx-auto flex w-full max-w-chat flex-col gap-5">
           {errorText && (
             <div data-agent-banner="" data-tone="error" role="alert" className="flex items-center gap-2.5 rounded-xl bg-danger/10 px-4 py-3 text-sm text-danger">
@@ -913,11 +913,6 @@ export function EverythingFeed({
                   <NoeviaMark data-agent-mark="" className="size-6 text-fg" />
                   <h1 className="sr-only">{t('agents.title')}</h1>
                   <BriefingScheduleLine />
-                  {missionsAvailable && (
-                    <Button type="button" size="sm" variant="ghost" data-missions-link="" onClick={() => go('agents', 'missions')}>
-                      <History className="size-3.5" aria-hidden /> {t('agents.missions.title')}
-                    </Button>
-                  )}
                 </header>
               )}
 
@@ -1244,28 +1239,6 @@ export function EverythingFeed({
                     >
                       <Users className="size-4 text-fg-muted" aria-hidden />
                       <span>{surfaceLabel(t, 'assistants')}</span>
-                    </button>
-                  )}
-                  {missionsAvailable && (
-                    <button
-                      type="button"
-                      data-agent-card="missions"
-                      onClick={() => { setPlusOpen(false); go('agents', 'missions'); }}
-                      className="flex min-h-8 phone:min-h-touch items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-fg hover:bg-hover"
-                    >
-                      <History className="size-4 text-fg-muted" aria-hidden />
-                      <span>{t('agents.missions.title')}</span>
-                    </button>
-                  )}
-                  {workflowsAvailable && (
-                    <button
-                      type="button"
-                      data-agent-card="workflows"
-                      onClick={() => { setPlusOpen(false); go('agents', 'workflows'); }}
-                      className="flex min-h-8 phone:min-h-touch items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-fg hover:bg-hover"
-                    >
-                      <Workflow className="size-4 text-fg-muted" aria-hidden />
-                      <span>{t('agents.workflows.title')}</span>
                     </button>
                   )}
                   <button

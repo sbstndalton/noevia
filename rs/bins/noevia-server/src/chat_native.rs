@@ -1125,7 +1125,11 @@ async fn drive_prepared(
         data_dir,
         tx,
         queued,
-        saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
+        sent_at: p.client_sent_at,
+        saving: Mutex::new(Saving::new(TurnRecord::since(
+            p.started_at as i64,
+            crate::identity::now_ms,
+        ))),
         partial: PartialGate::default(),
         journal: OnceLock::new(),
         lease: Mutex::new(None),
@@ -1662,6 +1666,8 @@ pub(crate) struct FrontHost {
     data_dir: PathBuf,
     tx: mpsc::UnboundedSender<Bytes>,
     queued: Arc<Queued>,
+    /// When the turn's message was sent, as the page said (`clientSentAt`): a kept reply goes behind that one of two with the same text.
+    sent_at: Option<f64>,
     saving: Mutex<Saving>,
     /// Closed by the turn's end: a partial tick that comes later writes nothing (review F1).
     partial: PartialGate,
@@ -2066,6 +2072,17 @@ impl FrontHost {
         eprintln!("[inference-gate] {{\"event\":\"lease-renew\"}}");
         matches!(Host::lease(self, &model).await, Ok(Some(_)))
             && self.lease_token.lock().is_ok_and(|t| t.is_some())
+    }
+
+    /// A `usage` event with how long the turn has taken (`elapsedMs`), so the page and the saved reply show one time
+    /// (noevia#4713). Any other event as it is.
+    fn with_time(&self, mut event: JValue) -> JValue {
+        if event.get("type").as_str() == Some("usage") {
+            if let (JValue::Obj(fields), Ok(mut s)) = (&mut event, self.saving.lock()) {
+                fields.push(("elapsedMs".to_owned(), s.record.elapsed_ms().into()));
+            }
+        }
+        event
     }
 
     /// `left`: the client went away. A kept detached turn's error is not a failed reply either (its reply so far is
@@ -2484,8 +2501,10 @@ impl Host for FrontHost {
     type Body = EngineBody;
 
     fn emit(&self, event: &JValue) {
-        let enriched =
-            enrich_usage_with_context_size(event, self.context_size.load(Ordering::Relaxed));
+        let enriched = self.with_time(enrich_usage_with_context_size(
+            event,
+            self.context_size.load(Ordering::Relaxed),
+        ));
         let event = &enriched;
         let left = self.left();
         // chat.cjs `send` journals every event, the client gone or not.
@@ -4010,12 +4029,13 @@ impl FrontHost {
 impl Keep for FrontHost {
     fn append_if_last(&self, chat: &str, message: &str, entry: &JValue) -> Result<String, String> {
         use crate::chat_detach::Save;
-        use server_projects::transcript::{append_if_last_as, Appended};
-        let appended = append_if_last_as(
+        use server_projects::transcript::{append_if_last_sent, Appended};
+        let appended = append_if_last_sent(
             &self.data_dir,
             &self.user,
             chat,
             message,
+            self.sent_at,
             entry,
             server_projects::journal::Origin::Turn,
         );
@@ -4910,6 +4930,7 @@ mod tests {
             data_dir: d.path().to_path_buf(),
             tx,
             queued: Arc::new(Queued::default()),
+            sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
             journal: OnceLock::new(),
@@ -5212,6 +5233,49 @@ mod tests {
         (url, paths, bodies)
     }
 
+    /// noevia#4713: the page is told how long the turn took, and the saved reply holds the same time and name.
+    #[tokio::test]
+    async fn a_usage_event_says_the_time_that_is_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths) = core_bridge().await;
+        let (host, mut rx) = tool_host(d.path(), &core, None, false);
+        let began = crate::identity::now_ms() - 7_000;
+        host.saving.lock().unwrap().record = TurnRecord::since(began, crate::identity::now_ms);
+        for e in [
+            r#"{"type":"meta","model":"qa-model","route":"fast"}"#,
+            r#"{"type":"delta","text":"Done."}"#,
+            r#"{"type":"usage","completionTokens":3,"drafted":10,"accepted":9}"#,
+        ] {
+            host.emit(&wtf16::parse(e).unwrap());
+        }
+        let mut told = None;
+        while let Ok(line) = rx.try_recv() {
+            let line = format!("{line:?}");
+            if let Some(rest) = line.split("elapsedMs").nth(1) {
+                let digits: String = rest
+                    .chars()
+                    .skip_while(|c| !c.is_ascii_digit())
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                told = digits.parse::<f64>().ok();
+            }
+        }
+        let entry = host
+            .saving
+            .lock()
+            .unwrap()
+            .record
+            .assistant_entry()
+            .unwrap();
+        assert!(
+            told.is_some_and(|ms| (7_000.0..60_000.0).contains(&ms)),
+            "{told:?}"
+        );
+        assert_eq!(entry.get("stats").get("elapsedMs").as_num(), told);
+        assert_eq!(entry.get("stats").get("mtpRate").as_num(), Some(0.9));
+        assert_eq!(entry.get("model").as_str(), Some("Auto (fast) · qa-model"));
+    }
+
     const TOOL_USER: &str = "00000000-0000-4000-8000-0000000009a7";
 
     /// noevia-rs#937: a front host for `TOOL_USER` (an active account with one QA project file) whose core bridge
@@ -5384,6 +5448,32 @@ mod tests {
         }
     }
 
+    /// Two devices sent "ok" at once: the front hands the send time on, so a kept reply does not go behind the other device's message.
+    #[tokio::test]
+    async fn a_kept_reply_waits_for_its_own_message_of_two_with_the_same_text() {
+        use server_projects::transcript::{read, write, Base};
+        let d = tempfile::tempdir().unwrap();
+        let (mut host, _rx) = tool_host(d.path(), "http://127.0.0.1:9", None, false);
+        let saved = wtf16::parse(r#"[{"role":"user","content":"ok","at":1000}]"#).unwrap();
+        let JValue::Arr(saved) = saved else {
+            unreachable!()
+        };
+        write(d.path(), TOOL_USER, "qa-two", &saved, &Base::Absent, None).unwrap();
+        let reply = wtf16::parse(r#"{"role":"assistant","content":"QA reply"}"#).unwrap();
+        host.sent_at = Some(2000.0);
+        assert_eq!(
+            host.append_if_last("qa-two", "ok", &reply),
+            Ok("not-last".into())
+        );
+        host.sent_at = Some(1000.0);
+        assert_eq!(
+            host.append_if_last("qa-two", "ok", &reply),
+            Ok("saved".into())
+        );
+        let now = read(d.path(), TOOL_USER, "qa-two").unwrap();
+        assert!(js::stringify(&now.history).contains("QA reply"));
+    }
+
     fn tool_host(
         d: &Path,
         core: &str,
@@ -5427,6 +5517,7 @@ mod tests {
             data_dir: d.to_path_buf(),
             tx,
             queued: Arc::new(Queued::default()),
+            sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
             journal: OnceLock::new(),
@@ -5960,6 +6051,7 @@ mod tests {
                 data_dir: d.path().to_path_buf(),
                 tx,
                 queued: Arc::new(Queued::default()),
+                sent_at: None,
                 saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
                 partial: PartialGate::default(),
                 journal: OnceLock::new(),
@@ -6420,6 +6512,7 @@ mod tests {
             data_dir: d.path().to_path_buf(),
             tx,
             queued: Arc::new(Queued::default()),
+            sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
             partial: PartialGate::default(),
             journal: OnceLock::new(),
@@ -6598,6 +6691,7 @@ mod tests {
                 data_dir: d.path().to_path_buf(),
                 tx,
                 queued: Arc::new(Queued::default()),
+                sent_at: None,
                 saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
                 partial: PartialGate::default(),
                 journal: OnceLock::new(),
@@ -6872,6 +6966,7 @@ mod engine_metrics_captured_fixture_tests {
             data_dir: d.path().to_path_buf(),
             tx,
             queued: Arc::new(Queued::default()),
+            sent_at: None,
             saving: Mutex::new(Saving::new(TurnRecord::at(0))),
             partial: PartialGate::default(),
             journal: OnceLock::new(),
@@ -7203,6 +7298,7 @@ mod engine_metrics_captured_fixture_tests {
         let user_msg = js::obj([
             ("role", js::s("user")),
             ("content", js::s("QA stall prompt")),
+            ("at", js::n(1000.0)),
         ]);
         let seeded = server_projects::transcript::write_as(
             d.path(),
@@ -7230,7 +7326,7 @@ mod engine_metrics_captured_fixture_tests {
 "writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
 "chat":{{"id":"{chat_id}","grantScope":"chat","grantHolder":null,"recentWrites":[],
 "title":{{"chatId":"{chat_id}","listId":null,"firstMessage":"QA stall prompt","firstReply":true,"enabled":true}}}},
-"turn":{{"message":"QA stall prompt","streamIdleMs":0,"record":true}}}}"#
+"turn":{{"message":"QA stall prompt","streamIdleMs":0,"record":true,"clientSentAt":1000}}}}"#
         );
         let frame = wtf16::parse(&raw).unwrap();
         let prepared = Prepared::read(&frame).unwrap();

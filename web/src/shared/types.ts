@@ -43,6 +43,8 @@ export interface Message {
   role: Role;
   /** #3867: when the message was sent (ms since the epoch, the client's clock); the model's replay states it as a compact stamp. */
   at?: number;
+  /** User turns: the mark of this message, by which two copies of a chat know it (transcript-merge.ts). Regenerate and Retry keep it, an edit makes a new one. */
+  mid?: string;
   senderLabel?: string;
   routingDecision?: RoutingDecision;
   /** #3505: the roles that answered with another model on this reply; kept also when the turn has no routing decision. */
@@ -58,8 +60,8 @@ export interface Message {
   /** #1551: on the reply of the current turn: the context meter the server measured for it, and how many
    *  characters of its prose that measurement already counted. Kept in this session; never saved. */
   contextMeter?: { meter: ContextMeter; replyBytes: number };
-  /** C16: what the stream reported about speed beyond the token counts (seconds to the first word, how many of the model's speed-up guesses were right). This session only, except the
-   *  first word's time, which is saved as `stats.firstTokenSeconds` (noevia#4498). */
+  /** C16: what the stream reported about speed beyond the token counts (seconds to the first word, how many of the model's speed-up guesses were right). Saved
+   *  with the reply as figures of its `stats` (noevia#4498, #4713). */
   replyExtras?: { firstTokenSeconds: number | null; mtpRate: number | null; contextUsed?: number | null; contextSize?: number | null };
   content: string;
   /** Generative UI (render_ui), assistant turns: the card the reply carries. Its spec is untrusted and checked again before it is drawn. */
@@ -118,8 +120,8 @@ export interface Message {
   coworkRepository?: string;
   /** The project passages placed in this reply's prompt (#552), in prompt order. */
   sources?: SourceRef[];
-  /** On a user turn: the files attached with this message, by name (#1514). Shown as chips; this client's
-   *  session only, since the server's transcript does not carry them. */
+  /** On a user turn: the files attached with this message, by name (#1514). Shown as chips, and saved with the
+   *  transcript, so they are there after a reload. */
   files?: string[];
   /** On a user turn: the Skill pin it was sent with, `skill_<id>@<sha256>` (#571), so Retry survives a reload. */
   skill?: string;
@@ -167,7 +169,12 @@ export interface ReplyVariant {
 /** #1517: an earlier version of a user turn, with its own answers and the chat that followed it, in the saved form. */
 export interface TurnBranch {
   content: string;
+  /** The mark and the time of this version's message (Message.mid, Message.at). */
+  mid?: string;
+  at?: number;
   skill?: string;
+  /** The names of the files this version was sent with (Message.files). The server keeps a file that a version names. */
+  files?: string[];
   answers?: ReplyVariant[];
   answer?: number;
   tail: HistoryEntry[];
@@ -202,6 +209,10 @@ export interface MessageStats {
   elapsedMs?: number;
   /** Seconds until the first word (noevia#4498). Only on a saved reply: a live one has it in `replyExtras`. */
   firstTokenSeconds?: number;
+  /** The other figures of `replyExtras` on a saved reply (#4713). */
+  mtpRate?: number;
+  contextUsed?: number;
+  contextSize?: number;
 }
 
 /** What the engine does for one answer, as its status said it, field by field (read in v2/lib/engine-line.ts). Null: it did not say. */
@@ -508,6 +519,8 @@ export interface HistoryEntry {
   content: string;
   /** #3867: when the message was sent (ms since the epoch, the client's clock); the server states it as a compact stamp in the model's replay. */
   at?: number;
+  /** User turns: see Message.mid. Absent on messages saved before Dec 25, 2026. */
+  mid?: string;
   model?: string;
   routingDecision?: RoutingDecision;
   /** #3505: assistant turns: what fell back (see Message.routeFallbacks). Read back with parseFallbacks. */
@@ -530,6 +543,8 @@ export interface HistoryEntry {
   sources?: SourceRef[];
   /** User turns only (#571): the exact Skill pin the message was sent with. */
   skill?: string;
+  /** User turns: the names of the files the message was sent with (Message.files). Untrusted: read back with storedFiles. */
+  files?: unknown;
   /** Assistant turns (#658): the reply ended early after saving changes. */
   paused?: ReplyPause;
   /** #2116: assistant turns only: the reply failed. The sentence the person was shown, saved so a reload still shows

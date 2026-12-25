@@ -6,6 +6,7 @@
 import { accountChangedElsewhere, bindTabAccount, releaseTabAccount } from './account-session';
 import { safeLocal, safeSession } from './safe-storage';
 import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
+import { claimNewChatFiles, clearNewChatFiles, guardNewChatFiles } from './new-chat-files';
 import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view';
 import { claimPreferences, clearPreferences } from './user-preferences';
 import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
@@ -15,13 +16,15 @@ import { claimFavoriteModels, clearFavoriteModels, guardFavoriteWrites } from '.
 // #1643: a tab whose account another tab replaced must not write that account's drafts or place
 // into storage every tab shares.
 guardDraftWrites(accountChangedElsewhere);
+guardNewChatFiles(accountChangedElsewhere);
 guardLastPlaceWrites(accountChangedElsewhere);
 guardPageDraftWrites(accountChangedElsewhere);
 guardFavoriteWrites(accountChangedElsewhere);
 guardNovieHintWrites(accountChangedElsewhere);
 
-// The v2 Diary keeps unsent text per account in this tab's sessionStorage (v2/lib/diary-model.ts draftKey, diary-files-model.ts fileDraftKey).
-const V2_DIARY_DRAFT_PREFIXES = ['noevia.v2.diary.draft:', 'noevia.v2.diary.filedraft:'];
+// The v2 Diary keeps unsent text per account in this tab's sessionStorage: the day's draft (v2/lib/diary-model.ts draftKey),
+// a file draft (diary-files-model.ts fileDraftKey) and the half-written note not yet added to the day (v2/surfaces/DiaryEditor.tsx composeKey).
+const V2_DIARY_DRAFT_PREFIXES = ['noevia.v2.diary.draft:', 'noevia.v2.diary.filedraft:', 'noevia.v2.diary.compose:'];
 // web#369: queued chat messages are typed text too (v2/data/streaming-state.ts QUEUE_STORE_PREFIX).
 const V2_QUEUE_PREFIX = 'noevia:steer-queue:';
 /** Whose queued messages this tab's sessionStorage holds. */
@@ -34,6 +37,11 @@ function claimQueuedMessages(userId: string): void {
 function clearDiaryDrafts(): void {
   try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p)) || key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key); } catch { /* nothing to clear */ }
 }
+// #1643, for the Diary: at sign-in only the account's own drafts are kept, as with chat drafts.
+function claimDiaryDrafts(userId: string): void {
+  const mine = V2_DIARY_DRAFT_PREFIXES.map((p) => `${p}${userId}:`);
+  try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p)) && !mine.some((m) => key.startsWith(m))) safeSession.remove(key); } catch { /* nothing to clear */ }
+}
 
 /** The ticks on checklist cards (v2/genui/ticks.ts): card ids and digits, no words. */
 export const CARD_TICKS_KEY = 'noevia.v2.card-ticks';
@@ -43,6 +51,18 @@ function claimCardTicks(userId: string): void {
   if (safeLocal.get(CARD_TICKS_OWNER_KEY) === userId) return;
   safeLocal.remove(CARD_TICKS_KEY);
   safeLocal.set(CARD_TICKS_OWNER_KEY, userId);
+}
+
+/** The feature switches as this account last had them (features/useFeatureFlags.ts). Until the server answers they are on screen, and while
+ *  it is still starting (#4585) for up to 45 seconds, so they never pass on to another account. */
+export const FEATURE_FLAGS_KEY = 'noevia:feature-flags';
+/** Whose switches they are, written at every sign-in like the ticks' owner. */
+const FEATURE_FLAGS_OWNER_KEY = 'noevia:feature-flags-owner';
+function claimFeatureFlags(userId: string): void {
+  if (safeLocal.get(FEATURE_FLAGS_OWNER_KEY) === userId) return;
+  safeLocal.remove(FEATURE_FLAGS_KEY);
+  safeLocal.remove(FEATURE_FLAGS_OWNER_KEY); // first: when the storage is full, no owner may stay rather than the one before
+  safeLocal.set(FEATURE_FLAGS_OWNER_KEY, userId);
 }
 
 /** Sign-in: called by AuthGate with the session's account before the app renders, so a different
@@ -56,15 +76,19 @@ export function claimDeviceState(userId: string): void {
   claimFavoriteModels(userId, place?.user ?? null);
   if (place && place.user !== userId) clearLastPlace();
   claimCardTicks(userId);
+  claimFeatureFlags(userId);
   claimPreferences(userId);
   claimQueuedMessages(userId);
+  claimDiaryDrafts(userId);
   claimNovieHints(userId);
+  claimNewChatFiles(userId);
 }
 
 /** Sign-out: nothing typed or opened by this account stays behind on the device. */
 export function clearDeviceState(): void {
   releaseTabAccount();
   clearAllDrafts();
+  clearNewChatFiles();
   clearAllPageDrafts();
   clearDiaryDrafts();
   clearLastPlace();
@@ -73,4 +97,6 @@ export function clearDeviceState(): void {
   clearNovieHints();
   safeLocal.remove(CARD_TICKS_KEY);
   safeLocal.remove(CARD_TICKS_OWNER_KEY);
+  safeLocal.remove(FEATURE_FLAGS_KEY);
+  safeLocal.remove(FEATURE_FLAGS_OWNER_KEY);
 }

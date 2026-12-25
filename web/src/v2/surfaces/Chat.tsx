@@ -2,6 +2,7 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useS
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
+import { askAtStart, metByHim } from '../lib/ask-at-start';
 import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
@@ -32,6 +33,7 @@ import { AllowMoreButton, ApprovalCard, ApproveButton, CallArguments, DenyButton
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
 const StoppedPageSaveNote = lazyNamed(() => import('../components/PageSaveCard'), 'StoppedPageSaveNote');
 import { senderLabelText } from '../lib/sender-label';
+import { answerCopy, transcriptCopy } from '../lib/transcript-copy';
 import { isEmptyAnswer } from '../lib/reply-retry';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { FrameChips } from '../components/FrameChips';
@@ -40,7 +42,10 @@ import { useFeature } from '../data/features';
 import { chatDestinations } from '../../shared/chat-frame';
 import { useContextMeter } from '../data/context-meter';
 import { AccountBy, AccountFreshNote } from '../components/AccountReply';
-import { accountOfReply, accountReplyName, answersElsewhere } from '../lib/account-reply';
+import { accountOfReply, answersElsewhere, pickedAccount } from '../lib/account-reply';
+import { AccountEarlier } from '../components/AccountEarlier';
+import { useEarlier } from '../data/earlier';
+import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { useChatAttachments, useFileDrop } from '../data/chat-attachments';
 import { pastedName } from '../lib/chat-attach';
 import { NoeviaMark } from '../components/NoeviaMark';
@@ -57,9 +62,10 @@ import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
+import { useFreshChatId } from '../data/use-fresh-chat';
 import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
 import { isCloudModel } from '../lib/cloud-models';
-import { isExternalSource } from '../lib/chat-model-choice';
+import { isExternalSource, type ChatModelChoice } from '../lib/chat-model-choice';
 import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
@@ -227,7 +233,7 @@ export function ToolCalls({ calls, ranOut = false, onDecide }: { calls: ToolCall
         if (c.status === 'pending' && c.approvalId && onDecide) {
           const id = c.approvalId;
           return (
-            <ApprovalCard key={`${c.name}-${i}`} as="li" title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
+            <ApprovalCard key={`${c.name}-${i}`} as="li" asks={id} title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
               actions={<>
                 <ApproveButton onClick={() => onDecide(id, 'approve')}>{t('chat.approval.approve')}</ApproveButton>
                 <DenyButton onClick={() => onDecide(id, 'deny')}>{t('chat.approval.deny')}</DenyButton>
@@ -499,7 +505,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
         });
         return (
           <div data-reply-actions="" className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
-            {m.content && <CopyButton text={m.content} />}
+            {answerCopy(m) && <CopyButton text={answerCopy(m)} />}
             {last && !m.error && !m.coworkTask && <Button variant="ghost" size="icon-sm" aria-label={t('chat.regenerate')} onClick={() => chat.regenerate(m.id)}><RotateCcw /></Button>}
             {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
             {fullInfo && (
@@ -519,7 +525,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
                       <Info />
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent align="start" className="w-auto max-w-xs px-3 py-2 text-xs text-fg-muted">{fullInfo}</PopoverContent>
+                  <PopoverContent align="start" className="w-auto max-w-(--radix-popover-content-available-width) px-3 py-2 text-xs text-fg-muted"><span className="block max-w-xs">{fullInfo}</span></PopoverContent>
                 </Popover>
               </>
             )}
@@ -613,6 +619,9 @@ export function ChatSurface() {
   return assistantId === null ? <ChatScreen /> : null;
 }
 
+/** The composer text of a chat that has no address yet. */
+const NEW_CHAT_DRAFT = 'new-chat';
+
 function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
@@ -620,15 +629,13 @@ function ChatScreen() {
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
   const freshChatNonce = useFreshChatNonce();
-  const [freshId, setFreshId] = useState(uid);
+  const { freshId, start: startFresh } = useFreshChatId(user.id, sub, freshChatNonce);
   // A new session started from a chat that is too long to save more of keeps its project.
   const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null } | null>(null);
-  const keepFresh = useRef(false);
-  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub, freshChatNonce]);
   const chatId = sub || freshId;
   const freshHere = fresh && fresh.chatId === chatId ? fresh : null;
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.
-  const draftKey = sub || 'new-chat';
+  const draftKey = sub || NEW_CHAT_DRAFT;
   const row = chats.find((c) => c.id === chatId) ?? null;
   // A chat started from a project page is filed in that project from its first message. Looked up for the chat open now
   // (this surface stays mounted when another chat opens, so a value kept from the first render would belong to an earlier chat).
@@ -638,7 +645,11 @@ function ChatScreen() {
   // #223: the model chosen for this chat. A free chat holds one; so does a project chat the project is known for (not before the lists are read, and not a
   // chat started from a project page before its first message: it has no row, so no project here yet).
   const projectLocal = useProjectIsLocal(project);
-  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal)), sub ? null : { key: draftKey, userId: user.id });
+  // The pick "New chat with Claude" takes into the new chat. In a project that chat has no row yet either, but its project is known to honour picks (the chat it came
+  // from held this one): without it the first message would go to the project's model, not to the one the button named.
+  const [carried, setCarried] = useState<{ chatId: string; choice: ChatModelChoice } | null>(null);
+  const carriedHere = carried?.chatId === chatId;
+  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal) || carriedHere), sub ? null : { key: draftKey, userId: user.id });
   const chat = useChat(chatId, row, !!sub && !started, chatHome, modelChoice.choice);
   const chatModelProp = modelChoice.enabled ? { choice: modelChoice.choice, onChoose: modelChoice.choose, onClear: modelChoice.clear } : undefined;
   // C17: chat organising (suggested project and tags) is the server's switch; off means no request of its own.
@@ -651,7 +662,7 @@ function ChatScreen() {
   useEffect(() => { const s = takeProjectChat(chatId); if (s) { void suggestRef.current(chatId, s.text, s.projectId); void sendRef.current(s.text); } }, [chatId]);
   // Files attached to a message: into the open project, or (free chat) the chat's own storage. A chat started from a project page is already in it.
   const attachProject = project ?? projects.find((p) => p.id === (started?.projectId ?? freshHere?.projectId)) ?? null;
-  const attachments = useChatAttachments(chatId, attachProject, refresh);
+  const attachments = useChatAttachments(chatId, attachProject, refresh, undefined, { userId: user.id, unsent: !sub && !started && !freshHere?.projectId });
   const drop = useFileDrop((files) => void attachments.addFiles(files.map((f) => { const n = pastedName(f); return n === f.name ? f : new File([f], n, { type: f.type }); })), chat.streaming || attachments.busy);
   const { messages } = chat;
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
@@ -741,11 +752,27 @@ function ChatScreen() {
   const sessionProjectId = row?.projectId ?? started?.projectId ?? freshHere?.projectId ?? null;
   const startNewSession = () => {
     const id = uid();
-    keepFresh.current = true;
     setFresh({ chatId: id, projectId: sessionProjectId });
-    setFreshId(id);
+    startFresh(id);
     go('chat');
+    return id;
   };
+  // What the picked sign-in will read of this chat. "New chat" takes the pick and what is typed along; nothing is sent, and the text stays here too.
+  const accountName = pickedAccount(modelChoice.choice, project);
+  const earlier = useEarlier(chatId, accountName !== null, messages, chat.streaming);
+  const newChatWithAccount = () => {
+    const [typed, waiting] = [readDraft(draftKey), readDraft(NEW_CHAT_DRAFT)];
+    // Something else may already wait unsent in the new chat's box: it is kept.
+    if (typed.trim()) writeDraft(NEW_CHAT_DRAFT, waiting.trim() && waiting !== typed ? `${waiting}\n\n${typed}` : typed);
+    const id = startNewSession();
+    setCarried(modelChoice.choice ? { chatId: id, choice: modelChoice.choice } : null);
+  };
+  const applied = useRef<string | null>(null);
+  useEffect(() => {
+    if (!modelChoice.enabled || !carried || !carriedHere || applied.current === chatId) return;
+    applied.current = chatId;
+    modelChoice.choose(carried.choice);
+  }, [chatId, carried, carriedHere, modelChoice]);
   const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming, answersElsewhere(messages, modelChoice.choice, project));
   // "Shorten it" is offered only where it can help: a chat long enough to have something to shorten, a message without a pinned skill (the
   // server refuses those), and once. It shortens, then sends the same message again.
@@ -766,10 +793,13 @@ function ChatScreen() {
   // While set, no streamed chunk or resize pins the view to the end, and the position alone does not re-arm following.
   const away = useRef(false);
   const lastTop = useRef(0);
+  /** The questions it has met at their beginning. */
+  const met = useRef(new Set<string>());
   const lastHeight = useRef(0);
   const pin = () => {
     const el = viewport.current;
     if (!el || !stick.current || away.current) return;
+    if (askAtStart(el, met.current)) { stick.current = false; lastTop.current = el.scrollTop; lastHeight.current = el.clientHeight; setAtEnd(false); return; }
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
     lastHeight.current = el.clientHeight;
@@ -778,6 +808,8 @@ function ChatScreen() {
   const onScroll = () => {
     const el = viewport.current;
     if (!el) return;
+    // While the page follows the talk it scrolls by itself, and a question is new until it was met at its beginning.
+    if (!stick.current) metByHim(el, met.current);
     const previousTop = lastTop.current;
     // The page got another height (the memory line above the box comes late when a chat opens) before the event of our own jump to the end came: the end is elsewhere now, and
     // the browser may have cut the place by a few pixels in between. He hasn't moved: a finger, the wheel or a key would have said so. So it goes on to the end.
@@ -812,9 +844,9 @@ function ChatScreen() {
     else if (y - startY < -TOUCH_SLOP) away.current = false; // dragging the content down, back toward the end
   };
   const onTouchEnd = () => { touchY.current = null; };
-  const jump = () => { away.current = false; viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
-  useEffect(() => { pin(); }, [messages]);
+  const jump = () => { away.current = false; if (viewport.current) metByHim(viewport.current, met.current, true); viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
   useEffect(() => { stick.current = true; away.current = false; setAtEnd(true); }, [chatId]);
+  useEffect(() => { pin(); }, [messages]);
   // Something in the transcript grows after it was drawn (a task card loading its status, an image): stay at the end if the reader was there.
   useEffect(() => {
     const el = viewport.current;
@@ -908,7 +940,7 @@ function ChatScreen() {
     </div>
   ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
-  const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : accountOfReply(m) ? accountReplyName(accountOfReply(m)!) : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
+  const transcript = () => transcriptCopy(t, messages);
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
@@ -989,30 +1021,34 @@ function ChatScreen() {
                   </p>
                 )}
                 {(() => {
-                  // C17: the filing suggestion belongs to the first message, the one it was made from: it shows once, under that message, and
-                  // does not move down with every new turn (Round 1 friction). It waits while that first reply is stopped with no text.
+                  // C17: the filing suggestion was made from the first message. It stands after the first answer, once that is there, so nothing comes between the
+                  // two, and does not move down with every new turn. An answer stopped with no text gets none.
                   const firstUserIndex = messages.findIndex((x) => x.role === 'user');
                   const firstReply = messages[firstUserIndex + 1];
                   const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
                   const firstDiary = messages.findIndex(usedDiary);
-                  return messages.map((m, i) => m.role === 'user' ? (
+                  const turns = messages.map((m, i) => m.role === 'user' ? (
                     <div key={m.id} className="@container flex min-w-0 flex-col gap-3">
                       <UserRow m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
-                      {i === firstUserIndex && !firstReplyEmptyStop && framing && frame.drafts[chatId] && (
-                        <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
-                          onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
-                      )}
                     </div>
                   ) : (
                     <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={i === messages.length - 1 ? shortenFor(messages[i - 1], m, askNumber(i)) : undefined} saved={!!m.error && !chat.saveError && !!m.engine && serverHasMessage(chatId, messages[i - 1], askNumber(i))} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
+                  const answered = firstReply?.role === 'assistant' && !firstReplyEmptyStop && !(chat.streaming && messages.length === firstUserIndex + 2);
+                  if (answered && framing && frame.drafts[chatId]) turns.splice(firstUserIndex + 2, 0, (
+                    <FrameChips key="filing" draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
+                      onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
+                  ));
+                  return turns;
                 })()}
                 <WaitingApproval chat={chat} />
               </div>
             </ScrollArea>
             {!atEnd && (
-              <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-4 max-md:justify-end">
-                <Button variant="secondary" size="sm" aria-label={t('chat.jumpToLatest')} className="pointer-events-auto rounded-full shadow-raised max-md:size-11 max-md:p-0" onClick={jump}><ArrowDown /><span className="max-md:sr-only">{t('chat.jumpToLatest')}</span></Button>
+              <div className="chat-jump pointer-events-none absolute inset-0">
+                <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-4 max-md:justify-end">
+                  <Button variant="secondary" size="sm" aria-label={t('chat.jumpToLatest')} className="pointer-events-auto rounded-full shadow-raised max-md:size-11 max-md:p-0" onClick={jump}><ArrowDown /><span className="max-md:sr-only">{t('chat.jumpToLatest')}</span></Button>
+                </div>
               </div>
             )}
           </div>
@@ -1026,6 +1062,7 @@ function ChatScreen() {
           <div className="dock print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
+            {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
               <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>

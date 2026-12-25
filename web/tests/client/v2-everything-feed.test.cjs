@@ -270,3 +270,28 @@ test('noevia#4039: a task reply stays out of the way of its result card and spea
     assert.equal(failed.runId, 'r9');
   });
 });
+
+test('a long question comes while he reads further up, and he goes to its end by himself: the next news leaves him at the end of the page, not back at its beginning', async () => {
+  const feed = FEED.filter((f) => f.kind !== 'approval');
+  const { handler } = makeServer({ feed });
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    // jsdom lays nothing out: a page of 5000 in a window of 600, and the question from 3000 to 4900.
+    const at = { top: 0, all: 5000 }, box = d.w.HTMLElement.prototype.getBoundingClientRect;
+    const mark = (el) => (el.hasAttribute('data-request-start') ? 3000 : el.hasAttribute('data-request-end') ? 4900 : null);
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () { const y = mark(this); return y === null ? box.call(this) : { x: 0, y: y - at.top, top: y - at.top, bottom: y - at.top + 1, left: 0, right: 0, width: 0, height: 1 }; };
+    await mountAgents(d);
+    const talk = (await d.waitFor(() => d.q('[data-everything-feed]'), { what: 'the feed' })).querySelector('.overflow-y-auto');
+    Object.defineProperties(talk, { scrollHeight: { get: () => at.all }, clientHeight: { get: () => 600 }, scrollTop: { get: () => at.top, set: (y) => { at.top = Math.max(0, Math.min(y, at.all - 600)); } } });
+    const comes = async (item, there) => { feed.push(item); await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.waitFor(there, { what: item.title }); };
+    const goes = (y) => d.act(async () => { talk.scrollTop = y; talk.dispatchEvent(new d.w.Event('scroll')); });
+    await comes({ ...FEED[1], id: 'f-first', title: 'First news', createdAt: now - 500_000 }, () => d.text().includes('First news'));
+    await goes(1000);
+    await comes({ ...FEED[2], arguments: { content: 'a line\n'.repeat(90) } }, () => d.q('[data-asks]'));
+    assert.equal(at.top, 1000, 'it comes, and he stays where he reads');
+    await goes(4400);
+    at.all = 5100;
+    await comes({ ...FEED[1], id: 'f-next', title: 'Next news', createdAt: now - 1000 }, () => d.text().includes('Next news'));
+    assert.equal(at.top, 4500, 'at the end of the page');
+    d.w.HTMLElement.prototype.getBoundingClientRect = box;
+  });
+});
