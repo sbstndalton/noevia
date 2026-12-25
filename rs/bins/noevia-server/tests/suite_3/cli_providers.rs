@@ -1987,7 +1987,10 @@ async fn a_chat_that_cannot_be_looked_at_is_not_called_a_diary_chat() {
     // The same for a stored chat that is damaged; with the switch off the older answer stands.
     let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
     std::fs::write(dir.join("history-c1.json"), "{\"history\":[").unwrap();
-    for (router, code) in [(&on, "chat_unchecked"), (&store_router(&w, true), "diary_chat")] {
+    for (router, code) in [
+        (&on, "chat_unchecked"),
+        (&store_router(&w, true), "diary_chat"),
+    ] {
         let (status, text) = internal_turn(router, Some(STORE_TOKEN), &body).await;
         assert_eq!(status, 409, "{text}");
         assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["code"], code);

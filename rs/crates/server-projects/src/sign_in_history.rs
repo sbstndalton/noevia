@@ -386,7 +386,8 @@ mod tests {
     }
 
     #[test]
-    fn a_diary_project_a_diary_chat_and_an_unreadable_one_send_nothing_and_only_the_first_two_are_called_diary() {
+    fn a_diary_project_a_diary_chat_and_an_unreadable_one_send_nothing_and_only_the_first_two_are_called_diary(
+    ) {
         let mut c = Chat::new(Some("diary"));
         c.turn("claude", "One?", "1");
         c.say("user", "Now");
@@ -416,7 +417,9 @@ mod tests {
         assert_eq!(c.read(Some("Now")).state, State::Unchecked);
         // The mark or the archive could not be read.
         std::fs::remove_file(c.dir().join("projects.json")).unwrap();
-        let e = read(c.root.path(), ANNA, "c1", Some("Now"), &|_| false, &|_| None);
+        let e = read(c.root.path(), ANNA, "c1", Some("Now"), &|_| false, &|_| {
+            None
+        });
         assert_eq!(e, Earlier::none(State::Unchecked));
     }
 
