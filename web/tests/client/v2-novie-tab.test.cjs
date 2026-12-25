@@ -1433,7 +1433,7 @@ const comesOn = async (d) => { await d.waitFor(() => !d.q('[data-novie-allow]').
 /** The page with a tab of its own, and an IntersectionObserver the test speaks for. */
 async function page(d, m) {
   const seen = [];
-  d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn, o) { this.fn = fn; this.options = o; } observe(el) { this.el = el; seen.push(this); if (el.hasAttribute('data-request-start')) queueMicrotask(() => { void d.act(async () => this.fn([{ isIntersecting: true }])); }); } unobserve() {} disconnect() {} };
+  d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn, o) { this.fn = fn; this.options = o; } observe(el) { this.el = el; seen.push(this); if (el.hasAttribute('data-request-start')) this.fn([{ isIntersecting: true }]); } unobserve() {} disconnect() {} };
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
   const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
   const tab = new NovieTab('u1', m.deps);
