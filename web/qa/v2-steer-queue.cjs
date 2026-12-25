@@ -347,7 +347,8 @@ async function runBlockers(p, { tag, tap, phone, box, countChatPosts, waitForCha
     await shot(p, `${tag}-steered`);
     await tap(p.locator('button[aria-label="Remove queued message 1"]'));
     await rows(0);
-    await tap(p.locator('button[aria-label="Stop generating"]:visible'));
+    // Only tidying up: the answer to the steering note is not held back, so it may have ended by itself.
+    await p.locator('button[aria-label="Stop generating"]:visible').click({ timeout: 2000 }).catch(() => undefined);
   }
 }
 

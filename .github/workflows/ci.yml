@@ -130,6 +130,7 @@ jobs:
               - 'deploy/cli-runner/pins.env'
               - 'deploy/cli-runner/check-codex-pin.sh'
               - 'deploy/cli-runner/check-claude-turns-pin.sh'
+              - 'deploy/cli-runner/check-claude-pin.sh'
               - 'deploy/cli-runner/sidecar/**'
               - 'deploy/cli-runner/check-agy-pin.sh'
               - 'deploy/cli-runner/Dockerfile'
@@ -1252,6 +1253,7 @@ jobs:
         run: |
           npm --prefix deploy/cli-runner/sidecar ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
           bash deploy/cli-runner/check-claude-turns-pin.sh
+          bash deploy/cli-runner/check-claude-pin.sh
 
   ci-required:
     name: CI required
