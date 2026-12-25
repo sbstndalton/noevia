@@ -636,7 +636,11 @@ mod tests {
             let p = project(&[text(name, None, "x"), text("ok.md", None, "ok")].join(","));
             let s = r.select(&p).unwrap();
             // A path the storage rule refuses counts as the Diary's: then it isn't even named.
-            let odd = if why == Why::Name { left(&s, Why::Protected) } else { 0 };
+            let odd = if why == Why::Name {
+                left(&s, Why::Protected)
+            } else {
+                0
+            };
             assert_eq!(
                 (paths(&s), left(&s, why) + odd),
                 (vec!["ok.md"], 1),

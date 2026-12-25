@@ -47,7 +47,7 @@ const MAX_ACCOUNT_BYTES: f64 = 1024.0 * 1024.0 * 1024.0;
 /// What stays free on the disk.
 const KEEP_FREE: u64 = 5 * 1024 * 1024 * 1024;
 /// Previews and imports at once on this server; one more is `busy`.
-const AT_ONCE: usize = 2;
+pub(crate) const AT_ONCE: usize = 2;
 /// How long a preview's token counts.
 const TOKEN_MS: i64 = 10 * 60 * 1000;
 /// An import that takes longer is answered with its job.
@@ -584,11 +584,6 @@ fn new_id() -> String {
     server_projects::source_jobs::new_id()
 }
 
-fn places() -> Arc<tokio::sync::Semaphore> {
-    static ALL: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-    Arc::clone(ALL.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(AT_ONCE))))
-}
-
 fn goes_to(place: &Place) -> JValue {
     let kind = if place.cloud { "cloud" } else { "local" };
     let names = Some(&place.name).filter(|n| !n.is_empty());
@@ -608,7 +603,7 @@ fn goes_to(place: &Place) -> JValue {
 
 async fn preview(me: &Mine, body: &JValue) -> Done {
     let project = body.get("projectId").as_str().ok_or(BAD)?.to_owned();
-    let permit = places().try_acquire_owned().map_err(|_| BUSY)?;
+    let permit = Arc::clone(&me.app.code_folder_places).try_acquire_owned().map_err(|_| BUSY)?;
     let place = crate::code_facts::place(&me.app, &me.user)
         .await
         .ok_or(UNAVAILABLE)?;
@@ -743,7 +738,7 @@ async fn make(me: &Mine, body: &JValue) -> Done {
         _ => return Err(BAD),
     };
     // One at a time an account, and few on the server.
-    let permit = places().try_acquire_owned().map_err(|_| BUSY)?;
+    let permit = Arc::clone(&me.app.code_folder_places).try_acquire_owned().map_err(|_| BUSY)?;
     let job = new_id();
     {
         let mut all = jobs();
