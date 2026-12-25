@@ -1307,31 +1307,18 @@ mod tests {
                 })])
             })
         }
-        fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
-            let n = self.step.fetch_add(1, Ordering::SeqCst);
+        fn complete(&self, _body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+            let _ = self.step.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
-                if n.is_multiple_of(2) {
-                    Ok(json!({
-                        "model": "synth-model",
-                        "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
-                        "choices": [{
-                            "message": {
-                                "content": r#"{"decision":"run_tool_proposal","moves":[{"tool":"tavily_search","args":{"query":"rust"}}],"reason_code":"maintenance","rationale":"Check synthetic rust docs.","urgency":"normal"}"#
-                            }
-                        }]
-                    }))
-                } else {
-                    let _ = body;
-                    Ok(json!({
-                        "model": "synth-model",
-                        "usage": { "prompt_tokens": 20, "completion_tokens": 16 },
-                        "choices": [{
-                            "message": {
-                                "content": r#"{"summary":"Queued for later.","claims":[{"move_index":0,"tool":"tavily_search","ok":false,"error_code":"parked_waiting_room","pending_approval_id":null}]}"#
-                            }
-                        }]
-                    }))
-                }
+                Ok(json!({
+                    "model": "synth-model",
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                    "choices": [{
+                        "message": {
+                            "content": r#"{"decision":"run_tool_proposal","moves":[{"tool":"tavily_search","args":{"query":"rust"}}],"reason_code":"maintenance","rationale":"Check synthetic rust docs.","urgency":"normal"}"#
+                        }
+                    }]
+                }))
             })
         }
     }

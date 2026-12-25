@@ -12811,32 +12811,15 @@ mod task_tests {
                 a.allowed_users = vec!["qa-member".to_owned()];
             })
             .unwrap();
-        // H2: Speak LLM returns structured SpeakEnvelope JSON matching empty ExecutionReceipt.
-        let speak_ok_json = serde_json::to_string(&json!({
-            "summary": "Heads up.",
-            "claims": []
-        }))
-        .unwrap();
-        let (eng, captured) = ScriptedEngine::new(vec![
-            json!({
-                "model": "synth-model",
-                "usage": { "prompt_tokens": 30, "completion_tokens": 24 },
-                "choices": [{
-                    "message": {
-                        "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"aging_thread\",\"rationale\":\"One thread has waited two days.\",\"urgency\":\"normal\"}"
-                    }
-                }]
-            }),
-            json!({
-                "model": "synth-model",
-                "usage": { "prompt_tokens": 30, "completion_tokens": 20 },
-                "choices": [{
-                    "message": {
-                        "content": speak_ok_json
-                    }
-                }]
-            }),
-        ]);
+        let (eng, captured) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 30, "completion_tokens": 24 },
+            "choices": [{
+                "message": {
+                    "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"aging_thread\",\"rationale\":\"One thread has waited two days.\",\"urgency\":\"normal\"}"
+                }
+            }]
+        })]);
         let svc = Service::new(
             Arc::clone(&store),
             Some(eng),
@@ -12898,15 +12881,9 @@ mod task_tests {
                 assert_eq!(out.tier, autorouter::decide_speak::DecisionTier::Tier1);
                 assert!(out.feed_item_id.is_some());
                 let sp = out.spoken.expect("spoken");
-                assert!(
-                    sp.used_llm,
-                    "r2-LOW-2: valid SpeakEnvelope must traverse LLM path with used_llm=true"
-                );
-                assert!(
-                    !sp.truthfulness_fallback,
-                    "valid SpeakEnvelope must pass H2 verifier"
-                );
-                assert!(sp.text.starts_with("Heads up.\n"));
+                assert!(!sp.used_llm, "Phase-C Speak must make zero model calls");
+                assert!(!sp.truthfulness_fallback);
+                assert!(sp.text.contains("Status update (`aging_thread`"));
                 assert!(sp.text.contains("1 aging thread"));
             } else {
                 assert_eq!(out.tier, autorouter::decide_speak::DecisionTier::Tier0);
@@ -12922,8 +12899,8 @@ mod task_tests {
         let calls = captured.lock().unwrap();
         assert_eq!(
             calls.len(),
-            2,
-            "50 unchanged snapshots must invoke LLM only on #1 (Tier 1 + Speak)"
+            1,
+            "50 unchanged snapshots must invoke LLM only on #1 (Tier 1 only; Speak is 0-LLM)"
         );
         assert_eq!(
             calls[0].get("max_tokens").and_then(Value::as_i64),
@@ -12935,18 +12912,6 @@ mod task_tests {
         );
         assert_eq!(
             calls[0].get("enable_thinking").and_then(Value::as_bool),
-            Some(false)
-        );
-        assert_eq!(
-            calls[1].get("max_tokens").and_then(Value::as_i64),
-            Some(256)
-        );
-        assert_eq!(
-            calls[1].get("temperature").and_then(Value::as_f64),
-            Some(0.2)
-        );
-        assert_eq!(
-            calls[1].get("enable_thinking").and_then(Value::as_bool),
             Some(false)
         );
         assert_eq!(store.feed("qa-member", None, None, 20).unwrap().len(), 1);
@@ -13041,33 +13006,15 @@ mod task_tests {
                 a.allowed_users = vec!["qa-member".to_owned()];
             })
             .unwrap();
-        // Phase B fails (`policy_denied` on nonexistent_tool) while Speak LLM LIES in structured
-        // JSON claiming `ok: true` -> H2 verifier MUST catch it and fall back to template!
-        let lying_speak_json = serde_json::to_string(&json!({
-            "summary": "All tools succeeded cleanly!",
-            "claims": [{"tool": "nonexistent_tool", "ok": true, "error_code": null}]
-        }))
-        .unwrap();
-        let (eng, _captured) = ScriptedEngine::new(vec![
-            json!({
-                "model": "synth-model",
-                "usage": { "prompt_tokens": 20, "completion_tokens": 25 },
-                "choices": [{
-                    "message": {
-                        "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"nonexistent_tool\",\"args\":{}}],\"reason_code\":\"maintenance\",\"rationale\":\"Run maintenance check.\",\"urgency\":\"normal\"}"
-                    }
-                }]
-            }),
-            json!({
-                "model": "synth-model",
-                "usage": { "prompt_tokens": 20, "completion_tokens": 18 },
-                "choices": [{
-                    "message": {
-                        "content": lying_speak_json
-                    }
-                }]
-            }),
-        ]);
+        let (eng, captured) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 20, "completion_tokens": 25 },
+            "choices": [{
+                "message": {
+                    "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"nonexistent_tool\",\"args\":{}}],\"reason_code\":\"maintenance\",\"rationale\":\"Run maintenance check.\",\"urgency\":\"normal\"}"
+                }
+            }]
+        })]);
         let svc = Service::new(
             Arc::clone(&store),
             Some(eng),
@@ -13111,9 +13058,12 @@ mod task_tests {
         assert_eq!(receipt.move_results.len(), 1);
         assert!(!receipt.move_results[0].ok);
         let spoken = out.spoken.expect("spoken");
-        assert!(
-            spoken.truthfulness_fallback,
-            "lying SpeakEnvelope MUST fall back to truthful template"
+        assert!(!spoken.used_llm, "Phase-C Speak must make zero model calls");
+        assert!(!spoken.truthfulness_fallback);
+        assert_eq!(
+            captured.lock().unwrap().len(),
+            1,
+            "only Tier-1 may call the model"
         );
         assert!(
             spoken.text.contains("nonexistent tool") && spoken.text.contains("policy_denied"),
@@ -13480,22 +13430,14 @@ mod task_tests {
             .unwrap();
         let host = Arc::new(FakeToolHost::new());
         let executed = Arc::clone(&host.executed);
-        let saw_phase_b_before_speak = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
-        let bump_on_speak = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let llm_steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
-        // M7 / spec §5(7c) + r2-LOW-2: OrderCheckingEngine asserts INSIDE Phase-C Speak `complete()`
-        // that Phase B ALREADY executed `read_project_file`, extracts the real `pending_approval_id`
-        // from the ExecutionReceipt JSON, and returns a valid `SpeakEnvelope` with `move_index` and
-        // closed intro `"Approval requested."` so `used_llm == true`!
-        struct OrderCheckingEngine {
-            executed: Arc<Mutex<Vec<(String, String)>>>,
-            saw_before: Arc<std::sync::atomic::AtomicBool>,
-            harness: Arc<crate::brain_harness::BrainHarnessState>,
-            bump_on_speak: Arc<std::sync::atomic::AtomicBool>,
-            step: std::sync::atomic::AtomicUsize,
+        // Phase-C Speak makes zero model calls: every `complete()` invocation must be Tier 1.
+        struct Tier1OnlyEngine {
+            step: Arc<std::sync::atomic::AtomicUsize>,
         }
-        impl Engine for OrderCheckingEngine {
+        impl Engine for Tier1OnlyEngine {
             fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
                 Box::pin(async {
                     Some(vec![json!({
@@ -13505,67 +13447,31 @@ mod task_tests {
                 })
             }
             fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
-                let n = self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let executed = Arc::clone(&self.executed);
-                let saw_before = Arc::clone(&self.saw_before);
-                let harness = Arc::clone(&self.harness);
-                let bump_on_speak = Arc::clone(&self.bump_on_speak);
+                let _ = self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let sys = body
+                    .pointer("/messages/0/content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                assert!(
+                    !sys.contains("Speak step"),
+                    "Phase-C Speak must never invoke the model"
+                );
                 Box::pin(async move {
-                    if n.is_multiple_of(2) {
-                        // Phase A Tier 1
-                        Ok(json!({
-                            "model": "synth-model",
-                            "usage": { "prompt_tokens": 25, "completion_tokens": 28 },
-                            "choices": [{
-                                "message": {
-                                    "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"read_project_file\",\"args\":{\"name\":\"notes.md\"}},{\"tool\":\"tavily_search\",\"args\":{\"query\":\"rust\"}}],\"reason_code\":\"maintenance\",\"rationale\":\"Verify workspace notes before search.\",\"urgency\":\"normal\"}"
-                                }
-                            }]
-                        }))
-                    } else {
-                        // Phase C Speak: Phase B MUST ALREADY have executed `read_project_file`!
-                        let execs = executed.lock().unwrap();
-                        assert!(
-                            execs.iter().any(|(t, _)| t == "read_project_file"),
-                            "spec §5(7c): Phase B must execute BEFORE Phase C Speak"
-                        );
-                        saw_before.store(true, std::sync::atomic::Ordering::SeqCst);
-                        let user_msg = body
-                            .pointer("/messages/1/content")
-                            .and_then(Value::as_str)
-                            .unwrap_or("{}");
-                        let payload: Value = serde_json::from_str(user_msg).unwrap();
-                        let aid = payload
-                            .pointer("/execution_receipt/pending_approval_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        if bump_on_speak.load(std::sync::atomic::Ordering::SeqCst) {
-                            harness.bump_decide_gen();
-                        }
-                        let speak_json = serde_json::to_string(&json!({
-                            "summary": "Approval requested.",
-                            "claims": [
-                                {"move_index": 0, "tool": "read_project_file", "ok": true, "error_code": null, "pending_approval_id": null},
-                                {"move_index": 1, "tool": "tavily_search", "ok": false, "error_code": "approval_required", "pending_approval_id": aid}
-                            ]
-                        }))
-                        .unwrap();
-                        Ok(json!({
-                            "model": "synth-model",
-                            "usage": { "prompt_tokens": 30, "completion_tokens": 24 },
-                            "choices": [{ "message": { "content": speak_json } }]
-                        }))
-                    }
+                    Ok(json!({
+                        "model": "synth-model",
+                        "usage": { "prompt_tokens": 25, "completion_tokens": 28 },
+                        "choices": [{
+                            "message": {
+                                "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"read_project_file\",\"args\":{\"name\":\"notes.md\"}},{\"tool\":\"tavily_search\",\"args\":{\"query\":\"rust\"}}],\"reason_code\":\"maintenance\",\"rationale\":\"Verify workspace notes before search.\",\"urgency\":\"normal\"}"
+                            }
+                        }]
+                    }))
                 })
             }
         }
 
-        let eng: Arc<dyn Engine> = Arc::new(OrderCheckingEngine {
-            executed: Arc::clone(&executed),
-            saw_before: Arc::clone(&saw_phase_b_before_speak),
-            harness: Arc::clone(&harness),
-            bump_on_speak: Arc::clone(&bump_on_speak),
-            step: std::sync::atomic::AtomicUsize::new(0),
+        let eng: Arc<dyn Engine> = Arc::new(Tier1OnlyEngine {
+            step: Arc::clone(&llm_steps),
         });
         // ONE SINGLE Service — NO Service::new reset anywhere in the Approve -> Reject -> Stale lifecycle!
         let svc = Service::new(
@@ -13593,7 +13499,7 @@ mod task_tests {
             summary_facts: "notes.md exists".to_owned(),
         };
 
-        // 1. Ask #1 -> verified SpeakEnvelope (`used_llm == true`, r2-LOW-2), real Kind::Network (r2-LOW-4),
+        // 1. Ask #1 -> deterministic 0-LLM template (`used_llm == false`), real Kind::Network (r2-LOW-4),
         //    user-scoped Busy (qa-member Busy, qa-other admitted!), then APPROVE -> tavily_search executes!
         let out1 = crate::agents_decide::run_decide_execute_speak(
             &svc,
@@ -13609,14 +13515,18 @@ mod task_tests {
         )
         .await
         .unwrap();
-        assert!(saw_phase_b_before_speak.load(std::sync::atomic::Ordering::SeqCst));
-        let sp1 = out1.spoken.expect("spoken1");
-        assert!(
-            sp1.used_llm,
-            "r2-LOW-2: valid SpeakEnvelope with move_index must pass with used_llm=true"
+        assert_eq!(
+            llm_steps.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "Ask #1 must invoke only Tier 1 (Speak is 0-LLM)"
         );
+        let sp1 = out1.spoken.expect("spoken1");
+        assert!(!sp1.used_llm);
         assert!(!sp1.truthfulness_fallback);
-        assert!(sp1.text.starts_with("Approval requested.\n"));
+        assert!(sp1
+            .text
+            .contains("Action is waiting for your approval (`"));
+        assert!(sp1.text.contains("Verified read project file"));
 
         let receipt1 = out1.receipt.expect("receipt1");
         let run_id1 = receipt1.run_id.as_deref().expect("real run_id1");
@@ -13756,42 +13666,10 @@ mod task_tests {
             "r2-HIGH-1: after Reject finishes run #2, qa-member's next run must be admitted"
         );
 
-        // 3. Stale flight dropped AFTER Ask #3 (decide_gen bumped during Phase-C Speak!) MUST
-        //    immediately cancel Ask #3's run so qa-member's next run is STILL admitted!
-        bump_on_speak.store(true, std::sync::atomic::Ordering::SeqCst);
-        let mut cand3 = cand.clone();
-        cand3.target_id = "notes-3".to_owned();
-        cand3.world_state_hash = "2".repeat(64);
-        let out3 = crate::agents_decide::run_decide_execute_speak(
-            &svc,
-            &harness,
-            true,
-            "qa-member",
-            "tasks",
-            autorouter::handover::SessionPrivacy::StandardLocal,
-            &cand3,
-            &[],
-            true,
-            t0 + 4_000_000,
-        )
-        .await
-        .unwrap();
-        assert!(
-            out3.dropped_stale,
-            "r2-HIGH-1: concurrent bump during Speak must drop stale"
-        );
-        let run_id3 = out3.receipt.unwrap().run_id.unwrap();
         assert_eq!(
-            store.run("qa-member", &run_id3).unwrap().unwrap().state,
-            "cancelled",
-            "r2-HIGH-1: stale flight dropped after Ask MUST cancel its own run"
-        );
-        assert_eq!(
-            store
-                .check_run_admission("qa-member", t0 + 4_002_000, true, true)
-                .unwrap(),
-            Ok(()),
-            "r2-HIGH-1: after stale Ask cancellation, qa-member's next run must be admitted"
+            llm_steps.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "Ask #1 + Ask #2 must make exactly 2 Tier-1 calls (0 Speak calls)"
         );
 
         // 4. Tier-1 requesting a Diary tool fails closed with DiaryForbidden!
@@ -14214,26 +14092,15 @@ mod task_tests {
                 a.task_tools_enabled = false;
             })
             .unwrap();
-        let speak_disabled = serde_json::to_string(&json!({
-            "summary": "Action needed.",
-            "claims": [{"tool": "read_project_file", "ok": false, "error_code": "task_tools_disabled"}]
-        })).unwrap();
-        let (eng_tt, _) = ScriptedEngine::new(vec![
-            json!({
-                "model": "synth-model",
-                "usage": { "prompt_tokens": 15, "completion_tokens": 20 },
-                "choices": [{
-                    "message": {
-                        "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"read_project_file\",\"args\":{\"name\":\"notes.md\"}}],\"reason_code\":\"maintenance\",\"rationale\":\"Read notes\",\"urgency\":\"normal\"}"
-                    }
-                }]
-            }),
-            json!({
-                "model": "synth-model",
-                "usage": { "prompt_tokens": 15, "completion_tokens": 20 },
-                "choices": [{ "message": { "content": speak_disabled } }]
-            }),
-        ]);
+        let (eng_tt, _) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 15, "completion_tokens": 20 },
+            "choices": [{
+                "message": {
+                    "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"read_project_file\",\"args\":{\"name\":\"notes.md\"}}],\"reason_code\":\"maintenance\",\"rationale\":\"Read notes\",\"urgency\":\"normal\"}"
+                }
+            }]
+        })]);
         let host_tt = Arc::new(FakeToolHost::new());
         let tt_execs = Arc::clone(&host_tt.executed);
         let svc_tt = Service::new(
@@ -14273,27 +14140,15 @@ mod task_tests {
 
         // 5. M7: Concurrent `lock_decide_flight` serialization — second concurrent flight sees
         //    first flight's committed repetition ring and suppresses as unchanged_state (0 LLM calls)!
-        let speak_c = serde_json::to_string(&json!({
-            "summary": "Status update.",
-            "claims": []
-        }))
-        .unwrap();
-        let (eng_conc, cap_conc) = ScriptedEngine::new(vec![
-            json!({
-                "model": "synth-model",
-                "usage": { "prompt_tokens": 15, "completion_tokens": 20 },
-                "choices": [{
-                    "message": {
-                        "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"maintenance\",\"rationale\":\"First concurrent emission.\",\"urgency\":\"normal\"}"
-                    }
-                }]
-            }),
-            json!({
-                "model": "synth-model",
-                "usage": { "prompt_tokens": 15, "completion_tokens": 20 },
-                "choices": [{ "message": { "content": speak_c } }]
-            }),
-        ]);
+        let (eng_conc, cap_conc) = ScriptedEngine::new(vec![json!({
+            "model": "synth-model",
+            "usage": { "prompt_tokens": 15, "completion_tokens": 20 },
+            "choices": [{
+                "message": {
+                    "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"maintenance\",\"rationale\":\"First concurrent emission.\",\"urgency\":\"normal\"}"
+                }
+            }]
+        })]);
         let svc_conc = Service::new(
             Arc::clone(&store),
             Some(eng_conc),
@@ -14346,8 +14201,143 @@ mod task_tests {
         );
         assert_eq!(
             cap_conc.lock().unwrap().len(),
-            2,
-            "second serialized flight must make 0 LLM calls"
+            1,
+            "first flight calls only Tier 1; second serialized flight makes 0 LLM calls"
+        );
+    }
+
+    #[tokio::test]
+    async fn decide_speak_never_calls_model_and_renders_ok_failed_and_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.task_tools_enabled = true;
+                a.allowed_users = vec!["qa-member".to_owned()];
+            })
+            .unwrap();
+        let (eng, captured) = ScriptedEngine::new(vec![
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                "choices": [{
+                    "message": {
+                        "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"read_project_file\",\"args\":{\"name\":\"notes.md\"}}],\"reason_code\":\"maintenance\",\"rationale\":\"Verify ok move.\",\"urgency\":\"normal\"}"
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                "choices": [{
+                    "message": {
+                        "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"nonexistent_tool\",\"args\":{}}],\"reason_code\":\"maintenance\",\"rationale\":\"Verify failed move.\",\"urgency\":\"normal\"}"
+                    }
+                }]
+            }),
+            json!({
+                "model": "synth-model",
+                "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                "choices": [{
+                    "message": {
+                        "content": "{\"decision\":\"run_tool_proposal\",\"moves\":[{\"tool\":\"tavily_search\",\"args\":{\"query\":\"rust\"}}],\"reason_code\":\"maintenance\",\"rationale\":\"Verify waiting approval move.\",\"urgency\":\"normal\"}"
+                    }
+                }]
+            }),
+        ]);
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        svc.set_tool_host(Arc::new(FakeToolHost::new()));
+        let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
+        let t0 = 1_766_900_000_000_i64;
+        let mk_cand = |target: &str, h: char| autorouter::decide_speak::DecideCandidate {
+            family: "wiki_garden".to_owned(),
+            target_id: target.to_owned(),
+            signature: String::new(),
+            world_state_hash: std::iter::repeat_n(h, 64).collect(),
+            urgency: autorouter::decide_speak::DecisionUrgency::Normal,
+            is_brief: false,
+            is_routine_alert: false,
+            quiet_hours: false,
+            budget_cap_hit: false,
+            has_new_external_event: false,
+            proposed_rationale: format!("Check {target}"),
+            summary_facts: format!("facts for {target}"),
+        };
+
+        // 1. OK move
+        let ok_out = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &mk_cand("ok-move", 'a'),
+            &[],
+            true,
+            t0,
+        )
+        .await
+        .unwrap();
+        let ok_sp = ok_out.spoken.expect("ok spoken");
+        assert!(!ok_sp.used_llm);
+        assert!(!ok_sp.truthfulness_fallback);
+        assert!(ok_sp.text.contains("Verified read project file"));
+
+        // 2. Failed move
+        let fail_out = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &mk_cand("fail-move", 'b'),
+            &[],
+            true,
+            t0 + 60_000,
+        )
+        .await
+        .unwrap();
+        let fail_sp = fail_out.spoken.expect("fail spoken");
+        assert!(!fail_sp.used_llm);
+        assert!(!fail_sp.truthfulness_fallback);
+        assert!(fail_sp.text.contains("Could not run nonexistent tool (`policy_denied`)."));
+
+        // 3. Waiting approval move
+        let ask_out = crate::agents_decide::run_decide_execute_speak(
+            &svc,
+            &harness,
+            true,
+            "qa-member",
+            "tasks",
+            autorouter::handover::SessionPrivacy::StandardLocal,
+            &mk_cand("ask-move", 'c'),
+            &[],
+            true,
+            t0 + 120_000,
+        )
+        .await
+        .unwrap();
+        let ask_receipt = ask_out.receipt.expect("ask receipt");
+        let aid = ask_receipt.pending_approval_id.expect("pending approval id");
+        let ask_sp = ask_out.spoken.expect("ask spoken");
+        assert!(!ask_sp.used_llm);
+        assert!(!ask_sp.truthfulness_fallback);
+        assert!(ask_sp.text.contains("Could not run tavily search (`approval_required`)."));
+        assert!(ask_sp.text.contains(&format!("Action is waiting for your approval (`{aid}`).")));
+
+        assert_eq!(
+            captured.lock().unwrap().len(),
+            3,
+            "three non-routine flights must invoke only Tier 1 (0 Speak model calls)"
         );
     }
 
@@ -14499,10 +14489,8 @@ mod task_tests {
         let host = Arc::new(FakeToolHost::new());
         let harness = Arc::new(crate::brain_harness::BrainHarnessState::new(false));
 
-        struct AskThenSpeakEngine {
-            step: std::sync::atomic::AtomicUsize,
-        }
-        impl Engine for AskThenSpeakEngine {
+        struct Tier1AskEngine;
+        impl Engine for Tier1AskEngine {
             fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
                 Box::pin(async {
                     Some(vec![json!({
@@ -14511,49 +14499,22 @@ mod task_tests {
                     })])
                 })
             }
-            fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
-                let n = self.step.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fn complete(&self, _body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
                 Box::pin(async move {
-                    if n.is_multiple_of(2) {
-                        Ok(json!({
-                            "model": "synth-model",
-                            "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
-                            "choices": [{
-                                "message": {
-                                    "content": r#"{"decision":"run_tool_proposal","moves":[{"tool":"tavily_search","args":{"query":"rust"}}],"reason_code":"maintenance","rationale":"Search rust docs.","urgency":"normal"}"#
-                                }
-                            }]
-                        }))
-                    } else {
-                        let user_msg = body
-                            .pointer("/messages/1/content")
-                            .and_then(Value::as_str)
-                            .unwrap_or("{}");
-                        let payload: Value = serde_json::from_str(user_msg).unwrap();
-                        let aid = payload
-                            .pointer("/execution_receipt/pending_approval_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        let speak_json = serde_json::to_string(&json!({
-                            "summary": "Approval requested.",
-                            "claims": [
-                                {"move_index": 0, "tool": "tavily_search", "ok": false, "error_code": "approval_required", "pending_approval_id": aid}
-                            ]
-                        }))
-                        .unwrap();
-                        Ok(json!({
-                            "model": "synth-model",
-                            "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
-                            "choices": [{ "message": { "content": speak_json } }]
-                        }))
-                    }
+                    Ok(json!({
+                        "model": "synth-model",
+                        "usage": { "prompt_tokens": 20, "completion_tokens": 20 },
+                        "choices": [{
+                            "message": {
+                                "content": r#"{"decision":"run_tool_proposal","moves":[{"tool":"tavily_search","args":{"query":"rust"}}],"reason_code":"maintenance","rationale":"Search rust docs.","urgency":"normal"}"#
+                            }
+                        }]
+                    }))
                 })
             }
         }
 
-        let eng: Arc<dyn Engine> = Arc::new(AskThenSpeakEngine {
-            step: std::sync::atomic::AtomicUsize::new(0),
-        });
+        let eng: Arc<dyn Engine> = Arc::new(Tier1AskEngine);
         let svc = Service::new(
             Arc::clone(&store),
             Some(eng),
