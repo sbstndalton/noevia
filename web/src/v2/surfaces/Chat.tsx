@@ -583,16 +583,22 @@ const AssistantRow = memo(AssistantMessage, sameRow);
 const UserRow = memo(UserMessage, sameRow);
 
 /** The docked box grows (a long draft, attachments, the "engine is down" line). The page keeps its real height, so a starter reached with the keyboard scrolls clear of
- *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further. */
-function homeBoxHeight(box: HTMLDivElement | null) {
+ *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further.
+ *  The browser scrolls a starter into view once, when it gets the focus. If there is less room a moment later, it is behind the box again: leaving the message box can bring
+ *  the bottom bar back (use-keyboard-open.ts). So the starter that has the focus is brought back whenever the room changes. */
+export function homeBoxHeight(box: HTMLDivElement | null) {
   if (!box || typeof ResizeObserver === 'undefined') return undefined;
+  const room = box.closest('[data-home-docked]');
   const watch = new ResizeObserver(() => {
     const height = box.getBoundingClientRect().height;
     const draft = box.querySelector('textarea')?.getBoundingClientRect().height ?? 0;
     box.parentElement?.style.setProperty('--home-box-h', `${Math.ceil(height)}px`);
     box.parentElement?.style.setProperty('--home-box-rest', `${Math.ceil(height - draft)}px`);
+    const focused = document.activeElement;
+    if (focused?.closest('.suggest') && room?.contains(focused)) focused.scrollIntoView?.({ block: 'nearest' });
   });
   watch.observe(box);
+  if (room) watch.observe(room);
   return () => watch.disconnect();
 }
 
