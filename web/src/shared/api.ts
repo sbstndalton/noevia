@@ -990,6 +990,8 @@ export async function* streamChat(
   /** #4160 'error' with code 'repetition_loop': the server's tail-trimmed answer text so live view matches reload. */
   trimmedContent?: string;
   repetitionSource?: string;
+  /** With an `error` whose code says that a sign-in did not take the message: its short name (failure-copy.ts). */
+  account?: string;
   saved?: boolean;
   retryAfter?: number;
   /** #778 'meta': where the reply went and why. */

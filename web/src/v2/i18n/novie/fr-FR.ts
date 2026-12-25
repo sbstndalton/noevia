@@ -7,7 +7,7 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.away": "Ne répond pas pour le moment",
   "novie.answering": "Répond",
   "novie.doing.elsewhere": "Dans une autre discussion",
-  "novie.doing.own": "Fait quelque chose pour elle",
+  "novie.doing.own": "Occupée à quelque chose à elle",
   "novie.doing.in.t3": "Occupée dans T3",
   "novie.doing.in.phone": "Occupée dans l’app mobile",
   "novie.doing.in.terminal": "Occupée dans un terminal",

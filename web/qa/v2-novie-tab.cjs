@@ -8,6 +8,7 @@
 // - her question while he reads further up
 // - without the switch nothing of it: no name, no request. No word of a chat in the browser's stores, no request elsewhere, no script of hers
 'use strict';
+const { steady } = require('./steady.cjs');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
@@ -148,7 +149,7 @@ async function walk(browser, size, scheme) {
     await fits('question');
     await shot('5-question');
     const before = (await door(base)).touches;
-    await page.locator('[data-novie-allow]').click();
+    await (await steady(page.locator('[data-novie-allow]'))).click();
     await answered(4);
     check((await door(base)).touches === before + 1, `${at}: allowed with a touch of its own`);
     check(/You allowed it, this once\./.test(await page.locator('.nt').innerText()) && /The folder is gone/.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: and it ran`);
@@ -171,7 +172,7 @@ async function walk(browser, size, scheme) {
     check(end.enabled && end.end <= end.foot + 2, `${at}: after its end was in view, it can`, end);
     await shot('7-long-end');
     const touches = (await door(base)).touches;
-    await page.locator('[data-novie-deny]').click();
+    await (await steady(page.locator('[data-novie-deny]'))).click();
     await answered(5);
     check((await door(base)).touches === touches && /You said no\. Nothing ran\./.test(await page.locator('.nt').innerText()), `${at}: "Deny" takes no touch`);
 
@@ -345,7 +346,7 @@ async function walk(browser, size, scheme) {
     if (size.phone || size.touch) await pill.tap(); else await pill.click();
     await pill.waitFor({ state: 'detached', timeout: 5000 });
     check(await ask.evaluate((c) => { const r = c.getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return r.top < v.bottom - 40 && r.bottom > v.top + 40; }), `${at}: one press and it is there`);
-    await page.locator('[data-novie-deny]').click();
+    await (await steady(page.locator('[data-novie-deny]'))).click();
     await answered(18);
 
     await door(base, { gone: true });
@@ -390,7 +391,7 @@ async function elsewhere(browser) {
   const SAYS = {
     'en-GB': { t3: 'Busy in T3', chat: 'Busy in another chat', own: 'Doing something of her own', memory: 'looking into her memory' },
     'de-DE': { t3: 'In T3 beschäftigt', chat: 'In anderem Chat beschäftigt', own: 'Macht etwas Eigenes', memory: 'sieht in ihrem Gedächtnis nach' },
-    'fr-FR': { t3: 'Occupée dans T3', chat: 'Dans une autre discussion', own: 'Fait quelque chose pour elle', memory: 'consulte sa mémoire' },
+    'fr-FR': { t3: 'Occupée dans T3', chat: 'Dans une autre discussion', own: 'Occupée à quelque chose à elle', memory: 'consulte sa mémoire' },
   };
   for (const [locale, its] of Object.entries(SAYS)) {
     const { child, base } = await stub(true);
@@ -436,6 +437,43 @@ async function elsewhere(browser) {
       await page.waitForFunction(() => !document.querySelector('[data-novie-doing]'), null, { timeout: 9000 });
       check(/^(Awake|Wach|Réveillée)$/.test(await page.locator('.nt-bar small').innerText()), `${locale}: she is done, and it says that she is awake`, await page.locator('.nt-bar small').innerText());
     } catch (e) { check(false, `${locale}, elsewhere: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `doing-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
+  }
+}
+
+/** He reads further up while the line of what she is doing comes, gets longer and goes: his text stands still on the screen, measured from the top of the window. */
+async function still(browser) {
+  for (const [width, height, lines] of [[390, 844, 2], [320, 568, 3]]) {
+    const at = `further up at ${width}`, { child, base } = await stub(true);
+    const ctx = await browser.newContext({ viewport: { width, height }, colorScheme: 'dark', isMobile: true, hasTouch: true, reducedMotion: 'reduce', locale: 'en-GB' });
+    try {
+      await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // this script presses the button
+      const page = await ctx.newPage();
+      const words = 'she reads what stands here and goes on with it '.repeat(4);
+      await door(base, { history: Array.from({ length: 40 }, (_, i) => ({ message: `m_${i}`, at: new Date(Date.now() - (90 - i) * 60000).toISOString(), who: i % 2 ? 'novie' : 'him', text: `Number ${i}. ${words}`, cut: false, pictures: 0 })) });
+      await page.goto(`${base}/#/agents`);
+      await signIn(page);
+      await page.goto(`${base}/#/agents`);
+      await page.locator('[data-novie-unlock]').waitFor({ timeout: 20000 });
+      await passkey(ctx, page, base);
+      await page.locator('[data-novie-unlock]').click();
+      await page.getByText('Number 39.').first().waitFor({ timeout: 15000 });
+      await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = Math.round(el.scrollHeight / 2); });
+      await page.waitForTimeout(400);
+      await page.evaluate(() => { const el = document.querySelector('.nt-scroll'), from = el.getBoundingClientRect().top; window.reads = [...el.querySelectorAll('[data-line]')].find((x) => x.getBoundingClientRect().top >= from); });
+      const place = () => page.evaluate(() => ({ top: window.reads.isConnected ? window.reads.getBoundingClientRect().top : null, line: document.querySelector('[data-novie-doing]')?.getBoundingClientRect().height ?? 0 }));
+      const was = await place();
+      const one = { kind: 'own', words: 'Drawing', done: null, of: null, since: null }, long = { kind: 'elsewhere', words: 'Finding out why the search in the settings misses some words', done: null, of: null, since: Date.now() - 600000, step: 'memory', where: 't3', thread: null };
+      for (const [what, doing, tall] of [['one line comes', one, 1], ['it gets longer', long, lines], ['it is one line again', one, 1], ['it goes', null, 0], ['the long one comes at once', long, lines], ['and goes', null, 0]]) {
+        await door(base, { doing });
+        await page.evaluate(() => window.dispatchEvent(new Event('online'))); // she is asked at once
+        await page.waitForFunction((w) => (document.querySelector('[data-novie-doing]')?.textContent ?? '').startsWith(w ?? '') && !!document.querySelector('[data-novie-doing]') === (w !== null), doing?.words ?? null, { timeout: 25000 });
+        await page.waitForTimeout(250);
+        const now = await place();
+        check(now.top !== null && Math.abs(now.top - was.top) <= 0.5, `${at}: ${what}: what he reads stands still, moved ${now.top === null ? 'away' : (now.top - was.top).toFixed(1)} px`, { was, now });
+        check(tall === 0 ? now.line === 0 : Math.round((now.line - 2) / 18) === tall, `${at}: ${what}: ${tall} lines`, now);
+        await page.screenshot({ path: path.join(OUT, `still-${width}-${what.replace(/ /g, '-')}.png`) });
+      }
+    } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `still-${width}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
   }
 }
 
@@ -672,9 +710,11 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
+    // QA_ONLY=still: only that nothing he reads moves when her line comes and goes.
+    if (process.env.QA_ONLY === 'still') await still(browser);
     // QA_ONLY=turned: only what "Allow once" does when the phone is turned, also against an older page.
-    if (process.env.QA_ONLY === 'turned') await turned(browser);
-    else await Promise.all([off(browser), narrow(browser), elsewhere(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    else if (process.env.QA_ONLY === 'turned') await turned(browser);
+    else await Promise.all([off(browser), narrow(browser), elsewhere(browser), still(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

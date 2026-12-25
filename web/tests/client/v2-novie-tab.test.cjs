@@ -1579,15 +1579,15 @@ function layout(d, high = () => 100) {
   const el = d.q('.nt-scroll'), proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
   const lines = () => [...el.querySelectorAll('[data-line]')], from = () => Math.max(el.querySelector('.nt-older') ? 50 : 0, 600 - lines().reduce((n, l) => n + high(l), 0));
   const tall = () => lines().reduce((n, l) => n + high(l), from());
-  let top = 0, view = 600;
+  let top = 0, view = 600, above = 0;
   Object.defineProperties(el, { scrollHeight: { get: () => Math.max(view, tall()) }, clientHeight: { get: () => view }, scrollTop: { get: () => Math.min(top, el.scrollHeight - view), set: (v) => { top = Math.max(0, Math.min(v, el.scrollHeight - view)); } } });
   proto.getBoundingClientRect = function box() {
     const line = this.closest?.('[data-line]'), all = lines();
-    if (this === el || !line) return { top: 0, bottom: this === el ? view : 0, left: 0, right: 0, width: 0, height: this === el ? view : 0 };
-    const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop;
+    if (this === el || !line) return { top: this === el ? above : 0, bottom: this === el ? above + view : 0, left: 0, right: 0, width: 0, height: this === el ? view : 0 };
+    const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop + above;
     return { top: at, bottom: at + high(line), left: 0, right: 0, width: 300, height: high(line) };
   };
-  return { el, room: (px) => { view = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
+  return { el, room: (px) => { view = px; }, /** Something above the talk takes so much of the room; its lower edge stays. */ over: (px) => { view += above - px; above = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
 }
 const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
 const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
@@ -1664,6 +1664,26 @@ test('the keyboard of a phone takes room, and no resize of the window says so: t
       await box.scrollTo(1000);
       const was = box.seen('Line 110');
       for (const px of [280, 600]) { await room(px); assert.equal(box.seen('Line 110'), was, `further up, room for ${px}`); }
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); global.ResizeObserver = kept; }
+  });
+});
+
+test('something above the talk takes room from it and gives it back: further up he reads on in the same place, and at the end he stays at the end', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(100, 150) });
+    const { tab } = await page(d, m), box = layout(d);
+    const over = (px) => d.act(async () => { box.over(px); for (const w of [...watching]) w.fn([]); });
+    try {
+      await over(0);
+      await box.scrollTo(1000);
+      const was = box.seen('Line 112');
+      for (const px of [16, 34, 16, 0]) { await over(px); assert.equal(box.seen('Line 112'), was, `${px} px more above`); }
+      await box.scrollTo(99999);
+      for (const px of [16, 0]) { await over(px); assert.equal(box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight, 0, `at the end, ${px}`); }
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });
@@ -1804,6 +1824,8 @@ test('what she is doing elsewhere: in her words and in ours, never more than is 
     assert.deepEqual(await says({ kind: 'own', words: null, done: null, of: null, since: Date.now() }), ['Doing something of her own', 'since TIME']);
     // The next one.
     assert.deepEqual(await says(it('elsewhere', { words: 'Fixing the search', step: 'browsing', where: 't3', thread: 'Search in Noevia', since: Date.now() })), ['Busy in T3', 'Fixing the search · reading a web page · since TIME']);
+    const line0 = d.q('[data-novie-doing]');
+    assert.ok(line0.closest('.nt-sky') && !line0.closest('[aria-hidden]'), 'in the quiet place, which is there anyway: nothing moves; and it can be heard');
     assert.deepEqual(await says(it('elsewhere', { step: 'thinking', thread: 'Search in Noevia' })), ['Busy in another chat', 'in “Search in Noevia” · thinking']);
     for (const where of ['phone', 'terminal', 'tab']) assert.match((await says(it('elsewhere', { where })))[0], /^Busy in /, where);
     for (const step of ['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']) assert.match((await says(it('elsewhere', { step })))[1], /^[a-z ]+$/, step);
@@ -1916,6 +1938,20 @@ test('what she is doing is never old: not with a notice under his box, not when 
     assert.deepEqual(says(), ['One moment…', null], 'first she is asked');
     await d.act(async () => { answer(status({ doing: { ...it, words: 'Something else' } })); await back; await tick(); });
     assert.deepEqual(says(), ['Busy in T3', 'Something else']);
+    tab.close();
+  });
+  // Her history takes its time after her status: what she does is as old as the status.
+  for (const [takes, still] of [[2, true], [8, true], [20, false], [29, false]]) await withDom(server, {}, async (d) => {
+    const { m, tab, clock, says } = await on(d);
+    let answer;
+    m.she.answer['/history?limit=50'] = () => new Promise((good) => { answer = good; });
+    m.she.doing = { ...it, words: 'Something else' };
+    clock.now += 60_000;
+    let back;
+    await d.act(async () => { back = tab.open(); await tick(); });
+    clock.now += takes * 1000;
+    await d.act(async () => { answer(new Response(JSON.stringify({ messages: [], older: null }), { status: 200 })); await back; await tick(); });
+    assert.deepEqual(says(), still ? ['Busy in T3', 'Something else'] : ['Awake', null], `${takes} s`);
     tab.close();
   });
   await withDom(server, {}, async (d) => {

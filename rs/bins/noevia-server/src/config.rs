@@ -235,8 +235,6 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
     /// behind `/app/n8n/` (workspace_proxy.rs). Unset, the subpath is not proxied. A bad value refuses startup.
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
-    /// Optional `NOEVIA_N8N_API_KEY` sent server-side as `X-N8N-API-KEY` to `workspace_n8n` (never exposed to clients).
-    pub n8n_api_key: Option<zeroize::Zeroizing<String>>,
     /// Optional `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` (absolute path, 0600 JSON file holding n8n's owner
     /// `{"email":"...","password":"..."}`): signs the authenticated Noevia administrator in to n8n
     /// automatically server-side (workspace_proxy.rs). Neither the password nor n8n's session cookie
@@ -271,12 +269,6 @@ pub struct Config {
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
     /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
     pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
-    /// The sandbox-keeper behind `/api/missions/*` (`NOEVIA_MISSIONS_KEEPER_URL`,
-    /// `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; 503 unless both are set): missions_routes.rs.
-    pub missions: Option<std::sync::Arc<crate::missions_routes::Keeper>>,
-    /// The one account `/api/missions/*` answers (`NOEVIA_MISSIONS_OWNER`, a user id). Unset:
-    /// nobody.
-    pub missions_owner: Option<String>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -307,7 +299,7 @@ pub struct Config {
     pub rust_routing_mode: Option<server_store::RustRoutingMode>,
     pub routing_feature_env: Option<bool>,
     /// Immutable native operator selections, in the canonical full catalog order.
-    pub feature_context_env: [Option<bool>; 27],
+    pub feature_context_env: [Option<bool>; 26],
     /// GET /api/routing-default (M6, #1305).
     pub rust_routing_default: bool,
     /// GET /api/stats (M6, #1650): the engine it reads, configured from the keys core index.cjs
@@ -879,7 +871,7 @@ impl Config {
         } else {
             None
         };
-        let mut feature_context_env = [None; 27];
+        let mut feature_context_env = [None; 26];
         for (feature, slot) in server_features::Feature::ALL
             .into_iter()
             .zip(&mut feature_context_env)
@@ -1336,10 +1328,6 @@ impl Config {
             None => None,
             Some(v) => Some(crate::workspace_proxy::Target::parse(&v)?),
         };
-        let n8n_api_key = get("NOEVIA_N8N_API_KEY")
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-            .map(zeroize::Zeroizing::new);
         let workspace_n8n_login = match get(crate::workspace_proxy::N8N_LOGIN_FILE_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -1443,22 +1431,7 @@ impl Config {
             get(crate::quota_hub_routes::URL_ENV),
             get(crate::quota_hub_routes::TOKEN_FILE_ENV),
         );
-        let missions = crate::missions_routes::Keeper::from_env(
-            get(crate::missions_routes::URL_ENV),
-            get(crate::missions_routes::TOKEN_FILE_ENV),
-        );
-        let missions_owner = get(crate::missions_routes::OWNER_ENV)
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
-        if missions.is_some() && missions_owner.is_none() {
-            eprintln!(
-                "missions: {} is not set, so no account can use it",
-                crate::missions_routes::OWNER_ENV
-            );
-        }
         Ok(Config {
-            missions,
-            missions_owner,
             quota_hub,
             system_one_deadline_ms,
             front_only,
@@ -1487,7 +1460,6 @@ impl Config {
             default_provider_row,
             cli_runner,
             workspace_n8n,
-            n8n_api_key,
             workspace_n8n_login,
             workspace_hermes,
             workspace_hermes_token,

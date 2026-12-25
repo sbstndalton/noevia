@@ -5,7 +5,7 @@ import type { Project } from '../../shared/types';
 import { Button } from '../components/ui/button';
 import { ActionCode, hasActionCode } from '../components/ActionCode';
 import { Question } from '../components/Question';
-import { showEnd, useSeen } from '../components/use-seen';
+import { showEnd, showStart, useSeen, type Seen } from '../components/use-seen';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
@@ -157,14 +157,16 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const lies = task ? whereWorkLies(task, read.changes) : '';
   const start = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLSpanElement>(null);
+  const begin = useRef<HTMLSpanElement>(null);
+  const beginMark = <span ref={begin} data-request-start="" aria-hidden="true" className="code-end-mark" />;
   const endMark = <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />;
   const inCode = !!approval && hasActionCode(approval);
   // A finished change: its end is the end of its lines, once they are there.
   const review = approval?.action === 'review_change';
   const lined = review && !!changes;
-  const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <div><ChangedCode changes={changes} waiting={review} />{lined && endMark}</div> : null;
+  const block = approval && inCode ? <div ref={start}>{beginMark}<ActionCode approval={approval} />{endMark}</div> : changes ? <div>{lined && beginMark}<ChangedCode changes={changes} waiting={review} />{lined && endMark}</div> : null;
   const split = beside && !!block;
-  const seen = useSeen(approval && (!review || lined) ? approval.id : '', end, split);
+  const seen = useSeen(approval && (!review || lined) ? approval.id : '', end, split, begin);
   const length = !approval ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);
   const scroller = useRef<HTMLDivElement>(null);
   // A task opens at its end, where the question or the result is, and stays there as more comes or what is there grows (a font, the Markdown, the box below). It follows only
@@ -228,7 +230,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {task && canAct && state && <Again projectId={project.id} task={task} state={state} code={code} onStarted={onStarted} />}
             {task && !empty && <ChangesNote read={read} again={again} />}
             {approval && !canAct && <p className="code-about">{questionWords(approval, empty).title}</p>}
-            {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}><ActionWords approval={approval} empty={empty} /></div>)}
+            {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}>{!lined && beginMark}<ActionWords approval={approval} empty={empty} /></div>)}
             {approval?.asleep && canAct && <p data-asleep="" className="code-quiet">{t('projects.code.asleep')}</p>}
             {approval && !inCode && !lined && endMark}
             {!split && block}
@@ -239,7 +241,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
         </div>
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
-          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => showEnd(end.current)} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
+          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read, approval.arguments) : 'all'} onReadLines={again} onRead={() => (seen === 'above' ? showStart(begin.current, end.current) : showEnd(end.current, begin.current))} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -253,7 +255,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 function Bottom({ project, projects, code, state, task, scroller, seen, length, lines, onReadLines, onRead, onAnswered, onProject, onStarted }: {
   project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>;
   /** Whether the end of the action has been in view. */
-  seen: 'unknown' | 'below' | 'seen';
+  seen: Seen;
   /** How many lines he is asked about. */
   length: number;
   /** For a finished change: whether its lines are on the page. Without them there is no Accept (Security, #4628). */
@@ -286,7 +288,7 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
       {words && approval && !later
         ? <Question id={approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
-            unread={(seen !== 'seen' || lines === 'reading') && words.approve ? { label: seen === 'below' && lines !== 'reading' ? t.plural('projects.code.q.goesOn', length) : '', onRead } : undefined}
+            unread={(seen !== 'seen' || lines === 'reading') && words.approve ? { label: lines === 'reading' ? '' : seen === 'below' ? t.plural('projects.code.q.goesOn', length) : seen === 'above' ? t('common.beginsAbove') : '', onRead } : undefined}
             decline={{ label: words.decline, onAnswer: answer('deny') }}
             again={without === 'none' ? { label: t('common.tryAgain'), onAnswer: onReadLines } : undefined}
             more={words.standing ? { label: words.standing, onAnswer: answer('approve_all') } : undefined}

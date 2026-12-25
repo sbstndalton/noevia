@@ -213,6 +213,23 @@ test('the ChatGPT row names its program to the front and speaks of ChatGPT; the 
       assert.equal(e.status, 502);
       assert.match((await e.json()).error.message, words);
     }
+    // A 429 may be the plan's limit or not: said so. Gemini's program never names a limit, whatever the runner calls it.
+    for (const [providerId, kind, words, code] of [
+      ['gemini-cli', 'usage_limit', "Gemini turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['gemini-cli', 'turned_down', "Gemini turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['codex-cli', 'turned_down', "ChatGPT turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['claude-cli', 'usage_limit', "Claude has reached your plan's usage limit. Try again later.", 'sign_in_limit'],
+      ['codex-cli', 'usage_limit', "ChatGPT has reached your plan's usage limit. Try again later.", 'sign_in_limit'],
+      ['claude-cli', 'failed', 'Claude could not answer. Try again in a moment, or pick another model.', undefined],
+    ]) {
+      frames = [{ t: 'turn', ev: { type: 'error', kind } }, { t: 'end' }];
+      const out = await (await shim(store.env, { providerId })(`http://${providerId}.invalid/v1/chat/completions`, { method: 'POST', body: chatBody() })).text();
+      const { error } = JSON.parse(out.split('\n').find((l) => l.includes('"error"')).slice(5));
+      assert.equal(error.message, words, `${providerId} ${kind}`);
+      assert.equal(error.code, code, `${providerId} ${kind}`);
+      assert.deepEqual(cliTurn.failureCode(error), code ? { code, account: { 'claude-cli': 'Claude', 'codex-cli': 'ChatGPT', 'gemini-cli': 'Gemini' }[providerId] } : {});
+    }
+    for (const odd of [null, {}, { source: 'chatgpt', code: 'sign_in_limit', account: 'Claude' }, { source: 'account', code: 'x', account: 'Claude' }, { source: 'account', code: 'sign_in_limit', account: 'Moon' }]) assert.deepEqual(cliTurn.failureCode(odd), {});
     status = 409;
     assert.match((await (await ask()).json()).error.message, /^Codex is not installed/);
   } finally { store.server.close(); }
@@ -366,7 +383,7 @@ test('a refusal leaves the front\'s code when it is a known one', async () => {
   let answer = {};
   const store = await fakeStore((req, body, res) => { res.writeHead(answer.status, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer.body)); });
   try {
-    for (const [status, body, kind] of [[409, { code: 'not_signed_in' }, 'not_signed_in'], [409, { code: 'provider_disabled' }, 'provider_disabled'], [409, {}, 'refused'], [429, {}, 'refused'], [503, {}, 'refused']]) {
+    for (const [status, body, kind] of [[409, { code: 'not_signed_in' }, 'not_signed_in'], [409, { code: 'provider_disabled' }, 'provider_disabled'], [409, { code: 'chat_unchecked' }, 'chat_unchecked'], [409, {}, 'refused'], [429, {}, 'refused'], [503, {}, 'refused']]) {
       answer = { status, body };
       assert.deepEqual(await logged(() => shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })), [`[cli-turn] failed provider=claude-cli kind=${kind} status=${status}`]);
     }
@@ -438,4 +455,13 @@ test('what went along is passed on in the front\'s numbers, and only when they c
     } finally { store.server.close(); }
   }
   assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), null, good).earlier, good);
+});
+
+test('a chat that could not be checked says that, and to send it again', async () => {
+  const store = await fakeStore((req, body, res) => { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'x', code: 'chat_unchecked' })); });
+  try {
+    const r = await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
+    assert.equal(r.status, 409);
+    assert.equal((await r.json()).error.message, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment, or start a new chat.');
+  } finally { store.server.close(); }
 });
