@@ -99,7 +99,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             {"type": "init", "model": req.get("model") or "fake"},
             {"type": "text", "text": "echo:" + prompt},
             {"type": "bogus", "secret": "never relayed"},
-            {"type": "result", "usage": {"input_tokens": 3, "output_tokens": 2}},
+            {"type": "result", "ok": True, "usage": {"input_tokens": 3, "output_tokens": 2}},
         ])
 
 
