@@ -3,6 +3,7 @@
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, KeyRound, Mic, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
+import { showEnd, useSeen } from '../components/use-seen';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { useFeature } from '../data/features';
@@ -11,7 +12,7 @@ import { SessionContext } from '../data/session';
 import { useHeldPlace } from '../lib/held-place';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
-import { tooLongForNow, useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -26,7 +27,7 @@ import './novie-chat.css';
 const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
-  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead',
+  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead', no_older: 'novie.why.noOlder',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const HEAR_WHY = {
@@ -216,6 +217,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
       <div ref={scroll} className="nt-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); remember(); }}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
+          {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && <Hello name={name} />}
           {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
@@ -233,7 +235,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
               <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}{h.cut && ` ${t('novie.cut')}`}</p>
             </Fragment>
           ))}
-          {card && <Ask key={card.request} card={card} state={state} tab={tab} scroller={scroll} />}
+          {card && <Ask key={card.request} card={card} state={state} tab={tab} />}
         </div>
       </div>
       <div className="nt-below">
@@ -346,32 +348,26 @@ const Said = memo(function Said({ line, when, next }: { line: Line; when: string
  * Her question. The command is plain text and whole, empty lines too; "Allow once" works only after its end was in view, and a line says that it goes on. The
  * two buttons stay in sight meanwhile, so "Deny" is always one press away.
  */
-function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state: NovieState; tab: NovieTab; scroller?: RefObject<HTMLDivElement | null>; locked?: boolean }) {
+function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieState; tab: NovieTab; locked?: boolean }) {
   const t = useT();
   const end = useRef<HTMLSpanElement>(null);
-  const foot = useRef<HTMLDivElement>(null);
-  const [seen, setSeen] = useState(false);
+  // One rule for every question (use-seen.ts): seen is what stands there now. After that a press does nothing for half a second: a finger on its way meant something else.
+  const which = questionOf(card), says = useSeen(which, end);
+  const [open, setOpen] = useState('');
+  useEffect(() => {
+    if (says !== 'seen') return undefined;
+    const timer = window.setTimeout(() => setOpen(which), 500);
+    return () => { window.clearTimeout(timer); setOpen(''); };
+  }, [says, which]);
   const [left, setLeft] = useState(() => Math.max(0, state.cardEnds - Date.now()));
   const may = card.choices.includes('once');
   useEffect(() => {
     const timer = window.setInterval(() => setLeft(Math.max(0, state.cardEnds - Date.now())), 500);
     return () => window.clearInterval(timer);
   }, [state.cardEnds]);
-  useEffect(() => {
-    if (!end.current || typeof IntersectionObserver === 'undefined') return undefined;
-    // What lies under the row of buttons is not in view yet.
-    const under = Math.ceil(foot.current?.getBoundingClientRect().height ?? 0);
-    const look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting)) setSeen(true); }, { root: scroller?.current ?? null, rootMargin: `0px 0px -${under}px 0px` });
-    look.observe(end.current);
-    return () => look.disconnect();
-  }, [scroller]);
   const over = left === 0;
   const command = showDirectionControls(card.command);
   const count = card.command.split('\n').length;
-  const toEnd = useCallback(() => {
-    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    end.current?.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
-  }, []);
   const minutes = `${Math.floor(Math.ceil(left / 1000) / 60)}:${String(Math.ceil(left / 1000) % 60).padStart(2, '0')}`;
   return (
     <ApprovalCard as="section" which={card.request} data-novie-ask={card.request} aria-label={t('novie.ask.label')} title={t('novie.ask.title')} className="nt-ask">
@@ -379,12 +375,12 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
       {card.command && <pre aria-label={t('novie.ask.command')} tabIndex={0} className="nt-command">{command}</pre>}
       {!may && <p className="nt-reason">{t('novie.ask.unreadable')}</p>}
       <span ref={end} data-novie-end="" aria-hidden className="nt-end" />
-      <div ref={foot} className="nt-foot">
-        {may && !seen && (
-          <button type="button" className="nt-more" data-novie-more="" onClick={toEnd}><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</button>
+      <div className="nt-foot">
+        {may && says === 'below' && (
+          <button type="button" className="nt-more" data-novie-more="" onClick={() => showEnd(end.current)}><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</button>
         )}
         <div className="nt-acts">
-          {may && !locked && <ApproveButton data-novie-allow="" disabled={!seen || over || state.cardBusy} title={seen ? undefined : t('novie.ask.readFirst')} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
+          {may && !locked && <ApproveButton data-novie-allow="" disabled={says !== 'seen' || open !== which || over || state.cardBusy} title={says === 'below' ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
           <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
