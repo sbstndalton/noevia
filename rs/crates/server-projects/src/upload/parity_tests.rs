@@ -99,7 +99,7 @@ fn an_account_removed_while_its_document_is_extracted_is_not_recreated() {
         "neither the extraction's files nor projects.json came back"
     );
     assert!(
-        !rig.root.path().join("users").join(USER).exists()
+        !rig.root.path().join("users").join(rig.user).exists()
             && rig.root.path().join("users").exists(),
         "only the user's own folder is gone"
     );
@@ -870,8 +870,7 @@ fn updated_at(rig: &Rig) -> i64 {
 }
 
 /// Re-review N5: an upload that waited for the project's lock dates the project by when it ran (both
-/// forms). (That a call that did not wait keeps the context's time is `lock_restamped`'s own test: the project's
-/// lock is process-wide, so a test here cannot know that no other test holds it.)
+/// forms). (That a call that did not wait keeps the context's time is `lock_restamped`'s own test.)
 #[test]
 fn an_upload_that_waited_for_the_project_lock_dates_its_save_by_when_it_ran() {
     // (the older form without storage saves the project; with storage it is the plain create-only write)
@@ -884,7 +883,7 @@ fn an_upload_that_waited_for_the_project_lock_dates_its_save_by_when_it_ran() {
     {
         let rig = Rig::new(PROJECT);
         let before = crate::wall_ms();
-        let holder = hold_lock_for(USER, "proj-a", 150);
+        let holder = hold_lock_for(rig.user, "proj-a", 150);
         let (status, _) = rig.post(remote, &body);
         assert_eq!(status, 200, "form {n}");
         holder.join().unwrap();
@@ -896,7 +895,7 @@ fn an_upload_that_waited_for_the_project_lock_dates_its_save_by_when_it_ran() {
 #[test]
 fn an_upload_waits_a_bounded_time_for_the_project_lock_and_then_says_429() {
     let rig = Rig::new(PROJECT);
-    let lock = project_documents::source_lock(USER, "proj-a");
+    let lock = project_documents::source_lock(rig.user, "proj-a");
     let held = lock.lock().unwrap();
     let progress = |_: &str| {};
     let storage = Storage::Remote(&rig.storage);
