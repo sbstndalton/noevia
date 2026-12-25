@@ -443,3 +443,11 @@ test('the same cards show in the chat: a pipeline task started from Task mode sh
     assert.equal(d.w.location.hash, '#/code/p1/t9', 'where the change itself can be read');
   });
 });
+
+test('a task his answer woke: the server\'s numbered notes are no steps of the assistant either; a name that only begins like them is', async () => {
+  const { ownSteps } = await server.ssrLoadModule('/src/v2/lib/task-model.ts');
+  const ids = ['harness.config', 'harness.config.2', 'harness.config.13', 'executor.guard', 'harness.config.x', 'harness.configs', 'my.harness.config.2', 's1'];
+  assert.deepEqual(ownSteps({ steps: ids.map((id) => ({ id, title: id, status: 'completed' })) }).map((s) => s.id), ['harness.config.x', 'harness.configs', 'my.harness.config.2', 's1']);
+  const woken = task({ status: 'running', steps: [CONFIG, { id: 's1', title: 'Read the repository', status: 'completed' }, { ...CONFIG, id: 'harness.config.2' }] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [woken] }).routes }, async (d) => { assert.match(d.text(), /Read the repository/); assert.doesNotMatch(d.text(), /Pin the harness/); });
+});

@@ -54,7 +54,7 @@ function codeServer(over = {}) {
     const m = /^\/api\/projects\/p1\/code\/([^/]+)(?:\/(approve|cancel))?$/.exec(rel);
     if (m && m[2] === 'approve') {
       c.decisions.push(body);
-      if (c.fail.decide) return json({ error: 'x' }, c.fail.decide);
+      if (c.fail.decide) return json({ error: 'Made-up words of the server.', ...(c.fail.decide.code ? { code: c.fail.decide.code } : {}) }, c.fail.decide.status ?? c.fail.decide);
       c.tasks = c.tasks.map((t) => (t.id === m[1] ? { ...t, status: 'completed', approval: null } : t)); return { ok: true };
     }
     if (m && m[2] === 'cancel') { c.cancels++; c.tasks = c.tasks.map((t) => (t.id === m[1] ? { ...t, status: 'cancelled', approval: null } : t)); return c.tasks.find((t) => t.id === m[1]); }

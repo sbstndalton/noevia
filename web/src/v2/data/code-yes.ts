@@ -47,3 +47,4 @@ export function useFolderYes(folder: string, /** Changes when a start was refuse
     },
   };
 }
+export type FolderYes = ReturnType<typeof useFolderYes>;

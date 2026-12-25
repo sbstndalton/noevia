@@ -6,6 +6,8 @@ export interface ActiveTask {
   projectId: string | null; projectName: string | null; folder?: { id: string; name: string } | null; title: string | null;
   status: 'queued' | 'running' | 'waiting_approval'; stage: string | null; updatedAt: number;
   approvalAction: string | null;
+  /** Whether it keeps the next task from starting, from a server that says it. */
+  holds?: boolean;
 }
 const isRowOf = (task: { id?: unknown; projectId?: unknown } | null): boolean => !!task && typeof task.id === 'string' && (typeof task.projectId === 'string' || task.projectId === null);
 export { isRowOf };

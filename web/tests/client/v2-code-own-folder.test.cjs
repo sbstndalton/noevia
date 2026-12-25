@@ -231,3 +231,54 @@ test('a folder that stays on his machines has its sign wherever it is named, and
   });
   await code({ s: world() }, async (d) => assert.equal(d.q('[data-home]'), null));
 });
+
+const asleep = (over = {}) => mine({ status: 'waiting_approval', holds: false, approval: { ...APPROVAL, asleep: true }, ...over });
+test('a question that sleeps says so, and holds nothing: the next task is started beside it', async () => {
+  const s = world(); s.tasks.push(asleep());
+  await code({ s, hash: '#/code/task/o1' }, async (d) => assert.ok(d.q('[data-asleep]')));
+  await code({ s, active: true }, async (d) => { assert.equal(d.q('.code-box-busy'), null, 'nothing to wait for'); await d.write('Sort the beds'); await d.send(); assert.equal(s.starts.length, 1); });
+  const h = world(); h.tasks.push(asleep({ holds: true }));
+  await code({ s: h, active: true }, async (d) => { await d.write('Sort the beds'); await d.send(); assert.equal(h.starts.length, 0, 'its program still stands behind it'); });
+});
+
+test('an answer that wakes a task is refused like a start: each reason has its sentence, and the question stays', async () => {
+  for (const [status, codeOf, re] of [[409, 'local_only', /stays on your own machines.*still waits/], [409, 'cloud_needs_yes', /needs your yes for this folder first.*still waits/], [409, 'busy_elsewhere', /can’t run side by side.*still waits/], [409, 'busy', /working in this folder.*still waits/], [409, 'not_whole', /doesn’t show all/], [409, 'work_missing', /can’t be taken up again.*still waits/], [503, 'unavailable', /still waits; try again/]]) {
+    const s = world({ refuse: { approve: { status, body: { error: 'Made-up words of the server.', code: codeOf } } } }); s.tasks.push(asleep());
+    await code({ s, hash: '#/code/task/o1' }, async (d) => {
+      await d.click(d.button('Allow once')); await d.settle(150);
+      assert.match(d.q('.code-problem').textContent, re, codeOf); assert.doesNotMatch(d.page(), /Made-up|of this project/); assert.equal(d.question()?.title, 'Run this command?', `${codeOf}: the question waits on`); assert.equal(s.decisions.length, 0);
+      await d.click(d.button('Allow once')); await d.settle(150); assert.equal(s.decisions.length, 1, 'and is answered later'); assert.equal(d.q('.code-problem'), null);
+    });
+  }
+});
+
+test('answered elsewhere, or ended: the question goes; closed: nothing of the folder stays, and the reason is said once', async () => {
+  for (const [codeOf, status, re] of [['answered', 'running', /already answered/], ['ended', 'cancelled', /has ended/]]) {
+    const s = world({ refuse: { approve: { status: 409, body: { error: 'x', code: codeOf } } } }); s.tasks.push(asleep());
+    await code({ s, hash: '#/code/task/o1' }, async (d) => { const allow = d.button('Allow once'); Object.assign(s.tasks[0], { status, approval: null }); await d.click(allow); await d.settle(150); assert.equal(d.question(), null, codeOf); assert.match(d.q('.code-problem').textContent, re); });
+  }
+  const s = world(); s.tasks.push(asleep());
+  await code({ s, hash: '#/code/task/o1' }, async (d) => {
+    const allow = d.button('Allow once'); s.folders[0].closed = 'protected'; await d.click(allow); await d.settle(150);
+    assert.ok(d.q('[data-code-closed]')); assert.equal(d.question(), null); assert.equal((d.page().match(/is protected now/g) ?? []).length, 1);
+  });
+});
+
+test('the assistant is another one when he answers: it is asked in the question’s place, and his answer goes on after the yes', async () => {
+  const fresh = (over) => { const s = world({ assistant: { id: 'x2', name: 'Cloud Coder' }, ...over }); s.tasks.push(asleep()); return s; };
+  const yes = fresh();
+  await code({ s: yes, hash: '#/code/task/o1' }, async (d) => {
+    assert.equal(d.question().title, 'Run this command?'); await d.click(d.button('Allow once')); await d.settle(200);
+    assert.match(d.question().title, /Cloud Coder/); assert.equal(yes.decisions.length, 0);
+    await d.click(d.button('Allow')); await d.settle(250);
+    assert.equal(yes.agreed, 'x2'); assert.deepEqual(yes.decisions, [{ task: 'o1', decision: 'approve', approvalId: 'a1' }]); assert.equal(yes.starts.length, 0);
+  });
+  const nay = fresh();
+  await code({ s: nay, hash: '#/code/task/o1' }, async (d) => {
+    await d.click(d.button('Allow once')); await d.settle(200); await d.click(d.button('Decline')); await d.settle(150);
+    assert.equal(nay.agreed, null); assert.equal(nay.decisions.length, 0); assert.equal(d.question().title, 'Run this command?'); assert.match(d.q('.code-problem').textContent, /needs your yes/);
+    await d.click(d.button('Allow once')); await d.settle(200); assert.match(d.question().title, /Cloud Coder/, 'asked again when he answers again');
+    // Meanwhile it is another question: his answer to the first counts for nothing there.
+    Object.assign(nay.tasks[0], { approval: { ...APPROVAL, id: 'a2', command: 'npm publish', asleep: true } }); await d.settle(250); assert.equal(d.question().title, 'Run this command?'); assert.match(d.page(), /npm publish/); assert.equal(nay.decisions.length, 0);
+  });
+});

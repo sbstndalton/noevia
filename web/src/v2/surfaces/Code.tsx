@@ -18,6 +18,7 @@ import { keepFolder } from '../data/code-folder';
 import { useCodeForm } from '../data/code-form';
 import { ownFolder, useCodeFolders } from '../data/code-import';
 import { useCodeProject, type CodeProject } from '../data/code-project';
+import { useFolderYes } from '../data/code-yes';
 import { useCodeTasks } from '../data/code-tasks';
 import { patchRows } from '../lib/code-diff';
 import { isActiveCode, rowEnd, taskTitle, wayOut, whereWorkLies } from '../lib/code-tab-model';
@@ -36,7 +37,7 @@ import '../i18n/projects';
 import '../i18n/shell';
 import { useT } from '../i18n';
 import { ActionWords, AnswersMean, ChangedCode, ChangesNote, linesHere, useChanges, type LinesHere } from './CodeAction';
-import { CodeBox, PausedNotice } from './CodeBox';
+import { AssistantAsks, CodeBox, PausedNotice } from './CodeBox';
 import { FolderChoice } from './CodeChoices';
 import { CodeTalk, TaskDetails } from './CodeTalk';
 import './code.css';
@@ -245,6 +246,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
             {task && !empty && <ChangesNote read={read} again={again} />}
             {approval && !canAct && <p className="code-about">{questionWords(approval, empty).title}</p>}
             {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}>{!lined && beginMark}<ActionWords approval={approval} empty={empty} /></div>)}
+            {approval?.asleep && canAct && <p data-asleep="" className="code-quiet">{t('projects.code.asleep')}</p>}
             {approval && !inCode && !lined && endMark}
             {!split && block}
             {lies && <p data-work-lies="" className="code-lies">{lies}</p>}
@@ -253,7 +255,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
           </div>
         </div>
         <div className="code-bottom">
-          {error && <p role="alert" className="code-problem">{error}</p>}
+          {error && missing !== 'closed' && <p role="alert" className="code-problem">{error}</p>}
           {alone && !state && code.missing === 'failed' && canAct && <p role="alert" className="code-quiet">{t('folders.boxFailed')} <Button size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => void code.load()}>{t('common.tryAgain')}</Button></p>}
           {project && state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read, approval.arguments) : 'all'} onReadLines={again} onRead={() => (seen === 'above' ? showStart(begin.current, end.current) : showEnd(end.current, begin.current))} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
           {(state || alone) && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
@@ -289,17 +291,30 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
   const later = !!words && writing && !!form.text.trim();
   const here = useRef<HTMLDivElement>(null);
   // An answer takes its button away: the focus goes to the talk instead of nowhere.
-  const asked = approval && !later ? approval.id : '';
+  // His answer wakes the task, and its assistant is another one by now, outside his machines: that is asked first, in the question's place, and his answer goes on after it.
+  const [stopped, setStopped] = useState<{ id: string; folder: string; answer: 'approve' | 'approve_all' | 'deny' } | null>(null);
+  const yes = useFolderYes(stopped?.folder ?? '', '');
+  const first = !!stopped && approval?.id === stopped.id && !!yes.asked;
+  const asked = approval && !later ? `${approval.id}${first ? ' yes' : ''}` : '';
   const held = useRef(false);
   useEffect(() => {
     if (held.current && !here.current?.contains(document.activeElement)) scroller.current?.focus({ preventScroll: true });
     held.current = false;
   }, [asked, scroller]);
-  const answer = (d: 'approve' | 'approve_all' | 'deny') => () => { if (task && approval) { held.current = !!here.current?.contains(document.activeElement); code.decide(task, d, approval.id); onAnswered(); } };
+  const hold = () => { held.current = !!here.current?.contains(document.activeElement); };
+  const send = async (d: 'approve' | 'approve_all' | 'deny') => {
+    if (!task || !approval) return;
+    const folder = task.folder?.id ?? '';
+    hold(); setStopped(null); onAnswered();
+    if (await code.decide(task, d, approval.id) === 'cloud_needs_yes' && folder) setStopped({ id: approval.id, folder, answer: d });
+  };
+  const answer = (d: 'approve' | 'approve_all' | 'deny') => () => void send(d);
   return (
     <div ref={here} className="code-act">
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
-      {words && approval && !later
+      {words && approval && !later && first && yes.asked
+        ? <AssistantAsks yes={yes} asked={yes.asked} busy={!!code.busy} onDecline={() => { hold(); setStopped(null); }} onAllow={() => { hold(); void yes.allow().then((ok) => { if (ok) void send(stopped.answer); }); }} />
+        : words && approval && !later
         ? <Question id={approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
             unread={(seen !== 'seen' || lines === 'reading') && words.approve ? { label: lines === 'reading' ? '' : seen === 'below' ? t.plural('projects.code.q.goesOn', length) : seen === 'above' ? t('common.beginsAbove') : '', onRead } : undefined}
             decline={{ label: words.decline, onAnswer: answer('deny') }}
@@ -333,13 +348,13 @@ function Again({ projectId, task, state, code, onStarted }: { projectId: string 
   const own = !!ownFolder(body.repository);
   const out = body.domains.length > 0 || body.capabilities.includes('network') ? wayOut(body.domains) : '';
   const start = async () => { const id = await code.start(body); if (id) { rememberStart(user, id, body); onStarted(id, own); } };
-  return <div data-again="start"><Button variant="secondary" className="h-auto max-w-full whitespace-normal py-2 text-start phone:min-h-touch" disabled={!!blocker(own) || !!code.busy} onClick={() => void start()}>{t('common.tryAgain')}{out && ` · ${out}`}</Button></div>;
+  return <div data-again="start"><Button variant="secondary" className="h-auto max-w-full whitespace-normal py-2 text-start phone:min-h-touch" disabled={!!blocker(own)?.holds || !!code.busy} onClick={() => void start()}>{t('common.tryAgain')}{out && ` · ${out}`}</Button></div>;
 }
 
-/** A task is at work and the next one has to wait for it: which one, why, and the way to it. */
+/** A task is at work, or waits for him: which one, whether the next has to wait for it and why, and the way to it. */
 function AtWork({ live, here, own }: { live: AtWorkTask; here: boolean; /** The next one would work in a folder of his own. */ own: boolean }) {
   const t = useT();
-  const why = own || live.projectId === null ? t('folders.alone') : here ? t('projects.code.onePerProject') : '';
+  const why = !live.holds ? '' : own || live.projectId === null ? t('folders.alone') : here ? t('projects.code.onePerProject') : '';
   return <p className="code-box-busy">{t(live.status === 'waiting_approval' ? 'projects.code.boxWaits' : waitsForEngine(live) ? 'projects.code.engine.box' : 'projects.code.boxWorks')} {why}{why && !here && ' '}{!here && <button type="button" onClick={() => openTask(live)}>{t('projects.code.openTask')}</button>}</p>;
 }
 

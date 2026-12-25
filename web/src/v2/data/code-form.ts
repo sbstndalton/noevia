@@ -61,7 +61,7 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const sites = asksSites ? domainList(domains) : [];
   // While a task is at work the next one can be written and set up, not started. Only a start that is on its way holds the choices.
   const held = code.busy === 'start';
-  const could = !!draft.text.trim() && !!harness && !blocker && !code.busy;
+  const could = !!draft.text.trim() && !!harness && !blocker?.holds && !code.busy;
   const ready = could && !!repository;
   const yes = useFolderYes(own?.id ?? '', code.error);
   const begin = async () => {
@@ -85,7 +85,7 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
     /** The folder in words, and whether it is one of his own. */
     folderName: own?.name ?? repository, own: !!own, barred,
     yes, allow,
-    /** The task that has to end first. */
+    /** The task at work or waiting for him; `holds`: it has to end first. */
     blocker,
     harness, preparation, readPlan, capabilities, domains, online, offered, held, ready, start,
     /** Everything is there but the folder, and there is one to choose. */

@@ -6,7 +6,7 @@ import { isDecisionStale } from '../../shared/code/decision-guard';
 import { TASK_FINAL } from '../../shared/chat-mode';
 import type { CodeTaskRef } from '../../shared/types';
 import { plainError } from '../lib/errors';
-import { cancelFailed, decisionFailed, engineWords, neverBegan, ownSteps, readFailed, taskStatus, waitsForEngine } from '../lib/task-model';
+import { answerRefused, cancelFailed, engineWords, neverBegan, ownSteps, readFailed, taskStatus, waitsForEngine } from '../lib/task-model';
 import { staleDecision } from '../lib/code-tab-model';
 import '../i18n/common';
 import '../i18n/projects';
@@ -24,8 +24,12 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const live = useRef<CodeTask | UnreadableTask | null>(null);
+  // What became of his answer, and to which question. It stays while the card is read again every two seconds, until there is another question or the task has ended.
+  const [said, setSaid] = useState<{ to: string; words: string } | null>(null);
   const load = useCallback(async () => {
-    try { const next = await fetchTask(ref.projectId, ref.taskId); live.current = next; setTask(next); setError(''); return next; }
+    try { const next = await fetchTask(ref.projectId, ref.taskId); live.current = next; setTask(next); setError('');
+      const now = next.approval?.id ?? '';
+      setSaid((was) => (was && ((now && now !== was.to) || TASK_FINAL.has(next.status)) ? null : was)); return next; }
     catch { setError(readFailed()); return null; }
   }, [ref.projectId, ref.taskId]);
   useEffect(() => {
@@ -40,9 +44,9 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
   const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.
     if (isDecisionStale(live.current?.approval?.id ?? null, approvalId)) { setError(staleDecision()); void load(); return; }
-    setBusy(true);
+    setBusy(true); setSaid(null);
     try { await decideTask(ref.projectId, ref.taskId, approvalId, decision); setError(''); }
-    catch { setError(decisionFailed()); }
+    catch (e) { setSaid({ to: approvalId, words: answerRefused(e) }); }
     finally { setBusy(false); void load(); }
   };
   const cancel = async () => {
@@ -73,6 +77,7 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
       {full?.approval && full.status === 'waiting_approval' && <TaskApproval approval={full.approval} empty={neverBegan(full)} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', ref.projectId, ref.taskId)} />}
       {(full?.error || full?.needsReconcile) && <p role="alert" className="text-xs text-danger">{full.error ? plainError(new Error(full.error), full.needsReconcile ? t('projects.code.needsReconcile') : t('projects.task.stopped')) : t('projects.code.needsReconcile')}</p>}
       {full && final && full.status !== 'cancelled' && !full.error && !full.needsReconcile && neverBegan(full) && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
+      {said && <p role="alert" data-answer-refused="" className="text-xs text-danger">{said.words}</p>}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {task && !final && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void cancel()}><Ban /> {t('projects.task.cancel')}</Button>}
