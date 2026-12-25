@@ -697,6 +697,15 @@ fn what_she_is_doing_says_only_what_belongs_to_it() {
             "{step}"
         );
     }
+    // The same for something of her own: a step she allows, never her Diary.
+    assert_eq!(
+        doing(json!({"kind": "own", "step": "drawing"})),
+        line("own", json!({"step": "drawing"}))
+    );
+    assert_eq!(
+        doing(json!({"kind": "own", "step": "diary", "words": "Drawing"})),
+        line("own", json!({"words": "Drawing"}))
+    );
     for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
         assert_eq!(doing(none.clone()), Value::Null, "{none}");
     }

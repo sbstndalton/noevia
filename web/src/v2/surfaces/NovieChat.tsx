@@ -71,14 +71,17 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   );
 }
 
+/** The steps and places this page has words for. One from a newer door has none, and is not shown. */
+const STEPS = new Set<unknown>(['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking'] satisfies NonNullable<Doing['step']>[]);
+const PLACES = new Set<unknown>(['t3', 'phone', 'terminal', 'tab'] satisfies NonNullable<Doing['where']>[]);
 /** What she is doing while she isn't here: a few words beside her name, and below what is known of it. Her own words are plain text. Nothing is said that nobody knows. */
 function upTo(doing: Doing | null, t: ReturnType<typeof useT>): { says: string; more: string } | null {
   if (doing?.kind !== 'elsewhere' && doing?.kind !== 'own') return null;
   const { words, done, of, step, where, thread, since } = doing;
-  const what = words ? (done !== null && of !== null ? t('novie.doing.counted', { words, done, of }) : words) : thread ? t('novie.doing.thread', { thread }) : null;
+  const what = words ? (done !== null && of !== null ? t('novie.doing.counted', { words, done, of }) : words) : thread && doing.kind === 'elsewhere' ? t('novie.doing.thread', { thread }) : null;
   return {
-    says: t(doing.kind === 'own' ? 'novie.doing.own' : where ? `novie.doing.in.${where}` : 'novie.doing.elsewhere'),
-    more: [what, step && t(`novie.doing.${step}`), since !== null && t('novie.doing.since', { time: formatTime(new Date(since)) })].filter(Boolean).join(' · '),
+    says: t(doing.kind === 'own' ? 'novie.doing.own' : where && PLACES.has(where) ? `novie.doing.in.${where}` : 'novie.doing.elsewhere'),
+    more: [what, step && STEPS.has(step) && t(`novie.doing.${step}`), since !== null && t('novie.doing.since', { time: formatTime(new Date(since)) })].filter(Boolean).join(' · '),
   };
 }
 
