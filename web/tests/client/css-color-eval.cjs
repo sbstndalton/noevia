@@ -120,4 +120,15 @@ const over = (top, back) => ({ rgb: top.rgb.map((c, i) => c * top.alpha + back.r
 const luminance = ({ rgb }) => { const [r, g, b] = rgb.map((c) => toLinear(Math.round(c) / 255)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const contrastOf = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-module.exports = { rootVars, resolve, over, luminance, contrastOf, TOKENS };
+/** A colour as a list of filter functions makes it: `brightness(0.5)`, `contrast(0.5) brightness(1.5)`, `saturate(1.4)`. */
+function filtered(c, list) {
+  let rgb = c.rgb; const to = (v) => Math.min(255, Math.max(0, v));
+  for (const [, f, n] of list.matchAll(/(brightness|contrast|saturate)\(([\d.]+)\)/g)) {
+    const k = Number(n); const [r, g, b] = rgb;
+    if (f === 'brightness') rgb = rgb.map((v) => to(v * k)); else if (f === 'contrast') rgb = rgb.map((v) => to((v - 127.5) * k + 127.5));
+    else rgb = [(0.213 + 0.787 * k) * r + (0.715 - 0.715 * k) * g + (0.072 - 0.072 * k) * b, (0.213 - 0.213 * k) * r + (0.715 + 0.285 * k) * g + (0.072 - 0.072 * k) * b, (0.213 - 0.213 * k) * r + (0.715 - 0.715 * k) * g + (0.072 + 0.928 * k) * b].map(to);
+  }
+  return { rgb, alpha: 1 };
+}
+
+module.exports = { filtered, rootVars, resolve, over, luminance, contrastOf, TOKENS };

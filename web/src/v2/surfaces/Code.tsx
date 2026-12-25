@@ -144,8 +144,6 @@ function readsIn(el: HTMLElement): boolean {
   const at = document.activeElement; const marked = document.getSelection();
   return (!!at && at !== el && el.contains(at)) || (!!marked && !marked.isCollapsed && !!marked.anchorNode && el.contains(marked.anchorNode));
 }
-/** How long after its lines are there a task may still settle (fonts, the box below). */
-const OPENS_MS = 1500;
 function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject, onStarted }: {
   head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void; onStarted: (taskId: string) => void;
 }) {
@@ -153,8 +151,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const { state, missing, error } = code;
   const [page, beside] = useBeside();
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
-  const hasLines = !!task && (!isActiveCode(task) || approval?.action === 'review_change');
-  const { read, again } = useChanges(project.id, task, hasLines, canAct);
+  const { read, again } = useChanges(project.id, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
   // No step, no word and no change: it never began. Lines that are there say otherwise, and one that he stopped himself may have been thinking.
   const empty = !!task && task.status !== 'cancelled' && neverBegan(task) && !(read.changes?.available && read.changes.files.length > 0);
@@ -177,11 +174,6 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const follows = useRef(true);
   const put = useRef<number | null>(null);
   const touched = useRef(-Infinity);
-  // While a task opens, its lines come late and what is there gets shorter and longer again. The browser moves a page that got shorter by itself, and that looked as if he
-  // had scrolled: the page then stayed short of its end. Until the lines are there and drawn, only a hand of his own counts, or that he is at something in the talk.
-  const hands = useRef(false);
-  const opened = useRef<number | null>(null);
-  const reads = (el: HTMLElement) => hands.current || readsIn(el) || (opened.current !== null && performance.now() - opened.current > OPENS_MS);
   const met = useRef('');
   const follow = (el: HTMLElement, on: boolean) => {
     follows.current = on;
@@ -193,7 +185,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   place.current = () => {
     const el = scroller.current;
     if (!el || !task || !follows.current) return;
-    if (put.current !== null && Math.abs(el.scrollTop - put.current) > 1 && !nearEnd(el) && reads(el)) { follow(el, false); return; }
+    if (put.current !== null && Math.abs(el.scrollTop - put.current) > 1 && !nearEnd(el)) { follow(el, false); return; }
     if (put.current !== null && readsIn(el)) return;
     const from = start.current && el.contains(start.current) ? start.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
     if (from === null || el.scrollHeight - from <= el.clientHeight) { el.scrollTop = el.scrollHeight; follow(el, true); return; }
@@ -203,7 +195,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     el.scrollTop = from - 12;
     follow(el, true);
   };
-  useEffect(() => { if (task && (!hasLines || read.state !== 'loading') && opened.current === null) opened.current = performance.now(); place.current(); }, [task, read]);
+  useEffect(() => { place.current(); }, [task, read]);
   const foot = useRunFoot(() => place.current()); // the box below grew: the same rule
   useEffect(() => {
     const el = scroller.current;
@@ -213,19 +205,18 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     ro.observe(el); ro.observe(el.firstElementChild);
     return () => ro.disconnect();
   }, []);
-  const touch = () => { touched.current = performance.now(); hands.current = true; };
-  const hand = () => { hands.current = true; };
+  const touch = () => { touched.current = performance.now(); };
   const scrolled = (e: React.UIEvent<HTMLElement>) => {
     const el = e.currentTarget;
     if (nearEnd(el)) follow(el, true);
     // Where the page put itself, with more below it by now: that was not him.
-    else if (put.current === null || Math.abs(el.scrollTop - put.current) > 1) { if (reads(el)) follow(el, false); else place.current(); }
+    else if (put.current === null || Math.abs(el.scrollTop - put.current) > 1) follow(el, false);
   };
   return (
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-asks={approval ? '' : undefined} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
         {head}
-        <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onWheelCapture={hand} onTouchMoveCapture={hand} onScroll={scrolled}>
+        <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={scrolled}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}
             {missing === 'paused' && <PausedNotice />}

@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { rootVars, resolve, over, contrastOf } = require('./css-color-eval.cjs');
+const { filtered, rootVars, resolve, over, contrastOf } = require('./css-color-eval.cjs');
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 const src = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8'); const from = src.indexOf('export const PRESETS');
@@ -20,13 +20,13 @@ const FLOAT = {
   little: { dark: num(/:root \{ --menu:[^}]*--see-float: (\d+)%/), light: num(/:root\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
   more: { dark: num(/"more"\]\[data-theme="dark"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/), light: num(/"more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
 };
-const BOX = { little: num(/--see-box: (\d+)%; --see-float: \d+%; --see-blur: 22px/), black: { little: num(/dark"\]\[data-oled\] \{ --see-dim[^}]*--see-box: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{[^}]*--see-box: (\d+)%/) }, more: num(/--see-box: (\d+)%; --see-blur: 16px/) };
-const DIM = Number(css.match(/\[data-theme="dark"\]\[data-oled\] \{ --see-dim: ([\d.]+)/)[1]);
-const BLACK = Object.fromEntries([['strength', 'strength'], ['float', 'float']].map(([k, v]) => [k, { little: num(new RegExp(`dark"\\]\\[data-oled\\] \\{ --see-dim[^}]*--see-${v}: (\\d+)%`)), more: num(new RegExp(`more"\\]\\[data-theme="dark"\\]\\[data-oled\\] \\{[^}]*--see-${v}: (\\d+)%`)) }]));
+const BOX = { little: num(/--see-box: (\d+)%; --see-float: \d+%; --see-blur: 22px/), black: { little: num(/\[data-oled\] \{ --bar-tame[^}]*--see-box: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{[^}]*--see-box: (\d+)%/) } };
+const BLACK = { little: num(/\[data-theme="dark"\]\[data-oled\] \{ --bar-tame[^}]*--see-strength: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{ --see-strength: (\d+)%/) };
+const TAME = { dark: css.match(/--see-tame: (brightness\([\d.]+\)); --bar-tame/)[1], light: css.match(/:root\[data-theme="light"\] \{ --see-tame: ([^;]+);/)[1], bar: css.match(/\[data-oled\] \{ --bar-tame: ([^;]+);/)[1] };
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 const WORDS = { little: decls(css.match(/& :is\(\.top, [^{]*\{([^}]*)\}/)[1]), more: decls(css.match(/:root\[data-transparency="more"\]:is\([^{]*:is\(\.top, [^{]*\{([^}]*)\}/)[1]) };
 
-test('bars, menus, foot and message box: every word is AA over a white page (dark) or a black one (light), in all ten themes, with A little and with More', () => {
+test('bars, menus, foot and message box: every word is AA over white, black and the loudest pictures, in all ten themes, with A little and with More', () => {
   assert.equal(PRESETS.length, 10); let least = 99;
   for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of PRESETS) for (const choice of ['little', 'more']) {
     const vars = rootVars({ mode, oled, preset });
@@ -34,17 +34,20 @@ test('bars, menus, foot and message box: every word is AA over a white page (dar
     const slim = hex(resolve(oled ? '#000000' : 'color-mix(in oklab, var(--surface) 60%, var(--bg))', vars));
     for (const [what, see] of [['bar', hex(resolve('var(--bg)', vars))], ['menu', oled ? '#000000' : hex(resolve('var(--surface)', vars))], ['slim menu', slim], ['message box', hex(resolve('var(--elevated)', vars))], ['window or menu that floats', hex(resolve('var(--elevated)', vars))], ['side sheet', hex(resolve('var(--surface)', vars))]]) {
       const inside = { ...vars, '--see': see, ...WORDS[choice] };
-      const through = (colour, share, behind) => over(resolve(`color-mix(in oklab, ${colour} ${share}%, transparent)`, {}), behind); const white = 255 * (oled ? DIM : 1); const worst = { rgb: mode === 'dark' ? [white, white, white] : [0, 0, 0], alpha: 1 }; const share = (k) => (oled ? BLACK[k][choice] : (k === 'float' ? FLOAT : STRENGTH)[choice][mode]);
+      const through = (colour, share, behind) => over(resolve(`color-mix(in oklab, ${colour} ${share}%, transparent)`, {}), behind); const bar = oled ? BLACK[choice] : STRENGTH[choice][mode]; const floats = /floats|sheet/.test(what);
+      // Over a white page, a black one and the loudest pictures there are; behind a window all of it is tamed first, behind a bar on True black only.
+      for (const [picture, rgb] of Object.entries({ white: [255, 255, 255], black: [0, 0, 0], yellow: [255, 255, 0], cyan: [0, 255, 255], magenta: [255, 0, 255], red: [255, 0, 0], green: [0, 255, 0], blue: [0, 0, 255] })) {
+      const behind = filtered({ rgb, alpha: 1 }, `saturate(${choice === 'more' ? 1.6 : 1.3}) ${floats ? TAME[mode] : oled ? TAME.bar : ''}`);
       // The message box lies on the ground of a bar.
-      const ground = what === 'message box' ? through(see, oled ? BOX.black[choice] : BOX[choice], through(hex(resolve('var(--bg)', vars)), share('strength'), worst)) : through(see, share(/floats|sheet/.test(what) ? 'float' : 'strength'), worst);
+      const ground = what === 'message box' ? through(see, oled ? BOX.black[choice] : BOX[choice], through(hex(resolve('var(--bg)', vars)), bar, behind)) : through(see, floats ? FLOAT[choice][mode] : bar, behind);
       for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
         const got = contrastOf(resolve(`var(${role})`, inside), ground); least = Math.min(least, got);
-        assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} ${choice}: ${role} on the ${what} is ${got.toFixed(2)}:1`);
-      }
+        assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} ${choice}: ${role} on the ${what} over ${picture} is ${got.toFixed(2)}:1`);
+      } }
     }
   }
   assert.ok(STRENGTH.little.dark - STRENGTH.more.dark >= 7 && STRENGTH.little.light - STRENGTH.more.light >= 12, 'A little and More are more than a name');
-  for (const k of ['strength', 'float']) assert.ok(BLACK[k].little - BLACK[k].more >= 18, `True black, ${k}: far less fill with More`);
+  for (const mode of ['dark', 'light']) assert.ok(FLOAT.little[mode] - FLOAT.more[mode] >= 18, `${mode}: far less fill with More`); assert.ok(BLACK.little - BLACK.more >= 18);
   assert.ok(least < 5.5, `no more solid than it takes (${least.toFixed(2)})`);
 });
 

@@ -6,13 +6,16 @@ import { contrast, mix, normalizeColor, toHex, type CustomColors } from '../shel
 
 export type GlassChoice = 'little' | 'more';
 /** What the choice lets through at most: the strengths of the themes. */
-export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 64, light: 74 }, more: { dark: 48, light: 62 } };
+export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 48, light: 56 }, more: { dark: 30, light: 36 } };
 export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 76, light: 75 }, more: { dark: 68, light: 62 } };
+export const CLEAREST_FLOAT: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 58, light: 62 }, more: { dark: 38, light: 38 } };
 /** Above this there is nothing to see through any more: then it is solid, and Settings says so. */
 export const STILL_GLASS = 90;
 
 const SCRIM = { dark: 0x59 / 255, light: 0x29 / 255 };
 const grey = (v: number) => toHex([v, v, v])!; // called, not kept: this file and theme.ts import each other
+/** What tokens.css makes of a grey behind a sheet or a window (--see-tame): half as bright behind a dark one, `contrast(0.5) brightness(1.5)` behind a light one. */
+const tamed = (v: number, dark: boolean) => (dark ? v * 0.5 : Math.min(255, (v * 0.5 + 63.75) * 1.5));
 const AA = 4.6; // a little over 4.5, for the rounding of a browser
 
 type Signals = Record<'danger' | 'warning' | 'success', string>;
@@ -42,18 +45,20 @@ function least(base: string, words: readonly string[], behind: string, clearest:
 /** How solid a sheet has to be, in percent, or null when only solid will do. */
 export function ownGlassStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null {
   const base = dark ? normalizeColor(`color-mix(in oklab, ${c.bg} 25%, color-mix(in oklab, ${grey(0)} 71%, ${c.text}))`) ?? c.text : c.bg;
-  const behind = mix(grey(0), dark ? grey(255) : grey(0), dark ? SCRIM.dark : SCRIM.light);
+  const behind = grey(tamed(dark ? 255 * (1 - SCRIM.dark) : 0, dark)); // the shade over the page comes first; over a black one it changes nothing
   return least(base, wordsOn(base, c, choice, signals, { danger: 65, warning: 48, success: 48 }), behind, CLEAREST[choice][dark ? 'dark' : 'light']);
 }
 
-/** The same for the bars and the menus, which stand in the page's and the cards' colour, with nothing that dims the page behind them. The message box lies on a bar's
- *  ground, so what is behind it is dimmed already: its share is fixed (tokens.css, --see-box). */
-export function ownBarStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals, grounds: readonly string[] = [c.bg, c.surface]): number | null {
-  const all = grounds.map((base) => least(base, wordsOn(base, c, choice, signals, { danger: 20, warning: 20, success: 14 }), dark ? grey(255) : grey(0), CLEAREST_BAR[choice][dark ? 'dark' : 'light']));
+const over = (c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals, grounds: readonly string[], behind: string, clearest: typeof CLEAREST): number | null => {
+  const all = grounds.map((base) => least(base, wordsOn(base, c, choice, signals, { danger: 20, warning: 20, success: 14 }), behind, clearest[choice][dark ? 'dark' : 'light']));
   return all.some((s) => s === null) ? null : Math.max(...(all as number[]));
-}
+};
+
+/** The same for the bars and the menus, which stand in the page's and the cards' colour, with nothing that tames what is behind them. The message box lies on a bar's
+ *  ground, so what is behind it is covered already: its share is fixed (tokens.css, --see-box). */
+export const ownBarStrength = (c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null =>
+  over(c, dark, choice, signals, [c.bg, c.surface], dark ? grey(255) : grey(0), CLEAREST_BAR);
 
 /** And for what floats over the page, in the raised cards' colour or, a side sheet, the cards'. */
-export function ownFloatStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null {
-  return ownBarStrength(c, dark, choice, signals, [c.surface, normalizeColor(`color-mix(in oklab, ${c.surface} 90%, ${c.text})`) ?? c.surface]);
-}
+export const ownFloatStrength = (c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null =>
+  over(c, dark, choice, signals, [c.surface, normalizeColor(`color-mix(in oklab, ${c.surface} 90%, ${c.text})`) ?? c.surface], grey(tamed(dark ? 255 : 0, dark)), CLEAREST_FLOAT);

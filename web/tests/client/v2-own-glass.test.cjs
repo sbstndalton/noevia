@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { rootVars, resolve, over, contrastOf } = require('./css-color-eval.cjs');
+const { filtered, rootVars, resolve, over, contrastOf } = require('./css-color-eval.cjs');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -31,7 +31,7 @@ test('the glass under one\'s own colours: every word 4.5:1 over the worst page t
       works++; assert.ok(s >= CLEAREST[choice][dark ? 'dark' : 'light'] && s <= STILL_GLASS);
       const outer = { ...vars }; for (const k of ['danger', 'warning', 'success']) outer[`--${k}-lift`] = hex(resolve(`var(--${k}-lift)`, vars));
       const base = hex(resolve('var(--glass-base)', vars)); const inside = { ...outer, ...GLASS, ...(choice === 'more' ? MORE : {}), '--glass-base': base };
-      const page = over(resolve('var(--glass-scrim)', vars), { rgb: dark ? [255, 255, 255] : [0, 0, 0], alpha: 1 }); const glass = over(resolve(`color-mix(in oklab, ${base} ${s}%, transparent)`, {}), page);
+      const page = filtered(over(resolve('var(--glass-scrim)', vars), { rgb: dark ? [255, 255, 255] : [0, 0, 0], alpha: 1 }), dark ? 'brightness(0.5)' : 'contrast(0.5) brightness(1.5)'); const glass = over(resolve(`color-mix(in oklab, ${base} ${s}%, transparent)`, {}), page);
       for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
         const word = resolve(`var(${role})`, inside); const need = Math.min(4.5, contrastOf(word, resolve(base, {})) - 0.12); const is = contrastOf(word, glass);
         assert.ok(is >= need, `${JSON.stringify(c)} black ${trueBlack} ${choice} ${s}%: ${role} ${is.toFixed(2)}:1, needs ${need.toFixed(2)}`);
@@ -40,7 +40,7 @@ test('the glass under one\'s own colours: every word 4.5:1 over the worst page t
     if (got.little !== null && got.more !== null) assert.ok(got.more <= got.little, JSON.stringify(got));
   }
   assert.ok(works >= 20, `${works} work`); void solid;
-  const { ownGlassStrength: f } = await server.ssrLoadModule('/src/v2/lib/own-glass.ts');
+  const { ownBarStrength: f } = await server.ssrLoadModule('/src/v2/lib/own-glass.ts');
   assert.equal(f({ bg: '#002b36', surface: '#073642', text: '#839496', accent: '#b58900' }, true, 'little', { danger: '#f07b6e', warning: '#e0b25c', success: '#6cc08b' }), null, 'pale words on a mid-dark page: only solid will do');
 });
 
