@@ -670,6 +670,13 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
     </div>
   );
 
+  // The heading stands above the list or after the pinned chats. When the filter empties or fills the pinned ones it moves, and its button is a new one: that takes the focus over.
+  const filterRef = useRef<HTMLButtonElement>(null);
+  const filterHeld = useRef(false);
+  useLayoutEffect(() => {
+    if (filterHeld.current && document.activeElement !== filterRef.current) filterRef.current?.focus({ preventScroll: true });
+    filterHeld.current = false;
+  }, [activeOnly]);
   const heading = (
       <SectionLabel
         trailing={
@@ -677,10 +684,11 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
+                  ref={filterRef}
                   type="button"
                   aria-label={activeOnly ? t('rail.showAllChats') : t('rail.showActiveChats')}
                   aria-pressed={activeOnly}
-                  onClick={() => setActiveOnly(!activeOnly)}
+                  onClick={(e) => { filterHeld.current = document.activeElement === e.currentTarget; setActiveOnly(!activeOnly); }}
                   className={cn('flex size-6 items-center justify-center rounded-sm text-fg-subtle hover:bg-hover hover:text-fg', activeOnly && 'bg-selected text-fg')}
                 >
                   <ListFilter className="size-3.5" strokeWidth={1.75} />
