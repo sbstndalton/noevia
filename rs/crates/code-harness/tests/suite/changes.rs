@@ -178,11 +178,7 @@ fn asked(
     let row = wtf16::parse(rows[at]).unwrap();
     assert_eq!(text(row.get("data")), text(&asked[0]), "the journal's row");
     // The journal as it was while the person was being asked.
-    std::fs::write(
-        journal_file(dir),
-        format!("{}\n", rows[..=at].join("\n")),
-    )
-    .unwrap();
+    std::fs::write(journal_file(dir), format!("{}\n", rows[..=at].join("\n"))).unwrap();
     let Loaded::Job(job) = journals::load(&journal_file(dir), TASK) else {
         panic!("the journal does not read")
     };
@@ -644,7 +640,10 @@ fn the_session_writes_files_and_lines_of_a_finished_call_into_the_journal() {
 }
 
 /// A task in a real folder of its own, beside another task's, asks about `paths`: each with what `placed` says of it.
-fn places(more: impl Fn(&std::path::Path, &std::path::Path), paths: &[&str]) -> (String, Vec<Option<bool>>) {
+fn places(
+    more: impl Fn(&std::path::Path, &std::path::Path),
+    paths: &[&str],
+) -> (String, Vec<Option<bool>>) {
     let dir = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(dir.path()).unwrap();
     let repo = base.join("repo");
@@ -683,16 +682,27 @@ fn places(more: impl Fn(&std::path::Path, &std::path::Path), paths: &[&str]) -> 
     let JValue::Arr(placed) = q.get("placed") else {
         panic!("no placed")
     };
-    let spelled: Vec<_> = placed.iter().map(|p| p.get("path").as_str().unwrap()).collect();
+    let spelled: Vec<_> = placed
+        .iter()
+        .map(|p| p.get("path").as_str().unwrap())
+        .collect();
     assert_eq!(spelled, named, "each as it is in the question");
-    (root, placed.iter().map(|p| p.get("inside").as_bool()).collect())
+    (
+        root,
+        placed.iter().map(|p| p.get("inside").as_bool()).collect(),
+    )
 }
 
 #[test]
 fn a_file_of_the_folder_is_inside_also_one_that_is_not_there_yet() {
     let (_, inside) = places(
         |_, _| {},
-        &["{root}/src/qa.js", "{root}/src/new.js", "{root}/new/deep/file.js", "src/qa.js"],
+        &[
+            "{root}/src/qa.js",
+            "{root}/src/new.js",
+            "{root}/new/deep/file.js",
+            "src/qa.js",
+        ],
     );
     assert_eq!(inside, [Some(true); 4]);
 }
@@ -705,20 +715,41 @@ fn a_link_that_leads_out_of_the_folder_is_outside() {
             std::os::unix::fs::symlink(other.join("src/qa.js"), root.join("file-out")).unwrap();
             std::os::unix::fs::symlink(root.join("src"), root.join("stays")).unwrap();
         },
-        &["{root}/way-out/src/qa.js", "{root}/way-out/new.js", "{root}/file-out", "{root}/stays/qa.js"],
+        &[
+            "{root}/way-out/src/qa.js",
+            "{root}/way-out/new.js",
+            "{root}/file-out",
+            "{root}/stays/qa.js",
+        ],
     );
     assert_eq!(inside, [Some(false), Some(false), Some(false), Some(true)]);
 }
 
 #[test]
 fn dots_that_climb_out_of_the_folder_are_outside() {
-    let (_, inside) = places(|_, _| {}, &["{root}/../up.js", "{root}/src/../../up.js", "../up.js", "{root}/src/../src/qa.js"]);
+    let (_, inside) = places(
+        |_, _| {},
+        &[
+            "{root}/../up.js",
+            "{root}/src/../../up.js",
+            "../up.js",
+            "{root}/src/../src/qa.js",
+        ],
+    );
     assert_eq!(inside, [Some(false), Some(false), Some(false), Some(true)]);
 }
 
 #[test]
 fn another_tasks_folder_is_outside() {
-    let (_, inside) = places(|_, _| {}, &["{other}/src/qa.js", "{other}/new.js", "{root}-more/x.js", "/etc/hostname"]);
+    let (_, inside) = places(
+        |_, _| {},
+        &[
+            "{other}/src/qa.js",
+            "{other}/new.js",
+            "{root}-more/x.js",
+            "/etc/hostname",
+        ],
+    );
     assert_eq!(inside, [Some(false); 4]);
 }
 
@@ -742,7 +773,13 @@ fn what_cannot_be_checked_says_so_and_each_path_is_there_once() {
         diff("/ws/a.js", JValue::Null, "QA"),
         JValue::obj([("type", s("terminal"))]),
     ]);
-    let q = asked(dir.path(), &host, &session, vec![at("/ws/a.js"), at("/ws/a.js")], content);
+    let q = asked(
+        dir.path(),
+        &host,
+        &session,
+        vec![at("/ws/a.js"), at("/ws/a.js")],
+        content,
+    );
     assert_eq!(
         text(q.get("placed")),
         r#"[{"path":"/ws/a.js","inside":null},{"path":"/ws/b.js","inside":null}]"#
@@ -755,7 +792,13 @@ fn very_many_paths_are_placed_up_to_a_limit() {
         let dir = tempfile::tempdir().unwrap();
         let (host, session) = session_in(dir.path());
         let at = |i: usize| JValue::obj([("path", s(&format!("/ws/{i:0long$}")))]);
-        let q = asked(dir.path(), &host, &session, (0..n).map(at).collect(), JValue::Null);
+        let q = asked(
+            dir.path(),
+            &host,
+            &session,
+            (0..n).map(at).collect(),
+            JValue::Null,
+        );
         let JValue::Arr(placed) = q.get("placed") else {
             panic!("no placed")
         };

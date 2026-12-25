@@ -18,7 +18,7 @@
 //! and UTF-8 bytes exactly as Node does (a surrogate pair split across two message chunks is
 //! joined, a lone surrogate written as U+FFFD).
 
-use crate::changes::{changes_of, placed};
+use crate::changes::{self, changes_of};
 use crate::files;
 use crate::tool_schemas::{reject_outcome, ExecutorGuard, GuardHooks, GuardOptions};
 use crate::{meta, Thrown};
@@ -671,7 +671,7 @@ impl Session {
         }
         let said = changes_of(&tool_call);
         // For the wording only: what may run was decided above.
-        let places = placed(classified.get("paths"), &said.changes, |path| {
+        let places = changes::placed(classified.get("paths"), &said.changes, |path| {
             self.host.contains(path)
         });
         let request = JValue::obj([
