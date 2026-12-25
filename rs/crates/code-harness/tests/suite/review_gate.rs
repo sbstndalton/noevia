@@ -14,8 +14,8 @@
 use crate::added::without_added;
 use code_acp::Transport;
 use code_actions::policy::{Known, Profile};
-use code_harness::executor::{PolicyLookup, StartRequest};
 use code_harness::executor::{Approvals, Deps, Egress, Engine, Executor, Fail, Jobs};
+use code_harness::executor::{PolicyLookup, StartRequest};
 use code_harness::review_gate::{self, PlannerReview, ReviewRoles, Reviewer};
 use code_harness::session::Ended;
 use code_pipeline::driver::{self, Signal};
@@ -459,31 +459,28 @@ fn run(name: &str, sc: &JValue) -> Ran {
         repo.clone()
     };
     assert_eq!(review.is_none(), throws, "{name}: the flag");
-    let started = executor
-        .start(StartRequest {
-            project_id: Some("qa-project".into()),
-            repo_path: repo_path.to_str().unwrap().to_string(),
-            prompt: sc
-                .get("prompt")
-                .as_str()
-                .unwrap_or("Write NEW.md for the QA test.")
-                .into(),
-            capabilities: strings("capabilities"),
-            domains: strings("domains"),
-            harness: "opencode".into(),
-            sandbox_kind: "sandbox".into(),
-            prompt_preparation: "direct".into(),
-            tenant_id: Some("qa-tenant".into()),
-            review,
-            // `never`: categories the person set to Never.
-            policy: sc.get("never").as_str().map(|row| -> PolicyLookup {
-                let row = row.to_string();
-                Arc::new(move || {
-                    Known::Profile(Profile::from_rows([(row.as_str(), "block")]))
-                })
-            }),
-            ..StartRequest::default()
-        });
+    let started = executor.start(StartRequest {
+        project_id: Some("qa-project".into()),
+        repo_path: repo_path.to_str().unwrap().to_string(),
+        prompt: sc
+            .get("prompt")
+            .as_str()
+            .unwrap_or("Write NEW.md for the QA test.")
+            .into(),
+        capabilities: strings("capabilities"),
+        domains: strings("domains"),
+        harness: "opencode".into(),
+        sandbox_kind: "sandbox".into(),
+        prompt_preparation: "direct".into(),
+        tenant_id: Some("qa-tenant".into()),
+        review,
+        // `never`: categories the person set to Never.
+        policy: sc.get("never").as_str().map(|row| -> PolicyLookup {
+            let row = row.to_string();
+            Arc::new(move || Known::Profile(Profile::from_rows([(row.as_str(), "block")])))
+        }),
+        ..StartRequest::default()
+    });
     if bad_folder || sc.get("unreachable").as_bool() == Some(true) {
         // Nobody else will: the sandbox waits for its one connection.
         drop(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
@@ -765,8 +762,7 @@ fn which_requests_ask_for_a_run() {
 }
 
 /// noevia#4687: what the sandbox answers to the prompt when the model did not answer its last call.
-const MODEL_FAILED: &str =
-    "The model did not answer, so the task stopped. Try again in a moment.";
+const MODEL_FAILED: &str = "The model did not answer, so the task stopped. Try again in a moment.";
 
 /// The fixture's scenario `name`, but the agent's turn ends with [`MODEL_FAILED`]; `extra` steps come
 /// just before that, and `keys` are set on the scenario.
@@ -782,10 +778,11 @@ fn failing(name: &str, extra: Vec<JValue>, keys: Vec<(&str, JValue)>) -> Ran {
     let Some((_, JValue::Arr(script))) = items.iter_mut().find(|(k, _)| k == "script") else {
         panic!()
     };
-    let Some(at) = script
-        .iter()
-        .position(|st| st.get("send").as_str().is_some_and(|l| l.contains("stopReason")))
-    else {
+    let Some(at) = script.iter().position(|st| {
+        st.get("send")
+            .as_str()
+            .is_some_and(|l| l.contains("stopReason"))
+    }) else {
         return run(name, &sc);
     };
     let failure = format!(
@@ -827,7 +824,10 @@ fn a_failed_run_with_a_new_commit_is_still_reviewed_and_still_failed() {
     let reason = card.get("reason").as_str().unwrap();
     let said = format!("The task did not finish: {MODEL_FAILED} ");
     assert!(reason.starts_with(&said), "{reason}");
-    assert!(reason.ends_with("nothing is merged automatically."), "{reason}");
+    assert!(
+        reason.ends_with("nothing is merged automatically."),
+        "{reason}"
+    );
     let told = format!("The run did not finish: {MODEL_FAILED}");
     assert!(text(&ran.calls).contains(&told), "{}", text(&ran.calls));
 }
@@ -932,8 +932,15 @@ fn view(ran: &Ran) -> (server_projects::task_journals::Job, JValue) {
 /// noevia#4703: a long message is kept whole; only the title is cut.
 #[test]
 fn a_long_request_is_kept_whole() {
-    let long = format!("Write NEW.md. {} The end.", "Every word counts. ".repeat(30));
-    let ran = failing("approved-and-accepted", Vec::new(), vec![("prompt", s(&long))]);
+    let long = format!(
+        "Write NEW.md. {} The end.",
+        "Every word counts. ".repeat(30)
+    );
+    let ran = failing(
+        "approved-and-accepted",
+        Vec::new(),
+        vec![("prompt", s(&long))],
+    );
     let (job, seen) = view(&ran);
     assert_eq!(job.request.as_str(), Some(long.as_str()));
     let title = seen.get("task").as_str().unwrap();

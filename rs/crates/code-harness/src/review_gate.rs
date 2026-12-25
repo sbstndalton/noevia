@@ -458,7 +458,8 @@ impl Gate<'_> {
                 }
                 wtf16::set(&mut data, "corrected", JValue::Bool(*corrected));
                 self.event("review.completed", JValue::Obj(data))?;
-                "Accepting records this reviewed head as accepted; nothing is merged automatically.".to_string()
+                "Accepting records this reviewed head as accepted; nothing is merged automatically."
+                    .to_string()
             }
             Err(f) => {
                 let mut data = shas();

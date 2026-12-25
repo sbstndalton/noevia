@@ -361,7 +361,7 @@ fn the_planner_preparation_answers_as_core_recorded_it() {
         let service_logs = logs.clone();
         let hold = (sc.get("holdClaim").as_bool() == Some(true)).then(|| Arc::new(Hold::default()));
         let service = Service::new(Options {
-        turn_times: None,
+            turn_times: None,
             repos: vec![Repo {
                 id: "qa-repo".into(),
                 path: "/qa/repos/qa-repo".into(),

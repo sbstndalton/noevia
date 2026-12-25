@@ -13,7 +13,8 @@ use js_json::JValue;
 const ROW: &[&str] = &["request", "cause"];
 
 const NODES: &str = "The Planner\u{2019}s verdict is advice. ";
-const OURS: &str = "Accepting records this reviewed head as accepted; nothing is merged automatically.";
+const OURS: &str =
+    "Accepting records this reviewed head as accepted; nothing is merged automatically.";
 
 /// `v` without those fields, wherever a question is in it. A question of the agent that lacks one
 /// of them is a failure of its own.
@@ -26,11 +27,14 @@ pub fn without_added(v: &JValue) -> JValue {
                 .iter()
                 .all(|k| has(k));
             let kind = v.get("kind").as_str();
+            // A task's view: one that ended before its first checkpoint had no title in Node.
+            let untitled = ["identityHash", "capabilities", "assistantOutput"]
+                .iter()
+                .all(|k| has(k))
+                && v.get("branch") == &JValue::Null;
             // A journal row that starts or fails a job, and in it its data.
-            let row = matches!(
-                v.get("type").as_str(),
-                Some("job.started" | "job.failed")
-            ) && has("seq");
+            let row =
+                matches!(v.get("type").as_str(), Some("job.started" | "job.failed")) && has("seq");
             if question && !matches!(kind, Some("review" | "plan")) {
                 assert!(has("changes") && has("changesTotal"), "{v:?}");
             }
@@ -48,6 +52,7 @@ pub fn without_added(v: &JValue) -> JValue {
                         ("reason", Some(OURS)) if question => {
                             (k.clone(), JValue::Str(format!("{NODES}{OURS}")))
                         }
+                        ("task", _) if untitled => (k.clone(), JValue::Null),
                         ("data", _) if row => match x {
                             JValue::Obj(data) => (
                                 k.clone(),

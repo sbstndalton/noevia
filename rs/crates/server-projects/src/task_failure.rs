@@ -125,7 +125,8 @@ pub fn tell(job: &Job, view: &mut JValue) {
     let (Some("failed"), JValue::Obj(items)) = (job.status.as_str(), view) else {
         return;
     };
-    let (id, sentence, detail) = explain(job.error.as_str().unwrap_or_default(), job.cause.as_str());
+    let (id, sentence, detail) =
+        explain(job.error.as_str().unwrap_or_default(), job.cause.as_str());
     wtf16::set(items, "error", JValue::Str(sentence));
     let detail = detail.map_or(JValue::Null, JValue::Str);
     wtf16::set(
@@ -177,11 +178,17 @@ mod tests {
             ("model_unreachable", said.into(), Some(said.into()))
         );
         let other = "The tests did not pass after three rounds.";
-        assert_eq!(explain(other, None), ("other", other.into(), Some(other.into())));
+        assert_eq!(
+            explain(other, None),
+            ("other", other.into(), Some(other.into()))
+        );
         let long = "Your settings say never for reading files. The agent did it without asking, so the task was stopped; what it already did may have taken effect, and anything it read may have reached the model.";
         let (id, sentence, detail) = explain(long, None);
         assert_eq!((id, sentence.as_str()), ("stopped_by_settings", SETTINGS));
-        assert_eq!(detail.as_deref(), Some("Your settings say never for reading files."));
+        assert_eq!(
+            detail.as_deref(),
+            Some("Your settings say never for reading files.")
+        );
         // What the run itself knew goes before what its sentence says.
         assert_eq!(
             explain(

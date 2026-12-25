@@ -937,20 +937,16 @@ impl Executor {
                 } else {
                     e.result.clone()
                 };
-                self.deps.jobs.append(
-                    task_id,
-                    "job.failed",
-                    {
-                        let mut data = vec![
-                            ("error".to_string(), s(&clip(&said(&e), 500))),
-                            ("result".to_string(), result),
-                        ];
-                        if handle.unreachable.lock().is_ok_and(|u| *u) {
-                            data.push(("cause".into(), s("assistant_unreachable")));
-                        }
-                        JValue::Obj(data)
-                    },
-                )
+                self.deps.jobs.append(task_id, "job.failed", {
+                    let mut data = vec![
+                        ("error".to_string(), s(&clip(&said(&e), 500))),
+                        ("result".to_string(), result),
+                    ];
+                    if handle.unreachable.lock().is_ok_and(|u| *u) {
+                        data.push(("cause".into(), s("assistant_unreachable")));
+                    }
+                    JValue::Obj(data)
+                })
             };
         }
         live.remove(task_id);
@@ -979,15 +975,7 @@ impl Executor {
         }
         let why = clip(&said(&e), 300);
         let gate = catch_unwind(AssertUnwindSafe(|| {
-            self.review_gate(
-                task_id,
-                handle,
-                req,
-                &**reviewer,
-                cancel,
-                made,
-                Some(&why),
-            )
+            self.review_gate(task_id, handle, req, &**reviewer, cancel, made, Some(&why))
         }));
         if let Ok(Ok(result)) = gate {
             if result.get("review").is_object() {
