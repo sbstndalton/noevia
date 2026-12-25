@@ -210,6 +210,7 @@ pub fn get(ctx: Ctx<'_>) -> Reply {
     }
     crate::chat_delete::reap_deleted(ctx, 10);
     reap_orphan_contexts(ctx, 10);
+    crate::chat_restore::restore(ctx);
     let (free, projects) = match lists(ctx) {
         Ok(v) => v,
         Err(v) => return v,

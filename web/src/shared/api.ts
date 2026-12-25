@@ -653,7 +653,7 @@ export async function setAutoRoles(roles: AutoRoles): Promise<{ configured: bool
   return v;
 }
 
-/** A whole-list chat save; `skipped` lists ids another list holds, which were not saved (#765). */
+/** A chat-list save: `chats` are merged into the stored list, every other chat stays; `skipped` lists ids another list holds, which were not saved (#765). */
 export type ListSaveResult = { ok: true; skipped?: string[] };
 
 export function saveProjectChats(projectId: string, chats: ChatMeta[]): Promise<ListSaveResult> {

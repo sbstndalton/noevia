@@ -11,7 +11,7 @@
 //!   merged into the stored list: same-id entries replaced keeping the stored frame, routing flags
 //!   and first `createdAt`; tombstoned ids (deleted-chats.json) never come back; ids another list
 //!   of the account holds (its free chats, its other projects) are skipped and reported
-//!   (`skipped`, #765); newest first, 1,000 at most. Then every project's instruction skills are
+//!   (`skipped`, #765); newest first, never cut (#4710). Then every project's instruction skills are
 //!   reconciled (`saveProjects`) and the file is written under the lock shared with Node.
 //! - Only reading the request is a 400 (`invalid JSON`; `chats array required` for any body that
 //!   is not an object with a `chats` array, `null` included). A save that fails once the request
@@ -20,7 +20,7 @@
 //!   save the chats; nothing was changed`.
 //!
 //! Untrusted input it hardens: the project id from the URL (`decodeURIComponent`, compared, never
-//! a path), the JSON body (at most 1 MiB, Node's readBody limit; 1,000 metas; lone surrogates kept
+//! a path), the JSON body (at most 1 MiB, Node's readBody limit; lone surrogates kept
 //! as Node keeps them), and the stored lists it reads back.
 //!
 //! Stricter than Node, as refusals: a stored list or meta of a shape Node never writes (a chat
@@ -38,8 +38,6 @@ use js_json::JValue;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// chat-lists.cjs LIST_CAP.
-pub const LIST_CAP: usize = 1000;
 /// http.cjs readBody's default limit.
 pub const BODY_LIMIT: usize = 1024 * 1024;
 /// chat-lists.cjs tombstoneFile.
@@ -415,7 +413,6 @@ pub(crate) fn incoming_metas_with(
     for c in chats
         .iter()
         .filter(|c| c.is_object() && c.get("id").as_str().is_some())
-        .take(LIST_CAP)
     {
         let id: String = js::id_chars(c.get("id").as_str().unwrap_or(""))
             .chars()
@@ -589,11 +586,8 @@ pub(crate) fn merge_chats_with(
     }
     // Array.prototype.sort is stable; (b - a) puts the newest first; -0 and 0 compare equal.
     keyed.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(keyed
-        .into_iter()
-        .take(LIST_CAP)
-        .map(|(_, chat)| chat)
-        .collect())
+    // Never cut (#4710): only a delete takes a chat out of its list.
+    Ok(keyed.into_iter().map(|(_, chat)| chat).collect())
 }
 
 /// The ids of a list's chats as `for (const c of list) if (c && typeof c.id === 'string')` reads

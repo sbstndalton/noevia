@@ -4,6 +4,7 @@
 // (Auto, then the installed chat models; a pick is saved ON THE CHAT and sent with each message) above the project's own controls, which stay and are
 // labelled "Project default" (what is saved to the project, for every chat in it). The server decides who wins (chat, then project, then the account default).
 // jsdom through Vite SSR with a fetch stub (not a real browser: layout, focus rings and the sheet's drag are checked in Chrome on the QA stub).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,8 +28,8 @@ function world({ flag = true, chat = {}, free = [], slowConfig = null, models = 
   w.handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [w.project], freeChats: w.free };
     if (rel === '/api/features') return { flags: flag === 'absent' ? {} : { perChatModel: flag } };
-    if (rel === '/api/freechats' && method === 'POST') { w.free = body.chats; w.freeSaves.push(body.chats); return { ok: true }; }
-    if (rel === '/api/projects/p1/chats' && method === 'POST') { w.project = { ...w.project, chats: body.chats }; w.projectChatSaves.push(body.chats); return { ok: true }; }
+    if (rel === '/api/freechats' && method === 'POST') { w.free = mergeSaved(w.free, body.chats); w.freeSaves.push(body.chats); return { ok: true }; }
+    if (rel === '/api/projects/p1/chats' && method === 'POST') { w.project = { ...w.project, chats: mergeSaved(w.project.chats, body.chats) }; w.projectChatSaves.push(body.chats); return { ok: true }; }
     if (rel === '/api/projects/p1/config' && method === 'POST') {
       w.configSaves.push(body);
       const apply = () => { w.project = { ...w.project, ...body }; return { ok: true }; };
