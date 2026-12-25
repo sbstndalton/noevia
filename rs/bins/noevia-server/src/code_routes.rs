@@ -132,6 +132,9 @@ pub struct Settings {
     pub args: Vec<String>,
     pub tree_root: Option<String>,
     pub harness_user: Option<String>,
+    /// `CODE_APPROVAL_TIMEOUT_MS`: how long a question may hold the agent's program, 100 ms to
+    /// [`APPROVAL_TIMEOUT`] (the default). Never longer: the sandbox's bridge refuses by itself then.
+    pub question_wait: Option<Duration>,
     pub path: Option<String>,
     pub lang: Option<String>,
     /// `CODE_VERIFY_ENDPOINT`: the pipeline's verifier.
@@ -156,6 +159,7 @@ impl std::fmt::Debug for Settings {
             .field("args", &self.args)
             .field("tree_root", &self.tree_root)
             .field("harness_user", &self.harness_user)
+            .field("question_wait", &self.question_wait)
             .field("path", &self.path)
             .field("lang", &self.lang)
             .field("verify_endpoint", &shown(&self.verify_endpoint))
@@ -182,6 +186,10 @@ impl Settings {
                 .collect(),
             tree_root: set("CODE_WORKSPACE_ROOT"),
             harness_user: get("CODE_HARNESS_USER"),
+            question_wait: set("CODE_APPROVAL_TIMEOUT_MS")
+                .and_then(|ms| ms.trim().parse().ok())
+                .map(Duration::from_millis)
+                .filter(|w| (Duration::from_millis(100)..=APPROVAL_TIMEOUT).contains(w)),
             path: get("PATH"),
             lang: get("LANG"),
             verify_endpoint: set("CODE_VERIFY_ENDPOINT"),
@@ -284,7 +292,12 @@ fn refused(e: &Fail) -> Response<Body> {
         .status
         .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    answer(status, &JValue::obj([("error", JValue::Str(message))]))
+    let mut body = vec![("error", JValue::Str(message))];
+    // What the page goes by; the words are for a person.
+    if let (409, code @ JValue::Str(_)) = (status.as_u16(), e.result.get("code")) {
+        body.push(("code", code.clone()));
+    }
+    answer(status, &JValue::obj(body))
 }
 
 pub(crate) fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
@@ -927,44 +940,45 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
             let s = &app.config.code;
             let rt = tokio::runtime::Handle::current();
             let egress = front_egress(app).map(|e| e as Arc<dyn Egress>);
-            let worktree_helper = s.worktree_helper.clone().map(|c| {
-                Arc::new(c) as Arc<dyn code_harness::service::WorktreeHelper>
-            });
+            let worktree_helper = s
+                .worktree_helper
+                .clone()
+                .map(|c| Arc::new(c) as Arc<dyn code_harness::service::WorktreeHelper>);
             Service::new_with_worktree_helper(
                 Options {
                     turn_times: Some(crate::chat_prepare_shadow::server_time_zone()),
-                repos: parse_repos(&s.repos),
-                harnesses: default_harnesses(
-                    s.harness_name.as_deref(),
-                    s.harness_version.as_deref(),
-                ),
-                sandboxed: s.endpoint.is_some(),
-                transport: s.transport(),
-                tree_root: s.tree_root.clone(),
-                harness_user: parse_user(s.harness_user.as_deref()),
-                egress,
-                // Every start resolves its own engine (core's bridge); none is ever run without it.
-                engine: Arc::new(Engine::default),
-                inference: None,
-                guard: Arc::new(|| false),
-                log: Arc::new(|entry| log_code(&entry)),
-                now: Arc::new(server_projects::task_store::date_now),
-                timeout: APPROVAL_TIMEOUT,
-                base_path: s.path.clone(),
-                base_lang: s.lang.clone(),
-                new_id: Arc::new(server_projects::source_jobs::new_id),
-                epoch: server_projects::source_jobs::new_id(),
-                pipeline: Some(Arc::new(FrontPipeline {
-                    app: Arc::downgrade(app),
-                    rt: rt.clone(),
-                    verify: Arc::new(code_verify::Adapter::new(Some(Box::new(
-                        code_verify::Verify::new(code_verify::Options {
-                            log: Box::new(|e| log_code(&e.to_json())),
-                            ..code_verify::Options::new(s.verify_endpoint.clone())
-                        }),
-                    )
-                        as Box<dyn code_verify::Verifier>))),
-                })),
+                    repos: parse_repos(&s.repos),
+                    harnesses: default_harnesses(
+                        s.harness_name.as_deref(),
+                        s.harness_version.as_deref(),
+                    ),
+                    sandboxed: s.endpoint.is_some(),
+                    transport: s.transport(),
+                    tree_root: s.tree_root.clone(),
+                    harness_user: parse_user(s.harness_user.as_deref()),
+                    egress,
+                    // Every start resolves its own engine (core's bridge); none is ever run without it.
+                    engine: Arc::new(Engine::default),
+                    inference: None,
+                    guard: Arc::new(|| false),
+                    log: Arc::new(|entry| log_code(&entry)),
+                    now: Arc::new(server_projects::task_store::date_now),
+                    timeout: s.question_wait.unwrap_or(APPROVAL_TIMEOUT),
+                    base_path: s.path.clone(),
+                    base_lang: s.lang.clone(),
+                    new_id: Arc::new(server_projects::source_jobs::new_id),
+                    epoch: server_projects::source_jobs::new_id(),
+                    pipeline: Some(Arc::new(FrontPipeline {
+                        app: Arc::downgrade(app),
+                        rt: rt.clone(),
+                        verify: Arc::new(code_verify::Adapter::new(Some(Box::new(
+                            code_verify::Verify::new(code_verify::Options {
+                                log: Box::new(|e| log_code(&e.to_json())),
+                                ..code_verify::Options::new(s.verify_endpoint.clone())
+                            }),
+                        )
+                            as Box<dyn code_verify::Verifier>))),
+                    })),
                 },
                 worktree_helper,
             )
@@ -1208,6 +1222,72 @@ fn started_by_person(authn: &server_auth::Identity) -> bool {
     matches!(authn.credential, server_auth::Credential::Session { .. })
 }
 
+/// What a turn at this place needs, asked again at every start and every waking: in a person's own folder also whether
+/// its files may go where the turn would take them.
+async fn resolve_at(
+    app: &Arc<App>,
+    user: &str,
+    place: &Place,
+    native: Arc<std::sync::atomic::AtomicBool>,
+    named: Option<String>,
+    person: bool,
+) -> Result<Resolved, Fail> {
+    let project = (!place.outside).then(|| place.project.clone());
+    let resolved = resolve(
+        Arc::clone(app),
+        user.to_owned(),
+        project,
+        place.record.clone(),
+        native,
+        named,
+        person,
+    )
+    .await?;
+    if let Some(folder) = &place.folder {
+        crate::code_folder_routes::checked(app, user, &folder.id, place.sites, &resolved).await?;
+    }
+    Ok(resolved)
+}
+
+/// The answer to a task's question: the service's, or `None` when the blocking task did not finish. A task whose question
+/// waited without a program goes on with what a start learns, as the person who answers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn decide(
+    app: &Arc<App>,
+    service: Arc<Service>,
+    dir: String,
+    user: String,
+    place: Place,
+    task: String,
+    (decision, approval): (String, String),
+    person: bool,
+) -> Option<Result<JValue, Fail>> {
+    let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
+    let caller = crate::egress::current_context().map(|c| c.detached_clone());
+    let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
+    tokio::task::spawn_blocking(move || {
+        let resolve = |named: Option<&str>| {
+            let named = named.map(str::to_string);
+            let resolved = resolve_at(&app, &user, &place, Arc::default(), named, person);
+            rt.block_on(resolved).map(|resolved| Resolved {
+                grants: grants.clone(),
+                ..resolved
+            })
+        };
+        service.decide_with(
+            &dir,
+            Some(&user),
+            &place.project,
+            &task,
+            &decision,
+            &approval,
+            &resolve,
+        )
+    })
+    .await
+    .ok()
+}
+
 /// code-service.cjs `start` for one project the caller owns: the service's answer, or `None` when
 /// the blocking task did not finish (a panic).
 #[allow(clippy::too_many_arguments)]
@@ -1248,25 +1328,8 @@ pub(crate) async fn start(
             folder: place.folder.as_ref(),
         };
         let resolve = || {
-            let project = (!place.outside).then(|| place.project.clone());
-            rt.block_on(async {
-                let resolved = resolve(
-                    Arc::clone(&app),
-                    user.clone(),
-                    project,
-                    place.record.clone(),
-                    Arc::clone(&flag),
-                    named.clone(),
-                    person,
-                )
-                .await?;
-                if let Some(folder) = &place.folder {
-                    let (id, sites) = (&folder.id, place.sites);
-                    crate::code_folder_routes::checked(&app, &user, id, sites, &resolved).await?;
-                }
-                Ok(resolved)
-            })
-            .map(|resolved| Resolved {
+            let resolved = resolve_at(&app, &user, &place, Arc::clone(&flag), named.clone(), person);
+            rt.block_on(resolved).map(|resolved| Resolved {
                 grants: grants.clone(),
                 ..resolved
             })
@@ -1371,14 +1434,12 @@ pub async fn serve(
                 text_of(body.get("decision")),
                 text_of(body.get("approvalId")),
             );
-            let work = tokio::task::spawn_blocking(move || {
-                service.decide(&dir, &project_id, &task, &decision, &approval)
-            })
-            .await;
-            match work {
-                Ok(Ok(v)) => answer(StatusCode::OK, &v),
-                Ok(Err(e)) => refused(&e),
-                Err(_) => Rejection::Unavailable.into_response(),
+            let place = Place::project(project_id, record);
+            let said = (decision, approval);
+            match decide(app, service, dir, user, place, task, said, person).await {
+                Some(Ok(v)) => answer(StatusCode::OK, &v),
+                Some(Err(e)) => refused(&e),
+                None => Rejection::Unavailable.into_response(),
             }
         }
         Action::Cancel(_, task) => {

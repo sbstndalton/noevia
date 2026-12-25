@@ -340,6 +340,17 @@ underscore-prefixed methods, never by changing ACP semantics.
 | `fs/*`, `terminal/*` (client-provided) | offered only inside the job's workspace root; paths confined after `realpath`; denied outside |
 | `session/cancel` | job cancellation; subprocess tree killed after grace period |
 
+**A question that waits.** A card has no time limit for the person. A direct task's `review_change` card is
+an `approval.requested` row with `parked` (what the server needs to end the task) in the job journal; no run,
+lease or workspace is behind it, and `decide` or a stop writes the task's end. A question of the agent waits
+in memory for four fifths of `APPROVAL_TIMEOUT`; then the program is stopped, the workspace released (its
+work committed on the task's branch) and the question parked the same way with `asleep: true`. The answer
+takes the workspace again and starts a new turn; a yes allows the exact same action once (title, kind, command,
+paths, arguments and changes all equal), after every denial and Never setting. `parked` never reaches a page.
+A restart leaves parked questions alone (`Job::rests`, also in the reconcile before serving) and interrupts
+everything else, as before. `decide` refuses a yes to a question that does not hold all it would allow
+(`whole.rs`, the page's own rule; 409 `not_whole`).
+
 **Critical limit.** ACP permission is cooperative: an agent subprocess can use its own file and
 process access instead of `fs/*`/`terminal/*` and may not ask. Enforcement must therefore be
 OS-level on the node: the harness runs as an unprivileged user in a per-job worktree/container
