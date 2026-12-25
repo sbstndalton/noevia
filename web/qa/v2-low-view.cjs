@@ -40,6 +40,44 @@ const outside = () => {
   }
   return { bad: [...new Set(bad)].slice(0, 8), line: l && { w: Math.round(l.width), h: Math.round(l.height), top: Math.round(l.top - m.top), right: Math.round(m.right - l.right) }, words: document.querySelector('[data-waiting-line]')?.textContent ?? '', side: document.documentElement.scrollWidth - innerWidth };
 };
+/** Novie's page at its fullest: she answers, one message of two lines waits, he writes the next one, and the line stands beside it. Every button must be there to be pressed. */
+async function waitsWithHer(browser, servers, [width, height], locale, scheme) {
+  const at = `${width}x${height}, Novie, one message waits, ${locale}, ${scheme}`;
+  const { child, base: ip } = await stub({ QA_NOVIE_TAB: '1' }); servers.push(child);
+  const base = ip.replace('127.0.0.1', 'localhost'); // the made-up passkey is for this name
+  const ctx = await browser.newContext({ viewport: { width, height }, locale, colorScheme: scheme, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    await ctx.addInitScript((s) => { Document.prototype.hasFocus = () => false; try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
+    await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    const p = await ctx.newPage();
+    await p.goto(`${base}/ui-v2.html#/agents`); await p.locator('[data-novie-unlock]').waitFor({ timeout: 20000 });
+    const { key } = await (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set: {} }) })).json();
+    const cdp = await ctx.newCDPSession(p); await cdp.send('WebAuthn.enable');
+    const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+    await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+    await p.locator('[data-novie-unlock]').tap();
+    const box = p.locator('[data-novie-box]'); await box.waitFor({ timeout: 15000 });
+    await box.fill('#slow'); await p.locator('[data-novie-send]').tap();
+    await p.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
+    await box.fill(locale === 'de-DE' ? 'Schau bitte auch im linken Ordner nach, dort liegen die Rechnungen vom letzten Sommer und die Briefe' : 'Please look in the folder on the left as well, the bills of last summer and the letters are in there');
+    await p.locator('[data-novie-send="later"]').tap();
+    await p.locator('[data-novie-waits="there"]').waitFor({ timeout: 8000 });
+    await box.fill(locale === 'de-DE' ? 'Und dann noch das hier' : 'And then this one');
+    await p.locator('[data-novie-send="later"]').waitFor({ state: 'visible', timeout: 8000 }); await p.locator('[data-waiting-line]').waitFor({ timeout: 8000 }); await p.waitForTimeout(400);
+    const m = await p.evaluate(() => {
+      const main = document.querySelector('main').getBoundingClientRect(); const h = (s) => Math.round(document.querySelector(s)?.getBoundingClientRect().height ?? 0);
+      const all = [...document.querySelectorAll('.nt-box textarea, .nt-box button')].filter((e) => e.getClientRects().length);
+      const lost = all.filter((e) => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.top < main.top - 1 || r.bottom > main.bottom + 1 || r.right > main.right + 1 || !(hit && (e.contains(hit) || hit.contains(e))); }).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 34)} ${Math.round(e.getBoundingClientRect().top)}-${Math.round(e.getBoundingClientRect().bottom)}`);
+      return { page: Math.round(main.height), talk: h('.nt-scroll'), waits: h('.nt-queue'), box: h('.nt-box'), buttons: all.length, lost, side: document.documentElement.scrollWidth - innerWidth };
+    });
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${width}-novie-waits-${locale.slice(0, 2)}-${scheme}.png`) }); }
+    check(m.lost.length === 0 && m.buttons >= 3 && m.side <= 0, `${at}: every button of the box can be pressed (${JSON.stringify(m)})`);
+    check(m.talk >= 24, `${at}: a line of the talk is left (${m.talk} px)`);
+    await p.locator('[data-novie-send="later"]').tap();
+    const two = await p.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 8000 }).then(() => true, () => false);
+    check(two, `${at}: pressed, and the second one waits too`);
+  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); } finally { await ctx.close(); }
+}
 (async () => {
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   const servers = [];
@@ -63,6 +101,7 @@ const outside = () => {
       }
       await ctx.close();
     })));
+    await Promise.all([[[568, 320], 'en-GB', 'dark'], [[568, 320], 'de-DE', 'dark'], [[568, 320], 'de-DE', 'light'], [[844, 390], 'de-DE', 'dark']].map((x) => waitsWithHer(browser, servers, ...x)));
   } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); for (const s of servers) s.kill(); }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
