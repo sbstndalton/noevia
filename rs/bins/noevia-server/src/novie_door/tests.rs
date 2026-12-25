@@ -224,34 +224,47 @@ fn only_his_own_routes_write_a_projects_goal_instructions_and_memory() {
     );
 }
 
-/// "Off" says that the connections are gone only when they are, and doesn't wait for ever.
+/// "Off" says that the connections are gone only when they are. After two seconds it ends by force what is left.
 #[tokio::test(start_paused = true)]
-async fn off_waits_for_the_last_connection_and_at_most_two_seconds() {
+async fn off_waits_two_seconds_then_ends_what_is_left_by_force() {
     let live = Arc::new(Live::new());
-    let took = |since: tokio::time::Instant| since.elapsed();
-    let since = tokio::time::Instant::now();
+    let now = tokio::time::Instant::now;
+    let since = now();
     assert!(live.all_gone(live.end_all()).await, "there is none");
-    assert_eq!(took(since), Duration::ZERO);
+    assert_eq!(since.elapsed(), Duration::ZERO);
 
+    // One that ends when told, and one that comes afterwards, which isn't meant.
     let (mut cut, slow) = live.join().unwrap();
-    let since = tokio::time::Instant::now();
-    assert!(!live.all_gone(live.end_all()).await, "still there");
-    assert_eq!(took(since), CLOSING);
-    assert!(cut.has_changed().unwrap(), "it was told");
-    cut.mark_unchanged();
-
-    // One that comes afterwards isn't meant, the slow one still is.
     let until = live.end_all();
     let (late, new) = live.join().unwrap();
-    assert!(!late.has_changed().unwrap());
-    let since = tokio::time::Instant::now();
+    assert!(cut.has_changed().unwrap() && !late.has_changed().unwrap());
+    cut.mark_unchanged();
+    let since = now();
     let ending = async {
         tokio::time::sleep(Duration::from_millis(700)).await;
         drop(slow);
     };
     let (gone, ()) = tokio::join!(live.all_gone(until), ending);
     assert!(gone);
-    assert!((700..720).contains(&took(since).as_millis()), "{:?}", took(since));
+    assert!((700..720).contains(&since.elapsed().as_millis()));
+
+    // One that never listens: ended at two seconds, not before.
+    let (_deaf, open) = live.join().unwrap();
+    let number = open.number;
+    let task = egress::spawn_in_context(async move {
+        let _open = open;
+        std::future::pending::<()>().await;
+    });
+    live.can_be_ended(number, task.abort_handle());
     drop(new);
-    assert!(live.open.lock().unwrap().0.is_empty());
+    let since = now();
+    assert!(live.all_gone(live.end_all()).await);
+    assert!((2000..2050).contains(&since.elapsed().as_millis()));
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    // Only what even force doesn't end is "closing".
+    let (_deaf, held) = live.join().unwrap();
+    assert!(!live.all_gone(live.end_all()).await);
+    drop(held);
+    assert!(live.open.lock().unwrap().there.is_empty());
 }

@@ -4,13 +4,14 @@
 //!
 //! - **Her side** is a listener of its own: TLS with its own certificate, one address it listens on, one address it
 //!   answers. It knows [`pieces::PREFIX`] and nothing else, and the public listener doesn't know that. Every request
-//!   needs a `workspace:novie` token of that account *and* a signature by the key on her machine ([`sign`]), each number
+//!   needs the `workspace:novie` token of that account ([`key`]) *and* a signature by the key on her machine ([`sign`]), each number
 //!   once. It only reads: there is no other method, and nothing here writes a project, a chat or a document.
 //! - **His side** ([`knock`], [`who`], [`serve`]) is on the public listener, in his signed-in browser: the switch, and
 //!   what she did last. For everybody else the address doesn't exist, as with the Agents tab (novie_tab.rs).
 //!
-//! The switch is off until he turns it on. Off ends every open connection and refuses the next request, also when the
-//! file can't be written.
+//! The switch is off until he turns it on. Off holds from the moment it is pressed, also when the file can't be written:
+//! what is under way sends nothing more, every open connection ends, and whoever asks from then on gets the one word
+//! "off". The answer to him waits up to two seconds until the connections are gone; what is left then is ended by force.
 //!
 //! Chats that used the Diary: only while his Diary switch for her is on, and reading one is a Diary read (the bridge's
 //! `note_chat_read`: her model key gets the lock, the log gets a line) before a byte of it leaves.
@@ -23,6 +24,7 @@
 //!
 //! The log is the time, one word for what it was, the project's id and one word for how it went.
 
+pub mod key;
 pub mod pieces;
 pub mod sign;
 
@@ -42,7 +44,7 @@ use server_auth::service::{self, Scope, ServiceTokenDenied};
 use server_auth::{Credential, Creds, Role};
 use server_projects::door_files::{self, Row};
 use server_projects::door_read::No;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +52,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
+use tokio::task::AbortHandle;
 use tokio_rustls::rustls;
 
 /// `1` turns it on; unset, empty or `0` is off.
@@ -81,6 +84,8 @@ const QUIET: Duration = Duration::from_secs(15);
 const LONGEST_CONNECTION: Duration = Duration::from_secs(600);
 /// How long the answer to "off" waits for the last connection.
 const CLOSING: Duration = Duration::from_secs(2);
+/// And after that for what was ended by force.
+const FORCED: Duration = Duration::from_millis(200);
 /// Nothing here takes a body. One this long is read, so that a changed one is a wrong signature.
 const BODY: usize = 64 * 1024;
 
@@ -96,8 +101,14 @@ struct Live {
     /// The last refusal of `off` or `slow` in the log: one row a minute is enough of those.
     refused: Mutex<Option<Instant>>,
     connections: Arc<Semaphore>,
-    /// The connections there are, by number, and the next number.
-    open: Mutex<(BTreeSet<u64>, u64)>,
+    open: Mutex<Connections>,
+}
+
+/// The connections there are, by number, each with what ends it by force.
+#[derive(Default)]
+struct Connections {
+    there: BTreeMap<u64, Option<AbortHandle>>,
+    next: u64,
 }
 
 /// One connection, from before its first byte until its socket is closed.
@@ -109,7 +120,7 @@ struct Open {
 impl Drop for Open {
     fn drop(&mut self) {
         if let Ok(mut open) = self.live.open.lock() {
-            open.0.remove(&self.number);
+            open.there.remove(&self.number);
         }
     }
 }
@@ -132,34 +143,79 @@ impl Live {
     fn join(self: &Arc<Self>) -> Option<(watch::Receiver<u64>, Open)> {
         let cut = self.cut.subscribe();
         let mut open = self.open.lock().ok()?;
-        let number = open.1;
-        open.1 += 1;
-        open.0.insert(number);
+        let number = open.next;
+        open.next += 1;
+        open.there.insert(number, None);
         let live = Arc::clone(self);
         Some((cut, Open { live, number }))
     }
 
-    /// Tells every connection to end. The first number that isn't meant: those that come from here on.
+    /// How connection `number` can be ended by force. It may have ended by itself already.
+    fn can_be_ended(&self, number: u64, how: AbortHandle) {
+        if let Ok(mut open) = self.open.lock() {
+            if let Some(it) = open.there.get_mut(&number) {
+                *it = Some(how);
+            }
+        }
+    }
+
+    /// Tells every connection to end. A connection that hears it sends nothing more: what it was doing is dropped where
+    /// it stands. The first number that isn't meant: those that come from here on.
     fn end_all(&self) -> Option<u64> {
-        let until = self.open.lock().ok().map(|open| open.1);
+        let until = self.open.lock().ok().map(|open| open.next);
         self.cut.send_modify(|n| *n = n.wrapping_add(1));
         until
     }
 
-    /// Whether the ones told to end are really gone, after [`CLOSING`] at the latest.
+    /// Waits up to [`CLOSING`] for the ones told to end, then ends what is left by force. Whether they are really gone.
     async fn all_gone(&self, until: Option<u64>) -> bool {
         let Some(until) = until else { return false };
+        if self.wait(until, CLOSING).await {
+            return true;
+        }
+        let left: Vec<AbortHandle> = self.open.lock().map_or(Vec::new(), |open| {
+            let left = open.there.range(..until);
+            left.filter_map(|(_, how)| how.clone()).collect()
+        });
+        println!("[novie-door] off: {} ended by force", left.len());
+        for how in &left {
+            how.abort();
+        }
+        self.wait(until, FORCED).await
+    }
+
+    async fn wait(&self, until: u64, most: Duration) -> bool {
         let gone = || {
             self.open
                 .lock()
-                .is_ok_and(|open| open.0.first().is_none_or(|n| *n >= until))
+                .is_ok_and(|open| open.there.range(..until).next().is_none())
         };
-        let wait = async {
+        let gone = async {
             while !gone() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
-        tokio::time::timeout(CLOSING, wait).await.is_ok()
+        tokio::time::timeout(most, gone).await.is_ok()
+    }
+}
+
+/// For the end-to-end tests only.
+#[doc(hidden)]
+pub mod testing {
+    use super::{App, Live};
+    use std::sync::Arc;
+
+    /// A connection that never listens to the sign to end. The task answers when it is ended by force.
+    pub fn stubborn(app: &App) -> Option<tokio::task::JoinHandle<()>> {
+        let live: Arc<Live> = Arc::clone(&app.config.novie_door.as_ref()?.live);
+        let (_, open) = live.join()?;
+        let number = open.number;
+        let task = tokio::spawn(async move {
+            let _open = open;
+            std::future::pending::<()>().await;
+        });
+        live.can_be_ended(number, task.abort_handle());
+        Some(task)
     }
 }
 
@@ -343,8 +399,9 @@ pub async fn run(app: Arc<App>, listener: TcpListener, mut stop: watch::Receiver
         let Some((mut cut, open)) = settings.live.join() else {
             continue;
         };
+        let (number, live) = (open.number, Arc::clone(&settings.live));
         let (app, settings, mut stop) = (Arc::clone(&app), settings.clone(), stop.clone());
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             // Let go after the socket, which ends with the choice below.
             let (_place, _open) = (place, open);
             tokio::select! {
@@ -354,6 +411,7 @@ pub async fn run(app: Arc<App>, listener: TcpListener, mut stop: watch::Receiver
                 () = connection(app, settings, stream) => {}
             }
         });
+        live.can_be_ended(number, task.abort_handle());
     }
 }
 

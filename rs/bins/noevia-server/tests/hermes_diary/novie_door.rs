@@ -1090,36 +1090,158 @@ async fn her_key_opens_none_of_his_addresses() {
     assert!(matches!(r.status, 401 | 403), "{}", r.body);
 }
 
+/// Runs the command as somebody with a shell in the app's container would. What it printed, and its exit code.
+fn make_key(dir: &Path, account: &str, folder: &Path) -> (String, Option<i32>) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+        .args(["--novie-door-key".as_ref(), folder.as_os_str()])
+        .env_clear()
+        .env("UI_DATA_DIR", dir)
+        .env(novie_door::ENABLE_ENV, "1")
+        .env(novie_door::ACCOUNT_ENV, account)
+        .output()
+        .unwrap();
+    assert!(out.stdout.is_empty());
+    (String::from_utf8(out.stderr).unwrap(), out.status.code())
+}
+
+fn her_grants(db: &Connection) -> Vec<(String, String)> {
+    let mut rows = db
+        .prepare("SELECT user_id, id FROM device_grants WHERE client_name LIKE '%workspace:novie%'")
+        .unwrap();
+    let all = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    all.map(Result::unwrap).collect()
+}
+
 #[tokio::test]
-async fn the_key_is_made_only_for_the_one_account_alone_and_ends_with_it() {
+async fn her_key_is_made_by_the_command_one_at_a_time_and_its_token_is_only_in_the_file() {
     let d = tempfile::tempdir().unwrap();
     let door = open(d.path()).await;
-    let addr = door.b.public_addr;
-    let mint = async |cookie: &str, label: &str, scopes: Value| {
-        let body = json!({"label": label, "scopes": scopes, "days": "never"}).to_string();
-        send(
-            addr,
-            "POST",
-            "/api/admin/service-tokens",
-            &cookie_hdrs(addr, cookie),
-            &body,
-        )
-        .await
-    };
-    let other = mint(COOKIE_B, "door", json!(["workspace:novie"])).await;
-    assert_eq!(other.status, 400, "{}", other.body);
-    assert!(!other.body.contains("workspace:novie"));
-    let both = mint(COOKIE_A, "door", json!(["workspace:novie", "chat"])).await;
-    assert_eq!(both.status, 400, "{}", both.body);
+    let away = tempfile::tempdir().unwrap();
     let db = Connection::open(server_store::db_path(d.path())).unwrap();
-    // At most six keys an account: make room.
+    // The account has ten other keys here: no room, and the key there was lives on.
+    let (said, code) = make_key(d.path(), OWNER_A, &away.path().join("full"));
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("at most 6") && !away.path().join("full").exists());
+    assert_eq!(door.get("/projects").await.status, 200);
     db.execute(
         "DELETE FROM device_grants WHERE id NOT IN (?1,?2)",
         [TOKEN_ID, TOK_A_LOCAL],
     )
     .unwrap();
-    let made = mint(COOKIE_A, "door", json!(["workspace:novie"])).await;
-    assert_eq!(made.status, 201, "{}", made.body);
+    let before = db.query_row("SELECT count(*) FROM audit_events", [], |r| r.get::<_, i64>(0)).unwrap();
+    let mut tokens = vec![TOKEN.to_owned()];
+    let mut ended = TOKEN_ID.to_owned();
+    for name in ["one", "two"] {
+        let folder = away.path().join(name);
+        let (said, code) = make_key(d.path(), OWNER_A, &folder);
+        assert_eq!(code, Some(0), "{said}");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&folder), mode(&folder.join("token"))), (0o700, 0o600));
+        let token = std::fs::read_to_string(folder.join("token")).unwrap().trim_end().to_owned();
+        assert!(token.starts_with("nvs_") && token.len() > 40);
+        // One key, the new one; the one before has ended; the ids are said, the token isn't.
+        let grants = her_grants(&db);
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].0, OWNER_A);
+        assert!(said.contains(&grants[0].1) && said.contains(&format!("{ended} has ended")), "{said}");
+        assert!(!said.contains(&token) && !said.contains("nvs_"), "{said}");
+        for old in &tokens {
+            let mut ask = get_("/projects");
+            ask.token = Box::leak(old.clone().into_boxed_str());
+            assert_eq!(door.no(&ask).await, no(401, "key"));
+        }
+        let mut ask = get_("/projects");
+        ask.token = Box::leak(token.clone().into_boxed_str());
+        assert_eq!(door.ask(&ask).await.status, 200);
+        ended = grants[0].1.clone();
+        tokens.push(token);
+    }
+    // A line for each key that ended and each that was made: which, what for, by the command, and no token.
+    let rows: Vec<(String, Option<String>, String, String, i64)> = db
+        .prepare("SELECT action, actor_user_id, target_user_id, detail, created_at FROM audit_events ORDER BY rowid")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .skip(before as usize)
+        .collect();
+    let actions: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    let (gone, made) = ("service_token.revoke", "service_token.create");
+    assert_eq!(actions, [gone, made, gone, made]);
+    for (_, actor, target, detail, at) in &rows {
+        let v: Value = serde_json::from_str(detail).unwrap();
+        assert_eq!((actor, target.as_str()), (&None, OWNER_A));
+        assert_eq!((&v["scopes"], &v["via"]), (&json!(["workspace:novie"]), &json!("novie-door-key")));
+        assert_eq!(v["grantId"].as_str().unwrap().len(), 32);
+        assert!((now_ms() - at).abs() < 60_000);
+        assert!(!detail.contains("nvs_"));
+    }
+    // The database has only its checksum.
+    let bytes = std::fs::read(server_store::db_path(d.path())).unwrap();
+    for token in &tokens[1..] {
+        assert!(!bytes.windows(token.len()).any(|w| w == token.as_bytes()));
+    }
+}
+
+#[tokio::test]
+async fn the_command_makes_no_key_for_anybody_else_or_into_a_place_that_is_not_new() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let away = tempfile::tempdir().unwrap();
+    let db = Connection::open(server_store::db_path(d.path())).unwrap();
+    let refused = |account: &str, folder: &Path| {
+        let there = folder.exists();
+        let (said, code) = make_key(d.path(), account, folder);
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("no key made") && !said.contains("nvs_"), "{said}");
+        assert_eq!(folder.exists(), there, "nothing is left behind");
+        assert!(!folder.join("token").exists());
+        assert_eq!(her_grants(&db), [(OWNER_A.to_owned(), TOKEN_ID.to_owned())], "{said}");
+    };
+    let new = away.path().join("new");
+    refused("00000000-0000-4000-8000-00000000dead", &new);
+    refused("", &new);
+    for spoil in ["role='member'", "disabled_at=1"] {
+        db.execute(&format!("UPDATE users SET {spoil} WHERE id='{OWNER_B}'"), []).unwrap();
+        refused(OWNER_B, &new);
+        db.execute(&format!("UPDATE users SET role='admin', disabled_at=NULL WHERE id='{OWNER_B}'"), []).unwrap();
+    }
+    refused(OWNER_A, away.path());
+    refused(OWNER_A, &away.path().join("no/such"));
+    refused(OWNER_A, Path::new("relative"));
+    refused(OWNER_A, &d.path().join("in-the-data"));
+    let link = away.path().join("link");
+    std::os::unix::fs::symlink(d.path(), &link).unwrap();
+    refused(OWNER_A, &link.join("in-the-data"));
+    assert_eq!(door.get("/projects").await.status, 200, "the key there was lives on");
+    // Made for another administrator (somebody changed the setting for the command): this door is not theirs.
+    let (said, code) = make_key(d.path(), OWNER_B, &new);
+    assert_eq!(code, Some(0), "{said}");
+    let mut ask = get_("/projects");
+    let token = std::fs::read_to_string(new.join("token")).unwrap();
+    ask.token = Box::leak(token.trim_end().to_owned().into_boxed_str());
+    assert_eq!(door.no(&ask).await, no(401, "key"));
+}
+
+#[tokio::test]
+async fn no_page_makes_her_key_and_it_ends_with_the_account() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let addr = door.b.public_addr;
+    let db = Connection::open(server_store::db_path(d.path())).unwrap();
+    // At most six keys an account: make room, so that only the scope can be the reason.
+    db.execute("DELETE FROM device_grants WHERE id NOT IN (?1,?2)", [TOKEN_ID, TOK_A_LOCAL])
+        .unwrap();
+    for cookie in [COOKIE_A, COOKIE_B] {
+        for scopes in [json!(["workspace:novie"]), json!(["workspace:novie", "chat"])] {
+            let body = json!({"label": "door", "scopes": scopes}).to_string();
+            let h = cookie_hdrs(addr, cookie);
+            let r = send(addr, "POST", "/api/admin/service-tokens", &h, &body).await;
+            assert_eq!(r.status, 400, "{}", r.body);
+            assert!(!r.body.contains("workspace:novie"));
+        }
+    }
+    assert_eq!(her_grants(&db).len(), 1);
     // A name that holds both opens nothing, however it got there.
     db.execute(
         "UPDATE device_grants SET client_name='service:novie-door:chat+workspace:novie' WHERE id=?1",
@@ -1203,6 +1325,32 @@ async fn off_ends_a_connection_held_open_and_the_next_request() {
         door.no(&get_("/projects/proj-lamp/items/goal")).await,
         no(403, "off")
     );
+}
+
+#[tokio::test]
+async fn while_off_is_closing_nothing_is_allowed_and_after_two_seconds_nothing_is_left() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let never_ends = novie_door::testing::stubborn(&door.b.app).unwrap();
+    let mut before = door.line().await.unwrap();
+    let since = std::time::Instant::now();
+    let pressing = door.set(false);
+    let meanwhile = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // On a new connection, during the two seconds: refused. The one from before is gone already.
+        let asked = door.no(&get_("/projects")).await;
+        let old = say(&mut before, &get_("/projects").raw()).await;
+        assert!(old.is_none(), "answered after the press");
+        assert!(!never_ends.is_finished());
+        (asked, since.elapsed())
+    };
+    let (off, (asked, at)) = tokio::join!(pressing, meanwhile);
+    let took = since.elapsed();
+    assert_eq!(asked, no(403, "off"));
+    assert!(at < Duration::from_secs(2) && at < took, "{at:?} {took:?}");
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(4), "{took:?}");
+    assert_eq!((off.status, &off.json()["connections"]), (200, &json!("closed")), "{}", off.body);
+    assert!(never_ends.await.unwrap_err().is_cancelled(), "ended by force");
 }
 
 #[tokio::test]

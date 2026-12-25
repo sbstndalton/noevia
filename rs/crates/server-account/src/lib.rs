@@ -37,6 +37,7 @@ mod files;
 pub mod mfa;
 mod framing_preferences;
 pub mod memory_settings;
+pub mod novie_key;
 mod open;
 pub mod operator;
 mod passkeys;
@@ -215,8 +216,6 @@ pub struct Account {
     decoy_key: Mutex<Option<Vec<u8>>>,
     mfa_keys: Mutex<Option<Arc<server_auth::secrets::SecretKeys>>>,
     feature_context: Option<Arc<feature_context::Controller>>,
-    /// The one account that may make a `workspace:novie` token (service_tokens.rs). `None`: nobody.
-    novie_account: Option<String>,
 }
 
 /// The paths Node's open mounts answer without a session (index.cjs `publicAuthRoutes`).
@@ -257,14 +256,7 @@ impl Account {
             decoy_key: Mutex::new(None),
             mfa_keys: Mutex::new(None),
             feature_context: None,
-            novie_account: None,
         }
-    }
-
-    /// Whose projects Novie's door into Noevia is for (noevia-server `novie_door.rs`), when it is set up.
-    pub fn with_novie_account(mut self, account: Option<String>) -> Self {
-        self.novie_account = account;
-        self
     }
 
     /// Bind the exact controller used by this App's private context transport.

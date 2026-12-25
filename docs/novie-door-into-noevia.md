@@ -54,8 +54,9 @@ this order: it comes from the one allowed address (others get no byte); no heade
 service token of the one account; a signature by the key on her machine; a time at most 60 seconds off; a number never used
 before (kept on disk, so also after a restart); the switch on.
 
-- **The token** is made by the account itself, as an administrator, with `workspace:novie` as its only scope. No other account
-  can make one, it opens no other address, and no other key opens this list. A cookie beside it changes nothing.
+- **The token** has `workspace:novie` as its only scope. Only a command on the server makes it (below), no page and no route,
+  for the one account and one at a time. It opens no other address, and no other key opens this list. A cookie beside it
+  changes nothing.
 - **The signature** is Ed25519 over six lines joined by `\n`, with none at the end: `noevia-novie-1`, the method, the address as
   sent, the SHA-256 of the body in hex, the time (seconds), the number (32 hex digits). Headers: `X-Novie-Time`,
   `X-Novie-Nonce`, `X-Novie-Signature` (base64).
@@ -83,10 +84,12 @@ In the signed-in browser of the one account, as an administrator; for everybody 
 - `GET /api/novie-door`: `{"on", "saved", "changedAt", "token": {"id", "label", "lastUsedAt"} or null, "diary"}`. `saved` is
   false after an "off" that couldn't be stored: it holds, but only until the server starts again. `changedAt` is null then.
 - `POST /api/novie-door` with `{"on": true}` or `{"on": false}`: the same, as it is afterwards. After an "off"
-  also `connections`: `closed` (every connection is gone) or `closing` (told to end, one wasn't through after 2 seconds)
+  also `connections`: `closed` (every connection is gone) or `closing` (one isn't gone yet although it was ended by force)
 - `GET /api/novie-door/last`: what she did last
 
-Off ends every open connection and refuses the next request. It holds until the next "on" or restart even if it can't be
+Off holds from the moment it is pressed: what is under way sends nothing more, every open connection ends, and a new one
+gets the one word `off`. The answer waits up to two seconds until the connections are gone; what is left then is ended by
+force, and the server's log gets their number. "Closing" never means "still allowed". Off holds until the next "on" or restart even if it can't be
 stored; the answer is then 503 with `connections`, and `saved` stays false until an "off" is stored.
 
 **The log** (`novie-door-log.jsonl` in the account's folder) has the time, one word for what it was, the project's id, whether
@@ -117,5 +120,16 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 
 file. In a container with an address of its own, publish the port on the private address only
 (`"192.0.2.10:8098:8098"`) and never through a proxy. The address she comes from must reach the container unchanged;
 if Docker replaces it with the bridge's address, every request ends without an answer.
+
+**Her key** is made on the server, in the running app's container:
+
+```sh
+docker exec <web container> noevia-server --novie-door-key /srv/noevia-home/novie-key
+```
+
+It makes the folder (it must not exist, and must not lie in the app's data, which is backed up) and writes the token into
+`token` in it, readable only by the app's user. `/srv/noevia-home` is memory, not a disk. The command prints the key's id,
+never the token, and each key made or ended is a line in the audit log. Running it again ends the old key and makes a new one.
+Then root moves the file out of the container and deletes it there, she fetches it once, and it is deleted on the server too.
 
 To turn it off: his switch, at once. To take it away: `NOEVIA_NOVIE_DOOR=0`, recreate `web`, revoke the token.
