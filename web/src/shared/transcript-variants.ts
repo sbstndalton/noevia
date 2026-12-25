@@ -19,11 +19,19 @@ import { parseFallbacks } from './route-fallbacks';
 import { parseAnsweredBy, parseOverflow } from './answered-by';
 import { genUiSwitchOn, readUi, savedUi, uiFieldsOf } from './genui-answer';
 
-/** noevia#4498: a reply's figures as they are saved: the usage totals and the time to the first word, which only the tab that
- *  watched the reply holds in `replyExtras`. */
+/** noevia#4498: a reply's figures as they are saved: the usage totals and what the tab that watched
+ *  the reply holds in `replyExtras` (#4713). */
 function savedStats(m: Message): MessageStats | undefined {
-  const first = m.replyExtras?.firstTokenSeconds;
-  return typeof first === 'number' ? { ...m.stats, firstTokenSeconds: first } : m.stats;
+  const figures = Object.fromEntries(EXTRAS.map((k) => [k, m.replyExtras?.[k]]).filter(([, v]) => typeof v === 'number'));
+  return Object.keys(figures).length ? { ...m.stats, ...figures } : m.stats;
+}
+const EXTRAS = ['firstTokenSeconds', 'mtpRate', 'contextUsed', 'contextSize'] as const;
+
+/** #4713: a saved reply's figures back in `replyExtras`, so its line reads as it did when the reply finished. */
+function shownExtras(stats: MessageStats | undefined): Message['replyExtras'] {
+  const figure = (k: (typeof EXTRAS)[number]) => { const v = stats?.[k]; return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null; };
+  if (EXTRAS.every((k) => figure(k) === null)) return undefined;
+  return { firstTokenSeconds: figure('firstTokenSeconds'), mtpRate: figure('mtpRate'), contextUsed: figure('contextUsed'), contextSize: figure('contextSize') };
 }
 
 /** The longest note read back from a saved reply (the server's own are one or two sentences). */
@@ -60,6 +68,7 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     reasoningMs: h.reasoningMs,
     toolCalls: settleToolCalls(h.toolCalls),
     stats: h.stats,
+    ...(h.role === 'assistant' && shownExtras(h.stats) ? { replyExtras: shownExtras(h.stats) } : {}),
     ...(h.role === 'assistant' && storedWarning(h.warning) ? { warning: storedWarning(h.warning) } : {}),
     coworkTask: h.coworkTask,
     sources: h.sources,
@@ -156,8 +165,7 @@ export function answerFields(v: ReplyVariant): Partial<Message> {
     reasoningMs: v.reasoningMs,
     toolCalls: v.toolCalls,
     stats: v.stats,
-    // The stored figures hold the first word's time; the extras belong to the answer shown before.
-    replyExtras: undefined,
+    replyExtras: shownExtras(v.stats),
     senderLabel: v.senderLabel,
     routingDecision: v.routingDecision,
     routeFallbacks: v.routeFallbacks,

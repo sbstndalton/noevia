@@ -8,6 +8,10 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+A folder that was once the Diary folder stays private. Choosing another Diary folder moves nothing, and until now the old folder was then an ordinary one: chats with a cloud model and agents could read it, and it could be copied into projects. Now it stays closed to them, and Settings, Storage lists it with a button that makes it ordinary. This holds when the storage address changes on the same server, and for a Diary that lay at the top of the storage: then the whole storage stays closed to them. Folders left before this version are not known. A Diary folder that can't be used (`.`, `../x`, a space before or after a name) is refused when saving.
+
+A question of the coding agent holds every change it asks about, and says what is cut (#4607). `approval.requested` had the call's first change only, its texts ending at 4,000 characters without a word. Beside that `diff`, which stays as it was, the request now has `changes`, all changes of the call in order as `{path, oldText, newText, oldCut, newCut}`, and `changesTotal`, how many the call holds. A text is whole up to 65,536 characters, a request up to 262,144 for all paths and texts and 100 changes; what isn't there in full is marked. The card for a finished change has `filesCut`: true when its list of files, 200 at most, is not all of them. The page does not use these fields yet.
+
 The app opens faster: its code, the account's settings and the feature switches are asked for together once the session is known, instead of one after another. In a long chat only the row that changed is drawn again while an answer comes in; with 300 messages the longest standstill on a slowed phone went from more than a second to about a tenth.
 
 The thinking level stays in the model menu when it is on Auto. The server calls that setting "off", and the menu took it for a model without levels, so nobody could leave Auto there.
@@ -63,6 +67,10 @@ The Diary folder is never copied into a project. A storage folder linked to a pr
 Noevia on an iPhone's home screen is sharp at the top. iOS laid a soft blur over the first lines of the page there, so that the page's name and the menu button looked smeared; in a Safari tab they never did.
 
 Novie's computer: **Take over** and **Give back** (off unless `NOEVIA_NOVIE_SCREEN_HAND_PORT` is set). The person who may watch can use her desktop by touch, mouse and keyboard. A small program on her computer (`rs/bins/novie-hand`) checks the passkey itself and takes it back after 5 minutes without a touch, when the connection breaks, or after an hour; the web server holds no password for it. Closed while the account's Diary lock is on. Nothing typed is stored or logged.
+
+Five small repairs (#4688, #4689). A code task whose journal is full can still end: 64 KiB of each journal are kept for that, so Stop works and the project takes new tasks again. The list in Code no longer reads every old task in full every few seconds: an ended task is read once and then only when its file changes. A message refused because its chosen model isn't available no longer counts against the chat limit. Whether a long chat ever used the Diary is read beside the main thread, and only again when the chat's files changed; what cannot be read still counts as yes. In Novie's tab a late answer in one browser tab no longer takes away the unlock of another; an unlock her door no longer knows now stays in the browser, where it opens nothing, until the next unlock or its twelve hours are over.
+
+Search on the server finds umlauts and accents in either form (#4704): a Mac writes “ü” in two parts, which looked the same and found nothing. Names stay stored as they are.
 
 On an iPhone a sheet from the bottom stands above the open keyboard. “Find a model” went under it, with the field he was typing in: Safari doesn't shorten the page for the keyboard, and the sheet stood on the page's bottom. All sheets stand on the bottom of what is visible now.
 
