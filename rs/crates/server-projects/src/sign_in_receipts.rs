@@ -1,10 +1,9 @@
 //! Receipts for the turns a chat had on the account's own sign-ins (Claude, ChatGPT or Gemini through their own programs).
 //!
 //! A sign-in's turn is given only what the person typed, and it has no tools, so its answer rests on nothing else of
-//! theirs. For each such turn that ended well the server keeps a receipt here: one fingerprint of the question and the
+//! theirs (besides earlier pairs of the same chat that have a receipt themselves). For each such turn that ended well the server keeps a receipt here: one fingerprint of the question and the
 //! answer together. The page writes the stored chat, so what a message says about itself ("answered by Claude") proves
-//! nothing; a receipt does. Later, only a question and answer that have one may go along to a sign-in. Nothing reads
-//! them for that yet.
+//! nothing; a receipt does. Only a question and answer that have one go along to a sign-in ([`crate::sign_in_history`]).
 //!
 //! - The file is `sign-in-receipts-<chat>.json` in the account's directory: `[{"v":1,"cli":"claude","pair":"<64 hex>"}]`,
 //!   oldest first, the newest [`MAX_KEPT`]. No text. It is deleted with the chat ([`crate::chat_delete`]).
@@ -111,13 +110,14 @@ pub fn issue(
 pub struct Receipts {
     user: String,
     chat: String,
-    left: Vec<String>,
+    /// The program and the fingerprint of each.
+    left: Vec<(String, String)>,
 }
 
 impl Receipts {
     /// The chat's receipts; none when there are none or they cannot be read.
     pub fn of(data_dir: &Path, user: &str, chat: &str) -> Receipts {
-        let read = || -> Option<Vec<String>> {
+        let read = || -> Option<Vec<(String, String)>> {
             let dir = store::user_dir(data_dir, user).ok()?;
             if chat.is_empty() || safe_chat_id(chat) != chat {
                 return None;
@@ -127,7 +127,10 @@ impl Receipts {
             };
             let one = |r: &JValue| {
                 (r.get("v") == &JValue::Num(VERSION))
-                    .then(|| r.get("pair").as_str().map(str::to_owned))
+                    .then(|| {
+                        let of = |k: &str| r.get(k).as_str().map(str::to_owned);
+                        Some((of("cli")?, of("pair")?))
+                    })
                     .flatten()
             };
             Some(items.iter().filter_map(one).collect())
@@ -141,12 +144,14 @@ impl Receipts {
 
     /// Whether this question and answer have a receipt that nothing used yet. It is used up.
     pub fn take(&mut self, question: &str, answer: &str) -> bool {
+        self.take_from(question, answer).is_some()
+    }
+
+    /// [`Receipts::take`], and which program gave the answer.
+    pub fn take_from(&mut self, question: &str, answer: &str) -> Option<String> {
         let want = pair(&self.user, &self.chat, question, answer);
-        let Some(at) = self.left.iter().position(|p| *p == want) else {
-            return false;
-        };
-        self.left.remove(at);
-        true
+        let at = self.left.iter().position(|(_, p)| *p == want)?;
+        Some(self.left.remove(at).0)
     }
 }
 
