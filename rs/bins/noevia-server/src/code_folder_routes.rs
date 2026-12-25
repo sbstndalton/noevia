@@ -371,11 +371,13 @@ pub async fn serve(
         user,
     };
     let body = match ask {
-        Ask::Preview | Ask::Make | Ask::Agree(_) | Ask::Start | Ask::Decide(_) => match read_json(body).await {
-            Ok(b) if b.is_object() => b,
-            Ok(_) => return no(BAD),
-            Err(r) => return *r,
-        },
+        Ask::Preview | Ask::Make | Ask::Agree(_) | Ask::Start | Ask::Decide(_) => {
+            match read_json(body).await {
+                Ok(b) if b.is_object() => b,
+                Ok(_) => return no(BAD),
+                Err(r) => return *r,
+            }
+        }
         _ => JValue::Null,
     };
     let done = match ask {
@@ -997,7 +999,11 @@ async fn assistant(me: &Mine, id: String) -> Done {
             ("allowed", JValue::Bool(!stays)),
             (
                 "code",
-                if stays { JValue::from(LOCAL_ONLY.1) } else { JValue::Null },
+                if stays {
+                    JValue::from(LOCAL_ONLY.1)
+                } else {
+                    JValue::Null
+                },
             ),
         ]))
     })
@@ -1027,7 +1033,10 @@ async fn agree(me: &Mine, id: String, body: &JValue) -> Done {
         me.agree_to(&id, Some(shown))
     })
     .await?;
-    Ok(answer(StatusCode::OK, &JValue::obj([("ok", JValue::Bool(true))])))
+    Ok(answer(
+        StatusCode::OK,
+        &JValue::obj([("ok", JValue::Bool(true))]),
+    ))
 }
 
 // ── tasks ───────────────────────────────────────────────────────────────────────────────────

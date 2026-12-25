@@ -144,3 +144,13 @@ test('every other process is seen', { skip: process.platform !== 'linux' }, asyn
     assert.ok(!otherProcesses().includes(process.pid));
   } finally { child.kill('SIGKILL'); }
 });
+
+test('a process that is just ending is waited for, and helped along', async (t) => {
+  let swept = 0;
+  const gone = Date.now() + 150;
+  const s = await sandbox(t, { script: 'echo ready', cleanMs: 3000, others: () => (Date.now() < gone ? [4242] : []), onOrphanSweep: () => { swept++; } });
+  const c = s.start({ clean: true });
+  await until(() => c.data.includes('ready') || c.closed, 'an answer');
+  assert.ok(c.data.startsWith(CLEAN_LINE) && c.data.includes('ready'), c.data);
+  assert.ok(Date.now() >= gone && swept > 0);
+});
