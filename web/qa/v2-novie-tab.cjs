@@ -335,6 +335,31 @@ async function walk(browser, size, scheme) {
     check(/list\.txt/.test(await page.locator('[data-novie-went]').last().innerText()), `${at}: after a reload both pictures and the file's name are there`);
     await fits('pictures');
     await shot('21-pictures');
+    // A file with a message that waits: there after a reload, back in the box with its words, and still there after another reload.
+    await say('#slow with a file behind it');
+    await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
+    await page.locator('[data-novie-files]').setInputFiles([{ name: 'again.txt', mimeType: 'text/plain', buffer: Buffer.from('made up') }]);
+    await page.locator('[data-novie-file="there"]').waitFor({ timeout: 15000 });
+    await box.fill('read this then');
+    await page.locator('[data-novie-send="later"]').click();
+    await page.locator('[data-novie-waits="there"]').waitFor({ timeout: 8000 });
+    await page.reload();
+    await page.locator('[data-novie-waits] [data-novie-went]').waitFor({ timeout: 15000 });
+    check(/again\.txt/.test(await page.locator('[data-novie-waits]').innerText()), `${at}: after a reload the file stands with the message that waits`);
+    await fits('a file that waits');
+    await shot('29-file-waits');
+    const change = page.locator('[data-novie-change]');
+    if (size.phone || size.touch) await change.tap(); else await change.click();
+    await page.locator('[data-novie-file="there"]').waitFor({ timeout: 8000 });
+    check(await box.inputValue() === 'read this then', `${at}: taken back, its words and its file are in the box`);
+    await page.reload();
+    await page.locator('[data-novie-file="there"]').waitFor({ timeout: 15000 });
+    check(/again\.txt/.test(await page.locator('[data-novie-file]').innerText()), `${at}: and the file is still there after another reload`);
+    await page.locator('[data-novie-file-remove]').click();
+    await page.waitForFunction(() => !document.querySelector('[data-novie-file]'), null, { timeout: 5000 });
+    check((await door(base)).dropped.length === 1, `${at}: taken out, her door needn't keep it`);
+    await page.locator('[data-novie-stop]').click();
+    await page.waitForFunction(() => !document.querySelector('[data-novie-live]'), null, { timeout: 15000 });
 
     // An earlier day: from her menu, and back.
     await door(base, { history: [...(await door(base)).history.map((h, i) => ({ ...h, at: i < 4 ? new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 19) + 'Z' : h.at }))] });
@@ -469,7 +494,8 @@ async function narrow(browser) {
       const row = await page.locator('[data-novie-long]').boundingBox();
       check(await page.locator('[data-novie-tell]').count() === 0 && await page.locator('[data-novie-send="later"]').isVisible() && row.x >= 0 && row.x + row.width <= 320.5, `${locale} at 320: too long for now is said, and it can wait`);
       await page.screenshot({ path: path.join(OUT, `narrow-320-${locale}-long.png`) });
-      // Sent, and after a reload only its beginning is here: one button with many words.
+      // Sent, and after a reload only its beginning is here (a door that gives nothing back): one button with many words.
+      await door(base, { older: 'steer' });
       await page.locator('[data-novie-waits] [data-novie-take-back]').first().tap();
       await page.waitForFunction(() => !document.querySelector('[data-novie-waits]'), null, { timeout: 8000 });
       await page.locator('[data-novie-send="later"]').tap();

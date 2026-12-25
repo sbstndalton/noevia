@@ -106,6 +106,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.file.noFolder": "Er kunnen nu alleen afbeeldingen naar haar.",
   "novie.file.broken": "Het kwam beschadigd aan.",
   "novie.file.lost": "De verbinding is verbroken.",
+  "novie.file.gone": "Kies het opnieuw.",
+  "novie.why.chooseAgain": "Novie heeft deze bestanden niet meer. Kies ze opnieuw: {names}.",
   "novie.file.tooOld": "Haar kant kan nog geen bestanden aannemen.",
   "novie.picture.his": "Je afbeelding",
   "novie.picture.hers": "Een afbeelding van Novie",

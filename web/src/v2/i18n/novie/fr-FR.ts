@@ -106,6 +106,8 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.file.noFolder": "Seules des images peuvent lui parvenir pour le moment.",
   "novie.file.broken": "Il est arrivé endommagé.",
   "novie.file.lost": "La connexion s’est coupée.",
+  "novie.file.gone": "Choisissez-le de nouveau.",
+  "novie.why.chooseAgain": "Novie n’a plus ces fichiers. Choisissez-les de nouveau : {names}.",
   "novie.file.tooOld": "Son côté ne peut pas encore recevoir de fichiers.",
   "novie.picture.his": "Votre image",
   "novie.picture.hers": "Une image de Novie",

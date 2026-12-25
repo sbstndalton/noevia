@@ -105,6 +105,8 @@ export const EN_GB_NOVIE = {
   "novie.file.noFolder": "Only pictures can go to her right now.",
   "novie.file.broken": "It arrived damaged.",
   "novie.file.lost": "The connection broke off.",
+  "novie.file.gone": "Please choose it again.",
+  "novie.why.chooseAgain": "Novie no longer has these files. Please choose them again: {names}.",
   "novie.file.tooOld": "Her side can’t take files yet.",
   "novie.picture.his": "Your picture",
   "novie.picture.hers": "A picture from Novie",

@@ -16,7 +16,7 @@ import { composerKeyAction, useAccountPreferences } from '../../shared/user-pref
 import { dayName, dayOf } from '../lib/day-name';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
-import { formatDay, formatLongDay, formatTime } from '../i18n/format';
+import { formatDay, formatList, formatLongDay, formatTime } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
@@ -30,7 +30,7 @@ const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: '
 const TOLD = { going: 'novie.sending', step: 'novie.told.step', thought: 'novie.told.thought', read: 'novie.told.read', next: 'novie.told.next', asking: 'novie.told.asking' } as const;
 const FILE_WHY = {
   too_large: 'novie.file.tooLarge', empty: 'novie.file.empty', heic: 'novie.file.heic', no_room: 'novie.file.noRoom', no_folder: 'novie.file.noFolder', file_broken: 'novie.file.broken',
-  locked: 'novie.why.locked', lost: 'novie.file.lost', too_old: 'novie.file.tooOld', wrong: 'novie.why.wrong',
+  locked: 'novie.why.locked', lost: 'novie.file.lost', too_old: 'novie.file.tooOld', gone: 'novie.file.gone', wrong: 'novie.why.wrong',
 } as const satisfies Record<FileWhy, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
@@ -324,10 +324,10 @@ function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab 
       {it.text && <div dir="auto" className="nt-queued">{it.text}</div>}
       <Went files={it.files} previews={it.previews} />
       <p className="nt-over">
-        <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first && it.cut ? 'novie.waits.long' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
+        <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first && it.cut && !it.whole ? 'novie.waits.long' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
         {it.cut && <span>{t('novie.cut')}</span>}
-        {it.run && it.cut && !it.taking && <button type="button" className="text-start" data-novie-stop-anyway="" onClick={() => void tab.takeBack(it.id, true, true)}>{t('novie.waits.stopAnyway')}</button>}
-        {it.run && !it.cut && !it.taking && (
+        {it.run && !it.whole && !it.taking && <button type="button" className="text-start" data-novie-stop-anyway="" onClick={() => void tab.takeBack(it.id, true, true)}>{t('novie.waits.stopAnyway')}</button>}
+        {it.run && it.whole && !it.taking && (
           <>
             <button type="button" data-novie-change="" aria-label={t('novie.waits.changeThis', { text })} onClick={() => { void tab.takeBack(it.id); document.querySelector<HTMLTextAreaElement>('[data-novie-box]')?.focus(); }}>{t('novie.waits.change')}</button>
             <button type="button" data-novie-take-back="" aria-label={t('novie.waits.takeBackThis', { text })} onClick={() => void tab.takeBack(it.id, false)}>{t('novie.waits.takeBack')}</button>
@@ -489,7 +489,7 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   return (
     <div className="nt-box">
-      <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
+      <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
       {long && <p role="status" className="nt-note" data-novie-long="">{t('novie.send.long')}</p>}
       {state.takesFiles && files.length > 0 && (
         <ul className="nt-files" aria-label={t('novie.file.list')}>
@@ -541,7 +541,7 @@ function OneFile({ file, tab }: { file: Attached; tab: NovieTab }) {
         <small role={file.why ? 'alert' : undefined}>{file.why ? t(FILE_WHY[file.why]) : file.id ? t('novie.file.there') : t('novie.file.going', { percent })}</small>
         {!file.id && !file.why && <progress max={100} value={percent} aria-label={file.name} />}
       </span>
-      {file.why && !['heic', 'empty', 'too_large', 'too_old'].includes(file.why) && <button type="button" aria-label={t('novie.file.retry', { name: file.name })} onClick={() => tab.files.retry(file.key)}><RotateCw aria-hidden className="size-4" /></button>}
+      {file.why && !['heic', 'empty', 'too_large', 'too_old', 'gone'].includes(file.why) && <button type="button" aria-label={t('novie.file.retry', { name: file.name })} onClick={() => tab.files.retry(file.key)}><RotateCw aria-hidden className="size-4" /></button>}
       <button type="button" data-novie-file-remove="" aria-label={t('novie.file.remove', { name: file.name })} onClick={() => tab.files.remove(file.key)}><X aria-hidden className="size-4" /></button>
     </li>
   );

@@ -365,6 +365,15 @@ enum Meanwhile {
 #[serde(deny_unknown_fields)]
 struct Stop {
     run: Id,
+    /// The page has seen that this door gives back, whole, what she hasn't read. An older one refuses the pass here.
+    #[serde(default)]
+    whole: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Drop {
+    files: Vec<Id>,
 }
 
 #[derive(Deserialize)]
@@ -455,7 +464,8 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             days(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
-        ("POST", "/stop") => ("stop", stop(&settings, body).await),
+        ("POST", "/stop") => ("stop", stop(&settings, pass, body).await),
+        ("POST", "/drop") => ("drop", drop_files(&settings, pass, body).await),
         ("POST", "/file") => {
             // Not in the address: a file's name can say a lot, and addresses end up in logs.
             let said = parts.headers.get(FILE_HEADER);
@@ -605,6 +615,8 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         doing,
         steer,
         added,
+        chat,
+        files,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
@@ -619,7 +631,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     }
     ok(
         json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing,
-            "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "approval": approval}),
+            "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "files": files.unwrap_or(false), "approval": approval}),
     )
 }
 
@@ -937,11 +949,42 @@ async fn lock(settings: &Settings, pass: &Pass) -> Result<(), Refusal> {
 }
 
 /// Works without an unlock, so that it never fails because the twelve hours are over.
-async fn stop(settings: &Settings, body: Body) -> Reply {
-    let Stop { run } = body_of(body).await?;
+async fn stop(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let Stop { run, whole } = body_of(body).await?;
+    // Stopping needs no unlock. Giving back his words does, and without one nothing is stopped: its end would be gone.
+    let fields = if whole {
+        json!({"run": run, "pass": need(pass)?.secret()})
+    } else {
+        json!({"run": run})
+    };
     let _place = place(&settings.urgent).await?;
-    match only(door::once(settings, Ask::new("stop", json!({"run": run}))).await?)? {
-        Event::Stopping { run: Some(_), .. } => ok(json!({"stopping": true})),
+    match only(door::once(settings, Ask::new("stop", fields)).await?)? {
+        Event::Stopping {
+            run: Some(_), back, ..
+        } => ok(with_back(json!({"stopping": true}), back)),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// His own words that she hasn't read, when the door gives them.
+fn with_back(mut answer: Value, back: Option<Vec<door::Back>>) -> Value {
+    if let (Some(back), Some(o)) = (back, answer.as_object_mut()) {
+        o.insert("back".into(), json!(back));
+    }
+    answer
+}
+
+/// Files he took out of the box: her door needn't keep them. Ids it doesn't know are no error there.
+async fn drop_files(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let Drop { files } = body_of(body).await?;
+    if files.is_empty() || files.len() > FILES {
+        return Err(bad_request());
+    }
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("drop", json!({"pass": pass.secret(), "files": files}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Dropped => ok(json!({"dropped": true})),
         _ => Err(Refusal::Odd),
     }
 }
@@ -957,7 +1000,8 @@ async fn stop_all(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply 
             run: None,
             runs,
             left: Some(left),
-        } => ok(json!({"runs": runs, "left": left})),
+            back,
+        } => ok(with_back(json!({"runs": runs, "left": left}), back)),
         _ => Err(Refusal::Odd),
     }
 }

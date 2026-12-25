@@ -392,6 +392,27 @@ pub enum NotYet {
     Behind,
 }
 
+/// A file of his that is with her: its id, good for the next message, and what it is called.
+#[derive(Serialize, Deserialize)]
+pub struct Kept {
+    file: Id,
+    name: Words<120>,
+    size: u64,
+}
+
+/// What she hasn't read of a message that was stopped: whole, with its files.
+#[derive(Serialize, Deserialize)]
+pub struct Back {
+    message_id: Id,
+    text: String,
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    files: Option<Vec<Kept>>,
+}
+
 /// A message of his that she has and hasn't read, with his own words.
 #[derive(Serialize, Deserialize)]
 pub struct Waits {
@@ -401,6 +422,13 @@ pub struct Waits {
     why: NotYet,
     text: String,
     cut: bool,
+    /// Not with an older door.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    files: Option<Vec<Kept>>,
 }
 
 /// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
@@ -616,7 +644,12 @@ pub enum Event {
         run: Option<Id>,
         runs: Option<u32>,
         left: Option<Vec<Left>>,
+        /// Only when his pass went with it. Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        back: Option<Vec<Back>>,
     },
+    /// Files he took out of the box again.
+    Dropped,
     Answered {
         request: Id,
         choice: Choice,
@@ -671,6 +704,12 @@ pub enum Event {
         steer: Option<bool>,
         #[serde(default, deserialize_with = "if_good")]
         added: Option<Vec<Hint>>,
+        /// The present chat. A door that names it gives back whole what a stop has left unread.
+        #[serde(default, deserialize_with = "if_good")]
+        chat: Option<Id>,
+        /// Whether files keep their ids when a message is taken back. Without it the page offers none.
+        #[serde(default, deserialize_with = "if_good")]
+        files: Option<bool>,
         approval: Option<Card>,
     },
     Error {
@@ -752,6 +791,7 @@ impl Event {
             | Event::Unlocked { .. }
             | Event::Locked
             | Event::Stopping { .. }
+            | Event::Dropped
             | Event::Answered { .. }
             | Event::Message { .. }
             | Event::File { .. }
@@ -817,7 +857,7 @@ impl Refusal {
     }
 }
 
-/// One of the ten requests. `fields` is put together by this app, never taken over from a page.
+/// One of the eleven requests. `fields` is put together by this app, never taken over from a page.
 pub struct Ask {
     pub id: String,
     line: Vec<u8>,

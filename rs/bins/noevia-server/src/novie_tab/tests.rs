@@ -185,6 +185,7 @@ async fn the_examples_of_the_format_are_understood() {
             "history" => "history",
             "days" => "days",
             "stop_all" => "stop_all",
+            "drop" => "drop",
             "file" => "file",
             "picture" => "picture",
             other => {

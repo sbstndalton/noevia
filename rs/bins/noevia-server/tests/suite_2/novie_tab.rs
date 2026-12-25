@@ -1713,6 +1713,69 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
 
 /// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
 /// same with a door that says none of it.
+/// What waits names its files. Taken back it comes whole, its files keep their ids, and what he leaves out her door may forget.
+#[tokio::test]
+async fn a_waiting_message_comes_back_whole_with_its_files() {
+    let (_data, door, him) = tab().await;
+    let (_, _answer) = him.say_until("#slow", "accepted").await;
+    let file = him.whole_file("list.txt", "made up").await;
+    let long = format!("{} end", "word ".repeat(2000));
+    let waits = json!({"message_id": uuid(), "text": long, "files": [file]});
+    let _line = start_hint(&him, &waits).await;
+    let state = him.get("/status").await.json();
+    assert_eq!(state["files"], true);
+    assert!(state["chat"].is_string());
+    let one = &state["waiting"][0];
+    assert_eq!(one["cut"], true);
+    assert_eq!(
+        one["files"],
+        json!([{"file": file, "name": "list.txt", "size": 7}])
+    );
+    let run = one["run"].clone();
+    // Without an unlock its end could not come back, so nothing is stopped.
+    let locked = Him::new(him.at);
+    let whole = json!({"run": run, "whole": true});
+    assert_eq!(code(&locked.post("/stop", whole.clone()).await).0, 423);
+    assert_eq!(him.get("/status").await.json()["waiting"][0]["run"], run);
+    let back = him.post("/stop", whole).await.json();
+    assert_eq!(back["back"][0]["text"], json!(long));
+    assert_eq!(back["back"][0]["files"][0]["file"], file);
+    // The same id goes with the next message; one that is dropped is unknown afterwards.
+    let again = json!({"message_id": uuid(), "text": "x", "files": [file]});
+    let _line = start_hint(&him, &again).await;
+    let other = him.whole_file("b.txt", "made up too").await;
+    let dropped = him.post("/drop", json!({"files": [other]})).await;
+    assert_eq!(dropped.json(), json!({"dropped": true}));
+    let gone = json!({"message_id": uuid(), "text": "x", "files": [other]});
+    let gone = events(&him.post("/send", gone).await.text);
+    assert_eq!(gone[0]["code"], "not_found");
+    assert_eq!(
+        code(&locked.post("/drop", json!({"files": [other]})).await).0,
+        423
+    );
+    for bad in [
+        json!({"files": []}),
+        json!({"files": ["../x"]}),
+        json!({"files": vec!["f_1"; 11]}),
+        json!({"files": ["f_1"], "all": true}),
+    ] {
+        assert_eq!(code(&him.post("/drop", bad).await).0, 400);
+    }
+
+    // A door from before this: no mark, no files, and an ordinary stop as ever.
+    door.set(json!({"older": "steer"}));
+    let state = him.get("/status").await.json();
+    assert_eq!(
+        (&state["files"], &state["chat"]),
+        (&json!(false), &Value::Null)
+    );
+    let run = state["runs"][0].clone();
+    assert_eq!(
+        him.post("/stop", json!({"run": run})).await.json(),
+        json!({"stopping": true})
+    );
+}
+
 /// Her notes about her work carry a mark in the answer and in the history, and with an older door there is none.
 #[tokio::test]
 async fn her_notes_are_marked_and_an_older_door_marks_nothing() {
@@ -1791,7 +1854,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 10, "{keys:?}");
+    assert_eq!(keys.len(), 12, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;

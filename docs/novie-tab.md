@@ -50,6 +50,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `GET /days?zone=` | The days that have messages in that time zone, each with the `before` of its page of history |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
+| `POST /drop` | Files he took out of the box: her door needn't keep them |
 | `POST /stop_all` | Everything of hers, also her other chats: how many ran, and `left`, what still goes on and where. Only an empty `left` means that everything has stopped |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
 
@@ -85,6 +86,18 @@ other and never two together. Her door takes five at once: the one she is at and
   number, his own words and why (`behind`, `asleep`, `kept`). What she keeps over a restart can't be taken back. Of a
   very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
   door has no such list; then the page says how many wait.
+
+## What comes back whole
+
+A door that names the present `chat` in `status` gives back what she hasn't read of a stopped message: `POST /stop` with
+`"whole":true` answers with `back`, his whole text. The page asks for it only where it has just the beginning. That needs the
+unlock: without one nothing is stopped, because the end would be gone. An ordinary Stop needs none, as ever.
+
+`"files":true` in `status` means that files keep their ids for a day when their message is taken back: they go straight into
+the next message. Only then does the page offer files at all. `waiting` names them, so they are there after a reload. Of the
+files in the box the browser keeps id, name and size (`noevia.v2.novieTab.files`), for this account only, for a day at most,
+never what is in them; a sign-out removes it. After a restart of the door it no longer knows them: his words stay, the page
+names the files and asks him to choose them again.
 
 ## Telling her something in the middle of an answer
 

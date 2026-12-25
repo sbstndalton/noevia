@@ -22,17 +22,18 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 function madeUp() {
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
-  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: null, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
+  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: null, steer: undefined, added: undefined, chat: undefined, files: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
   const asked = [], touches = [], waits = [];
   let line = null;
   // Files: `files.sent` is every try; a test lets each one end with `good` or `bad`, or all by themselves.
-  const files = { sent: [], heic: true, by: (t) => t.good(`f_${files.sent.length}`), deps: {
+  const files = { sent: [], dropped: [], heic: true, by: (t) => t.good(`f_${files.sent.length}`), deps: {
     upload: (blob, said, progress, stop) => new Promise((good, bad) => { const t = { said: Object.fromEntries(new URLSearchParams(said)), blob, progress, stop, good, bad: (code) => bad(Object.assign(new Error(code), { code })) }; files.sent.push(t); files.by?.(t); }),
     toJpeg: async (blob) => { if (!files.heic) throw new Error('no'); return new Blob([await blob.text(), ' as jpeg'], { type: 'image/jpeg' }); },
     preview: async () => 'data:image/jpeg;base64,AAAA',
     sha256: async (blob) => `sha of ${await blob.text()}`,
     uuid: (() => { let n = 0; return () => `k-${n += 1}`; })(),
     rest: async () => {},
+    drop: async (ids) => { files.dropped.push(...ids); },
   } };
   const deps = {
     fetch: async (url, init = {}) => {
@@ -42,7 +43,7 @@ function madeUp() {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, chat: she.chat, files: she.files, approval: she.approval } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -688,7 +689,7 @@ const attached = (tab) => tab.snapshot().files.map((f) => [f.name, f.id, f.why].
 test('files leave when he picks them and go with the next message; HEIC becomes a JPEG, and what breaks off goes on by itself', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d), m = madeUp(), tab = new NovieTab('u1', m.deps);
-    m.she.waiting = [];
+    Object.assign(m.she, { waiting: [], files: true });
     await tab.open();
     assert.equal(tab.snapshot().takesFiles, true);
     m.files.by = null;
@@ -723,7 +724,7 @@ test('files leave when he picks them and go with the next message; HEIC becomes 
 test('files of a message that waits: they come back with it, also when he took it back without wanting it in the box, and never go with a hint', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
-    Object.assign(m.she, { steer: true, added: [], waiting: [], messages: [line('m_1', 'him', 'One')] });
+    Object.assign(m.she, { steer: true, added: [], waiting: [], files: true, messages: [line('m_1', 'him', 'One')] });
     const { tab } = await page(d, m);
     const act = (fn) => d.act(async () => { fn(); await tick(20); });
     const stopped = (n, run) => act(() => { m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); });
@@ -746,13 +747,86 @@ test('files of a message that waits: they come back with it, also when he took i
     await act(() => m.on(3).say({ event: 'accepted', run: 'r_3' }));
     assert.deepEqual(d.qa('[data-novie-waits]').map((w) => w.querySelector('[data-novie-went]').textContent), ['list.pdf', 'b.txt']);
     assert.match(d.qa('[data-novie-take-back]')[1].getAttribute('aria-label'), /b\.txt/);
-    m.files.by = (t) => t.good(`again_${t.said.name}`);
     await d.click(d.qa('[data-novie-take-back]')[1]); await stopped(3, 'r_3');
     assert.deepEqual([tab.snapshot().tookBack, attached(tab)], ['b.txt', []], 'at hand, and not in the box yet');
     await d.click(d.q('[data-novie-took-back] button')); await act(() => {});
-    assert.deepEqual([tab.snapshot().draft, attached(tab)], ['', ['b.txt again_b.txt']]);
+    assert.deepEqual([tab.snapshot().draft, attached(tab)], ['', ['b.txt f_2']]);
     await d.click(d.q('[data-novie-change]')); await stopped(2, 'r_2');
-    assert.deepEqual([tab.snapshot().draft, attached(tab)], ['Two', ['list.pdf again_list.pdf', 'b.txt again_b.txt']]);
+    assert.deepEqual([tab.snapshot().draft, attached(tab)], ['Two', ['list.pdf f_1', 'b.txt f_2']], 'the same ids, and nothing goes twice');
+    await d.act(async () => { tab.close(); });
+  });
+});
+
+test('files after a reload: with the message that waits, then in the box, also after another reload; her door has forgotten them, and he is asked by name', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), KEY = 'noevia.v2.novieTab.files';
+    const stored = () => d.w.localStorage.getItem(KEY);
+    const m = madeUp();
+    const her = [{ file: 'f_1', name: 'list.pdf', size: 5 }, { file: 'f_2', name: 'leaf.png', size: 7 }];
+    Object.assign(m.she, { files: true, chat: 't_1', novie: 'answering', runs: ['r_1', 'r_2'], messages: [line('m_1', 'him', 'One')], waiting: [{ run: 'r_2', message_id: 'id-9', since: Date.now(), why: 'behind', text: 'Look at', cut: true, files: her }] });
+    m.she.answer['/stop'] = () => { Object.assign(m.she, { runs: ['r_1'], waiting: [] }); return new Response(JSON.stringify({ stopping: true, back: [{ message_id: 'id-9', text: 'Look at these two', files: her }] }), { status: 200 }); };
+    let tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    assert.deepEqual([tab.snapshot().waiting[0].files, tab.snapshot().waiting[0].whole, stored()], [['list.pdf', 'leaf.png'], true, null]);
+    await tab.takeBack('id-9'); await tick(20);
+    assert.deepEqual([m.asked.find((a) => a.p === '/stop').body, tab.snapshot().draft, attached(tab), tab.snapshot().note], [{ run: 'r_2', whole: true }, 'Look at these two', ['list.pdf f_1', 'leaf.png f_2'], null], 'whole, with its files');
+    // Written down: ids, names, sizes. No word of his.
+    assert.deepEqual([JSON.parse(stored()).files.map((f) => Object.keys(f)), JSON.parse(stored()).user, /Look/.test(stored())], [[['id', 'name', 'size', 'at'], ['id', 'name', 'size', 'at']], 'u1', false]);
+    const kept = stored();
+    tab.close();
+    assert.equal(stored(), null, 'a sign-out takes them along');
+    d.w.localStorage.setItem(KEY, kept); // but it was a reload
+    let other = new NovieTab('u2', madeUp().deps);
+    assert.deepEqual(attached(other), [], 'not for another account');
+    d.w.localStorage.setItem(KEY, kept);
+    tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    assert.deepEqual(attached(tab), ['list.pdf f_1', 'leaf.png f_2']);
+    // One he takes out: her door needn't keep it.
+    tab.files.remove(tab.snapshot().files[1].key); await tick();
+    assert.deepEqual([m.files.dropped, JSON.parse(stored()).files.map((f) => f.id)], [['f_2'], ['f_1']]);
+    // Her door was restarted.
+    Object.assign(m.she, { runs: [], novie: 'awake' }); await tab.open();
+    m.she.send = () => refuse('not_found');
+    tab.type('Look'); await tab.send(); await tick(20);
+    assert.deepEqual([tab.snapshot().draft, attached(tab), tab.snapshot().note, stored(), m.files.sent.length], ['Look', ['list.pdf gone'], { code: 'not_found', cameBack: true, retryAfter: null, names: ['list.pdf'] }, null, 0]);
+    m.she.send = null;
+    void tab.send(); await tick();
+    assert.equal(sent(m).length, 1, 'not without the file he meant to send');
+    m.files.by = (t) => t.good('f_3');
+    tab.files.add([aFile('list.pdf', 'pages')]); await tick(20);
+    assert.deepEqual(attached(tab), ['list.pdf f_3'], 'chosen again, it takes that place');
+    void tab.send(); await tick();
+    assert.deepEqual([sent(m)[1].text, sent(m)[1].files, stored()], ['Look', ['f_3'], null]);
+    tab.close(); other.close();
+    // After a day her door has none of them either.
+    d.w.localStorage.setItem(KEY, kept.replace(/"at":\d+/g, `"at":${Date.now() - 25 * 3_600_000}`));
+    other = new NovieTab('u1', madeUp().deps);
+    assert.deepEqual(attached(other), []);
+    // Account changes and sign-outs take them, whoever does it.
+    const { claimDeviceState, clearDeviceState } = await d.ssr('/src/shared/account-device-state.ts');
+    d.w.localStorage.setItem(KEY, kept); claimDeviceState('u1'); assert.ok(stored()); claimDeviceState('u2'); assert.equal(stored(), null);
+    d.w.localStorage.setItem(KEY, kept); clearDeviceState(); assert.equal(stored(), null);
+    other.close();
+  });
+  await withDom(server, {}, async (d) => {
+    // What he sees when he has to choose again; and locked, a long message is not stopped, because its end would be gone.
+    const m = madeUp();
+    Object.assign(m.she, { files: true, chat: 't_1', waiting: [] });
+    d.w.localStorage.setItem('noevia.v2.novieTab.files', JSON.stringify({ user: 'u1', files: [{ id: 'f_1', name: 'list.pdf', size: 5, at: Date.now() }] }));
+    const { tab } = await page(d, m);
+    m.she.send = () => refuse('not_found');
+    await d.setValue(d.q('[data-novie-box]'), 'Look'); await d.click(d.q('[data-novie-send]'));
+    await d.act(async () => { await tick(20); });
+    assert.match(d.q('[data-novie-note]').textContent, /^Novie no longer has these files\. Please choose them again: list\.pdf\.\s+Your message is back in the box\./);
+    assert.match(d.q('[data-novie-file="gone"]').textContent, /Please choose it again\./);
+    assert.equal(d.q('[data-novie-file="gone"]').querySelectorAll('button').length, 1, 'to take it out; there is nothing to try again');
+    m.she.waiting = [{ run: 'r_2', message_id: 'id-9', since: Date.now(), why: 'behind', text: 'Long', cut: true, files: [] }]; Object.assign(m.she, { runs: ['r_1', 'r_2'], novie: 'answering' });
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual([!!d.q('[data-novie-stop-anyway]'), !!d.q('[data-novie-take-back]')], [false, true], 'her door gives the whole back');
+    m.she.answer['/stop'] = () => refuse('locked', 423);
+    await d.click(d.q('[data-novie-take-back]')); await d.act(async () => { await tick(20); });
+    assert.deepEqual([tab.snapshot().at, tab.snapshot().draft], ['locked', 'Look']);
     await d.act(async () => { tab.close(); });
   });
 });
@@ -761,7 +835,7 @@ test('a file that does not go says why, and the message waits for him to decide;
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);
     let m = madeUp(), tab = new NovieTab('u1', m.deps);
-    m.she.waiting = [];
+    Object.assign(m.she, { waiting: [], files: true });
     await tab.open();
     m.files.heic = false;
     m.files.by = (t) => t.bad(t.said.name);
@@ -780,7 +854,7 @@ test('a file that does not go says why, and the message waits for him to decide;
 
     // Not taken: her door still has them, and the same message keeps its number.
     m = madeUp(); tab = new NovieTab('u1', m.deps);
-    m.she.waiting = [];
+    Object.assign(m.she, { waiting: [], files: true });
     await tab.open();
     m.files.by = (t) => t.good(`f_${m.files.sent.length}`);
     tab.files.add([aFile('a.txt', 'a')]); await tick(20);
@@ -797,7 +871,7 @@ test('a file that does not go says why, and the message waits for him to decide;
 
     // A sign-out calls off what is on its way, and nothing of it stays.
     m = madeUp(); tab = new NovieTab('u1', m.deps);
-    m.she.waiting = [];
+    Object.assign(m.she, { waiting: [], files: true });
     await tab.open();
     m.files.by = null;
     tab.files.add([aFile('a.txt', 'Hello'), aFile('b.txt', 'b')]); await tick(20);
@@ -811,7 +885,7 @@ test('a file that does not go says why, and the message waits for him to decide;
 test('pictures are fetched from this app by their id, one that is gone is said, and an older door has no plus', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
-    m.she.waiting = [];
+    Object.assign(m.she, { waiting: [], files: true });
     const shown = [{ picture: 'p_1', type: 'image/png', size: 7 }];
     m.she.messages = [{ ...line('m_1', 'him', 'Look'), files: ['a\u202egpj.exe'], shown: [{ ...shown[0], picture: 'p_0' }], pictures: 1 }, { ...line('m_2', 'novie', 'Two for you.'), files: [], shown, pictures: 2 }];
     const { tab } = await page(d, m);

@@ -39,7 +39,8 @@ const SHAPES = {
   send: [[{ message_id: (v) => typeof v === 'string' && UUID.test(v), text: (v) => typeof v === 'string' }, { ...pass, while: is('steer'), run: anId, files: (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(anId) && new Set(v).size === v.length }]],
   file: [[{ name: text(1024), size: whole(1, 2 ** 40), sha256: (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v), ...pass }]],
   picture: [[{ picture: anId, ...pass }]],
-  stop: [[{ run: anId }]],
+  stop: [[{ run: anId }, pass]],
+  drop: [[{ files: (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(anId), ...pass }]],
   stop_all: [[{}], [pass]],
   approval: [[{ step: is('answer'), choice: is('deny'), ...which }], [{ step: is('begin'), choice: is('once'), ...which }, pass],
     [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass]],
@@ -77,7 +78,7 @@ const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</scr
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0 };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, dropped: [] };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   const files = new Map(), pictures = new Map();
   const show = (bytes) => { const picture = `p_${sha(bytes).toString('base64url').slice(0, 22)}`; pictures.set(picture, bytes); return { picture, type: kindOf(bytes), size: bytes.length }; };
@@ -86,7 +87,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
    *  and can't be told anything in the middle of an answer, 'steer' one that can and doesn't mark her notes. */
   const HAS = { days: ['steps', 'days'], waiting: ['steps', 'days', 'waiting', 'stop_all', 'files', 'file', 'picture'], steer: ['steps', 'days', 'waiting', 'stop_all', 'files', 'file', 'picture', 'steer'] };
   const lacks = (what) => door.older === true || (!!door.older && !HAS[door.older].includes(what));
-  const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
+  const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096, ...(lacks('back') ? {} : { files: r.files.map(named) }) });
+  const named = (f) => ({ file: f.id, name: f.name, size: f.size });
+  /** What she hasn't read of a stopped message: its files are good again, and with his pass his words come back whole. */
+  const givesBack = (stopped, body) => {
+    const unread = stopped.filter((r) => !r.begun);
+    for (const r of unread) for (const f of r.files) files.set(f.id, f);
+    return !lacks('back') && until(body) && unread.length ? { back: unread.map((r) => ({ message_id: r.message_id, text: r.his, files: r.files.map(named) })) } : {};
+  };
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
 
@@ -226,13 +234,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       door.passes.set(sha(secret).toString('hex'), at);
       return [{ event: 'unlocked', pass: secret, until: stamp(at) }];
     },
-    stop(body) { const run = aRun(body.run); run.stopped = true; run.leaveIt(); run.approval?.answer('stopped'); return [{ event: 'stopping', run: run.id }]; },
+    stop(body) { const run = aRun(body.run); run.stopped = true; run.leaveIt(); run.approval?.answer('stopped'); return [{ event: 'stopping', run: run.id, ...givesBack([run], body) }]; },
+    drop(body) { needPass(body); for (const f of body.files) { files.delete(f); door.dropped.push(f); } return [{ event: 'dropped' }]; },
     stop_all(body) {
       if (body.pass) needPass(body);
       const open = [...runs.values()].filter((r) => !r.stopped);
       for (const r of open) answers.stop({ run: r.id });
       const left = door.left_after ?? [];
-      return [body.pass ? { event: 'stopping', runs: open.length, left } : { event: 'stopping', runs: null, left: left.length ? [{ where: 'unknown' }] : [] }];
+      return [body.pass ? { event: 'stopping', runs: open.length, left, ...givesBack(open, body) } : { event: 'stopping', runs: null, left: left.length ? [{ where: 'unknown' }] : [] }];
     },
     approval(body) {
       if (body.choice === 'once') needPass(body);
@@ -281,7 +290,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('waiting') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null), waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null }];
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('back') ? {} : { chat: 't_madeup', files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('waiting') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null), waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null }];
     },
   };
 
@@ -338,7 +347,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if ((['days', 'stop_all', 'file', 'picture'].includes(what) || (what === 'send' && 'files' in rest)) && lacks(what === 'send' ? 'files' : what)) throw new Problem('bad_request');
+      if (((['days', 'stop_all', 'file', 'picture'].includes(what) || (what === 'send' && 'files' in rest)) && lacks(what === 'send' ? 'files' : what)) || (lacks('back') && (what === 'drop' || (what === 'stop' && 'pass' in rest)))) throw new Problem('bad_request');
       if (v !== 1 || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || 'files' in rest || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
@@ -352,7 +361,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (door.away || rest.text.includes('#away')) throw new Problem('away');
       const sent = (rest.files ?? []).map((f) => { const file = files.get(f); if (!file) throw new Problem('not_found'); if (file.bytes.length < file.size) throw new Problem('unfinished'); return file; });
       const start = (late) => {
-        const run = { id: id('r'), message_id: rest.message_id, his: rest.text, since: Date.now(), begun: false, shown: sent.filter((f) => kindOf(f.bytes)).map((f) => show(f.bytes)), names: sent.filter((f) => !kindOf(f.bytes)).map((f) => f.name), said: '', listening: true, late, at: 'thought', hints: [], read: [], isAt(at) { run.at = at; for (const h of run.hints) h.out({ event: 'added', run: run.id, at }); }, tell(x) { if (run.listening) out(x); } };
+        const run = { id: id('r'), message_id: rest.message_id, his: rest.text, since: Date.now(), begun: false, files: sent, shown: sent.filter((f) => kindOf(f.bytes)).map((f) => show(f.bytes)), names: sent.filter((f) => !kindOf(f.bytes)).map((f) => f.name), said: '', listening: true, late, at: 'thought', hints: [], read: [], isAt(at) { run.at = at; for (const h of run.hints) h.out({ event: 'added', run: run.id, at }); }, tell(x) { if (run.listening) out(x); } };
         const alive = setInterval(() => run.tell({ event: 'alive' }), aliveMs);
         run.hangUp = () => { run.listening = false; clearInterval(alive); done(); };
         run.end = () => { if (run.listening) out({ event: 'end' }); run.hangUp(); };
@@ -382,7 +391,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'left_after', 'fileFail', 'breakFile']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetPictures) pictures.clear(); if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'left_after', 'fileFail', 'breakFile']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.forgetFiles) files.clear(); if (what.forgetPictures) pictures.clear(); if (what.forgetHints) for (const r of runs.values()) for (const h of r.hints.splice(0)) h.done(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 

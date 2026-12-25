@@ -44,7 +44,8 @@ module.exports = (on, port) => {
     }
     if (route === 'GET /days') { if (!pass) locked(); else await one({ do: 'days', pass, zone: query.get('zone') }, (x) => said(200, x)); return; }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
-    if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
+    if (route === 'POST /stop') { const { whole, ...run } = b; if (whole && !pass) { locked(); return; } await one({ do: 'stop', ...run, ...(whole ? { pass } : {}) }, (x) => said(200, { stopping: true, ...(x.back ? { back: x.back } : {}) })); return; }
+    if (route === 'POST /drop') { if (!pass) { locked(); return; } await one({ do: 'drop', pass, ...b }, () => said(200, { dropped: true })); return; }
     if (route === 'POST /file') {
       if (!pass) { locked(); return; }
       const f = new URLSearchParams(String(req.headers['x-novie-file'])), bytes = Buffer.concat(req.qaBytes ?? []);
@@ -66,7 +67,7 @@ module.exports = (on, port) => {
       res.end(bytes);
       return;
     }
-    if (route === 'POST /stop_all') { await one({ do: 'stop_all' }, (x) => said(200, x)); return; }
+    if (route === 'POST /stop_all') { await one({ do: 'stop_all', ...(pass ? { pass } : {}) }, (x) => said(200, x)); return; }
     if (route === 'POST /approval') {
       if (b.choice === 'once' && !pass) { locked(); return; }
       await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));
@@ -85,7 +86,7 @@ module.exports = (on, port) => {
       if (p === '/api/qa-novie-tab') {
         if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; }
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history }));
+        res.end(JSON.stringify({ key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history, dropped: door.dropped }));
         return true;
       }
       if (!p.startsWith(`${PREFIX}/`)) return false;
