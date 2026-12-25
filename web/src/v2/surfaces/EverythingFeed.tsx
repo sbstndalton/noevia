@@ -630,7 +630,7 @@ export function EverythingFeed({
     const el = scrollRef.current;
     if (el && timeline.length > prevLenRef.current) {
       // While a question waits, something new doesn't take him away from where he reads; what he sent himself does.
-      const reads = prevLenRef.current > 0 && timeline[timeline.length - 1]?.kind !== 'user' && !!el.querySelector('[data-approval="open"]') && heightRef.current - el.scrollTop - el.clientHeight > 80;
+      const reads = prevLenRef.current > 0 && timeline[timeline.length - 1]?.kind !== 'user' && !!el.querySelector('[data-asks]') && heightRef.current - el.scrollTop - el.clientHeight > 80;
       if (!reads && !askAtStart(el, metRef.current)) el.scrollTop = el.scrollHeight;
     }
     heightRef.current = el?.scrollHeight ?? 0;

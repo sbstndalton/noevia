@@ -85,7 +85,7 @@ test('a long question is met at its beginning, once; what fits, and what is out 
     Object.defineProperty(box, 'clientHeight', { value: 600 }); Object.defineProperty(box, 'scrollHeight', { get: () => high });
     box.getBoundingClientRect = () => ({ top: 50 });
     const put = (id, from, to, mark = 'data-request-end') => {
-      const card = d.w.document.createElement('div'); card.dataset.approval = 'open'; card.dataset.asks = id;
+      const card = d.w.document.createElement('div'); card.dataset.asks = id;
       for (const [name, y] of [['data-request-start', from], [mark, to]]) { const s = d.w.document.createElement('span'); s.setAttribute(name, ''); s.getBoundingClientRect = () => ({ top: 50 + y - box.scrollTop }); card.append(s); }
       box.append(card); return card;
     };
@@ -95,7 +95,7 @@ test('a long question is met at its beginning, once; what fits, and what is out 
     box.scrollTop = 3400; assert.equal(askAtStart(box, met), false, 'once'); assert.equal(box.scrollTop, 3400);
     box.replaceChildren(); put('fits', 3500, 3900); assert.equal(askAtStart(box, met), false);
     box.replaceChildren(); put('long ago', 100, 1900); assert.equal(askAtStart(box, met), false, 'the end of the page shows none of it');
-    box.replaceChildren(); put('answered', 2000, 3900).dataset.approval = 'answered'; assert.equal(askAtStart(box, met), false);
+    box.replaceChildren(); delete put('answered', 2000, 3900).dataset.asks; assert.equal(askAtStart(box, met), false);
     assert.equal(box.scrollTop, 3400);
   });
 });

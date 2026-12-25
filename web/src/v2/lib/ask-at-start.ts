@@ -5,7 +5,7 @@ export function askAtStart(box: HTMLElement, met: Set<string>): boolean {
   // Where the view would begin with the page at its end.
   const view = box.scrollHeight - box.clientHeight;
   const place = (mark: Element) => mark.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-  for (const card of box.querySelectorAll<HTMLElement>('[data-approval="open"][data-asks]')) {
+  for (const card of box.querySelectorAll<HTMLElement>('[data-asks]')) {
     const id = card.dataset.asks!;
     const start = card.querySelector('[data-request-start]');
     const end = card.querySelector('[data-request-end], [data-action-end]');
