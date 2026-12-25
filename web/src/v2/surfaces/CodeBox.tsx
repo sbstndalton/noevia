@@ -5,6 +5,7 @@ import { composerKeyAction, useAccountPreferences } from '../../shared/user-pref
 import { Question } from '../components/Question';
 import { Textarea } from '../components/ui/textarea';
 import type { CodeForm } from '../data/code-form';
+import type { FolderYes } from '../data/code-yes';
 import { codePaused } from '../lib/code-tab-model';
 import { openSettingsPage } from '../shell/settings-nav';
 import '../i18n/common';
@@ -18,6 +19,19 @@ import { AssistantChoice, MayChoice, type Listed } from './CodeChoices';
 export function PausedNotice() {
   const t = useT();
   return <p role="status" data-code-paused="" className="code-box-note">{codePaused()} <button type="button" onClick={() => openSettingsPage('Service tokens')}>{t('projects.code.pausedOpen')}</button></p>;
+}
+
+/** Whether an assistant outside his machines may read one of his own folders, with its name. */
+export function AssistantAsks({ yes, asked, busy, onDecline, onAllow }: { yes: Pick<FolderYes, 'busy' | 'problem'>; asked: { assistant: string; name: string }; busy: boolean; onDecline: () => void; onAllow: () => void }) {
+  const t = useT();
+  const named = asked.name ? showDirectionControls(asked.name) : '';
+  return (
+    <>
+      {yes.problem && <p role="alert" className="code-problem">{yes.problem}</p>}
+      <Question id={asked.assistant} title={named ? t('folders.mayRead', { service: named }) : t('folders.mayReadUnnamed')} detail={named ? t('folders.goesOut', { service: named }) : t('folders.goesOutUnnamed')} busy={yes.busy || busy}
+        decline={{ label: t('projects.approval.decline'), onAnswer: onDecline }} approve={{ label: t('folders.allow'), onAnswer: onAllow }} />
+    </>
+  );
 }
 
 /** The message box: what to do, what it may do, Send. While a task works it can be written in, not sent. Over it stands only what is wrong. `folder`: the word for the folder,
@@ -42,7 +56,6 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, liste
   useEffect(() => { if (asks) { setInBox(false); onWriting(false); } if (had.current) place.current?.querySelector<HTMLElement>(asks ? '[data-question]' : 'textarea')?.focus({ preventScroll: true }); had.current = false; }, [asks]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the two change places
   const hold = () => { had.current = !!place.current?.contains(document.activeElement); };
   const send = () => { hold(); if (f.needsFolder) onNoFolder(); else void f.start(); };
-  const named = asked?.name ? showDirectionControls(asked.name) : '';
   return (
     <>
       {f.paused && <PausedNotice />}
@@ -55,11 +68,7 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, liste
       <p role="status" className="sr-only">{asks ? t('common.approvalNeeded') : ''}</p>
       <div ref={place} className="contents">
       {asks && asked ? (
-        <>
-          {f.yes.problem && <p role="alert" className="code-problem">{f.yes.problem}</p>}
-          <Question id={asked.assistant} title={named ? t('folders.mayRead', { service: named }) : t('folders.mayReadUnnamed')} detail={named ? t('folders.goesOut', { service: named }) : t('folders.goesOutUnnamed')} busy={f.yes.busy || !!busy}
-            decline={{ label: t('projects.approval.decline'), onAnswer: () => { hold(); f.yes.decline(); } }} approve={{ label: t('folders.allow'), onAnswer: () => { hold(); void f.allow(); } }} />
-        </>
+        <AssistantAsks yes={f.yes} asked={asked} busy={!!busy} onDecline={() => { hold(); f.yes.decline(); }} onAllow={() => { hold(); void f.allow(); }} />
       ) : <form className="composer forced-outline" data-code-box="" onSubmit={(e) => { e.preventDefault(); send(); }}>
         {note}
         <Textarea value={f.text} maxLength={8000} rows={1} disabled={f.noRepositories || busy === 'start'} onFocus={() => { setInBox(true); onWriting(true); }} onBlur={() => { setInBox(false); onWriting(false); }} onChange={(e) => f.setText(e.target.value)}

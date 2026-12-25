@@ -2,8 +2,9 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { cancelTask, decideTask, fetchCode, fetchTask, startInFolder, startTask, type CodeState, type CodeTask, type StartTask, type UnreadableTask } from '../../shared/code/api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import { AGAIN, useActivePoll, useVisibleInterval } from '../lib/poll';
-import { cancelFailed, codePaused, decisionFailed, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
+import { cancelFailed, codePaused, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
 import { plainError } from '../lib/errors';
+import { answerRefused } from '../lib/task-model';
 import { HeldHash } from '../shell/routes';
 import { ownFolder } from './code-import';
 import { refreshCodeTasks } from './code-tasks';
@@ -27,7 +28,8 @@ export interface CodeProject {
   /** What was said about the last thing he pressed goes: a question says it now. */
   quiet: () => void;
   start: (body: StartTask) => Promise<string | null>;
-  decide: (task: CodeTask, decision: Decision, approvalId: string) => void;
+  /** The server's code for why it did not take the answer; empty when it did, or has none. */
+  decide: (task: CodeTask, decision: Decision, approvalId: string) => Promise<string>;
   stop: (task: CodeTask) => void;
 }
 
@@ -125,12 +127,14 @@ export function useCodeProject(projectId: string, canAct: boolean, aloneId = '')
   return {
     state: mine.state, missing: mine.missing, alone, error: actionError || readError || aloneError, busy, paused, load, quiet: () => setActionError(''),
     start: async (body) => (await act('start', () => (ownFolder(body.repository) ? startInFolder(body) : startTask(projectId, body)), startFailure))?.taskId ?? null,
-    decide: (task, decision, approvalId) => {
+    decide: async (task, decision, approvalId) => {
       // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.
-      if (!canAct) return;
+      if (!canAct) return '';
       const current = now.current.tasks.find((x) => x.id === task.id)?.approval?.id;
-      if (isDecisionStale(current, approvalId)) { setActionError(staleDecision()); void load(); return; }
-      void act(`decide:${task.id}`, () => decideTask(scopeOf(task), task.id, approvalId, decision), decisionFailed);
+      if (isDecisionStale(current, approvalId)) { setActionError(staleDecision()); void load(); return ''; }
+      let code = '';
+      await act(`decide:${task.id}`, () => decideTask(scopeOf(task), task.id, approvalId, decision), (e) => { code = (e as { code?: string }).code ?? ''; return answerRefused(e, task.id === aloneId); });
+      return code;
     },
     stop: (task) => void act(`cancel:${task.id}`, () => cancelTask(scopeOf(task), task.id), (e) => plainError(e, cancelFailed())),
   };

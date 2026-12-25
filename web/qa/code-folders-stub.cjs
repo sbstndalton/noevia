@@ -108,7 +108,7 @@ function foldersServer(over = {}) {
   Object.assign(s, { /** The assistant outside, `{ id, name, allowed }`, and the id he agreed to. */ assistant: over.assistant ?? null, agreed: over.agreed ?? null, tasks: [], rows: [], changes: undefined, starts: [], taken: [], about: {}, pieces: [], step: 40, decisions: [], cancels: [] });
   const ended = (x) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(x.status);
   const named = (id) => { const f = s.folders.find((x) => x.id === id); return f ? { id: f.id, name: f.name } : null; };
-  const rowOf = (x) => ({ id: x.id, projectId: null, projectName: null, folder: named(x.in), title: x.task, status: x.status, stage: x.stage ?? null, createdAt: x.createdAt, updatedAt: x.updatedAt, approvalAction: x.approval?.action ?? null });
+  const rowOf = (x) => ({ id: x.id, projectId: null, projectName: null, folder: named(x.in), title: x.task, status: x.status, stage: x.stage ?? null, createdAt: x.createdAt, updatedAt: x.updatedAt, approvalAction: x.approval?.action ?? null, ...(x.holds === undefined ? {} : { holds: x.holds }) });
   /** `x.lies`: what became of its work, `{ state, canTake, code, head }`; without it the server is from before that. `s.about`: what a download would hold. `s.pieces`: the
    *  whole patches, `[{ path, patch }]`, given out in pieces of `s.step` characters. */
   const viewOf = ({ in: at, lies, ...x }) => ({ ...x, folder: named(at), ...(lies ? { outcome: lies } : {}) });
@@ -125,7 +125,7 @@ function foldersServer(over = {}) {
       const r = once('start'); if (r) return r;
       if (s.assistant && s.agreed !== s.assistant.id) return no(409, s.assistant.allowed === false ? 'local_only' : 'cloud_needs_yes');
       if (!named(body.folder)) return no(404, 'gone');
-      if (s.tasks.some((x) => !ended(x) && x.in === body.folder)) return no(409, 'busy');
+      if (s.tasks.some((x) => !ended(x) && x.holds !== false && x.in === body.folder)) return no(409, 'busy');
       const id = `t${++n}`;
       s.tasks.push({ id, in: body.folder, status: 'running', stage: null, error: null, createdAt: Date.now(), updatedAt: Date.now(), task: body.prompt.slice(0, 120), branch: `noevia/${id}`, capabilities: body.capabilities, steps: [{ id: 'harness.config', title: 'Pin the harness configuration', status: 'completed' }], plan: null, assistantOutput: null, approval: null, meta: null, identityHash: null, result: null });
       return { status: 202, body: { taskId: id, branch: `noevia/${id}`, repository: body.folder, capabilities: body.capabilities, domains: body.domains, harness: 'pi', promptPreparation: 'direct', sharedContext: false } };
@@ -151,6 +151,7 @@ function foldersServer(over = {}) {
     }
     if (m[2] === 'approve') {
       if (x.approval?.id !== body.approvalId) return no(409, 'refused');
+      if (x.approval.asleep && s.assistant && s.agreed !== s.assistant.id) return no(409, s.assistant.allowed === false ? 'local_only' : 'cloud_needs_yes');
       s.decisions.push({ task: x.id, ...body }); Object.assign(x, { status: 'running', approval: null, updatedAt: Date.now() }); return { status: 200, body: { ok: true } };
     }
     if (m[2] === 'cancel') { s.cancels.push(x.id); Object.assign(x, { status: 'cancelled', approval: null, updatedAt: Date.now() }); }
