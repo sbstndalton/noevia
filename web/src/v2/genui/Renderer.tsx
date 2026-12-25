@@ -7,7 +7,7 @@ import { LIMITS, validateSpec, type ChartNode, type ChecklistNode, type ChoicesN
 import { pickOf, type UiAnswer, type UiAnswerEvent, type UiPick } from '../../shared/genui-answer';
 import { t } from '../i18n';
 import { formatCount } from '../i18n/format';
-import { FLOW_LABEL_H, FLOW_LINE, FLOW_TEXT, layoutFlow } from './flow';
+import { FLOW_LABEL_H, FLOW_LINE, FLOW_TEXT, clip, layoutFlow, pointLabel, textWidth } from './flow';
 import { savedTicks, saveTicks } from './ticks';
 import { chartRange, dict, finiteOr, scaleY, withKey, type Dict } from './safe';
 import '../i18n/chat';
@@ -266,31 +266,55 @@ function Table({ n }: { n: TableNode }) {
   );
 }
 
+/** How wide a drawing may be, and how much larger than usual the person reads. */
+function useRoom() {
+  const frame = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState({ width: 320, scale: 1 });
+  useLayoutEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    const measure = () => {
+      const scale = Math.max(1, (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16);
+      if (el.clientWidth > 0) setRoom((r) => (r.width === el.clientWidth && r.scale === scale ? r : { width: el.clientWidth, scale }));
+    };
+    measure();
+    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    watch?.observe(el);
+    return () => watch?.disconnect();
+  }, []);
+  return [frame, room] as const;
+}
+
 const fmt = (v: number) => (Math.abs(v) >= 1000 ? formatCount(v, undefined, 1) : String(Math.round(v * 100) / 100));
+/** Drawn for the width of the card, like a diagram: never scaled down to small letters, and on a phone the whole of it shows. */
 function Chart({ n }: { n: ChartNode }) {
+  const [frame, room] = useRoom();
   const [asTable, setAsTable] = useState(false);
-  const W = 480, H = 240, L = 52, B = 56, T = 12, R = 12;
+  const W = Math.min(576, Math.max(200, room.width / room.scale)), H = 240, B = 64, T = 28, R = 4;
   const vals = n.points.map((p) => finiteOr(p.value)); // the validator already refuses NaN, infinities and |value| > 1e15; this keeps the drawing finite whatever arrives
   const { lo, hi } = chartRange(vals);
+  const ticks = [lo, lo + (hi - lo) / 2, hi];
+  const L = 10 + Math.min(80, Math.max(...ticks.map((tk) => textWidth(fmt(tk), FLOW_TEXT))));
   const y = (v: number) => scaleY(v, lo, hi, T, H - T - B);
   const step = (W - L - R) / n.points.length;
   const x = (i: number) => L + step * (i + 0.5);
-  const every = Math.ceil(n.points.length / 8);
-  const ticks = [lo, lo + (hi - lo) / 2, hi];
+  // Every point has its label while there is room for one; with many, every second or third.
+  const every = Math.max(Math.ceil(n.points.length / 8), Math.ceil(38 / step));
   const summary = n.summary || t(n.kind === 'bar' ? 'chat.genui.barSummary' : 'chat.genui.lineSummary', { y: n.yLabel, x: n.xLabel, count: n.points.length, min: fmt(Math.min(...vals)), max: fmt(Math.max(...vals)) });
   const tableId = useId();
   return (
-    <figure className="m-0 flex flex-col gap-2">
+    <figure className="m-0 flex min-w-0 flex-col gap-2">
       {n.title && <figcaption dir="auto" className={cn(heading, 'mb-0')}>{n.title}</figcaption>}
-      <div className="max-w-full overflow-x-auto" tabIndex={0} role="group" aria-label={t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') })}>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} className="h-auto w-full min-w-chart max-w-xl text-fg-muted">
-        {ticks.map((tk) => <g key={tk}><line x1={L} x2={W - R} y1={y(tk)} y2={y(tk)} stroke="var(--border)" /><text x={L - 6} y={y(tk) + 4} textAnchor="end" fontSize="12" fill="currentColor">{fmt(tk)}</text></g>)}
+      <div ref={frame} className="min-w-0 max-w-full overflow-x-auto" {...(W * room.scale > room.width + 1 ? { tabIndex: 0, role: 'group', 'aria-label': t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') }) } : {})}>
+      <svg data-genui-chart width={W * room.scale} height={H * room.scale} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} fontSize={FLOW_TEXT} className="block text-fg-muted">
+        {ticks.map((tk) => <g key={tk}><line x1={L} x2={W - R} y1={y(tk)} y2={y(tk)} stroke="var(--border)" /><text x={L - 6} y={y(tk) + 4} textAnchor="end" fill="currentColor">{fmt(tk)}</text></g>)}
         <line x1={L} x2={L} y1={T} y2={H - B} stroke="var(--border-strong)" /><line x1={L} x2={W - R} y1={y(Math.max(lo, 0))} y2={y(Math.max(lo, 0))} stroke="var(--border-strong)" />
-        {n.kind === 'bar' ? n.points.map((p, i) => <rect key={i} x={x(i) - Math.max(2, step * 0.3)} width={Math.max(4, step * 0.6)} y={Math.min(y(p.value), y(0))} height={Math.max(1, Math.abs(y(p.value) - y(0)))} rx="2" fill="var(--accent)" />)
-          : <><polyline fill="none" stroke="var(--accent)" strokeWidth="2" points={n.points.map((p, i) => `${x(i)},${y(p.value)}`).join(' ')} />{n.points.map((p, i) => <circle key={i} cx={x(i)} cy={y(p.value)} r="3" fill="var(--accent)" />)}</>}
-        {n.points.map((p, i) => i % every === 0 && <text key={i} x={x(i)} y={H - B + 14} textAnchor="middle" fontSize="12" fill="currentColor">{p.label.length > 10 ? `${p.label.slice(0, 9)}…` : p.label}</text>)}
-        <text x={(L + W - R) / 2} y={H - 8} textAnchor="middle" fontSize="12" fill="currentColor">{n.xLabel}</text>
-        <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" fontSize="12" fill="currentColor">{n.yLabel}</text>
+        {n.kind === 'bar' ? n.points.map((p, i) => <rect key={i} x={x(i) - Math.max(1, step * 0.3)} width={Math.max(2, step * 0.6)} y={Math.min(y(p.value), y(0))} height={Math.max(1, Math.abs(y(p.value) - y(0)))} rx={Math.min(2, step * 0.2)} fill="var(--accent)" />)
+          : <><polyline fill="none" stroke="var(--accent)" strokeWidth="2" points={n.points.map((p, i) => `${x(i)},${y(p.value)}`).join(' ')} />{n.points.map((p, i) => <circle key={i} cx={x(i)} cy={y(p.value)} r={Math.min(3, step * 0.4)} fill="var(--accent)" />)}</>}
+        {n.points.map((p, i) => i % every === 0 && pointLabel(p.label, step * every - 3).map((line, k) => <text key={`${i}-${k}`} data-genui-point="" x={x(i)} y={H - B + 15 + k * 15} textAnchor="middle" fill="currentColor">{line}</text>))}
+        <text x={(L + W - R) / 2} y={H - 6} textAnchor="middle" fill="currentColor">{clip(n.xLabel, W - L - R, FLOW_TEXT)}</text>
+        {/* What the numbers are stands above them: on its side it took room from the names under the bars. */}
+        <text x={0} y={12} fill="currentColor">{clip(n.yLabel, W, FLOW_TEXT)}</text>
       </svg>
       </div>
       <p dir="auto" className="m-0 text-xs text-fg-muted">{summary}</p>
@@ -311,20 +335,7 @@ function Chart({ n }: { n: ChartNode }) {
 
 /** Boxes and arrows, laid out for the width of the card (flow.ts) and grown with the person's text size. */
 function Diagram({ n }: { n: DiagramNode }) {
-  const frame = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState({ width: 320, scale: 1 });
-  useLayoutEffect(() => {
-    const el = frame.current;
-    if (!el) return;
-    const measure = () => {
-      const scale = Math.max(1, (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16);
-      if (el.clientWidth > 0) setRoom((r) => (r.width === el.clientWidth && r.scale === scale ? r : { width: el.clientWidth, scale }));
-    };
-    measure();
-    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
-    watch?.observe(el);
-    return () => watch?.disconnect();
-  }, []);
+  const [frame, room] = useRoom();
   const flow = useMemo(() => layoutFlow(n.nodes, n.edges, Math.min(640, room.width / room.scale)), [n, room]);
   const labelOf = (id: string) => n.nodes.find((v) => v.id === id)?.label ?? '';
   const summary = n.summary || t('chat.genui.flowSummary', { count: n.nodes.length, list: n.nodes.map((v) => v.label).join(', ') });
