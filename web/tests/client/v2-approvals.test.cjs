@@ -185,7 +185,7 @@ test('#2968: a reply that ended on its card says why in words; a card nobody ans
       await chatScreen(d);
       await d.waitFor(() => d.q('[data-paused]'), { what: 'the note' });
       assert.equal(d.q('[data-paused]').textContent, note);
-      const row = d.q('[data-role="assistant"] li').textContent;
+      const row = d.q('[data-role="assistant"] li[data-step-call]').textContent;
       assert.ok(row.includes(word) && !row.includes(never), row);
       assert.doesNotMatch(d.text(), /interrupted/i);
     });

@@ -327,6 +327,15 @@ async function logged(f) {
   return lines;
 }
 
+test('a program that never started to answer is said as such, by name and in our words', async () => {
+  const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse([{ t: 'turn', ev: { type: 'error', kind: 'no_answer', message: 'its own words' } }, { t: 'end' }])); });
+  try {
+    const r = await shim(store.env, { providerId: 'gemini-cli' })('http://gemini-cli.invalid/v1/chat/completions', { method: 'POST', body: chatBody({ stream: false }) });
+    assert.equal(r.status, 502);
+    assert.equal((await r.json()).error.message, 'Gemini did not start to answer, so this was stopped. Send the message again, or pick another model.');
+  } finally { store.server.close(); }
+});
+
 test('a failed turn leaves one line: row, cause and status, streamed or not', async () => {
   let frames = [];
   const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse(frames)); });
@@ -335,6 +344,7 @@ test('a failed turn leaves one line: row, cause and status, streamed or not', as
       for (const [f, kind] of [
         [[{ t: 'turn', ev: { type: 'error', kind: 'failed' } }, { t: 'end' }], 'failed'],
         [[{ t: 'turn', ev: { type: 'error', kind: 'usage_limit' } }, { t: 'end', error: 'interrupted' }], 'usage_limit'],
+        [[{ t: 'turn', ev: { type: 'error', kind: 'no_answer', message: 'x' } }, { t: 'end' }], 'no_answer'],
         [[{ t: 'end', error: 'too_long' }], 'too_long'],
         [[{ t: 'turn', ev: { type: 'text', text: 'Hel' } }], 'no_end'],
       ]) {
@@ -412,4 +422,20 @@ test('an error kind this server does not know shows the fixed sentence, never th
       assert.ok(!shown.includes(SECRET) && !shown.includes('odd'), shown);
     }
   } finally { store.server.close(); }
+});
+
+test('what went along is passed on in the front\'s numbers, and only when they can be read', async () => {
+  const good = { state: 'ok', sent: 2, total: 5, tooOld: 1, unproven: 2, from: ['codex', 'claude', 'moon'] };
+  for (const [header, want] of [
+    [JSON.stringify(good), { ...good, from: ['ChatGPT', 'Claude', 'other'] }],
+    ['', null], ['{', null], [JSON.stringify({ ...good, sent: -1 }), null], [JSON.stringify({ ...good, state: 'x' }), null],
+  ]) {
+    const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream', ...(header ? { 'x-noevia-earlier': header } : {}) }); res.end(sse(TURN)); });
+    try {
+      const heard = [];
+      await (await shim(store.env, { onEarlier: (n) => heard.push(n), onModel: () => heard.push('model') })(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })).text();
+      assert.deepEqual(heard, want ? [want, 'model'] : ['model'], header);
+    } finally { store.server.close(); }
+  }
+  assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), null, good).earlier, good);
 });
