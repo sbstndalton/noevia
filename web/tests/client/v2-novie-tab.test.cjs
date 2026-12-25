@@ -938,7 +938,8 @@ test('on a low view one line in the box stands for what waits: it says how many,
     await d.click(line());
     assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['false', false]);
     // He takes one back from the open list. What became of it is said, also when he has closed the list or nothing waits any more.
-    await d.act(async () => { m.on(2).say({ event: 'accepted', run: 'r_2' }); m.on(3).say({ event: 'accepted', run: 'r_3' }); await tick(); });
+    // They leave the page one by one: the third only when she has the second.
+    for (const n of [2, 3]) await d.act(async () => { m.on(n).say({ event: 'accepted', run: `r_${n}` }); await tick(); });
     await d.click(line());
     for (const n of [2, 3]) { await d.click(d.q('[data-novie-take-back]')); await d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); }); }
     assert.deepEqual([line(), d.qa('[data-novie-waits]').length], [null, 0]);
