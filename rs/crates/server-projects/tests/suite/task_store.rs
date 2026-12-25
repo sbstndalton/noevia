@@ -1293,3 +1293,103 @@ fn recover_reconcile_skips_single_journal_io_error_and_continues() {
         Some("interrupted")
     );
 }
+
+/// Code goes on, step A1: jobs that go on from one another are one to the clean-up.
+fn chained(store: &Store, earlier: Option<&str>) -> Result<String, Refusal> {
+    let job = NewJob {
+        kind: "code",
+        project_id: Some("qa-p"),
+        parent_id: None,
+        capabilities: &[],
+    };
+    store.create_next(job, earlier, &[])
+}
+
+fn done(store: &Store, id: &str) {
+    store.append(id, "job.started", JValue::Undefined).unwrap();
+    store
+        .append(id, "job.completed", JValue::Undefined)
+        .unwrap();
+}
+
+#[test]
+fn clean_up_keeps_a_chain_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(AtomicU64::new(1000));
+    let now = clock.clone();
+    let options = Options {
+        kinds: Some(vec!["code".into()]),
+        retain_ms: 1000.0,
+        max_jobs: 2,
+        ..Options::default()
+    };
+    let store = Store::with(
+        dir.path(),
+        options,
+        Box::new(move || now.load(Ordering::SeqCst) as f64),
+        Box::new(server_projects::source_jobs::new_id),
+    );
+    let one = chained(&store, None).unwrap();
+    done(&store, &one);
+    // Long past its own time, but its chain is young.
+    clock.fetch_add(5000, Ordering::SeqCst);
+    let two = chained(&store, Some(&one)).unwrap();
+    store.prune().unwrap();
+    assert_eq!(store.ids().len(), 2, "one that still works loses nothing");
+    done(&store, &two);
+    let three = chained(&store, Some(&two)).unwrap();
+    done(&store, &three);
+    store.prune().unwrap();
+    assert_eq!(store.ids().len(), 3, "three messages are one of the two that stay");
+    let ids = |jobs: Vec<server_projects::task_journals::Job>| -> Vec<String> {
+        jobs.iter()
+            .map(|j| j.id.as_str().unwrap().to_string())
+            .collect()
+    };
+    for any in [&one, &two, &three] {
+        assert_eq!(
+            ids(store.chain(any).unwrap()),
+            [one.clone(), two.clone(), three.clone()]
+        );
+    }
+    // Two newer ones push the whole chain out, never a part of it.
+    clock.fetch_add(10, Ordering::SeqCst);
+    for _ in 0..2 {
+        let single = chained(&store, None).unwrap();
+        done(&store, &single);
+    }
+    store.prune().unwrap();
+    let left = store.ids();
+    assert_eq!(left.len(), 2);
+    assert!([&one, &two, &three].iter().all(|id| !left.contains(id)));
+}
+
+#[test]
+fn a_job_is_gone_on_from_once_and_only_in_its_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::new(dir.path(), Options::default()));
+    let one = chained(&store, None).unwrap();
+    assert_eq!(chained(&store, Some(&one)).unwrap_err().status, Some(409));
+    done(&store, &one);
+    let made: Vec<_> = (0..6)
+        .map(|_| {
+            let (store, one) = (store.clone(), one.clone());
+            std::thread::spawn(move || chained(&store, Some(&one)))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+    assert_eq!(made.iter().filter(|r| r.is_ok()).count(), 1, "{made:?}");
+    let two = made.into_iter().find_map(Result::ok).unwrap();
+    assert_eq!(store.get(&two).unwrap().unwrap().chain, Some(one.clone()));
+    done(&store, &two);
+    let elsewhere = NewJob {
+        kind: "code",
+        project_id: Some("qa-other"),
+        parent_id: None,
+        capabilities: &[],
+    };
+    let refused = store.create_next(elsewhere, Some(&two), &[]).unwrap_err();
+    assert_eq!(refused.status, Some(404));
+}

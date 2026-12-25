@@ -135,6 +135,9 @@ pub struct Settings {
     /// `CODE_APPROVAL_TIMEOUT_MS`: how long a question may hold the agent's program, 100 ms to
     /// [`APPROVAL_TIMEOUT`] (the default). Never longer: the sandbox's bridge refuses by itself then.
     pub question_wait: Option<Duration>,
+    /// `NOEVIA_CODE_CONTINUES=1`: a finished task takes another message. Off, a start that names one is
+    /// refused and no read says anything about it.
+    pub continues: bool,
     pub path: Option<String>,
     pub lang: Option<String>,
     /// `CODE_VERIFY_ENDPOINT`: the pipeline's verifier.
@@ -160,6 +163,7 @@ impl std::fmt::Debug for Settings {
             .field("tree_root", &self.tree_root)
             .field("harness_user", &self.harness_user)
             .field("question_wait", &self.question_wait)
+            .field("continues", &self.continues)
             .field("path", &self.path)
             .field("lang", &self.lang)
             .field("verify_endpoint", &shown(&self.verify_endpoint))
@@ -195,6 +199,7 @@ impl Settings {
             verify_endpoint: set("CODE_VERIFY_ENDPOINT"),
             facts: crate::code_facts::Settings::from_lookup(get),
             worktree_helper: None,
+            continues: get("NOEVIA_CODE_CONTINUES").as_deref() == Some("1"),
         }
     }
 
@@ -1184,6 +1189,24 @@ fn fail(status: u16, message: &str) -> Fail {
     }
 }
 
+/// A start's body with what the server's switch allows: off, a message that goes on from a task is
+/// refused, never taken for a new one, and its number is not read.
+fn only_offered(continues: bool, mut body: JValue) -> Result<JValue, Fail> {
+    if continues {
+        return Ok(body);
+    }
+    if !body.get("continues").is_nullish() {
+        return Err(Fail {
+            result: JValue::obj([("code", JValue::Str("off".into()))]),
+            ..fail(409, "This server does not go on with a finished task.")
+        });
+    }
+    if let JValue::Obj(items) = &mut body {
+        items.retain(|(k, _)| !matches!(k.as_str(), "messageId" | "startFresh"));
+    }
+    Ok(body)
+}
+
 /// Whether a person started the task: a signed-in browser session. Every start comes with a caller's identity
 /// (this route and Cowork's chat turn; no schedule, agent or flow of the front starts Code tasks), and a
 /// client's or a service's token is not a person's own word (noevia#4659).
@@ -1324,6 +1347,10 @@ pub async fn serve(
             let body = match read_json(body).await {
                 Ok(b) => b,
                 Err(r) => return *r,
+            };
+            let body = match only_offered(app.config.code.continues, body) {
+                Ok(b) => b,
+                Err(e) => return refused(&e),
             };
             match start(app, service, dir, user, project_id, record, body, person).await {
                 Some((Ok(v), native)) => {

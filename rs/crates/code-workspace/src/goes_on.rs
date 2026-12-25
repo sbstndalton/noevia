@@ -33,6 +33,10 @@ pub struct Standing {
     open: bool,
 }
 
+/// [`Standing::folder`] where the earlier task left nothing.
+pub const NOTHING_SAVED: &str =
+    "Nothing was changed then, and the folder is main as it is today.";
+
 /// Where the new task started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum From {
@@ -58,9 +62,9 @@ impl Standing {
     /// What the person has to agree to before a new task goes on without part of the earlier work.
     pub fn missing(&self) -> Option<&'static str> {
         if self.unsaved {
-            Some("earlier_work_unsaved")
+            Some("work_unsaved")
         } else if self.gone {
-            Some("earlier_work_gone")
+            Some("branch_gone")
         } else {
             None
         }
@@ -73,6 +77,26 @@ impl Standing {
             Some(_) if self.unsaved || self.open => From::Beside,
             Some(_) => From::Branch,
             None => From::Main,
+        }
+    }
+
+    /// One sentence for the agent about what a task that goes on from here finds in its folder.
+    pub fn folder(&self) -> &'static str {
+        match self.from() {
+            From::Main if self.merged => {
+                "That work is in main now, and the folder is main as it is today."
+            }
+            From::Main if self.gone || self.unsaved => {
+                "That work is gone: the folder is main as it is today, without it."
+            }
+            From::Main => NOTHING_SAVED,
+            _ if self.unsaved => {
+                "The last task was cut off: the folder holds what was saved before, not what it did last."
+            }
+            _ if self.base_moved => {
+                "The folder holds the work as it was left then. Main has moved on since, and the folder does not have that."
+            }
+            _ => "The folder holds the work as it was left then.",
         }
     }
 
@@ -176,7 +200,7 @@ impl Workspaces {
         let Some(record) = self.read(earlier)? else {
             // It ended before it had a workspace: nothing is missing.
             let made = self.claim_at(&claim, None)?;
-            return Ok((self.next_of(&made, earlier, None)?, From::Main));
+            return Ok((self.next_of(&made, earlier, None, From::Main)?, From::Main));
         };
         if realpath(claim.repo_path).as_deref() != record.get("repo").as_str() {
             return Err(coded(
@@ -196,22 +220,32 @@ impl Workspaces {
         };
         let claim = Claim { branch, ..claim };
         let made = self.claim_at(&claim, start.as_deref())?;
-        Ok((self.next_of(&made, earlier, root.clone())?, from))
+        Ok((self.next_of(&made, earlier, root.clone(), from)?, from))
     }
 
     /// Notes on a claim what it goes on from.
-    fn next_of(&self, made: &JValue, earlier: &str, root: Option<String>) -> Result<JValue, Error> {
+    fn next_of(
+        &self,
+        made: &JValue,
+        earlier: &str,
+        root: Option<String>,
+        from: From,
+    ) -> Result<JValue, Error> {
         let root = root.map_or_else(|| made.get("baseSha").clone(), JValue::Str);
         self.write(with(
             made,
-            vec![("continues", s(earlier)), ("rootSha", root)],
+            vec![
+                ("continues", s(earlier)),
+                ("rootSha", root),
+                ("from", s(from.name())),
+            ],
         ))
     }
 }
 
 /// What a refusal of [`Standing::missing`] says.
 pub fn missing_text(code: &str) -> &'static str {
-    if code == "earlier_work_unsaved" {
+    if code == "work_unsaved" {
         "The earlier task was cut off, and what it did last was never saved. Send again to go on from what is saved."
     } else {
         "The earlier work is no longer there. Send again to start from main without it."

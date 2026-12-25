@@ -567,13 +567,34 @@ impl Store {
 
     /// jobs.cjs `create`: the new job's id.
     pub fn create(&self, job: NewJob<'_>) -> Result<String, Refusal> {
-        self.create_from(job, None)
+        self.create_from(job, None, &[])
     }
 
-    /// A job that goes on from the finished Code job `earlier` of the same project, which nobody has
-    /// gone on from yet: of two at once, one is refused ([`NOT_THE_LAST`]).
-    pub fn create_next(&self, job: NewJob<'_>, earlier: &str) -> Result<String, Refusal> {
-        self.create_from(job, Some(earlier))
+    /// [`Store::create`] with what `notes` adds to its first row. With `earlier` the job goes on from
+    /// that finished job of the same project, which nobody has gone on from yet: of two at once, one is
+    /// refused ([`NOT_THE_LAST`]).
+    pub fn create_next(
+        &self,
+        job: NewJob<'_>,
+        earlier: Option<&str>,
+        notes: &[(&str, JValue)],
+    ) -> Result<String, Refusal> {
+        self.create_from(job, earlier, notes)
+    }
+
+    /// The project's job that the page's message `message_id` made.
+    pub fn of_message(&self, project_id: &str, message_id: &str) -> Result<Option<Job>, Refusal> {
+        let _held = self.guard();
+        for id in self.ids() {
+            if let Some(job) = self.readable(&id)? {
+                if job.message_id.as_deref() == Some(message_id)
+                    && job.project_id.as_str() == Some(project_id)
+                {
+                    return Ok(Some(job));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The chain `id` is in, oldest first. Links that lead nowhere or in a circle end it.
@@ -609,8 +630,14 @@ impl Store {
         Ok(out.into())
     }
 
-    fn create_from(&self, job: NewJob<'_>, earlier: Option<&str>) -> Result<String, Refusal> {
+    fn create_from(
+        &self,
+        job: NewJob<'_>,
+        earlier: Option<&str>,
+        notes: &[(&str, JValue)],
+    ) -> Result<String, Refusal> {
         let _held = self.guard();
+        let mut first = None;
         if let Some(earlier) = earlier {
             let chain = self.chain_unlocked(earlier)?;
             let same = |j: &Job| {
@@ -627,6 +654,9 @@ impl Store {
                 }
                 _ => return Err(Refusal::new(Some(404), "Task not found")),
             }
+            first = chain
+                .first()
+                .and_then(|j| j.chain.clone().or_else(|| j.id.as_str().map(str::to_string)));
         }
         if job.kind.is_empty() {
             return Err(Refusal::new(None, "Job kind required"));
@@ -673,7 +703,9 @@ impl Store {
         ];
         if earlier.is_some() {
             data.push(("continues", text(earlier)));
+            data.push(("chain", text(first.as_deref())));
         }
+        data.extend(notes.iter().cloned());
         self.append_unlocked(&id, "job.created", JValue::obj(data), true)?;
         Ok(id)
     }

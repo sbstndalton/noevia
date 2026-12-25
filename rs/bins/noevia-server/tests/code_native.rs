@@ -1744,6 +1744,93 @@ async fn a_question_in_the_middle_sleeps_over_a_restart_and_the_answer_goes_on()
     .await;
 }
 
+/// A finished task takes another message through the page's routes: the chain in the lists, one read for
+/// all of it, and the Diary lock at every message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_task_goes_on_and_the_page_reads_the_chain() {
+    within(async {
+        let mut r = rig(Opts {
+            env: &[("NOEVIA_CODE_CONTINUES", "1")],
+            ..Opts::default()
+        })
+        .await;
+        let me = std::fs::metadata(&r.data).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        r.env.insert("CODE_HARNESS_USER", format!("{}:{}", me.uid(), me.gid()));
+        r.restart().await;
+        let (status, started) = r.start(json!({"repository": "qa-repo", "prompt": GREET})).await;
+        assert_eq!(status, 202, "{started}");
+        let one = started["taskId"].as_str().unwrap().to_string();
+        r.ended(&one).await;
+        // The next turn asks something, so that it is there to look at.
+        *r.agent.lock().unwrap() = Agent::Ask;
+        let body = json!({"repository": "qa-repo", "prompt": "QA: and now a test.", "continues": one, "messageId": "qa-number-1"});
+        let (status, started) = r.start(body.clone()).await;
+        assert_eq!(status, 202, "{started}");
+        assert_eq!((&started["continues"], &started["from"]), (&json!(one), &json!("branch")));
+        assert_eq!(started["told"], json!({"messages": 1, "leftOut": 0}));
+        let two = started["taskId"].as_str().unwrap().to_string();
+        let (status, again) = r.start(body.clone()).await;
+        assert_eq!((status, &again["taskId"], &again["already"]), (202, &json!(two), &json!(true)));
+
+        let (_, panel) = r.call(OWNER, "GET", &r.code(""), None).await;
+        assert_eq!(panel["goesOn"], true);
+        for list in [panel, r.call(OWNER, "GET", "/api/code/tasks", None).await.1] {
+            let rows = list["tasks"].as_array().unwrap();
+            let row = |id: &str| rows.iter().find(|t| t["id"] == id).unwrap();
+            assert_eq!((&row(&one)["chain"], &row(&one)["last"]), (&json!(one), &json!(false)));
+            assert_eq!((&row(&two)["chain"], &row(&two)["last"]), (&json!(one), &json!(true)));
+            assert_eq!(row(&two)["continues"], json!(one));
+        }
+        for any in [&one, &two] {
+            let (status, chain) = r.call(OWNER, "GET", &r.code(&format!("/{any}?chain=1")), None).await;
+            assert_eq!((status, &chain["chain"]), (200, &json!(one)), "{chain}");
+            let ids: Vec<_> = chain["tasks"].as_array().unwrap().iter().map(|t| t["id"].clone()).collect();
+            assert_eq!(ids, [json!(one), json!(two)]);
+            assert_eq!(chain["tasks"][0]["files"], json!(["src/qa.js"]));
+            assert_eq!(chain["workspace"], Value::Null, "the last one still works");
+        }
+        assert_eq!(r.call(OTHER, "GET", &r.code(&format!("/{one}?chain=1")), None).await.0, 404);
+        r.card(&two, "execute_command").await;
+        let (status, _) = r.call(OWNER, "POST", &r.code(&format!("/{two}/cancel")), None).await;
+        assert_eq!(status, 200);
+        r.ended(&two).await;
+        let (_, chain) = r.call(OWNER, "GET", &r.code(&format!("/{one}?chain=1")), None).await;
+        assert_eq!(chain["workspace"]["branch"], started["branch"], "{chain}");
+        assert_eq!(chain["workspace"]["gone"], false);
+
+        // Locked meanwhile: the next message is refused like the first one would be.
+        let now = noevia_server::identity::now_ms();
+        let lock = json!({"version": 3, "taint": {"tainted": true, "firstTaintedAtMs": now - 60_000,
+            "lastReadAtMs": now - 60_000, "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null}});
+        std::fs::write(r.data.join("users").join(OWNER).join("hermes-diary-tainted.json"), lock.to_string()).unwrap();
+        r.restart().await;
+        let (status, refused) = r.start(json!({"repository": "qa-repo", "prompt": GREET, "continues": two})).await;
+        assert_eq!((status, &refused["code"]), (403, &json!("diary_tainted_external_refused")), "{refused}");
+    })
+    .await;
+}
+
+/// Off, as it is until the page has it: a message that names a task is refused, never taken for a new
+/// one, and nothing says anything about chains.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_the_switch_off_a_finished_task_does_not_go_on() {
+    within(async {
+        let r = rig(Opts::default()).await;
+        let (_, started) = r.start(json!({"repository": "qa-repo", "prompt": GREET})).await;
+        let one = started["taskId"].as_str().unwrap().to_string();
+        r.ended(&one).await;
+        let (status, refused) = r.start(json!({"repository": "qa-repo", "prompt": GREET, "continues": one})).await;
+        assert_eq!((status, &refused["code"]), (409, &json!("off")), "{refused}");
+        let (_, panel) = r.call(OWNER, "GET", &r.code(""), None).await;
+        assert_eq!(panel["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!((panel.get("goesOn"), panel["tasks"][0].get("chain")), (None, None));
+        let (_, view) = r.call(OWNER, "GET", &r.code(&format!("/{one}?chain=1")), None).await;
+        assert_eq!((view.get("tasks"), view.get("chain")), (None, None), "the plain read");
+    })
+    .await;
+}
+
 // ── 5. track R11: the engine facts are the front's (NOEVIA_RUST_ENGINE_FACTS retired) ────────
 
 impl Rig {

@@ -5,6 +5,7 @@ mod changes;
 mod executor;
 mod files;
 mod fixtures;
+mod goes_on;
 mod pipeline_host;
 mod pipeline_service;
 mod policy;

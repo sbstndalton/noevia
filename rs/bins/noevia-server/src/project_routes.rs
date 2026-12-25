@@ -566,7 +566,9 @@ pub async fn serve(
             parts.method.clone(),
             authn.clone(),
             data_dir.clone(),
-            target.clone(),
+            target
+                .clone()
+                .asked(parts.uri.query(), app.config.code.continues),
         )
         .await;
     }

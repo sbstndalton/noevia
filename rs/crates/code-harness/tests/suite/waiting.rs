@@ -29,9 +29,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const HOUR: u64 = 3_600_000;
-const PROJECT: &str = "qa-project";
+pub(crate) const PROJECT: &str = "qa-project";
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
         .current_dir(cwd)
@@ -50,7 +50,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < deadline, "never: {what}");
@@ -60,19 +60,21 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 /// What one turn of the fake agent does, in order.
 #[derive(Clone)]
-enum Act {
+pub(crate) enum Act {
     Write(&'static str),
     Commit,
     /// Asks to run this command and keeps the answer.
     Ask(&'static str),
+    /// Rewrites the last commit it finds.
+    Amend,
 }
 
 #[derive(Default)]
-struct Seen {
-    prompts: Vec<String>,
+pub(crate) struct Seen {
+    pub(crate) prompts: Vec<String>,
     /// `allowed` or `refused` for each question answered to a turn that still listened.
-    answers: Vec<String>,
-    open: usize,
+    pub(crate) answers: Vec<String>,
+    pub(crate) open: usize,
 }
 
 /// The fake sandbox: each connection plays the next turn.
@@ -127,6 +129,10 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
                             git(&tree, &["add", "--all"]);
                             git(&tree, &["commit", "-qm", "QA change"]);
                         }
+                        Act::Amend => {
+                            git(&tree, &["add", "--all"]);
+                            git(&tree, &["commit", "-q", "--amend", "-m", "QA rewritten"]);
+                        }
                         Act::Ask(command) => {
                             let ask = format!(
                                 r#"{{"jsonrpc":"2.0","id":{},"method":"session/request_permission","params":{{"sessionId":"qa-session","options":[{{"optionId":"allow_once","kind":"allow_once","name":"QA"}},{{"optionId":"reject_once","kind":"reject_once","name":"QA"}}],"toolCall":{{"toolCallId":"qa-{n}","kind":"execute","title":"{command}","rawInput":{{"command":"{command}"}}}}}}}}"#,
@@ -158,10 +164,11 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
     }
 }
 
-struct Approves;
+struct Approves(Arc<Mutex<Vec<JValue>>>);
 
 impl Reviewer for Approves {
-    fn review(&self, _: &JValue, _: &Signal) -> Outcome {
+    fn review(&self, state: &JValue, _: &Signal) -> Outcome {
+        self.0.lock().unwrap().push(state.clone());
         Ok((
             Verdict {
                 verdict: "approve",
@@ -175,6 +182,7 @@ impl Reviewer for Approves {
 
 struct Host {
     review: bool,
+    reviewed: Arc<Mutex<Vec<JValue>>>,
 }
 
 impl Setup for Host {
@@ -188,7 +196,7 @@ impl Setup for Host {
         self.review
     }
     fn reviewer(&self, _: &Resolved) -> Arc<dyn Reviewer> {
-        Arc::new(Approves)
+        Arc::new(Approves(self.reviewed.clone()))
     }
 }
 
@@ -243,22 +251,24 @@ impl Egress for SlowEgress {
 }
 
 /// One tenant's disk and what outlives a server.
-struct World {
+pub(crate) struct World {
     _dir: tempfile::TempDir,
     base: PathBuf,
-    tenant: String,
+    pub(crate) tenant: String,
     port: u16,
-    seen: Arc<Mutex<Seen>>,
+    pub(crate) seen: Arc<Mutex<Seen>>,
     clock: Arc<AtomicU64>,
     gate: Arc<Gate>,
     review: bool,
     slow: bool,
     /// How long a question may hold the program.
-    hold: Duration,
+    pub(crate) hold: Duration,
+    /// What the reviewer was given.
+    pub(crate) reviewed: Arc<Mutex<Vec<JValue>>>,
 }
 
 impl World {
-    fn new(review: bool, hold_ms: u64, turns: Vec<Vec<Act>>) -> World {
+    pub(crate) fn new(review: bool, hold_ms: u64, turns: Vec<Vec<Act>>) -> World {
         let dir = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(dir.path()).unwrap();
         let repo = base.join("qa-repo");
@@ -281,11 +291,12 @@ impl World {
             review,
             slow: false,
             hold: Duration::from_millis(hold_ms),
+            reviewed: Arc::default(),
         }
     }
 
     /// A server over this disk; a second one is what comes after a restart.
-    fn server(&self) -> Arc<Service> {
+    pub(crate) fn server(&self) -> Arc<Service> {
         let me = fs::metadata(&self.base).unwrap();
         let clock = self.clock.clone();
         Service::new(Options {
@@ -315,11 +326,12 @@ impl World {
             epoch: server_projects::source_jobs::new_id(),
             pipeline: Some(Arc::new(Host {
                 review: self.review,
+                reviewed: self.reviewed.clone(),
             })),
         })
     }
 
-    fn repo(&self) -> PathBuf {
+    pub(crate) fn repo(&self) -> PathBuf {
         self.base.join("qa-repo")
     }
 
@@ -327,7 +339,7 @@ impl World {
         self.clock.fetch_add(hours * HOUR, Ordering::SeqCst);
     }
 
-    fn start(&self, server: &Service) -> Result<String, Fail> {
+    pub(crate) fn start(&self, server: &Service) -> Result<String, Fail> {
         let record = JValue::obj([("id", JValue::Str(PROJECT.into()))]);
         let project = Project {
             id: PROJECT,
@@ -348,7 +360,7 @@ impl World {
             .map(|v| v.get("taskId").as_str().unwrap().to_string())
     }
 
-    fn rows(&self, task: &str) -> Vec<JValue> {
+    pub(crate) fn rows(&self, task: &str) -> Vec<JValue> {
         fs::read_to_string(self.journal(task))
             .unwrap_or_default()
             .lines()
@@ -356,14 +368,14 @@ impl World {
             .collect()
     }
 
-    fn journal(&self, task: &str) -> PathBuf {
+    pub(crate) fn journal(&self, task: &str) -> PathBuf {
         Path::new(&self.tenant)
             .join("jobs")
             .join(format!("{task}.jsonl"))
     }
 
     /// The question as it waits on disk, with nothing behind it.
-    fn parked(&self, task: &str) -> JValue {
+    pub(crate) fn parked(&self, task: &str) -> JValue {
         until("the question waits in the journal", || {
             self.job(task).waits().is_some()
         });
@@ -372,15 +384,15 @@ impl World {
         self.job(task).waits().unwrap().card()
     }
 
-    fn job(&self, task: &str) -> server_projects::task_journals::Job {
+    pub(crate) fn job(&self, task: &str) -> server_projects::task_journals::Job {
         server_projects::task_journals::derive(&self.rows(task))
     }
 
-    fn status(&self, task: &str) -> String {
+    pub(crate) fn status(&self, task: &str) -> String {
         self.job(task).status.as_str().unwrap().to_string()
     }
 
-    fn ended(&self, task: &str) -> server_projects::task_journals::Job {
+    pub(crate) fn ended(&self, task: &str) -> server_projects::task_journals::Job {
         until("the task ends", || {
             server_projects::task_journals::terminal(&self.job(task).status)
         });
@@ -391,7 +403,7 @@ impl World {
         self.gate.held.load(Ordering::SeqCst)
     }
 
-    fn answer(&self, server: &Service, task: &str, said: &str, card: &str) -> Result<JValue, Fail> {
+    pub(crate) fn answer(&self, server: &Service, task: &str, said: &str, card: &str) -> Result<JValue, Fail> {
         let resolve = |_: Option<&str>| Ok(resolved());
         server.decide_with(
             &self.tenant,
@@ -404,7 +416,7 @@ impl World {
         )
     }
 
-    fn live_card(&self, server: &Service, task: &str) -> String {
+    pub(crate) fn live_card(&self, server: &Service, task: &str) -> String {
         let id = || {
             let facts = server.facts(&self.tenant).unwrap();
             let id = facts.get("approvals").get(task).get("id").as_str();
@@ -422,7 +434,7 @@ impl World {
     }
 }
 
-fn resolved() -> Resolved {
+pub(crate) fn resolved() -> Resolved {
     Resolved {
         engine: Some(Engine {
             base_url: Some("http://qa-engine.invalid:8080/v1".into()),
@@ -434,7 +446,7 @@ fn resolved() -> Resolved {
     }
 }
 
-fn id_of(card: &JValue) -> String {
+pub(crate) fn id_of(card: &JValue) -> String {
     card.get("id").as_str().unwrap().to_string()
 }
 
@@ -446,7 +458,7 @@ fn accepted(job: &server_projects::task_journals::Job) -> (Option<bool>, Option<
     )
 }
 
-fn finished_change() -> Vec<Act> {
+pub(crate) fn finished_change() -> Vec<Act> {
     vec![Act::Write("NEW.md"), Act::Commit]
 }
 

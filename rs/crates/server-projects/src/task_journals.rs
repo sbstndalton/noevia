@@ -88,6 +88,12 @@ pub struct Job {
     pub request: JValue,
     /// The finished task this one goes on from, on its branch and with what was said there.
     pub continues: Option<String>,
+    /// The first task of the chain it goes on in; none for a task that goes on from no other.
+    pub chain: Option<String>,
+    /// What of the earlier tasks the agent was told: `{ messages, leftOut }`.
+    pub told: JValue,
+    /// The page's own number of the message that made the task: the same one never makes a second.
+    pub message_id: Option<String>,
     /// A Code task's question that waits in the journal itself, with no program behind it.
     pub parked: Option<Parked>,
 }
@@ -599,6 +605,9 @@ fn empty_job() -> Job {
         authoritative: None,
         request: JValue::Undefined,
         continues: None,
+        chain: None,
+        told: JValue::Null,
+        message_id: None,
         parked: None,
     }
 }
@@ -843,6 +852,10 @@ pub fn derive(rows: &[JValue]) -> Job {
                 job.project_id = nullish_or(d.get("projectId"), JValue::Null);
                 let before = d.get("continues").as_str();
                 job.continues = before.filter(|id| valid_id(id)).map(str::to_owned);
+                let chain = d.get("chain").as_str();
+                job.chain = chain.filter(|id| valid_id(id)).map(str::to_owned);
+                job.told = nullish_or(d.get("told"), JValue::Null);
+                job.message_id = d.get("messageId").as_str().map(str::to_owned);
                 job.capabilities = if d.get("capabilities").truthy() {
                     d.get("capabilities").clone()
                 } else {
