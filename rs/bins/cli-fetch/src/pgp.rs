@@ -26,7 +26,7 @@ pub fn verify(data: &[u8], armored: &[u8]) -> Result<(), Refused> {
     }
     let mut r = body;
     // Version 4, a binary document, RSA, SHA-512.
-    if take(&mut r, 4) != Some(&[4, 0, 1, 10]) {
+    if !matches!(take(&mut r, 4), Some([4, 0, 1, 10])) {
         return Err(Refused("signature_of_another_kind"));
     }
     let hashed_len = number(&mut r).ok_or(BAD)?;
@@ -177,7 +177,7 @@ fn take<'a>(r: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 

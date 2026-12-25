@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn a_version_is_three_plain_numbers() {
-        let v = |t| Version::parse(t);
+        let v = Version::parse;
         assert_eq!(v("2.1.358").unwrap().to_string(), "2.1.358");
         assert!(v("2.1.1000") > v("2.1.358") && v("2.10.0") > v("2.9.9"));
         for bad in [

@@ -161,8 +161,8 @@ fn entry(b: &Bundle) -> Result<Vec<u8>, Refused> {
     if at("/kind") != Some("hashedrekord") || at("/spec/data/hash/algorithm") != Some("sha256") {
         return Err(BAD);
     }
-    if at("/spec/signature/content") != Some(&b.base64_signature)
-        || at("/spec/signature/publicKey/content") != Some(&b.cert)
+    if at("/spec/signature/content") != Some(b.base64_signature.as_str())
+        || at("/spec/signature/publicKey/content") != Some(b.cert.as_str())
     {
         return Err(Refused("log_entry_of_another_file"));
     }
@@ -179,7 +179,7 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
     text.as_bytes()
         .chunks(2)
         .map(|two| match two {
-            [a, b] => Some(digit(a)? << 4 | digit(b)?),
+            [a, b] => Some((digit(a)? << 4) | digit(b)?),
             _ => None,
         })
         .collect()
