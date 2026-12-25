@@ -1187,8 +1187,9 @@ mod tests {
         let path = dir.path().join("offsite-backup.lock");
         let copy = file.try_clone().unwrap();
         let held = lock_outcome(file, |f| f.try_lock())
-            .unwrap_or_else(|e| panic!("{}", e.message))
-            .unwrap();
+            .ok()
+            .flatten()
+            .expect("taken");
         let other = std::fs::File::open(&path).unwrap();
         assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
         drop(held);

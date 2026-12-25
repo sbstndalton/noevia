@@ -539,7 +539,10 @@ fn the_run_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
     })
     .join();
     assert!(ended.is_err());
-    assert!(open_lock(&path, Duration::ZERO).is_ok(), "free after a panic");
+    assert!(
+        open_lock(&path, Duration::ZERO).is_ok(),
+        "free after a panic"
+    );
     drop(copy);
 }
 
