@@ -1264,7 +1264,7 @@ test('while she works the button says that it waits; what waits stands above the
     // Changed: into the box at once.
     await d.click(d.q('[data-novie-change]'));
     await stopped(3);
-    assert.deepEqual([d.q('[data-novie-box]').value, d.q('[data-novie-queue]')], ['Three\n\nTwo', null]);
+    assert.deepEqual([d.q('[data-novie-box]').value, d.q('[data-novie-queue]')], ['Two\n\nThree', null], 'as he wrote them');
     assert.equal(d.qa('[data-novie-him]').length, 1);
     // Stop ends only her answer; what waits is read next.
     await send('Four');
