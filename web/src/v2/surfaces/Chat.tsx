@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -19,7 +19,7 @@ import { RouteFallbackNote } from '../components/RouteFallbackNote';
 import { pausedNoteText, toolScopeText } from '../../shared/chat-labels';
 import { replyWaitLine } from '../lib/queue-words';
 import { toolLabel } from '../../shared/tool-copy';
-import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
+import { END_THRESHOLD, keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT, useT as useSharedT } from '../../shared/i18n';
 import { replyFooterLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
@@ -35,6 +35,8 @@ import { useChatFrame } from '../data/chat-frame';
 import { useFeature } from '../data/features';
 import { chatDestinations } from '../../shared/chat-frame';
 import { useContextMeter } from '../data/context-meter';
+import { AccountBy, AccountFreshNote } from '../components/AccountReply';
+import { accountOfReply, accountReplyName, answersElsewhere } from '../lib/account-reply';
 import { useChatAttachments, useFileDrop } from '../data/chat-attachments';
 import { pastedName } from '../lib/chat-attach';
 import { NoeviaMark } from '../components/NoeviaMark';
@@ -97,12 +99,12 @@ export function greeting(t: Translate, name: string, been: boolean | null, awake
   return { hello: t('chat.greeting.hey', { name }), more: say(been, 'chat.greeting.back') };
 }
 
-function CopyButton({ text, label }: { text: string; label?: string }) {
+function CopyButton({ text, label }: { text: string | (() => string); label?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   return (
     <Button variant="ghost" size="icon-sm" aria-label={copied ? t('common.copied') : label ?? t('common.copy')} onClick={() => {
-      navigator.clipboard?.writeText(text).catch(() => {});
+      navigator.clipboard?.writeText(typeof text === 'string' ? text : text()).catch(() => {});
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     }}>
@@ -327,6 +329,8 @@ function ReplyProse({ text, live }: { text: string; live: boolean }) {
 }
 export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
+  // The tools' names and the note under a reply come from the shared texts: drawn again when those arrive.
+  useSharedT();
   const shell = useContext(ShellContext);
   const openSettings = shell?.openSettings;
   const isMobile = shell?.isMobile ?? true;
@@ -338,9 +342,10 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
   const [actionError, setActionError] = useState<string | null>(null);
   const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
   const web = live ? [] : webSources(m.toolCalls);
+  const account = accountOfReply(m);
   return (
     <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
-      {!isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
+      {account ? <AccountBy by={account} /> : !isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
       {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} ranOut={m.paused?.reason === 'unanswered' || m.paused?.reason === 'withdrawn'} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {!live && !m.error && m.paused && m.paused.reason !== 'stopped' && <PausedNote pause={m.paused} />}
@@ -416,6 +421,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
           <span>{t('chat.stoppedByYou')}</span>
         </p>
       )}
+      {account && last && !live && !m.error && <AccountFreshNote by={account} />}
       {!live && !m.error && <RouteFallbackNote reply={m} />}
       {m.routingDecision && !live && !m.error && <RouteWhy decision={m.routingDecision} noteShownBelow />}
       {m.routeTarget && !m.error && <RouteBadge target={m.routeTarget} />}
@@ -444,6 +450,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
         const fullInfo = replyFooterLine(m, {
           senderLabel: m.senderLabel ? senderLabelText(t, m.senderLabel) : '',
           contextLimit,
+          account: !!account,
         });
         return (
           <div data-reply-actions="" className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
@@ -452,7 +459,15 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
             {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
             {fullInfo && (
               <>
-                <span data-testid="turn-engine-metrics" className="ml-1 min-w-0 truncate text-xs text-fg-subtle max-md:hidden">{fullInfo}</span>
+                {/* One line, cut where the column ends; pressing it shows all of it. */}
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button type="button" data-reply-line title={fullInfo} className="ml-1 flex min-h-8 phone:min-h-touch min-w-0 items-center rounded-md px-1 text-left text-xs text-fg-subtle outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:hidden">
+                      <span data-testid="turn-engine-metrics" className="min-w-0 truncate max-md:hidden">{fullInfo}</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-auto max-w-md px-3 py-2 text-xs text-fg-muted">{fullInfo}</PopoverContent>
+                </Popover>
                 <Popover>
                   <PopoverTrigger asChild>
                     <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={t('chat.replyInfo')}>
@@ -502,6 +517,19 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
     </div>
   );
 }
+
+/** What the rows of a chat read of it. `approvalsElsewhere` is only read for the newest reply, which is never held back. */
+export const ROW_READS = ['chatId', 'streaming', 'genUi', 'decideTool', 'decideRouting', 'rerunTask', 'retry', 'continueReply', 'regenerate', 'chooseAnswer', 'chooseVersion', 'editAndRerun', 'answerUi'] as const satisfies readonly (keyof ChatApi)[];
+type RowProps = Parameters<typeof AssistantMessage>[0];
+/** A long chat draws only what changed: each word of an answer is one row, not three hundred. The newest reply is always drawn again. */
+export function sameRow(a: Partial<RowProps>, b: Partial<RowProps>): boolean {
+  if (a.last || b.last) return false;
+  const names = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof RowProps>;
+  for (const name of names) if (name !== 'chat' && !Object.is(a[name], b[name])) return false;
+  return ROW_READS.every((name) => a.chat?.[name] === b.chat?.[name]);
+}
+const AssistantRow = memo(AssistantMessage, sameRow);
+const UserRow = memo(UserMessage, sameRow);
 
 /** The docked box grows (a long draft, attachments, the "engine is down" line). The page keeps its real height, so a starter reached with the keyboard scrolls clear of
  *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further. */
@@ -673,7 +701,7 @@ function ChatScreen() {
     setFreshId(id);
     go('chat');
   };
-  const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming);
+  const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming, answersElsewhere(messages, modelChoice.choice, project));
 
   const viewport = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
@@ -682,17 +710,23 @@ function ChatScreen() {
   // While set, no streamed chunk or resize pins the view to the end, and the position alone does not re-arm following.
   const away = useRef(false);
   const lastTop = useRef(0);
+  const lastHeight = useRef(0);
   const pin = () => {
     const el = viewport.current;
     if (!el || !stick.current || away.current) return;
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
+    lastHeight.current = el.clientHeight;
   };
   const leaveEnd = () => { away.current = true; stick.current = false; setAtEnd(false); };
   const onScroll = () => {
     const el = viewport.current;
     if (!el) return;
     const previousTop = lastTop.current;
+    // The page got another height (the memory line above the box comes late when a chat opens) before the event of our own jump to the end came: the end is elsewhere now, and
+    // the browser may have cut the place by a few pixels in between. He hasn't moved: a finger, the wheel or a key would have said so. So it goes on to the end.
+    if (stick.current && !away.current && el.clientHeight !== lastHeight.current && Math.abs(el.scrollTop - previousTop) < END_THRESHOLD) pin();
+    lastHeight.current = el.clientHeight;
     lastTop.current = el.scrollTop;
     const out = reconcileScroll(away.current, previousTop, el);
     away.current = out.away;
@@ -731,6 +765,8 @@ function ChatScreen() {
     if (!el || typeof ResizeObserver === 'undefined') return;
     const watch = new ResizeObserver(() => { pin(); });
     for (const child of Array.from(el.children)) watch.observe(child);
+    // The page itself gets shorter when the box below grows or a phone's keyboard opens (an iPhone sends no window resize then). A new chat has no end to stay at.
+    if (messages.length > 0) watch.observe(el);
     return () => watch.disconnect();
   }, [messages.length === 0, chat.loading]);
   // A rotation or window resize rewraps the text: stay at the end if the reader was there.
@@ -816,9 +852,9 @@ function ChatScreen() {
     </div>
   ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
-  const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
+  const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : accountOfReply(m) ? accountReplyName(accountOfReply(m)!) : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
-  const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
+  const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
@@ -904,14 +940,14 @@ function ChatScreen() {
                   const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
                   return messages.map((m, i) => m.role === 'user' ? (
                     <div key={m.id} className="@container flex min-w-0 flex-col gap-3">
-                      <UserMessage m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
+                      <UserRow m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
                       {i === firstUserIndex && !firstReplyEmptyStop && framing && frame.drafts[chatId] && (
                         <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
                           onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
                       )}
                     </div>
                   ) : (
-                    <AssistantMessage key={m.id} m={m} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
+                    <AssistantRow key={m.id} m={m} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                 })()}
                 <WaitingApproval chat={chat} />
