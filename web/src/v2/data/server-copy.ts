@@ -50,3 +50,6 @@ export function serverHas(chatId: string, user: Pick<Message, 'content'> | undef
   const copy = copies.get(chatId);
   return !!copy?.some((e, i) => i > 0 && e.role === 'assistant' && e.content === reply.content && copy[i - 1].role === 'user' && copy[i - 1].content === user.content);
 }
+
+/** The server has this message. */
+export const serverHasMessage = (chatId: string, user: Pick<Message, 'content'> | undefined): boolean => !!user && !!copies.get(chatId)?.some((e) => e.role === 'user' && e.content === user.content);

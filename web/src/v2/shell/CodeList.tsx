@@ -27,7 +27,7 @@ export const markOf = (name: string): string => { const w = name.trim().split(/\
 
 /** Code's list, in its menu and as the phone's first page: the tasks of all projects, what waits for him first. A row says what it is, which project it is listed under, how it
  *  stands and since when. Working has no time: the server doesn't say when a task began (asked for: hub lanes/ui/code-start-shapes.md, 0b). */
-export function CodeList({ surface, onNavigate }: { surface: Surface | null; onNavigate?: () => void }) {
+export function CodeList({ surface, onNavigate, member = false }: { surface: Surface | null; onNavigate?: () => void; /** The page of somebody who reads only: an empty list says who starts a task. */ member?: boolean }) {
   const t = useT();
   const { tasks, total, unfinishedOnly, loaded, failed, paused } = useCodeTasks();
   const [projectId = '', taskId = ''] = useHashParts();
@@ -66,7 +66,7 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
       {!loaded && <p className="code-list-note">{t('common.loading')}</p>}
       {failed && <p role="alert" className="code-list-note">{t(tasks.length > 0 ? 'projects.code.readFailed' : 'projects.code.listFailed')} <button type="button" onClick={() => void refreshCodeTasks()}>{t('common.tryAgain')}</button></p>}
       {paused && <p role="status" className="code-list-note">{codePaused()}</p>}
-      {loaded && !failed && !paused && tasks.length === 0 && <p className="code-list-note">{t(unfinishedOnly ? 'projects.code.listNoneOpen' : 'projects.code.listEmpty')}</p>}
+      {loaded && !failed && !paused && tasks.length === 0 && <p className="code-list-note">{t(unfinishedOnly ? 'projects.code.listNoneOpen' : member ? 'projects.code.noTasksMember' : 'projects.code.listEmpty')}</p>}
       {tasks.length > 0 && seen.length === 0 && <p role="status" className="code-list-note">{t('projects.code.noMatch')}</p>}
       {elsewhere > 0 && <p role="status" className="code-list-note" data-waits-elsewhere="">{t.plural('projects.code.waitsElsewhere', elsewhere)} <button type="button" onClick={() => pick('')}>{t('projects.code.allProjects')}</button></p>}
       {needGroups(seen).map(({ need, tasks: rows }) => {

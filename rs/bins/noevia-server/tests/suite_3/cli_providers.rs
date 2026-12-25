@@ -1722,6 +1722,114 @@ async fn only_the_account_s_own_browser_session_runs_a_subscription_turn() {
     assert_eq!(status, 200, "{text}");
 }
 
+/// The chat's stored files decide, not what the caller says: a chat that ever used the Diary, also when only its archive
+/// or its mark still shows it, and one that cannot be read, is refused before anything reaches the runner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_used_the_diary_or_cannot_be_read_never_reaches_the_program() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let router = store_router(&w, true);
+    let user = w.data.join("users").join(B);
+    let plain = r#"{"history":[{"role":"user","content":"hi"}]}"#;
+    let call =
+        r#"{"role":"assistant","content":"x","toolCalls":[{"name":"diary_read","args":"{}"}]}"#;
+    let write = |name: &str, text: &str| std::fs::write(user.join(name), text).unwrap();
+    write("history-called.json", &format!(r#"{{"history":[{call}]}}"#));
+    write("history-archived.json", plain);
+    write("history-archived.archive.jsonl", &format!("{call}\n"));
+    write("history-damaged.json", "{\"history\":[");
+    write("history-marked.json", plain);
+    std::fs::create_dir_all(user.join("diary-touched")).unwrap();
+    write(&format!("diary-touched/{}", hex("marked")), "");
+    let body =
+        |chat: &str| serde_json::json!({"userId": B, "prompt": "hi", "chatId": chat}).to_string();
+    for chat in ["called", "archived", "damaged", "marked", "diary-2026"] {
+        let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &body(chat)).await;
+        assert_eq!(status, 409, "{chat}: {text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["code"], "diary_chat", "{chat}");
+        assert_eq!(v["error"], "This chat has used your Diary, so it stays on this server. Nothing was sent. Start a new chat to use that model.");
+    }
+    for bad in ["", "a\u{1}b", &"x".repeat(201)] {
+        let (status, _) = internal_turn(&router, Some(STORE_TOKEN), &body(bad)).await;
+        assert_eq!(status, 400, "{bad:?}");
+    }
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "nothing reached a sidecar"
+    );
+    // A plain chat runs, and so does one that is not stored yet; the program is never told which chat it is.
+    write("history-plain.json", plain);
+    for chat in ["plain", "new-one"] {
+        let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &body(chat)).await;
+        assert_eq!(status, 200, "{chat}: {text}");
+    }
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    assert_eq!(sent.lines().count(), 2);
+    assert!(
+        !sent.contains("plain") && !sent.contains("new-one"),
+        "{sent}"
+    );
+}
+
+/// A chat's turn on a sign-in leaves a receipt for exactly its question and answer, in the account the session belongs
+/// to. A turn with no chat, one that names a chat the account does not have, and the browser's own turn path leave none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_s_turn_on_a_sign_in_leaves_its_receipt_and_no_other_turn_does() {
+    use server_projects::sign_in_receipts::{file_for, Receipts};
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let router = store_router(&w, true);
+    let on = front_with(&w, true, true).await;
+    for user in [A, B] {
+        let dir = w.data.join("users").join(user);
+        // Both accounts have a stored chat of this id; only the member's is in a list.
+        std::fs::write(
+            dir.join("history-c1.json"),
+            r#"{"history":[{"role":"user","content":"hi"}]}"#,
+        )
+        .unwrap();
+        if user == B {
+            std::fs::write(dir.join("free-chats.json"), r#"[{"id":"c1","title":"t"}]"#).unwrap();
+        }
+    }
+    let member = w.data.join("users").join(B);
+    // Stored with this very question, but in no list of the member's.
+    std::fs::copy(
+        member.join("history-c1.json"),
+        member.join("history-not-mine.json"),
+    )
+    .unwrap();
+    let run = |body: Value| {
+        let router = &router;
+        async move {
+            let (status, text) = internal_turn(router, Some(STORE_TOKEN), &body.to_string()).await;
+            assert_eq!(status, 200, "{text}");
+        }
+    };
+    run(serde_json::json!({"userId": B, "prompt": "hi"})).await;
+    run(serde_json::json!({"userId": B, "prompt": "hi", "chatId": "not-mine"})).await;
+    run(serde_json::json!({"userId": B, "prompt": "something else", "chatId": "c1"})).await;
+    let (status, text) = turn_sse(on, MEMBER, r#"{"prompt":"hi"}"#, r#""t":"end""#, 20).await;
+    assert_eq!(status, 200, "{text}");
+    let any = |dir: &Path| {
+        std::fs::read_dir(dir).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("sign-in-receipts")
+        })
+    };
+    assert!(!any(&member), "none of these is a turn of a chat of theirs");
+    run(serde_json::json!({"userId": B, "prompt": "hi", "chatId": "c1"})).await;
+    let kept = std::fs::read_to_string(file_for(&member, "c1")).unwrap();
+    assert!(!kept.contains("echo"), "no text: {kept}");
+    let mut r = Receipts::of(&w.data, B, "c1");
+    assert!(r.take("hi", "echo:hi"));
+    assert!(!r.take("hi", "echo:hi"), "one turn, one receipt");
+    assert!(!any(&w.data.join("users").join(A)));
+}
+
 /// T2 #3997 L3: a model name never starts with `-` (it reaches the CLI's options).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_name_that_starts_with_a_dash_is_refused() {

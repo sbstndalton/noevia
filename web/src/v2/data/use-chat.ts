@@ -16,6 +16,7 @@ import { setGenUiSwitch, uiAnswerable, uiAnswerRefusal, withUiAnswers, type UiAn
 import { useFeature } from './features';
 import type { ChatModelChoice } from '../lib/chat-model-choice';
 import { useOpenApprovals } from './open-approvals';
+import { nextEngine } from '../lib/engine-line';
 import {
   adoptChatStream,
   clearKeptTurn,
@@ -315,8 +316,10 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         if (keptReplyMissing(history, now)) {
           // A turn of this page is asked about by its name, so one a restart ended is not waited for as long as a running one.
           if (!now.elsewhere && (now.ended || !now.turn)) { again(); return; }
-          void chatTurnRunning(chatId, now.turn).then(({ running }) => {
+          void chatTurnRunning(chatId, now.turn).then(({ running, engine }) => {
             if (!alive || !keptTurnOf(chatId)) return;
+            // Coming back to an answer the server goes on with: its current state, at once and with each look. A server that runs it keeps it.
+            setMessages((prev) => (prev.some((m) => m.keptRunning && (engine || m.engine)) ? prev.map((m) => (m.keptRunning ? { ...m, engine: running ? nextEngine(m.engine, engine, true) : undefined } : m)) : prev));
             idleSince = running ? null : idleSince ?? Date.now();
             if (idleSince !== null && Date.now() - idleSince > KEPT_ENDED_WAIT_MS) giveUp(); else again();
           }, () => { if (alive) again(); });
