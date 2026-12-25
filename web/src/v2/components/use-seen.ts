@@ -80,10 +80,9 @@ const changed = (was: Shape, now: Shape): boolean => Math.abs(now.text - was.tex
 /** Every word from the start of the text to its end. */
 function wordsBefore(end: HTMLElement): string {
   if (!end.parentElement) return '';
-  const range = document.createRange();
-  range.setStart(end.parentElement, 0);
-  range.setEndBefore(end);
-  return range.toString();
+  let words = '';
+  for (let n = end.parentElement.firstChild; n && n !== end; n = n.nextSibling) if (n.nodeType !== Node.COMMENT_NODE) words += n.textContent;
+  return words;
 }
 
 type Seen = 'unknown' | 'below' | 'seen';
