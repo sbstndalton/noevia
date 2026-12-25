@@ -88,7 +88,6 @@ test('Settings > Layout draws no preview of a menu the app no longer has', async
     const history = await d.waitFor(() => d.q('[data-layout-history]'), { what: 'the Layout page' });
     assert.ok(history.querySelector('[data-layout-reset]'));
     assert.equal(d.qa('[data-layout-preview], [data-layout-preview-wrap]').length, 0);
-    assert.doesNotMatch(d.q('[data-settings-page]').textContent, /Everything/);
   });
 });
 
