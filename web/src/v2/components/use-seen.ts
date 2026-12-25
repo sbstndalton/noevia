@@ -45,8 +45,7 @@ function isFree(marks: Marks, last: boolean): boolean {
   const { start, end } = marks, r = (last ? end : start!).getBoundingClientRect(), see = band();
   if (r.top < see.top - 1 || r.bottom > see.bottom + 1) return false;
   const b = scrollerOf(end)?.getBoundingClientRect();
-  // Something without a height shows nothing, and the browser itself says that the mark is not in view.
-  if (b && b.height > 0 && (last ? r.top - b.top : b.bottom - r.bottom) < UP[1]) return false;
+  if (b && (last ? r.top - b.top : b.bottom - r.bottom) < UP[1]) return false;
   return !touched(marks, last).some(([x, y]) => overIt(marks, x, y));
 }
 export const endIsFree = (end: HTMLElement, start: HTMLElement | null = null): boolean => isFree({ start, end }, true);
