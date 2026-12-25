@@ -912,6 +912,17 @@ impl Service {
         self.registry.tell();
     }
 
+    /// Whether a message can go into the task's running turn. Not into a planned task's: its turns are the
+    /// plan's steps.
+    pub fn takes_now(&self, dir: &str, task_id: &str) -> bool {
+        self.tenant(dir).is_ok_and(|t| Self::turn_takes(&t, task_id))
+    }
+
+    fn turn_takes(tenant: &Tenant, task_id: &str) -> bool {
+        let planned = tenant.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+        !planned.contains_key(task_id) && tenant.executor.takes_now(task_id)
+    }
+
     fn queue_lock(&self) -> std::sync::MutexGuard<'_, ()> {
         self.queues.lock().unwrap_or_else(PoisonError::into_inner)
     }

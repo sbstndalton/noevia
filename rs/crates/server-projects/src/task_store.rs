@@ -76,7 +76,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// jobs.cjs `TYPES`.
-pub const TYPES: [&str; 25] = [
+pub const TYPES: [&str; 27] = [
     "job.created",
     "job.started",
     "step.started",
@@ -102,6 +102,8 @@ pub const TYPES: [&str; 25] = [
     "review.failed",
     "task.stage",
     "task.revision",
+    "message.added",
+    "message.read",
 ];
 /// The lifecycle authority events (#701): [`Store::append`] refuses both (403) as jobs.cjs refuses
 /// them without the token; only [`Store::append_authority`], with the store's

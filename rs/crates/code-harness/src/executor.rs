@@ -22,7 +22,7 @@
 use crate::meta;
 use crate::review_gate::{self, Gated, Reviewer};
 use crate::session::{Asleep, Ended, Host, Refusal, Session, Task};
-use code_acp::{Cancel, Handlers, Transport};
+use code_acp::{Cancel, Handlers, Steerer, Transport};
 use code_workspace::{Claim, Workspaces};
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
@@ -41,6 +41,9 @@ const BRANCH_NOT_TAKEN: &str =
     "The task\u{2019}s work could not be taken up again, so it can\u{2019}t go on. The question still waits; you can stop the task.";
 const NOT_PUT_ASIDE: &str =
     "The task waited for your answer, but its work so far could not be put aside safely, so it stopped.";
+
+/// How long a message for the running turn waits for the agent's word that it has it.
+const STEER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A refused or failed step: Node's `Error` (`status`, `message`, `publicMessage`, `result`).
 #[derive(Debug, Clone, PartialEq)]
@@ -358,6 +361,54 @@ pub struct Executor {
     deps: Arc<Deps>,
     /// jobs.cjs `controllers`: the runs this process has live.
     live: Mutex<HashMap<String, Arc<Cancel>>>,
+    /// The turns that take a message while they run.
+    steering: Mutex<HashMap<String, Arc<Steering>>>,
+}
+
+/// A running turn that takes messages.
+struct Steering {
+    way: Steerer,
+    given: Arc<Given>,
+}
+
+/// The messages given to one turn, and what the agent read of them.
+struct Given {
+    deps: Arc<Deps>,
+    task_id: String,
+    session: Arc<Session>,
+    /// By number: the text.
+    sent: Mutex<HashMap<String, String>>,
+    read: Mutex<Vec<String>>,
+}
+
+impl Given {
+    fn row(id: &str, text: &str, at: Option<&str>) -> JValue {
+        let mut row = vec![("messageId", s(id)), ("text", s(text))];
+        row.extend(at.map(|at| ("at", s(at))));
+        JValue::obj(row)
+    }
+
+    fn sent(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.sent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The agent says it read this message; one it was never given is nobody's word.
+    fn was_read(&self, id: &str) {
+        let Some(text) = self.sent().get(id).cloned() else {
+            return;
+        };
+        // What it said before comes before it.
+        let _ = self.session.flush_output();
+        let row = Given::row(id, &text, None);
+        // Not on file, so not read as far as anybody will know: it stays, and gets its own turn.
+        let filed = self.deps.jobs.append(&self.task_id, "message.read", row);
+        if filed.is_err() {
+            return;
+        }
+        self.sent().remove(id);
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        read.push(text);
+    }
 }
 
 fn s(text: &str) -> JValue {
@@ -392,9 +443,23 @@ struct Handle {
     network: Mutex<JValue>,
     last_engine_key: Mutex<Option<String>>,
     asleep: Mutex<Option<Asleep>>,
+    /// The messages the agent read while it worked.
+    read: Mutex<Vec<String>>,
 }
 
 impl Handle {
+    /// The request with what was added to it on the way: what a reviewer, and the agent after a sleep,
+    /// must know.
+    fn whole_request(&self, req: &StartRequest) -> StartRequest {
+        let mut req = req.clone();
+        let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        for text in read.iter() {
+            req.prompt.push_str("\n\nAdded while you worked:\n");
+            req.prompt.push_str(text);
+        }
+        req
+    }
+
     /// The branch the task's work is on: the released record's, which may be another than the one that
     /// was claimed.
     fn branch(&self) -> JValue {
@@ -474,7 +539,7 @@ impl Host for TaskHost {
 }
 
 /// The session as the ACP client's handlers.
-struct AgentHandlers(Arc<Session>);
+struct AgentHandlers(Arc<Session>, Arc<Given>);
 
 fn acp_refusal(r: Refusal) -> code_acp::Refusal {
     code_acp::Refusal {
@@ -498,6 +563,12 @@ impl Handlers for AgentHandlers {
         // An update is not worth failing a task over.
         let _ = self.0.session_update(update);
     }
+    fn extension(&self, method: &str, params: &JValue) {
+        // Not read needs no word: a message is only ever gone from the queue once it was.
+        if method == code_acp::STEERED && params.get("state").as_str() == Some("read") {
+            self.1.was_read(params.get("messageId").as_str().unwrap_or(""));
+        }
+    }
 }
 
 impl Executor {
@@ -505,7 +576,44 @@ impl Executor {
         Arc::new(Executor {
             deps: Arc::new(deps),
             live: Mutex::new(HashMap::new()),
+            steering: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn steering(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Steering>>> {
+        self.steering.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the task's turn takes a message now.
+    pub fn takes_now(&self, task_id: &str) -> bool {
+        self.steering().contains_key(task_id)
+    }
+
+    /// Whether the running turn was given this message and has not read it.
+    pub(crate) fn has_unread(&self, task_id: &str, message_id: &str) -> bool {
+        let steering = self.steering().get(task_id).cloned();
+        steering.is_some_and(|x| x.given.sent().contains_key(message_id))
+    }
+
+    /// Gives a message to the running turn: when it will be read (`step`: after the tools that run now,
+    /// `thought`: after this thought). `None`: the turn did not take it.
+    pub(crate) fn steer(&self, task_id: &str, message_id: &str, text: &str) -> Option<String> {
+        let steering = self.steering().get(task_id).cloned()?;
+        let given = &steering.given;
+        given.sent().insert(message_id.to_string(), text.to_string());
+        let Ok(answer) = steering.way.steer(message_id, text, STEER_WAIT) else {
+            given.sent().remove(message_id);
+            return None;
+        };
+        let answer = answer.unwrap_or(JValue::Null);
+        let at = match answer.get("at").as_str() {
+            Some("step") => "step",
+            _ => "thought",
+        };
+        // A task that ended meanwhile takes no more rows; the queue still has the message.
+        let row = Given::row(message_id, text, Some(at));
+        let _ = self.deps.jobs.append(task_id, "message.added", row);
+        Some(at.to_string())
     }
 
     /// Whether this process is running `task_id` (jobs.cjs `controllers.has`).
@@ -615,6 +723,7 @@ impl Executor {
             network: Mutex::new(JValue::Undefined),
             last_engine_key: Mutex::new(None),
             asleep: Mutex::new(None),
+            read: Mutex::new(Vec::new()),
         };
         let wants_network = req
             .capabilities
@@ -1070,6 +1179,7 @@ impl Executor {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let result = self.execute(task_id, handle, req, &req.prompt, guarded, cancel);
             let asleep = handle.asleep.lock().ok().and_then(|mut a| a.take());
+            let req = &handle.whole_request(req);
             if let Some(asleep) = asleep.filter(|_| !cancel.is_cancelled()) {
                 return self
                     .sleeping(handle, req, guarded, asleep)
@@ -1470,9 +1580,16 @@ impl Executor {
             options.model = chosen.clone();
             options.base_path = self.deps.base_path.clone();
             options.base_lang = self.deps.base_lang.clone();
+            let given = Arc::new(Given {
+                deps: self.deps.clone(),
+                task_id: task_id.to_string(),
+                session: session.clone(),
+                sent: Mutex::new(HashMap::new()),
+                read: Mutex::new(Vec::new()),
+            });
             let connected = code_acp::connect(
                 options,
-                Arc::new(AgentHandlers(session.clone())),
+                Arc::new(AgentHandlers(session.clone(), given.clone())),
                 agent_cancel.clone(),
             );
             let agent = match connected {
@@ -1511,7 +1628,16 @@ impl Executor {
                 received_ms,
                 (self.deps.now)() as i64,
             );
+            if let Some(way) = agent.steerer() {
+                let given = given.clone();
+                let steering = Arc::new(Steering { way, given });
+                self.steering().insert(task_id.to_string(), steering);
+            }
             let prompted = agent.prompt(&text);
+            self.steering().remove(task_id);
+            if let (Ok(mut all), Ok(mut read)) = (handle.read.lock(), given.read.lock()) {
+                all.append(&mut read);
+            }
             let _ = session.flush_output();
             let outcome = match prompted {
                 Ok(o) => o,

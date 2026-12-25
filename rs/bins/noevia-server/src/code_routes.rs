@@ -1296,9 +1296,16 @@ async fn queue(
     if !person {
         return refused(&fail(403, "Only a signed-in person can queue a message."));
     }
-    let adds = body.get("queue").as_str() == Some("add");
-    let work =
-        tokio::task::spawn_blocking(move || service.queue(&dir, &project_id, &body)).await;
+    let now = body.get("queue").as_str() == Some("now");
+    let adds = now || body.get("queue").as_str() == Some("add");
+    let work = tokio::task::spawn_blocking(move || {
+        if now {
+            service.queue_now(&dir, &project_id, &body)
+        } else {
+            service.queue(&dir, &project_id, &body)
+        }
+    })
+    .await;
     match work {
         Ok(Ok(v)) if adds => answer(StatusCode::ACCEPTED, &v),
         Ok(Ok(v)) => answer(StatusCode::OK, &v),
@@ -1452,7 +1459,9 @@ pub async fn serve(
                 Ok(b) => b,
                 Err(e) => return refused(&e),
             };
-            if !body.get("queue").is_nullish() {
+            // "Now" gives the running task his words, so it passes the gate like a start.
+            let now = body.get("queue").as_str() == Some("now");
+            if !body.get("queue").is_nullish() && !now {
                 return queue(app, service, dir, project_id, body, person).await;
             }
             // The same gate a message of the queue passes when its turn comes, now: reading the body took
@@ -1464,6 +1473,9 @@ pub async fn serve(
                 }
                 Err(Gate::Refused(e)) => return refused(&e),
             };
+            if now {
+                return queue(app, service, dir, project_id, body, person).await;
+            }
             match start(app, service, dir, user, project_id, record, body, person).await {
                 Some((Ok(v), native)) => {
                     crate::code_facts::mark(answer(StatusCode::ACCEPTED, &v), native)

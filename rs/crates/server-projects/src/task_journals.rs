@@ -96,6 +96,9 @@ pub struct Job {
     pub message_id: Option<String>,
     /// A Code task's question that waits in the journal itself, with no program behind it.
     pub parked: Option<Parked>,
+    /// The messages it took while it worked: `{ messageId, text, at, state, sentAt, after }`. `state` is
+    /// `read`, or `added` while the agent has one and has not read it; one it never read is not here.
+    pub added: Vec<JValue>,
 }
 
 /// A question written down to wait: the `approval.requested` row that carries `parked`
@@ -621,6 +624,7 @@ fn empty_job() -> Job {
         told: JValue::Null,
         message_id: None,
         parked: None,
+        added: Vec::new(),
     }
 }
 
@@ -803,6 +807,10 @@ pub(crate) fn fold_lifecycle(
     task_lifecycle::fold(&events, &from, authoritative).ok()
 }
 
+fn was_read(message: &JValue) -> bool {
+    message.get("state").as_str() == Some("read")
+}
+
 /// `a === b` on plain data: scalars by value (`NaN !== NaN`, `0 === -0`), an object or array is
 /// never `===` to another decoded value (each JSON row decodes to fresh objects).
 fn strict_eq(a: &JValue, b: &JValue) -> bool {
@@ -913,6 +921,10 @@ pub fn derive(rows: &[JValue]) -> Job {
                     row: d.clone(),
                     decision: None,
                 });
+                if own {
+                    // The agent is gone, and what it had not read with it.
+                    job.added.retain(was_read);
+                }
             }
             "approval.decided" => {
                 if let Some(parked) = job.parked.as_mut().filter(|p| p.decision.is_none()) {
@@ -983,6 +995,34 @@ pub fn derive(rows: &[JValue]) -> Job {
                     ]);
                 }
             }
+            // The two rows of a message may come in either order: the agent can be that quick.
+            "message.added" | "message.read" if d.get("messageId").as_str().is_some() => {
+                let id = d.get("messageId");
+                let known = job.added.iter().position(|m| strict_eq(m.get("messageId"), id));
+                let mut items = match known.map(|n| job.added.remove(n)) {
+                    Some(JValue::Obj(items)) => items,
+                    _ => match obj(vec![
+                        ("messageId", id.clone()),
+                        ("text", d.get("text").clone()),
+                        ("at", s("thought")),
+                        ("state", s("added")),
+                        ("sentAt", at.clone()),
+                        ("after", JValue::Null),
+                    ]) {
+                        JValue::Obj(items) => items,
+                        _ => Vec::new(),
+                    },
+                };
+                if kind == "message.read" {
+                    let text = job.assistant_output.get("text").as_str().unwrap_or("");
+                    wtf16::set(&mut items, "state", s("read"));
+                    wtf16::set(&mut items, "after", JValue::Num(js_json::js_len(text) as f64));
+                } else if d.get("at").as_str() == Some("step") {
+                    wtf16::set(&mut items, "at", s("step"));
+                }
+                let place = known.unwrap_or(job.added.len());
+                job.added.insert(place, JValue::Obj(items));
+            }
             "checkpoint.created" => job.checkpoint = d.clone(),
             "review.requested" | "review.completed" | "review.failed" => {
                 job.review = Some(bound_review(kind, d));
@@ -1035,6 +1075,9 @@ pub fn derive(rows: &[JValue]) -> Job {
             }
             _ => {}
         }
+    }
+    if terminal(&job.status) {
+        job.added.retain(was_read);
     }
     if authoritative {
         job.authoritative = Some(Authority {

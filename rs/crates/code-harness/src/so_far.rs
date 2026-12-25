@@ -106,6 +106,15 @@ fn turn(number: usize, job: &Job, files: Option<&[String]>) -> String {
         " (only the beginning is kept):\n"
     });
     out.push_str(&text);
+    for added in &job.added {
+        let (text, whole) = quoted(added.get("text").as_str().unwrap_or(""), MAX_SAID, false);
+        out.push_str(if whole {
+            "While you worked on it, the person added:\n"
+        } else {
+            "While you worked on it, the person added (only the beginning is kept):\n"
+        });
+        out.push_str(&text);
+    }
     let answer = job
         .assistant_output
         .get("text")
