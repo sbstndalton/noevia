@@ -2257,7 +2257,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-colour: 2.2; }
 :root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; --see-float: 72%; }
 :root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; --see-float: 76%; }
-:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; --see-float: 60%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; --see-float: 62%; }
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
 .slim-menu { --see: var(--menu-slim); }
@@ -2278,6 +2278,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     & .composer.composer.composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
     & .nv-float { background-color: color-mix(in oklab, var(--see) var(--see-float), transparent); }
+    /* The shade over the page behind a window lets more of it through as well: under the full one there would be nothing left to see. */
+    & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
     /* What stays at the top of one while the rest scrolls beneath it. */
     & .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"]) { background-color: color-mix(in oklab, var(--see) 88%, transparent); -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
     & .nv-float:has([data-approval="open"], [data-action-end]) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }

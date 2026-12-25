@@ -24,7 +24,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
     const [p, q] = [await px(x), await px(y)]; if (p.length !== q.length) return 100; let n = 0; for (let k = 0; k < p.length; k += 4) if (Math.abs(p[k] - q[k]) + Math.abs(p[k + 1] - q[k + 1]) + Math.abs(p[k + 2] - q[k + 2]) > 9) n++; return Math.round(n / (p.length / 4) * 1000) / 10;
   }, [a.toString('base64'), b.toString('base64'), from, to]);
   /** The share of pixels, in percent, that are pure black in a band. */
-  const share = (a, f, t) => ruler.evaluate(async ([x, y, z]) => { const i = new Image(); i.src = `data:image/png;base64,${x}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); const p = g.getImageData(0, Math.floor(i.height * y), i.width, Math.floor(i.height * (z - y))).data; let n = 0; for (let k = 0; k < p.length; k += 4) if (p[k] + p[k + 1] + p[k + 2] <= 3) n++; return Math.round(n / (p.length / 4) * 1000) / 10; }, [a.toString('base64'), f, t]);
+  const share = (a, f, t, wide = 1) => ruler.evaluate(async ([x, y, z, w]) => { const i = new Image(); i.src = `data:image/png;base64,${x}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); const p = g.getImageData(0, Math.floor(i.height * y), Math.floor(i.width * w), Math.floor(i.height * (z - y))).data; let n = 0; for (let k = 0; k < p.length; k += 4) if (p[k] + p[k + 1] + p[k + 2] <= 3) n++; return Math.round(n / (p.length / 4) * 1000) / 10; }, [a.toString('base64'), f, t, wide]);
   const context = async (browser, phone, mode, store = {}) => {
     const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, colorScheme: mode, reducedMotion: 'reduce', ...(phone ? { ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: true }), hasTouch: true } : {}) });
     await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
@@ -70,7 +70,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           if (mode === 'dark' && !set) { const b = got[`black ${page}`]; check(black(b.page) && black(b.top.bg) && black(b.bar.bg), `${at} ${page}: True black, page and bars (${b.page}, ${b.top.bg}, ${b.bar.bg})`); const d = await differs(pic[`black ${page}`], pic[`off ${page}`]); check(d > 50, `${at} ${page}: True black off is another picture (${d}%)`); }
         }
         if (mode === 'dark') check(black(got['black menu']) && !black(got['off menu']), `${at}: the menu is black, and the theme's own without (${got['black menu']}, ${got['off menu']})`);
-        if (mode === 'dark') for (const k of ['black-little', 'black-more']) check((await share(pic[`${k} menu`], 0.86, 1)) > 60 && (await share(pic[`${k} rest`], 0.935, 1)) > 80, `${at}: ${k}, black stays black where nothing is behind`);
+        if (mode === 'dark') for (const k of ['black-little', 'black-more']) { const [inMenu, inBar] = [await share(pic[`${k} menu`], 0.86, 1, 0.65), await share(pic[`${k} rest`], 0.935, 1)]; check(inMenu > 90 && inBar > 80, `${at}: ${k}, black stays black where nothing is behind (menu ${inMenu}%, bar ${inBar}%)`); }
         const [a, b] = [await differs(pic['off menu'], pic['little menu']), await differs(pic['off menu'], pic['more menu'])]; check(a >= 2 && b >= a, `${at}: the menu shows the choice (${a}%, ${b}%)`);
         if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
       }
@@ -97,7 +97,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           const ctx = await context(browser, false, mode, { appearance: { preset: theme, trueBlack, glass } }); const p = await ctx.newPage();
           for (const [name, sel, open] of FLOATS) {
             try {
-              await stand(p, '#/chat/qa-c1'); if (open) await open(p); const el = p.locator(sel).last(); await el.waitFor({ state: 'visible', timeout: 8000 }); await p.waitForTimeout(500); const box = await el.boundingBox();
+              await p.goto('about:blank'); await stand(p, '#/chat/qa-c1'); // nothing left open from before if (open) await open(p); const el = p.locator(sel).last(); await el.waitFor({ state: 'visible', timeout: 8000 }); await p.waitForTimeout(500); const box = await el.boundingBox();
               seen[`${name} ${glass}`] = { box, pic: await p.screenshot({ clip: box }), whole: SHOTS && open ? await p.screenshot() : null, css: await el.evaluate((e) => { const c = getComputedStyle(e); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none' }; }) };
             } catch (e) { check(false, `${at} ${name} ${glass}: ${e.message.split('\n')[0]}`); }
           }

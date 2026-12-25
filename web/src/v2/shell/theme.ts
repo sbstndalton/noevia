@@ -62,8 +62,9 @@ export type Transparency = (typeof TRANSPARENCIES)[number];
 
 export type CustomColors = { bg: string; surface: string; text: string; accent: string;
   /** The ones the person picked; the rest are the theme's and follow it (followTheme). Without it (saved before Dec 24, 2026) all four count as picked. */
-  own?: readonly ('bg' | 'surface' | 'text' | 'accent')[] };
+  own?: readonly ColorKey[] };
 export const CUSTOM_KEYS = ['bg', 'surface', 'text', 'accent'] as const;
+export type ColorKey = (typeof CUSTOM_KEYS)[number];
 
 export type Appearance = {
   preset: PresetId;
@@ -338,7 +339,7 @@ export function inkTone(c: CustomColors): string {
 export function readScreenColors(): CustomColors | null {
   const cs = getComputedStyle(document.documentElement);
   const out = CUSTOM_KEYS.map((k) => [k, normalizeColor(cs.getPropertyValue(`--${k}`).trim(), (name) => cs.getPropertyValue(name))] as const);
-  return out.every(([, hex]) => hex) ? (Object.fromEntries(out) as CustomColors) : null;
+  return out.every(([, hex]) => hex) ? (Object.fromEntries(out) as unknown as CustomColors) : null;
 }
 
 /** The preset's palette as it resolves now, read from tokens.css through a probe element. */
@@ -366,7 +367,7 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
     return [k, hex];
   }));
   probe.remove();
-  return CUSTOM_KEYS.every((k) => out[k]) ? (out as CustomColors) : null;
+  return CUSTOM_KEYS.every((k) => out[k]) ? (out as unknown as CustomColors) : null;
 }
 
 /**
@@ -443,7 +444,7 @@ export function followTheme(custom: CustomColors | null, preset: PresetId, mode:
 export function moddedColors(mod: ThemeModTokens, base: CustomColors | null): CustomColors | null {
   if (!mod.bg && !mod.surface && !mod.text) return null;
   const out = CUSTOM_KEYS.map((k) => [k, mod[k] ?? base?.[k]] as const);
-  return out.every(([, v]) => v) ? (Object.fromEntries(out) as CustomColors) : null;
+  return out.every(([, v]) => v) ? (Object.fromEntries(out) as unknown as CustomColors) : null;
 }
 
 /** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion and true black are settings of their own.

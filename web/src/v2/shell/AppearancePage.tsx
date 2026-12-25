@@ -15,7 +15,7 @@ import { SafeColors } from './SafeColors';
 import { ThemePicker } from './ThemePicker';
 import {
   contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, studioOnScreen, TRANSPARENCIES,
-  type Appearance, type CustomColors, type FontSet, type ThemeChoice, type useTheme,
+  type Appearance, type ColorKey, type CustomColors, type FontSet, type ThemeChoice, type useTheme,
 } from './theme';
 import './appearance.css';
 
@@ -111,7 +111,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   // A change of one's own can set fonts and corners as well: then the row names it, as Colors does.
   const setBy = (keys: readonly (keyof ThemeModTokens)[]) => { const m = modsState.mods.filter((x) => x.enabled && keys.some((k) => x.theme[k] !== undefined)); return m.length ? formatList(m.map((x) => `“${x.name}”`), t.locale) : null; };
 
-  const editColor = (key: keyof CustomColors, hex: string) => {
+  const editColor = (key: ColorKey, hex: string) => {
     // Only this colour becomes the person's own; the others stay the theme's (followTheme), and not the black that True black puts on screen.
     const base = custom ?? readPresetColors(appearance.preset, mode);
     if (!base) return;

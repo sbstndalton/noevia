@@ -20,7 +20,7 @@ const FLOAT = {
   little: { dark: num(/:root \{ --menu:[^}]*--see-float: (\d+)%/), light: num(/:root\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
   more: { dark: num(/"more"\]\[data-theme="dark"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/), light: num(/"more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
 };
-const BOX = { little: num(/--see-box: (\d+)%; --see-blur: 22px/), more: num(/--see-box: (\d+)%; --see-blur: 16px/) };
+const BOX = { little: num(/--see-box: (\d+)%; --see-float: \d+%; --see-blur: 22px/), more: num(/--see-box: (\d+)%; --see-blur: 16px/) };
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 const WORDS = { little: decls(css.match(/& :is\(\.top, [^{]*\{([^}]*)\}/)[1]), more: decls(css.match(/:root\[data-transparency="more"\]:is\([^{]*:is\(\.top, [^{]*\{([^}]*)\}/)[1]) };
 
