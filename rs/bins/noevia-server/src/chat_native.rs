@@ -5174,6 +5174,40 @@ mod tests {
         (url, paths, bodies)
     }
 
+    /// noevia#4713: the page is told how long the turn took, and the saved reply holds the same time and name.
+    #[tokio::test]
+    async fn a_usage_event_says_the_time_that_is_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths) = core_bridge().await;
+        let (host, mut rx) = tool_host(d.path(), &core, None, false);
+        let began = crate::identity::now_ms() - 7_000;
+        host.saving.lock().unwrap().record = TurnRecord::since(began, crate::identity::now_ms);
+        for e in [
+            r#"{"type":"meta","model":"qa-model","route":"fast"}"#,
+            r#"{"type":"delta","text":"Done."}"#,
+            r#"{"type":"usage","completionTokens":3,"drafted":10,"accepted":9}"#,
+        ] {
+            host.emit(&wtf16::parse(e).unwrap());
+        }
+        let mut told = None;
+        while let Ok(line) = rx.try_recv() {
+            let line = format!("{line:?}");
+            if let Some(rest) = line.split("elapsedMs").nth(1) {
+                let digits: String = rest
+                    .chars()
+                    .skip_while(|c| !c.is_ascii_digit())
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                told = digits.parse::<f64>().ok();
+            }
+        }
+        let entry = host.saving.lock().unwrap().record.assistant_entry().unwrap();
+        assert!(told.is_some_and(|ms| (7_000.0..60_000.0).contains(&ms)), "{told:?}");
+        assert_eq!(entry.get("stats").get("elapsedMs").as_num(), told);
+        assert_eq!(entry.get("stats").get("mtpRate").as_num(), Some(0.9));
+        assert_eq!(entry.get("model").as_str(), Some("Auto (fast) · qa-model"));
+    }
+
     const TOOL_USER: &str = "00000000-0000-4000-8000-0000000009a7";
 
     /// noevia-rs#937: a front host for `TOOL_USER` (an active account with one QA project file) whose core bridge
