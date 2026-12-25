@@ -140,7 +140,7 @@ const landed = (t) => `down=${t.down} click=${t.click} onTarget=${t.onTarget}`;
         if (state.endsWith('long draft')) await p.locator('textarea').fill(Array.from({ length: 14 }, (_, i) => `Line ${i + 1} of a long first message`).join('\n'));
         if (state.startsWith('engine down')) await p.waitForFunction(() => document.querySelector('.home-box').children.length > 1, null, { timeout: 15000 });
         await p.waitForTimeout(350);
-        const gap = await p.evaluate(() => Math.round(document.querySelector('[data-home-docked]').getBoundingClientRect().bottom - document.querySelector('.composer').getBoundingClientRect().bottom));
+        const gap = await p.evaluate(() => Math.round(Math.min(document.querySelector('[data-home-docked]').getBoundingClientRect().bottom, document.querySelector('.tabbar')?.getBoundingClientRect().top ?? Infinity) - document.querySelector('.composer').getBoundingClientRect().bottom));
         check(gap >= 0 && gap <= 12, `${w}x${h} ${state}: the box sits at the bottom (${gap} px under it)`);
         if (state.endsWith('long draft')) {
           const send = await p.evaluate(() => { const b = document.querySelector('[data-control="send"]').getBoundingClientRect(); return { bottom: Math.round(b.bottom), hit: !!document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest('[data-control="send"]') }; });
@@ -149,7 +149,7 @@ const landed = (t) => `down=${t.down} click=${t.click} onTarget=${t.onTarget}`;
         const n = await p.locator('.suggest button').count(); const seen = [];
         for (let i = 0; i < n; i++) {
           await p.locator('.suggest button').nth(i).focus(); await p.waitForTimeout(120);
-          seen.push(await p.evaluate(() => { const b = document.activeElement.getBoundingClientRect(); const top = document.querySelector('[data-home-docked]').getBoundingClientRect().top; const box = document.querySelector('.home-box').getBoundingClientRect().top; return { in: Math.round(Math.min(b.bottom, box) - Math.max(b.top, top)), could: Math.round(Math.min(b.height, box - top)) }; }));
+          seen.push(await p.evaluate(() => { const b = document.activeElement.getBoundingClientRect(); const top = Math.max(document.querySelector('[data-home-docked]').getBoundingClientRect().top, document.querySelector('.top')?.getBoundingClientRect().bottom ?? 0); const box = document.querySelector('.home-box').getBoundingClientRect().top; return { in: Math.round(Math.min(b.bottom, box) - Math.max(b.top, top)), could: Math.round(Math.min(b.height, box - top)) }; }));
         }
         check(n >= 3 && seen.every((x) => x.in >= x.could - 1), `${w}x${h} ${state}: a focused starter is in view (${seen.map((x) => `${x.in}/${x.could}`).join(', ')} px)`);
         await ctx.close();

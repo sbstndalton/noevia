@@ -883,6 +883,7 @@ export function AgentsSurface() {
     <SurfaceLayout
       title={activeChannel ? `#${activeChannel.name}` : t('agents.title')}
       bare={live}
+      runs={live}
       inspectorTitle={live ? t('agents.tasksPanel.title') : undefined}
       inspector={tasksPanel}
     >

@@ -136,7 +136,7 @@ const noSideways = (p) => p.evaluate(() => document.documentElement.scrollWidth 
 async function runOn(p, opts) {
   const tag = `${opts.colorScheme}-${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
-  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const tap = async (loc) => { await loc.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); return phone ? loc.tap() : loc.click(); }; // out from under the message box first, as a person does
   const approvalCalls = [];
   p.on('request', (r) => { if (r.url().includes('/api/tool-approvals/') && r.method() === 'POST') approvalCalls.push(r.url()); });
   p.on('pageerror', (e) => fail(`${tag}: page error: ${e.message}`));
@@ -384,7 +384,7 @@ async function runOn(p, opts) {
 async function runOff(p, opts) {
   const tag = `${opts.colorScheme}-${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
-  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const tap = async (loc) => { await loc.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); return phone ? loc.tap() : loc.click(); }; // out from under the message box first, as a person does
   await p.goto(`${BASE}/ui-v2.html`);
   await signIn(p, 'qa-v2');
   await setTheme(p, opts.colorScheme);
