@@ -27,6 +27,7 @@ class Dav:
         self.next = 0
         self.seen: list[tuple[str, str]] = []
         self.processing: set[str] = set()
+        self.too_early: dict[str, int] = {}  # GETs of a key still to be answered 425
         self.put_answers: list[int] = []
         self.on_put_answer = None
 
@@ -69,6 +70,9 @@ class Dav:
             self.dirs.add(key)
             return httpx.Response(201)
         if request.method == "HEAD" and key in self.processing:
+            return httpx.Response(425)
+        if request.method == "GET" and self.too_early.get(key, 0) > 0:
+            self.too_early[key] -= 1
             return httpx.Response(425)
         if request.method in ("GET", "HEAD"):
             if key in self.files:
@@ -214,3 +218,52 @@ def test_a_listing_with_a_file_still_processing_lists_it():
     dav.processing.add("qa/b.md")
     listing = sorted((e["name"], e["etag"]) for e in b.list_dir("qa"))
     assert listing == [("a.md", '"qa0001"'), ("b.md", '"qa0002"')]
+
+
+# ---- noevia#2775: a GET of a file the server is still processing answers 425
+
+
+def month_of_three(monkeypatch, tmp_path, early: dict):
+    """A made-up month of three daily files in a space; `early`: how many GETs of a day answer 425."""
+    from agent import webdav
+    from agent.config import Config
+    from agent.corpus_store import CorpusStore
+    from agent.journal import Journal
+
+    slept: list[float] = []
+    monkeypatch.setattr(webdav.time, "sleep", slept.append)
+    dav = Dav(SPACE_HOME, spaces=True)
+    dav.dirs |= {"Entries", "Entries/2026", "Entries/2026/September"}
+    for day in (1, 2, 3):
+        key = f"Entries/2026/September/September {day}, 2026.md"
+        dav.next += 1
+        dav.files[key] = (f"## September {day}, 2026\n\nSynthetic day {day}.\n".encode(), dav.next)
+        dav.too_early[key] = early.get(day, 0)
+    cfg = Config({"corpus": {"root": "", "entry_layout": "daily", "entries_prefix": "Entries", "index_enabled": False}})
+    store = CorpusStore(cfg, backend(dav, SPACE_HOME), Journal(tmp_path / "journal.db"))
+    return store, dav, slept
+
+
+def test_a_file_still_processing_is_asked_for_again_and_no_day_is_missed(monkeypatch, tmp_path):
+    store, _dav, slept = month_of_three(monkeypatch, tmp_path, {2: 2})
+    text, waiting = store.read_month_days(2026, 9)
+    assert [f"Synthetic day {d}." in text for d in (1, 2, 3)] == [True, True, True]
+    assert waiting == 0
+    assert slept == [0.3, 0.7]
+
+
+def test_a_file_that_stays_in_processing_is_counted_and_the_other_days_are_kept(monkeypatch, tmp_path):
+    store, dav, slept = month_of_three(monkeypatch, tmp_path, {2: 99})
+    text, waiting = store.read_month_days(2026, 9)
+    assert [f"Synthetic day {d}." in text for d in (1, 2, 3)] == [True, False, True]
+    assert waiting == 1
+    assert slept == [0.3, 0.7, 1.0], "asked four times, never without end"
+    assert sum(m == "GET" and "2%2C%202026" in p.replace(",", "%2C") for m, p in dav.seen) == 4
+
+
+def test_a_queued_note_waits_out_a_425_and_is_never_set_aside():
+    from agent.corpus_store import is_transient_failure
+    request = httpx.Request("GET", "https://qa-cloud.invalid/x")
+    for status, transient in ((425, True), (429, True), (503, True), (403, False), (404, False)):
+        exc = httpx.HTTPStatusError("synthetic", request=request, response=httpx.Response(status, request=request))
+        assert is_transient_failure(exc) is transient, status

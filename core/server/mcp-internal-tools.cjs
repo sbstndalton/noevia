@@ -17,6 +17,8 @@
 const MAX_TEXT_BYTES = 256 * 1024;
 const { uploadPathFor, planEdit, targetDigest } = require('./project-edit-target.cjs');
 const { clipSafe, pairSafeEnd } = require('./read-cut.cjs');
+// The same sentence as the front's (mcp_internal_server.rs STILL_PROCESSING).
+const STILL_PROCESSING = '(The storage is still processing some files of this month, so days may be missing here. Say so, and read the month again in a minute.)';
 
 function requireProject(ports, ctx) {
   const project = ports.getProject(ctx.projectId);
@@ -303,6 +305,8 @@ function createInternalTools(ports) {
         const month = String(args.month || '').trim();
         if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('month must look like 2026-09');
         const out = await ports.diary(`/day?month=${encodeURIComponent(month)}`);
+        // noevia#2775: files the storage is still processing are missing in the text; without this line the month reads as whole.
+        if (Number(out.stillProcessing) > 0) return clip(`${STILL_PROCESSING}\n\n${out.log || ''}`.trim());
         return clip(out.log || `(no entries in ${month})`);
       },
     },

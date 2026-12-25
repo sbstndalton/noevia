@@ -35,6 +35,7 @@ export const EN_GB_DIARY = {
   "diary.month": "Month",
   "diary.readingMonth": "Reading that month…",
   "diary.emptyMonth": "Nothing written in this month.",
+  "diary.monthWaiting": "The storage is still processing files from this month. Days may be missing here. Look again in a moment.",
   "diary.search.label": "Search this month",
   "diary.search.count": "Days shown: {shown} of {total}",
   "diary.search.none": "No day this month has all of those words.",

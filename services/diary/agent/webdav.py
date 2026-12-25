@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Dict, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
-from .storage_backoff import StorageReply, gate_for
+import httpx
+
+from .storage_backoff import StorageReply, gate_for, still_processing
 from .util import ensure_not_redirect, make_client
 
 log = logging.getLogger(__name__)
@@ -85,8 +88,22 @@ class WebDAVCorpusBackend:
         """Fetch file bytes + ETag. Returns (None, None) if the file does not exist."""
         return self.get_bounded(remote_path, self.DEFAULT_READ_LIMIT)
 
+    # A space server answers 425 to a GET while it still processes an uploaded file. The read asks again after
+    # these pauses (seconds) and then gives the 425 to the caller (noevia#2775).
+    TOO_EARLY_PAUSES = (0.3, 0.7, 1.0)
+
     def get_bounded(self, remote_path: str, limit: int):
-        """Stream bytes with a strict decoded-size budget."""
+        """Stream bytes with a strict decoded-size budget; asks again while the file is being processed."""
+        for pause in self.TOO_EARLY_PAUSES:
+            try:
+                return self._read_once(remote_path, limit)
+            except httpx.HTTPStatusError as exc:
+                if not still_processing(exc):
+                    raise
+            time.sleep(pause)
+        return self._read_once(remote_path, limit)
+
+    def _read_once(self, remote_path: str, limit: int):
         with self._client.stream('GET', self._url(remote_path), headers={'Accept': '*/*'}) as resp:
             if resp.status_code == 404:
                 return None, None
@@ -154,8 +171,6 @@ class WebDAVCorpusBackend:
                 return True, clean_etag(resp.headers.get("ETag")), resp.status_code
             if resp.status_code in (412, 409) or (if_match is None and resp.status_code == 405):
                 # Precondition failed or conflict: caller may re-GET and retry; we back off lightly.
-                import time
-
                 time.sleep(0.2 * (attempt + 1))
                 continue
             resp.raise_for_status()  # unexpected error — surface it

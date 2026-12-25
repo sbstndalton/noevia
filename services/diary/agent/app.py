@@ -1444,10 +1444,13 @@ def api_day(request: Request, month: Optional[str] = None, tz: Optional[str] = N
         year, mon = int(m.group(1)), int(m.group(2))
         if not 1 <= mon <= 12:
             return JSONResponse({"error": "month out of range"}, status_code=400)
+        text, waiting = st.store.read_month_days(year, mon, include_xids=True)
         return JSONResponse({
             "month": month,
-            "log": st.store.read_month_text(year, mon, include_xids=True),
+            "log": text,
             "standing": "",
+            # How many files of the month storage is still processing: their days are missing here (noevia#2775).
+            **({"stillProcessing": waiting} if waiting else {}),
         })
     zone = _resolve_today_zone(tz)
     day = datetime.now(zone).date() if zone is not None else datetime.now().date()

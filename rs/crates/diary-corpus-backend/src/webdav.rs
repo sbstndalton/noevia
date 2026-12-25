@@ -15,6 +15,9 @@ use serde_json::Value;
 pub const DEFAULT_READ_LIMIT: usize = 64 * 1024 * 1024;
 const PROPFIND: &str = "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:getetag/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>";
 const DAV: &str = "DAV:";
+/// A space server answers 425 to a GET while it still processes an uploaded file. The read asks again after these
+/// pauses (seconds) and then gives the 425 to the caller (noevia#2775; `TOO_EARLY_PAUSES` in webdav.py).
+const TOO_EARLY_PAUSES: [f64; 3] = [0.3, 0.7, 1.0];
 
 /// The connection settings `WebDAVCorpusBackend(base_url, username, password)` takes.
 #[derive(Clone, Default)]
@@ -328,7 +331,14 @@ impl<T: Transport> WebDavBackend<T> {
     }
 
     fn read(&self, remote: &str, limit: usize) -> Result<FileRead, Error> {
-        let response = self.request("GET", remote, &[("Accept", "*/*")], b"", Some(limit))?;
+        let mut pauses = TOO_EARLY_PAUSES.iter();
+        let response = loop {
+            let response = self.request("GET", remote, &[("Accept", "*/*")], b"", Some(limit))?;
+            match pauses.next() {
+                Some(pause) if response.status == 425 => (self.sleep)(*pause),
+                _ => break response,
+            }
+        };
         if response.status == 404 {
             return Ok(None);
         }

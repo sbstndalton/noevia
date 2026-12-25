@@ -238,6 +238,11 @@ def is_storage_error(exc: BaseException) -> bool:
     return bool(getattr(exc, STORAGE_TAG, False))
 
 
+def still_processing(exc: Optional[BaseException]) -> bool:
+    """Whether storage said that it is still processing the file (425 after an upload): it can be read shortly."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response is not None and exc.response.status_code == 425
+
+
 def classify(exc: BaseException):
     """("login", None) | ("throttle", seconds) | ("upstream", None) for a storage failure, else None.
 

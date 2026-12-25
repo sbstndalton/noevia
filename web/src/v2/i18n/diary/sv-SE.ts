@@ -36,6 +36,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.month": "Månad",
   "diary.readingMonth": "Läser den månaden …",
   "diary.emptyMonth": "Inget är skrivet den här månaden.",
+  "diary.monthWaiting": "Lagringen bearbetar fortfarande filer från den här månaden. Dagar kan saknas här. Titta igen om en stund.",
   "diary.search.label": "Sök i den här månaden",
   "diary.search.count": "Visade dagar: {shown} av {total}",
   "diary.search.none": "Ingen dag den här månaden innehåller alla de orden.",

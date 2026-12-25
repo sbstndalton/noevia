@@ -1100,13 +1100,15 @@ impl Diary {
             JValue::Undefined | JValue::Null => body.get("today_log"),
             other => other,
         };
-        json_reply(
-            200,
-            &JValue::obj([
-                ("todayLog", truthy_or(log, &empty).clone()),
-                ("standing", truthy_or(body.get("standing"), &empty).clone()),
-            ]),
-        )
+        let mut out = vec![
+            ("todayLog", truthy_or(log, &empty).clone()),
+            ("standing", truthy_or(body.get("standing"), &empty).clone()),
+        ];
+        // noevia#2775: how many files of the month storage is still processing; their days are missing in the text.
+        if let JValue::Num(n) = body.get("stillProcessing") {
+            out.push(("stillProcessing", JValue::Num(*n)));
+        }
+        json_reply(200, &JValue::obj(out))
     }
 
     /// `GET /api/diary/on-this-day`: this person's entries dated today's month and day in earlier years, newest year first,

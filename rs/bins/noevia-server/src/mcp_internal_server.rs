@@ -367,6 +367,10 @@ pub fn diary_months_text(months: &JValue) -> String {
     )
 }
 
+/// noevia#2775: said above a month in which the storage was still processing files (425, also after asking again).
+/// Their days are missing in the text, which without this reads as the whole month. Core says the same.
+const STILL_PROCESSING: &str = "(The storage is still processing some files of this month, so days may be missing here. Say so, and read the month again in a minute.)";
+
 /// An empty `month` (noevia-rs#978). A follow-up like "And the time before that?" reaches the model without the
 /// earlier Diary reads (#1700), so it read the current month, got "(no entries in <month>)" and told the user it
 /// had to load another month. Here the months that do have entries follow core's wording; with none to name, the
@@ -791,6 +795,15 @@ impl<P: Ports> Server<P> {
                     JValue::Undefined | JValue::Null | JValue::Bool(false) => "",
                     _ => return None,
                 };
+                let waiting =
+                    matches!(body.get("stillProcessing"), JValue::Num(n) if *n > 0.0);
+                if waiting {
+                    let text = match log.trim() {
+                        "" => String::new(),
+                        log => diary_month_text(&month, log),
+                    };
+                    return Some(format!("{STILL_PROCESSING}\n\n{text}").trim_end().to_owned());
+                }
                 if log.trim().is_empty() {
                     // The month list is only a hint: unreadable, the wording stays core's.
                     let months = self.ports.diary_read(&uid, "/api/months").await;

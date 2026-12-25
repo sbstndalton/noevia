@@ -1110,6 +1110,15 @@ async fn today_takes_js_truthiness_of_the_sidecars_fields() {
             r#"{"log":"","today_log":"T"}"#,
             r#"{"todayLog":"","standing":""}"#,
         ),
+        // noevia#2775: how many files the storage is still processing goes on to the page; anything else does not.
+        (
+            r#"{"log":"T","standing":"","stillProcessing":2}"#,
+            r#"{"todayLog":"T","standing":"","stillProcessing":2}"#,
+        ),
+        (
+            r#"{"log":"T","standing":"","stillProcessing":"x"}"#,
+            r#"{"todayLog":"T","standing":""}"#,
+        ),
         (
             r#"{"log":0,"standing":null}"#,
             r#"{"todayLog":"","standing":""}"#,
