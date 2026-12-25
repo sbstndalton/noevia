@@ -836,6 +836,40 @@ function streamReply(res, text, opts = {}) {
   for (const [at, ev] of steps) setTimeout(() => send(ev), at);
   setTimeout(() => { if (!res.destroyed) streamReplyNow(res, text, { ...opts, headersSent: true }); }, hold);
 }
+function streamSteps(res, which) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  const events = [{ type: 'meta', model: 'Synthetic-27B' }];
+  let calls = 0;
+  const wait = (ms) => events.push(ms);
+  const think = (text) => events.push({ type: 'reasoning', text });
+  const tool = (name, args, ms, result = 'Synthetic result.') => { const index = calls++; events.push({ type: 'tool', index, name, args: JSON.stringify(args) }, ms, { type: 'tool_result', index, name, text: result }); };
+  if (which === 'diary') {
+    tool('project_search', { query: 'harbour October' }, 900);
+    tool('diary_read_month', { month: '2026-10' }, 1200, 'Found 3 at the harbour.');
+    think('The harbour was in October. '); wait(300);
+    events.push({ type: 'delta', text: 'That was on the ninth.' });
+  } else if (which === 'many') {
+    for (let i = 1; i <= 21; i += 1) tool(i % 2 ? 'tavily_search' : 'project_read_file', i % 2 ? { query: `sauna, opening hours ${i}` } : { path: `Trips/prices-${i}.md` }, 60);
+    tool('project_create_file', { path: 'Trips/a second list.md' }, 1500);
+    events.push({ type: 'delta', text: 'Both days are planned.' });
+  } else {
+    think('Okay, the user wants a weekend plan. '); wait(900); think('Two days at the lake, and no car. '); wait(1100);
+    tool('tavily_search', { query: 'trains to the lake' }, 1100);
+    tool('project_read_file', { path: 'Trips/2026/timetable, winter hours.md' }, 1100);
+    tool('execute_command', { command: 'python3 /srv/app/private/route.py' }, 1300);
+    think('\n\nIs there still time for the sauna before the train back on Sunday afternoon? '); wait(900);
+    tool('project_create_file', { path: 'Trips/a list for both days.md' }, 900);
+    events.push({ type: 'delta', text: 'Take the 8:12 on Saturday, it goes straight there. Once around the lake before lunch, sauna at three. Sunday is for sleeping in, back at 4:40.' });
+  }
+  events.push({ type: 'usage', promptTokens: 10, completionTokens: 20, totalTokens: 30, tokensPerSecond: 40 }, { type: 'done', model: 'Synthetic-27B' });
+  (async () => {
+    for (const e of events) {
+      if (res.destroyed) return;
+      if (typeof e === 'number') await new Promise((r) => setTimeout(r, e)); else res.write(`data: ${JSON.stringify(e)}\n\n`);
+    }
+    res.end();
+  })();
+}
 function streamReplyNow(res, text, opts = {}) {
   const kept = opts.detach?.kept === true;
   if (!opts.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(kept ? { 'x-noevia-detached': '1' } : {}) });
@@ -873,8 +907,8 @@ function streamReplyNow(res, text, opts = {}) {
     if (pub) {
       send({ type: 'tool', index: 1, name: 'wikipedia_search', args: '{"q":"Node.js"}' });
       send({ type: 'tool_result', index: 1, name: 'wikipedia_search', public: true, text: 'Node.js is a JavaScript runtime (https://en.wikipedia.org/wiki/Node.js). Release notes: https://nodejs.org/en/blog/release/v26.0.0-with-a-long-path-segment-that-must-wrap-on-a-phone.' });
-      send({ type: 'tool', index: 2, name: 'diary_read_month', args: '{"month":"2026-11"}' });
-      send({ type: 'tool_result', index: 2, name: 'diary_read_month', text: 'QA entries: http://nas.local/diary/2026-11' });
+      send({ type: 'tool', index: 2, name: 'nc_notes_get_note', args: '{"id":"2026-11"}' });
+      send({ type: 'tool_result', index: 2, name: 'nc_notes_get_note', text: 'QA entries: http://nas.example.test/notes/2026-11' });
     }
   }
   if (opts.web343) {
@@ -1810,6 +1844,8 @@ http.createServer(async (req, res) => {
     }
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
+    // A53: "QA steps" streams made-up steps with times between them, "QA steps diary" one with the Diary, "QA steps many" twenty-two quick ones.
+    if (msg.startsWith('QA steps')) return streamSteps(res, msg.slice('QA steps'.length).trim());
     if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webMode === 'off' ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webMode === 'off' ? 'off' : 'on' });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
