@@ -115,7 +115,14 @@ pub fn replace(
                 ("scopes", scope_names(&SCOPES)),
                 ("via", JValue::from(VIA)),
             ]);
-            audit(tx, "service_token.revoke", None, Some(account), &detail, now)?;
+            audit(
+                tx,
+                "service_token.revoke",
+                None,
+                Some(account),
+                &detail,
+                now,
+            )?;
         }
         insert(tx, &new, now)?;
         Ok(Ok(old))

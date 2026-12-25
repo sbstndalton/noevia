@@ -62,7 +62,9 @@ pub fn run(
     let value = |name: &str| get(name).unwrap_or_default().trim().to_owned();
     let account = value(ACCOUNT_ENV);
     if value(ENABLE_ENV) != "1" || account.is_empty() {
-        say(&format!("no key made: {ENABLE_ENV}=1 and {ACCOUNT_ENV} have to be set here"));
+        say(&format!(
+            "no key made: {ENABLE_ENV}=1 and {ACCOUNT_ENV} have to be set here"
+        ));
         return 1;
     }
     let data = PathBuf::from(value("UI_DATA_DIR"));
@@ -88,7 +90,10 @@ pub fn run(
     });
     match made {
         Ok(made) => {
-            say(&format!("key {} made; its token is in the file token of that folder", made.id));
+            say(&format!(
+                "key {} made; its token is in the file token of that folder",
+                made.id
+            ));
             for id in made.ended {
                 say(&format!("key {id} has ended"));
             }
@@ -99,9 +104,14 @@ pub fn run(
                 take_away(&folder);
             }
             say(&match why {
-                Refusal::Account => format!("no key made: {ACCOUNT_ENV} is no active administrator here"),
+                Refusal::Account => {
+                    format!("no key made: {ACCOUNT_ENV} is no active administrator here")
+                }
                 Refusal::NoRoom(why) => format!("no key made: {why}"),
-                Refusal::NotKept(e) => format!("no key made: the folder has to be new and writable ({})", e.kind()),
+                Refusal::NotKept(e) => format!(
+                    "no key made: the folder has to be new and writable ({})",
+                    e.kind()
+                ),
                 Refusal::Store(e) => format!("no key made: {e}"),
             });
             1

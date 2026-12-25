@@ -1128,7 +1128,11 @@ async fn her_key_is_made_by_the_command_one_at_a_time_and_its_token_is_only_in_t
         [TOKEN_ID, TOK_A_LOCAL],
     )
     .unwrap();
-    let before = db.query_row("SELECT count(*) FROM audit_events", [], |r| r.get::<_, i64>(0)).unwrap();
+    let before = db
+        .query_row("SELECT count(*) FROM audit_events", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
     let mut tokens = vec![TOKEN.to_owned()];
     let mut ended = TOKEN_ID.to_owned();
     for name in ["one", "two"] {
@@ -1137,13 +1141,19 @@ async fn her_key_is_made_by_the_command_one_at_a_time_and_its_token_is_only_in_t
         assert_eq!(code, Some(0), "{said}");
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&folder), mode(&folder.join("token"))), (0o700, 0o600));
-        let token = std::fs::read_to_string(folder.join("token")).unwrap().trim_end().to_owned();
+        let token = std::fs::read_to_string(folder.join("token"))
+            .unwrap()
+            .trim_end()
+            .to_owned();
         assert!(token.starts_with("nvs_") && token.len() > 40);
         // One key, the new one; the one before has ended; the ids are said, the token isn't.
         let grants = her_grants(&db);
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0].0, OWNER_A);
-        assert!(said.contains(&grants[0].1) && said.contains(&format!("{ended} has ended")), "{said}");
+        assert!(
+            said.contains(&grants[0].1) && said.contains(&format!("{ended} has ended")),
+            "{said}"
+        );
         assert!(!said.contains(&token) && !said.contains("nvs_"), "{said}");
         for old in &tokens {
             let mut ask = get_("/projects");
@@ -1171,7 +1181,10 @@ async fn her_key_is_made_by_the_command_one_at_a_time_and_its_token_is_only_in_t
     for (_, actor, target, detail, at) in &rows {
         let v: Value = serde_json::from_str(detail).unwrap();
         assert_eq!((actor, target.as_str()), (&None, OWNER_A));
-        assert_eq!((&v["scopes"], &v["via"]), (&json!(["workspace:novie"]), &json!("novie-door-key")));
+        assert_eq!(
+            (&v["scopes"], &v["via"]),
+            (&json!(["workspace:novie"]), &json!("novie-door-key"))
+        );
         assert_eq!(v["grantId"].as_str().unwrap().len(), 32);
         assert!((now_ms() - at).abs() < 60_000);
         assert!(!detail.contains("nvs_"));
@@ -1193,18 +1206,33 @@ async fn the_command_makes_no_key_for_anybody_else_or_into_a_place_that_is_not_n
         let there = folder.exists();
         let (said, code) = make_key(d.path(), account, folder);
         assert_eq!(code, Some(1), "{said}");
-        assert!(said.contains("no key made") && !said.contains("nvs_"), "{said}");
+        assert!(
+            said.contains("no key made") && !said.contains("nvs_"),
+            "{said}"
+        );
         assert_eq!(folder.exists(), there, "nothing is left behind");
         assert!(!folder.join("token").exists());
-        assert_eq!(her_grants(&db), [(OWNER_A.to_owned(), TOKEN_ID.to_owned())], "{said}");
+        assert_eq!(
+            her_grants(&db),
+            [(OWNER_A.to_owned(), TOKEN_ID.to_owned())],
+            "{said}"
+        );
     };
     let new = away.path().join("new");
     refused("00000000-0000-4000-8000-00000000dead", &new);
     refused("", &new);
     for spoil in ["role='member'", "disabled_at=1"] {
-        db.execute(&format!("UPDATE users SET {spoil} WHERE id='{OWNER_B}'"), []).unwrap();
+        db.execute(
+            &format!("UPDATE users SET {spoil} WHERE id='{OWNER_B}'"),
+            [],
+        )
+        .unwrap();
         refused(OWNER_B, &new);
-        db.execute(&format!("UPDATE users SET role='admin', disabled_at=NULL WHERE id='{OWNER_B}'"), []).unwrap();
+        db.execute(
+            &format!("UPDATE users SET role='admin', disabled_at=NULL WHERE id='{OWNER_B}'"),
+            [],
+        )
+        .unwrap();
     }
     refused(OWNER_A, away.path());
     refused(OWNER_A, &away.path().join("no/such"));
@@ -1213,7 +1241,11 @@ async fn the_command_makes_no_key_for_anybody_else_or_into_a_place_that_is_not_n
     let link = away.path().join("link");
     std::os::unix::fs::symlink(d.path(), &link).unwrap();
     refused(OWNER_A, &link.join("in-the-data"));
-    assert_eq!(door.get("/projects").await.status, 200, "the key there was lives on");
+    assert_eq!(
+        door.get("/projects").await.status,
+        200,
+        "the key there was lives on"
+    );
     // Made for another administrator (somebody changed the setting for the command): this door is not theirs.
     let (said, code) = make_key(d.path(), OWNER_B, &new);
     assert_eq!(code, Some(0), "{said}");
@@ -1230,10 +1262,16 @@ async fn no_page_makes_her_key_and_it_ends_with_the_account() {
     let addr = door.b.public_addr;
     let db = Connection::open(server_store::db_path(d.path())).unwrap();
     // At most six keys an account: make room, so that only the scope can be the reason.
-    db.execute("DELETE FROM device_grants WHERE id NOT IN (?1,?2)", [TOKEN_ID, TOK_A_LOCAL])
-        .unwrap();
+    db.execute(
+        "DELETE FROM device_grants WHERE id NOT IN (?1,?2)",
+        [TOKEN_ID, TOK_A_LOCAL],
+    )
+    .unwrap();
     for cookie in [COOKIE_A, COOKIE_B] {
-        for scopes in [json!(["workspace:novie"]), json!(["workspace:novie", "chat"])] {
+        for scopes in [
+            json!(["workspace:novie"]),
+            json!(["workspace:novie", "chat"]),
+        ] {
             let body = json!({"label": "door", "scopes": scopes}).to_string();
             let h = cookie_hdrs(addr, cookie);
             let r = send(addr, "POST", "/api/admin/service-tokens", &h, &body).await;
@@ -1348,9 +1386,20 @@ async fn while_off_is_closing_nothing_is_allowed_and_after_two_seconds_nothing_i
     let took = since.elapsed();
     assert_eq!(asked, no(403, "off"));
     assert!(at < Duration::from_secs(2) && at < took, "{at:?} {took:?}");
-    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(4), "{took:?}");
-    assert_eq!((off.status, &off.json()["connections"]), (200, &json!("closed")), "{}", off.body);
-    assert!(never_ends.await.unwrap_err().is_cancelled(), "ended by force");
+    assert!(
+        took >= Duration::from_secs(2) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+    assert_eq!(
+        (off.status, &off.json()["connections"]),
+        (200, &json!("closed")),
+        "{}",
+        off.body
+    );
+    assert!(
+        never_ends.await.unwrap_err().is_cancelled(),
+        "ended by force"
+    );
 }
 
 #[tokio::test]
@@ -1358,7 +1407,10 @@ async fn off_holds_even_when_it_can_not_be_stored() {
     let d = tempfile::tempdir().unwrap();
     let door = open(d.path()).await;
     let on = door.his("GET", PAGE, "").await.json();
-    assert_eq!((&on["on"], &on["saved"], on.get("connections")), (&json!(true), &json!(true), None));
+    assert_eq!(
+        (&on["on"], &on["saved"], on.get("connections")),
+        (&json!(true), &json!(true), None)
+    );
     let mut held = door.line().await.unwrap();
     let home = account(d.path(), OWNER_A);
     let shut = |mode: u32| {
@@ -1372,24 +1424,38 @@ async fn off_holds_even_when_it_can_not_be_stored() {
     }
     let r = door.set(false).await;
     assert_eq!(r.status, 503, "{}", r.body);
-    assert_eq!(r.json(), json!({"error": "unavailable", "connections": "closed"}));
+    assert_eq!(
+        r.json(),
+        json!({"error": "unavailable", "connections": "closed"})
+    );
     let mut rest = Vec::new();
     let end = tokio::time::timeout(Duration::from_secs(3), held.read_to_end(&mut rest)).await;
     assert!(end.is_ok() && rest.is_empty());
     // After a reload the page still knows: off, and not saved; since when isn't stored either.
     for _ in 0..2 {
         let v = door.his("GET", PAGE, "").await.json();
-        assert_eq!((&v["on"], &v["saved"], &v["changedAt"]), (&json!(false), &json!(false), &Value::Null), "{v}");
+        assert_eq!(
+            (&v["on"], &v["saved"], &v["changedAt"]),
+            (&json!(false), &json!(false), &Value::Null),
+            "{v}"
+        );
     }
     shut(0o700);
     assert_eq!(door.no(&get_("/projects")).await, no(403, "off"));
-    assert_eq!(door.his("GET", PAGE, "").await.json()["saved"], false, "writable again isn't saved");
+    assert_eq!(
+        door.his("GET", PAGE, "").await.json()["saved"],
+        false,
+        "writable again isn't saved"
+    );
     // Off once more, now it is.
     let r = door.set(false).await.json();
     assert_eq!((&r["on"], &r["saved"]), (&json!(false), &json!(true)));
     assert!(r["changedAt"].is_i64());
     let r = door.set(true).await.json();
-    assert_eq!((&r["on"], &r["saved"], r.get("connections")), (&json!(true), &json!(true), None));
+    assert_eq!(
+        (&r["on"], &r["saved"], r.get("connections")),
+        (&json!(true), &json!(true), None)
+    );
     assert_eq!(door.get("/projects").await.status, 200);
 }
 
@@ -1552,7 +1618,10 @@ async fn what_could_not_be_read_is_in_the_log_as_unavailable() {
     assert_eq!(door.no(&get_("/projects")).await, no(503, "unavailable"));
     std::fs::write(&file, good).unwrap();
     let last = door.last().await;
-    assert_eq!((&last[0]["kind"], &last[0]["result"]), (&json!("projects"), &json!("unavailable")));
+    assert_eq!(
+        (&last[0]["kind"], &last[0]["result"]),
+        (&json!("projects"), &json!("unavailable"))
+    );
 }
 
 #[tokio::test]
