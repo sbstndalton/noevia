@@ -449,11 +449,11 @@ async fn the_pinned_agy_with_a_broken_hook_is_stopped() {
 #[tokio::test]
 #[ignore = "needs the pinned agy (NOEVIA_TEST_AGY)"]
 async fn the_pinned_agy_s_errors_become_fixed_sentences() {
-    // On 429 and 500 agy tries again for minutes and says so in its log only: these two end at the turn's own limit.
+    // On 429 agy tries again for minutes and says so in its log only, so that one ends at the turn's own limit.
     for (status, word, kind) in [
         (429, "RESOURCE_EXHAUSTED", "usage_limit"),
         (401, "UNAUTHENTICATED", "not_signed_in"),
-        (500, "INTERNAL", "no_answer"),
+        (500, "INTERNAL", "failed"),
     ] {
         let r = run(Script {
             status: Some((status, word)),
