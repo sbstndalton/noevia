@@ -18,7 +18,7 @@ export function WaitingLine({ codeListed = false }: { codeListed?: boolean }) {
   return (
     <div role="status" data-active-tasks="" className="waiting-slot">
       {says !== null && (
-        <a href="#/waiting" className="waiting-line" data-waiting-line={says === 'unknown' ? says : says.n} onClick={waitingFrom.note}>
+        <a href="#/waiting" className="waiting-line" data-waiting-line={says === 'unknown' ? says : says.n} data-short={says === 'unknown' ? '?' : `${says.n}${says.atLeast ? '+' : ''}`} onClick={waitingFrom.note}>
           <ShieldAlert className="waiting-mark" strokeWidth={1.75} aria-hidden />
           <span>{words}</span>
           <ChevronRight className="waiting-go" strokeWidth={1.75} aria-hidden />

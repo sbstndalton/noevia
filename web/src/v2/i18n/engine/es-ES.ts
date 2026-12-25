@@ -979,6 +979,8 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "ai.cli.old.choose": "Elige un modelo",
   "ai.cli.old.noNames": "El nuevo inicio de sesión aún no nombra sus modelos. Hasta entonces, estos proyectos usan el modelo estándar de ChatGPT.",
   "ai.cli.old.moveLoses": "En estos proyectos, ChatGPT verá entonces solo el mensaje que escribes en ese momento, no lo dicho antes ni los archivos e instrucciones del proyecto. La conexión antigua envía toda la conversación.",
+  "ai.cli.old.moveLosesBefore": "En estos proyectos, ChatGPT no verá entonces lo dicho antes ni los archivos e instrucciones del proyecto. La conexión antigua envía toda la conversación.",
+  "ai.cli.old.moveThen": "Después del cambio, podrá ver preguntas anteriores que tus cuentas respondieron en el mismo chat.",
   "ai.cli.old.move.one": "Pasar {count} proyecto al nuevo inicio de sesión",
   "ai.cli.old.move.other": "Pasar {count} proyectos al nuevo inicio de sesión",
   "ai.cli.old.newFirst": "Primero inicia sesión arriba; después se podrán pasar.",
