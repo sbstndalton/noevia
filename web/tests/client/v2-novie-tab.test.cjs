@@ -264,7 +264,9 @@ test('her menu lists earlier days; one opens the talk there, says which it is, a
     const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
     const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
     const tab = new NovieTab('u1', m.deps), h = d.React.createElement;
-    await d.mount(h(NovieHomeContext.Provider, { value: { on: true, known: true } }, h(RailList, { mode: 'agents', surface: 'agents', collapsed: false, rail: [], agentNav: {} }), h(NovieChat, { tab })));
+    const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const session = { user: { id: 'u1', username: 'him', role: 'member', displayName: 'Him' }, authenticated: true };
+    await d.mount(h(SessionContext.Provider, { value: session }, h(ActiveTasksProvider, null, h(NovieHomeContext.Provider, { value: { on: true, known: true } }, h(RailList, { mode: 'agents', surface: 'agents', collapsed: false, rail: [], agentNav: {} }), h(NovieChat, { tab })))));
     await d.waitFor(() => d.q('[data-her-talks]'), { what: 'the days' });
     const rows = () => d.qa('[data-her-talks] .nav-i');
     assert.deepEqual([rows().length, rows()[0].textContent, rows()[7].textContent], [8, 'Yesterday', 'Show all 9'], 'today is the talk itself, and no number: her door still counts her notes');
@@ -1946,6 +1948,13 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     assert.equal(allow.disabled, true);
     assert.equal(d.q('[data-novie-deny]').disabled, false, '"Deny" is there from the start');
     assert.match(d.q('[data-novie-more]').textContent, /It goes on below: 121 lines in all/);
+    // It brings the end right above the row of buttons, never under it: in a low view that row lies over the middle too.
+    const went = [], into = d.w.HTMLElement.prototype.scrollIntoView, box = d.w.HTMLElement.prototype.getBoundingClientRect;
+    d.w.HTMLElement.prototype.scrollIntoView = function (how) { went.push([this.hasAttribute('data-novie-end'), how.block, this.style.scrollMarginBottom]); };
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () { return this.classList.contains('nt-foot') ? { height: 60, top: 0, bottom: 60, left: 0, right: 0, width: 0 } : box.call(this); };
+    await d.click(d.q('[data-novie-more]'));
+    d.w.HTMLElement.prototype.scrollIntoView = into; d.w.HTMLElement.prototype.getBoundingClientRect = box;
+    assert.deepEqual(went, [[true, 'end', '68px']]);
     await d.click(allow);
     assert.ok(!m.asked.some((a) => a.p === '/approval'), 'nothing was asked');
     const [end] = ends();
@@ -2261,6 +2270,32 @@ test('an earlier day, and her door starts again: "Show earlier messages" works t
       assert.equal(box.seen('Line 153'), was);
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); }
+  });
+});
+
+test('earlier messages that do not come are no beginning: it says so, and the way to them stays; at the real beginning it says that', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(70, 120), older: 'p_70' });
+    pages(m, [['p_70', [], null]]);
+    const { tab } = await page(d, m), older = async () => { await d.click(d.q('.nt-older')); await d.act(async () => { await tick(); }); };
+    assert.equal(d.q('[data-novie-begins]'), null, 'more is above');
+    // Her door gave a way back, and then nothing stood there.
+    await older();
+    assert.match(d.q('[data-novie-note]').textContent, /^The earlier messages didn’t come\. Try again later\./);
+    assert.deepEqual([tab.snapshot().lines.length, !!d.q('.nt-older'), d.q('[data-novie-begins]')], [50, true, null]);
+    pages(m, [['p_70', many(20, 70), 'p_20'], ['p_20', many(0, 20), null]]);
+    await older();
+    assert.deepEqual([tab.snapshot().lines.length, d.q('[data-novie-begins]')], [100, null]);
+    await older();
+    assert.deepEqual([tab.snapshot().lines.length, d.q('.nt-older'), d.q('[data-novie-begins]').textContent], [120, null, 'This chat begins here.']);
+    // Back in the app it still stands there; locked, nothing does.
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual([tab.snapshot().lines.length, !!d.q('[data-novie-begins]')], [120, true]);
+    m.she.unlocked = false;
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual([tab.snapshot().at, tab.snapshot().begins], ['locked', false]);
+    tab.close();
   });
 });
 
