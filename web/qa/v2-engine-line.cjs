@@ -45,7 +45,8 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
     };
     const answered = async () => { await p.waitForFunction(() => { const all = document.querySelectorAll('[data-role="assistant"]'); const l = all[all.length - 1]; return l && !l.dataset.streaming && l.querySelector('[data-reply-actions]'); }, null, { timeout: 20000 }); };
     const fits = () => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1);
-    const words = async () => (await line.innerText()).replace(/\s+/g, ' ');
+    // What is seen: the line for screen readers says the same once more.
+    const words = () => line.evaluate((el) => { const seen = el.cloneNode(true); seen.querySelectorAll('.sr-only').forEach((x) => x.remove()); return [...seen.querySelectorAll('span, dt, dd')].filter((x) => !x.children.length).map((x) => x.textContent).join(' ').replace(/\s+/g, ' ').trim(); });
 
     await p.goto(`${base}/#/chat`);
     await p.locator('.composer textarea').waitFor({ timeout: 15000 });
@@ -93,7 +94,9 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
     const shorten = p.locator('[data-engine-end="too-long"] button').last();
     await shorten.waitFor({ timeout: 6000 }); await p.waitForTimeout(200); await shot('7-too-long');
     await shorten.click();
-    await p.locator('[data-role="assistant"]', { hasText: 'Every two weeks' }).last().waitFor({ timeout: 15000 });
+    // An older reply has the same words: the end of this one is that its notice goes.
+    await p.locator('[data-engine-end="too-long"]').waitFor({ state: 'detached', timeout: 20000 });
+    await p.locator('[data-role="assistant"]').last().filter({ hasText: 'Every two weeks' }).waitFor({ timeout: 15000 });
     await answered();
     check(await p.locator('[data-engine-end="too-long"]').count() === 0, `${tag}: "Shorten it" shortens and brings the answer`);
     await shot('8-shortened');
