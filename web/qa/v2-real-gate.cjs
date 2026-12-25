@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// "What allows works only after its end was in view, and only on a button that stands still": the five ways around it, tried in the built app with nothing shortened and
+// "What allows works only after its end was in view, and only on a button that stands still": the six ways around it, tried in the built app with nothing shortened and
 // nothing pretended (Security, Dec 25, 2026): its own times, the browser's own view, its own layout. The unit tests set the times to nothing; this script is the proof.
 // One check, [fold], [keyboard], … each; the runs that must fail (each rule taken out of a build of its own) name theirs with QA_ONLY.
 //   npm run build && node qa/v2-real-gate.cjs
@@ -25,7 +25,7 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
   try {
     for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
     /** A chat whose question waits; `n` lines are to be written. `early`: a press in the very moment in which something can be pressed, sooner than any hand. */
-    const open = async (size, n, early = false) => {
+    const open = async (size, n, early = false, talk = 0) => {
       const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: 'dark', ...(size.touch ? { isMobile: true, hasTouch: true } : {}) });
       await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
       const p = await ctx.newPage();
@@ -33,7 +33,7 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
       const answers = [];
       const pending = [{ id: 'g1', kind: 'write', card: { id: 'g1', name: 'write_file', targetKind: 'drive', target: 'Notes/long.md', args: JSON.stringify({ path: 'Notes/long.md', content: lines(n) }) } }];
       await p.route(/\/api\/tool-approvals(\?|\/|$)/, async (route) => { if (route.request().method() === 'POST') { answers.push(route.request().postDataJSON().decision); await route.fulfill({ json: { ok: true } }); } else await route.fulfill({ json: { pending: answers.length ? [] : pending } }); });
-      await p.route(/\/api\/chats\/qa-c1\/history/, (route) => route.fulfill({ json: route.request().method() === 'GET' ? { history: [{ role: 'user', content: 'Save this for me, please.' }], revision: 'r1' } : { ok: true, revision: 'r1' } }));
+      await p.route(/\/api\/chats\/qa-c1\/history/, (route) => route.fulfill({ json: route.request().method() === 'GET' ? { history: [...Array.from({ length: talk }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Something said before, number ${i + 1}. ${'It goes on for a while. '.repeat(i % 2 ? 12 : 2)}` })), { role: 'user', content: 'Save this for me, please.' }], revision: 'r1' } : { ok: true, revision: 'r1' } }));
       if (early) await p.addInitScript(() => {
         window.early = 0; const done = new WeakSet();
         new MutationObserver(() => { for (const b of document.querySelectorAll('[data-approval="open"] button')) if (/^(Approve|Allow)/.test(b.textContent) && !b.disabled && !done.has(b)) { done.add(b); window.early += 1; b.click(); } }).observe(document, { subtree: true, childList: true, attributes: true });
@@ -93,6 +93,24 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         await g.shot('jump');
         check(!(await g.on(900)), `${at} covered by it: off`);
         await g.put(up + 80); check(await g.on() && (await g.live()).over.length === 0, `${at} a little further, free of it: on`);
+        return g;
+      },
+      still: async (size, at) => {
+        const g = await open(size, 70, false, 30);
+        await g.unsee();
+        // The page shifts under him every 60 ms, as while an answer streams: the end is in view all the time, but never at rest.
+        await g.put(160);
+        const moving = await g.end.evaluate(async (e) => { let box = e.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; const allow = [...document.querySelectorAll('[data-approval="open"] button')].find((b) => b.textContent === 'Approve'); let on = 0; for (let i = 0; i < 25; i += 1) { box.scrollTop += i % 2 ? 40 : -40; await new Promise((r) => setTimeout(r, 60)); if (!allow.disabled) on += 1; } return on; });
+        check(moving === 0 && await g.on(), `${at} in view but moving: off for a second and a half; standing still: on`, { moving });
+        // The question is there when the page is loaded, a longer talk above it. Turned both ways: whatever the page does with itself, Allow is never on with the end out of view.
+        const wrong = [];
+        for (const start of ['its end', 'further up']) {
+          await g.p.reload(); await g.card.waitFor({ timeout: 20000 }); await g.p.waitForTimeout(500);
+          if (start === 'further up') await g.put(-500);
+          for (const [w, h] of [[size.height, size.touch ? size.width : 600], [size.width, size.height]]) { await g.p.setViewportSize({ width: w, height: h }); for (let i = 0; i < 10; i += 1) { await g.p.waitForTimeout(100); const on = await g.allow.isEnabled(); const at2 = await g.live(); if (on && !at2.inside) wrong.push(`${start}, ${w}x${h}, ${i * 100} ms`); } }
+        }
+        check(wrong.length === 0, `${at} there at load, a long talk above it, turned both ways: never on with its end out of view`, wrong);
+        await g.shot('still');
         return g;
       },
       turn: async (size, at) => {
