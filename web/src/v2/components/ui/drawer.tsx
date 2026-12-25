@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Drawer as DrawerPrimitive } from 'vaul';
+import { useFocusReturn } from '../../lib/focus-return';
 import { cn } from '../../lib/utils';
 import { useGlass } from '../../shell/glass';
 
@@ -16,13 +17,28 @@ function WatchGlass() {
   return null;
 }
 
-function DrawerContent({ className, children, ...props }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
+/**
+ * Vaul leaves the focus on the page behind, so Tab would walk through what the sheet covers. Every sheet takes it itself: the sheet, not a field in it, which would
+ * bring a phone's keyboard up. A caller with a place of its own for the focus passes onOpenAutoFocus and prevents the default.
+ */
+function takeFocus(e: Event, own?: (e: Event) => void) {
+  own?.(e);
+  if (e.defaultPrevented) return;
+  e.preventDefault();
+  (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+}
+
+function DrawerContent({ className, children, onOpenAutoFocus, onCloseAutoFocus, ...props }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
+  // Some sheets are opened by code, without a trigger the focus could go back to by itself.
+  const focus = useFocusReturn((e) => takeFocus(e, onOpenAutoFocus), onCloseAutoFocus);
   return (
     <DrawerPrimitive.Portal>
       <DrawerPrimitive.Overlay data-slot="drawer-overlay" className="nv-overlay nv-glass-scrim fixed inset-0 z-overlay" />
       <DrawerPrimitive.Content
         data-slot="drawer-content"
-        className={cn('nv-drawer nv-glass fixed inset-x-0 bottom-0 z-overlay flex max-h-sheet flex-col rounded-t-xl text-fg pb-safe', className)}
+        aria-modal="true"
+        {...focus}
+        className={cn('nv-drawer nv-glass fixed inset-x-0 bottom-0 z-overlay flex max-h-sheet flex-col rounded-t-xl text-fg pb-safe outline-none', className)}
         {...props}
       >
         <WatchGlass />
