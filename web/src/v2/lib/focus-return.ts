@@ -1,37 +1,28 @@
 import { useRef } from 'react';
 
-const LAYER = '[role=dialog],[role=alertdialog],[role=menu]';
-
 // The last element focused outside any dialog or menu: where focus goes back to when a dialog that code opened
 // (no Radix trigger) closes, even if the dialog autofocused its own field or the opener was a menu item.
 let lastOutsideFocus: HTMLElement | null = null;
 if (typeof document !== 'undefined') {
   document.addEventListener('focusin', (e) => {
     const t = e.target;
-    if (t instanceof HTMLElement && !t.closest(LAYER)) lastOutsideFocus = t;
+    if (t instanceof HTMLElement && !t.closest('[role=dialog],[role=alertdialog],[role=menu]')) lastOutsideFocus = t;
   });
   // Radix menu triggers cancel the mouse focus on pointerdown, so a mouse-opened menu never produces a focusin on its
   // trigger: remember the pressed control itself, or a confirm opened from that menu has nowhere to hand focus back to.
   document.addEventListener('pointerdown', (e) => {
     const t = e.target instanceof Element ? e.target.closest<HTMLElement>('button,[role=button],a[href],[tabindex]') : null;
-    if (t && !t.closest(LAYER) && !t.hasAttribute('disabled')) lastOutsideFocus = t;
+    if (t && !t.closest('[role=dialog],[role=alertdialog],[role=menu]') && !t.hasAttribute('disabled')) lastOutsideFocus = t;
   }, true);
 }
 
-const onBody = () => !document.activeElement || document.activeElement === document.body;
-
-/** Whether the focus can go there and be seen: on the page, not switched off, not hidden, not covered by a window that is open. */
-function canTake(el: HTMLElement): boolean {
-  return el.isConnected && !el.matches(':disabled') && !el.closest('[hidden],[inert],[aria-hidden="true"]') && (el.checkVisibility?.({ visibilityProperty: true }) ?? true)
-    && [...document.querySelectorAll(LAYER)].every((layer) => layer.getAttribute('data-state') === 'closed' || layer.contains(el));
-}
-
-/** The opener itself, or, when a route change drew it anew, its twin by accessible name. */
-function standIn(el: HTMLElement | null): HTMLElement | null {
-  if (!el) return null;
-  if (el.isConnected) return canTake(el) ? el : null;
+/** The opener may have been re-created by a route change; find its twin by accessible name. */
+function refocus(el: HTMLElement | null) {
+  if (!el) return;
+  let target: HTMLElement | null = el.isConnected ? el : null;
   const label = el.getAttribute('aria-label');
-  return label ? [...document.querySelectorAll<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)].find((twin) => twin.tabIndex >= 0 && canTake(twin)) ?? null : null;
+  if (!target && label) target = document.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`);
+  target?.focus();
 }
 
 /**
@@ -41,8 +32,8 @@ function standIn(el: HTMLElement | null): HTMLElement | null {
 export function focusAfterRemoval(removed: Element | null, next: () => HTMLElement | null | undefined): void {
   let frames = 90;
   const look = () => {
-    if (removed?.isConnected || document.querySelector(LAYER)) { if (frames-- > 0) requestAnimationFrame(look); return; }
-    if (onBody()) next()?.focus();
+    if (removed?.isConnected || document.querySelector('[role=dialog],[role=alertdialog],[role=menu]')) { if (frames-- > 0) requestAnimationFrame(look); return; }
+    if (!document.activeElement || document.activeElement === document.body) next()?.focus();
   };
   requestAnimationFrame(look);
 }
@@ -54,16 +45,13 @@ export function useFocusReturn(onOpen?: (e: FocusEv) => void, onClose?: (e: Focu
   return {
     onOpenAutoFocus: (e: FocusEv) => {
       const a = document.activeElement;
-      opener.current = a instanceof HTMLElement && a !== document.body && !a.closest('[role=menu]') ? a : lastOutsideFocus;
+      opener.current = a instanceof HTMLElement && a !== document.body && !a.closest('[role=dialog],[role=alertdialog],[role=menu]') ? a : lastOutsideFocus;
       onOpen?.(e);
     },
     onCloseAutoFocus: (e: FocusEv) => {
       onClose?.(e);
-      const back = opener.current;
-      if (e.defaultPrevented || !(back ?? lastOutsideFocus)) return;
-      e.preventDefault();
-      // Looked at a frame later, as things stand then: he may have gone on, or another window may be open.
-      requestAnimationFrame(() => { if (onBody()) (standIn(back) ?? standIn(lastOutsideFocus))?.focus(); });
+      const back = opener.current ?? lastOutsideFocus;
+      if (!e.defaultPrevented && back) { e.preventDefault(); requestAnimationFrame(() => refocus(back)); }
     },
   };
 }

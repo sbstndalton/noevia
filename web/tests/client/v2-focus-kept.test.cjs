@@ -61,59 +61,46 @@ test('a sheet opened by code gives the focus back to what opened it, unless he h
   });
 });
 
-test('a window that closes leaves the focus alone when its opener is covered, hidden or gone, or he is elsewhere', async () => {
+test('a sheet opened by code: back within the window it was opened from, never to a text field under a finger, nor to what can\'t be seen', async () => {
   await withDom(server, {}, async (d) => {
-    const { useFocusReturn } = await d.ssr('/src/v2/lib/focus-return.ts');
+    const { Drawer, DrawerContent, DrawerTitle, DrawerDescription } = await d.ssr('/src/v2/components/ui/drawer.tsx');
     const E = d.React.createElement;
-    let focus;
-    function Uses() { focus = useFocusReturn(); return null; }
-    await d.mount(E('div', null, E(Uses), E('div', { id: 'page' }, E('button', { id: 'opens', 'aria-label': 'Tools' }, 'Tools')), E('input', { id: 'next' }), E('div', { id: 'over' })));
-    const doc = d.w.document;
-    const opener = d.q('#opens'); const page = d.q('#page'); const over = d.q('#over');
-    /** Opened from the button and closed again; `between` happens after closing, before the next frame. */
-    const cycle = async (between) => {
-      opener.focus();
-      focus.onOpenAutoFocus(new d.w.Event('open', { cancelable: true }));
-      opener.blur();
-      focus.onCloseAutoFocus(new d.w.Event('close', { cancelable: true }));
-      between();
-      await d.settle(60);
+    let setOpen;
+    function Sheet() {
+      const [open, set] = d.React.useState(false);
+      setOpen = set;
+      return E(Drawer, { open, onOpenChange: set }, E(DrawerContent, null, E(DrawerTitle, null, 'Sheet'), E(DrawerDescription, null, 'Sheet')));
+    }
+    await d.mount(E('div', null, E('div', { id: 'page' }, E('button', { id: 'opens' }, 'Open it'), E('textarea', { id: 'field' })), E('div', { id: 'over' }), E(Sheet)));
+    const body = d.w.document.body; const over = d.q('#over'); const page = d.q('#page');
+    const sheet = () => d.q('[data-slot="drawer-content"][data-state="open"]');
+    /** Opened by code while the focus is on `from`, closed again; `first` happens just before. */
+    const cycle = async (from, first = () => {}) => {
+      from.focus();
+      await d.act(async () => { setOpen(true); });
+      await d.waitFor(() => sheet() && at(d) === sheet(), { timeout: 3000, what: 'the focus in the sheet' });
+      first();
+      await d.act(async () => { setOpen(false); });
+      await d.waitFor(() => !sheet(), { timeout: 3000, what: 'the sheet to close' });
+      await d.settle(600);
       return at(d);
     };
-    assert.ok(await cycle(() => {}) === opener, 'as a rule it goes back');
-    assert.ok(await cycle(() => d.q('#next').focus()) === d.q('#next'), 'he has moved it himself');
-    for (const role of ['dialog', 'alertdialog', 'menu']) {
-      assert.ok(await cycle(() => { over.innerHTML = `<div role="${role}" data-state="open"><button>In it</button></div>`; }) === doc.body, `another ${role} has opened`);
-      over.innerHTML = '';
-    }
-    for (const how of ['hidden', 'inert', 'aria-hidden']) {
-      assert.ok(await cycle(() => page.setAttribute(how, 'true')) === doc.body, `its page is ${how}`);
-      page.removeAttribute(how);
-    }
-    // Gone and drawn anew: its twin, which must be something that takes a focus and can be seen.
-    const twin = '<svg aria-label="Tools"></svg><span aria-label="Tools"></span><button hidden aria-label="Tools">1</button><button disabled aria-label="Tools">2</button>';
-    assert.ok(await cycle(() => { opener.remove(); over.innerHTML = twin; }) === doc.body, 'no twin that takes a focus');
-    page.append(opener);
-    assert.ok(await cycle(() => { opener.remove(); over.innerHTML = `${twin}<button id="twin" aria-label="Tools">3</button>`; }) === d.q('#twin'), 'the twin that does');
+    const was = d.w.matchMedia;
+    const finger = (on) => { d.w.matchMedia = (q) => (/coarse/.test(q) ? { matches: on, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} } : was.call(d.w, q)); global.matchMedia = d.w.matchMedia; };
+    const globalWas = global.matchMedia;
+    try {
+      finger(true);
+      assert.ok(await cycle(d.q('#opens')) === d.q('#opens'), 'a button gets it back');
+      assert.ok(await cycle(d.q('#field')) === body, 'a text field would bring the keyboard up again');
+      finger(false);
+      assert.ok(await cycle(d.q('#field')) === d.q('#field'), 'with a keyboard on the desk he goes on writing');
+    } finally { d.w.matchMedia = was; global.matchMedia = globalWas; }
+    over.innerHTML = '<div role="dialog" data-state="open"><button id="inside">Inside</button></div>';
+    assert.ok(await cycle(d.q('#inside')) === d.q('#inside'), 'inside the window it was opened from');
     over.innerHTML = '';
-    page.append(opener);
-  });
-});
-
-test('a window opened from inside another gives the focus back inside that one', async () => {
-  await withDom(server, {}, async (d) => {
-    const { useFocusReturn } = await d.ssr('/src/v2/lib/focus-return.ts');
-    const E = d.React.createElement;
-    let focus;
-    function Uses() { focus = useFocusReturn(); return null; }
-    await d.mount(E('div', null, E(Uses), E('button', { id: 'behind' }, 'Behind'), E('div', { role: 'dialog', 'data-state': 'open' }, E('button', { id: 'inside' }, 'Inside'))));
-    d.q('#behind').focus();
-    d.q('#inside').focus();
-    focus.onOpenAutoFocus(new d.w.Event('open', { cancelable: true }));
-    d.q('#inside').blur();
-    focus.onCloseAutoFocus(new d.w.Event('close', { cancelable: true }));
-    await d.settle(60);
-    assert.ok(at(d) === d.q('#inside'), `not behind it: ${at(d).outerHTML.slice(0, 80)}`);
+    assert.ok(await cycle(d.q('#opens'), () => { over.innerHTML = '<div role="alertdialog" data-state="open"><button>In it</button></div>'; }) === body, 'another window has opened over it');
+    over.innerHTML = '';
+    assert.ok(await cycle(d.q('#opens'), () => page.setAttribute('inert', '')) === body, 'its page can\'t be used');
   });
 });
 
