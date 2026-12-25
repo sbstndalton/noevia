@@ -1243,6 +1243,10 @@ mod tests {
                 None,
             );
             p.genui = genui;
+            if genui {
+                // This server's card never has a route.
+                p.routes.retain(|(n, _)| n != "render_ui");
+            }
             let frame = JValue::Obj(Default::default());
             let out = apply_with_allowlist(true, &url, &[], None, &frame, &mut p).await;
             assert_eq!(calls.load(Ordering::SeqCst), asked);

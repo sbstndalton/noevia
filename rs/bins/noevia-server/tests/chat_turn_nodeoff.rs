@@ -1289,7 +1289,11 @@ async fn a_card_is_offered_by_one_rule() {
     let mut switches = CARD_SWITCHES.to_vec();
     switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some("true")));
     let f = spawn_front(true, &switches).await;
-    for (chat, card) in [("qa-chat-1", true), ("diary-qa", false), ("Diary_qa", false)] {
+    for (chat, card) in [
+        ("qa-chat-1", true),
+        ("diary-qa", false),
+        ("Diary_qa", false),
+    ] {
         let (status, body) = post(
             &f,
             "/api/chat",
