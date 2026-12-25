@@ -44,6 +44,7 @@ use crate::history::{archive_file, history_file, safe_chat_id};
 use crate::journal::{self, Origin};
 use crate::js;
 use crate::partial;
+use crate::sign_in_receipts;
 use crate::skills;
 use crate::store::{self, StoreError};
 use crate::transcript;
@@ -199,7 +200,7 @@ fn is_chat(c: &JValue, ids: &[String]) -> bool {
 }
 
 /// Whether any list of the account (the free chats, any project's chats) holds the chat.
-fn listed_anywhere(dir: &Path, raw: &str) -> Result<bool, StoreError> {
+pub(crate) fn listed_anywhere(dir: &Path, raw: &str) -> Result<bool, StoreError> {
     let ids = ids_of(raw);
     let held = |list: &JValue| matches!(list, JValue::Arr(items) if items.iter().any(|c| is_chat(c, &ids)));
     if let Some(free) = store::read_json(&dir.join(FREE_CHATS_FILE))? {
@@ -392,6 +393,8 @@ fn remove_files(
     if !safe.is_empty() {
         gone(archive_file(dir, &safe));
         gone(crate::assistant_record::origins_file(dir, &safe));
+        // The proof of which of its messages came from a sign-in goes with them.
+        gone(sign_in_receipts::file_for(dir, &safe));
     }
     fault(Step::TranscriptRemoved)?;
     for id in &ids {
@@ -541,7 +544,9 @@ pub fn reap_deleted(ctx: Ctx<'_>, limit: usize) -> usize {
         }
         let safe = safe_chat_id(id);
         let possible = (!safe.is_empty()
-            && (exists(history_file(&dir, &safe)) || exists(archive_file(&dir, &safe))))
+            && (exists(history_file(&dir, &safe))
+                || exists(archive_file(&dir, &safe))
+                || exists(sign_in_receipts::file_for(&dir, &safe))))
             || forms.iter().any(|raw| {
                 exists(context_window::state_file(&dir, raw))
                     || exists(context_window::checkpoint_file(&dir, raw))
@@ -671,13 +676,14 @@ mod tests {
         }
     }
 
-    /// The chat's four files, as Node and the Rust store write them.
+    /// The chat's files, as Node and the Rust store write them.
     fn files(dir: &Path, id: &str) -> Vec<PathBuf> {
         vec![
             history_file(dir, &safe_chat_id(id)),
             context_window::state_file(dir, id),
             brain_file(dir, id),
             partial::file_for(dir, id),
+            sign_in_receipts::file_for(dir, &safe_chat_id(id)),
         ]
     }
 
@@ -1449,12 +1455,27 @@ mod tests {
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
         assert_eq!(
             files(&dir, "qa-c1").iter().filter(|p| p.exists()).count(),
-            4
+            files(&dir, "qa-c1").len()
         );
         assert!(files(&dir, "qa-c2").iter().all(|p| !p.exists()));
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
         assert!(files(&dir, "qa-c1").iter().all(|p| !p.exists()));
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 0);
+    }
+
+    #[test]
+    fn receipts_alone_left_by_a_cut_short_delete_go_too() {
+        let (root, dir) = setup();
+        seed_free(root.path(), &dir);
+        std::fs::write(dir.join(FREE_CHATS_FILE), "[]").unwrap();
+        write_tombstones(&dir, &["qa-c1".to_owned()]).unwrap();
+        let left = sign_in_receipts::file_for(&dir, "qa-c1");
+        for f in files(&dir, "qa-c1").iter().filter(|f| **f != left) {
+            std::fs::remove_file(f).unwrap();
+        }
+        assert!(left.exists());
+        assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
+        assert!(!left.exists());
     }
 
     #[test]

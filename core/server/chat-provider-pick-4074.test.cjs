@@ -158,7 +158,7 @@ test('a plain chat on a stub subscription sends only the typed message to the in
     assert.equal(r.upstream.length, 0, `no provider URL was fetched: ${JSON.stringify(r.upstream)}`);
     assert.equal(seen.length, 1);
     assert.equal(seen[0].url, '/v1/cli/turn');
-    assert.deepEqual(seen[0].body, { userId: 'alice', prompt: 'What I typed', ...cli });
+    assert.deepEqual(seen[0].body, { userId: 'alice', chatId: 'fixture-chat', prompt: 'What I typed', ...cli });
     assert.equal(seen[0].cookie, 'cowork_session=synthetic');
     assert.ok(r.sse.includes('from the subscription'), r.sse.slice(0, 400));
   }
@@ -171,7 +171,7 @@ test('a model picked from a subscription goes to the internal turn path; its row
     const r = await send(t, { source: `cli:${row}`, model, body: { effort: 'high' } });
     assert.equal(r.refusal, undefined, JSON.stringify(r.refusal));
     assert.equal(seen.length, 1);
-    assert.deepEqual(seen[0].body, { userId: 'alice', prompt: 'What I typed', ...sent }, `${row} ${model}`);
+    assert.deepEqual(seen[0].body, { userId: 'alice', chatId: 'fixture-chat', prompt: 'What I typed', ...sent }, `${row} ${model}`);
   }
 });
 
@@ -304,7 +304,7 @@ test('Cloud routing to a subscription row hands on no name, never the leftover o
   const project = { id: 'p-auto', name: 'Auto', files: [], chats: [], routing: 'auto', model: 'leftover-local-model' };
   const r = await send(t, { roles: { fast: 'synthetic-fast', smart: 'synthetic-smart' }, deps: { routingModes, getProject: (id) => (id === 'p-auto' ? project : null) }, body: { projectId: 'p-auto', routing: undefined } });
   assert.equal(r.refusal, undefined, JSON.stringify(r.replies).slice(0, 600));
-  assert.deepEqual(seen.map((s) => s.body), [{ userId: 'alice', prompt: 'What I typed' }]);
+  assert.deepEqual(seen.map((s) => s.body), [{ userId: 'alice', chatId: 'fixture-chat', prompt: 'What I typed' }]);
 });
 
 test('a Diary chat context is refused as a Diary scope: by its chat id, or by naming its context project', async (t) => {
