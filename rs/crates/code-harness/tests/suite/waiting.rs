@@ -786,7 +786,10 @@ fn a_question_open_at_the_failure_cannot_answer_the_card_for_the_work() {
     let late = w.answer(&server, &task, "approve", &old).unwrap_err();
     assert_eq!(late.status, Some(409));
     let waits = w.job(&task);
-    assert_eq!(waits.waits().map(|p| p.id().to_string()), Some(id_of(&card)));
+    assert_eq!(
+        waits.waits().map(|p| p.id().to_string()),
+        Some(id_of(&card))
+    );
 
     w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
     let job = w.ended(&task);

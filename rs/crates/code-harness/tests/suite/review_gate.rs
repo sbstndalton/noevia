@@ -1056,7 +1056,11 @@ fn a_raw_failure_goes_to_no_model_no_card_and_no_log() {
         let JValue::Obj(last) = before.pop().unwrap().get("data").clone() else {
             panic!()
         };
-        before.extend(last.into_iter().filter(|(k, _)| k != "error").map(|(_, v)| v));
+        before.extend(
+            last.into_iter()
+                .filter(|(k, _)| k != "error")
+                .map(|(_, v)| v),
+        );
         for (what, all) in [
             ("the reviewer model", sent),
             ("the card", text(&ran.asked)),
