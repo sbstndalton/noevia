@@ -387,6 +387,30 @@ fn unsigned_forged_expired_and_mismatched_capabilities_are_refused() {
     assert_eq!(a.providers.unwrap().len(), Cli::ALL.len());
 }
 
+/// Stopped the very moment its socket is there, a runner still stops in order: the socket is gone with it.
+#[test]
+fn a_runner_stopped_at_once_leaves_no_socket() {
+    for _ in 0..20 {
+        let t = tempfile::tempdir().unwrap();
+        let log = t.path().join("runner.log");
+        let mut child = Runner::command(t.path(), &log, &[]).spawn().unwrap();
+        let _cleanup = KillOnDrop(vec![child.id()]);
+        let sock = t.path().join("run/runner.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sock.exists() {
+            assert!(Instant::now() < deadline, "the runner did not start");
+            std::hint::spin_loop();
+        }
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_child(&child),
+            rustix::process::Signal::TERM,
+        );
+        let ended = child.wait().unwrap();
+        assert!(ended.success(), "{ended}");
+        assert!(!sock.exists(), "the socket was left");
+    }
+}
+
 #[test]
 fn a_restarted_runner_has_a_new_key_and_refuses_the_old_one() {
     let t = tempfile::tempdir().unwrap();

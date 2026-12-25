@@ -1002,6 +1002,9 @@ mod tests {
             "transport error (Unavailable, HTTP 4290): Error 429, x",
             "Get \"https://example.com:443/\": Error 429, x",
             "Error 1429, Message: 503",
+            // The same form behind other words is not the service's answer.
+            "dial through the proxy (Unavailable, HTTP 503): x",
+            "retry of a transport error (Unavailable, HTTP 429): x",
         ] {
             assert_eq!(failed_try(&line("1", why)), Some(None), "{why}");
         }

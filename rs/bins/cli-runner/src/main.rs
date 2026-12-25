@@ -66,6 +66,9 @@ fn main() {
     };
     let privileged = cfg.privileged;
     let code = rt.block_on(async move {
+        // Listened for before the socket is there: whoever sees it may stop the runner at once, and a runner that dies of
+        // the signal leaves its socket and its CLIs behind.
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
         let handle = match cli_runner::start(cfg).await {
             Ok(h) => h,
             Err(e) => {
@@ -76,8 +79,8 @@ fn main() {
         };
         eprintln!("cli-runner: listening");
         let term = async {
-            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-                Ok(mut s) => {
+            match &mut term {
+                Ok(s) => {
                     s.recv().await;
                 }
                 Err(_) => std::future::pending::<()>().await,
