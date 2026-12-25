@@ -7,7 +7,7 @@ import { TASK_FINAL } from '../../shared/chat-mode';
 import type { CodeTaskRef } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { answerRefused, cancelFailed, engineWords, neverBegan, ownSteps, readFailed, taskStatus, waitsForEngine } from '../lib/task-model';
-import { staleDecision } from '../lib/code-tab-model';
+import { codePaused, isPausedRefusal, staleDecision } from '../lib/code-tab-model';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
@@ -30,7 +30,7 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
     try { const next = await fetchTask(ref.projectId, ref.taskId); live.current = next; setTask(next); setError('');
       const now = next.approval?.id ?? '';
       setSaid((was) => (was && ((now && now !== was.to) || TASK_FINAL.has(next.status)) ? null : was)); return next; }
-    catch { setError(readFailed()); return null; }
+    catch (e) { setError(isPausedRefusal(e) ? codePaused() : readFailed()); return null; }
   }, [ref.projectId, ref.taskId]);
   useEffect(() => {
     let stop = false; let timer = 0;
@@ -48,7 +48,7 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
     setBusy(true); setSaid(null);
     try {
       const done = await decideTask(ref.projectId, ref.taskId, asked, decision);
-      if (done.noted && live.current && live.current.status !== 'unreadable') { live.current = withNoted(live.current as CodeTask, approvalId); setTask(live.current); }
+      if (done.noted && live.current) { live.current = withNoted(live.current as CodeTask, approvalId); setTask(live.current); }
       setError('');
     }
     catch (e) { setSaid({ to: approvalId, words: answerRefused(e) }); }
@@ -73,7 +73,7 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
     <section aria-label={t('projects.task.in', { repo: ref.repository })} aria-busy={!final} className="flex min-w-0 flex-col gap-2 rounded-lg bg-elevated p-3 text-sm">
       <header className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span className="min-w-0 truncate font-medium">{t('projects.task.header', { repo: ref.repository })}</span>
-        <span role="status" data-status={task?.status ?? 'loading'} className="shrink-0 text-xs text-fg-muted">{task ? (full && waitsForEngine(full) ? engineWords() : taskStatus(task.status)) : t('common.loading')}</span>
+        <span role="status" data-status={task?.status ?? 'loading'} className="shrink-0 text-xs text-fg-muted">{task ? (full && waitsForEngine(full) ? engineWords() : full?.approval?.noted ? t('projects.code.status.waiting_approval') : taskStatus(task.status)) : t('common.loading')}</span>
       </header>
       {full && waitsForEngine(full) && <p className="text-xs text-fg-muted">{t(neverBegan(full) ? 'projects.code.engine.starts' : 'projects.code.engine.goesOn')}</p>}
       {full && <PipelineStrip task={full} />}
@@ -88,7 +88,7 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
       {(full?.error || full?.needsReconcile) && <p role="alert" className="text-xs text-danger">{full.error ? plainError(new Error(full.error), full.needsReconcile ? t('projects.code.needsReconcile') : t('projects.task.stopped')) : t('projects.code.needsReconcile')}</p>}
       {full && final && full.status !== 'cancelled' && !full.error && !full.needsReconcile && neverBegan(full) && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
       {said && <p role="alert" data-answer-refused="" className="text-xs text-danger">{said.words}</p>}
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      {error && error !== said?.words && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {task && !final && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void cancel()}><Ban /> {t('projects.task.cancel')}</Button>}
         {task && final && !unreadable && (task.status !== 'completed' || (full && neverBegan(full))) && <Button size="sm" variant="secondary" disabled={disabled} onClick={onRetry}>{t('projects.task.retry')}</Button>}

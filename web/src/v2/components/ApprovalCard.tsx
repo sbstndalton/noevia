@@ -20,6 +20,8 @@ type CardProps = {
   title: ReactNode;
   /** false once it is answered: the card goes quiet, because nothing is being asked any more. */
   open?: boolean;
+  /** What stands beside the shield, where it is no longer a question. */
+  heading?: string;
   /** Who asks, why, what it touches. */
   children?: ReactNode;
   /** The buttons, in one order everywhere: Approve, Deny, then the wider permission. */
@@ -29,7 +31,7 @@ type CardProps = {
   className?: string;
 } & Omit<ComponentProps<'div'>, 'title' | 'children'>;
 
-export function ApprovalCard({ as: Tag = 'div', title, open = true, children, actions, note, className, ...rest }: CardProps) {
+export function ApprovalCard({ as: Tag = 'div', title, open = true, heading, children, actions, note, className, ...rest }: CardProps) {
   const t = useT();
   const [folded, setFolded] = useState(0);
   const count = useCallback((by: 1 | -1) => setFolded((n) => n + by), []);
@@ -37,7 +39,7 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, children, ac
     <Folding.Provider value={count}><Folded.Provider value={folded > 0}>
     <Tag {...rest} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)}>
       <div className="flex min-w-0 flex-col gap-2">
-        {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
+        {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{heading ?? t('common.approvalNeeded')}</span></p>}
         <div className="min-w-0 break-words text-base leading-snug text-fg">{title}</div>
       </div>
       {children}

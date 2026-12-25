@@ -24,6 +24,7 @@ import { WholeDiff } from '../components/ApprovalCard';
 import { TaskApproval } from '../components/TaskApproval';
 import { plainError } from '../lib/errors';
 import { answerRefused, actionName, engineWords, neverBegan, waitsForEngine } from '../lib/task-model';
+import { codePaused, isPausedRefusal } from '../lib/code-tab-model';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -433,7 +434,11 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
         return;
       }
     }
-    catch (e) { if (live.current) setError(answerRefused(e)); }
+    catch (e) {
+      if (live.current) setError(answerRefused(e));
+      // The lock took nothing and lets nothing be read: the question stays, with the reason.
+      if (isPausedRefusal(e)) { now.current.open = true; if (live.current) setBusy(false); return; }
+    }
     onDone();
     await read();
     if (live.current) setBusy(false);
@@ -451,7 +456,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
 /** The real thing: code tasks the server is running now (GET /api/code/active), with their approval cards and Cancel. */
 function LiveCodeTasks() {
   const t = useT();
-  const { tasks, error, restricted, loaded, refresh } = useActiveTasks();
+  const { tasks, error, restricted, paused, loaded, refresh } = useActiveTasks();
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const waiting = tasks.filter((row) => row.status === 'waiting_approval').length;
@@ -461,11 +466,12 @@ function LiveCodeTasks() {
   };
   return (
     <section aria-label={t('agents.code.title')} className="flex flex-col gap-2 rounded-lg p-3 bg-surface">
-      <h2 className="flex items-center gap-2 text-sm font-medium">{t('agents.code.title')}<span className="ml-auto text-xs font-normal text-fg-subtle">{waiting > 0 ? t('agents.code.runningWaiting', { running: tasks.length - waiting, waiting }) : t('agents.code.running', { running: tasks.length - waiting })}</span></h2>
+      <h2 className="flex items-center gap-2 text-sm font-medium">{t('agents.code.title')}{!paused && <span className="ml-auto text-xs font-normal text-fg-subtle">{waiting > 0 ? t('agents.code.runningWaiting', { running: tasks.length - waiting, waiting }) : t('agents.code.running', { running: tasks.length - waiting })}</span>}</h2>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}
       {restricted && <p className="text-sm text-fg-subtle">{t('agents.code.restricted')}</p>}
-      {loaded && !error && !restricted && tasks.length === 0 && <p className="text-sm text-fg-subtle">{t('agents.code.none')}</p>}
+      {paused && <p data-code-paused="" className="text-sm text-fg-subtle">{codePaused()}</p>}
+      {loaded && !error && !restricted && !paused && tasks.length === 0 && <p className="text-sm text-fg-subtle">{t('agents.code.none')}</p>}
       <ul className="flex flex-col">
         {tasks.map((row) => (
           <li key={row.id} className="flex flex-col border-t border-border py-2 first:border-t-0">

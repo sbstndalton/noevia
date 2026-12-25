@@ -215,12 +215,17 @@ test('an answer that is not taken says why, and a question that still waits stay
 test('a no that is only written down stays in sight, though the list cannot be read while the account is locked', async () => {
   await page(ask({ asleep: true }), async (d, w, { card, press }) => {
     w.locks = true; await press('Decline'); await d.settle(300);
-    assert.match(card().querySelector('[data-noted]').textContent, /The answer is no/); assert.ok([...card().querySelectorAll('button')].some((b) => b.textContent === 'Go on' && !b.disabled));
+    assert.match(card().textContent, /^The answer is no\./); assert.doesNotMatch(card().textContent, /Approval needed/); assert.ok([...card().querySelectorAll('button')].some((b) => b.textContent === 'Go on' && !b.disabled));
+    await press('Go on'); await d.settle(300);
+    assert.ok(card(), 'refused: it still stands there'); assert.match(d.qa('[role="alert"]').map((x) => x.textContent).join(' '), /Code is locked after a Diary read/);
+    // The list is read again some time later.
+    d.w.dispatchEvent(new d.w.CustomEvent('noevia:code-task-answered', { detail: { taskId: 'other', answer: 'deny' } })); await d.settle(300);
+    assert.match(d.q('[data-code-paused]').textContent, /Code is locked/); assert.doesNotMatch(d.text(), /No code tasks are running|0 running/);
   });
 });
 test('a no that is only written down stands on the card, with nothing left to allow', async () => {
   await page(ask({ asleep: true, noted: 'deny' }), async (d, w, { card, answers, press }) => {
-    assert.match(card().querySelector('[data-noted]').textContent, /The answer is no\. .*when you press Go on/);
+    assert.match(card().textContent, /^The answer is no\./); assert.match(card().querySelector('[data-noted]').textContent, /when you press Go on/);
     assert.equal(card().querySelector('[data-asleep]'), null); assert.deepEqual(answers(), []);
     await press('Go on'); assert.deepEqual(w.sent, [['deny', 'a1']]);
   });

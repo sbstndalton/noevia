@@ -71,7 +71,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
   const note = !onDecide || noChange || noted ? null : review ? t('projects.approval.acceptInCode') : !allow ? whyNotAllowed(approval) : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
     <ApprovalCard role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
-      open={!noChange} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
+      open={!noChange} heading={noted ? t('projects.code.noted.title') : undefined} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
       actions={!onDecide ? null : noChange
         ? <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button>
         : <>
@@ -85,7 +85,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
       {review && !noChange && <AcceptWhat approval={approval} />}
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
-      {noted && <p data-noted="">{t('projects.code.noted.title')} {t('projects.code.noted.detail')}</p>}
+      {noted && <p data-noted="">{t('projects.code.noted.detail')}</p>}
       {approval.asleep && onDecide && !noChange && !noted && <p data-asleep="" className="text-fg-muted">{t('projects.code.asleep')}</p>}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
       {/* Text too long to be shown at once keeps the answer off: then the details are open, so the way to the rest can be seen. */}
