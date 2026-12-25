@@ -118,6 +118,8 @@ test('the place in line from either event: with both, with one, and when the eng
   // A later call has to wait again, with only `queue`: nothing of the state before it is carried over.
   v = m.withQueue(view(read({ why: 'slept' })), inLine(4, null), T0 + 9000);
   assert.equal(text(v), 'Waiting for my turn. I’m number 4 in line.');
+  assert.equal(v.status.since, T0 + 9000, 'and its time starts with it');
+  assert.equal(text(m.withQueue(view(st('loading', { wait: { position: null, behind: 'model', leftS: 31 } })), inLine(2), T0 + 1)), 'Waiting for my turn. I’m number 2 in line.', 'waking up is no reason for a new wait');
   assert.equal(m.withQueue(view(read()), null).status.state, 'reading', 'leaving a line it was not in changes nothing');
   assert.equal(m.withQueue(undefined, inLine(2)), undefined, 'without engine events the plain line for the place stays');
   // The feed comes back, or was there first: the engine’s own word takes over again.
