@@ -12,7 +12,10 @@ import { SessionContext } from '../data/session';
 import { useHeldPlace } from '../lib/held-place';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
+import { useHer } from '../data/novie-mood';
 import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { tellDust } from '../dust/dust-facts';
+import { MOODS } from '../dust/shapes/novie';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -52,6 +55,9 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : !tab.sure() ? t('novie.checking')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
+  // The light behind her page: only how she is, as her door said it and while that is not too old.
+  const her = useHer(), mood = MOODS.indexOf(her.mood === null ? 'unknown' : her.mood === 'asleep' ? 'asleep' : her.working ? 'answering' : 'awake'), waits = state.card ? 1 : 0;
+  useLayoutEffect(() => { tellDust('novie', { mood, waiting: waits }); }, [mood, waits, at]);
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (

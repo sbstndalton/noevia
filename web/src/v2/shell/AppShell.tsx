@@ -239,7 +239,8 @@ function Shell() {
   // Her page, before it is open: no menu beside it.
   const { at: herAt } = useHer();
   const pageSub = useSubroute();
-  const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
+  const herPage = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub);
+  const herClosed = herPage && herAt !== 'open' && herAt !== 'unreachable';
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();
@@ -545,7 +546,7 @@ function Shell() {
             {/* One tray at a time: the Settings dialog has its own. */}
             {!settingsDialog && <Later fallback={null}><DownloadsTray /></Later>}
             {/* Behind all of it. It stays while he goes from page to page, so the dust can go and come. */}
-            <Later fallback={null}><DustLayer room={!activeApp && !settingsIsPage && (pageSurface === 'chat' || pageSurface === 'diary') ? pageSurface : null} moving={themeState.appearance.movingBackground} /></Later>
+            <Later fallback={null}><DustLayer room={activeApp || settingsIsPage ? null : herPage ? 'novie' : pageSurface === 'chat' || pageSurface === 'diary' ? pageSurface : null} moving={themeState.appearance.movingBackground} /></Later>
             {layout.preset === 'pro' && (
               <div
                 role="status"

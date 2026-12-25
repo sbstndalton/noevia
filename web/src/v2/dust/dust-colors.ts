@@ -5,7 +5,7 @@ import { contrast, luminance, normalizeColor, parseHex, toHex } from '../shell/t
 export const STEPS = 64;
 export const TINTS = 7;
 type Rgb = [number, number, number];
-export interface Colors { day: boolean; /** `paint[step * TINTS + tint]` */ paint: string[]; /** The brightest step under words. */ underWords: number; key: string }
+export interface Colors { day: boolean; /** `paint[step * TINTS + tint]` */ paint: string[]; /** The brightest step under words. */ underWords: number; /** The light under the grains, and how much of it there may be; `null` by day. */ glow: { color: string; most: number } | null; key: string }
 
 const PALE = 4.6; // a little over 4.5, for what the browser rounds
 export function dustColors(bg: string, text: string, quiet: string, accent: string): Colors | null {
@@ -29,7 +29,15 @@ export function dustColors(bg: string, text: string, quiet: string, accent: stri
     still &&= readable && v <= 0.16;
     if (still) underWords = step;
   }
-  return { day, paint, underWords, key: [bg, text, quiet, accent].join() };
+  // The theme's colour, deeper: a light behind something, not a surface. Never so much that the quietest text on it couldn't be read.
+  let glow: Colors['glow'] = null;
+  if (!day) {
+    const low = Math.min(...a) * 0.75, deep = a.map((v) => ((v - low) / Math.max(1, top - low)) * top) as Rgb;
+    let most = 0.36;
+    while (most > 0 && contrast(quiet, toHex([0, 1, 2].map((i) => b[i]! + (deep[i]! - b[i]!) * most) as Rgb)!) < PALE) most -= 0.02;
+    glow = { color: toHex(deep)!, most: Math.max(0, most) };
+  }
+  return { day, paint, underWords, glow, key: [bg, text, quiet, accent].join() };
 }
 
 /** The theme on the page now, mods and the person's own colours included. */

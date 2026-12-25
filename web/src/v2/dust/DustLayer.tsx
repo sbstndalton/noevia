@@ -62,7 +62,7 @@ export function DustLayer({ room, moving }: { room: DustRoom | null; moving: boo
     let listens = false;
     const page = (): Page => {
       const all = main.getBoundingClientRect(), k = known.current;
-      const bar = main.querySelector('.top'), home = k.room && ROOMS[k.room], box = home?.box ? main.querySelector(home.box) : null, parts = home ? [...main.querySelectorAll(home.words)] : [];
+      const home = k.room && ROOMS[k.room], bar = main.querySelector(home?.bar ?? '.top'), box = home?.box ? main.querySelector(home.box) : null, parts = home ? [...main.querySelectorAll(home.words)] : [];
       // Their parents too: a new part makes them longer.
       const next = [...new Set([main, box, ...parts, ...parts.map((e) => e.parentElement)])].filter((e): e is Element => !!e);
       // A line that comes, goes or grows says so by itself, whatever line it is: that something changed is all that is asked. The Diary is only waited for, until its

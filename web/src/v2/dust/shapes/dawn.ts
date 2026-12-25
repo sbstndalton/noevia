@@ -52,7 +52,7 @@ export function dawnGrains(): Grains {
 
 export interface DawnSky {
   page: Page; /** For the grains' way here, as in Chat. */ r: number;
-  /** The top of the edge, half its width, and the radius of the planet it belongs to. */
+  /** The top of the edge (two lines about what she is doing fit above it: novie-chat.css, .nt-sky), half its width, and the radius of the planet it belongs to. */
   x: number; y: number; half: number; planet: number;
   /** Where the light is, how wide it spreads, how high it reaches, how strong it is. */
   sun: number; spread: number; high: number; light: number; share: number;
@@ -61,7 +61,7 @@ export interface DawnSky {
 export function dawnSky(page: Page, at: number, light: number, breathing = 0): DawnSky {
   const wide = clamp((page.width - 393) / 607), half = page.width / 2, drop = mix(21, 45, wide), spread = mix(74, 165, wide);
   return {
-    page, r: mix(74, 131, wide), x: half, y: page.top + mix(31, 38, wide), half, planet: (half * half + drop * drop) / (2 * drop),
+    page, r: mix(74, 131, wide), x: half, y: page.top + 47, half, planet: (half * half + drop * drop) / (2 * drop),
     sun: half + at * half, spread, high: mix(5.5, 7, wide) * (1 + 0.12 * breathing), light: clamp(light * (1 + 0.14 * breathing)), share: mix(0.62, 1, wide),
   };
 }

@@ -14,11 +14,13 @@ export type DustRooms = {
   };
   /** Nothing: the Diary tells the background not even a count. */
   diary: { readonly waiting: number };
+  /** `mood`: how she is, from her door (shapes/novie.ts, MOODS); 0 when nobody knows. */
+  novie: { readonly mood: number; readonly waiting: number };
 };
 export type DustRoom = keyof DustRooms;
 type NumbersOnly<T> = { readonly [K in keyof T]: T[K] extends number ? (number extends T[K] ? number : never) : never };
 
-let facts: DustRooms = { chat: { messages: 0, waiting: 0, last: 0, opened: 0, writing: 0, error: 0 }, diary: { waiting: 0 } };
+let facts: DustRooms = { chat: { messages: 0, waiting: 0, last: 0, opened: 0, writing: 0, error: 0 }, diary: { waiting: 0 }, novie: { mood: 0, waiting: 0 } };
 const heard = new Set<() => void>();
 /** Whatever arrives is a number afterwards, also when a caller without types sends something else. */
 const number = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0);

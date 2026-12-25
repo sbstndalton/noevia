@@ -20,7 +20,8 @@ async function engine(d) {
   const { createDust } = await d.ssr('/src/v2/dust/dust-engine.ts');
   const { dustColors } = await d.ssr('/src/v2/dust/dust-colors.ts');
   const seen = { pictures: 0, dots: [], on: null, asked: null, clock: 1000 };
-  const pen = { fillStyle: '', setTransform() {}, clearRect() { seen.pictures += 1; seen.dots = []; }, fillRect(x, y, w) { seen.dots.push({ x, y, w, paint: this.fillStyle }); } };
+  const pen = { fillStyle: '', setTransform() {}, clearRect() { seen.pictures += 1; seen.dots = []; }, fillRect(x, y, w) { if (typeof this.fillStyle === 'string') seen.dots.push({ x, y, w, paint: this.fillStyle }); },
+    save() {}, restore() {}, beginPath() {}, rect() {}, arc() {}, clip() {}, translate(x) { seen.sun = x; }, scale() {}, createRadialGradient: () => { const stops = []; seen.glow = stops; return { addColorStop: (_at, c) => { stops.push(c); } }; } };
   const canvas = { width: 0, height: 0, getContext: () => pen };
   d.w.requestAnimationFrame = (f) => { assert.equal(seen.asked, null, 'one frame at a time'); seen.asked = f; return 7; };
   d.w.cancelAnimationFrame = () => { seen.asked = null; };
@@ -32,7 +33,7 @@ async function engine(d) {
   const input = { here: true, shape: chatShape, messages: 0, waiting: 0, sits: 0, lit: 0, page: PAGE, colors, still: false };
   return {
     seen, dust, colors, dustColors,
-    set: (next) => { Object.assign(input, next); const { here, shape, messages, waiting, sits, lit, ...rest } = input; dust.set({ ...rest, shape: here ? shape : null, facts: { messages, sits, lit, litA: 0.5, litB: -0.4 }, waiting: waiting > 0 }); },
+    set: (next) => { Object.assign(input, next); const { here, shape, messages, waiting, sits, lit, facts, ...rest } = input; dust.set({ ...rest, shape: here ? shape : null, facts: { messages, sits, lit, litA: 0.5, litB: -0.4, ...facts }, waiting: waiting > 0 }); },
     /** Lets the screen offer frames for so long; returns how many pictures were drawn. */
     run: (ms, hz = 60) => { const from = seen.pictures; for (const end = seen.clock + ms; seen.clock < end;) { seen.clock += 1000 / hz; const f = seen.asked; seen.asked = null; f?.(seen.clock); } return seen.pictures - from; },
     turn: (to) => { state = to; d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); },
@@ -479,3 +480,54 @@ test('the window is one grain more, bright, and dark again when it is over', () 
   e.set({ lit: 0 }); e.run(300);
   assert.equal(e.seen.dots.length, without);
 }));
+
+test("Novie's page: a light only when her door has said how she is, where she is in her day, and it moves only while she answers", () => withDom(server, {}, async (d) => {
+  const e = await engine(d);
+  const { novieShape, MOODS } = await d.ssr('/src/v2/dust/shapes/novie.ts');
+  const be = (mood, hour = 12) => e.set({ shape: novieShape, page: { ...PAGE, words: [] }, facts: { mood: MOODS.indexOf(mood), hour } });
+  const strong = () => (e.seen.glow ? parseInt(e.seen.glow[0].slice(7), 16) : 0);
+  const look = (ms) => { e.seen.glow = null; return e.run(ms); };
+  be('unknown'); look(300);
+  assert.equal(strong(), 0, 'nobody knows: no light');
+  assert.ok(e.seen.dots.length > 300 && e.seen.dots.every((x) => { const [r, g] = [1, 3].map((i) => parseInt(x.paint.slice(i, i + 2), 16)); return r - g < 12; }), 'only the grey edge');
+  be('awake', 6);
+  // It rises where she is: as soon as anything of it can be seen it stands there.
+  let at = null;
+  for (let i = 0; i < 60 && at === null; i += 1) { look(100); if (strong() > 0) at = e.seen.sun; }
+  look(12_000);
+  const early = e.seen.sun;
+  assert.ok(Math.abs(at - early) < 1, `it rose at ${at} and stands at ${early}`);
+  assert.ok(strong() > 50 && early < 120, `in the morning at the left: ${strong()} at ${early}`);
+  assert.equal(look(30_000), 0, 'and still');
+  be('awake', 26); look(12_000);
+  assert.ok(e.seen.sun > 280, `late at the right: ${e.seen.sun}`);
+  be('answering', 26); look(1000);
+  const n = look(10_000);
+  assert.ok(n > 280 && n <= 310, `breathing: ${n}`);
+  be('awake', 26); look(12_000);
+  assert.equal(look(30_000), 0, 'still again when she has answered');
+  const bright = strong() || 1;
+  be('asleep', 26); look(12_000); be('asleep', 26); look(100);
+  assert.ok(look(20_000) === 0);
+  be('unknown'); look(12_000); assert.equal(look(5000), 0);
+  assert.ok(bright);
+}));
+
+test('her light leaves the quietest text at 4.5:1 too, and by day there is none', async () => {
+  const { dustColors } = await server.ssrLoadModule('/src/v2/dust/dust-colors.ts');
+  const { contrast, parseHex, toHex } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  for (const [bg, text, quiet, accent] of [night, ['#101014', '#f0efec', '#9a958c', '#7aa2ff'], ['#000000', '#ffffff', '#8a8a8a', '#e6e6e6'], ['#000000', '#fff', '#777777', '#f0a3bc'].map((c) => (c.length === 4 ? '#ffffff' : c))]) {
+    const { glow } = dustColors(bg, text, quiet, accent);
+    const [b, c] = [parseHex(bg), parseHex(glow.color)];
+    assert.ok(contrast(quiet, toHex(b.map((v, i) => v + (c[i] - v) * glow.most))) >= 4.5 || glow.most === 0, `${accent}: ${glow.most}`);
+  }
+  assert.ok(dustColors(...night).glow.most > 0.2, 'and it can be seen');
+  assert.equal(dustColors(...day).glow, null);
+});
+
+test('how she is comes from her door alone, and is a number', () => {
+  const page = fs.readFileSync(path.join(DIR, '..', 'surfaces', 'NovieChat.tsx'), 'utf8');
+  assert.deepEqual(page.match(/tellDust\(.*?\)/g), ["tellDust('novie', { mood, waiting: waits })"]);
+  assert.match(page, /const her = useHer\(\), mood = MOODS\.indexOf\(her\.mood === null \? 'unknown'/);
+  for (const where of ['shell/AppShell.tsx', 'surfaces/Diary.tsx']) assert.doesNotMatch(fs.readFileSync(path.join(DIR, '..', where), 'utf8'), /tellDust/);
+});
