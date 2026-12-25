@@ -3,7 +3,7 @@ import { tellDust } from '../dust/dust-facts';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
-import { askAtStart } from '../lib/ask-at-start';
+import { askAtStart, metByHim } from '../lib/ask-at-start';
 import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
@@ -817,6 +817,8 @@ function ChatScreen() {
   const onScroll = () => {
     const el = viewport.current;
     if (!el) return;
+    // While the page follows the talk it scrolls by itself, and a question is new until it was met at its beginning.
+    if (!stick.current) metByHim(el, met.current);
     const previousTop = lastTop.current;
     // The page got another height (the memory line above the box comes late when a chat opens) before the event of our own jump to the end came: the end is elsewhere now, and
     // the browser may have cut the place by a few pixels in between. He hasn't moved: a finger, the wheel or a key would have said so. So it goes on to the end.
@@ -851,7 +853,7 @@ function ChatScreen() {
     else if (y - startY < -TOUCH_SLOP) away.current = false; // dragging the content down, back toward the end
   };
   const onTouchEnd = () => { touchY.current = null; };
-  const jump = () => { away.current = false; viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
+  const jump = () => { away.current = false; if (viewport.current) metByHim(viewport.current, met.current, true); viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
   useEffect(() => { stick.current = true; away.current = false; setAtEnd(true); }, [chatId]);
   useEffect(() => { pin(); }, [messages]);
   // Something in the transcript grows after it was drawn (a task card loading its status, an image): stay at the end if the reader was there.
