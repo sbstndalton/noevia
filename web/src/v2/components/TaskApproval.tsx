@@ -8,7 +8,7 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 import { isPipelineCard, isPlan, planParts } from '../lib/pipeline-model';
-import { actionLines, isToolName, isWhole } from '../lib/question-model';
+import { actionLines, isToolName, isWhole, whyNotAllowed } from '../lib/question-model';
 import { titleIsPath } from '../lib/question-path';
 import { ActionCode } from './ActionCode';
 import { AcceptSummary, AcceptWhat, PlanBody, ReviewVerdict } from './PipelineCards';
@@ -67,7 +67,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
   const shut = busy || seen !== 'seen';
   const more = approval.title && !isToolName(approval) && !titleIsPath(approval) && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
-  const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? t('projects.code.q.notWhole') : !plan && !standing ? t('projects.approval.everyTime') : null;
+  const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? whyNotAllowed(approval) : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
     <ApprovalCard role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
       open={!noChange} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}

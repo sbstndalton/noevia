@@ -151,8 +151,9 @@ export function isWhole(a: CodeApproval): boolean {
     const said = new Set([...paths, ...all.flatMap((c) => [c!.path, c!.oldText, c!.newText])]);
     const others = all.length > 0 ? paths.filter((p) => !all.some((c) => c!.path === p)) : [];
     if (others.length > 0 && !(others.every((p) => texts.some((v) => v.includes(p))) && texts.some((v) => v !== '' && !said.has(v)))) return false;
-    // No change listed says only that the call described none: an edit must then stand in the call itself.
-    return enough(a, all.length > 0, all.length > 0 || !!editInCall(a) || texts.some((v) => v !== '' && !paths.includes(v)), paths, texts);
+    // No change listed says only that the call described none: an edit must then stand in the call itself, with a text. The server's rule is the same one (code-harness
+    // whole.rs), so a file written empty that way can't be allowed: it would answer `not_whole`.
+    return enough(a, all.length > 0, all.length > 0 || texts.some((v) => v !== '' && !paths.includes(v)), paths, texts);
   }
   const { diff } = a;
   // Each text that may be cut must stand in the call from its first character on, not just any long text. Old and new often begin alike: then each needs its own.
@@ -161,8 +162,13 @@ export function isWhole(a: CodeApproval): boolean {
   // Another file than the first change's: the call must name it, and hold more than names and that first change.
   const others = diff ? paths.filter((p) => p !== diff.path) : [];
   if (others.length > 0 && !(others.every((p) => texts.some((v) => v.includes(p))) && texts.some((v) => v !== '' && !paths.includes(v) && v !== diff?.oldText && v !== diff?.newText))) return false;
-  return enough(a, !!diff, typeof diff?.newText === 'string' || !!editInCall(a) || texts.some((v) => v !== '' && v !== diff?.path && !paths.includes(v)), paths, texts);
+  return enough(a, !!diff, typeof diff?.newText === 'string' || texts.some((v) => v !== '' && v !== diff?.path && !paths.includes(v)), paths, texts);
 }
+/** Why there is no Allow: something is missing here; or all is here, and what it would do is to leave a file empty, which the server takes no yes for yet. */
+export const whyNotAllowed = (a: CodeApproval): string => {
+  const { changes } = actionParts(a);
+  return t(changes.length > 0 && changes.every((c) => c.empty) && !notesOf(a).some((n) => n.cut) ? 'projects.code.q.emptyNot' : 'projects.code.q.notWhole');
+};
 /** What must be there at least, by what is asked. */
 function enough(a: CodeApproval, change: boolean, edit: boolean, paths: string[], texts: string[]): boolean {
   switch (a.action) {
@@ -226,7 +232,7 @@ export function questionWords(a: CodeApproval, empty = false): QuestionWords {
   const { changes } = actionParts(a);
   const standing = !review && !plan && hasStandingAnswer(a);
   const lines = changes.length > 0 && changes.every((c) => c.known) ? countRows(changes.flatMap((c) => c.rows)) : null;
-  const detail = !whole ? t('projects.code.q.notWhole') : review ? t(a.merge ? 'projects.approval.advice' : 'projects.code.q.noted')
+  const detail = !whole ? whyNotAllowed(a) : review ? t(a.merge ? 'projects.approval.advice' : 'projects.code.q.noted')
     : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : changes.length > 0 ? t(changes.filter((c) => !c.known).every((c) => c.empty) ? 'projects.code.q.empty' : 'projects.code.q.newText') : '', !review && !plan && pathsIn(a).some((p) => shownPath(a, p).unplaced) ? t('projects.code.q.unplacedNote') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
   return {
     title: titleOf(a), detail, whole, decline: t('projects.approval.decline'),

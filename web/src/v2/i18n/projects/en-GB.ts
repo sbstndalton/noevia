@@ -714,5 +714,6 @@ export const EN_GB_PROJECTS = {
   "projects.code.answer.workMissing": "The task’s work can’t be taken up again, so it can’t go on. The question still waits; you can stop the task.",
   "projects.code.answer.notWhole": "This question doesn’t show all that it would allow, so it can’t be allowed. Decline it, or stop the task.",
   "projects.code.answer.later": "The task can’t take your answer right now. The question still waits; try again in a moment.",
+  "projects.code.q.emptyNot": "This would leave the file empty, which can’t be allowed here yet. You can only decline it; the assistant then carries on.",
 };
 export type ProjectsKey = keyof typeof EN_GB_PROJECTS;

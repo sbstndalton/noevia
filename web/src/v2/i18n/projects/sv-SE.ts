@@ -715,4 +715,5 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.workMissing": "Uppgiftens arbete kan inte tas upp igen, så den kan inte fortsätta. Frågan väntar fortfarande; du kan stoppa uppgiften.",
   "projects.code.answer.notWhole": "Frågan visar inte allt den skulle tillåta, så den kan inte tillåtas. Avböj den eller stoppa uppgiften.",
   "projects.code.answer.later": "Uppgiften kan inte ta emot ditt svar just nu. Frågan väntar fortfarande; försök igen om en stund.",
+  "projects.code.q.emptyNot": "Det här skulle tömma filen, och det kan inte tillåtas här än. Du kan bara neka; assistenten fortsätter då.",
 };

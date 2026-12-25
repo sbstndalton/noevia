@@ -82,7 +82,7 @@ const CASES = {
       await open('pi'); await end(); await shot('pi');
       check((await card.locator('[data-action-change]').count()) === 2 && (await card.locator('[data-line="del"]').count()) === 2 && (await card.locator('[data-line="add"]').count()) === 2 && (await allows.count()) === 2 && !/oldText/.test(await card.innerText()), `${at} pi: an edit that stands only in the call is read as lines, both pieces`);
       await open('empty'); await end(); await shot('empty');
-      check((await card.locator('[data-action-before]').count()) === 1 && (await card.locator('[data-line]').count()) === 0 && (await allows.count()) === 2 && await allows.first().isEnabled(), `${at} empty: a file written empty says so, and can be allowed`);
+      check((await card.locator('[data-action-before]').count()) === 1 && (await card.locator('[data-line]').count()) === 0 && (await allows.count()) === 0 && /can’t be allowed here yet/.test(await card.innerText()), `${at} empty: a file written empty says so, and why it can only be declined`);
       await open('paths'); await end(); await shot('paths');
       const heads = await card.locator('.code-head > span:first-child').allInnerTexts();
       check(heads[0] === 'src/tally.py' && heads[1] === `${TREE}/link/hosts` && (await card.locator('[data-unplaced]').count()) === 1 && (await card.locator('[data-full-paths]').count()) === 1, `${at} paths: inside the folder by its place in it, one not confirmed whole and marked (${heads})`);

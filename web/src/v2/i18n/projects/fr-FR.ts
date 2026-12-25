@@ -715,4 +715,5 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.workMissing": "Le travail de la tâche ne peut pas être repris ; elle ne peut donc pas continuer. La question attend toujours ; vous pouvez arrêter la tâche.",
   "projects.code.answer.notWhole": "Cette question ne montre pas tout ce qu’elle autoriserait ; elle ne peut donc pas être autorisée. Refusez-la ou arrêtez la tâche.",
   "projects.code.answer.later": "La tâche ne peut pas recevoir votre réponse pour le moment. La question attend toujours ; réessayez dans un instant.",
+  "projects.code.q.emptyNot": "Cela viderait le fichier, ce qui ne peut pas encore être autorisé ici. Vous pouvez seulement refuser ; l’assistant continuera.",
 };

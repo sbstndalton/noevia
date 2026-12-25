@@ -715,4 +715,5 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.workMissing": "El trabajo de la tarea no se puede retomar, así que no puede seguir. La pregunta sigue esperando; puedes detener la tarea.",
   "projects.code.answer.notWhole": "Esta pregunta no muestra todo lo que permitiría, así que no se puede permitir. Recházala o detén la tarea.",
   "projects.code.answer.later": "La tarea no puede recibir tu respuesta ahora mismo. La pregunta sigue esperando; inténtalo en un momento.",
+  "projects.code.q.emptyNot": "Esto dejaría el archivo vacío, y eso aún no se puede permitir aquí. Solo puedes rechazarlo; el asistente seguirá.",
 };

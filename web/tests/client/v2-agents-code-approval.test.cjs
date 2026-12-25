@@ -117,7 +117,8 @@ test('an edit as pi sends it, only in the call: both pieces stand on the card as
   });
   await page(pi({ content: '' }), async (d, w, { card, answers }) => {
     assert.match(card().textContent, /The file will be empty\. What was there before isn.t known\./);
-    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+    assert.match(card().textContent, /which can’t be allowed here yet/); assert.doesNotMatch(card().textContent, /can’t be shown in full/);
+    assert.deepEqual(answers(), ['Decline', 'Open in Code'], 'the server takes no yes for it');
   });
   await page(ask({ action: 'network', kind: 'fetch', title: 'fetch', command: '', arguments: null, paths: [] }), async (d, w, { card }) => assert.match(card().textContent, /— fetch/, 'all that is known of it stays'));
   await page(pi({}), async (d, w, { answers }) => assert.deepEqual(answers(), ['Decline', 'Open in Code']));
@@ -181,7 +182,7 @@ test('a delete or a push is asked every time: no "Allow for this task"', async (
   }
 });
 
-test('an answer goes to the question on screen; then the next one is there, or that nothing waits; "already answered" and a failure are said', async () => {
+test('an answer goes to the question on screen; then the next one is there, or that nothing waits; what became of an answer that failed is said', async () => {
   await page(ask(), async (d, w, { card, press }) => {
     await press('Allow once');
     assert.deepEqual(w.sent, [['approve', 'a1']]);
@@ -192,7 +193,7 @@ test('an answer goes to the question on screen; then the next one is there, or t
   await page(ask(), async (d, w, { press }) => {
     await press('Allow once');
     assert.ok(!d.q('[data-approval="open"]'), 'the old question does not stay');
-    assert.ok(d.qa('[role="alert"]').some((x) => /already answered/.test(x.textContent)));
+    assert.ok(d.qa('[role="alert"]').some((x) => /Your answer did not go through/.test(x.textContent)));
   }, { status: 409 });
   await page(ask(), async (d, w, { card, press }) => {
     await press('Allow once');
@@ -203,7 +204,7 @@ test('an answer goes to the question on screen; then the next one is there, or t
 });
 
 test('an answer that is not taken says why, and a question that still waits stays: never "already answered" for it', async () => {
-  for (const [code, re] of [['busy', /Another task of this project is working/], ['not_whole', /doesn’t show all that it would allow/], ['something_new', /did not go through/]]) {
+  for (const [code, re] of [['busy', /Another task of this project is working/], ['not_whole', /doesn’t show all that it would allow/], ['something_new', /did not go through/], [undefined, /did not go through/]]) {
     await page(ask({ asleep: true }), async (d, w, { card, press }) => {
       assert.match(card().querySelector('[data-asleep]').textContent, /Your answer starts it again/);
       await press('Allow once'); assert.ok(card(), code); const said = d.qa('[role="alert"]').map((x) => x.textContent).join(' '); assert.match(said, re); assert.doesNotMatch(said, /already answered|not open|something_new/);

@@ -190,17 +190,18 @@ test('pi: the shapes above are the ones its bridge sends', { skip: !require('nod
   for (const [toolName, input] of [['bash', { command: 'npm test' }], ['edit', TWO], ['write', { path: 'a.md', content: 'one' }], ['edit', {}]]) assert.deepEqual(toolCallFor({ toolName, toolCallId: 'c1', input }), piCall(toolName, input));
 });
 
-test('a file written empty is whole: it says that the file will be empty, never that nothing changes; a title that is only a word is hidden for edits alone', async () => {
+test('a file written empty, by the server\'s own rule: listed as a change it can be allowed, only in the call it can not, and it says why; a title that is only a word is hidden for edits alone', async () => {
   const { questionWords, actionParts, actionLines, isToolName } = await model();
   const EMPTY = 'The file will be empty. What was there before isn’t known.';
   const listed = call([one('a.md', null, '')]);
-  for (const a of [fromPi('write', { path: 'a.md', content: '' }), listed]) {
+  const NOT = 'This would leave the file empty, which can’t be allowed here yet. You can only decline it; the assistant then carries on.';
+  for (const [a, can] of [[fromPi('write', { path: 'a.md', content: '' }), false], [listed, true]]) {
     const w = questionWords(a);
-    assert.deepEqual([w.title, w.detail, w.approve, w.whole], ['Change a.md?', EMPTY, 'Allow once', true]);
+    assert.deepEqual([w.title, w.detail, w.approve, w.standing === null, w.whole], ['Change a.md?', can ? EMPTY : NOT, can ? 'Allow once' : null, !can, can]);
     assert.deepEqual([actionParts(a).changes.map((c) => [c.path, c.rows.length, c.empty]), actionParts(a).rest, actionLines(a)], [[['a.md', 0, true]], [], 1]);
     await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval: a })] }).routes }, async (d) => {
       assert.equal(d.q('[data-action-before]').textContent, EMPTY, 'it stands where the lines would');
-      assert.ok(d.question().answers.includes('Allow once'));
+      assert.equal(d.question().answers.includes('Allow once'), can); assert.ok(d.question().answers.includes('Decline'));
     });
   }
   assert.equal(questionWords(fromPi('write', { content: '' })).approve, null, 'which file, nobody says');

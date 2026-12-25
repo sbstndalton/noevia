@@ -715,4 +715,5 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.workMissing": "Il lavoro dell’attività non può essere ripreso, quindi non può andare avanti. La domanda aspetta ancora; puoi fermare l’attività.",
   "projects.code.answer.notWhole": "Questa domanda non mostra tutto ciò che consentirebbe, quindi non si può consentire. Rifiutala o ferma l’attività.",
   "projects.code.answer.later": "L’attività non può ricevere la tua risposta in questo momento. La domanda aspetta ancora; riprova tra poco.",
+  "projects.code.q.emptyNot": "Questo lascerebbe il file vuoto, e qui non si può ancora consentire. Puoi solo rifiutare; l’assistente poi continua.",
 };

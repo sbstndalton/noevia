@@ -715,4 +715,5 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.workMissing": "Arbeidet i oppgaven kan ikke tas opp igjen, så den kan ikke fortsette. Spørsmålet venter fortsatt; du kan stoppe oppgaven.",
   "projects.code.answer.notWhole": "Dette spørsmålet viser ikke alt det ville tillate, så det kan ikke tillates. Avslå det, eller stopp oppgaven.",
   "projects.code.answer.later": "Oppgaven kan ikke ta imot svaret ditt akkurat nå. Spørsmålet venter fortsatt; prøv igjen om et øyeblikk.",
+  "projects.code.q.emptyNot": "Dette ville tømme filen, og det kan ikke tillates her ennå. Du kan bare avslå; assistenten fortsetter da.",
 };

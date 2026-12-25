@@ -9,9 +9,10 @@ export const taskStatus = (s: CodeTask['status'] | 'unreadable'): string => t(`p
 /** What each kind of permission the task asks for means, in the words classic's approval card uses. */
 export const KNOWN_ACTIONS: ReadonlySet<string> = new Set(['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push', 'open_browser', 'external_account', 'none', 'review_change', 'approve_plan']);
 export const actionLabel = (a: CodeAction): string => t(`projects.action.${a}` as const);
-/** What the server notes for itself at the start of every task, under fixed ids (code-harness executor.rs, tool_schemas.rs). It is nothing the assistant did, and nothing he can act on. */
-const SERVER_STEPS: ReadonlySet<string> = new Set(['harness.config', 'executor.guard']);
-export const ownSteps = (task: Pick<CodeTask, 'steps'>): CodeTask['steps'] => (task.steps ?? []).filter((s) => !SERVER_STEPS.has(s.id));
+/** What the server notes for itself at the start of every task, under fixed ids (code-harness executor.rs, tool_schemas.rs), and each time his answer wakes one: `harness.config.2`,
+ *  `.3`. It is nothing the assistant did, and nothing he can act on. */
+const SERVER_STEP = /^(harness\.config(\.\d+)?|executor\.guard)$/;
+export const ownSteps = (task: Pick<CodeTask, 'steps'>): CodeTask['steps'] => (task.steps ?? []).filter((s) => !SERVER_STEP.test(s.id));
 
 /** A task that did nothing at all: no step, no word of the assistant, no tool, no command. If it has ended, it did not "make no changes": it never began (noevia#4659). */
 export const neverBegan = (task: CodeTask): boolean => ownSteps(task).length === 0 && !task.assistantOutput?.text?.trim() && !task.result?.tools && !task.meta?.messageChunks && !task.meta?.commands
@@ -43,7 +44,8 @@ export const cancelFailed = (): string => t('projects.task.cancelFailed');
  *  waiting. A code nobody knows here gets the general sentence, never itself. */
 const NOT_TAKEN = { answered: 'projects.code.answer.answered', ended: 'projects.code.answer.ended', busy: 'projects.code.answer.busy', work_missing: 'projects.code.answer.workMissing', not_whole: 'projects.code.answer.notWhole' } as const;
 export function answerRefused(err: unknown): string {
-  const { status, code = '' } = (err ?? {}) as { status?: number; code?: string };
+  const { status, code = '', message } = (err ?? {}) as { status?: number; code?: string; message?: string };
+  if (message === 'diary_tainted_external_refused') return t('projects.code.paused');
   if (Object.hasOwn(NOT_TAKEN, code)) return t(NOT_TAKEN[code as keyof typeof NOT_TAKEN]);
   return status === 503 ? t('projects.code.answer.later') : decisionFailed();
 }

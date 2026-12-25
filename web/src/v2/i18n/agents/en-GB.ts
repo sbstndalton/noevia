@@ -38,7 +38,6 @@ export const EN_GB_AGENTS = {
   "agents.ctl.pauseBody": "No new agent runs start until you resume. Runs already going are not cancelled.",
   "agents.feed.dismissFailed": "Could not dismiss that.",
   "agents.code.readFailed": "Could not read the task.",
-  "agents.code.answered": "That request is already answered. Refreshing.",
   "agents.code.sendFailed": "Could not send your answer.",
   "agents.code.loading": "Loading the request…",
   "agents.code.notWaiting": "This task is not waiting on a request any more.",

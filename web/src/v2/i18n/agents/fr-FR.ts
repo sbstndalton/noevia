@@ -39,7 +39,6 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.ctl.pauseBody": "Aucune nouvelle exécution ne démarre avant que tu relances. Les exécutions déjà en cours ne sont pas annulées.",
   "agents.feed.dismissFailed": "Impossible d’ignorer cela.",
   "agents.code.readFailed": "Impossible de lire la tâche.",
-  "agents.code.answered": "Cette demande a déjà reçu une réponse. Actualisation.",
   "agents.code.sendFailed": "Impossible d’envoyer ta réponse.",
   "agents.code.loading": "Chargement de la demande…",
   "agents.code.notWaiting": "Cette tâche n’attend plus de demande.",
