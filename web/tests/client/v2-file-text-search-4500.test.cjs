@@ -86,7 +86,8 @@ test('a server without this search is asked once and leaves the names; a failure
   await withDom(server, { handler: handler(() => json({ error: 'no' }, status)) }, async (d) => {
     const box = await open(d);
     await box.type('beans');
-    await d.waitFor(() => /Nothing matches “beans”/.test(d.text()), { what: 'the no-match line' });
+    await d.waitFor(() => /Nothing found for “beans”, but not everything could be searched/.test(d.text()), { what: 'the no-match line' });
+    assert.doesNotMatch(d.text(), /Nothing matches/);
     assert.match(d.text(), /The text in your files could not be searched just now\./, 'a failure is not the same as nothing found');
     status = 404;
     await box.type('dinner');

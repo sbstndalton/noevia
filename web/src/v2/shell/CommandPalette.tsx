@@ -177,7 +177,7 @@ export function CommandPalette() {
   const shortQuery = cut ? `${q.slice(0, 40).replace(/[\uD800-\uDBFF]$/, '')}…` : query;
   const nothing = pending ? t('rail.searching')
     : chatAnswer?.failed ? t('rail.chatsFailed')
-      : truncated ? t('rail.noMatchPart', { query: shortQuery })
+      : truncated || fileAnswer?.failed ? t('rail.noMatchPart', { query: shortQuery })
         : cut ? t('rail.noMatchCut', { count: SEARCH_MAX_QUERY }) : t('rail.noMatch', { query });
   const archivedFiles = !pending && askFileText && !fileAnswer?.failed && projects.some((p) => p.archived && !!p.files?.length);
   let index = -1;
