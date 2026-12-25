@@ -2,6 +2,11 @@
 // Synthetic verification for NOEVIA_NPU_TOOL_GATE_V1 (QA member only; zero Diary reads).
 // Creates synthetic non-project QA chats, verifies live-web, casual narrowing, Diary/private
 // 0-NPU-call lock, latency p50, and stopped-NPU fallback.
+//
+// A casual turn that offers tools asks the filter's model. One that offers nothing but the card need not: an older app asks
+// for it all the same, a newer one does not, and no event says which tools were on offer (`tools_scope` is empty for the
+// built-in ones too). So a casual turn that asked nothing is no failure yet: the same turn with web search switched on has
+// a tool for certain, and that one must ask.
 "use strict";
 const { login } = require("./app-canary-lib.cjs");
 
@@ -60,6 +65,12 @@ function newest(list, before, after) {
   return added > 0 ? (list || []).slice(-added) : [];
 }
 
+/** What a turn did to the filter: requests, answers and failures between two stats answers. */
+function asked(before, after) {
+  const d = (k) => (after[k] || 0) - (before[k] || 0);
+  return { reqs: d("classify_reqs"), ok: d("classify_ok"), err: d("classify_err") };
+}
+
 if (require.main === module) {
   let opts;
   try {
@@ -100,16 +111,20 @@ if (require.main === module) {
 
     try {
       if (mode === "fallback") {
-        const cid = await mkChat(s, "fallback"); created.push(cid);
-        const st0 = await stats();
-        const t = await s.turn({ chatId: cid, history: [], message: "QA fallback check: reply with the single word FALLBACK_OK.", webMode: "auto", turnImageIds: [] }, 60000);
-        const st1 = await stats();
-        const errDelta = (st1.classify_err || 0) - (st0.classify_err || 0);
-        const reqDelta = (st1.classify_reqs || 0) - (st0.classify_reqs || 0);
-        check(
-          t.st === 200 && (t.types.done || 0) >= 1 && (t.text.delta || "").trim().length > 0,
-          `fallback chat succeeded: st=${t.st} ms=${t.ms} done=${t.types.done} reqDelta=${reqDelta} errDelta=${errDelta} reply=${JSON.stringify((t.text.delta || "").trim().slice(0, 60))}`
-        );
+        let errDelta = 0;
+        for (const webMode of ["auto", "on"]) {
+          const cid = await mkChat(s, "fallback"); created.push(cid);
+          const st0 = await stats();
+          const t = await s.turn({ chatId: cid, history: [], message: "QA fallback check: reply with the single word FALLBACK_OK.", webMode, turnImageIds: [] }, 60000);
+          const d = asked(st0, await stats());
+          errDelta = d.err;
+          check(
+            t.st === 200 && (t.types.done || 0) >= 1 && (t.text.delta || "").trim().length > 0,
+            `fallback chat succeeded: st=${t.st} ms=${t.ms} done=${t.types.done} reqDelta=${d.reqs} errDelta=${d.err} reply=${JSON.stringify((t.text.delta || "").trim().slice(0, 60))}`
+          );
+          if (d.reqs > 0 || d.err > 0) break;
+          if (webMode === "auto") console.log("INFO: the fallback turn asked nothing (no tool on offer); once more with web search on");
+        }
         check(errDelta >= 1, `NPU proxy saw upstream unavailable during stopped-NPU fallback (errDelta=${errDelta})`);
         console.log("NPU_GATE_FALLBACK_PASS");
         return;
@@ -146,11 +161,26 @@ if (require.main === module) {
         turnImageIds: [],
       }, 60000);
       const stCas1 = await stats();
-      const casNpuDelta = stCas1.classify_ok - stCas0.classify_ok;
+      const cas = asked(stCas0, stCas1);
       const casToolUsed = (tCas.toolResults || []).length > 0 || (tCas.types.tool || 0) > 0 || (tCas.types.tool_call || 0) > 0;
-      console.log("CASUAL_TURN:", JSON.stringify({ st: tCas.st, ms: tCas.ms, npuDelta: casNpuDelta, types: tCas.types, toolCount: (tCas.toolResults || []).length, toolsScopeSample: tCas.samples.tools_scope }));
+      console.log("CASUAL_TURN:", JSON.stringify({ st: tCas.st, ms: tCas.ms, npuDelta: cas.ok, npuReqDelta: cas.reqs, types: tCas.types, toolCount: (tCas.toolResults || []).length, toolsScopeSample: tCas.samples.tools_scope }));
       check(tCas.st === 200 && (tCas.types.done || 0) >= 1, `casual turn completed (st=${tCas.st})`);
-      check(casNpuDelta >= 1, `casual turn called NPU s1-router (classify_ok delta=${casNpuDelta})`);
+      // Nothing asked at all: only right when nothing but the card was on offer. The turn with a tool decides. A request that
+      // got no answer stays the failure it was (a cold model; the caller tries once more).
+      let webMode = "auto";
+      let casOk = cas.ok;
+      if (cas.reqs === 0 && cas.ok === 0) {
+        webMode = "on";
+        const cidTool = await mkChat(s, "casual-tools"); created.push(cidTool);
+        const stTool0 = await stats();
+        const tTool = await s.turn({ chatId: cidTool, history: [], message: "Tell me a short one-sentence joke about penguins.", webMode, turnImageIds: [] }, 60000);
+        const tool = asked(stTool0, await stats());
+        casOk = tool.ok;
+        console.log("CASUAL_TOOLS_TURN:", JSON.stringify({ st: tTool.st, ms: tTool.ms, npuDelta: tool.ok, npuReqDelta: tool.reqs, types: tTool.types, toolNames: (tTool.toolResults || []).map((x) => x.name), toolsScopeSample: tTool.samples.tools_scope }));
+        console.log("INFO: the casual turn asked nothing (no tool on offer); judged by the one with web search on");
+        check(tTool.st === 200 && (tTool.types.done || 0) >= 1, `casual turn with web search on completed (st=${tTool.st})`);
+      }
+      check(casOk >= 1, `casual turn called NPU s1-router (classify_ok delta=${casOk})`);
       check(!casToolUsed, `casual turn narrowed cleanly with zero tool/web calls (toolCount=${(tCas.toolResults || []).length})`);
 
       // 3. Diary / private local-only turn (ZERO NPU calls, stays strictly local)
@@ -182,7 +212,7 @@ if (require.main === module) {
         "Reply with the single word ZETA.",
         "Reply with the single word ETA.",
       ]) {
-        const tq = await s.turn({ chatId: cidLat, history: [], message: prompt, webMode: "auto", turnImageIds: [] }, 60000);
+        const tq = await s.turn({ chatId: cidLat, history: [], message: prompt, webMode, turnImageIds: [] }, 60000);
         check(tq.st === 200 && (tq.types.done || 0) >= 1, `latency sample turn ok (${tq.ms}ms)`);
       }
 
@@ -216,4 +246,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, percentile, newest };
+module.exports = { parseArgs, percentile, newest, asked };
