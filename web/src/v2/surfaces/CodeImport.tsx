@@ -12,6 +12,7 @@ import {
   type BringingIn, type Can, type CodeFolder, type GoesTo, type ImportPreview, type LeftOut, type Mine, type RefreshPreview, type Unsure,
 } from '../data/code-import';
 import { keepFolder } from '../data/code-folder';
+import { folderFiles } from '../../shared/code/api';
 import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
 import { codePaused } from '../lib/code-tab-model';
@@ -20,6 +21,7 @@ import '../i18n/common';
 import '../i18n/folders';
 import '../i18n/projects';
 import { useT, type Translate } from '../i18n';
+import { useDownload } from './FilesDownload';
 import { formatDay, formatSize } from '../i18n/format';
 import './code-import.css';
 
@@ -309,6 +311,8 @@ function FolderView({ folder, can, onView }: { folder: CodeFolder; can: Can; onV
   );
   const facts = [folder.kind === 'import' ? `${t.plural('folders.files', folder.files)} · ${formatSize(folder.bytes, t.locale)}` : '', folder.importedAt && folder.kind === 'import' ? t('folders.since', { day: formatDay(folder.importedAt, t.locale) }) : ''].filter(Boolean);
   const renames = can.rename && !folder.closed;
+  // The folder as it is now: also while a task works in it, for that works on a copy.
+  const zip = useDownload(folderFiles(folder.id), folder.name, `${folder.files} ${folder.bytes} ${folder.unaccepted}`, folder.download);
   return (
     <>
       <div className="ci-text">
@@ -316,6 +320,7 @@ function FolderView({ folder, can, onView }: { folder: CodeFolder; can: Can; onV
         {folder.closed && <p>{t('folders.closedWhy')}</p>}
         {folder.staysHome && <p className="ci-home"><StaysHome />{t('folders.staysHome')}</p>}
         {folder.running && (can.refresh || can.remove) && <p>{t('folders.untilEnd')}</p>}
+        {folder.download && <div data-folder-files="" className="ci-files">{zip.problem && <Failed>{zip.problem}</Failed>}{zip.note}{zip.button}</div>}
       </div>
       <div className="ci-rows">
         {can.refresh && folder.project && !folder.running && !folder.closed && row('newer', t('folders.refresh'), folder.newer ? String(folder.newer) : '')}
@@ -450,7 +455,7 @@ function FolderRow({ folder: f, can, on, held, onPick, onMore }: { folder: CodeF
         {note && <span className="ci-note">{note}</span>}
         {on && <Check aria-hidden strokeWidth={1.75} />}
       </button>
-      {(can.refresh || can.rename || can.remove || f.closed || f.staysHome) && <button type="button" data-more={f.id} className="ci-more" aria-label={t('folders.more', { name: f.name })} onClick={onMore}><MoreHorizontal aria-hidden strokeWidth={1.75} /></button>}
+      {(can.refresh || can.rename || can.remove || f.closed || f.staysHome || f.download) && <button type="button" data-more={f.id} className="ci-more" aria-label={t('folders.more', { name: f.name })} onClick={onMore}><MoreHorizontal aria-hidden strokeWidth={1.75} /></button>}
     </div>
   );
 }

@@ -130,4 +130,5 @@ export const PT_BR_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.new": "Novo, {size}.",
   "folders.binary.gone": "Excluído, tinha {size}.",
   "folders.binary.changed": "Alterado: antes {before}, agora {after}.",
+  "folders.files.none": "Não há nada que possa ser baixado.",
 };

@@ -130,4 +130,5 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.new": "Nieuw, {size}.",
   "folders.binary.gone": "Verwijderd, was {size}.",
   "folders.binary.changed": "Gewijzigd: eerst {before}, nu {after}.",
+  "folders.files.none": "Er is niets dat kan worden gedownload.",
 };

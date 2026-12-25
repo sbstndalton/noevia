@@ -67,6 +67,12 @@ function foldersServer(over = {}) {
       if (!s.folders.includes(j.made)) s.folders.push(j.made);
       return { status: 200, body: { state: 'done', folder: j.made, code: null } };
     }
+    m = /^\/([^/]+)\/files(\/about)?$/.exec(rest);
+    if (m) {
+      const f = s.folders.find((x) => x.id === m[1]); if (!f) return no(404, 'gone');
+      const r = once('zip'); if (r && !m[2]) return r; if (r) s.refuse.zip = r;
+      return { status: 200, body: m[2] ? { files: f.files, bytes: f.bytes, leftOut: [], deleted: { count: 0, names: [] }, allowed: true, code: null, ...s.zip } : { made: 'up' } };
+    }
     m = /^\/([^/]+)\/assistant$/.exec(rest);
     if (m) {
       if (!s.folders.some((f) => f.id === m[1])) return no(404, 'gone');

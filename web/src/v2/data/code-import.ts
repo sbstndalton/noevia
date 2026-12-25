@@ -17,6 +17,8 @@ export interface CodeFolder {
   running: boolean;
   /** Finished tasks whose work is not in the folder. */
   unaccepted: number;
+  /** Its files can be had as one zip, as far as the server knows without looking into it. */
+  download: boolean;
   /** It never leaves his machines: he took a file along of which nobody knows who wrote it. For good. */
   staysHome: boolean;
   /** A file in it is protected now: it can't be worked in or read any more. */
@@ -49,7 +51,7 @@ function folderOf(v: unknown): CodeFolder | null {
   const from = obj(f.project);
   return {
     id, name, kind, project: text(from.id) ? { id: text(from.id), name: text(from.name) } : null, files: count(f.files), bytes: count(f.bytes),
-    importedAt: count(f.importedAt) || null, newer: typeof f.newer === 'number' ? count(f.newer) : null, running: f.running === true, unaccepted: count(f.unaccepted), closed: !!f.closed, staysHome: f.staysHome === true,
+    importedAt: count(f.importedAt) || null, newer: typeof f.newer === 'number' ? count(f.newer) : null, running: f.running === true, unaccepted: count(f.unaccepted), closed: !!f.closed, staysHome: f.staysHome === true, download: obj(f.can).download === true && !f.closed,
   };
 }
 /** Only counted, whatever a server sends along. */

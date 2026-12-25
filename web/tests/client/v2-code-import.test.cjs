@@ -323,3 +323,19 @@ test('an assistant outside is allowed only after the end of the words was in vie
     } finally { [HOLD.ms, ARM.ms, globalThis.IntersectionObserver] = was; }
   });
 });
+
+test('a folder’s own files: the button only where that folder says that it can, with what stays out before it; when the server still says no, that is said', async () => {
+  const none = { import: true, empty: true, refresh: false, rename: false, remove: false };
+  await sheet({ s: foldersServer({ can: none, folders: [folder({}), folder({ id: 'f_2', name: 'Not now', can: { download: false } })] }) }, async (d) => { await d.open(); assert.equal(d.q('[data-more]'), null, 'an older server, or one that says no: nothing behind the dots'); });
+  const s = foldersServer({ can: none, folders: [folder({ can: { download: true } })], zip: { leftOut: [{ reason: 'link', count: 1, names: ['photos/latest'] }] } });
+  await sheet({ s }, async (d) => {
+    await d.open(); await d.press('[data-more="f_1"]'); await d.settle(60);
+    const box = d.q('[data-folder-files]'); assert.match(box.textContent, /^Not in the download:A link to somewhere else: photos\/latestDownload · 42 files, 17\d(\.\d)? ?kB$/i); assert.equal(d.calls('GET', /files$/).length, 0);
+    s.refuse.zip = { status: 409, body: { error: 'Made-up words.', code: 'busy' } }; await d.press('[data-result-files]'); await d.settle(60); assert.match(d.q('[data-folder-files] [role="alert"]').textContent, /Something else is at work right now/);
+    const names = []; const was = [URL.createObjectURL, URL.revokeObjectURL, d.w.HTMLAnchorElement.prototype.click]; URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => undefined; d.w.HTMLAnchorElement.prototype.click = function () { names.push(this.download); };
+    try { await d.press('[data-result-files]'); await d.settle(60); } finally { [URL.createObjectURL, URL.revokeObjectURL, d.w.HTMLAnchorElement.prototype.click] = was; }
+    assert.deepEqual(names, ['Garden plan.zip']); assert.equal(d.q('[data-folder-files] [role="alert"]'), null);
+  });
+  const closed = foldersServer({ can: none, folders: [folder({ closed: 'protected', can: { download: true } })] });
+  await sheet({ s: closed }, async (d) => { await d.open(); await d.press('[data-more="f_1"]'); assert.equal(d.q('[data-folder-files]'), null); });
+});

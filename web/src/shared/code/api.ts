@@ -187,8 +187,11 @@ export const decideTask = (projectId: string | null, id: string, approvalId: str
 export const takeResult = (projectId: string | null, id: string, head: string) => act(`${base(projectId)}/${id}/accept`, { head }).then(r => readApiJson<unknown>(r));
 /** What a download holds, before he presses: what stays out of it and why, and what the task deleted. */
 export interface FilesAbout { files: number; bytes: number; leftOut: { reason: string; count: number; names: string[] }[]; deleted: { count: number; names: string[] }; allowed: boolean; code: string | null }
-export const fetchFilesAbout = async (projectId: string | null, id: string): Promise<FilesAbout> => {
-  const b = await readApiJson<Partial<FilesAbout> | null>(await apiFetch(`${base(projectId)}/${id}/files/about`));
+/** Where the files of a finished task, or of a folder of his own as it is now, are asked for. */
+export const taskFiles = (projectId: string | null, id: string) => `${base(projectId)}/${id}/files`;
+export const folderFiles = (id: string) => `/api/code/folders/${encodeURIComponent(id)}/files`;
+export const fetchFilesAbout = async (at: string): Promise<FilesAbout> => {
+  const b = await readApiJson<Partial<FilesAbout> | null>(await apiFetch(`${at}/about`));
   const n = (v: unknown) => (typeof v === 'number' && v > 0 ? Math.floor(v) : 0);
   const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : []);
   return { files: n(b?.files), bytes: n(b?.bytes), allowed: b?.allowed === true, code: typeof b?.code === 'string' ? b.code : null, deleted: { count: n(b?.deleted?.count), names: names(b?.deleted?.names) },
@@ -197,9 +200,9 @@ export const fetchFilesAbout = async (projectId: string | null, id: string): Pro
 /** One piece of one file's change, uncut; `next` is where the following one begins. */
 export interface ChangePiece { available: boolean; code?: string; files: number; path: string; patch: string; next: number | null; binary?: { before: number | null; after: number | null } | null }
 export const fetchChangePiece = (projectId: string | null, id: string, head: string, file: number, from: number) => apiFetch(`${base(projectId)}/${id}/changes/${encodeURIComponent(head)}/${file}/${from}`).then(r => readApiJson<ChangePiece>(r));
-/** The files a finished task changed, as one zip. */
-export const fetchResultFiles = async (projectId: string | null, id: string): Promise<Blob> => {
-  const r = await apiFetch(`${base(projectId)}/${id}/files`);
+/** The files as one zip. */
+export const fetchFiles = async (at: string): Promise<Blob> => {
+  const r = await apiFetch(at);
   if (!r.ok) await readApiJson(r);
   return r.blob();
 };

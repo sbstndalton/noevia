@@ -130,4 +130,5 @@ export const NB_NO_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.new": "Ny, {size}.",
   "folders.binary.gone": "Slettet, var {size}.",
   "folders.binary.changed": "Endret: {before} før, {after} nå.",
+  "folders.files.none": "Ingenting i den kan lastes ned.",
 };

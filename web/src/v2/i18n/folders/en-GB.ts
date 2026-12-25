@@ -129,5 +129,6 @@ export const EN_GB_FOLDERS = {
   "folders.binary.new": "New, {size}.",
   "folders.binary.gone": "Deleted, was {size}.",
   "folders.binary.changed": "Changed: {before} before, {after} now.",
+  "folders.files.none": "Nothing in it can be downloaded.",
 };
 export type FoldersKey = keyof typeof EN_GB_FOLDERS;

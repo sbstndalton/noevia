@@ -21,8 +21,9 @@ const CLOUD = { kind: 'cloud', assistants: ['Example Cloud'] };
 const STATE = { repositories: [{ id: 'garden-app' }], capabilities: ['read_repository', 'edit_file'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }], promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }], sandboxed: true, network: false, networkState: 'unconfigured', tasks: [] };
 const world = () => foldersServer({
   projects: NAMES,
-  folders: [folder({ id: 'f_2', name: 'Recipes', project: { id: 'recipes', name: 'Recipe box' }, files: 18, bytes: 64000, newer: 3, unaccepted: 1 }), folder({ id: 'f_3', name: 'Notes tool', kind: 'empty', project: null, files: 0, bytes: 0, running: true, staysHome: true }), { id: 'garden-app', name: 'garden-app', kind: 'server' }],
+  folders: [folder({ id: 'f_2', can: { download: true }, name: 'Recipes', project: { id: 'recipes', name: 'Recipe box' }, files: 18, bytes: 64000, newer: 3, unaccepted: 1 }), folder({ id: 'f_3', name: 'Notes tool', kind: 'empty', project: null, files: 0, bytes: 0, running: true, staysHome: true }), { id: 'garden-app', name: 'garden-app', kind: 'server' }],
   preview: { garden: { leftOut: [{ reason: 'protected', count: 2, names: [] }, { reason: 'too_large', count: 6, names: ['photos/bed.raw', 'photos/pond.raw', 'photos/shed.raw', 'photos/gate.raw', 'photos/path.raw', 'photos/tree.raw'] }, { reason: 'tool', count: 2, names: [] }, { reason: 'unreadable', count: 1, names: ['plans/2024.pdf'] }], unsure: ['beds.md', 'soil and compost, a file with a rather long name.md', 'watering.md'].map((name, i) => ({ name, size: 1830 * (i + 1) })) }, bikes: { goesTo: CLOUD, files: 7, bytes: 21000, leftOut: [] }, trip: { allowed: false, code: 'local_only', leftOut: [], goesTo: CLOUD } },
+  zip: { leftOut: [{ reason: 'link', count: 1, names: ['photos/latest'] }] },
   newer: { f_2: { added: 2, changed: 1, removed: 1 } },
 });
 async function mock(p, s) {
