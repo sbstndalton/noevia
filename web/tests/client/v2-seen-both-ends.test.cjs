@@ -12,7 +12,7 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
 /** A row above, a beginning, a text of `long`, an end, a row below; the view is 600 high and `scrolled`. */
-const page = (fn, { noStart = false } = {}) => withDom(server, {}, async (d) => {
+const page = (fn, { noStart = false, nested = false } = {}) => withDom(server, {}, async (d) => {
   const { useSeen, HOLD, showStart } = await d.ssr('/src/v2/components/use-seen.ts');
   const real = globalThis.IntersectionObserver; HOLD.ms = 150;
   const w = { long: 1500, scrolled: 0, on: null, showStart }; const watching = new Set();
@@ -23,7 +23,7 @@ const page = (fn, { noStart = false } = {}) => withDom(server, {}, async (d) => 
   d.w.HTMLElement.prototype.getBoundingClientRect = function () { if (!this.dataset?.mark) return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }; const y = place(this); return { left: 0, right: 300, width: 300, top: y, bottom: y + 1, height: 1 }; };
   d.w.document.elementFromPoint = (x, y) => (w.on ? w.on(x, y) : null) ?? d.q('[data-text]');
   const E = d.React.createElement;
-  const Page = ({ id, text }) => { const start = d.React.useRef(null), end = d.React.useRef(null); const seen = useSeen(id, end, false, start); return E('div', null, E('header', null, E('b', null, 'Title')), noStart ? null : E('span', { ref: start, 'data-mark': 'start' }), E('p', { 'data-text': '' }, text), E('span', { ref: end, 'data-mark': 'end' }), E('div', { 'data-row': '' }, E('button', null, 'Allow')), E('output', null, seen)); };
+  const Page = ({ id, text }) => { const start = d.React.useRef(null), end = d.React.useRef(null); const seen = useSeen(id, end, false, start); return E('div', null, E('header', null, E('b', null, 'Title')), noStart ? null : nested ? E('div', null, E('span', { ref: start, 'data-mark': 'start' }), E('p', null, 'What is asked')) : E('span', { ref: start, 'data-mark': 'start' }), E('p', { 'data-text': '' }, text), E('span', { ref: end, 'data-mark': 'end' }), E('div', { 'data-row': '' }, E('button', null, 'Allow')), E('output', null, seen)); };
   w.draw = (id, text = 'words') => d.mount(E(Page, { id, text }));
   w.says = () => d.q('output').textContent;
   w.to = async (y, wait = 450) => { w.scrolled = y; await d.act(async () => { d.q('output').parentElement.dispatchEvent(new d.w.Event('scroll')); for (const o of [...watching]) o.cb([{ isIntersecting: inView(o.el) }]); }); await d.settle(wait); };
@@ -76,6 +76,19 @@ test('other words or another shape: both go back to no', async () => {
     d.w.innerWidth = 844; await d.act(async () => d.w.dispatchEvent(new d.w.Event('resize'))); await d.settle(450);
     assert.equal(w.says(), 'above', 'turned');
   });
+});
+
+test('the marks may stand at different depths (Code): other words between them, just as long, are noticed', async () => {
+  await page(async (d, w) => {
+    w.long = 200; await w.draw('q2'); await d.settle(450); assert.equal(w.says(), 'seen');
+    w.long = 1500; await w.draw('q3'); await w.to(0); await w.to(1200); assert.equal(w.says(), 'seen');
+    await d.act(async () => { d.q('[data-text]').firstChild.data = 'cords'; await new Promise((r) => setTimeout(r, 20)); }); await d.settle(300);
+    assert.equal(w.says(), 'above');
+    await d.act(async () => { d.q('header b').textContent = 'Other'; await new Promise((r) => setTimeout(r, 20)); });
+    await w.to(0); assert.equal(w.says(), 'seen');
+    await d.act(async () => { d.q('header b').textContent = 'Again'; await new Promise((r) => setTimeout(r, 20)); });
+    assert.equal(w.says(), 'seen', 'what stands before the beginning is no part of it');
+  }, { nested: true });
 });
 
 test('a long question is met at its beginning, once; what fits, and what is out of the way, moves nothing', async () => {

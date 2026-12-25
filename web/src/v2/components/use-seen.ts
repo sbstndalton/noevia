@@ -94,13 +94,23 @@ const differs = (a: number, b: number): boolean => Math.abs(a - b) > Math.max(2,
  *  for the talk is no such thing: the line "It goes on below" goes away when the end was seen. */
 const changed = (was: Shape, now: Shape): boolean => Math.abs(now.text - was.text) > 2 || differs(now.wide, was.wide) || now.page.some((x, i) => differs(x, was.page[i])) || was.box - now.box > 2;
 
-/** Everything from the start of the text to its end. */
-function textOf(end: HTMLElement, start: HTMLElement | null): Range | null {
-  if (!end.parentElement) return null;
-  const range = document.createRange();
-  if (start) range.setStartAfter(start); else range.setStart(end.parentElement, 0);
-  range.setEndBefore(end);
-  return range;
+const behind = (n: Node | null): Node | null => { while (n && !n.nextSibling) n = n.parentNode; return n?.nextSibling ?? null; };
+/** Every word from the start of the text to its end. Read node by node: a range over hundreds of lines is slow. */
+function wordsOf(end: HTMLElement, start: HTMLElement | null): string {
+  let words = '';
+  let n: Node | null = start ? behind(start) : end.parentNode?.firstChild ?? null;
+  while (n && n !== end) {
+    if (n.contains(end)) { n = n.firstChild; continue; }
+    if (n.nodeType !== Node.COMMENT_NODE) words += n.textContent;
+    n = behind(n);
+  }
+  return words;
+}
+/** What holds both marks. */
+function holder(end: HTMLElement, start: HTMLElement | null): HTMLElement | null {
+  let box = end.parentElement;
+  while (box && start && !box.contains(start)) box = box.parentElement;
+  return box;
 }
 
 export type Seen = 'unknown' | 'below' | 'above' | 'seen';
@@ -172,16 +182,16 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
     const scrolled = (e: Event) => { if (e.target instanceof Node && e.target.contains(el)) for (const m of marks) m.anew(false); };
     document.addEventListener('scroll', scrolled, { capture: true, passive: true });
     // Other words under the same question (a card that is updated, a streamed text), however long they are: read by nobody yet.
-    let words = textOf(el, from)?.toString() ?? '';
+    let words = wordsOf(el, from);
     const read = () => {
-      const now = textOf(el, from)?.toString() ?? '';
+      const now = wordsOf(el, from);
       if (now !== words) { words = now; anew(); }
       look();
     };
     check.current = read;
     const written = typeof MutationObserver === 'undefined' ? null : new MutationObserver(read);
-    const around = textOf(el, from)?.commonAncestorContainer;
-    if (around) written?.observe(around, { subtree: true, childList: true, characterData: true });
+    const box = holder(el, from);
+    if (box) written?.observe(box, { subtree: true, childList: true, characterData: true });
     const timer = window.setInterval(look, LOOK);
     window.addEventListener('resize', look);
     window.visualViewport?.addEventListener('resize', look);
