@@ -37,7 +37,6 @@ use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use pieces::Ask;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use server_auth::service::{self, Scope, ServiceTokenDenied};
 use server_auth::{Credential, Creds, Role};
@@ -661,10 +660,11 @@ pub async fn is_him(app: &Arc<App>, creds: Creds, path: &str) -> bool {
         && matches!(it.credential, Credential::Session { .. })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Turn {
-    on: bool,
+/// Exactly `{"on": true}` or `{"on": false}`.
+fn turn(body: &[u8]) -> Option<bool> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let fields = v.as_object().filter(|o| o.len() == 1)?;
+    fields.get("on")?.as_bool()
 }
 
 /// One request of his. The caller has asked [`knock`] and [`is_him`].
@@ -677,11 +677,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
     match (parts.method.as_str(), parts.uri.path()) {
         ("GET", PAGE) => {}
         ("POST", PAGE) => {
-            let turn = axum::body::to_bytes(body, 1024)
-                .await
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Turn>(&b).ok());
-            let Some(Turn { on }) = turn else {
+            let sent = axum::body::to_bytes(body, 1024).await.ok();
+            let Some(on) = sent.and_then(|b| turn(&b)) else {
                 return reply::error(
                     StatusCode::BAD_REQUEST,
                     "want {\"on\": true or false}",

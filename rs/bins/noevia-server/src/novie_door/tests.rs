@@ -206,8 +206,9 @@ fn only_his_own_routes_write_a_projects_goal_instructions_and_memory() {
         let code = text.split("#[cfg(test)]\n#[allow").next().unwrap();
         let name = file.file_name().unwrap().to_str().unwrap().to_owned();
         for call in ["config::post(", "lifecycle::create("] {
-            if code.contains(call) && name != "tests.rs" {
-                writers.push(format!("{name} {call}"));
+            let times = code.matches(call).count();
+            if times > 0 && name != "tests.rs" {
+                writers.push(format!("{name} {call} {times}"));
             }
         }
     }
@@ -215,9 +216,9 @@ fn only_his_own_routes_write_a_projects_goal_instructions_and_memory() {
     assert_eq!(
         writers,
         [
-            "import.rs lifecycle::create(",
-            "project_config_routes.rs config::post(",
-            "project_routes.rs lifecycle::create(",
+            "project_config_routes.rs config::post( 1",
+            // The page's own "new project", and an import of conversations (a name out of his file, no other words).
+            "project_routes.rs lifecycle::create( 2",
         ],
         "a new writer of a project's own words: say in door_read.rs who its author is"
     );

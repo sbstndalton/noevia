@@ -1063,6 +1063,14 @@ async fn her_key_opens_none_of_his_addresses() {
     ] {
         for (how, h) in [("alone", &key), ("beside his cookie", &beside)] {
             let r = send(addr, method, path, h, r#"{"on":false}"#).await;
+            // Where some service key may ask, his cookie counts for itself, and the key beside it for nothing.
+            let some_key_may = ["/api/chat", "/api/agents/runs", "/api/web/search"].contains(&path);
+            if some_key_may && how != "alone" {
+                let without = cookie_hdrs(addr, COOKIE_A);
+                let his = send(addr, method, path, &without, r#"{"on":false}"#).await;
+                assert_eq!((r.status, &r.body), (his.status, &his.body), "{path}");
+                continue;
+            }
             assert!(
                 matches!(r.status, 401 | 403),
                 "{method} {path} {how}: {} {}",
