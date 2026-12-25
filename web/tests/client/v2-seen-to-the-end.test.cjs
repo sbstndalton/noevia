@@ -201,7 +201,7 @@ test('"It goes on below" brings the end free of what lies over it for good, with
 });
 
 test('the answers may lie over the end themselves, in a row that stays at the bottom (Novie\'s page with the keyboard open): the end comes right above them, and they are never moved away', async () => {
-  for (const [high, row, fits] of [[169, 152, true], [113, 152, false]]) {
+  for (const [high, row, fits] of [[169, 152, true], [160, 152, false], [113, 152, false]]) {
     await page(0, async (d, w) => {
       const { showEnd } = await d.ssr('/src/v2/components/use-seen.ts');
       const box = d.w.document.createElement('div'); box.style.overflowY = 'auto';
