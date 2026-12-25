@@ -365,6 +365,18 @@ struct Handle {
     asleep: Mutex<Option<Asleep>>,
 }
 
+impl Handle {
+    /// The branch the task's work is on: the released record's, which may be another than the one that
+    /// was claimed.
+    fn branch(&self) -> JValue {
+        let released = self.released.lock().ok().and_then(|r| r.clone());
+        released
+            .map(|r| r.get("branch").clone())
+            .filter(|b| b.as_str().is_some())
+            .unwrap_or_else(|| self.workspace.get("branch").clone())
+    }
+}
+
 struct TaskHost {
     deps: Arc<Deps>,
     task_id: String,
@@ -802,6 +814,11 @@ impl Executor {
             );
             coded("work_missing", BRANCH_NOT_TAKEN)
         })?;
+        // Its branch holds the work from before the sleep; a turn may rewrite that.
+        if let Err(e) = self.deps.workspaces.may_save_beside(task_id) {
+            self.release(&handle, None);
+            return Err(Fail::new(e.status, e.message));
+        }
         let entered = match &req.inference {
             Some(gate) => Some(gate()),
             None => self.deps.inference.as_ref().map(|enter| enter()),
@@ -1166,7 +1183,7 @@ impl Executor {
             prompt: &req.prompt,
             tenant_id: req.tenant_id.as_deref(),
             capabilities: &req.capabilities,
-            branch: handle.workspace.get("branch").clone(),
+            branch: handle.branch(),
             base_sha: nullish(handle.workspace.get("baseSha")),
             head_sha: nullish(released.get("headSha")),
             engine_key,
@@ -1535,6 +1552,10 @@ impl Executor {
         }
         let released = self.release(handle, Some(()));
         let mut outcome = outcome;
+        let branch = handle.branch();
+        if let Ok(JValue::Obj(items)) = &mut outcome {
+            wtf16::set(items, "branch", branch.clone());
+        }
         if let (Ok(JValue::Obj(items)), Some(_)) = (&mut outcome, handle.grant.as_ref()) {
             let network = handle
                 .network

@@ -65,6 +65,8 @@ enum Act {
     Commit,
     /// Takes a file away again and commits that.
     Remove(&'static str),
+    /// Rewrites the last commit it finds.
+    Amend,
     /// Asks to run this command and keeps the answer.
     Ask(&'static str),
     /// Asks to read `a.txt` with the tool of this name: a call without a command.
@@ -139,6 +141,10 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
                         Act::Commit => {
                             git(&tree, &["add", "--all"]);
                             git(&tree, &["commit", "-qm", "QA change"]);
+                        }
+                        Act::Amend => {
+                            git(&tree, &["add", "--all"]);
+                            git(&tree, &["commit", "-q", "--amend", "-m", "QA rewritten"]);
                         }
                         Act::Ran => {
                             for update in [
@@ -917,4 +923,33 @@ fn a_wake_up_that_was_cut_off_can_be_done_again() {
         let branch = format!("noevia/task-{task}:WORK.md");
         assert_eq!(git(&w.repo(), &["show", &branch]), "QA work");
     }
+}
+
+/// The sleep leaves a commit on the branch, and the turn after it rewrites that one. The work is saved
+/// beside the old branch, nothing is forced, and everything he is shown names the branch it is on.
+#[test]
+fn a_task_that_slept_and_rewrote_its_commits_is_saved_beside() {
+    let after = vec![Act::Write("B.md"), Act::Amend];
+    let w = World::new(true, 250, vec![asks("npm test"), after]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = w.parked(&task);
+    let old = format!("noevia/task-{task}");
+    let tip = git(&w.repo(), &["rev-parse", &old]);
+    w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
+    until("the finished change", || {
+        w.job(&task).waits().is_some_and(|p| p.kind() == "review")
+    });
+    assert_eq!(git(&w.repo(), &["rev-parse", &old]), tip, "left as it was");
+    let new = format!("{old}-2");
+    let files = git(&w.repo(), &["ls-tree", "--name-only", &new]);
+    assert!(files.contains("B.md") && files.contains("WORK.md"), "{files}");
+    let job = w.job(&task);
+    let card = job.waits().unwrap().card();
+    let named = card.get("arguments").get("branch").as_str();
+    assert_eq!(named, Some(new.as_str()), "the card");
+    assert_eq!(job.checkpoint.get("branch").as_str(), Some(new.as_str()), "the row");
+    w.answer(&server, &task, "approve", &id_of(&card)).unwrap();
+    let result = w.ended(&task).result;
+    assert_eq!(result.get("branch").as_str(), Some(new.as_str()), "the result");
 }
