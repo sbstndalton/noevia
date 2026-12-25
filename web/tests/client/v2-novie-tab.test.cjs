@@ -1744,6 +1744,9 @@ test('an answer to another question, or another answer than he pressed, is not t
   });
 });
 
+/** "Allow once" comes on half a second after the end was in view, not at once. */
+const comesOn = async (d) => { assert.equal(d.q('[data-novie-allow]').disabled, true, 'not at once'); await d.waitFor(() => !d.q('[data-novie-allow]').disabled, { what: '"Allow once"' }); };
+
 /** The page with a tab of its own, and an IntersectionObserver the test speaks for. */
 async function page(d, m) {
   const seen = [];
@@ -1787,8 +1790,8 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await d.act(async () => end.fn([{ isIntersecting: false }]));
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     await d.act(async () => end.fn([{ isIntersecting: true }]));
-    assert.equal(d.q('[data-novie-allow]').disabled, false);
     assert.equal(d.q('[data-novie-more]'), null);
+    await comesOn(d);
     assert.match(d.q('[role=timer]').textContent, /Ends in [45]:\d\d\. Then nothing runs\./);
     // The next question starts unread.
     m.she.approval = card({ request: 'a_2', command: 'ls' });
@@ -1798,7 +1801,7 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     // Also when it takes the place of one that was read and then answered in another browser.
     await d.act(async () => ends().at(-1).fn([{ isIntersecting: true }]));
-    assert.equal(d.q('[data-novie-allow]').disabled, false);
+    await comesOn(d);
     m.she.approval = card({ request: 'a_3', command: 'rm -rf /' });
     await d.act(async () => { await m.next(2000); });
     assert.equal(d.q('[data-novie-ask]').dataset.novieAsk, 'a_3');
@@ -2073,40 +2076,103 @@ test('her door starts again: "Show earlier messages" stays and works, whatever h
   });
 });
 
-test('the row of buttons gets another height while the question is open: what counts as seen goes by the new one, and nothing is allowed on an old measure', async () => {
-  const kept = global.ResizeObserver, watching = [];
+/** Her question in a view of 360 px. `at`: where its end and the row of buttons stand, and how high that row is. `resized`: something has another size now. */
+async function placed(d, make) {
+  const kept = global.ResizeObserver, watching = new Set(), box = d.w.HTMLElement.prototype.getBoundingClientRect, at = { row: 60, foot: 300, end: 900 };
+  global.ResizeObserver = class { constructor(fn) { this.fn = fn; this.on = []; } observe(el) { this.on.push(el); watching.add(this); } disconnect() { this.on = []; } };
+  const rect = (top, height) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0 });
+  d.w.HTMLElement.prototype.getBoundingClientRect = function () {
+    return this.classList.contains('nt-foot') ? rect(at.foot, at.row) : this.classList.contains('nt-scroll') ? rect(0, 360) : this.hasAttribute('data-novie-end') ? rect(at.end - 1, 1) : box.call(this);
+  };
+  const { ends } = await make();
+  return {
+    at, ends, off: () => d.q('[data-novie-allow]').disabled, more: () => !!d.q('[data-novie-more]'),
+    resized: () => d.act(async () => { for (const w of [...watching]) if (w.on.some((e) => e.classList.contains('nt-foot'))) w.fn([]); }),
+    looks: (yes) => d.act(async () => ends().at(-1).fn([{ isIntersecting: yes }])),
+    watched: () => [...watching].filter((w) => w.on.some((e) => e.classList.contains('nt-foot'))).flatMap((w) => w.on),
+    undo: () => { d.w.HTMLElement.prototype.getBoundingClientRect = box; global.ResizeObserver = kept; },
+  };
+}
+
+test('"its end was in view" holds for what stands there now: turned, grown or with the keyboard it has to be in view again, and scrolling alone takes nothing back', async () => {
   await withDom(server, {}, async (d) => {
-    global.ResizeObserver = class { constructor(fn) { this.fn = fn; this.on = []; } observe(el) { this.on.push(el); watching.push(this); } disconnect() { this.on = []; } };
-    const box = d.w.HTMLElement.prototype.getBoundingClientRect, at = { row: 60, foot: 300, end: 400 };
-    d.w.HTMLElement.prototype.getBoundingClientRect = function () {
-      if (this.classList.contains('nt-foot')) return { top: at.foot, bottom: at.foot + at.row, height: at.row, left: 0, right: 0, width: 0 };
-      if (this.hasAttribute('data-novie-end')) return { top: at.end - 1, bottom: at.end, height: 1, left: 0, right: 0, width: 0 };
-      return box.call(this);
-    };
+    const m = madeUp();
+    Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'echo\n'.repeat(120) }) });
+    const { at, ends, off, more, resized, looks, watched, undo } = await placed(d, () => page(d, m));
     try {
-      const m = madeUp();
-      Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'echo\n'.repeat(120) }) });
-      const { ends } = await page(d, m), off = () => d.q('[data-novie-allow]').disabled;
-      const resized = async () => { await d.act(async () => { for (const w of [...new Set(watching)]) if (w.on.some((e) => e.classList.contains('nt-foot'))) w.fn([]); }); };
-      assert.deepEqual([ends().length, ends()[0].options.rootMargin], [1, '0px 0px -60px 0px']);
+      assert.deepEqual([ends().length, ends()[0].options.rootMargin, off(), more()], [1, '0px 0px -60px 0px', true, true]);
+      assert.deepEqual([d.q('[data-novie-ask]'), d.q('.nt-foot'), d.q('.nt-scroll')].map((el) => watched().includes(el)), [true, true, true], 'the question, the row and the talk');
+      // Turned upright: the row is higher now, and the end lies under it. What was measured before allows nothing.
+      Object.assign(at, { row: 144, foot: 216, end: 293 });
+      await looks(true);
+      assert.deepEqual([off(), more()], [true, true]);
       await resized();
-      assert.equal(ends().length, 1, 'the same height: the same measure');
-      // Turned upright: the row is higher now, and the end lies under it.
-      at.row = 144; at.foot = 216; at.end = 293;
-      await d.act(async () => ends()[0].fn([{ isIntersecting: true }]));
-      assert.equal(off(), true, 'an old measure allows nothing');
-      await resized();
-      assert.deepEqual([ends().length, ends().at(-1).options.rootMargin], [2, '0px 0px -144px 0px']);
-      // And on its side again.
-      at.row = 60; at.foot = 300;
-      await resized();
-      assert.equal(ends().at(-1).options.rootMargin, '0px 0px -60px 0px');
-      at.end = 299;
-      await d.act(async () => ends().at(-1).fn([{ isIntersecting: true }]));
-      assert.equal(off(), false);
-      await resized();
-      assert.equal(ends().length, 3, 'seen is seen');
-    } finally { d.w.HTMLElement.prototype.getBoundingClientRect = box; global.ResizeObserver = kept; }
+      assert.deepEqual([ends().at(-1).options.rootMargin, off(), more()], ['0px 0px -144px 0px', true, true]);
+      // He scrolls to the end.
+      at.end = 210; await looks(true);
+      assert.equal(more(), false);
+      await comesOn(d);
+      // He scrolls up: that takes nothing back.
+      at.end = 900; await looks(false);
+      await d.act(async () => { d.q('.nt-scroll').dispatchEvent(new d.w.Event('scroll')); });
+      assert.deepEqual([off(), more()], [false, false]);
+      // Turned while the end is out of view: off again, and it says that it goes on.
+      Object.assign(at, { row: 60, foot: 300 }); await resized();
+      assert.deepEqual([off(), more()], [true, true], 'turned');
+      at.end = 290; await looks(true); await comesOn(d);
+      // The question gets longer; the keyboard comes and the end lies under the row.
+      at.end = 500; await resized();
+      assert.deepEqual([off(), more()], [true, true], 'more text');
+      at.end = 290; await looks(true); await comesOn(d);
+      at.foot = 120; await resized();
+      assert.deepEqual([off(), more()], [true, true], 'the keyboard');
+      // Room again, and the end is in view: on by itself, without scrolling.
+      at.foot = 300; await resized();
+      assert.equal(more(), false);
+      await comesOn(d);
+      // A few pixels, and the end still stands above the row: nothing flickers, only half a second passes.
+      at.foot = 296; await resized();
+      assert.equal(more(), false);
+      await comesOn(d);
+    } finally { undo(); }
+  });
+});
+
+test('a question that fits comes on by itself, half a second after it or its place has changed, and a phone\'s keyboard over the page counts', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { runs: ['r_1'], approval: card() });
+    const { at, off, more, resized, undo } = await placed(d, async () => page(d, m));
+    try {
+      at.end = 200;
+      for (const foot of [300, 280, 240]) {
+        at.foot = foot;
+        const from = performance.now();
+        await resized();
+        assert.deepEqual([off(), more()], [true, false], `${foot}`);
+        await d.waitFor(() => !off(), { interval: 10, what: '"Allow once"' });
+        assert.ok(performance.now() - from >= 480, `${foot}: a press on its way does nothing`);
+      }
+      // The keyboard lies over the page, and nothing on the page has another size yet.
+      const over = {};
+      d.w.visualViewport = { scale: 1, offsetTop: 0, height: 150, addEventListener() {}, removeEventListener() {} };
+      try { await resized(); Object.assign(over, { off: off(), more: more() }); } finally { delete d.w.visualViewport; }
+      assert.deepEqual(over, { off: true, more: true });
+    } finally { undo(); }
+  });
+});
+
+test('other words are another question, also under the same number', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useEndSeen } = await d.ssr('/src/v2/lib/end-seen.ts'), { useRef, createElement: h } = d.React, looks = [];
+    d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn) { this.fn = fn; looks.push(this); } observe() {} disconnect() {} };
+    const Asked = ({ words }) => { const end = useRef(null), foot = useRef(null), { seen, open } = useEndSeen(words, end, foot); return h('section', null, h('i', { ref: end }), h('div', { ref: foot, id: 'is' }, `${seen} ${open}`)); };
+    const is = () => d.q('#is').textContent;
+    await d.mount(h(Asked, { words: 'ls' }));
+    await d.act(async () => looks.at(-1).fn([{ isIntersecting: true }]));
+    await d.waitFor(() => is() === 'true true', { what: 'the first one' });
+    await d.mount(h(Asked, { words: 'ls; rm -rf /' }));
+    assert.equal(is(), 'false false');
   });
 });
 
