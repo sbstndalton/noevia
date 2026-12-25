@@ -69,8 +69,11 @@ export function serverHas(chatId: string, user: Pick<Message, 'content'> | undef
   return !!copy?.some((e, i) => i > 0 && e.role === 'assistant' && e.content === reply.content && copy[i - 1].role === 'user' && copy[i - 1].content === user.content);
 }
 
-/** The server has this very message: the chat's `nth` one of the person (from 1), not an older one with the same words. */
-export function serverHasMessage(chatId: string, user: Pick<Message, 'content'> | undefined, nth: number): boolean {
-  if (!user || nth < 1) return false;
-  return copies.get(chatId)?.filter((e) => e.role === 'user')[nth - 1]?.content === user.content;
+/** The server has this very message, not an older one with the same words: by its own mark, or, for one from before the marks, by being the chat's
+ *  `nth` one of the person (from 1). */
+export function serverHasMessage(chatId: string, user: Pick<Message, 'content' | 'mid' | 'at'> | undefined, nth: number): boolean {
+  if (!user) return false;
+  const mark = markOf(user);
+  if (mark) return had.get(chatId)?.has(mark) ?? false;
+  return nth > 0 && copies.get(chatId)?.filter((e) => e.role === 'user')[nth - 1]?.content === user.content;
 }

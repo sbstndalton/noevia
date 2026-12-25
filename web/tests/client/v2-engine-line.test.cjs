@@ -323,6 +323,13 @@ test('"Your message is still here" is about this message, not an older one with 
   rememberServerCopy('c', [u('Go on'), a('x')]);
   assert.equal(serverHasMessage('c', u('Go on'), 1), true);
   assert.equal(serverHasMessage('c', u('Go on'), 2), false, 'the second one never arrived');
+  // With marks the place does not matter: known by its own, also when the chat's beginning has gone to the archive.
+  const marked = (mid) => ({ ...u('Go on'), mid });
+  rememberServerCopy('m', [marked('one'), a('x'), marked('two'), a('y')]);
+  assert.equal(serverHasMessage('m', marked('two'), 2), true);
+  assert.equal(serverHasMessage('m', marked('three'), 2), false, 'the same words at the same place, but another message');
+  rememberServerCopy('m', [marked('two'), a('y')], null, 2);
+  assert.equal(serverHasMessage('m', marked('two'), 2), true);
   assert.equal(serverHasMessage('c', u('Go on'), 0), false); assert.equal(serverHasMessage('c', undefined, 1), false); assert.equal(serverHasMessage('other', u('Go on'), 1), false);
   // In the chat: he has written the same words before, and this time the save fails, or is still on its way.
   const saved = [u('And in winter?'), a('Less.')];
