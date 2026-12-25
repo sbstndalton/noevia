@@ -14,8 +14,9 @@ import type { EngineKey } from './engine/en-GB';
 import type { SpacesKey } from './spaces/en-GB';
 import type { MfaKey } from './mfa/en-GB';
 import type { NovieKey } from './novie/en-GB';
+import type { FoldersKey } from './folders/en-GB';
 
 /** Keys of every area. A mistyped key does not compile. */
-export type V2Key = AuthKey | CommonKey | ShellKey | ChatKey | SettingsKey | AccountKey | SetupKey | ProjectsKey | UploadsKey | DiaryKey | AgentsKey | EngineKey | SpacesKey | MfaKey | NovieKey;
+export type V2Key = AuthKey | CommonKey | ShellKey | ChatKey | SettingsKey | AccountKey | SetupKey | ProjectsKey | UploadsKey | DiaryKey | AgentsKey | EngineKey | SpacesKey | MfaKey | NovieKey | FoldersKey;
 /** Plural messages are written as `<base>.one` and `<base>.other`; t.plural takes the base. */
 export type V2PluralKey = V2Key extends infer K ? (K extends `${infer B}.one` ? B : never) : never;
