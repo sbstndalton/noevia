@@ -74,6 +74,30 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
         const [a, b] = [await differs(pic['off menu'], pic['little menu']), await differs(pic['off menu'], pic['more menu'])]; check(a >= 2 && b >= a, `${at}: the menu shows the choice (${a}%, ${b}%)`);
         if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
       }
+      // On a computer: everything that floats, the side list and the message box, over a chat that has been scrolled.
+      if (PARTS.includes('floats')) for (const mode of ['dark', 'light']) for (const theme of ['burgundy', 'cobalt']) for (const trueBlack of mode === 'dark' ? [true, false] : [false]) {
+        const at = `${engine} computer ${mode} ${theme}${trueBlack ? ' on True black' : ''}`; const seen = {};
+        const FLOATS = [['side list', '.second-menu .side', null], ['message box', '.composer', null], ['Search', '[data-slot="dialog-content"].palette', async (p) => { await p.keyboard.press('Control+k'); }], ['Tools', '.nv-popover', async (p) => { await p.locator('[data-control="tools"]').first().click(); }],
+          ['models', '[data-model-picker="desktop"]', async (p) => { await p.locator('[data-control="model"] button').first().click(); }], ['account menu', '.nv-dropdown', async (p) => { await p.locator('[data-profile-button]').first().click(); }], ['menu of a chat', '.nv-dropdown', async (p) => { await p.locator('.side [data-row-menu]').first().click({ force: true }); }], ['Settings', '[data-settings-modal]', async (p) => { await p.evaluate(() => { location.hash = '#/settings/appearance'; }); }]];
+        for (const glass of ['off', 'little', 'more']) {
+          const ctx = await context(browser, false, mode, { appearance: { preset: theme, trueBlack, glass } }); const p = await ctx.newPage();
+          for (const [name, sel, open] of FLOATS) {
+            try {
+              await stand(p, '#/chat/qa-c1'); if (open) await open(p); const el = p.locator(sel).last(); await el.waitFor({ state: 'visible', timeout: 8000 }); await p.waitForTimeout(500); const box = await el.boundingBox();
+              seen[`${name} ${glass}`] = { box, pic: await p.screenshot({ clip: box }), css: await el.evaluate((e) => { const c = getComputedStyle(e); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none' }; }) };
+            } catch (e) { check(false, `${at} ${name} ${glass}: ${e.message.split('\n')[0]}`); }
+          }
+          if (SHOTS && theme === 'burgundy') { fs.mkdirSync(SHOTS, { recursive: true }); for (const [name] of FLOATS) { const s = seen[`${name} ${glass}`]; if (s) fs.writeFileSync(path.join(SHOTS, `float-${mode}${trueBlack ? '-black' : ''}-${name.replace(/ /g, '-')}-${glass}.png`), s.pic); } }
+          await ctx.close();
+        }
+        for (const [name] of FLOATS) {
+          const [o, l, m] = ['off', 'little', 'more'].map((g) => seen[`${name} ${g}`]); if (!o || !l || !m) continue; const size = (x) => [x.box.x, x.box.y, x.box.width, x.box.height].map(Math.round).join(' ');
+          check(!clear(o.css.bg) && clear(l.css.bg) && clear(m.css.bg) && l.css.bg !== m.css.bg, `${at} ${name}: solid, a little, more (${o.css.bg}, ${l.css.bg}, ${m.css.bg})`); check(size(o) === size(l) && size(o) === size(m), `${at} ${name}: nothing moves (${size(o)}, ${size(l)}, ${size(m)})`);
+          const [a, b, c] = [await differs(o.pic, l.pic), await differs(o.pic, m.pic), await differs(l.pic, m.pic)];
+          // The side list has only the theme's light behind it, and with True black nothing: there it stays black, and the page says so.
+          if (trueBlack && name === 'side list') check((await share(m.pic, 0.6, 0.8)) > 80, `${at} ${name}: stays black`); else check(Math.min(a, b) >= 5 && c >= 2, `FLOAT ${at} ${name}: off/little ${a}%, off/more ${b}%, little/more ${c}%`);
+        }
+      }
       if (PARTS.includes('controls') && engine === 'chromium') for (const phone of { phone: [true], computer: [false] }[process.env.QA_SIZE] ?? [true, false]) {
         const size = phone ? 'phone' : 'computer'; const VIEWS = [['new chat', '#/chat'], ['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['settings', '#/settings/about']];
         const views = async (p) => { const out = {}; for (const [n, h] of VIEWS) { await stand(p, h, false); out[n] = await p.screenshot(); if (phone && n !== 'settings' && n !== 'new chat') { await p.locator('main [data-menu-button]').first().tap(); await p.waitForTimeout(400); out[`${n} menu`] = await p.screenshot(); } } return out; };

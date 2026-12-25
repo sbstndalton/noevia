@@ -16,6 +16,10 @@ const STRENGTH = {
   little: { dark: num(/:root \{ --menu:[^}]*--see-strength: (\d+)%/), light: num(/:root\[data-theme="light"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/) },
   more: { dark: num(/\[data-transparency="more"\]\[data-theme="dark"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/), light: num(/\[data-transparency="more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ --see-strength: (\d+)%/) },
 };
+const FLOAT = {
+  little: { dark: num(/:root \{ --menu:[^}]*--see-float: (\d+)%/), light: num(/:root\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
+  more: { dark: num(/"more"\]\[data-theme="dark"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/), light: num(/"more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
+};
 const BOX = { little: num(/--see-box: (\d+)%; --see-blur: 22px/), more: num(/--see-box: (\d+)%; --see-blur: 16px/) };
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 const WORDS = { little: decls(css.match(/& :is\(\.top, [^{]*\{([^}]*)\}/)[1]), more: decls(css.match(/:root\[data-transparency="more"\]:is\([^{]*:is\(\.top, [^{]*\{([^}]*)\}/)[1]) };
@@ -26,11 +30,11 @@ test('bars, menus, foot and message box: every word is AA over a white page (dar
     const vars = rootVars({ mode, oled, preset });
     for (const k of ['danger', 'warning', 'success']) vars[`--${k}-lift`] = hex(resolve(`var(--${k}-lift)`, vars));
     const slim = hex(resolve(oled ? '#000000' : 'color-mix(in oklab, var(--surface) 60%, var(--bg))', vars));
-    for (const [what, see] of [['bar', hex(resolve('var(--bg)', vars))], ['menu', oled ? '#000000' : hex(resolve('var(--surface)', vars))], ['slim menu', slim], ['message box', hex(resolve('var(--elevated)', vars))]]) {
+    for (const [what, see] of [['bar', hex(resolve('var(--bg)', vars))], ['menu', oled ? '#000000' : hex(resolve('var(--surface)', vars))], ['slim menu', slim], ['message box', hex(resolve('var(--elevated)', vars))], ['window or menu that floats', hex(resolve('var(--elevated)', vars))], ['side sheet', hex(resolve('var(--surface)', vars))]]) {
       const inside = { ...vars, '--see': see, ...WORDS[choice] };
       const through = (colour, share, behind) => over(resolve(`color-mix(in oklab, ${colour} ${share}%, transparent)`, {}), behind); const worst = { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 };
       // The message box lies on the ground of a bar.
-      const ground = what === 'message box' ? through(see, BOX[choice], through(hex(resolve('var(--bg)', vars)), STRENGTH[choice][mode], worst)) : through(see, STRENGTH[choice][mode], worst);
+      const ground = what === 'message box' ? through(see, BOX[choice], through(hex(resolve('var(--bg)', vars)), STRENGTH[choice][mode], worst)) : through(see, (/floats|sheet/.test(what) ? FLOAT : STRENGTH)[choice][mode], worst);
       for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
         const got = contrastOf(resolve(`var(${role})`, inside), ground); least = Math.min(least, got);
         assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} ${choice}: ${role} on the ${what} is ${got.toFixed(2)}:1`);
@@ -72,4 +76,14 @@ test('with a question to answer on the page nothing runs on beneath the bars: wh
   for (const v of ['--bar-top', '--bar-bottom', '--foot-h']) assert.match(rule[2], new RegExp(`${v}: 0px !important`));
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   for (const f of walk(V2).filter((x) => x.endsWith('.tsx'))) { const t = fs.readFileSync(f, 'utf8'); if (/useSeen\(/.test(t)) assert.match(t, /data-action-end=""/, `${path.relative(V2, f)}: marks the end it waits for`); }
+});
+
+test('everything that floats has the one shared surface; only questions, approvals and the name of a button stay solid', () => {
+  const ui = path.join(V2, 'components', 'ui'); const floats = fs.readdirSync(ui).filter((f) => /shadow-overlay|nv-glass/.test(fs.readFileSync(path.join(ui, f), 'utf8')));
+  const without = floats.filter((f) => !/nv-float|nv-glass/.test(fs.readFileSync(path.join(ui, f), 'utf8'))).sort();
+  assert.deepEqual(without, ['alert-dialog.tsx', 'tooltip.tsx']); assert.ok(floats.length >= 9, floats.join());
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+  const own = walk(V2).filter((f) => f.endsWith('.tsx') && !f.startsWith(ui) && /shadow-overlay/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(V2, f));
+  assert.deepEqual(own, ['surfaces/ProviderDetail.tsx'], 'a new floating surface goes through components/ui (this one is a line inside its page)');
+  assert.match(css, /& \.nv-float:has\(\[data-approval="open"\], \[data-action-end\]\) \{ background-color: var\(--see\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
 });

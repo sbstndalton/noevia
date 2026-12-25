@@ -48,7 +48,12 @@ export function ownGlassStrength(c: CustomColors, dark: boolean, choice: GlassCh
 
 /** The same for the bars and the menus, which stand in the page's and the cards' colour, with nothing that dims the page behind them. The message box lies on a bar's
  *  ground, so what is behind it is dimmed already: its share is fixed (tokens.css, --see-box). */
-export function ownBarStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null {
-  const all = [c.bg, c.surface].map((base) => least(base, wordsOn(base, c, choice, signals, { danger: 20, warning: 20, success: 14 }), dark ? grey(255) : grey(0), CLEAREST_BAR[choice][dark ? 'dark' : 'light']));
+export function ownBarStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals, grounds: readonly string[] = [c.bg, c.surface]): number | null {
+  const all = grounds.map((base) => least(base, wordsOn(base, c, choice, signals, { danger: 20, warning: 20, success: 14 }), dark ? grey(255) : grey(0), CLEAREST_BAR[choice][dark ? 'dark' : 'light']));
   return all.some((s) => s === null) ? null : Math.max(...(all as number[]));
+}
+
+/** And for what floats over the page, in the raised cards' colour or, a side sheet, the cards'. */
+export function ownFloatStrength(c: CustomColors, dark: boolean, choice: GlassChoice, signals: Signals): number | null {
+  return ownBarStrength(c, dark, choice, signals, [c.surface, normalizeColor(`color-mix(in oklab, ${c.surface} 90%, ${c.text})`) ?? c.surface]);
 }

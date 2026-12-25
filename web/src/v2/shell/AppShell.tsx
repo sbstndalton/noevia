@@ -32,6 +32,7 @@ import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
+import { HiddenByColors } from './SafeColors';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
 const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
@@ -523,6 +524,7 @@ function Shell() {
           )}
           <PageLead.Provider value={isMobile && settingsIsPage && onSettingsList ? settingsLinks : null}>
           <main ref={pageRef} onClick={onPageClick} inert={isMobile && phoneMenuOpen} className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <HiddenByColors themeState={themeState} />
             {notice && (
               <div role="status" className="nv-toast flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
                 <span className="min-w-0 flex-1">{notice}</span>

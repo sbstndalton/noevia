@@ -60,7 +60,7 @@ test('exactly three elevation steps, and blur only in the one glass recipe and o
   const plain = tokens.replace(/\/\*[\s\S]*?\*\//g, '');
   const blurred = [...plain.matchAll(/([^{}]+)\{([^{}]*(?:blur\(|backdrop-filter)[^{}]*)\}/g)].map((m) => m[1].trim());
   assert.ok(blurred.length > 0);
-  for (const sel of blurred) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
+  for (const sel of blurred) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^& \.nv-float (?::is\(\[data-slot|:has)|^& \.nv-float:has|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
 });
 
 test('lint:v2 passes on the shell', () => {
@@ -344,7 +344,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(chat, /chat\.noAnswer/);
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
   assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approvalId, decision\)/);
-  assert.match(read('surfaces', 'Agents.tsx'), /<TaskApproval key=\{approval\.id\} approval=\{approval\} busy=\{busy\} onDecide=\{\(d, id\) => void decide\(d, id\)\}/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<TaskApproval key=\{approval\.id\} approval=\{approval\} empty=\{empty\} busy=\{busy\} onDecide=\{\(d, id\) => void decide\(d, id\)\}/);
   // There are no sample cards to answer any more, and a project page starts a chat inside its project.
   assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /agents\.sample\.cardNoAgent|setSampleDecided/);
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);

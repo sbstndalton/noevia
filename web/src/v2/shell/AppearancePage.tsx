@@ -11,6 +11,7 @@ import { APPEARANCE_GROUPS, type AppearanceGroup } from '../lib/settings-search'
 import { useColorSource } from './color-source';
 import type { ThemeModTokens, useMods } from './mods';
 import { LogoPicker } from './LogoPicker';
+import { SafeColors } from './SafeColors';
 import { ThemePicker } from './ThemePicker';
 import {
   contrastIssues, CUSTOM_KEYS, DEFAULT_APPEARANCE, FONT_SETS, parseHex, RADII, readPresetColors, studioOnScreen, TRANSPARENCIES,
@@ -163,11 +164,11 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
         </label>
         {CUSTOM_KEYS.map((k) => <ColorLine key={k} label={t(COLOR_KEYS[k])} value={current?.[k] ?? ''} onChange={(hex) => editColor(k, hex)} />)}
         {custom ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <SafeColors preset={appearance.preset} mode={mode} on={issues.length > 0} className="flex flex-wrap items-center justify-between gap-2">
             {issues.length ? (
-              <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-warning bg-warning/10">
-                <AlertTriangle className="size-3.5" strokeWidth={2} aria-hidden />
-                {t('settings.contrast.low', { issues: issues.map((i) => t('settings.contrast.issue', { name: CONTRAST_KEYS[i.label] ? t(CONTRAST_KEYS[i.label]) : i.label.toLowerCase(), ratio: formatFixed(i.ratio, 1), floor: formatCount(i.floor, t.locale, 1) })).join(' · ') })}
+              <span role="status" className="inline-flex min-w-0 items-start gap-1.5 rounded-lg px-2.5 py-1 text-xs text-warning bg-warning/10">
+                <AlertTriangle className="mt-px size-3.5 shrink-0" strokeWidth={2} aria-hidden />
+                <span className="min-w-0 wrap-anywhere">{t('settings.contrast.low', { issues: issues.map((i) => t('settings.contrast.issue', { name: CONTRAST_KEYS[i.label] ? t(CONTRAST_KEYS[i.label]) : i.label.toLowerCase(), ratio: formatFixed(i.ratio, 1), floor: formatCount(i.floor, t.locale, 1) })).join(' · ') })}</span>
               </span>
             ) : (
               <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-success bg-success/10">
@@ -175,7 +176,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
               </span>
             )}
             <button type="button" data-colors-back="" className="ap-text" onClick={() => { colors.take('none'); set({ custom: null }); }}><RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden /> {t('settings.ap.backToTheme')}</button>
-          </div>
+          </SafeColors>
         ) : <p className="text-sm text-fg-muted">{t(colors.off?.own ? 'settings.theme.ownOff' : 'settings.ap.colorsHint')}</p>}
         {colors.off?.own && <UndoLine name="colors" onUndo={colors.undo} />}
         {restore}

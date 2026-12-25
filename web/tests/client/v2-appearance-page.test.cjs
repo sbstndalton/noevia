@@ -144,3 +144,22 @@ test('Transparency with True black says where it can be seen, and only while tha
     await d.click(d.q('[data-testid="settings-true-black"]')); assert.ok(note()); await d.click(d.q('[data-theme-choice="light"]')); assert.equal(note(), null, 'light has no True black');
   });
 });
+
+test('own colours that hide the page: the warning and the way back are drawn in the theme\'s own colours, in Colors and at the top of every page, and Undo brings the colours back', async () => {
+  const SAME = { bg: '#204060', surface: '#204060', text: '#204060', accent: '#204060' };
+  await withDom(server, world(), async (d) => {
+    await open(d, { preset: 'pine', trueBlack: false, custom: SAME }); const safe = d.q('[data-ap="colors"] [data-safe-colors]');
+    assert.deepEqual([safe.dataset.theme, safe.dataset.preset], ['dark', 'pine']); assert.ok(safe.querySelector('[data-colors-back]'), 'the way back is in it'); assert.match(safe.textContent, /Low contrast/);
+    assert.doesNotMatch(safe.querySelector('[role="status"]').className, /rounded-full/, 'a long warning needs room');
+  });
+  await withDom(server, world(), async (d) => { await open(d, { trueBlack: false, custom: { bg: '#101010', surface: '#181818', text: '#f5f5f5', accent: '#d97a8b' } }); assert.equal(d.q('[data-safe-colors]'), null, 'readable colours need none'); });
+  await withDom(server, world('#/chat'), async (d) => {
+    d.w.localStorage.setItem('noevia.v2.theme', '"dark"'); d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify({ preset: 'pine', trueBlack: false, custom: SAME }));
+    const { HiddenByColors } = await d.ssr('/src/v2/shell/SafeColors.tsx'); const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    await d.mount(d.React.createElement(() => d.React.createElement(HiddenByColors, { themeState: useTheme() }))); await d.settle(60); const look = () => JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')).custom; const bar = () => d.q('[data-hidden-by-colors]');
+    assert.equal(bar().dataset.hiddenByColors, 'now'); assert.ok(bar().closest('[data-safe-colors]'));
+    await d.click(d.q('[data-hidden-back]')); assert.equal(look(), null); assert.equal(bar().dataset.hiddenByColors, 'back');
+    await d.click(d.q('[data-hidden-back]')); assert.deepEqual(look(), SAME); assert.equal(bar().dataset.hiddenByColors, 'now');
+  });
+  assert.doesNotMatch(/\.ap-value \{([^}]*)\}/.exec(fs.readFileSync(path.join(__dirname, '../../src/v2/shell/appearance.css'), 'utf8'))[1], /ellipsis|nowrap/, 'what a row says is never cut');
+});

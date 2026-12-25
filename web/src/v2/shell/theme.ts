@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
-import { ownBarStrength, ownGlassStrength } from '../lib/own-glass';
+import { ownBarStrength, ownFloatStrength, ownGlassStrength } from '../lib/own-glass';
 import type { ThemeModTokens } from './mods-model';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
@@ -392,6 +392,7 @@ export function customRootState(custom: CustomColors, trueBlack: boolean) {
   };
   return { mode, oled, ownCards, accentFg, vars };
 }
+const GLASS_KEYS = ['--glass-strength', '--see-strength', '--see-float'] as const;
 const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6'] as const;
 
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
@@ -508,9 +509,10 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         const choice = appearance.glass === 'more' ? 'more' : 'little'; const signals = { danger: signal('danger'), warning: signal('warning'), success: signal('success') };
         const strength = ownGlassStrength(colours, dark, choice, signals);
         const bars = strength === null ? null : ownBarStrength(colours, dark, choice, signals);
-        if (strength === null || bars === null) { delete ds.ownGlass; root.style.removeProperty('--glass-strength'); root.style.removeProperty('--see-strength'); }
-        else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); root.style.setProperty('--see-strength', `${bars}%`); }
-        setOwnGlass(strength === null || bars === null ? 'solid' : 'works');
+        const floats = bars === null ? null : ownFloatStrength(colours, dark, choice, signals);
+        if (strength === null || bars === null || floats === null) { delete ds.ownGlass; for (const k of GLASS_KEYS) root.style.removeProperty(k); }
+        else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); root.style.setProperty('--see-strength', `${bars}%`); root.style.setProperty('--see-float', `${floats}%`); }
+        setOwnGlass(strength === null || bars === null || floats === null ? 'solid' : 'works');
       } else {
         ds.theme = resolveMode(theme, mql.matches);
         delete ds.custom;
@@ -521,8 +523,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         for (const k of SEG_KEYS) root.style.removeProperty(k);
         root.style.removeProperty('--ink-fresh');
         delete ds.ownGlass;
-        root.style.removeProperty('--glass-strength');
-        root.style.removeProperty('--see-strength');
+        for (const k of GLASS_KEYS) root.style.removeProperty(k);
         setOwnGlass(null);
       }
       const set = FONT_SETS[appearance.font];

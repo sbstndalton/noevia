@@ -651,6 +651,10 @@
 }
 :root[data-custom][data-accent-fg="dark"] { --accent-fg: #111111; }
 
+/* Words that must be readable whatever own colours do (shell/SafeColors.tsx): the element carries a theme's name, so the tokens here are that theme's. */
+.safe-colors { background: var(--bg); color: var(--text); }
+.ap .safe-colors { padding: var(--sp-1) var(--sp-3); border-radius: var(--radius-lg); }
+
 /* Ambient glow strength (the empty-home radial). */
 :root[data-ambient="off"] { --ambient-pct: 0%; }
 :root[data-ambient="vivid"] { --ambient-pct: 30%; --send-reach: 126px; }
@@ -2198,6 +2202,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* The light at Send and at an approval goes with it. */
 @media (prefers-reduced-transparency: reduce) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
 @media (forced-colors: active) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
+/* A sheet of choices (components/ChoiceSheet.tsx) is read against its own colour, never through it. */
+.nv-drawer:has(> .choice-sheet) { --glass-strength: 100% }
 /* A bottom sheet has no bottom edge. */
 /* Settings > Transparency. Off: solid. More: lets more of the page through; the quiet greys and the signal words step up with it, so every word stays at AA over the worst
    page there can be (tests/client/v2-glass.test.cjs measures it on every theme). */
@@ -2218,32 +2224,40 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    the choice moves nothing. With Transparency chosen each lets through what is behind it: the page behind the bars and the foot, the theme's light behind the menus.
    Nothing dims the page behind them as a sheet's shade does, so the strengths are higher; every word is AA over a white page (dark) or a black one (light):
    tests/client/v2-see-through.test.cjs. */
-:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-blur: 22px; --see-colour: 1.6;
+:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-float: 82%; --see-blur: 22px; --see-colour: 1.6;
   /* A light that tells a state keeps its colour, also where the words around it are lifted. */
   --dot-ok: var(--success); --dot-warn: var(--warning); --dot-bad: var(--danger); }
 :root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-colour: 2.2; }
-:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; }
-:root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; }
-:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; }
+:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; --see-float: 72%; }
+:root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; --see-float: 76%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; --see-float: 60%; }
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
 .slim-menu { --see: var(--menu-slim); }
 .composer { --see: var(--elevated); }
+/* Everything that floats over the page (components/ui: dialog, popover, menu, select, side sheet, tray, notice): one surface, so none is forgotten. A question that has to be
+   answered (alert dialog, an approval inside) and the small black name of a button (tooltip) stay solid. */
+.nv-float { --see: var(--elevated); }
+.nv-float:is([data-slot="sheet-content"], [data-inf-dialog]) { --see: var(--surface); }
 .run-foot { background: var(--see); }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   :root:is([data-transparency="little"], [data-transparency="more"]):is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) {
-    & :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive) {
+    & :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float) {
       --text-muted: color-mix(in oklab, var(--text) 94%, var(--see)); --text-subtle: color-mix(in oklab, var(--text) 90%, var(--see));
       --danger: var(--danger-lift); --warning: var(--warning-lift); --success: var(--success-lift);
       background-color: color-mix(in oklab, var(--see) var(--see-strength), transparent);
     }
-    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .side-scroll .side-label, .side-archive) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); }
+    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .side-scroll .side-label, .side-archive, .nv-float) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); }
     & .composer.composer.composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
+    & .nv-float { background-color: color-mix(in oklab, var(--see) var(--see-float), transparent); }
+    /* What stays at the top of one while the rest scrolls beneath it. */
+    & .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"]) { background-color: color-mix(in oklab, var(--see) 88%, transparent); -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
+    & .nv-float:has([data-approval="open"], [data-action-end]) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
     & .top .back-btn { color: var(--text); }
     & .top::after { background: none; }
   }
-  :root[data-transparency="more"]:is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive) {
+  :root[data-transparency="more"]:is(:not([data-custom]), [data-own-glass]):not([data-glass="solid"]) :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float) {
     --text-muted: var(--text); --text-subtle: var(--text);
     --danger: color-mix(in oklab, var(--danger-lift) 20%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 20%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 14%, var(--text));
   }
@@ -2257,10 +2271,10 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .shell-row:not([data-menu-open])::before { width: var(--slim-w); }
 .shell-row > main { position: relative; background: var(--bg); }
 @media (prefers-reduced-transparency: reduce) {
-  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (forced-colors: active) {
-  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive) { background-color: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  :root:root:root:root:root :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, .home-box, .composer, .side-label, .side-archive, .nv-float) { background-color: Canvas; -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
 /* A page runs on beneath its head, and on a phone beneath the bottom bar and the message box: the scroller is as tall as the screen and keeps what they cover free inside
