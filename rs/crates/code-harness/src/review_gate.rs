@@ -23,6 +23,8 @@
 //! [`CODE_REVIEW_SHA256`]).
 //!
 //! Named differences from Node:
+//! - A task that left no change ends by itself as completed, with `review.failed` `no_change` and
+//!   `review.decision` `none` in its result. Node puts a card with nothing on it in front of the person.
 //! - A request that asks for its code to be run ([`asks_to_run`]) is checked against the runs the
 //!   task reported (#3490): the reviewer is told them (`execution.runs`), and when no command ran
 //!   successfully, a verdict of `approve` becomes `request_changes` with a finding that says the
@@ -269,6 +271,11 @@ pub(crate) enum Gated {
     Waits(JValue),
 }
 
+/// code-workspace's word for a task that left no change.
+const NO_CHANGE: &str = "no_change";
+/// The `decision` of a task that had nothing to accept: nobody was asked.
+const NOTHING_ASKED: &str = "none";
+
 /// The `parked.kind` of a finished change that waits for a yes or a no.
 pub(crate) const PARKED_REVIEW: &str = "review";
 
@@ -357,8 +364,9 @@ impl Gate<'_> {
                 (Some(c), None)
             }
             Err(e) => {
-                files_cut = e.code != Some("no_change");
-                let code = e.code.filter(|c| !c.is_empty()).unwrap_or("no_change");
+                files_cut = e.code != Some(NO_CHANGE);
+                // One that says nothing of itself is not taken for "no change": then he is asked.
+                let code = e.code.filter(|c| !c.is_empty()).unwrap_or("unreadable");
                 let reason = if e.message.is_empty() {
                     "The change could not be read."
                 } else {
@@ -371,6 +379,14 @@ impl Gate<'_> {
                 (None, Some(Err(fail)))
             }
         };
+        // Commits that take each other back leave nothing either.
+        if change.as_ref().is_some_and(|c| paths(c).is_empty()) && !files_cut {
+            outcome = Some(Err(RoleFail {
+                code: s(NO_CHANGE),
+                reason: s("What the task changed was taken back again, so there is nothing to review."),
+            }));
+        }
+        let nothing = matches!(&outcome, Some(Err(f)) if f.code.as_str() == Some(NO_CHANGE));
         let files = change.as_ref().map(paths);
         let asked = asks_to_run(self.prompt);
         let (commands, failed) = command_runs(&result);
@@ -506,6 +522,17 @@ impl Gate<'_> {
                 )
             }
         };
+        if nothing {
+            // Nothing was changed (he declined it all, say): there is nothing to ask, so the task ends
+            // here and holds up nobody. The review on file says why.
+            return Ok(Gated::Done(with_review(
+                result,
+                JValue::Bool(false),
+                JValue::Null,
+                self.head_sha.clone(),
+                NOTHING_ASKED,
+            )));
+        }
         let recorded = self
             .jobs
             .get(self.task_id)

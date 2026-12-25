@@ -130,6 +130,8 @@ fn turn(number: usize, job: &Job, files: Option<&[String]>) -> String {
         });
         out.push_str(&text);
     }
+    let nothing =
+        (job.review.as_ref()).is_some_and(|r| r.get("code").as_str() == Some("no_change"));
     if let Some(review) = &job.review {
         match review.get("verdict").as_str() {
             Some("approve") => out.push_str("The review found it good.\n"),
@@ -143,6 +145,7 @@ fn turn(number: usize, job: &Job, files: Option<&[String]>) -> String {
     out.push_str(match job.status.as_str() {
         Some("cancelled") => "The person stopped it.\n",
         Some("failed" | "interrupted") => "It ended before it was finished.\n",
+        _ if nothing => "Nothing was changed.\n",
         _ => match job.result.get("review").get("accepted").as_bool() {
             Some(true) => "The person accepted the change.\n",
             Some(false) => "The person did not accept the change.\n",
@@ -290,5 +293,20 @@ mod tests {
         for line in told.text.split(['\n', '\r', '\u{85}', '\u{2028}']) {
             assert!(!line.trim_start().starts_with("Task"), "{line:?}");
         }
+    }
+
+    /// He declined the only change: that is not "did not accept".
+    #[test]
+    fn a_task_that_changed_nothing_is_told_as_that() {
+        let mut nothing = job(Some("Go."), "Go.", "");
+        let s = |t: &str| JValue::Str(t.into());
+        nothing.review = Some(JValue::obj([("code", s("no_change"))]));
+        nothing.result = JValue::obj([(
+            "review",
+            JValue::obj([("accepted", JValue::Bool(false))]),
+        )]);
+        let told = tell(&[nothing], &none, "");
+        assert!(told.text.ends_with("Nothing was changed.\n"), "{}", told.text);
+        assert!(!told.text.contains("did not accept"));
     }
 }

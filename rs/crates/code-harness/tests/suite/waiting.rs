@@ -63,6 +63,8 @@ pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
 pub(crate) enum Act {
     Write(&'static str),
     Commit,
+    /// Takes a file away again and commits that.
+    Remove(&'static str),
     /// Asks to run this command and keeps the answer.
     Ask(&'static str),
     /// Rewrites the last commit it finds.
@@ -125,6 +127,11 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
                 for (n, act) in turn.iter().enumerate() {
                     match act {
                         Act::Write(name) => fs::write(tree.join(name), "QA work\n").unwrap(),
+                        Act::Remove(name) => {
+                            fs::remove_file(tree.join(name)).unwrap();
+                            git(&tree, &["add", "--all"]);
+                            git(&tree, &["commit", "-qm", "QA took it back"]);
+                        }
                         Act::Commit => {
                             git(&tree, &["add", "--all"]);
                             git(&tree, &["commit", "-qm", "QA change"]);
@@ -589,6 +596,63 @@ fn of_many_answers_at_once_one_counts() {
     assert_eq!(ok.len(), 1, "{ok:?}");
     assert_eq!(w.count(&task, "approval.decided"), 1);
     assert_eq!(accepted(&w.job(&task)).1.as_deref(), Some(ok[0]));
+}
+
+/// Nothing is left to accept: the task ends by itself, says so, and the project is free at once.
+fn ends_without_a_question(w: &World, server: &Service, task: &str) {
+    let job = w.ended(task);
+    assert_eq!(job.status.as_str(), Some("completed"));
+    assert!(!w.rows(task).iter().any(|r| {
+        r.get("type").as_str() == Some("approval.requested")
+            && r.get("data").get("action").as_str() == Some("review_change")
+    }));
+    let review = job.review.clone().unwrap();
+    assert_eq!(review.get("code").as_str(), Some("no_change"));
+    assert_eq!(accepted(&job), (Some(false), Some("none".into())));
+    let next = w.start(server).unwrap();
+    w.parked(&next);
+}
+
+#[test]
+fn a_task_that_changed_nothing_ends_by_itself() {
+    let w = World::new(true, 60_000, vec![vec![], finished_change()]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    ends_without_a_question(&w, &server, &task);
+}
+
+#[test]
+fn declining_the_only_action_ends_the_task_by_itself() {
+    let w = World::new(true, 60_000, vec![vec![Act::Ask("npm test")], finished_change()]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = w.live_card(&server, &task);
+    w.answer(&server, &task, "deny", &card).unwrap();
+    ends_without_a_question(&w, &server, &task);
+}
+
+#[test]
+fn a_change_that_was_taken_back_ends_the_task_by_itself() {
+    let back = vec![Act::Write("NEW.md"), Act::Commit, Act::Remove("NEW.md")];
+    let w = World::new(true, 60_000, vec![back, finished_change()]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    ends_without_a_question(&w, &server, &task);
+}
+
+/// One was declined, the other is there: he is still asked about that one.
+#[test]
+fn declining_one_of_two_leaves_the_question_for_the_other() {
+    let two = vec![Act::Ask("npm test"), Act::Write("NEW.md"), Act::Commit];
+    let w = World::new(true, 60_000, vec![two]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = w.live_card(&server, &task);
+    w.answer(&server, &task, "deny", &card).unwrap();
+    let card = w.parked(&task);
+    assert_eq!(card.get("action").as_str(), Some("review_change"));
+    let files = card.get("paths");
+    assert_eq!(files, &JValue::Arr(vec![JValue::Str("NEW.md".into())]));
 }
 
 // ── a question in the middle of a run ───────────────────────────────────────────────────────

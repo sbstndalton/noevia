@@ -294,7 +294,7 @@ impl std::fmt::Debug for StartRequest {
 }
 
 /// What a message says of itself beside the task, for the job's first row.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Next {
     /// The finished task it goes on from.
     pub earlier: Option<String>,

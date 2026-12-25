@@ -1527,7 +1527,8 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
         assert_eq!((status, norm(&view, &pairs)), (200, cancel_case[2]["body"].clone()));
         assert_eq!(r.ended(&task).await["status"], "cancelled");
         let late = r.call(OWNER, "POST", &r.code(&format!("/{task}/approve")), Some(decide(card["id"].as_str().unwrap()))).await;
-        assert_eq!(late, (409, cancel_case[4]["body"].clone()));
+        assert_eq!((late.0, &late.1["error"]), (409, &cancel_case[4]["body"]["error"]));
+        assert_eq!(late.1["code"], "ended");
         let (status, view) = r.call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None).await;
         assert_eq!((status, norm(&view, &pairs)), (200, cancel_case[5]["body"].clone()), "cancelled and blocked, as Node's");
         assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "the cancelled plan never ran the agent");
@@ -1651,6 +1652,35 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
         let node_decided = node_journal.iter().rev().find(|j| j["type"] == "approval.decided").unwrap();
         assert_eq!(r.last(&task, "approval.decided"), node_decided["data"], "the decision as Node's");
         r.quiet().await;
+    })
+    .await;
+}
+
+/// He declines the only change (the live finding of release 40): the page is told that nothing was
+/// changed, there is no card to close, and the next task starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn declining_the_only_change_frees_the_project_at_once() {
+    within(async {
+        let r = rig(Opts { review: true, ..Opts::default() }).await;
+        *r.agent.lock().unwrap() = Agent::Edit;
+        let body = json!({"repository": "qa-repo", "prompt": GREET});
+        let (status, started) = r.start(body.clone()).await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "edit_file").await;
+        let no = json!({"decision": "deny", "approvalId": card["id"]});
+        let (status, _) = r.call(OWNER, "POST", &r.code(&format!("/{task}/approve")), Some(no)).await;
+        assert_eq!(status, 200);
+        let end = r.ended(&task).await;
+        assert_eq!((&end["status"], &end["approval"]), (&json!("completed"), &Value::Null));
+        assert_eq!(end["review"]["code"], "no_change");
+        assert_eq!(end["result"]["review"]["accepted"], false);
+        assert!(r.roles.lock().unwrap().is_empty(), "no reviewer for nothing");
+        let (_, active) = r.call(OWNER, "GET", "/api/code/active", None).await;
+        assert_eq!(active["total"], 0);
+        let (status, next) = r.start(body).await;
+        assert_eq!(status, 202, "{next}");
+        r.card(next["taskId"].as_str().unwrap(), "edit_file").await;
     })
     .await;
 }
