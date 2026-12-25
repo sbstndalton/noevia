@@ -9,8 +9,9 @@ const REASONS = new Map([
   ['The configured decision service does not support choice decisions, so this experiment cannot run.', 'choice-unsupported'],
   ['Not configured. The operator needs to point it at a dedicated local decision-model endpoint, then restart noevia.', 'system-one-unconfigured'],
 ]);
-function unavailable() {
-  return Object.assign(new Error('Feature runtime context is unavailable.'), { status: 503, code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' });
+/** `why`: our own words only, for the start's log line (startup-fault.cjs). */
+function unavailable(why) {
+  return Object.assign(new Error('Feature runtime context is unavailable.'), { status: 503, code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE', ...(why ? { why } : {}) });
 }
 function reasonId(value) {
   if (value === null) return null;
@@ -41,7 +42,7 @@ function createContextCollector({ db, store, decisionSettings, inferenceMachines
     });
   });
   return Object.freeze({ collect() {
-    try { return collect(); } catch { throw unavailable(); }
+    try { return collect(); } catch { throw unavailable('settings not readable'); }
   }, assertSources(sources) {
     try {
       for (const [key, owner] of owners) {
@@ -108,7 +109,7 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
   function retire() { active = null; generation++; }
   function checkEpoch(incarnation) {
     const current = epochQuery.get()?.incarnation;
-    if (!EPOCH.test(current || '') || current !== incarnation) { retire(); throw unavailable(); }
+    if (!EPOCH.test(current || '') || current !== incarnation) { retire(); throw unavailable('front restarted'); }
   }
   function current() {
     // A read during registration is unavailable, not a revocation of that registration.
@@ -139,7 +140,7 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
         const text = await storeClient.featureContext(wire, { timeoutMs: Math.min(2500, remaining) });
         if (clock() >= deadline) throw unavailable();
         return { reply: decodeReply(text, payload), expires: first + LEASE_MS };
-      } catch { if (attempt === 1 || clock() >= deadline) throw unavailable(); }
+      } catch (error) { if (attempt === 1 || clock() >= deadline) throw unavailable(`${payload.op}: ${error.why || 'reply not accepted'}`); }
     }
     throw unavailable();
   }
@@ -171,7 +172,7 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
       if (stamp !== generation) throw unavailable();
       const incarnation = hello.reply.incarnation;
       checkEpoch(incarnation);
-      if (sessions >= 1024) throw unavailable();
+      if (sessions >= 1024) throw unavailable('no session left');
       const session = uuid(); sessions++;
       const snapshot = collector.collect();
       candidate = Object.freeze({ incarnation, boot, session });
@@ -183,11 +184,11 @@ function createFeatureRuntime({ db, storeClient, collector, bootFacts, start,
         active = Object.freeze({ ...candidate, sequence: 0, snapshot, expires: acknowledged.expires });
         maintain();
         return read(() => true);
-      } catch {
+      } catch (error) {
         // A correlated ACK may have installed a lease whose source snapshot has already
         // changed. Reads still refuse, but keep its identity so ready/maintenance can RENEW
         // that same session instead of conflicting with its known native owner until expiry.
-        throw unavailable();
+        throw unavailable(error.why);
       }
     });
   }
