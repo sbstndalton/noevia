@@ -55,6 +55,8 @@ fn json_res(status: u16, body: String) -> Response<UpBody> {
 struct SentinelNode {
     addr: SocketAddr,
     hits: Mutex<Vec<String>>,
+    /// What it answers a relayed turn with, when it stands in for a core that is there (NDJSON).
+    turn: Mutex<Option<String>>,
 }
 
 async fn sentinel_node() -> Arc<SentinelNode> {
@@ -62,6 +64,7 @@ async fn sentinel_node() -> Arc<SentinelNode> {
     let node = Arc::new(SentinelNode {
         addr: listener.local_addr().unwrap(),
         hits: Mutex::new(Vec::new()),
+        turn: Mutex::new(None),
     });
     let n = Arc::clone(&node);
     tokio::spawn(async move {
@@ -72,7 +75,28 @@ async fn sentinel_node() -> Arc<SentinelNode> {
                     let n = Arc::clone(&n);
                     async move {
                         let line = format!("{} {}", req.method(), req.uri().path());
+                        let turn = (line == "POST /internal/chat/turn")
+                            .then(|| n.turn.lock().unwrap().clone())
+                            .flatten();
+                        let classify = line == "POST /classify";
                         n.hits.lock().unwrap().push(line);
+                        if classify {
+                            // The small filter's model: this message needs no tools.
+                            let _ = req.collect().await;
+                            return Ok(json_res(200, r#"{"category":"chat","category_p":0.95,"flags":{"needs_tools":0.05,"needs_vision":0.0}}"#.to_owned()));
+                        }
+                        if let Some(lines) = turn {
+                            let _ = req.collect().await;
+                            return Ok(Response::builder()
+                                .status(200)
+                                .header("content-type", "application/x-ndjson")
+                                .body(
+                                    Full::new(Bytes::from(lines))
+                                        .map_err(|e| match e {})
+                                        .boxed(),
+                                )
+                                .unwrap());
+                        }
                         Ok::<_, std::io::Error>(json_res(
                             503,
                             r#"{"error":"node absent","code":"QA_NODE_OFF"}"#.to_owned(),
@@ -1287,6 +1311,180 @@ async fn with_the_card_switch_off_nothing_is_offered_or_checked() {
             .unwrap();
     let kept = js_json::wtf16::stringify(&kept.history).unwrap();
     assert!(kept.contains("1. Tea") && !kept.contains("spec"), "{kept}");
+}
+
+/// A turn as core hands it off: no card tool in it, whatever the switch says.
+fn handed_off(engine: SocketAddr, turn: &serde_json::Value) -> String {
+    let frame = serde_json::json!({"type": "prepared", "v": 1, "startedAt": 1, "model": "good", "effort": "default",
+        "provider": {"id": "default", "label": "QA", "localEngine": true, "capabilities": null},
+        "upstreamUrl": format!("http://{engine}/v1/chat/completions"), "limitScope": "qa",
+        "messages": [{"role": "user", "content": CARD_ASK}], "tools": [], "routes": [], "writes": [], "public": [],
+        "automaticOnlyWrites": [], "managerEnabled": false, "modelLease": false,
+        "chat": {"id": "qa-chat", "grantScope": "chat", "grantHolder": null, "recentWrites": [],
+            "title": {"chatId": "qa-chat", "firstMessage": "QA", "enabled": false}},
+        "turn": {"message": CARD_ASK, "spaceId": turn["spaceId"].as_str(), "projectId": turn["projectId"], "streamIdleMs": 0,
+            "record": false}});
+    // The front finds the frame by how its line begins, so `type` comes first.
+    let mut rest = frame.as_object().unwrap().clone();
+    rest.remove("type");
+    let rest = serde_json::to_string(&rest).unwrap();
+    format!(
+        "{{\"type\":\"meta\",\"model\":\"good\"}}\n{{\"type\":\"prepared\",{}\n",
+        &rest[1..]
+    )
+}
+
+/// noevia#4719, the live case: a turn that went through core with eight tools, and the small filter says that the message
+/// needs none. The eight go, the card stays and is drawn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_checklist_keeps_its_card_when_the_filter_takes_the_tools() {
+    let filter = sentinel_node().await;
+    let filter_url = format!("http://{}", filter.addr);
+    let mut switches = CARD_SWITCHES.to_vec();
+    switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some("true")));
+    switches.push(("NOEVIA_FRONT_ONLY", None));
+    switches.push((
+        "NOEVIA_PROJECT_STORE_TOKEN",
+        Some("synthetic-store-token-0123456789abcdef"),
+    ));
+    switches.push(("NOEVIA_NPU_TOOL_GATE_V1", Some("1")));
+    switches.push(("NOEVIA_NPU_S1_URL", Some(filter_url.as_str())));
+    let f = spawn_front(true, &switches).await;
+    std::fs::create_dir_all(&f.user_dir).unwrap();
+    let projects = serde_json::json!({"projects": [{"id": "p-document", "name": "A", "chats": [],
+        "files": [{"id": "f1", "name": "qa.pdf", "content": "QA text", "document": {"state": "ready"}}]}]});
+    std::fs::write(f.user_dir.join("projects.json"), projects.to_string()).unwrap();
+    let names: Vec<String> = (1..=8).map(|i| format!("qa_tool_{i}")).collect();
+    let tools: Vec<_> = names
+        .iter()
+        .map(|n| serde_json::json!({"type": "function", "function": {"name": n, "parameters": {"type": "object"}}}))
+        .collect();
+    let routes: Vec<_> = names
+        .iter()
+        .map(|n| serde_json::json!([n, "qa-box"]))
+        .collect();
+    let turn = handed_off(
+        f.engine.addr,
+        &serde_json::json!({"projectId": "p-document"}),
+    )
+    .replace(
+        r#""tools":[]"#,
+        &format!(r#""tools":{}"#, serde_json::json!(tools)),
+    )
+    .replace(
+        r#""routes":[]"#,
+        &format!(r#""routes":{}"#, serde_json::json!(routes)),
+    );
+    assert!(turn.contains("qa_tool_8"));
+    *f.node.turn.lock().unwrap() = Some(turn);
+    let (status, text) = post(
+        &f,
+        "/api/chat",
+        &serde_json::json!({"chatId": "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9802", "projectId": "p-document",
+            "message": CARD_ASK, "history": []}),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    let log = std::fs::read_to_string(f.data.join("system-one-decisions.jsonl")).unwrap();
+    assert!(log.contains(r#""reason":"files-document""#), "{log}");
+    assert_eq!(*filter.hits.lock().unwrap(), ["POST /classify"]);
+    let sent = f.engine.chat_requests.lock().unwrap().clone();
+    let first = sent
+        .iter()
+        .find(|v| v["stream"] == serde_json::json!(true))
+        .unwrap();
+    let offered: Vec<_> = first["tools"]
+        .as_array()
+        .map(|t| t.iter().map(|t| t["function"]["name"].clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        offered,
+        ["render_ui"],
+        "the filter took the eight, not the card"
+    );
+    assert_eq!(
+        events(&text).iter().filter(|e| e["type"] == "ui").count(),
+        1,
+        "{text}"
+    );
+}
+
+/// noevia#4719: a turn that goes through core gets the card, whatever the reason it did. The Diary, a compaction and
+/// other providers do not: `offer_card_to_handed_off`'s own test.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_turn_gets_the_card_whatever_the_reason() {
+    let document = serde_json::json!({"id": "f1", "name": "qa.pdf", "content": "QA text", "document": {"state": "ready"}});
+    let queued = serde_json::json!({"id": "f2", "name": "qa-2.pdf", "content": "", "document": {"state": "queued"}});
+    let projects = serde_json::json!({"projects": [
+        {"id": "p-document", "name": "A", "files": [document], "chats": []},
+        {"id": "p-queued", "name": "B", "files": [queued], "chats": []}]});
+    // (the reason in the decision log, what the client sends, whether the switch is on, whether the card is offered)
+    let cases = [
+        (
+            "files-document",
+            serde_json::json!({"projectId": "p-document"}),
+            true,
+            true,
+        ),
+        (
+            "files-waiting",
+            serde_json::json!({"projectId": "p-queued"}),
+            true,
+            true,
+        ),
+        (
+            "skills",
+            serde_json::json!({"skillId": "qa-skill"}),
+            true,
+            true,
+        ),
+        ("space", serde_json::json!({"spaceId": 7}), true, true),
+        (
+            "files-document",
+            serde_json::json!({"projectId": "p-document"}),
+            false,
+            false,
+        ),
+    ];
+    for (reason, extra, on, card) in cases {
+        let mut switches = CARD_SWITCHES.to_vec();
+        switches.push((
+            "NOEVIA_FEATURE_GENERATIVE_UI",
+            Some(if on { "true" } else { "false" }),
+        ));
+        switches.push(("NOEVIA_FRONT_ONLY", None));
+        switches.push((
+            "NOEVIA_PROJECT_STORE_TOKEN",
+            Some("synthetic-store-token-0123456789abcdef"),
+        ));
+        let f = spawn_front(true, &switches).await;
+        std::fs::create_dir_all(&f.user_dir).unwrap();
+        std::fs::write(f.user_dir.join("projects.json"), projects.to_string()).unwrap();
+        *f.node.turn.lock().unwrap() = Some(handed_off(f.engine.addr, &extra));
+        let mut body = serde_json::json!({"chatId": "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9801", "message": CARD_ASK, "history": []});
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let (status, text) = post(&f, "/api/chat", &body).await;
+        assert_eq!(status, 200, "{reason}: {text}");
+        let log = std::fs::read_to_string(f.data.join("system-one-decisions.jsonl")).unwrap();
+        assert!(
+            log.contains(&format!("\"reason\":\"{reason}\"")),
+            "{reason}: {log}"
+        );
+        assert!(
+            f.node
+                .hits
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|h| h == "POST /internal/chat/turn"),
+            "{reason}"
+        );
+        assert_eq!(last_request(&f).1, card, "{reason}, switch {on}: offered");
+        let shown = events(&text).iter().filter(|e| e["type"] == "ui").count();
+        assert_eq!(shown, usize::from(card), "{reason}, switch {on}: {text}");
+    }
 }
 
 /// Another account of this server: its cookies and CSRF token.

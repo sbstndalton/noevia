@@ -376,6 +376,12 @@ impl codex_turn::Conversation for ListModels {
     fn failed(&self) -> Value {
         json!({"type": "error"})
     }
+    fn alive(&self) -> bool {
+        true
+    }
+    fn silent(&self) -> Value {
+        self.failed()
+    }
 }
 
 /// The names a chat may pick for this codex (cli_runner_proto::models) are the ones the binary lists itself.

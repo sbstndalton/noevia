@@ -33,7 +33,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
   and CSRF checks as everywhere else.
 - Unlocking takes a passkey touch and lasts 12 hours in that browser. The unlock is an `HttpOnly`,
   `Secure`, `SameSite=Strict` cookie for `/api/novie-tab` and the sign-out only, tied to the session
-  it was made in. Signing out gives it back to the door.
+  it was made in. Signing out gives it back to the door. Only locking and signing out take the cookie away;
+  one her door no longer knows opens nothing and stays until the next unlock or its twelve hours are over.
 - The same passkey signs in to the app, so his touch never signs the door's own bytes: a door that is no
   longer hers could otherwise send the app's sign-in challenge. The app's server gives the browser
   `SHA-256(label, one zero byte, the door's 32 bytes)`, picks the label from what was pressed, and builds

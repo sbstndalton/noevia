@@ -386,7 +386,13 @@ async function walk(browser, size, scheme) {
 
 /** What she is doing elsewhere, in the longest words: whole on a narrow phone, gone when she is done, and nothing of it while the page is locked. */
 async function elsewhere(browser) {
-  for (const locale of ['en-GB', 'de-DE']) {
+  // The three with the longest words.
+  const SAYS = {
+    'en-GB': { t3: 'Busy in T3', chat: 'Busy in another chat', own: 'Doing something of her own', memory: 'looking into her memory' },
+    'de-DE': { t3: 'In T3 beschäftigt', chat: 'In anderem Chat beschäftigt', own: 'Macht etwas Eigenes', memory: 'sieht in ihrem Gedächtnis nach' },
+    'fr-FR': { t3: 'Occupée dans T3', chat: 'Dans une autre discussion', own: 'Fait quelque chose pour elle', memory: 'consulte sa mémoire' },
+  };
+  for (const [locale, its] of Object.entries(SAYS)) {
     const { child, base } = await stub(true);
     const ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, colorScheme: 'dark', isMobile: true, hasTouch: true, reducedMotion: 'reduce', locale: 'en-GB' });
     const words = 'Finding out why the search in the settings misses some words', thread = 'Search in Noevia, and the settings that nobody can ever find';
@@ -409,9 +415,9 @@ async function elsewhere(browser) {
       await row.waitFor({ timeout: 15000 });
       const own = 'Drawing the harbour again, because the water was not right yet';
       for (const [name, doing, says, has] of [
-        ['elsewhere', long, locale === 'en-GB' ? 'Busy in T3' : 'In T3 beschäftigt', [words, locale === 'en-GB' ? 'looking into her memory' : 'sieht in ihrem Gedächtnis nach']],
-        ['thread', { ...long, words: null, step: 'browsing', where: null }, locale === 'en-GB' ? 'Busy in another chat' : 'In einem anderen Chat beschäftigt', [thread]],
-        ['own', { kind: 'own', words: own, done: null, of: null, since: Date.now() - 600000 }, locale === 'en-GB' ? 'Doing something of her own' : 'Macht etwas Eigenes', [own]],
+        ['elsewhere', long, its.t3, [words, its.memory]],
+        ['thread', { ...long, words: null, step: 'browsing', where: null }, its.chat, [thread]],
+        ['own', { kind: 'own', words: own, done: null, of: null, since: Date.now() - 600000 }, its.own, [own]],
       ]) {
         await door(base, { doing });
         // Not older than one look: no reload, and nobody presses anything.
@@ -428,7 +434,7 @@ async function elsewhere(browser) {
       }
       await door(base, { doing: null });
       await page.waitForFunction(() => !document.querySelector('[data-novie-doing]'), null, { timeout: 9000 });
-      check(/^(Awake|Wach)$/.test(await page.locator('.nt-bar small').innerText()), `${locale}: she is done, and it says that she is awake`, await page.locator('.nt-bar small').innerText());
+      check(/^(Awake|Wach|Réveillée)$/.test(await page.locator('.nt-bar small').innerText()), `${locale}: she is done, and it says that she is awake`, await page.locator('.nt-bar small').innerText());
     } catch (e) { check(false, `${locale}, elsewhere: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `doing-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
   }
 }

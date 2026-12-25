@@ -1163,9 +1163,8 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     });
     let said = said.await;
     assert_eq!(code(&said), (423, "locked".into()));
-    // Her door no longer knows the unlock, so the browser is told to forget it.
-    assert_eq!(said.cookies().len(), 2);
-    assert!(said.cookies().iter().all(|c| c.contains("Max-Age=0")));
+    // Nothing about the cookie: the browser may hold another tab's new unlock by now (noevia#4689).
+    assert!(said.cookies().is_empty(), "{:?}", said.cookies());
 
     let locked = Him::new(him.at);
     assert_eq!(
@@ -1482,7 +1481,9 @@ async fn her_status_says_what_she_is_doing_elsewhere() {
         json!({"kind": "elsewhere", "words": "Fixing the search", "done": null, "of": null, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"})
     );
     // The door of today has five fields.
-    door.set(json!({"doing": {"kind": "own", "words": null, "done": null, "of": null, "since": 7}}));
+    door.set(
+        json!({"doing": {"kind": "own", "words": null, "done": null, "of": null, "since": 7}}),
+    );
     assert_eq!(
         him.get("/status").await.json()["doing"],
         json!({"kind": "own", "words": null, "done": null, "of": null, "since": 7, "step": null, "where": null, "thread": null})
@@ -1562,6 +1563,27 @@ async fn an_older_door_and_a_newer_one_both_work() {
         (&reply["code"], &reply["text"]),
         (&json!("failed"), &json!("I was about to say"))
     );
+}
+
+/// noevia#4689: tab A asked with the unlock from before her door started again, tab B unlocked meanwhile, and A's answer
+/// comes last. Both share one cookie, so A's answer must leave it alone.
+#[tokio::test]
+async fn a_late_locked_leaves_the_new_unlock_of_another_tab_alone() {
+    let (_data, door, a) = tab().await;
+    door.set(json!({"forget": true}));
+    let mut b = Him::new(a.at);
+    b.unlock(&door).await;
+    let status = a.get("/status").await;
+    assert_eq!(status.json(), json!({"unlocked": false}));
+    assert!(status.cookies().is_empty(), "{:?}", status.cookies());
+    let history = a.get("/history").await;
+    assert_eq!(code(&history), (423, "locked".into()));
+    assert!(history.cookies().is_empty(), "{:?}", history.cookies());
+    assert_eq!(b.get("/status").await.json()["unlocked"], json!(true));
+    // Locking on purpose still takes it away, in every tab.
+    let gone = b.post("/unlock", json!({"step": "lock"})).await;
+    assert_eq!(gone.cookies().len(), 2);
+    assert!(gone.cookies().iter().all(|c| c.contains("Max-Age=0")));
 }
 
 #[tokio::test]

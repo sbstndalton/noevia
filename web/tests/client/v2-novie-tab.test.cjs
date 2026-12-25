@@ -1857,14 +1857,36 @@ test('what she is doing is never old: not with a notice under his box, not when 
     const { m, tab, pass, says } = await on(d);
     m.she.send = () => refuse('too_large', 413);
     await d.act(async () => { tab.type('Hello'); await tab.send(); await tick(); });
-    const told = () => d.q('[data-novie-note]').textContent;
+    const told = () => d.q('[data-novie-note]')?.textContent ?? '';
     assert.match(told(), /too long/);
     m.she.doing = null;
     await pass(5);
     assert.deepEqual(says(), ['Awake', null], 'she is done');
     assert.match(told(), /too long/, 'and why his message did not go still stands there');
     await pass(130);
-    assert.equal(told(), '', 'not for ever');
+    assert.match(told(), /too long.*back in the box/, 'as long as his words are in the box again');
+    await d.act(async () => { tab.type('Hello, shorter'); });
+    assert.equal(told(), '', 'until he writes');
+    tab.close();
+  });
+  // A notice that has nothing to do with words in his box: it stands for a while, whatever is looked for in between, and not for ever.
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass } = await on(d);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }); await tick(); });
+    assert.equal(tab.snapshot().card?.request, 'a_1');
+    m.she.answer['/approval answer'] = () => refuse('approval_over');
+    await d.act(async () => { await tab.deny(); });
+    await d.act(async () => { m.say({ event: 'reply', run: 'r_1', result: 'completed', text: 'Never mind.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(); });
+    assert.equal(tab.snapshot().live, null, 'her answer is over');
+    const told = () => [tab.snapshot().note?.code ?? null, !!d.q('[data-novie-note]')?.textContent];
+    assert.deepEqual(told(), ['approval_over', true]);
+    const looks = m.asked.length;
+    await pass(100);
+    assert.ok(m.asked.slice(looks).filter((a) => a.p === '/status').length > 10, 'she was asked again and again');
+    assert.deepEqual(told(), ['approval_over', true], 'and it still stands there');
+    await pass(30);
+    assert.deepEqual(told(), [null, false], 'not for ever');
     tab.close();
   });
   await withDom(server, {}, async (d) => {
