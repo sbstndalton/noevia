@@ -255,11 +255,11 @@ function matchTurns(theirs: Turn[], ours: Turn[]): number[] {
 /** The turn has these replies, shown or among its answers. */
 const holds = (turn: Turn, replies: HistoryEntry[]): boolean => replies.length > 0 && replies.every((e) => [...turn.replies, ...(turn.user?.answers ?? [])].some((v) => v?.content === e.content));
 
-/** The turn is being answered (again): its message is there without a reply, and it was sent later than the other copy's or waits for a new answer. */
-function awaited(turn: Turn, other: Turn): boolean {
+/** The turn waits for a new answer, and `reply`, the other copy's, is an older one: it is among the answers kept already, or its message was sent again since. */
+function awaited(turn: Turn, other: Turn, reply: HistoryEntry): boolean {
   const u = turn.user;
   if (!u || turn.replies.length) return false;
-  return (u.answers !== undefined && (u.answer ?? 0) >= u.answers.length) || (u.at ?? 0) > (other.user?.at ?? 0);
+  return !!u.answers?.some((v) => v?.content === reply.content) && (u.answer ?? 0) >= u.answers.length || (u.at ?? 0) > (other.user?.at ?? 0);
 }
 
 /** Where a turn stands. `last`: nothing follows it in either copy. `again`: the same message follows it, sent anew. `live`: see MergeOptions. */
@@ -269,7 +269,8 @@ interface Place { last: boolean; again: { theirs: boolean; ours: boolean }; live
 function mergeReplies(theirs: Turn, ours: Turn, user: HistoryEntry, { last, again, live }: Place): Turn {
   // The order stays as it is when one copy has all of the other's.
   const all = unionVariants(ours.user?.answers, theirs.user?.answers) ?? [];
-  const kept: ReplyVariant[] = [...(all.length === (ours.user?.answers?.length ?? 0) ? all : unionVariants(theirs.user?.answers, ours.user?.answers)!)];
+  // The place of an answer that was only beginning when it was saved is no answer.
+  const kept: ReplyVariant[] = (all.length === (ours.user?.answers?.length ?? 0) ? all : unionVariants(theirs.user?.answers, ours.user?.answers)!).filter((v) => !!v && (!!v.content || v.stopped || !!v.toolCalls?.length || !!v.ui));
   const has = (list: ReplyVariant[] | undefined, e: HistoryEntry) => !!list?.some((v) => v?.content === e.content);
   // The record of what a replaced reply had changed (#658) stands behind its message without a text, and may be one of several. It is no reply: both copies' stay.
   const isRecord = (e: HistoryEntry) => !e.content.trim() && !!e.toolCalls?.length && !e.stopped && !e.failure && e !== live;
@@ -301,8 +302,8 @@ function mergeReplies(theirs: Turn, ours: Turn, user: HistoryEntry, { last, agai
       if (other !== shown.content) { const n = kept.findIndex((v) => v?.content === other); if (n >= 0) kept.splice(n, 1); }
       left = undefined;
     }
-  } else if (t) { if (awaited(ours, theirs)) left = t; else shown = t; }
-  else if (o) { if (last && awaited(theirs, ours) && o !== live) left = o; else shown = o; }
+  } else if (t) { if (awaited(ours, theirs, t)) left = t; else shown = t; }
+  else if (o) { if (last && o !== live && awaited(theirs, ours, o)) left = o; else shown = o; }
   const reply = shown; // settled: the checks below may rely on it
   const extra = [...theirs.replies, ...ours.replies].filter((e) => !isRecord(e) && e !== words(theirs) && e !== words(ours) && !(reply && same(e, reply)));
   const replies: HistoryEntry[] = reply ? [reply, ...records] : records;

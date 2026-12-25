@@ -39,7 +39,7 @@ function places(list, out = { questions: [], answers: [] }) {
 }
 
 /** What is wrong with a chat, in words. `written`: each question with its answers. A screen (`whole` false) may lack something, the stored chat may not. */
-function check(written, list, { where = 'stored', whole = true, revived = new Set(), misplaced = new Set(), old = new Set() } = {}) {
+function check(written, list, { where = 'stored', whole = true, revived = new Set(), misplaced = new Set(), old = new Set(), chat = list } = {}) {
   const problems = [];
   const got = places(list);
   const count = (all, x) => all.filter((y) => y === x).length;
@@ -59,6 +59,9 @@ function check(written, list, { where = 'stored', whole = true, revived = new Se
     if (misplaced.has(a) ? whole && !under.length : whole ? under.length !== 1 : under.length > 1) problems.push(`${where}: answer "${a}" stands ${under.length} times`);
     for (const [text] of under) if (text !== q.text && !(text === null && old.has(q.text))) problems.push(`${where}: "${a}" stands under "${text}", not "${q.text}"`);
   }
+  // An answered question shows an answer. `chat`: the list without its archive, which can hold an older copy of a question.
+  const bare = (l) => l.forEach((e, i) => { if (e.role !== 'user') return; if ((e.answers ?? []).some((v) => v?.content) && !(l[i + 1]?.role === 'assistant' && l[i + 1].content)) problems.push(`${where}: "${e.content}" has answers and shows none`); (e.branches ?? []).forEach((b, n) => { if (b && n !== (e.branch ?? 0)) bare([{ role: 'user', content: b.content, answers: b.answers }, ...(b.tail ?? [])]); }); });
+  bare(chat);
   // Two questions with the same text: their answers must not have come together under one of them.
   for (const [, e] of got.questions) {
     const mine = known.filter(([q, a]) => q.text === e.content && got.answers.some(([, c, u]) => c === a && u === e)).map(([q]) => q);
@@ -207,7 +210,7 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
   for (const t of [tabs[0], tabs[1], tabs[0]]) { by(t); t.fail = 0; t.lose = 0; persist(t, shown(t)); await idle(); if (t === tabs[0]) seen(t); }
   if (limit < Infinity) for (const q of acted) if (server.archive.some((e) => e.content === q.text || (e.branches ?? []).some((b) => b?.content === q.text))) revived.add(q);
   for (const e of server.archive) if (e.role === 'user') old.add(e.content);
-  const problems = [...told, ...unseen]; problems.push(...check(written, [...server.archive, ...server.history], { revived, misplaced, old }));
+  const problems = [...told, ...unseen]; problems.push(...check(written, [...server.archive, ...server.history], { revived, misplaced, old, chat: server.history }));
   for (const t of tabs) problems.push(...check(written, shown(t), { where: `tab ${t.name}`, whole: false, misplaced, old }));
   for (const t of tabs) shown(t).forEach((m, i, list) => { if (m.coworkRepository && list[i - 1]?.content.startsWith('task ') !== true) problems.push(`tab ${t.name}: the card of a task stands under "${list[i - 1]?.content}"`); });
   // Switching or editing builds the chat anew from what is saved; a card is not.

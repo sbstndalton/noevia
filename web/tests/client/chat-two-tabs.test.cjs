@@ -156,6 +156,26 @@ test('#4581: in an archived chat, a message whose save failed is never left out,
   }
 });
 
+test('Edit and re-run with the same text makes another version, Regenerate and Retry stay the same message', async () => {
+  const q = user('q', { mid: 'first', at: 5 });
+  for (const [what, more, mids] of [
+    ['edit', (tab) => ({ base: [], turn: { variantOf: { kind: 'branch', user: tab.loaded[0], tail: [tab.loaded[1]] } } }), 2],
+    ['regenerate', (tab) => ({ base: [], turn: { variantOf: { kind: 'answer', user: tab.loaded[0], reply: tab.loaded[1] } } }), 1],
+    ['retry', (tab) => ({ base: [], turn: { again: tab.loaded[0] } }), 1],
+  ]) {
+    const s = store([q, reply('a')]);
+    await withTab(s, [q, reply('a')], async (tab) => {
+      await tab.send('q', more(tab));
+      await tab.d.waitFor(() => s.history.at(-1).content === 'Noted.', { what });
+      const [first] = s.history;
+      const versions = [first, ...(first.branches ?? []).filter((_, n) => n !== first.branch)];
+      assert.equal(new Set(versions.map((v) => v.mid)).size, mids, `${what}: ${versions.map((v) => v.mid)}`);
+      assert.equal(versions.length, mids, what);
+      assert.ok(versions.some((v) => v.mid === 'first'), `${what}: the first mark is still there`);
+    });
+  }
+});
+
 test('#4581: what the server is known to have had: by mark, with every text of the turn', async () => {
   await withDom(server, {}, async (d) => {
     const { rememberServerCopy, serverHad, serverCopyAt, forgetServerCopies } = await d.ssr('/src/v2/data/server-copy.ts');
