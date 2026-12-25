@@ -642,3 +642,93 @@ async fn his_yes_is_for_this_folder_and_this_assistant_alone() {
     })
     .await;
 }
+
+/// Set for the run of this test inside itself, whose whole output is then searched.
+const INSIDE: &str = "NOEVIA_QA_MARK_INSIDE";
+
+/// One search for the marked text over all a project's Diary text could reach: the folder's repository with every object,
+/// the task's tree with its own, what the assistant was told, every answer, the task's journal and the server's log. Each
+/// place is first shown to hold what it should, so an empty one doesn't pass.
+#[test]
+fn the_marked_text_is_found_nowhere() {
+    if std::env::var_os(INSIDE).is_some() {
+        let threads = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build();
+        return threads.unwrap().block_on(search_all_but_the_log());
+    }
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "folders::the_marked_text_is_found_nowhere", "--nocapture", "--test-threads=1"])
+        .env(INSIDE, "1")
+        .output()
+        .unwrap();
+    let log = [out.stdout, out.stderr].concat();
+    let said = String::from_utf8_lossy(&log);
+    // The inner run says what went wrong without the text itself.
+    assert!(out.status.success(), "{}", said.replace(MARK, "<the marked text>"));
+    assert!(said.contains("[code] a folder of 2 files was made"), "no log to search");
+    assert!(!holds(&log, MARK), "in the log");
+}
+
+async fn search_all_but_the_log() {
+    within(async {
+        let r = rig(opts(&[ON])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        let home = r.home(OWNER);
+        // Written by a chat that had read the Diary.
+        let writer = server_projects::origins::Writer::Tool { clean: false, adds: false };
+        server_projects::origins::note(&home, PROJECT, "told.md", MARK, writer, None).unwrap();
+        // A clean chat, but for its title.
+        let clean = r#"{"history":[{"role":"assistant","content":"ok"}]}"#;
+        std::fs::write(home.join("history-qa-chat.json"), clean).unwrap();
+        let mut files = garden().as_array().unwrap().clone();
+        files.extend([
+            file(&format!("Life/Journal/{MARK}.md"), "Life", MARK),
+            file("diary/loose.md", "", MARK),
+            file("notes/%64iary/coded.md", "", MARK),
+            file("told.md", "", MARK),
+            file("Work/copy-of-told.md", "Work", MARK),
+        ]);
+        r.project(OWNER, json!(files), &json!({
+            "goal": MARK, "instructions": MARK, "memories": [MARK], "sharedContext": {"code": true},
+            "chats": [{"id": "qa-chat", "title": MARK, "updatedAt": 1}],
+        }));
+        *r.agent.lock().unwrap() = Agent::Ask;
+        let mut answers = vec![r.preview().await];
+        assert_eq!((&answers[0]["files"], &answers[0]["leftOut"][0]["count"]), (&json!(2), &json!(5)));
+        let id = r.bring_in(false).await;
+        let (_, started) = r.begin(OWNER, &id).await;
+        let task = started["taskId"].as_str().unwrap().to_owned();
+        answers.push(started);
+        answers.push(r.task_until(&task, |v| v["approval"].is_object()).await);
+        let folder = format!("/api/code/folders/{id}/assistant");
+        let one = format!("/api/code/tasks/{task}");
+        for path in ["/api/code/folders", "/api/code/tasks", "/api/code/active", &folder, &one, &format!("{one}/changes")] {
+            answers.push(r.call(OWNER, "GET", path, None).await.1);
+        }
+        // Refusals are answers too.
+        let again = json!({"projectId": PROJECT, "name": "Again", "token": answers[0]["token"]});
+        for (path, body) in [
+            ("/api/code/folders/preview", json!({"projectId": PROJECT})),
+            ("/api/code/folders", again),
+            ("/api/code/tasks", json!({"folder": id, "prompt": "QA"})),
+        ] {
+            answers.push(r.call(OWNER, "POST", path, Some(body)).await.1);
+        }
+
+        let tree = home.join("code-workspaces").join(&task);
+        let told = r.sandbox.lock().unwrap().heard.clone().into_bytes();
+        let said = answers.iter().map(Value::to_string).collect::<String>().into_bytes();
+        for (place, all, there) in [
+            ("the repository", everything(&home.join("code-folders")), "beds"),
+            ("the task's tree", everything(&tree), "beds"),
+            ("what the assistant was told", told, "QA: greet."),
+            ("the answers", said, "Garden"),
+            ("the task's journal", everything(&home.join("jobs")), &task),
+        ] {
+            assert!(holds(&all, there), "{place} holds nothing to search");
+            assert!(!holds(&all, MARK), "in {place}");
+        }
+        r.call(OWNER, "POST", &format!("{one}/cancel"), Some(json!({}))).await;
+        r.quiet().await;
+    })
+    .await;
+}
