@@ -339,6 +339,149 @@ test('the network goes while messages wait: each is found again, and one that ma
   });
 });
 
+test('one may have arrived, and he writes on in the box: it is asked first, and she reads nothing twice', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const arrived of [true, false]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      tab.type('One'); void tab.send(); await tick();
+      tab.type('Two'); void tab.send(); await tick();
+      m.she.down = true; m.cut(); await tick(30);
+      assert.equal(tab.snapshot().draft, 'One\n\nTwo');
+      // Still no line: nothing leaves, and the page says why.
+      await tab.send(); await tick();
+      assert.deepEqual([tab.snapshot().draft, tab.snapshot().note.code, sent(m).length], ['One\n\nTwo', 'lost', 1]);
+      m.she.down = false;
+      if (arrived) m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.')];
+      void tab.send(); await tick(30);
+      assert.deepEqual(sent(m).slice(1).map((b) => b.text), [arrived ? 'Two' : 'One\n\nTwo'], arrived ? 'only what she does not have' : 'she has none of it');
+      assert.notEqual(sent(m)[1].message_id, sent(m)[0].message_id);
+      tab.close();
+    }
+  });
+});
+
+test('two devices: the other one\u2019s message is before his next one here, and Stop means the one she is at', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const other of [true, false]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps);
+      m.she.waiting = [];
+      await tab.open();
+      tab.type('One'); void tab.send(); await tick(); m.on(1).say({ event: 'accepted', run: 'r_1' }); await tick();
+      tab.type('Three'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_3' }); await tick();
+      const three = { run: 'r_3', message_id: 'id-2', since: Date.now(), why: 'behind', text: 'Three', cut: false };
+      Object.assign(m.she, { novie: 'answering', runs: other ? ['r_2', 'r_3'] : ['r_3'], waiting: [three], messages: [line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.'), ...(other ? [line('m_3', 'him', 'From the laptop')] : [])] });
+      await whole(m.on(1), 'r_1', 'First.'); await tick(30);
+      assert.deepEqual([tab.snapshot().live.run, waits(tab), him(tab)], other ? ['r_2', ['Three r_3'], ['One', 'From the laptop']] : ['r_3', [], ['One', 'Three']]);
+      if (other) {
+        void tab.stop(); await tick();
+        assert.deepEqual(m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run), ['r_2']);
+        // Then it is this one's turn, on its own line.
+        Object.assign(m.she, { runs: ['r_3'], waiting: [], messages: [...m.she.messages, line('m_4', 'him', 'Three')] });
+        m.on(2).say({ event: 'text', add: 'Third' }); await tick(30);
+        assert.deepEqual([tab.snapshot().live.run, tab.snapshot().live.text, tab.snapshot().live.attached, waits(tab)], ['r_3', 'Third', true, []]);
+      }
+      tab.close();
+    }
+  });
+});
+
+test('Stop from the menus leaves a long message of which only the beginning is here; the page says so, and only he can lose its end', async () => {
+  await withDom(server, { handler: (p) => (p === '/api/agents/settings' ? { paused: false } : p === '/api/agents/stop' ? { cancelled: 0 } : p.startsWith('/api/agents') ? {} : undefined) }, async (d) => {
+    const { useAgentStop } = await d.ssr('/src/v2/shell/AgentStop.tsx');
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    let her, stop;
+    function Menu() { her = useHer(); stop = useAgentStop(); return stop.dialog; }
+    const m = madeUp(), tab = new NovieTab('u1', m.deps), h = d.React.createElement;
+    const wait = (n, text, cut) => ({ run: `r_${n}`, message_id: `id-w${n}`, since: Date.now() - 60000 + n, why: 'behind', text, cut });
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1', 'r_2', 'r_3'], messages: [line('m_1', 'him', 'One')], waiting: [wait(2, 'A long beginning', true), wait(3, 'Short', false)] });
+    m.she.answer['/stop'] = () => { const { run } = m.asked.at(-1).body; m.she.runs = m.she.runs.filter((r) => r !== run || run === 'r_1'); m.she.waiting = m.she.waiting.filter((w) => w.run !== run); return new Response('{"stopping":true}', { status: 200 }); };
+    await d.mount(h(NovieHomeContext.Provider, { value: { on: true, known: true } }, h(Menu), h(NovieChat, { tab })));
+    await d.waitFor(() => d.qa('[data-novie-waits]').length === 2, { what: 'what waits' });
+    let done;
+    await d.act(async () => { done = her.stop(); await tick(30); });
+    assert.deepEqual([await done, m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run), tab.snapshot().draft, waits(tab)], ['waits', ['r_3', 'r_1'], 'Short', ['A long beginning r_2']], 'nothing he typed is lost');
+    const row = d.q('[data-novie-waits]');
+    assert.match(row.textContent, /This long message still waits\. Novie reads it next\./);
+    assert.deepEqual([...row.querySelectorAll('button')].map((b) => b.textContent), ['Stop it anyway, the rest of the text is gone'], 'one button');
+    // The menu says it too, and not that her answer could not be stopped.
+    await d.act(async () => { stop.askStop(); });
+    await d.click(d.qa('[role=alertdialog] button').at(-1));
+    await d.act(async () => { await tick(30); });
+    assert.match(stop.note.text, /A long message still waits, and Novie reads it next\./);
+    // He decides.
+    await d.click(row.querySelector('button'));
+    await d.act(async () => { await tick(30); });
+    assert.deepEqual([m.asked.filter((a) => a.p === '/stop').at(-1).body.run, waits(tab), tab.snapshot().draft], ['r_2', [], 'A long beginning\n\nShort']);
+    assert.match(d.q('[data-novie-note]').textContent, /longer than shown here/);
+    await d.act(async () => { tab.close(); });
+  });
+  await withDom(server, {}, async (d) => {
+    // On the page that sent it the whole text is there: then it comes back, whole.
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    let her;
+    function Menu() { her = useHer(); return null; }
+    await d.mount(d.React.createElement(Menu));
+    const m = madeUp(), tab = new (await load(d))('u1', m.deps), LONG = `${'word '.repeat(2000)}end`;
+    await d.act(async () => {
+      await tab.open();
+      tab.type('One'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick();
+      tab.type(LONG); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_2' }); await tick();
+      m.she.messages = [line('m_1', 'him', 'One')];
+    });
+    let done;
+    await d.act(async () => { done = her.stop(); await tick(); m.on(2).say({ event: 'reply', run: 'r_2', result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(2).cut(); await tick(20); });
+    assert.deepEqual([await done, tab.snapshot().draft === LONG], [true, true]);
+    await d.act(async () => { tab.close(); });
+  });
+});
+
+test('two taken back without wanting them in the box: both are still at hand, as he wrote them', async () => {
+  await withDom(server, {}, async (d) => {
+    const { m, tab } = await three(await load(d));
+    m.she.messages = [line('m_1', 'him', 'One')];
+    for (const n of [3, 2]) {
+      void tab.takeBack(tab.snapshot().waiting.find((w) => w.run === `r_${n}`).id, false); await tick();
+      m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20);
+    }
+    assert.deepEqual([tab.snapshot().tookBack, tab.snapshot().draft], ['Two\n\nThree', '']);
+    tab.type('and this');
+    tab.putBack();
+    assert.deepEqual([tab.snapshot().tookBack, tab.snapshot().draft], [null, 'Two\n\nThree\n\nand this']);
+    tab.close();
+  });
+});
+
+test('a hint in the same words as his message a moment ago does not count as read for that', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const reload of [false, true]) for (const read of [true, false]) {
+      const m = madeUp(), what = `${reload ? 'after a reload' : 'the line broke'}, ${read ? 'read' : 'nowhere'}`;
+      Object.assign(m.she, { steer: true, added: [], waiting: [] });
+      let tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      tab.type('ok'); void tab.send(); await tick(); m.on(1).say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }); await tick();
+      tab.type('ok'); void tab.tellNow(); await tick();
+      m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); await tick();
+      Object.assign(m.she, { runs: ['r_1'], novie: 'answering', messages: [line('m_1', 'him', 'ok'), ...(read ? [line('m_2', 'him', 'ok')] : [])] });
+      if (reload) {
+        const kept = d.w.localStorage.getItem('noevia.v2.novieTab.hints');
+        tab.close(); d.w.localStorage.setItem('noevia.v2.novieTab.hints', kept);
+        m.deps.now = () => Date.now() + 15_000; // long enough ago that no other tab is just sending it
+        tab = new NovieTab('u1', m.deps);
+      } else { m.on(1).cut(); m.on(2).cut(); await tick(30); }
+      for (let i = 0; i < 3; i += 1) { await tab.open(); await tick(20); }
+      assert.deepEqual([him(tab).length, told(tab), tab.snapshot().draft], read ? [2, [], ''] : [1, [], 'ok'], what);
+      tab.close();
+    }
+  });
+});
+
 test('one may not have arrived: what he sends next does not overtake it', async () => {
   await withDom(server, {}, async (d) => {
     const { m, tab } = await three(await load(d));
@@ -1012,6 +1155,7 @@ test('two buttons with words while she works, Stop beside them; no "Tell Novie n
     await write('Look left');
     const group = d.q('.nt-box .nt-acts');
     assert.deepEqual([...group.children].map((b) => b.textContent || b.getAttribute('aria-label')), ['Stop', 'Tell Novie now', 'Send when Novie is done']);
+    assert.deepEqual([d.q('[data-novie-tell]').title, d.q('[data-novie-send="later"]').title], ['Tell Novie now', 'Send when Novie is done']);
     await d.click(d.q('[data-novie-tell]'));
     await d.act(async () => { m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); await tick(); });
     assert.match(d.q('[data-novie-told]').nextElementSibling.textContent, /^Novie reads this at the next step\.$/);
@@ -1121,7 +1265,7 @@ test('while she works the button says that it waits; what waits stands above the
     // Changed: into the box at once.
     await d.click(d.q('[data-novie-change]'));
     await stopped(3);
-    assert.deepEqual([d.q('[data-novie-box]').value, d.q('[data-novie-queue]')], ['Three\n\nTwo', null]);
+    assert.deepEqual([d.q('[data-novie-box]').value, d.q('[data-novie-queue]')], ['Two\n\nThree', null], 'as he wrote them');
     assert.equal(d.qa('[data-novie-him]').length, 1);
     // Stop ends only her answer; what waits is read next.
     await send('Four');

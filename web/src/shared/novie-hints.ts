@@ -8,7 +8,7 @@ const KEY = 'noevia.v2.novieTab.hints';
 const MOST = 12;
 /** Older than this, no answer runs any more that it could belong to (the door ends one after three hours). */
 const OLDEST_MS = 24 * 3_600_000;
-export interface KeptHint { id: string; text: string; since: number; run: string }
+export interface KeptHint { id: string; text: string; since: number; run: string; /** How often the same words stood in the talk just before. A number, no words. */ before?: number }
 
 let blocked: () => boolean = () => false;
 /** A tab whose account was replaced by another tab's sign-in writes nothing (account-device-state.ts). */
@@ -30,7 +30,7 @@ const of = (user: string): KeptHint[] => { const kept = read(); return kept?.use
 
 export const keptHints = (user: string, now: number): KeptHint[] => of(user).filter((h) => Math.abs(now - h.since) < OLDEST_MS);
 /** One at a time, so two tabs of his don't take each other's away. */
-export const keepHint = (user: string, { id, text, since, run }: KeptHint): void => write(user, [...of(user).filter((h) => h.id !== id), { id, text, since, run }]);
+export const keepHint = (user: string, { id, text, since, run, before }: KeptHint): void => write(user, [...of(user).filter((h) => h.id !== id), { id, text, since, run, before }]);
 export function dropHint(user: string, id: string): void { const all = of(user); if (all.some((h) => h.id === id)) write(user, all.filter((h) => h.id !== id)); }
 /** Somebody else signed in: nothing of the one before stays. */
 export function claimNovieHints(user: string): void { const kept = safeLocal.get(KEY); if (kept !== null && read()?.user !== user) safeLocal.remove(KEY); }

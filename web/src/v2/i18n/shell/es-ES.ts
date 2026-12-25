@@ -324,5 +324,6 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "rail.hers.notStopped.one": "Su respuesta no se detuvo. 1 tarea anterior terminada.",
   "rail.hers.notStopped.other": "Su respuesta no se detuvo. {count} tareas anteriores terminadas.",
   "rail.hers.onlyHers": "Su respuesta se detuvo, las tareas anteriores no. Inténtalo de nuevo.",
+  "rail.hers.longWaits": "Un mensaje largo sigue esperando, y Novie lo lee a continuación. En la charla también puedes detenerlo.",
   "shell.notLoaded": "No se pudo cargar esta página. Noevia lo vuelve a intentar por sí sola.",
 };

@@ -294,7 +294,7 @@ async function walk(browser, size, scheme) {
     check(/She reads this next\./.test(await page.locator('[data-novie-waits]').first().innerText()), `${at}: what waits says which comes next`);
     await fits('waiting');
     await box.fill('One more thing');
-    check(await page.locator('[data-novie-send="later"]').innerText() === 'Send when Novie is done' && await page.locator('[data-novie-stop]').isVisible(), `${at}: the button says that it waits, and Stop is beside it`);
+    check(await page.locator('[data-novie-send="later"]').innerText() === (size.phone ? 'Send after' : 'Send when Novie is done') && await page.locator('[data-novie-stop]').isVisible(), `${at}: the button says that it waits, and Stop is beside it`);
     await fits('waiting, and writing on');
     await shot('19-waiting');
     await box.fill('');
@@ -526,23 +526,27 @@ async function narrow(browser) {
       await page.locator('[data-novie-unlock]').click();
       const box = page.locator('[data-novie-box]');
       await box.waitFor({ timeout: 15000 });
-      await box.fill('#slow'); await page.locator('[data-novie-send]').tap();
+      await box.fill('#tillstop #slow'); await page.locator('[data-novie-send]').tap();
       await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
       await box.fill('Schau bitte auch im linken Ordner nach');
       await page.locator('[data-novie-send="later"]').tap();
       await page.locator('[data-novie-waits="there"]').waitFor({ timeout: 8000 });
       await box.fill('Und dann noch das hier');
       await page.locator('[data-novie-tell]').waitFor({ timeout: 8000 });
-      for (const width of [393, 320]) {
+      for (const width of [393, 390, 320]) {
         await page.setViewportSize({ width, height: 852 });
         await page.waitForTimeout(200);
         const seen = await page.evaluate(() => [...document.querySelectorAll('.nt-box .nt-acts button, .nt-queue button, .nt-queue p')].map((b) => { const r = b.getBoundingClientRect(); return { what: b.textContent.trim() || b.getAttribute('aria-label'), cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1, out: r.left < 0 || r.right > innerWidth + 0.5, h: Math.round(r.height), button: b.tagName === 'BUTTON' }; }));
         check(seen.length >= 6 && seen.every((x) => !x.cut && !x.out && (!x.button || x.h >= 44)), `${locale} at ${width}: every word of the buttons is there`, seen);
-        check(locale === 'en-GB' || seen.some((x) => x.what === 'Novie jetzt sagen'), `${locale} at ${width}: in his language`, seen.map((x) => x.what));
+        check(locale === 'en-GB' || seen.some((x) => x.what === 'Jetzt sagen'), `${locale} at ${width}: in his language`, seen.map((x) => x.what));
         const l = await layout(page);
         check(l.lies === 0, `${locale} at ${width}: nothing lies over his words`);
         const near = await page.evaluate(() => { const b = [...document.querySelectorAll('.nt-box .nt-acts button')].map((x) => x.getBoundingClientRect()); return b.some((x, i) => b.slice(i + 1).some((y) => Math.max(y.left - x.right, x.left - y.right, y.top - x.bottom, x.top - y.bottom) < 7)); });
         check(!near, `${locale} at ${width}: the buttons don't touch`);
+        // The keyboard takes half of the room: with one row of buttons the talk keeps the rest.
+        const rows = await page.evaluate(() => new Set([...document.querySelectorAll('.nt-box .nt-acts button')].map((x) => Math.round(x.getBoundingClientRect().top + x.getBoundingClientRect().height / 2))).size), high = (await page.locator('.nt-box .composer').boundingBox()).height;
+        if (width >= 390) check(rows === 1 && high <= 116, `${locale} at ${width}: Stop and both buttons stand in one row`, { rows, high });
+        check(await page.locator('[data-novie-tell]').getAttribute('title') === (locale === 'en-GB' ? 'Tell Novie now' : 'Novie jetzt sagen'), `${locale} at ${width}: the whole sentence is the description`);
         await page.screenshot({ path: path.join(OUT, `narrow-${width}-${locale}.png`) });
       }
       // Too long for now: he is told while he writes, and it can still wait.
@@ -551,6 +555,17 @@ async function narrow(browser) {
       const row = await page.locator('[data-novie-long]').boundingBox();
       check(await page.locator('[data-novie-tell]').count() === 0 && await page.locator('[data-novie-send="later"]').isVisible() && row.x >= 0 && row.x + row.width <= 320.5, `${locale} at 320: too long for now is said, and it can wait`);
       await page.screenshot({ path: path.join(OUT, `narrow-320-${locale}-long.png`) });
+      // Sent, and after a reload only its beginning is here: one button with many words.
+      await page.locator('[data-novie-waits] [data-novie-take-back]').first().tap();
+      await page.waitForFunction(() => !document.querySelector('[data-novie-waits]'), null, { timeout: 8000 });
+      await page.locator('[data-novie-send="later"]').tap();
+      await page.locator('[data-novie-waits="there"]').waitFor({ timeout: 8000 });
+      await page.reload();
+      const anyway = page.locator('[data-novie-stop-anyway]');
+      await anyway.waitFor({ timeout: 15000 });
+      const b = await anyway.boundingBox(), whole = await anyway.evaluate((x) => x.scrollWidth <= x.clientWidth + 1 && x.scrollHeight <= x.clientHeight + 1);
+      check(whole && b.x >= 0 && b.x + b.width <= 320.5 && b.height >= 44 && (await layout(page)).lies === 0, `${locale} at 320: a long message that waits says what stopping it costs`, b);
+      await page.screenshot({ path: path.join(OUT, `narrow-320-${locale}-anyway.png`) });
     } catch (e) { check(false, `${locale}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `narrow-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
   }
 }

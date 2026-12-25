@@ -317,8 +317,9 @@ function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab 
     <li data-novie-waits={it.run ? 'there' : 'going'}>
       <div dir="auto" className="nt-queued">{it.text}</div>
       <p className="nt-over">
-        <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
+        <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first && it.cut ? 'novie.waits.long' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
         {it.cut && <span>{t('novie.cut')}</span>}
+        {it.run && it.cut && !it.taking && <button type="button" className="text-start" data-novie-stop-anyway="" onClick={() => void tab.takeBack(it.id, true, true)}>{t('novie.waits.stopAnyway')}</button>}
         {it.run && !it.cut && !it.taking && (
           <>
             <button type="button" data-novie-change="" aria-label={t('novie.waits.changeThis', { text })} onClick={() => { void tab.takeBack(it.id); document.querySelector<HTMLTextAreaElement>('[data-novie-box]')?.focus(); }}>{t('novie.waits.change')}</button>
@@ -457,6 +458,8 @@ export function Box({ state, tab, deps }: { state: NovieState; tab: NovieTab; /*
   // Or he tells her now, and she reads it after the step she is at. Only where her door can, and not while she sleeps.
   const now = waits && state.steers && !!live.run && !live.stopping && !live.asleepUntil;
   const long = now && tooLongForNow(draft);
+  // On a phone both buttons fit beside Stop in one row, or the keyboard leaves little of the talk. The whole sentence is their description.
+  const short = useIsMobile();
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   const { hearing, at, seconds, why } = useHearing(tab, box, deps);
   const mayHear = useFeature('novieHears').on || !!deps;
@@ -501,8 +504,8 @@ export function Box({ state, tab, deps }: { state: NovieState; tab: NovieTab; /*
           {/* One group: what she may do and how long she thinks get their places before it (feat/novie-choices). */}
           <div className="nt-acts">
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
-          {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => void tab.tellNow()}>{t('novie.send.now')}</button>}
-          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later">{t('novie.send.later')}</button>
+          {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" title={t('novie.send.now')} onClick={() => void tab.tellNow()}>{t(short ? 'novie.send.nowShort' : 'novie.send.now')}</button>}
+          {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" title={t('novie.send.later')}>{t(short ? 'novie.send.laterShort' : 'novie.send.later')}</button>
             : speak
               ? (
                 <button type="button" className="send stop" data-novie-speak={at} aria-label={t(listening ? 'novie.hear.stop' : 'novie.hear.start')} title={t(listening ? 'novie.hear.stop' : 'novie.hear.start')}
