@@ -13,18 +13,40 @@ with `-f compose.cli-runner.yaml --profile cli-runner`, and web serves `/api/cli
 | Encrypted backing (LUKS2 image, 4 GiB) | `/mnt/docker/appdata/cowork/cli-homes.img` | persistent appdata storage; **not backed up** (see Backup) |
 | Its mount point = the homes | `/mnt/docker/appdata/cowork/cli-homes` | bind-mounted into `cli-runner` only (`/homes`), never into web |
 | Unlock key (64 random bytes, 0400) | `/mnt/docker/noevia-secrets/cli-homes.key` | root-only directory (0700) on the persistent pool, outside appdata and off the flash, so no backup holds it; never in an image, a compose file or the kit |
-| Per-account homes | `/homes/<uid>/{claude,agy,freebuff}` in the volume | uid 20001+, mode 0700, one uid per account (runner's own map: `/homes/.runner/state.json`) |
+| The homes | `/homes/<account>/{claude,agy,freebuff,codex}` in the volume | each program of each account has a uid of its own and a 0700 home; `<account>` (20001+, the runner's own map: `/homes/.runner/state.json`) is their group |
 
 The runner refuses to start unless `/homes/.noevia-cli-homes` exists: that marker is inside the encrypted file system,
 so an unmounted (locked) volume never receives homes in plain text on the array.
 
 ## The runner's rights
 
-The runner starts as root to give each account's CLI its own uid. Everything below an account's home it does with that
-account's own file rights, so it needs no right over other users' files: `compose.cli-runner.yaml` gives it `SETUID`,
+The runner starts as root to give each CLI of each account its own uid. Everything in a home it does with that
+CLI's own file rights, so it needs no right over other users' files: `compose.cli-runner.yaml` gives it `SETUID`,
 `SETGID`, `CHOWN` and `KILL` only, and it would give up `DAC_OVERRIDE` when it starts. `deploy/tools/candidate-boot.sh`
 starts it with the same four. A runner pinned before 5dfcdffb needs `DAC_OVERRIDE` back in the compose file: going back
 to one, put it back in the same step.
+
+## One user id per account and program
+
+Account `n` has the id `20000 + n`; its claude runs as `30000 + n`, agy `40000 + n`, freebuff `50000 + n` and codex
+`60000 + n`, all in the account's group. So the kernel keeps a program out of the files, environment and memory of the
+same person's other programs, as it does between accounts. `/homes/<account>` is root's, 0710: the group passes through
+and lists nothing, and nobody else enters.
+
+Runners up to 27f15829 ran all of an account's programs as the account's id. A newer runner gives such homes to the new
+ids when it starts, before it answers anything. It opens no file, can be stopped anywhere, and does nothing the second
+time. A home it cannot give away stays closed to its program, and the log names it.
+
+**Going back to such a runner takes one step more**, with the newer image and no runner running:
+
+```
+<compose> --profile cli-runner stop cli-egress cli-runner
+<compose> --profile cli-runner run --rm --no-deps cli-runner homes shared   # every home is its account's again
+```
+
+Then start the older runner. Without that step it refuses the homes and changes nothing in them; stop it, do the step,
+start it again. `homes show` says whose every home is, changes nothing and may run beside a runner; `homes own` does the
+move without starting one.
 
 Web signs every request to the runner for that one request, for at most a minute and one use. A runner built from this
 version needs a web of at least the same version: release web first, then bump the runner. (A newer web works with an
