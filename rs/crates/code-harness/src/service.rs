@@ -1343,7 +1343,7 @@ impl Service {
         tenant
             .workspaces
             .outcome(task_id)
-            .map_err(|_| Fail::new(None, "The task's own copy could not be read.".into()))
+            .map_err(|_| Fail::new(None, "The task's own copy could not be read."))
     }
 
     /// Whether the folder has a task's work, by the task's own record alone: `apart`, `taken`, `none` (no change) or
@@ -1388,7 +1388,7 @@ impl Service {
         if !ended(&job) || self.active(tenant, project_id) {
             return Ok(Some("busy"));
         }
-        let unread = |_| Fail::new(None, "The task's own copy could not be read.".into());
+        let unread = |_| Fail::new(None, "The task's own copy could not be read.");
         let Some((objects, base, at)) = tenant.workspaces.outcome(task_id).map_err(unread)? else {
             return Ok(Some("not_released"));
         };

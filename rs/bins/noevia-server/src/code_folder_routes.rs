@@ -599,10 +599,7 @@ fn shown(
         .count();
     // What it holds since a task's work was taken, else what was brought in.
     let now = facts.get("now");
-    let files = match now.get("files").as_num() {
-        Some(n) => n,
-        None => files.len() as f64,
-    };
+    let files = now.get("files").as_num().unwrap_or(files.len() as f64);
     let closed = me.closed(id, facts);
     JValue::obj([
         ("id", JValue::from(id)),
@@ -1578,7 +1575,7 @@ impl Out {
         for (why, name) in &self.left {
             match left.iter_mut().find(|(w, _)| w == why) {
                 Some((_, names)) => names.push(name),
-                None => left.push((why, vec![name])),
+                None => left.push((*why, vec![name])),
             }
         }
         let left = left.iter().map(|(why, names)| {
