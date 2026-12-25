@@ -105,6 +105,9 @@ pub struct Parked {
     row: JValue,
     /// What the person answered (`approve`, `approve_all`, `deny`; `aborted` on a stop).
     pub decision: Option<String>,
+    /// It was declined while the task could not go on (no model engine, another task at work): that is
+    /// still to come, by itself.
+    pub later: bool,
 }
 
 impl Parked {
@@ -154,10 +157,18 @@ impl Job {
             .filter(|p| p.decision.is_none() && !terminal(&self.status))
     }
 
+    /// The declined question of a sleeping task that is still to go on.
+    pub fn resumes(&self) -> Option<&Parked> {
+        self.parked
+            .as_ref()
+            .filter(|p| p.asleep() && p.later && !terminal(&self.status))
+    }
+
     /// Whether a restart leaves the task as it is: its question waits in the journal, or it is a finished
     /// change whose answer is on file and whose end is still to be written. No program is behind either.
     pub fn rests(&self) -> bool {
         self.waits().is_some()
+            || self.resumes().is_some()
             || (!terminal(&self.status) && self.parked.as_ref().is_some_and(|p| !p.asleep()))
     }
 }
@@ -912,17 +923,24 @@ pub fn derive(rows: &[JValue]) -> Job {
                 job.parked = own.then(|| Parked {
                     row: d.clone(),
                     decision: None,
+                    later: false,
                 });
             }
             "approval.decided" => {
-                if let Some(parked) = job.parked.as_mut().filter(|p| p.decision.is_none()) {
-                    if parked.answered_by(d) {
+                if let Some(parked) = job.parked.as_mut() {
+                    if parked.decision.is_none() && parked.answered_by(d) {
                         parked.decision = d.get("decision").as_str().map(str::to_owned);
+                        // Only a no can wait: a yes is for now.
+                        parked.later = d.get("later").as_bool() == Some(true)
+                            && parked.decision.as_deref() == Some("deny");
+                    } else if parked.later && parked.answered_by(d) {
+                        parked.later = false;
                     }
                 }
                 // Somebody else's answer does not end this wait.
                 if !terminal(&job.status) && job.waits().is_none() {
-                    job.status = s("running");
+                    let goes_on = job.resumes().is_none();
+                    job.status = s(if goes_on { "running" } else { "queued" });
                 }
             }
             "tool.uncertain" => job.uncertain.push(d.clone()),

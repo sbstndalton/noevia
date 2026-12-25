@@ -1201,6 +1201,40 @@ fn fail(status: u16, message: &str) -> Fail {
     }
 }
 
+/// Lets a task go on whose question its person declined while it could not: as that person, with what a
+/// start learns now.
+pub(crate) async fn resume(
+    app: &Arc<App>,
+    service: Arc<Service>,
+    dir: String,
+    user: String,
+    record: JValue,
+    one: code_harness::service::Declined,
+) -> Result<(), Fail> {
+    let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
+    let caller = crate::egress::current_context().map(|c| c.detached_clone());
+    let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
+    let work = tokio::task::spawn_blocking(move || {
+        let resolve = |named: Option<&str>| {
+            rt.block_on(resolve(
+                Arc::clone(&app),
+                user.clone(),
+                one.project_id.clone(),
+                record.clone(),
+                Arc::default(),
+                named.map(str::to_string),
+                true,
+            ))
+            .map(|resolved| Resolved {
+                grants: grants.clone(),
+                ..resolved
+            })
+        };
+        service.resume(&dir, Some(&user), &one, &resolve)
+    });
+    work.await.unwrap_or_else(|_| Err(fail(503, UNAVAILABLE)))
+}
+
 /// Why a start may not go on.
 pub(crate) enum Gate {
     /// The Diary lock.
