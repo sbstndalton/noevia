@@ -763,6 +763,37 @@ fn the_card_of_a_failed_run_shows_no_raw_text() {
     }
 }
 
+/// noevia#4711: a question that was open when the run failed is over. Its answer, a yes too, is refused and
+/// does not answer the card for the work, which has an id of its own.
+#[test]
+fn a_question_open_at_the_failure_cannot_answer_the_card_for_the_work() {
+    let mut turn = finished_change();
+    turn.extend([Act::AskOn("npm test"), Act::Wait, Act::Fail(FAILED)]);
+    let w = World::new(true, 60_000, vec![turn]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let old = w.live_card(&server, &task);
+    w.seen.lock().unwrap().go = true;
+    let card = w.parked(&task);
+    assert_eq!(card.get("action").as_str(), Some("review_change"));
+    assert_ne!(id_of(&card), old);
+    for said in ["approve", "approve_all", "deny"] {
+        let late = w.answer(&server, &task, said, &old).unwrap_err();
+        assert_eq!(late.status, Some(409), "{said}");
+    }
+    // Also where the server has forgotten the old one.
+    let server = w.server();
+    let late = w.answer(&server, &task, "approve", &old).unwrap_err();
+    assert_eq!(late.status, Some(409));
+    let waits = w.job(&task);
+    assert_eq!(waits.waits().map(|p| p.id().to_string()), Some(id_of(&card)));
+
+    w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
+    let job = w.ended(&task);
+    assert_eq!(job.status.as_str(), Some("failed"));
+    assert_eq!(accepted(&job), (Some(false), Some("deny".into())));
+}
+
 fn ends_without_a_question(w: &World, server: &Service, task: &str) {
     let job = w.ended(task);
     assert_eq!(job.status.as_str(), Some("completed"));
