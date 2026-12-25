@@ -6,16 +6,16 @@ import { contrast, mix, normalizeColor, toHex, type CustomColors } from '../shel
 
 export type GlassChoice = 'little' | 'more';
 /** What the choice lets through at most: the strengths of the themes. */
-export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 48, light: 60 }, more: { dark: 30, light: 44 } };
+export const CLEAREST: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 48, light: 60 }, more: { dark: 30, light: 42 } };
 export const CLEAREST_BAR: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 76, light: 75 }, more: { dark: 68, light: 62 } };
-export const CLEAREST_FLOAT: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 62, light: 66 }, more: { dark: 44, light: 44 } };
+export const CLEAREST_FLOAT: Record<GlassChoice, { dark: number; light: number }> = { little: { dark: 50, light: 62 }, more: { dark: 28, light: 40 } };
 /** Above this there is nothing to see through any more: then it is solid, and Settings says so. */
 export const STILL_GLASS = 90;
 
 const SCRIM = { dark: 0x59 / 255, light: 0x29 / 255 };
 const grey = (v: number) => toHex([v, v, v])!; // called, not kept: this file and theme.ts import each other
-/** What tokens.css makes of a grey behind a sheet or a window (--see-tame): `brightness(0.6)` behind a dark one, `contrast(0.6) brightness(1.4)` behind a light one. */
-const tamed = (v: number, dark: boolean) => (dark ? v * 0.6 : Math.min(255, (v * 0.6 + 51) * 1.4));
+/** What tokens.css makes of a grey behind a sheet or a window (--see-tame): `brightness(0.5)` behind a dark one, `contrast(0.5) brightness(1.333)` behind a light one. */
+const tamed = (v: number, dark: boolean) => (dark ? v * 0.5 : Math.min(255, (v * 0.5 + 63.75) * 1.333));
 const AA = 4.6; // a little over 4.5, for the rounding of a browser
 
 type Signals = Record<'danger' | 'warning' | 'success', string>;

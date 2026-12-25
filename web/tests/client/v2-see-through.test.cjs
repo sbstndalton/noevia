@@ -49,6 +49,8 @@ test('bars, menus, foot and message box: every word is AA over white, black and 
   }
   assert.ok(STRENGTH.little.dark - STRENGTH.more.dark >= 7 && STRENGTH.little.light - STRENGTH.more.light >= 12, 'A little and More are more than a name');
   for (const mode of ['dark', 'light']) assert.ok(FLOAT.little[mode] - FLOAT.more[mode] >= 18, `${mode}: far less fill with More`); assert.ok(BLACK.little - BLACK.more >= 18 && BLACK_FLOAT.little - BLACK_FLOAT.more >= 18);
+  // What is light behind a light window stays apart from white: brightened too far, all of it is white and More looks like Off.
+  const page = (v) => filtered({ rgb: [v, v, v], alpha: 1 }, TAME.light).rgb[0]; assert.ok(page(255) - page(215) > 20, `${page(255)} ${page(215)}`);
   // A shared rule once gave every window the bars' fill, and the numbers above were nobody's.
   assert.match(css, /\n\.nv-float \{ [^}]*--see-fill: var\(--see-float\); \}/); assert.match(css, /background-color: color-mix\(in oklab, var\(--see\) var\(--see-fill, var\(--see-strength\)\), transparent\)/);
   assert.ok(least < 5.5, `no more solid than it takes (${least.toFixed(2)})`);

@@ -52,7 +52,7 @@ test('every text role is AA on the glass over a white page (dark) or a black one
 test('Transparency "More": lets more through than any of today\'s strengths and still every text role is AA over the worst page, on every theme; "Off" is solid', () => {
   const more = decls(css.match(/:root\[data-transparency="more"\]:not\(\[data-custom\]\) \.nv-glass \{([^}]*)\}/)[1]);
   const strength = { dark: css.match(/:root\[data-transparency="more"\]:not\(\[data-custom\]\) \{ --glass-strength: (\d+)%; \}/)[1], light: css.match(/:root\[data-transparency="more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ --glass-strength: (\d+)%; \}/)[1] };
-  assert.ok(Number(strength.dark) <= 32 && Number(strength.light) <= 44);
+  assert.ok(Number(strength.dark) <= 32 && Number(strength.light) <= 42);
   const hexOf = (c) => `#${c.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
   for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of presets()) {
     const vars = rootVars({ mode, oled, preset }); const outer = { ...vars };

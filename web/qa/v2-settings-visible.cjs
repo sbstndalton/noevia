@@ -117,7 +117,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
             // On True black, which he uses, the steps have to be plain; a small menu over a side list of nearly its own colour can differ by little, and the numbers say so.
             const [d, e, f] = [await apart(o.pic, l.pic), await apart(o.pic, m.pic), await apart(l.pic, m.pic)];
             // The model menu is nearly black by itself: what differs there is the text behind it.
-            check(trueBlack ? b >= 30 && e >= (name === 'models' ? 5 : 8) && f >= 2.5 : b >= 5 && e > d - 0.2 && e >= 1, `FLOAT ${at} ${name}: off/little ${a}% by ${d}, off/more ${b}% by ${e}, little/more ${c}% by ${f} of 255`);
+            check(trueBlack ? b >= 30 && e >= (name === 'models' ? 5 : 8) && f >= (name === 'models' ? 1.5 : 2.5) : b >= 5 && e > d - 0.2 && e >= 1, `FLOAT ${at} ${name}: off/little ${a}% by ${d}, off/more ${b}% by ${e}, little/more ${c}% by ${f} of 255`);
           }
         }
       }
