@@ -1816,20 +1816,34 @@ cutover i3094_sa
 TAG_SA="noevia_qa_3094sa_$$"
 cat >"$A/tools/preflight/up.sh" <<UPSH
 #!/bin/bash
-echo "sa_up_started \$\$" >"$S/sa_up.started"
+printf 'sa_up_started %s\n' "\$\$" >"$S/sa_up.started.tmp" && mv "$S/sa_up.started.tmp" "$S/sa_up.started"
 exec -a "$TAG_SA" /bin/sleep 60
 UPSH
 chmod +x "$A/tools/preflight/up.sh"
+rm -f "$S/sa_up.started" "$S/sa_up.started.tmp" "$S/sa_up.timeout" "$S/sa_up.norpid"
 ( set +e
-  for _ in $(seq 1 100); do [ -f "$S/sa_up.started" ] && break; /bin/sleep 0.05; done
+  deadline=$((SECONDS + 60))
+  until [ -s "$S/sa_up.started" ]; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "up.sh did not signal start within 60s" >"$S/sa_up.timeout"
+      exit 0
+    fi
+    /bin/sleep 0.05
+  done
   rpid=$(pgrep -f "^bash $K/rollback-web.sh $B$" | head -1)
-  [ -n "$rpid" ] && kill -TERM "$rpid"
+  if [ -z "$rpid" ]; then
+    echo "rollback-web.sh pid not found after up.sh started" >"$S/sa_up.norpid"
+    exit 0
+  fi
+  kill -TERM "$rpid"
 ) & sig_sa=$!
 run env --default-signal=INT,TERM bash "$K/rollback-web.sh" "$B"
 wait "$sig_sa" 2>/dev/null || true
 left_sa=$(pgrep -fc "$TAG_SA" || true)
+[ -e "$S/sa_up.timeout" ] && echo "sa_up_error: $(cat "$S/sa_up.timeout")"
+[ -e "$S/sa_up.norpid" ] && echo "sa_up_error: $(cat "$S/sa_up.norpid")"
 check "#3094: TERM to standalone rollback-web.sh stops & joins active up.sh, prints rollback_state, exits 143 with no leftovers" \
-  '[ $rc = 143 ] && grep -qE "^interrupt_cleanup jobs=[1-9][0-9]* .* left=0 " <<<"$out" && grep -q "^rollback_error=after_commit" <<<"$out" && grep -q "^rollback_state env_COWORK_VERSION=$OV " <<<"$out" && [ "$left_sa" = 0 ]'
+  '[ ! -e "$S/sa_up.timeout" ] && [ ! -e "$S/sa_up.norpid" ] && [ -s "$S/sa_up.started" ] && [ $rc = 143 ] && grep -qE "^interrupt_cleanup jobs=[1-9][0-9]* .* left=0 " <<<"$out" && grep -q "^rollback_error=after_commit" <<<"$out" && grep -q "^rollback_state env_COWORK_VERSION=$OV " <<<"$out" && [ "$left_sa" = 0 ]'
 
 # #3094 quiescence: non-quiescent web container (Status=restarting) refuses before writing .env.
 cutover i3094_notquiet
