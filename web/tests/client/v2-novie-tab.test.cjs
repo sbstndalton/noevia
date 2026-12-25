@@ -1463,13 +1463,13 @@ test('an answer to another question, or another answer than he pressed, is not t
   });
 });
 
-/** "Allow once" comes on half a second after the end was in view, not at once. */
-const comesOn = async (d) => { assert.equal(d.q('[data-novie-allow]').disabled, true, 'not at once'); await d.waitFor(() => !d.q('[data-novie-allow]').disabled, { what: '"Allow once"' }); };
+/** "Allow once" comes on when its beginning and its end were in view. Its beginning is, in these tests, unless they say otherwise. */
+const comesOn = async (d) => { await d.waitFor(() => !d.q('[data-novie-allow]').disabled, { what: '"Allow once"' }); };
 
 /** The page with a tab of its own, and an IntersectionObserver the test speaks for. */
 async function page(d, m) {
   const seen = [];
-  d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn, o) { this.fn = fn; this.options = o; } observe(el) { this.el = el; seen.push(this); } unobserve() {} disconnect() {} };
+  d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn, o) { this.fn = fn; this.options = o; } observe(el) { this.el = el; seen.push(this); if (el.hasAttribute('data-request-start')) this.fn([{ isIntersecting: true }]); } unobserve() {} disconnect() {} };
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
   const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
   const tab = new NovieTab('u1', m.deps);
@@ -1559,6 +1559,11 @@ test('scrolled up: a line says that there is something new, and a question of he
       assert.match(pill().textContent, /question/);
       await scrollTo(1000);
       assert.equal(pill().dataset.novieBelow, 'question', 'it stays');
+      const lifted = () => pill().parentElement.style.getPropertyValue('--shows');
+      assert.equal(lifted(), '0px');
+      await scrollTo(2030);
+      assert.deepEqual([pill().dataset.novieBelow, lifted()], ['question', '30px'], 'the top of her question shows: the line stands above it, not on its buttons');
+      await scrollTo(1000);
       await d.act(async () => { m.say({ event: 'text', add: 'two ' }); await tick(); });
       assert.equal(pill().dataset.novieBelow, 'question', 'whatever else comes');
       await d.click(pill());
@@ -1664,6 +1669,11 @@ test('the keyboard of a phone takes room, and no resize of the window says so: t
       await box.scrollTo(1000);
       const was = box.seen('Line 110');
       for (const px of [280, 600]) { await room(px); assert.equal(box.seen('Line 110'), was, `further up, room for ${px}`); }
+      // The message box goes away for her question, and he stands at its beginning, a little above the end: more room does not take him past it.
+      await room(400); await box.scrollTo(99999); await box.scrollTo(box.el.scrollTop - 90); await room(450);
+      const reads = box.seen('Line 147');
+      await room(470);
+      assert.equal(box.seen('Line 147') === reads, asks, asks ? 'her question stays where it stood' : 'at the end of the talk he stays at the end');
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });
@@ -2018,38 +2028,50 @@ test('how often she is asked: every few seconds while she does something elsewhe
   });
 });
 
-test('her question goes by the one rule: under the row of buttons is not seen, a turn or more text takes it back, looking up again does not', async () => {
+test('her question goes by the one rule: its beginning and its end, not under the row of buttons; a turn or more text takes it back, looking up again does not', async () => {
   await withDom(server, {}, async (d) => {
-    const { HOLD } = await d.ssr('/src/v2/components/use-seen.ts');
-    HOLD.ms = 150;
+    const { HOLD } = await d.ssr('/src/v2/components/use-seen.ts'), { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts');
+    HOLD.ms = 150; ARM.ms = 500;
     const m = madeUp();
     Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'echo\n'.repeat(120) }) });
-    // jsdom has no layout: the end of a question 800 px long, and the row of buttons at 300.
+    // jsdom has no layout: a question 800 px long, and the row of buttons at 300.
     const box = d.w.HTMLElement.prototype.getBoundingClientRect, at = { end: 900, tall: 800, foot: 300 }, rect = (top, height) => ({ x: 0, y: top, top, bottom: top + height, height, left: 0, right: 300, width: 300 });
-    d.w.HTMLElement.prototype.getBoundingClientRect = function () { return this.hasAttribute('data-novie-end') ? rect(at.end - 1, 1) : this.hasAttribute('data-novie-ask') ? rect(at.end - at.tall, at.tall) : box.call(this); };
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () { return this.hasAttribute('data-novie-end') ? rect(at.end - 1, 1) : this.hasAttribute('data-request-start') ? rect(at.end - at.tall, 1) : this.hasAttribute('data-novie-ask') ? rect(at.end - at.tall, at.tall) : box.call(this); };
     d.w.document.elementFromPoint = (x, y) => (y >= at.foot ? d.q('.nt-foot') : null);
-    const off = () => d.q('[data-novie-allow]').disabled, more = () => !!d.q('[data-novie-more]'), wait = (ms) => d.act(async () => { await new Promise((go) => { setTimeout(go, ms); }); });
+    const allow = () => d.q('[data-novie-allow]'), off = () => allow().disabled, says = () => d.q('[data-novie-more]')?.textContent.trim() ?? null, wait = (ms) => d.act(async () => { await new Promise((go) => { setTimeout(go, ms); }); });
     const comes = async (what) => { const from = performance.now(); await d.waitFor(() => !off(), { interval: 20, what }); return performance.now() - from; };
     const turn = (w, h) => d.act(async () => { Object.assign(d.w, { innerWidth: w, innerHeight: h }); d.w.dispatchEvent(new d.w.Event('resize')); });
-    const was = [d.w.innerWidth, d.w.innerHeight];
+    const was = [d.w.innerWidth, d.w.innerHeight], ON = /^It goes on below: 121 lines in all$/, UP = 'It begins further up';
+    const press = () => d.act(async () => { allow().dispatchEvent(new d.w.MouseEvent('click', { bubbles: true })); await tick(); }), asked = () => m.asked.filter((a) => a.p === '/approval' && a.body.step === 'begin').length;
     try {
       const { ends } = await page(d, m);
       await d.act(async () => ends()[0].fn([{ isIntersecting: true }]));
-      await wait(150);
-      assert.deepEqual([off(), more()], [true, true]);
-      at.end = 330; await wait(900);
+      await wait(400);
+      assert.equal(off(), true); assert.match(says(), ON);
+      at.end = 330; await wait(700);
       assert.equal(off(), true, 'under the row of buttons');
       at.end = 290;
-      assert.ok(await comes('its end stands above the row') >= 600, 'still for a moment, and then the half second');
+      assert.ok(await comes('its end stands above the row') >= 140, 'it has to stand still for a moment');
+      // It looks on, and a finger that was on its way meant something else.
+      await press();
+      assert.equal(asked(), 0, 'the first half second');
       at.end = 900; await wait(400);
-      assert.deepEqual([off(), more()], [false, false], 'he looks up again');
-      await turn(844, 390); await wait(150);
-      assert.deepEqual([off(), more()], [true, true], 'turned');
+      assert.deepEqual([off(), says()], [false, null], 'he looks up again');
+      await turn(844, 390); await wait(400);
+      assert.equal(off(), true, 'turned'); assert.match(says(), ON);
       at.end = 290; await comes('read again');
-      Object.assign(at, { end: 490, tall: 1000 }); await wait(250);
-      assert.deepEqual([off(), more()], [true, true], 'more text');
-      at.end = 290; await comes('read again');
-    } finally { d.w.HTMLElement.prototype.getBoundingClientRect = box; delete d.w.document.elementFromPoint; Object.assign(d.w, { innerWidth: was[0], innerHeight: was[1] }); HOLD.ms = 0; }
+      // More text, and he stands at its end: now its beginning is what he hasn't had before him.
+      Object.assign(at, { tall: 1000 }); await wait(400);
+      assert.deepEqual([off(), says()], [true, UP], 'more text');
+      const went = [], into = d.w.HTMLElement.prototype.scrollIntoView;
+      d.w.HTMLElement.prototype.scrollIntoView = function () { went.push(this.hasAttribute('data-request-start') ? 'start' : 'end'); };
+      await d.click(d.q('[data-novie-more]'));
+      d.w.HTMLElement.prototype.scrollIntoView = into;
+      assert.deepEqual([went[0], d.w.document.activeElement === d.q('[data-novie-ask]')], ['start', true], 'one press leads there, and the focus stays with the question');
+      at.end = 1100; await comes('its beginning too');
+      await wait(700); await press();
+      assert.equal(asked(), 1, 'and now a press counts');
+    } finally { d.w.HTMLElement.prototype.getBoundingClientRect = box; delete d.w.document.elementFromPoint; Object.assign(d.w, { innerWidth: was[0], innerHeight: was[1] }); HOLD.ms = 0; ARM.ms = 0; }
   });
 });
 
