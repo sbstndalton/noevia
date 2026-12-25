@@ -280,3 +280,36 @@ test("an own background in dark switches True Black off where it can be seen; an
     }
   });
 });
+
+// "True black is kinda broken" (Dec 24, 2026): changing only the accent stored the black on screen as an own background.
+const DARK = (preset) => { const v = rootVars({ mode: "dark", preset }); return Object.fromEntries(["bg", "surface", "text", "accent"].map((k) => [k, toHexRgb(resolve(v[`--${k}`], v).rgb)])); };
+async function colors(d, appearance) {
+  d.w.localStorage.setItem("noevia.v2.theme", JSON.stringify("dark")); d.w.localStorage.setItem("noevia.v2.appearance", JSON.stringify(appearance));
+  const { SettingsPage } = await d.ssr("/src/v2/shell/SettingsPage.tsx"); const { useTheme } = await d.ssr("/src/v2/shell/theme.ts"); const { useLayout } = await d.ssr("/src/v2/shell/layout.ts");
+  await d.mount(d.React.createElement(() => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} }))); await d.settle(80);
+  const root = d.w.document.documentElement;
+  return { root, line: (i) => d.w.document.querySelectorAll('input[aria-label$="hex value"]')[i], black: () => d.q('[data-testid="settings-true-black"]'), look: () => JSON.parse(d.w.localStorage.getItem("noevia.v2.appearance")), shown: () => Object.fromEntries(["bg", "surface", "text", "accent"].map((k) => [k, root.style.getPropertyValue(`--${k}`)])) };
+}
+for (const [i, key, hex] of [[0, "bg", "#24303a"], [1, "surface", "#345566"], [2, "text", "#e0ffd0"], [3, "accent", "#33aa55"]])
+  test(`one own colour on True black, then True black off: only ${key} is stored as picked, the rest is the theme's own dark`, async () => {
+    await withDom(server, { role: "admin", hash: "#/settings/appearance", handler: () => json({}, 404) }, async (d) => {
+      const restore = stubPresetStyles(d);
+      try {
+        const p = await colors(d, { preset: "cobalt", trueBlack: true });
+        await d.setValue(p.line(i), hex); await d.settle(40);
+        assert.deepEqual(p.look().custom.own, [key]); assert.notEqual(p.look().custom.bg, "#000000");
+        if (key === "bg") assert.equal(p.black().getAttribute("aria-checked"), "false", "it switched itself off");
+        else { assert.equal(p.root.dataset.oled, "on", "the page is still black"); if (key === "surface") assert.equal(p.shown().surface, hex, "a card colour shows on black"); await d.click(p.black()); await d.settle(40); }
+        assert.equal(p.root.dataset.oled, undefined); assert.deepEqual(p.shown(), { ...DARK("cobalt"), [key]: hex });
+      } finally { restore(); }
+    });
+  });
+
+test("a palette saved with that fault gets its theme's page back; one that cannot be told, and one with a page of its own, stay as they are", async () => {
+  const v = rootVars({ mode: "dark", preset: "cobalt", oled: true }); const was = Object.fromEntries(["bg", "surface", "text", "accent"].map((k) => [k, toHexRgb(resolve(v[`--${k}`], v).rgb)]));
+  for (const [custom, page] of [[{ ...was, accent: "#33aa55" }, DARK("cobalt").bg], [{ ...was, text: "#e0ffd0", accent: "#33aa55" }, DARK("cobalt").bg], [{ bg: "#000000", surface: "#111111", text: "#e0ffd0", accent: "#33aa55" }, "#000000"], [{ ...was, bg: "#010203", accent: "#33aa55" }, "#010203"], [was, "#000000"]])
+    await withDom(server, { role: "admin", hash: "#/settings/appearance", handler: () => json({}, 404) }, async (d) => {
+      const restore = stubPresetStyles(d);
+      try { const p = await colors(d, { preset: "cobalt", trueBlack: false, custom }); assert.equal(p.shown().bg, page, JSON.stringify(custom)); assert.equal(p.shown().accent, custom.accent); } finally { restore(); }
+    });
+});

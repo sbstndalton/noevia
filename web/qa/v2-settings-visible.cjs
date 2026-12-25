@@ -103,6 +103,11 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           ...[['switch off', '[data-mods-toggle]'], ['remove', '[data-mods-remove]']].map(([n, s]) => [`Mods: ${n}`, '#/settings/mods', null, s, { mods: [PAPER] }, ['dark']]), ['Mods: use its colors', '#/settings/mods', null, '[data-mods-colors-on]', { mods: [{ ...PAPER, colorsOff: true }] }, ['dark']],
           ['Mods: import', '#/settings/mods', null, [{ fill: '[data-mods-import-input]', hex: JSON.stringify({ name: 'Paper', version: '1.0.0', theme: PAPER.theme }) }, '[data-mods-import-btn]'], {}, ['dark']],
         ];
+        { // one own colour on True black, then True black off: the theme's own dark is back
+          const ctx = await context(browser, phone, 'dark', { appearance: { preset: 'cobalt', trueBlack: true } }); const p = await ctx.newPage(); await p.goto(`${BASE}/ui-v2.html${appearance}`); const head = p.locator('[data-ap="colors"] h3 button'); await head.waitFor({ timeout: 15000 }); await head.click();
+          const page = () => p.evaluate(() => getComputedStyle(document.body).backgroundColor); await p.locator('.ap-hex').nth(3).fill('#33aa55'); await p.waitForTimeout(300); const on = await page(); await p.locator('[data-testid="settings-true-black"]').click(); await p.waitForTimeout(300); const off = await page();
+          check(black(on) && !black(off), `${size}: own accent, then True black off (${on}, ${off})`); await ctx.close();
+        }
         const base = {};
         for (const [what, hash, group, press, store, tried, scheme] of LIST) for (const mode of tried) {
           const start = { theme: mode, ...store }; const key = JSON.stringify([mode, store]);

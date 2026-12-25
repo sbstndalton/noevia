@@ -99,7 +99,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const { custom } = appearance;
   // What is on screen: true black takes the page of your own colours as well.
   const current: CustomColors | null = custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, mode, appearance.trueBlack);
-  const issues = custom ? contrastIssues(custom) : [];
+  const issues = custom && current ? contrastIssues(current) : [];
   const { glass } = appearance;
   // True black is of a dark page only, and a change of yours that sets the page has the last word on it.
   const pageSetBy = modsState.mods.filter((m) => m.enabled && !m.colorsOff && m.theme.bg).map((m) => `“${m.name}”`);
@@ -111,10 +111,13 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const setBy = (keys: readonly (keyof ThemeModTokens)[]) => { const m = modsState.mods.filter((x) => x.enabled && keys.some((k) => x.theme[k] !== undefined)); return m.length ? formatList(m.map((x) => `“${x.name}”`), t.locale) : null; };
 
   const editColor = (key: keyof CustomColors, hex: string) => {
-    // A page or a card colour of your own would not be seen under true black: picking one switches it off.
-    const page = key === 'bg' || key === 'surface';
-    const base = page ? current : custom ?? current;
-    if (base) { colors.take('all', false); set({ custom: { ...base, [key]: hex }, ...(page && mode === 'dark' ? { trueBlack: false } : {}) }); }
+    // Only this colour becomes the person's own; the others stay the theme's (followTheme), and not the black that True black puts on screen.
+    const base = custom ?? readPresetColors(appearance.preset, mode);
+    if (!base) return;
+    const own = custom ? custom.own && [...new Set([...custom.own, key])] : [key];
+    colors.take('all', false);
+    // A page colour of your own would not be seen under true black: picking one switches it off.
+    set({ custom: { ...base, [key]: hex, ...(own ? { own } : {}) }, ...(key === 'bg' && mode === 'dark' ? { trueBlack: false } : {}) });
   };
   const pickMode = (choice: ThemeChoice) => {
     colors.take('page'); // a change that sets the page would keep it light or dark

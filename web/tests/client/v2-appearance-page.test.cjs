@@ -117,18 +117,17 @@ test('nine languages', () => {
   for (const f of files) { const s = fs.readFileSync(path.join(dir, f), 'utf8'); for (const k of en) assert.ok(s.includes(`"${k}": "`), `${f} ${k}`); }
 });
 
-test('True black: only of a dark page, never under a change that sets the page, and a page or card colour of one\'s own switches it off where it can be seen', async () => {
+test('True black: only of a dark page, never under a change that sets the page, and a page colour of one\'s own switches it off where it can be seen', async () => {
   const black = (d) => d.q('[data-testid="settings-true-black"]'); const now = (d) => [black(d).getAttribute('aria-checked'), d.q('[data-black-note]')?.textContent ?? null, black(d).disabled];
   await withDom(server, world(), async (d) => {
     const p = await open(d, { preset: 'cobalt' }); assert.deepEqual(now(d), ['true', null, false]); assert.equal(p.root.dataset.oled, 'on');
     await d.click(d.q('[data-theme-choice="light"]')); assert.deepEqual(now(d), ['false', 'Only in dark', true]); assert.equal(p.root.dataset.oled, undefined);
     await d.click(d.q('[data-theme-choice="dark"]')); assert.deepEqual(now(d), ['true', null, false], 'back as it was');
   });
-  for (const [i, key, hex] of [[0, 'bg', '#203040'], [1, 'surface', '#334455']]) await withDom(server, world(), async (d) => {
+  for (const [i, key, hex] of [[0, 'bg', '#203040']]) await withDom(server, world(), async (d) => {
     const p = await open(d, { custom: { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' }, trueBlack: true }); const line = (n) => d.qa('[data-ap="colors"] .ap-hex')[n];
     assert.equal(line(0).value, '#000000', 'the row says the colour that is on screen');
     await d.setValue(line(i), hex); assert.equal(now(d)[0], 'false'); assert.equal(p.look().custom[key], hex); assert.equal(p.root.dataset.oled, undefined);
-    if (key === 'surface') assert.equal(p.look().custom.bg, '#000000', 'the page stays as black as it was');
   });
   await withDom(server, world(), async (d) => {
     await open(d, {}, { mods: [{ id: 'm', name: 'Paper', version: '1.0.0', enabled: true, theme: { bg: '#faf8f4', surface: '#f0ece3', text: '#1f1d1a', accent: '#8c2d4a' } }] });

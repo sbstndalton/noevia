@@ -626,6 +626,8 @@
   --border: color-mix(in oklab, #000000 78%, var(--text));
 }
 
+:root[data-theme="dark"][data-oled][data-custom][data-own-cards] { --elevated: color-mix(in oklab, var(--surface) 90%, var(--text)); }
+
 /* An amber notice on a tinted card would lose contrast, so its ground is its own. */
 [data-theme="light"]:not([data-custom]) :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
 .swatch { --mini-ring: var(--accent); }
