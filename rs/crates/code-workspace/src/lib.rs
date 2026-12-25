@@ -82,6 +82,7 @@ pub mod folders;
 pub mod git;
 pub mod paths;
 pub mod pipeline;
+pub mod results;
 
 use git::{Git, GitError, RunOptions};
 use js_json::{wtf16, JValue};

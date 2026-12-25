@@ -429,6 +429,35 @@ fn path_in(project: &JValue, name: &str, source: &str) -> Result<String, Why> {
     Ok(rel)
 }
 
+/// git's own files a project may have as its own: they say what not to keep, and nothing is run by them.
+const HARMLESS: [&str; 2] = [".gitignore", ".gitkeep"];
+
+/// Under which name each of these files of a repository may be handed to the person, or why not. Stricter than a disk, and
+/// looser than the import: what a project may not bring in, like `.env`, may well be a task's result.
+pub fn handed_out(paths: &[&str]) -> Vec<Result<String, Why>> {
+    let mut taken = Taken::default();
+    let mut one = |path: &str| -> Result<String, Why> {
+        // git's names don't use these; a program that unpacks may read them as a folder or a drive.
+        if path.contains(['\\', ':']) {
+            return Err(Why::Name);
+        }
+        let parts = || path.split('/');
+        if parts().any(|p| git_name(p) && !HARMLESS.contains(&p)) {
+            return Err(Why::Git);
+        }
+        if parts().any(|p| p.is_empty() || p.len() > MAX_PART || odd(p)) {
+            return Err(Why::Name);
+        }
+        let name = folder_import::relative_path(&JValue::from(path)).map_err(|_| Why::Name)?;
+        if taken.take(&name) {
+            Ok(name)
+        } else {
+            Err(Why::Duplicate)
+        }
+    };
+    paths.iter().map(|p| one(p)).collect()
+}
+
 /// Whether some file system or git itself could take this name for `.git` or one of git's own files.
 fn git_name(part: &str) -> bool {
     let plain: String = part
@@ -926,5 +955,38 @@ mod tests {
         assert_eq!(paths, [fits.as_str()]);
         let left = &s.left[&Why::Name];
         assert_eq!((left.count, left.names.len()), (2, 2));
+    }
+
+    #[test]
+    fn what_is_handed_out_has_a_plain_name_below_the_top() {
+        let good = ["a.md", "d/e/f.txt", ".env", ".gitignore", "src/.gitkeep", "\u{6f22}/x"];
+        for (path, got) in good.iter().zip(handed_out(&good)) {
+            assert_eq!(got.as_deref(), Ok(*path));
+        }
+        for (path, why) in [
+            ("/etc/passwd", Why::Name),
+            ("../up", Why::Name),
+            ("a/../../up", Why::Name),
+            ("a/./b", Why::Name),
+            ("a//b", Why::Name),
+            ("", Why::Name),
+            ("C:/x", Why::Name),
+            ("a\\..\\b", Why::Name),
+            ("a\u{202e}b", Why::Name),
+            ("a\nb", Why::Name),
+            ("a\u{fffd}:b", Why::Name),
+            (".git/config", Why::Git),
+            ("x/.GIT/hooks/post-checkout", Why::Git),
+            (".g\u{200c}it/config", Why::Git),
+            (".gitmodules", Why::Git),
+            (".gitattributes", Why::Git),
+            (".Gitignore", Why::Git),
+        ] {
+            assert_eq!(handed_out(&[path]), [Err(why)], "{path:?}");
+        }
+        assert_eq!(
+            handed_out(&["A.md", "a.MD", "a.md/x"]),
+            [Ok("A.md".into()), Err(Why::Duplicate), Err(Why::Duplicate)]
+        );
     }
 }

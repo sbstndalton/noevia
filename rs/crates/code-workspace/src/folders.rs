@@ -38,6 +38,15 @@ pub struct Folders {
     git: Git,
 }
 
+/// Neither the server's nor the machine's own git settings have a say.
+fn alone() -> Vec<(String, String)> {
+    vec![
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_LITERAL_PATHSPECS".into(), "1".into()),
+    ]
+}
+
 /// `f_` and 32 hex digits.
 pub fn valid_id(id: &str) -> bool {
     id.strip_prefix("f_")
@@ -74,6 +83,12 @@ impl Folders {
         } else {
             Err(io::ErrorKind::NotFound.into())
         }
+    }
+
+    /// The folder's repository, for reading what it holds.
+    pub fn objects(&self, id: &str) -> io::Result<crate::results::Objects> {
+        let repo = self.repo(id)?;
+        Ok(crate::results::Objects::new(self.git.clone(), alone(), repo))
     }
 
     pub fn facts(&self, id: &str) -> io::Result<JValue> {
@@ -210,14 +225,10 @@ impl Folders {
             .map(|a| (*a).to_owned())
             .collect();
         let options = RunOptions {
-            // Neither the server's nor the machine's own settings have a say.
-            env: vec![
-                ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-                ("GIT_LITERAL_PATHSPECS".into(), "1".into()),
-            ],
+            env: alone(),
             max_buffer: Some(LISTING),
             raw: true,
+            input: None,
         };
         // git's words can hold names: only that it failed goes on.
         self.git

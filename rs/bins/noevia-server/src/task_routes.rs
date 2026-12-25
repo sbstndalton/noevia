@@ -330,9 +330,10 @@ pub async fn serve(
         return changes(app, data_dir, user, raw, task).await;
     }
     let own_folders = app.config.code_folders;
+    let at = Arc::clone(app);
     let work = tokio::task::spawn_blocking(move || match target {
-        Target::Active => list(&data_dir, &user, &facts, true, own_folders),
-        Target::All => list(&data_dir, &user, &facts, false, own_folders),
+        Target::Active => list(&data_dir, &user, &facts, true, own_folders.then_some(&at)),
+        Target::All => list(&data_dir, &user, &facts, false, own_folders.then_some(&at)),
         // Answered above.
         Target::Changes(..) => failed(Surface::Code),
         Target::State(surface, raw) => {
@@ -477,8 +478,10 @@ fn list(
     user: &str,
     facts: &JValue,
     unfinished: bool,
-    own_folders: bool,
+    // With own Code folders on.
+    app: Option<&Arc<App>>,
 ) -> Response<Body> {
+    let own_folders = app.is_some();
     const FAILED: &str = "Could not load active tasks";
     let Ok(dir) = server_projects::store::user_dir(data_dir, user) else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, FAILED, true);
@@ -523,6 +526,15 @@ fn list(
                 server_projects::store::set(&mut row, "projectId", JValue::Null);
                 server_projects::store::set(&mut row, "folder", folder.clone());
                 server_projects::store::set(&mut row, "createdAt", job.created_at.clone());
+                // Where its work is; whether it can be taken is asked with the task itself.
+                let state = app.and_then(|app| {
+                    let service = crate::code_routes::service(app);
+                    crate::code_folder_routes::whereabouts(&service, &dir, job)
+                });
+                let outcome = state.map_or(JValue::Null, |state| {
+                    JValue::obj([("state", JValue::from(state))])
+                });
+                server_projects::store::set(&mut row, "outcome", outcome);
             }
             row
         })

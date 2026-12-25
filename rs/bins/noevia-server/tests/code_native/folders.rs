@@ -831,6 +831,274 @@ async fn a_project_of_files_without_a_record_can_be_asked_about() {
     .await;
 }
 
+impl Rig {
+    /// Runs a task that commits in the folder, to its end.
+    async fn worked(&self, folder: &str) -> String {
+        *self.agent.lock().unwrap() = Agent::Commit;
+        let (status, v) = self.begin(OWNER, folder).await;
+        assert_eq!(status, 202, "{v}");
+        let task = v["taskId"].as_str().unwrap().to_owned();
+        self.task_until(&task, |v| v["status"] == "completed").await;
+        self.quiet().await;
+        task
+    }
+
+    async fn take(&self, user: &str, task: &str, head: &Value) -> (u16, Value) {
+        let at = format!("/api/code/tasks/{task}/accept");
+        self.call(user, "POST", &at, Some(json!({"head": head}))).await
+    }
+
+    fn repo(&self, folder: &str) -> PathBuf {
+        self.home(OWNER).join("code-folders").join(folder).join("repo.git")
+    }
+
+    fn main(&self, folder: &str) -> String {
+        git(&self.repo(folder), &["rev-parse", "main"])
+    }
+
+    /// The answer's own bytes, for what is no JSON.
+    async fn bytes(&self, user: &str, path: &str) -> (u16, String, Vec<u8>) {
+        let mut s = TcpStream::connect(self.addr).await.unwrap();
+        let ask = format!("GET {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nCookie: {}\r\n\r\n", self.addr, cookie(user));
+        s.write_all(ask.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).await.unwrap();
+        let at = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..at]).into_owned();
+        (head[9..12].parse().unwrap(), head, raw[at + 4..].to_vec())
+    }
+}
+
+/// Name and bytes of every entry of a stored ZIP, by its local headers.
+fn unzipped(mut zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut all = Vec::new();
+    while zip.starts_with(b"PK\x03\x04") {
+        assert_eq!(&zip[8..10], [0, 0], "stored");
+        let size = u32::from_le_bytes(zip[18..22].try_into().unwrap()) as usize;
+        let name = u16::from_le_bytes(zip[26..28].try_into().unwrap()) as usize;
+        let from = 30 + name;
+        all.push((String::from_utf8(zip[30..from].to_vec()).unwrap(), zip[from..from + size].to_vec()));
+        zip = &zip[from + size..];
+    }
+    all
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_press_takes_the_work_he_saw_and_the_next_task_starts_with_it() {
+    within(async {
+        let r = rig(opts(&[ON])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, garden(), &json!({}));
+        let id = r.bring_in(false).await;
+        let began = r.main(&id);
+        let task = r.worked(&id).await;
+        let at = format!("/api/code/tasks/{task}");
+        let (_, v) = r.call(OWNER, "GET", &at, None).await;
+        let outcome = v["outcome"].clone();
+        let head = outcome["head"].clone();
+        assert_eq!((&outcome["state"], &outcome["canTake"], &outcome["code"]), (&json!("apart"), &json!(true), &Value::Null), "{outcome}");
+        let (_, change) = r.call(OWNER, "GET", &format!("{at}/changes"), None).await;
+        assert_eq!(change["headSha"], head, "the change he sees is the one he takes");
+        let (_, rows) = r.call(OWNER, "GET", "/api/code/tasks", None).await;
+        assert_eq!(rows["tasks"][0]["outcome"], json!({"state": "apart"}));
+        assert_eq!(r.folder(&id).await["unaccepted"], 1);
+
+        // Not his, not from his page, not what he saw.
+        let code = |(status, v): (u16, Value)| (status, v["code"].as_str().unwrap_or("").to_owned());
+        assert_eq!(r.take(OTHER, &task, &head).await.0, 404);
+        assert_eq!(r.take(MEMBER, &task, &head).await.0, 403);
+        let press = Some(json!({"head": head}));
+        assert_eq!(r.call_guarded(OWNER, "POST", &format!("{at}/accept"), press, "").await.0, 403, "without the page's own token");
+        for wrong in [json!(began), json!("0".repeat(40)), json!("main"), json!("")] {
+            assert_eq!(code(r.take(OWNER, &task, &wrong).await), (409, "changed".into()), "{wrong}");
+        }
+        assert_eq!(code(r.take(OWNER, &task, &Value::Null).await), (400, "invalid".into()));
+        assert_eq!(r.main(&id), began, "nothing has moved");
+
+        let before = std::fs::read_to_string(r.home(OWNER).join("projects.json")).unwrap();
+        // Two presses at once are one.
+        let (a, b) = tokio::join!(r.take(OWNER, &task, &head), r.take(OWNER, &task, &head));
+        for (status, v) in [a, b] {
+            assert_eq!((status, &v["outcome"]["state"], &v["outcome"]["canTake"]), (200, &json!("taken"), &json!(false)), "{v}");
+        }
+        assert_eq!(json!(r.main(&id)), head);
+        assert_eq!(git(&r.repo(&id), &["rev-list", "--count", &format!("{began}..main")]), "1");
+        assert_eq!(r.take(OWNER, &task, &head).await.0, 200, "and once more changes nothing");
+        assert_eq!(std::fs::read_to_string(r.home(OWNER).join("projects.json")).unwrap(), before, "the chat project is not touched");
+        let row = r.folder(&id).await;
+        assert_eq!((&row["unaccepted"], &row["files"]), (&json!(0), &json!(2)));
+
+        // The next one starts from it.
+        let next = r.worked(&id).await;
+        let (_, v) = r.call(OWNER, "GET", &format!("/api/code/tasks/{next}"), None).await;
+        assert_eq!(v["baseSha"], head, "{v}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_that_moved_on_is_busy_or_is_closed_takes_nothing() {
+    within(async {
+        let r = rig(opts(&[ON])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, garden(), &json!({}));
+        let id = r.bring_in(false).await;
+        let (first, second) = (r.worked(&id).await, r.worked(&id).await);
+        let code = |(status, v): (u16, Value)| (status, v["code"].as_str().unwrap_or("").to_owned());
+        let outcome = |task: String| {
+            let r = &r;
+            async move { r.call(OWNER, "GET", &format!("/api/code/tasks/{task}"), None).await.1["outcome"].clone() }
+        };
+        let (a, b) = (outcome(first.clone()).await["head"].clone(), outcome(second.clone()).await["head"].clone());
+
+        // While a task works there.
+        *r.agent.lock().unwrap() = Agent::Ask;
+        let (_, v) = r.begin(OWNER, &id).await;
+        let running = v["taskId"].as_str().unwrap().to_owned();
+        r.task_until(&running, |v| v["approval"].is_object()).await;
+        let was = r.main(&id);
+        assert_eq!(code(r.take(OWNER, &first, &a).await), (409, "busy".into()));
+        assert_eq!(outcome(first.clone()).await["code"], "busy");
+        assert_eq!(outcome(running.clone()).await, Value::Null, "no outcome while it runs");
+        assert_eq!(code(r.take(OWNER, &running, &a).await), (409, "busy".into()));
+        assert_eq!(code(r.call(OWNER, "GET", &format!("/api/code/tasks/{running}/files"), None).await), (409, "busy".into()));
+        r.call(OWNER, "POST", &format!("/api/code/tasks/{running}/cancel"), Some(json!({}))).await;
+        r.task_until(&running, |v| v["status"] == "cancelled").await;
+        r.quiet().await;
+        assert_eq!(r.main(&id), was);
+
+        // The first is taken; the second began before that, and is not merged into it.
+        assert_eq!(r.take(OWNER, &first, &a).await.0, 200);
+        let now = r.main(&id);
+        assert_eq!(code(r.take(OWNER, &second, &b).await), (409, "moved".into()));
+        assert_eq!(outcome(second.clone()).await["code"], "moved");
+        assert_eq!(r.main(&id), now);
+
+        // Closed: none of it is there any more.
+        r.diary_at(OWNER, "Work");
+        for path in [format!("/api/code/tasks/{first}/files"), format!("/api/code/folders/{id}/files"), format!("/api/code/folders/{id}/files/about")] {
+            assert_eq!(code(r.call(OWNER, "GET", &path, None).await), (409, "protected".into()), "{path}");
+        }
+        assert_eq!(code(r.take(OWNER, &second, &b).await), (409, "protected".into()));
+        assert_eq!(r.main(&id), now);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_holds_the_plain_files_and_says_what_it_leaves_out() {
+    within(async {
+        let r = rig(opts(&[ON])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, garden(), &json!({}));
+        let id = r.bring_in(false).await;
+        // As if a task had left a link that leads out, git's own files and a name another disk reads as two.
+        let repo = r.repo(&id);
+        let put = |mode: &str, name: &str, text: &str| {
+            let file = r.data.join("qa-blob");
+            std::fs::write(&file, text).unwrap();
+            let blob = git(&repo, &["hash-object", "-w", file.to_str().unwrap()]);
+            format!("{mode},{blob},{name}")
+        };
+        let index = r.data.join("qa-index");
+        let with = |args: &[&str]| {
+            let out = Command::new("git").args(args).current_dir(&repo).env("GIT_INDEX_FILE", &index)
+                .envs([("GIT_AUTHOR_NAME", "QA"), ("GIT_AUTHOR_EMAIL", "qa@example.invalid"), ("GIT_COMMITTER_NAME", "QA"), ("GIT_COMMITTER_EMAIL", "qa@example.invalid")])
+                .output().unwrap();
+            assert!(out.status.success(), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        with(&["read-tree", "main"]);
+        for entry in [put("120000", "out", "/etc/passwd"), put("100644", ".gitattributes", "* x"), put("100644", "a:b", "x"), put("100755", "run.sh", "echo")] {
+            with(&["update-index", "--add", "--cacheinfo", &entry]);
+        }
+        let tree = with(&["write-tree"]);
+        let commit = with(&["commit-tree", &tree, "-p", "main", "-m", "qa"]);
+        with(&["update-ref", "refs/heads/main", &commit]);
+
+        let of = format!("/api/code/folders/{id}/files");
+        let (status, about) = r.call(OWNER, "GET", &format!("{of}/about"), None).await;
+        assert_eq!(status, 200, "{about}");
+        assert_eq!((&about["files"], &about["allowed"], &about["head"]), (&json!(3), &json!(true), &json!(commit)));
+        assert_eq!(about["leftOut"], json!([
+            {"reason": "link", "count": 1, "names": ["out"]},
+            {"reason": "git", "count": 1, "names": [".gitattributes"]},
+            {"reason": "name", "count": 1, "names": ["a:b"]},
+        ]));
+        let (status, head, zip) = r.bytes(OWNER, &of).await;
+        assert_eq!(status, 200, "{head}");
+        let head = head.to_ascii_lowercase();
+        for want in ["content-type: application/zip", "content-disposition: attachment; filename=\"garden.zip\"", "cache-control: no-store", "x-content-type-options: nosniff"] {
+            assert!(head.contains(want), "{want}: {head}");
+        }
+        let files = unzipped(&zip);
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Work/plan.md", "run.sh", "src/qa.js"]);
+        assert_eq!(files[0].1, b"beds");
+        assert_eq!(r.bytes(OTHER, &of).await.0, 404);
+        assert_eq!(r.bytes(MEMBER, &of).await.0, 403);
+
+        // The task's own: what it changed, no more. Its tree has the link too, so it can't be taken over.
+        let task = r.worked(&id).await;
+        let (status, _, zip) = r.bytes(OWNER, &format!("/api/code/tasks/{task}/files")).await;
+        assert_eq!(status, 200);
+        let files = unzipped(&zip);
+        assert_eq!(files.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["src/qa.js"]);
+        let shown = git(&repo, &["log", "--all", "-1", "--format=%H", "--", "src/qa.js"]);
+        assert_eq!(files[0].1, Command::new("git").args(["show", &format!("{shown}:src/qa.js")]).current_dir(&repo).output().unwrap().stdout);
+        assert_eq!(r.bytes(OTHER, &format!("/api/code/tasks/{task}/files")).await.0, 404);
+        let (_, v) = r.call(OWNER, "GET", &format!("/api/code/tasks/{task}"), None).await;
+        assert_eq!(v["outcome"]["code"], "unsafe", "{v}");
+        let (status, no) = r.take(OWNER, &task, &v["outcome"]["head"]).await;
+        assert_eq!((status, &no["code"]), (409, &json!("unsafe")));
+        assert_eq!(r.main(&id), commit);
+
+        // The change in parts, for the commit he has before him.
+        let sha = v["outcome"]["head"].as_str().unwrap();
+        let (_, whole) = r.call(OWNER, "GET", &format!("/api/code/tasks/{task}/changes"), None).await;
+        let part = |head: &str, file: usize, from: usize| format!("/api/code/tasks/{task}/changes/{head}/{file}/{from}");
+        let (status, one) = r.call(OWNER, "GET", &part(sha, 0, 0), None).await;
+        assert_eq!((status, &one["patch"], &one["path"], &one["next"], &one["files"]), (200, &whole["files"][0]["patch"], &json!("src/qa.js"), &Value::Null, &json!(1)), "{one}");
+        let (_, rest) = r.call(OWNER, "GET", &part(sha, 0, 10), None).await;
+        assert_eq!(rest["patch"].as_str().unwrap(), &one["patch"].as_str().unwrap()[10..]);
+        for (at, code) in [(part(&commit, 0, 0), "changed"), (part(sha, 1, 0), "no_file"), (part(sha, 0, 9_999_999), "no_file")] {
+            let (status, v) = r.call(OWNER, "GET", &at, None).await;
+            assert_eq!((status, &v["available"], &v["code"]), (200, &json!(false), &json!(code)));
+        }
+        assert_eq!(r.call(OTHER, "GET", &part(sha, 0, 0), None).await.0, 404);
+    })
+    .await;
+}
+
+/// Taking work over and handing it out change nothing of where a folder's work may go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_that_stays_home_stays_home_through_both() {
+    within(async {
+        let r = rig(opts(&[ON, MODES])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.mode(OWNER, "cloud");
+        r.touched(OWNER);
+        r.project(OWNER, garden(), &json!({}));
+        let one = r.preview().await["unsure"][0].clone();
+        let mine = json!([{"name": one["name"], "fingerprint": one["fingerprint"]}]);
+        let token = r.preview_with(mine.clone()).await["token"].clone();
+        let (status, v) = r.make(json!({"projectId": PROJECT, "name": "Garden", "token": token, "mine": mine})).await;
+        assert_eq!(status, 201, "{v}");
+        let id = v["folder"]["id"].as_str().unwrap().to_owned();
+        let task = r.worked(&id).await;
+        let (_, v) = r.call(OWNER, "GET", &format!("/api/code/tasks/{task}"), None).await;
+        assert_eq!(r.take(OWNER, &task, &v["outcome"]["head"]).await.0, 200);
+        assert_eq!(r.bytes(OWNER, &format!("/api/code/folders/{id}/files")).await.0, 200);
+        assert_eq!(r.folder(&id).await["staysHome"], true);
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(r.home(OWNER).join("code-folders").join(&id).join("folder.json")).unwrap()).unwrap();
+        assert_eq!((&kept["staysHome"], &kept["now"]["files"]), (&json!(true), &json!(2)));
+        let ask = json!({"folder": id, "prompt": "QA", "capabilities": ["read_repository", "network"]});
+        let (status, v) = r.call(OWNER, "POST", "/api/code/tasks", Some(ask)).await;
+        assert_eq!((status, &v["code"]), (409, &json!("local_only")));
+    })
+    .await;
+}
+
 /// Set for the run of this test inside itself, whose whole output is then searched.
 const INSIDE: &str = "NOEVIA_QA_MARK_INSIDE";
 

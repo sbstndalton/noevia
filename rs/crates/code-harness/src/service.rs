@@ -31,6 +31,7 @@ use crate::session::Ended;
 use code_acp::Transport;
 use code_pipeline::driver::{self, Pipeline, Signal};
 use code_workspace::git::js_trim;
+use code_workspace::results::Objects;
 use code_workspace::{Ids, Options as WsOptions, Workspaces};
 use js_json::{js_len, to_js_string, wtf16, JValue};
 use server_projects::task_journals::{code_view, Job};
@@ -464,6 +465,19 @@ fn cut_patch(patch: &str, max: usize) -> (&str, bool) {
     let head = patch.get(..end).unwrap_or("");
     let whole = head.rfind('\n').and_then(|at| head.get(..at));
     (whole.unwrap_or(""), true)
+}
+
+/// A refusal of the verified merge in the words of `outcome.code`; `None`: none.
+fn refusal(answer: &JValue) -> Option<&'static str> {
+    if answer.get("ok").as_bool() == Some(true) {
+        return None;
+    }
+    Some(match answer.get("code").as_str() {
+        Some("head_moved" | "bad_sha") => "changed",
+        Some("base_moved" | "not_fast_forward") => "moved",
+        Some("not_released" | "no_workspace") => "not_released",
+        _ => "refused",
+    })
 }
 
 /// `Workspaces::change`'s answer within the limits. Every file stays named, also one whose patch no longer fits.
@@ -1267,6 +1281,154 @@ impl Service {
                 None => Err(Fail::new(None, e.message)),
             },
         }
+    }
+
+    /// One file's change from a place on, for a change longer than [`Service::changes`] holds: `{ available, files, path,
+    /// patch, next }`; `next` is where to go on, null at the end. `head`: the change the reader has before them.
+    pub fn change_part(
+        &self,
+        dir: &str,
+        project_id: &str,
+        task_id: &str,
+        (head, file, from): (&str, usize, usize),
+    ) -> Result<JValue, Fail> {
+        let tenant = self.tenant(dir)?;
+        self.owned(&tenant, project_id, task_id)?;
+        let none = |code: &str| {
+            JValue::obj([("available", JValue::Bool(false)), ("code", s(code))])
+        };
+        let change = match tenant.workspaces.change_file(task_id, head, file) {
+            Ok(change) => change,
+            Err(e) => {
+                return match e.code {
+                    Some(code) => Ok(none(code)),
+                    None => Err(Fail::new(None, e.message)),
+                }
+            }
+        };
+        let patch = change.get("patch").as_str().unwrap_or("");
+        let Some(rest) = patch.get(from..) else {
+            return Ok(none("no_file"));
+        };
+        let mut end = rest.len().min(CHANGES_FILE_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let next = if end < rest.len() {
+            JValue::Num((from + end) as f64)
+        } else {
+            JValue::Null
+        };
+        Ok(JValue::obj([
+            ("available", JValue::Bool(true)),
+            ("files", change.get("files").clone()),
+            ("path", change.get("path").clone()),
+            ("patch", s(rest.get(..end).unwrap_or(""))),
+            ("next", next),
+        ]))
+    }
+
+    /// What a stopped task's own copy holds, for reading; `None` when it wasn't handed back cleanly.
+    pub fn outcome(
+        &self,
+        dir: &str,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<Option<(Objects, String, String)>, Fail> {
+        let tenant = self.tenant(dir)?;
+        if !ended(&self.owned(&tenant, project_id, task_id)?) {
+            return Ok(None);
+        }
+        tenant
+            .workspaces
+            .outcome(task_id)
+            .map_err(|_| Fail::new(None, "The task's own copy could not be read.".into()))
+    }
+
+    /// Whether the folder has a task's work, by the task's own record alone: `apart`, `taken`, `none` (no change) or
+    /// `unknown`.
+    pub fn whereabouts(&self, dir: &str, task_id: &str) -> &'static str {
+        let record = self
+            .tenant(dir)
+            .ok()
+            .and_then(|t| t.workspaces.get(task_id).ok())
+            .unwrap_or(JValue::Null);
+        let of = |v: &JValue| v.as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+        let (base, head) = (of(record.get("baseSha")), of(record.get("headSha")));
+        if record.get("status").as_str() != Some("released") || base.is_none() || head.is_none() {
+            return "unknown";
+        }
+        if base == head {
+            "none"
+        } else if of(record.get("merged").get("to")) == head {
+            "taken"
+        } else {
+            "apart"
+        }
+    }
+
+    /// Why the work of a task in a person's own folder can't be taken into it now; `None`: it can. Moves nothing.
+    pub fn untakeable(&self, dir: &str, project_id: &str, task_id: &str, head: &str) -> Result<Option<&'static str>, Fail> {
+        let tenant = self.tenant(dir)?;
+        self.may_take(&tenant, project_id, task_id, head)
+    }
+
+    fn may_take(
+        &self,
+        tenant: &Tenant,
+        project_id: &str,
+        task_id: &str,
+        head: &str,
+    ) -> Result<Option<&'static str>, Fail> {
+        let job = self.owned(tenant, project_id, task_id)?;
+        if !code_workspace::folders::valid_id(project_id) {
+            return Ok(Some("not_allowed"));
+        }
+        if !ended(&job) || self.active(tenant, project_id) {
+            return Ok(Some("busy"));
+        }
+        let unread = |_| Fail::new(None, "The task's own copy could not be read.".into());
+        let Some((objects, base, at)) = tenant.workspaces.outcome(task_id).map_err(unread)? else {
+            return Ok(Some("not_released"));
+        };
+        if at != head {
+            return Ok(Some("changed"));
+        }
+        if base == at {
+            return Ok(Some("none"));
+        }
+        let all = objects.list(&at).map_err(unread)?;
+        if objects.leads_out(&all).map_err(unread)? {
+            return Ok(Some("unsafe"));
+        }
+        Ok(refusal(&tenant.workspaces.merge_preflight(task_id, head)))
+    }
+
+    /// Takes a stopped task's work into its person's own folder: moves the folder's `main` to `head`, the commit the person
+    /// saw, and only if it is where the task began. `None`: done, or done before with the same commit. Otherwise why not,
+    /// and nothing has moved.
+    pub fn take(
+        &self,
+        dir: &str,
+        project_id: &str,
+        task_id: &str,
+        head: &str,
+    ) -> Result<Option<&'static str>, Fail> {
+        let tenant = self.tenant(dir)?;
+        // Every start of this account holds it too: none begins from a folder that is just being moved.
+        let _one = tenant
+            .starting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.owned(&tenant, project_id, task_id)?;
+        let record = tenant.workspaces.get(task_id).unwrap_or(JValue::Null);
+        if !head.is_empty() && record.get("merged").get("to").as_str() == Some(head) {
+            return Ok(None);
+        }
+        if let Some(why) = self.may_take(&tenant, project_id, task_id, head)? {
+            return Ok(Some(why));
+        }
+        Ok(refusal(&tenant.workspaces.merge_verified(task_id, head)))
     }
 
     /// `cancel(workspace, project, taskId)`: every card still waiting is refused, the run is

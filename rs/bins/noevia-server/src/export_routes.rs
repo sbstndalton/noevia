@@ -94,9 +94,16 @@ impl http_body::Body for Chunks {
 
 /// The 200 reply: index.cjs's security headers, then routes/export.cjs's writeHead.
 fn download(chunks: Vec<Vec<u8>>, len: usize, day: &str) -> Response<Body> {
-    let Ok(disposition) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"noevia-conversations-{day}.zip\""
-    )) else {
+    zip_reply(
+        chunks,
+        len,
+        &format!("attachment; filename=\"noevia-conversations-{day}.zip\""),
+    )
+}
+
+/// A ZIP as an answer, sent in the chunks it was made in.
+pub(crate) fn zip_reply(chunks: Vec<Vec<u8>>, len: usize, disposition: &str) -> Response<Body> {
+    let Ok(disposition) = HeaderValue::from_str(disposition) else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true);
     };
     let mut res = Response::new(Body::new(Chunks {

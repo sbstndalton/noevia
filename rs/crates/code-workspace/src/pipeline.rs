@@ -175,6 +175,64 @@ impl Workspaces {
         ]))
     }
 
+    /// One file of [`Workspaces::change`], whole however long the change is, up to [`CHANGE_MAX_BUFFER`]: `{ files, path,
+    /// patch }`, `files` being how many there are. `head`: the commit the reader has before them.
+    pub fn change_file(&self, task_id: &str, head: &str, file: usize) -> Result<JValue, Error> {
+        let _held = self.guard();
+        let record = self
+            .read(task_id)?
+            .ok_or_else(|| coded("no_workspace", "The task holds no workspace record."))?;
+        if record.get("status").as_str() != Some("released") {
+            return Err(coded(
+                "not_released",
+                "The workspace was not released cleanly, so its change was not read.",
+            ));
+        }
+        let base = record.get("baseSha").as_str().unwrap_or("").to_string();
+        if !full_sha(&base) || !full_sha(head) || record.get("headSha").as_str() != Some(head) {
+            return Err(coded("changed", "This is not the change that was shown."));
+        }
+        let repo = record.get("repo").as_str().unwrap_or("").to_string();
+        let diff = |what: &[&str]| -> Result<String, Error> {
+            let mut list = vec![
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+            ];
+            list.extend_from_slice(what);
+            let options = RunOptions {
+                max_buffer: Some(self.change_max_buffer),
+                raw: true,
+                ..RunOptions::default()
+            };
+            self.source_git(&repo, &list, options).map_err(|e| {
+                if e.too_large {
+                    coded("too_large", "This file's change is too large to show.")
+                } else {
+                    coded("unreadable", "The change could not be read.")
+                }
+            })
+        };
+        let names = diff(&["--name-only", "-z", &base, head, "--"])?;
+        let names: Vec<&str> = names.split('\0').filter(|n| !n.is_empty()).collect();
+        let path = names
+            .get(file)
+            .ok_or_else(|| coded("no_file", "The change has no such file."))?;
+        let patch = diff(&["--unified=3", &base, head, "--", path])?;
+        // A name git and we don't read alike finds nothing.
+        if !patch.starts_with("diff --git ") {
+            return Err(coded("unreadable", "The change could not be read."));
+        }
+        Ok(JValue::obj([
+            ("files", JValue::Num(names.len() as f64)),
+            ("path", s(path)),
+            ("patch", s(patch.strip_suffix('\n').unwrap_or(&patch))),
+        ]))
+    }
+
     /// Takes a cleanly released task's workspace again on the same branch, for the next round.
     pub fn reclaim(&self, task_id: &str, pinned: &[JValue]) -> Result<JValue, Error> {
         let _held = self.guard();

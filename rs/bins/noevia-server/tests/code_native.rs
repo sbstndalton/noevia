@@ -442,7 +442,8 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                                         )
                                         .unwrap();
                                         git(&t, &["add", "src/qa.js"]);
-                                        git(&t, &["commit", "-qm", "QA greeting"]);
+                                        // Nothing new when an earlier task's work was taken.
+                                        git(&t, &["commit", "--allow-empty", "-qm", "QA greeting"]);
                                     })
                                     .await
                                     .unwrap();

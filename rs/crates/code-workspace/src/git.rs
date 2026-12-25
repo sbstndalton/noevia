@@ -40,6 +40,8 @@ pub struct RunOptions {
     pub max_buffer: Option<usize>,
     /// Keep the output untrimmed.
     pub raw: bool,
+    /// What git reads; nothing otherwise.
+    pub input: Option<Vec<u8>>,
 }
 
 /// How git is started. `extra_env` is added to every call after the caller's (tests pin the commit
@@ -138,6 +140,22 @@ impl Git {
         cwd: Option<&Path>,
         options: &RunOptions,
     ) -> Result<String, GitError> {
+        let out = self.run_bytes(args, cwd, options)?;
+        let text = String::from_utf8_lossy(&out).into_owned();
+        Ok(if options.raw {
+            text
+        } else {
+            js_trim(&text).to_string()
+        })
+    }
+
+    /// [`Git::run`] with its stdout as it came.
+    pub fn run_bytes(
+        &self,
+        args: &[String],
+        cwd: Option<&Path>,
+        options: &RunOptions,
+    ) -> Result<Vec<u8>, GitError> {
         let command_line = std::iter::once(self.program.as_str())
             .chain(args.iter().map(String::as_str))
             .collect::<Vec<_>>()
@@ -161,7 +179,11 @@ impl Git {
         command
             .args(args)
             .env_clear()
-            .stdin(Stdio::null())
+            .stdin(if options.input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for key in GIT_ENV_KEYS {
@@ -185,6 +207,12 @@ impl Git {
         let kill = || {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         };
+        // Beside the reading, or both sides could wait for each other. git that has ended early says so itself.
+        if let (Some(mut to), Some(input)) = (child.stdin.take(), options.input.clone()) {
+            std::thread::spawn(move || {
+                let _ = std::io::Write::write_all(&mut to, &input);
+            });
+        }
         let cap = options.max_buffer.unwrap_or(DEFAULT_MAX_BUFFER);
         let over = Arc::new(AtomicBool::new(false));
         let out = child.stdout.take().map(|o| {
@@ -247,11 +275,6 @@ impl Git {
         if !status.success() {
             return Err(failed(stderr, false, None));
         }
-        let text = String::from_utf8_lossy(&stdout).into_owned();
-        Ok(if options.raw {
-            text
-        } else {
-            js_trim(&text).to_string()
-        })
+        Ok(stdout)
     }
 }

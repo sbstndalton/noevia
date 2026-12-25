@@ -156,6 +156,7 @@ pub struct ZipWriter {
     entries: Vec<(usize, Record, String)>,
     offset: usize,
     payload: usize,
+    most: usize,
     names: usize,
 }
 
@@ -167,7 +168,13 @@ impl Default for ZipWriter {
 
 impl ZipWriter {
     pub fn new() -> Self {
+        Self::with_payload(MAX_PAYLOAD_BYTES)
+    }
+
+    /// With another limit than [`MAX_PAYLOAD_BYTES`] for all data together.
+    pub fn with_payload(most: usize) -> Self {
         ZipWriter {
+            most,
             chunks: Vec::new(),
             entries: Vec::new(),
             offset: 0,
@@ -185,7 +192,7 @@ impl ZipWriter {
         self.payload = add(self.payload, size)?;
         self.names = add(self.names, name.len())?;
         if self.entries.len() >= MAX_ENTRIES
-            || self.payload > MAX_PAYLOAD_BYTES
+            || self.payload > self.most
             || self.names > MAX_NAME_BYTES
             || name.len() > u16::MAX.into()
         {

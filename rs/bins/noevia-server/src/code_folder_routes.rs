@@ -31,6 +31,7 @@ use axum::{
 use code_harness::executor::Fail;
 use code_harness::service::{Repo, Resolved};
 use code_workspace::folders::{self, Folders};
+use code_workspace::results::{Kind, Object, Objects};
 use js_json::JValue;
 use server_projects::code_import::{self, Guards, Picked, Refused, Selection};
 use server_projects::task_journals::{self as journals, Surface};
@@ -79,10 +80,23 @@ pub enum Ask {
     Start,
     Task(String),
     Changes(String),
+    /// One file of a change from a place on: the commit, the file's number, the place.
+    Part(String, String, usize, usize),
+    /// Takes a task's work into its folder.
+    Accept(String),
+    /// A ZIP of what a task or a folder holds, or only what would be in it.
+    Files(Held, bool),
     Decide(String),
     Cancel(String),
     NotAllowed,
     Unknown,
+}
+
+/// Whose files are handed out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    Task(String),
+    Folder(String),
 }
 
 /// The addresses that are this module's while the switch is on. `GET /api/code/tasks` stays task_routes.rs's.
@@ -108,6 +122,9 @@ pub fn parse(method: &str, path: &str) -> Option<Ask> {
                 "GET" => Some(Ask::Assistant(id.to_owned())),
                 _ => only(post, Ask::Agree(id.to_owned())),
             },
+            Some((id, what @ ("files" | "files/about"))) if folders::valid_id(id) => {
+                only(get, Ask::Files(Held::Folder(id.to_owned()), what == "files"))
+            }
             _ => Some(Ask::Unknown),
         };
     }
@@ -120,8 +137,22 @@ pub fn parse(method: &str, path: &str) -> Option<Ask> {
     match what {
         "" => only(get, Ask::Task(task)),
         "changes" => only(get, Ask::Changes(task)),
+        "accept" => only(post, Ask::Accept(task)),
+        "files" | "files/about" => only(get, Ask::Files(Held::Task(task), what == "files")),
         "approve" => only(post, Ask::Decide(task)),
         "cancel" => only(post, Ask::Cancel(task)),
+        part if part.starts_with("changes/") => {
+            let place: Vec<&str> = part.split('/').skip(1).collect();
+            match place.as_slice() {
+                [head, file, from] => match (file.parse(), from.parse()) {
+                    (Ok(file), Ok(from)) => {
+                        only(get, Ask::Part(task, (*head).to_owned(), file, from))
+                    }
+                    _ => Some(Ask::Unknown),
+                },
+                _ => Some(Ask::Unknown),
+            }
+        }
         _ => Some(Ask::Unknown),
     }
 }
@@ -199,6 +230,49 @@ const NO_PLANNER: No = (
     "planner_unavailable",
     "The Planner cannot work in this folder yet.",
 );
+const TOO_MUCH: No = (
+    413,
+    "too_large",
+    "These files are more than one download can hold.",
+);
+const TOO_MANY_OUT: No = (
+    413,
+    "too_many",
+    "These are more files than one download can hold.",
+);
+const NOTHING: No = (409, "none", "There is nothing in this that can be downloaded.");
+const NOT_READY: No = (
+    409,
+    "not_released",
+    "This task's own copy could not be put away cleanly, so its work can't be used.",
+);
+const RUNS: No = (
+    409,
+    "busy",
+    "A task is working in this folder. Wait until it has ended.",
+);
+const OTHER_HEAD: No = (
+    409,
+    "changed",
+    "This is no longer the change that was shown. Look at it again.",
+);
+const MOVED: No = (
+    409,
+    "moved",
+    "The folder has changed since this task began, so nothing was taken over.",
+);
+const LEADS_OUT: No = (
+    409,
+    "unsafe",
+    "This change holds a link that leads out of the folder, or another repository. Nothing was taken over.",
+);
+const NO_CHANGE: No = (409, "none", "This task changed nothing.");
+const NOT_HERE: No = (
+    409,
+    "not_allowed",
+    "Work can only be taken into a folder of your own.",
+);
+const NOT_TAKEN: No = (409, "refused", "The folder did not take this work. Nothing was changed.");
 const BAD: No = (400, "invalid", "This request cannot be read.");
 /// All a start's own check may refuse with: it goes through the service as its sentence.
 const OF_A_START: [No; 5] = [LOCAL_ONLY, CLOUD_YES, CLOSED, UNAVAILABLE, GONE];
@@ -301,12 +375,16 @@ impl Mine {
     }
 
     fn agree_to(&self, id: &str, to: Option<String>) -> Result<(), No> {
+        self.set_fact(id, "cloudFor", to.map_or(JValue::Null, JValue::Str))
+    }
+
+    /// Changes one fact of a folder and no other, one writer at a time.
+    fn set_fact(&self, id: &str, name: &str, fact: JValue) -> Result<(), No> {
         static ONE: Mutex<()> = Mutex::new(());
         let _held = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let all = self.folders();
         let mut facts = all.facts(id).map_err(|_| GONE)?;
-        let to = to.map_or(JValue::Null, JValue::Str);
-        server_projects::store::set(&mut facts, "cloudFor", to);
+        server_projects::store::set(&mut facts, name, fact);
         all.set_facts(id, &facts).map_err(|_| FAILED)
     }
 
@@ -417,7 +495,12 @@ pub async fn serve(
         user,
     };
     let body = match ask {
-        Ask::Preview | Ask::Make | Ask::Agree(_) | Ask::Start | Ask::Decide(_) => {
+        Ask::Preview
+        | Ask::Make
+        | Ask::Agree(_)
+        | Ask::Start
+        | Ask::Accept(_)
+        | Ask::Decide(_) => {
             match read_json(body).await {
                 Ok(b) if b.is_object() => b,
                 Ok(_) => return no(BAD),
@@ -436,6 +519,9 @@ pub async fn serve(
         Ask::Start => start(&me, body).await,
         Ask::Task(task) => view(&me, task).await,
         Ask::Changes(task) => changes(&me, task).await,
+        Ask::Part(task, head, file, from) => part(&me, task, head, file, from).await,
+        Ask::Accept(task) => accept(&me, task, &body).await,
+        Ask::Files(held, whole) => files(&me, held, whole).await,
         Ask::Decide(task) => decide(&me, task, &body).await,
         Ask::Cancel(task) => cancel(&me, task).await,
         Ask::NotAllowed | Ask::Unknown => Err(GONE),
@@ -501,19 +587,28 @@ fn shown(
             named(p.get("id").as_str().unwrap_or(""), p.get("name"))
         });
     let own = || jobs.iter().filter(|j| j.project_id.as_str() == Some(id));
-    // Nothing takes a task's work over yet, so all that changed something is still apart.
+    let service = code_routes::service(&me.app);
     let apart = own()
         .filter(|j| {
             let (base, head) = (j.checkpoint.get("baseSha"), j.checkpoint.get("headSha"));
-            j.status.as_str() == Some("completed") && head.truthy() && head != base
+            j.status.as_str() == Some("completed")
+                && head.truthy()
+                && head != base
+                && whereabouts(&service, &me.dir, j) != Some("taken")
         })
         .count();
+    // What it holds since a task's work was taken, else what was brought in.
+    let now = facts.get("now");
+    let files = match now.get("files").as_num() {
+        Some(n) => n,
+        None => files.len() as f64,
+    };
     JValue::obj([
         ("id", JValue::from(id)),
         ("name", facts.get("name").clone()),
         ("kind", facts.get("kind").clone()),
         ("project", project),
-        ("files", JValue::Num(files.len() as f64)),
+        ("files", JValue::Num(files)),
         ("bytes", JValue::Num(size_of(facts))),
         ("importedAt", facts.get("importedAt").clone()),
         ("staysHome", JValue::Bool(stays_home(facts))),
@@ -536,6 +631,9 @@ fn shown(
 }
 
 fn size_of(facts: &JValue) -> f64 {
+    if let Some(bytes) = facts.get("now").get("bytes").as_num() {
+        return bytes;
+    }
     match facts.get("files") {
         JValue::Arr(files) => files.iter().filter_map(|f| f.get("size").as_num()).sum(),
         _ => 0.0,
@@ -1294,6 +1392,8 @@ async fn view(me: &Mine, task: String) -> Done {
         server_projects::store::set(&mut view, "work", journals::work_view(&job));
         let folder = folder_of(&names(&me.dir), &project).unwrap_or(JValue::Null);
         server_projects::store::set(&mut view, "folder", folder);
+        let outcome = outcome(&service, &me, &project, &job)?;
+        server_projects::store::set(&mut view, "outcome", outcome);
         Ok(view)
     })
     .await?;
@@ -1329,6 +1429,293 @@ async fn changes(me: &Mine, task: String) -> Done {
     with_task(me, task, false, move |service, dir, project, task| {
         let _held = permit;
         service.changes(dir, project, task)
+    })
+    .await
+}
+
+// ── the result ──────────────────────────────────────────────────────────────────────────────
+
+/// Where a stopped task's work is; `None` while it runs.
+pub(crate) fn whereabouts(
+    service: &code_harness::service::Service,
+    dir: &Path,
+    job: &journals::Job,
+) -> Option<&'static str> {
+    if !journals::terminal(&job.status) {
+        return None;
+    }
+    Some(match (dir.to_str(), job.id.as_str()) {
+        (Some(dir), Some(task)) => service.whereabouts(dir, task),
+        _ => "unknown",
+    })
+}
+
+/// `outcome` of a task: where its work is, whether it can be taken into the folder now and if not why, and for which
+/// commit. Null while it runs.
+fn outcome(
+    service: &code_harness::service::Service,
+    me: &Mine,
+    project: &str,
+    job: &journals::Job,
+) -> Result<JValue, No> {
+    let Some(state) = whereabouts(service, &me.dir, job) else {
+        return Ok(JValue::Null);
+    };
+    let dir = me.dir.to_str().ok_or(FAILED)?;
+    let task = job.id.as_str().ok_or(FAILED)?;
+    let head = service
+        .outcome(dir, project, task)
+        .ok()
+        .flatten()
+        .map(|(_, _, head)| head);
+    let code = match (state, &head) {
+        ("apart", Some(head)) => service
+            .untakeable(dir, project, task, head)
+            .unwrap_or(Some("refused")),
+        ("none", _) => Some("none"),
+        ("taken", _) => Some("taken"),
+        _ => Some("not_released"),
+    };
+    Ok(JValue::obj([
+        ("state", JValue::from(state)),
+        ("canTake", JValue::Bool(code.is_none())),
+        ("code", code.map_or(JValue::Null, JValue::from)),
+        ("head", head.map_or(JValue::Null, JValue::Str)),
+    ]))
+}
+
+/// The person's own press: the task's work goes into its folder, for the very commit they were shown, or nothing changes.
+async fn accept(me: &Mine, task: String, body: &JValue) -> Done {
+    let head = body.get("head").as_str().ok_or(BAD)?.to_owned();
+    let service = code_routes::service(&me.app);
+    let (mine, at) = (me.clone(), task.clone());
+    off_thread(move || {
+        let (project, _) = owner(&mine, &at, false)?;
+        let dir = mine.dir.to_str().ok_or(FAILED)?;
+        let refused = service.take(dir, &project, &at, &head).map_err(|_| FAILED)?;
+        if let Some(why) = refused {
+            return Err(match why {
+                "busy" => RUNS,
+                "changed" => OTHER_HEAD,
+                "moved" => MOVED,
+                "unsafe" => LEADS_OUT,
+                "none" => NO_CHANGE,
+                "not_released" => NOT_READY,
+                "not_allowed" => NOT_HERE,
+                _ => NOT_TAKEN,
+            });
+        }
+        // Only what the list says of its size. The work is in the folder whether or not this can be kept.
+        let held = mine
+            .folders()
+            .objects(&project)
+            .and_then(|o| o.list(&o.tip(folders::MAIN)?));
+        let kept = held.map_err(|_| FAILED).and_then(|all| {
+            let bytes: u64 = all.iter().map(|o| o.size).sum();
+            let now = JValue::obj([
+                ("files", JValue::Num(all.len() as f64)),
+                ("bytes", JValue::Num(bytes as f64)),
+            ]);
+            mine.set_fact(&project, "now", now)
+        });
+        if kept.is_err() {
+            eprintln!("[code] the size of a folder could not be kept");
+        }
+        println!("[code] a task's work was taken into its folder");
+        Ok(())
+    })
+    .await?;
+    view(me, task).await
+}
+
+/// Files in one download, and all their bytes.
+const FILES_OUT: usize = 5000;
+const BYTES_OUT: u64 = 100 * 1024 * 1024;
+
+/// What of a commit is handed out, and what stays out and why.
+struct Out {
+    objects: Objects,
+    head: String,
+    files: Vec<(String, Object)>,
+    left: Vec<(&'static str, String)>,
+    gone: Vec<String>,
+    /// The folder's name, for the ZIP's.
+    name: String,
+}
+
+impl Out {
+    fn refusal(&self) -> Option<No> {
+        let bytes: u64 = self.files.iter().map(|(_, o)| o.size).sum();
+        if self.files.len() > FILES_OUT {
+            Some(TOO_MANY_OUT)
+        } else if bytes > BYTES_OUT {
+            Some(TOO_MUCH)
+        } else if self.files.is_empty() {
+            Some(NOTHING)
+        } else {
+            None
+        }
+    }
+
+    fn about(&self) -> JValue {
+        const NAMES: usize = 20;
+        let some = |names: &[&String]| {
+            let names = names.iter().take(NAMES);
+            JValue::Arr(names.map(|n| JValue::from(n.as_str())).collect())
+        };
+        let mut left: Vec<(&str, Vec<&String>)> = Vec::new();
+        for (why, name) in &self.left {
+            match left.iter_mut().find(|(w, _)| w == why) {
+                Some((_, names)) => names.push(name),
+                None => left.push((why, vec![name])),
+            }
+        }
+        let left = left.iter().map(|(why, names)| {
+            JValue::obj([
+                ("reason", JValue::from(*why)),
+                ("count", JValue::Num(names.len() as f64)),
+                ("names", some(names)),
+            ])
+        });
+        let gone: Vec<&String> = self.gone.iter().collect();
+        let no = self.refusal();
+        JValue::obj([
+            ("files", JValue::Num(self.files.len() as f64)),
+            (
+                "bytes",
+                JValue::Num(self.files.iter().map(|(_, o)| o.size).sum::<u64>() as f64),
+            ),
+            ("leftOut", JValue::Arr(left.collect())),
+            (
+                "deleted",
+                JValue::obj([
+                    ("count", JValue::Num(gone.len() as f64)),
+                    ("names", some(&gone)),
+                ]),
+            ),
+            ("head", JValue::from(self.head.as_str())),
+            ("allowed", JValue::Bool(no.is_none())),
+            ("code", no.map_or(JValue::Null, |n| JValue::from(n.1))),
+        ])
+    }
+
+    fn zip(&self) -> Result<(Vec<Vec<u8>>, usize), No> {
+        if let Some(no) = self.refusal() {
+            return Err(no);
+        }
+        let most = usize::try_from(BYTES_OUT).map_err(|_| FAILED)?;
+        let mut zip = server_export::ZipWriter::with_payload(most);
+        let wanted: Vec<&Object> = self.files.iter().map(|(_, o)| o).collect();
+        let bytes = self.objects.read(&wanted).map_err(|_| FAILED)?;
+        for ((name, _), bytes) in self.files.iter().zip(bytes) {
+            zip.add(name.clone(), vec![bytes]).map_err(|_| TOO_MUCH)?;
+        }
+        zip.finish(crate::identity::now_ms()).map_err(|_| FAILED)
+    }
+}
+
+/// Looks at what is asked for, with the same checks as reading it. Blocking.
+fn held(me: &Mine, held: &Held) -> Result<Out, No> {
+    let (objects, head, all, gone, name) = match held {
+        Held::Folder(id) => {
+            let facts = me.open(id)?;
+            let objects = me.folders().objects(id).map_err(|_| GONE)?;
+            let head = objects.tip(folders::MAIN).map_err(|_| FAILED)?;
+            let all = objects.list(&head).map_err(|_| FAILED)?;
+            let name = facts.get("name").as_str().unwrap_or("").to_owned();
+            (objects, head, all, Vec::new(), name)
+        }
+        Held::Task(task) => {
+            let (project, job) = owner(me, task, false)?;
+            if !journals::terminal(&job.status) {
+                return Err(RUNS);
+            }
+            let service = code_routes::service(&me.app);
+            let dir = me.dir.to_str().ok_or(FAILED)?;
+            let (objects, base, head) = service
+                .outcome(dir, &project, task)
+                .map_err(|_| FAILED)?
+                .ok_or(NOT_READY)?;
+            let changed = objects.changed(&base, &head).map_err(|_| FAILED)?;
+            let folder = folder_of(&names(&me.dir), &project).unwrap_or(JValue::Null);
+            let name = folder.get("name").as_str().unwrap_or("").to_owned();
+            (objects, head, changed.files, changed.gone, name)
+        }
+    };
+    let (mut files, mut left) = (Vec::new(), Vec::new());
+    let (plain, odd): (Vec<Object>, Vec<Object>) =
+        all.into_iter().partition(|o| o.kind == Kind::File);
+    left.extend(odd.into_iter().map(|o| match o.kind {
+        Kind::Link => ("link", o.path),
+        _ => ("repository", o.path),
+    }));
+    let paths: Vec<&str> = plain.iter().map(|o| o.path.as_str()).collect();
+    let may = code_import::handed_out(&paths);
+    for (object, name) in plain.into_iter().zip(may) {
+        match name {
+            Ok(_) if object.size > code_import::MAX_FILE => left.push(("too_large", object.path)),
+            Ok(name) => files.push((name, object)),
+            Err(why) => left.push((why.word(), object.path)),
+        }
+    }
+    Ok(Out {
+        objects,
+        head,
+        files,
+        left,
+        gone,
+        name,
+    })
+}
+
+async fn files(me: &Mine, what: Held, whole: bool) -> Done {
+    let permit = Arc::clone(&me.app.code_folder_places)
+        .try_acquire_owned()
+        .map_err(|_| BUSY)?;
+    let me = me.clone();
+    off_thread(move || {
+        let _held = permit;
+        let out = held(&me, &what)?;
+        if !whole {
+            return Ok(answer(StatusCode::OK, &out.about()));
+        }
+        let (chunks, len) = out.zip()?;
+        Ok(crate::export_routes::zip_reply(
+            chunks,
+            len,
+            &zip_name(&out.name),
+        ))
+    })
+    .await
+}
+
+/// `attachment` under the folder's name: letters and digits every program reads, and the name itself for those that can.
+fn zip_name(name: &str) -> String {
+    let name = if name.is_empty() { "Code" } else { name };
+    let plain: String = name
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | ' ' | '-' | '_' => c,
+            _ => '-',
+        })
+        .collect();
+    let exact: String = name
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => char::from(b).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("attachment; filename=\"{plain}.zip\"; filename*=UTF-8''{exact}.zip")
+}
+
+async fn part(me: &Mine, task: String, head: String, file: usize, from: usize) -> Done {
+    let permit = Arc::clone(&me.app.code_changes_reads)
+        .try_acquire_owned()
+        .map_err(|_| UNAVAILABLE)?;
+    with_task(me, task, false, move |service, dir, project, task| {
+        let _held = permit;
+        service.change_part(dir, project, task, (&head, file, from))
     })
     .await
 }
@@ -1441,7 +1828,32 @@ mod tests {
             ("POST", task("/approve"), Some(Ask::Decide(T.into()))),
             ("GET", task("/approve"), Some(Ask::NotAllowed)),
             ("POST", task("/cancel"), Some(Ask::Cancel(T.into()))),
-            ("POST", task("/accept"), Some(Ask::Unknown)),
+            ("POST", task("/accept"), Some(Ask::Accept(T.into()))),
+            ("GET", task("/accept"), Some(Ask::NotAllowed)),
+            (
+                "GET",
+                task("/files"),
+                Some(Ask::Files(Held::Task(T.into()), true)),
+            ),
+            (
+                "GET",
+                task("/files/about"),
+                Some(Ask::Files(Held::Task(T.into()), false)),
+            ),
+            ("POST", task("/files"), Some(Ask::NotAllowed)),
+            ("GET", task("/files/x"), Some(Ask::Unknown)),
+            (
+                "GET",
+                format!("/api/code/folders/{ID}/files"),
+                Some(Ask::Files(Held::Folder(ID.into()), true)),
+            ),
+            (
+                "GET",
+                task("/changes/abc/2/30"),
+                Some(Ask::Part(T.into(), "abc".into(), 2, 30)),
+            ),
+            ("GET", task("/changes/abc/-1/0"), Some(Ask::Unknown)),
+            ("GET", task("/changes/abc/1"), Some(Ask::Unknown)),
             ("GET", "/api/code/tasks/nope".to_owned(), Some(Ask::Unknown)),
             ("GET", "/api/code/foldersx".to_owned(), None),
             ("GET", "/api/code/active".to_owned(), None),
