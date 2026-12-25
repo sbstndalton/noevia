@@ -388,6 +388,64 @@ async function walk(browser, size, scheme) {
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
 }
 
+/** He turns the phone while a long question is open: the row of buttons gets another height. "Allow once" comes on only with the end above it, and it does come on. */
+async function turned(browser) {
+  const { child, base } = await stub(true);
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark', isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // this script presses the button
+    const page = await ctx.newPage();
+    await page.goto(`${base}/#/agents`);
+    await signIn(page);
+    await page.goto(`${base}/#/agents`);
+    await page.locator('[data-novie-unlock]').waitFor({ timeout: 20000 });
+    await passkey(ctx, page, base);
+    await page.locator('[data-novie-unlock]').click();
+    const box = page.locator('[data-novie-box]'), allow = page.locator('[data-novie-allow]');
+    await box.waitFor({ timeout: 15000 });
+    let n = 0;
+    for (const [w, h] of [[390, 844], [375, 667], [320, 568]]) for (const [from, to, how] of [[[w, h], [h, w], 'press'], [[w, h], [h, w], 'hand'], [[h, w], [w, h], 'press'], [[h, w], [w, h], 'hand']]) {
+      const at = `turned, ${from.join('x')} to ${to.join('x')}, ${how === 'press' ? 'with "It goes on below"' : 'by hand'}`;
+      await page.setViewportSize({ width: w, height: h });
+      await box.fill('#long please'); await page.locator('[data-novie-send]').tap();
+      await page.locator('[data-novie-ask]').waitFor({ timeout: 10000 });
+      await page.setViewportSize({ width: from[0], height: from[1] });
+      await page.waitForTimeout(300);
+      const off = await allow.isDisabled();
+      await page.setViewportSize({ width: to[0], height: to[1] });
+      await page.waitForTimeout(300);
+      check(off && await allow.isDisabled(), `${at}: not before it is read`);
+      if (how === 'press') {
+        await page.locator('[data-novie-more]').tap();
+        await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 3000 }).catch(() => {});
+        const now = await page.evaluate(() => ({ on: !document.querySelector('[data-novie-allow]').disabled, end: document.querySelector('[data-novie-end]').getBoundingClientRect().bottom, row: document.querySelector('.nt-foot').getBoundingClientRect().top }));
+        check(now.on && now.end <= now.row + 2, `${at}: it can be allowed, and the end is above the buttons`, now);
+      } else {
+        // Slowly, a few pixels at a time: where the end stood in the last moment before it came on.
+        const seen = await page.evaluate(async () => {
+          const el = document.querySelector('.nt-scroll'), of = (s) => document.querySelector(s).getBoundingClientRect(), rest = () => new Promise((r) => { setTimeout(r, 50); });
+          const under = () => of('[data-novie-end]').bottom - of('.nt-foot').top;
+          el.scrollTop += under() - 160; await rest();
+          let last = under();
+          for (let i = 0; i < 120; i += 1) {
+            if (!document.querySelector('[data-novie-allow]').disabled) return { on: true, last };
+            last = under();
+            const was = el.scrollTop; el.scrollTop += 5; await rest();
+            if (el.scrollTop === was) { await rest(); return { on: !document.querySelector('[data-novie-allow]').disabled, last }; }
+          }
+          return { on: false, last };
+        });
+        check(seen.on && seen.last <= 8, `${at}: it comes on with the end above the buttons, not before`, seen);
+      }
+      if (h === 844) await page.screenshot({ path: path.join(OUT, `turned-${to.join('x')}-${how}.png`) });
+      await page.locator('[data-novie-deny]').tap();
+      n += 1;
+      await page.setViewportSize({ width: w, height: h });
+      await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
+    }
+  } catch (e) { check(false, `turned: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, 'turned-broken.png') }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
+}
+
 /** The buttons of the box in the longest words, on narrow phones: a second line is fine, a cut word is not. */
 async function narrow(browser) {
   for (const locale of ['en-GB', 'de-DE']) {
@@ -459,7 +517,7 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
-    await Promise.all([off(browser), narrow(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    await Promise.all([off(browser), narrow(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
