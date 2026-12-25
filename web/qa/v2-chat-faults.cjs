@@ -54,6 +54,51 @@ async function sentIsSent(browser) {
     }));
   } finally { server.kill(); }
 }
+/** One browser, two tabs with the same unsent new chat and two files on it. The one sends it; the other must neither delete a file of the sent message nor make the chat new again.
+ *  "Asleep": frozen while the first one sends, and without any sign of what happened meanwhile. */
+async function twoTabs(browser) {
+  const port = PORT + 80; const base = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 300; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+    await Promise.all([[false, false], [false, true], [true, false], [true, true]].map(async ([restored, asleep]) => {
+      const at = `two tabs, the second ${restored ? 'took the files up after a reload' : 'attached the files'}${asleep ? ' and sleeps' : ''}`;
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-GB', reducedMotion: 'reduce' });
+      try {
+        await ctx.addInitScript(() => { for (const [on, what] of [[window, 'storage'], [window, 'focus'], [window, 'pageshow'], [document, 'visibilitychange']]) on.addEventListener(what, (e) => { if (window.__asleep) e.stopImmediatePropagation(); }, true); });
+        await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+        const tab = async () => { const p = await ctx.newPage(); p.setDefaultTimeout(15000); await p.goto(`${base}/ui-v2.html#/chat`); await p.locator('textarea[aria-label="Message"]:visible').waitFor(); return p; };
+        const chips = (p) => p.locator('[aria-label="Files attached to your message"] li'); const held = (p) => p.evaluate(() => localStorage.getItem('noevia:new-chat-files'));
+        const two = await tab();
+        await two.locator('input[type="file"]').first().setInputFiles(['soup.txt', 'plan.txt'].map((name) => ({ name, mimeType: 'text/plain', buffer: Buffer.from('leeks') })));
+        await chips(two).nth(1).waitFor(); await two.waitForTimeout(300);
+        const id = JSON.parse(await held(two)).chats[0].chatId;
+        if (restored) { await two.reload(); await chips(two).nth(1).waitFor(); }
+        const one = await tab(); await chips(one).nth(1).waitFor();
+        await two.locator('[data-chat-row]:visible a').first().click(); await two.waitForTimeout(300);
+        const cdp = await ctx.newCDPSession(two);
+        if (asleep) { await two.evaluate(() => { window.__asleep = true; }); await cdp.send('Page.setWebLifecycleState', { state: 'frozen' }); }
+        await one.bringToFront(); await one.locator('textarea[aria-label="Message"]:visible').fill('What is in it?'); await one.locator('textarea[aria-label="Message"]:visible').press('Enter');
+        await one.locator('[data-role="assistant"]').first().waitFor(); await one.waitForTimeout(800);
+        const sent = await one.evaluate(() => decodeURIComponent(location.hash.slice(7)));
+        check(sent === id && (await held(one)) === null, `${at}: the first one sent that chat`);
+        if (asleep) await cdp.send('Page.setWebLifecycleState', { state: 'active' });
+        await two.bringToFront(); await two.evaluate((x) => { location.hash = `#/chat/${x}`; }, id);
+        await two.locator('[data-role="user"]', { hasText: 'What is in it?' }).first().waitFor(); await two.waitForTimeout(400);
+        const x = two.locator('button[aria-label="Remove soup.txt"]');
+        if (!asleep) check((await chips(two).count()) === 0, `${at}: the files are not on its message box any more`);
+        if (await x.count()) { await x.click(); await two.waitForTimeout(700); }
+        const files = ((await (await ctx.request.get(`${base}/api/chats/${encodeURIComponent(id)}/context`)).json()).project?.files ?? []).length;
+        check(files === 2, `${at}: both files of the sent message are still at the server (${files})`);
+        check((await held(two)) === null && (await chips(two).count()) === 0, `${at}: nothing is held, nothing on the message box`);
+        await two.getByRole('button', { name: 'New chat', exact: true }).first().click(); await two.waitForTimeout(400);
+        await two.locator('textarea[aria-label="Message"]:visible').fill('Another matter'); await two.locator('textarea[aria-label="Message"]:visible').press('Enter');
+        await two.locator('[data-role="user"]', { hasText: 'Another matter' }).first().waitFor();
+        check((await two.evaluate(() => decodeURIComponent(location.hash.slice(7)))) !== id, `${at}: the next message begins another chat`);
+      } catch (e) { check(false, `${at}: ${String(e.message).split('\n')[0]}`); } finally { await ctx.close(); }
+    }));
+  } finally { server.kill(); }
+}
 (async () => {
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_FRAMING: '1' }, stdio: 'ignore' });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
@@ -94,7 +139,7 @@ async function sentIsSent(browser) {
       }
       await ctx.close();
     }
-    await sentIsSent(browser);
+    await Promise.all([sentIsSent(browser), twoTabs(browser)]);
   } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); server.kill(); }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
