@@ -11,9 +11,10 @@ const { spawn } = require("node:child_process");
 
 /**
  * `builtin`: the app offers a built-in tool on every turn. `card`: a turn with nothing but the card asks too.
- * `never`: no turn asks. `onlyWeb`: only the web question asks. `answers`: whether the filter answers the nth request.
+ * `never`: no turn asks. `onlyWeb`: only the web question asks. `privateCard`, `privateAsks`: a chat that its id makes private is
+ * drawn a card, or asks the filter. `answers`: whether the filter answers the nth request.
  */
-async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, answers = () => true, ms = 9 }) {
+async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, privateCard = false, privateAsks = false, answers = () => true, ms = 9 }) {
   const st = { classify_reqs: 40, classify_ok: 40, classify_err: 0, latencies_ms: [], s1_ms: [] };
   const turns = [];
   const server = http.createServer(async (req, res) => {
@@ -25,8 +26,9 @@ async function stand({ builtin = false, card = false, never = false, onlyWeb = f
     const web = /search the web/i.test(body.message);
     const tools = [...(builtin ? ["clock"] : []), ...(web || body.webMode === "on" ? ["tavily_search"] : [])];
     const offline = /offline-only/.test(body.message);
-    const asks = !never && (!offline || diary) && (!onlyWeb || web) && (tools.length > 0 || card);
-    turns.push({ message: body.message, webMode: body.webMode, asks });
+    const priv = body.chatId.startsWith("diary-");
+    const asks = priv ? privateAsks : !never && (!offline || diary) && (!onlyWeb || web) && (tools.length > 0 || card);
+    turns.push({ message: body.message, webMode: body.webMode, asks, priv });
     if (asks) {
       const ok = answers(++st.classify_reqs - 40);
       st[ok ? "classify_ok" : "classify_err"] += 1;
@@ -36,6 +38,7 @@ async function stand({ builtin = false, card = false, never = false, onlyWeb = f
     const send = (v) => res.write(`data: ${JSON.stringify(v)}\n\n`);
     send({ type: "tools_scope", text: tools.includes("tavily_search") ? "Web search" : "" });
     if (web) send({ type: "tool_result", name: "tavily_search", text: "synthetic" });
+    if (/checklist card/.test(body.message) && (!priv || privateCard)) send({ type: "ui", uiId: "ui_x", v: 1 });
     send({ type: "delta", text: "Synthetic answer." });
     send({ type: "done" });
     res.end();
@@ -44,12 +47,12 @@ async function stand({ builtin = false, card = false, never = false, onlyWeb = f
   return { turns, url: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
-async function verify(app, mode = "live") {
+async function verify(app, mode = "live", more = []) {
   const a = await stand(app);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qa-npu-"));
   const env = path.join(dir, "a.env");
   fs.writeFileSync(env, "QA_MEMBER_USER=qa\nQA_MEMBER_PASSWORD=synthetic\n");
-  const child = spawn(process.execPath, [path.join(__dirname, "../verify-npu-tool-gate.cjs"), mode, "--base-url", a.url, "--accounts-env", env, "--stats-url", `${a.url}/stats`]);
+  const child = spawn(process.execPath, [path.join(__dirname, "../verify-npu-tool-gate.cjs"), mode, "--base-url", a.url, "--accounts-env", env, "--stats-url", `${a.url}/stats`, ...more]);
   let log = "";
   for (const s of [child.stdout, child.stderr]) s.on("data", (d) => { log += d; });
   const code = await new Promise((r) => child.once("close", r));
@@ -69,7 +72,7 @@ test("an app that asks for the card alone is green, by the same turns as before"
   const { code, log, turns } = await verify({ card: true });
   assert.equal(code, 0, log);
   assert.ok(functional(log) && log.includes("NPU_GATE_LIVE_VERIFY_PASS") && !log.includes("INFO:"), log);
-  assert.equal(turns.length, 10);
+  assert.equal(turns.length, 11);
   assert.ok(turns.every((t) => t.webMode === "auto"));
 });
 
@@ -77,7 +80,7 @@ test("an app that does not ask for the card alone is green, built-in tools on of
   const withTool = await verify({ builtin: true });
   assert.equal(withTool.code, 0, withTool.log);
   assert.ok(functional(withTool.log) && !withTool.log.includes("INFO:"), withTool.log);
-  assert.equal(withTool.turns.length, 10);
+  assert.equal(withTool.turns.length, 11);
 
   const cardOnly = await verify({});
   assert.equal(cardOnly.code, 0, cardOnly.log);
@@ -108,6 +111,28 @@ test("a private turn that asks is red", async () => {
   const { code, log } = await verify({ card: true, diary: true });
   assert.equal(code, 1);
   assert.ok(log.includes("FAIL: Diary/private turn made ZERO NPU calls"), log);
+});
+
+test("a private chat that is drawn a card, or that asks the filter, is red, and the release script sees it", async () => {
+  for (const app of [{ card: true }, { builtin: true }, {}]) {
+    for (const [fault, line] of [
+      [{ privateCard: true }, "FAIL: private chat turn got no card (cards=1, refused)"],
+      [{ privateAsks: true }, "FAIL: private chat turn made ZERO NPU calls (classify_reqs delta=1)"],
+    ]) {
+      const { code, log, turns } = await verify({ ...app, ...fault });
+      assert.equal(code, 1, log);
+      assert.ok(log.includes(line) && !functional(log), log);
+      assert.equal(turns.filter((t) => t.priv).length, 1);
+    }
+  }
+});
+
+test("an older app that draws it is judged by its own rule only when told so", async () => {
+  const old = await verify({ card: true, privateCard: true }, "live", ["--card-in-private", "allowed"]);
+  assert.equal(old.code, 0, old.log);
+  assert.ok(functional(old.log), old.log);
+  const asks = await verify({ card: true, privateAsks: true }, "live", ["--card-in-private", "allowed"]);
+  assert.equal(asks.code, 1, "asking the filter is never allowed");
 });
 
 test("too slow is red for the latency only: every functional line is there", async () => {

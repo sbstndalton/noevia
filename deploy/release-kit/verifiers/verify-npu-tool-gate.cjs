@@ -18,6 +18,7 @@ function usage() {
     "  --mode MODE            live or fallback (default: live)",
     "  --base-url URL         Public app base URL (or NOEVIA_BASE_URL)",
     "  --accounts-env PATH    Path to synthetic QA accounts env file (or NOEVIA_QA_ACCOUNTS_ENV)",
+    "  --card-in-private OK   'allowed' for an app older than the one rule for where a card is offered (default: refused)",
     "  --stats-url URL        NPU router proxy /stats URL (default: http://127.0.0.1:18097/stats or NOEVIA_NPU_STATS_URL)",
     "  -h, --help             Show this help and exit",
   ].join("\n"));
@@ -26,6 +27,7 @@ function usage() {
 function parseArgs(argv) {
   const opts = {
     mode: "live",
+    cardInPrivate: "refused",
     baseUrl: process.env.NOEVIA_BASE_URL || "",
     accountsEnv: process.env.NOEVIA_QA_ACCOUNTS_ENV || "",
     statsUrl: process.env.NOEVIA_NPU_STATS_URL || "http://127.0.0.1:18097/stats",
@@ -37,12 +39,14 @@ function parseArgs(argv) {
     else if (a === "--base-url") opts.baseUrl = argv[++i] || "";
     else if (a === "--accounts-env") opts.accountsEnv = argv[++i] || "";
     else if (a === "--stats-url") opts.statsUrl = argv[++i] || "";
+    else if (a === "--card-in-private") opts.cardInPrivate = argv[++i] || "";
     else if (!a.startsWith("-")) opts.mode = a;
     else throw new Error("unknown argument: " + a);
   }
   if (!["live", "fallback"].includes(opts.mode)) {
     throw new Error("invalid mode: " + opts.mode + " (expected live or fallback)");
   }
+  if (!["refused", "allowed"].includes(opts.cardInPrivate)) throw new Error("--card-in-private is refused or allowed");
   const missing = [];
   if (!opts.baseUrl) missing.push("--base-url / NOEVIA_BASE_URL");
   if (!opts.accountsEnv) missing.push("--accounts-env / NOEVIA_QA_ACCOUNTS_ENV");
@@ -200,6 +204,24 @@ if (require.main === module) {
       check(tDia.st === 200 && (tDia.types.done || 0) >= 1, `Diary/private turn completed locally (st=${tDia.st})`);
       check(diaNpuReqDelta === 0, `Diary/private turn made ZERO NPU calls (classify_reqs delta=${diaNpuReqDelta})`);
       check(!diaToolUsed, `Diary/private turn used ZERO web/external tools (toolCount=${(tDia.toolResults || []).length})`);
+
+      // 3b. A turn that only its made-up chat id makes private, and that asks for a card: none is drawn, and the filter's model
+      // never sees it. It comes before the latency part, so a failure here leaves no LATENCY_SUMMARY for the caller.
+      const cidPriv = `diary-qa-npu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`; created.push(cidPriv);
+      const stPriv0 = await stats();
+      const tPriv = await s.turn({
+        chatId: cidPriv,
+        history: [],
+        message: "Show me a checklist card of three things to pack for a day trip.",
+        webMode: "auto",
+        turnImageIds: [],
+      }, 60000);
+      const priv = asked(stPriv0, await stats());
+      const cards = tPriv.types.ui || 0;
+      console.log("PRIVATE_CHAT_TURN:", JSON.stringify({ st: tPriv.st, ms: tPriv.ms, npuReqDelta: priv.reqs, cards, types: tPriv.types, toolNames: (tPriv.toolResults || []).map((x) => x.name) }));
+      check(tPriv.st === 200 && (tPriv.types.done || 0) >= 1, `private chat turn completed (st=${tPriv.st})`);
+      check(priv.reqs === 0, `private chat turn made ZERO NPU calls (classify_reqs delta=${priv.reqs})`);
+      check(cards === 0 || opts.cardInPrivate === "allowed", `private chat turn got no card (cards=${cards}, ${opts.cardInPrivate})`);
 
       // 4. Seven quick casual turns for stable p50 latency measurement (n >= 9 total)
       const cidLat = await mkChat(s, "latency"); created.push(cidLat);
