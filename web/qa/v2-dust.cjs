@@ -222,6 +222,9 @@ async function few(n, jobs) {
         const all = dots(main), place = document.querySelector('.diary-sky').getBoundingClientRect();
         return { on, all, own: dots(place), visible: place.bottom > main.top + 80, over: document.documentElement.scrollWidth - innerWidth };
       });
+      // Going through the months has moved a small page down to the calendar.
+      await page.evaluate(() => { for (let e = document.querySelector('.journal-column'); e; e = e.parentElement) e.scrollTop = 0; });
+      await page.waitForTimeout(400);
       await settled(page);
       const month = await look();
       check(month.on.length === 0 && month.own > 150 && month.all === month.own, `${at}: it stands in its own place, behind no day, word or button`, month);
