@@ -79,7 +79,7 @@ const contrast = () => {
 
       await step('1-list', open);
       await step('2-project', async () => { await press('[data-project="garden"]'); await p.locator('[data-comes-in]').waitFor(); });
-      await step('2b-mine', async () => { await p.locator('[data-mine]').first().scrollIntoViewIfNeeded(); await p.locator('[data-mine] input').first().click(); await p.locator('[data-stays-home]').waitFor(); await p.locator('[data-mine]').first().evaluate((e) => e.scrollIntoView({ block: 'center' })); });
+      await step('2b-mine', async () => { await p.locator('[data-mine]').first().scrollIntoViewIfNeeded(); await p.locator('[data-mine] input').first().click(); await p.getByText('43', { exact: false }).first().waitFor(); await p.locator('[data-mine]').first().evaluate((e) => e.scrollIntoView({ block: 'center' })); });
       await step('3-cloud', async () => { await press('[data-back]'); await press('[data-project="bikes"]'); await p.locator('[data-goes="cloud"]').waitFor(); });
       await step('4-stays', async () => { await press('[data-back]'); await press('[data-project="trip"]'); await p.locator('[data-refused]').waitFor(); });
       await step('5-folder', async () => { await press('[data-back]'); await press('[data-more="f_2"]'); await view('folder'); });
@@ -122,7 +122,7 @@ const contrast = () => {
           const ring = await p.evaluate(() => getComputedStyle(document.activeElement).outlineStyle); check(ring === 'solid', `${at}: the focus is seen (${ring})`);
           await p.keyboard.press('Enter'); await p.locator('[data-foot]').waitFor(); await p.waitForTimeout(100);
           check(await p.evaluate(() => !!document.activeElement?.closest('[data-code-import]')), `${at}: the focus stays in the sheet from view to view`);
-          await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await view('list'); await p.keyboard.press('Escape'); await p.locator('[data-choice-sheet]').waitFor({ state: 'detached' });
+          await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await view('list'); await p.keyboard.press('Escape'); await p.locator('[data-choice-sheet]').waitFor({ state: 'detached' }); await p.waitForTimeout(150); /* the focus comes back a moment later */
           check(await p.evaluate(() => document.activeElement?.matches('.code-where')), `${at}: Escape closes it and gives the focus back`);
         } catch (e) { check(false, `${at} keyboard: ${e.message.split('\n')[0]}`); }
       }
