@@ -35,6 +35,8 @@ export function StepSlider({ title, steps, now, apart: sign, closed = [], busy: 
   const busy = held || disabled || sent;
   /** Chosen with the keyboard and not told yet: told when the menu closes before the short wait is over. */
   const owed = useRef<(() => void) | null>(null);
+  /** The same choice, at once: he goes on to something else in the menu, and what he does there comes after it. */
+  const settle = useRef<(() => void) | null>(null);
   useEffect(() => () => { window.clearTimeout(later.current); owed.current?.(); owed.current = null; }, []);
   // The list can get shorter while a choice is on its way.
   const stands = Math.min(last, want ?? at);
@@ -65,15 +67,16 @@ export function StepSlider({ title, steps, now, apart: sign, closed = [], busy: 
     // Several presses are one choice.
     window.clearTimeout(later.current);
     owed.current = to === at ? null : () => { void onStep(steps[to]!.id); };
-    later.current = window.setTimeout(() => { owed.current = null; choose(to); }, 450);
+    settle.current = () => { window.clearTimeout(later.current); owed.current = null; settle.current = null; choose(to); };
+    later.current = window.setTimeout(() => settle.current?.(), 450);
   };
   const style = { '--base': `${base}px`, '--from': drag ? `${drag.x}px` : alone(stands) ? '0px' : 'var(--base)', '--p': drag || alone(stands) ? 0 : part(stands), '--much': alone(shown) ? 0 : part(shown) } as CSSProperties;
   return (
     <div
       ref={track} role="slider" tabIndex={0} data-own-swipe="" data-vaul-no-drag="" data-step-slider="" data-dragging={drag ? '' : undefined} className="step-slider" style={style}
       aria-label={title} aria-valuemin={least} aria-valuemax={most} aria-valuenow={shown} aria-valuetext={steps[shown]!.name} aria-disabled={busy || undefined} aria-describedby={describedBy} data-off={disabled ? '' : undefined}
-      onKeyDown={key}
-      onPointerDown={(e) => { if (busy || e.button !== 0) return; e.currentTarget.setPointerCapture?.(e.pointerId); const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
+      onKeyDown={key} onBlur={() => settle.current?.()}
+      onPointerDown={(e) => { if (busy || e.button !== 0) return; window.clearTimeout(later.current); owed.current = null; settle.current = null; e.currentTarget.setPointerCapture?.(e.pointerId); const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
       onPointerMove={(e) => { if (!drag) return; const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
       onPointerUp={(e) => { if (!drag) return; const { to } = where(e); setDrag(null); choose(to); }}
       onPointerCancel={() => { setDrag(null); onOver?.(null); }}

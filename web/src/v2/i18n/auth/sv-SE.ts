@@ -49,7 +49,7 @@ export const SV_SE_AUTH: Record<AuthKey, string> = {
   "auth.passkey.checkFailed": "Noevia kunde inte kontrollera den passnyckeln. Försök igen eller använd ditt lösenord.",
   "auth.passkey.saveFailed": "Noevia kunde inte spara den passnyckeln. Försök igen.",
   "auth.link.inviteFailed": "Den här inbjudan fungerade inte. Den kan ha gått ut eller redan använts. Be personen som bjöd in dig om en ny.",
-  "auth.link.resetFailed": "Den här återställningslänken fungerade inte. Den kan ha gått ut eller redan använts. Be personen som driver ditt Noevia om en ny.",
+  "auth.link.resetFailed": "Den här återställningslänken fungerade inte. Den kan ha gått ut eller redan använts. Be personen som driver din Noevia-app om en ny.",
   "auth.session.unreachable": "Det går inte att nå Noevia. Kontrollera din anslutning och ladda om sidan.",
   "auth.session.ended": "Din session har avslutats. Logga in igen.",
   "auth.session.signInFailed": "Inloggningen misslyckades. Kontrollera användarnamn och lösenord och försök igen.",
