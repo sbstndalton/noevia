@@ -13,6 +13,8 @@ import { ContextMeter } from '../components/ContextMeter';
 import { useSkillPinOptions } from '../../shared/skill-pin-options';
 import type { SkillPin } from '../../shared/api-contract';
 import { ChatLinks } from '../components/ChatLinks';
+import { EngineEnd, EngineLine } from '../components/EngineLine';
+import { engineEnd, engineFirst, engineSays } from '../lib/engine-line';
 import { LiveSteps, type CallParts } from '../components/LiveSteps';
 import { mayUseDiary, replySteps, usedDiary } from '../lib/live-steps';
 import { RouteWhy } from '../components/RouteWhy';
@@ -66,7 +68,7 @@ import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { useFreshInk } from '../lib/fresh-ink';
-import { serverHas } from '../data/server-copy';
+import { serverHas, serverHasMessage } from '../data/server-copy';
 import { isResident } from '../../shared/model-residency';
 import { isSystemModel } from '../../shared/model-system';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
@@ -348,7 +350,7 @@ function ReplyProse({ text, live }: { text: string; live: boolean }) {
 /** Waits of the engine itself (PR 2 words them in the same line). */
 const ENGINE_WAITS: readonly string[] = ['loadingModel', 'waitingForModel', 'waitingEngine', 'loadingLongContext'];
 
-export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit, diaryBefore = false }: { m: Message; /** An earlier reply of this chat used the Diary. */ diaryBefore?: boolean; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
+export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit, diaryBefore = false, firstMessage = false, shorten }: { m: Message; /** This reply answers the chat's first message. */ firstMessage?: boolean; /** Shortens the chat and sends the message again; absent where that cannot help. */ shorten?: { busy: boolean; run: () => void }; /** An earlier reply of this chat used the Diary. */ diaryBefore?: boolean; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
   // The tools' names and the note under a reply come from the shared texts: drawn again when those arrive.
   useSharedT();
@@ -366,8 +368,12 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
   const ranOut = m.paused?.reason === 'unanswered' || m.paused?.reason === 'withdrawn';
   const steps = replySteps(m, { live, ranOut, thoughts: diaryBefore ? 'none' : mayUseDiary(m) ? 'word' : 'all', label: (name) => toolLabel(sharedT, name) });
   // One line only: while the reply waits for the engine, that line says so instead.
-  const waitsForEngine = !!m.queue || (!!m.processingStatus && ENGINE_WAITS.includes(m.processingStatusId ?? ''));
+  // A question to the person goes before everything; then what only the engine can do; then the newest step.
+  const asks = steps.some((s) => s.kind === 'asking' && s.state === 'open');
+  const engineSaid = live && !m.content && !atCard && !asks && m.engine && (engineFirst(m.engine) || !steps.length) ? engineSays(m.engine, { firstMessage }) : null;
+  const waitsForEngine = !!engineSaid || (!m.engine && (!!m.queue || (!!m.processingStatus && ENGINE_WAITS.includes(m.processingStatusId ?? ''))));
   const stepping = live && !m.content && steps.length > 0 && !waitsForEngine;
+  const ended = live ? null : engineEnd(m.engine, { failed: !!m.error, saved: serverHasMessage(chat.chatId, prev), canShorten: last && !!shorten });
   const cards = m.toolCalls?.filter((c) => c.status === 'pending' || stoppedPageSave(c)) ?? [];
   const callParts: CallParts = {
     status: (c) => toolStatusText(t, c, ranOut),
@@ -380,6 +386,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
   return (
     <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {account ? <AccountBy by={account} /> : !isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
+      {engineSaid && <EngineLine view={m.engine!} said={engineSaid} since={m.at} />}
       {!(live && !m.content && waitsForEngine) && <LiveSteps steps={steps} live={live} last={last} alone={!live && !m.content && !!m.reasoning} running={stepping} parts={callParts}
         thought={(text) => <div className="text-sm text-fg-muted"><MarkdownPreview text={text} /></div>}
         note={m.toolCalls?.some((c) => c.notRunReason === 'webOff') ? t('chat.tool.notRunWebOff') : null} />}
@@ -403,7 +410,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !atCard && !m.content && !stepping && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} data-wait={m.queue ? undefined : m.processingStatusId} className={cn('text-sm motion-safe:animate-pulse', m.processingStatusId ? 'text-fg-muted' : 'text-fg-subtle')}>{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
+      {live && !atCard && !m.content && !stepping && !m.engine && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} data-wait={m.queue ? undefined : m.processingStatusId} className={cn('text-sm motion-safe:animate-pulse', m.processingStatusId ? 'text-fg-muted' : 'text-fg-subtle')}>{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}{live && <span aria-hidden="true" data-streaming-caret="" className="nv-caret" />}</div> : <ReplyProse text={m.content} live={live} />)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
       {live && !atCard && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle motion-safe:animate-pulse">{t('chat.keptRunning')}</p>}
@@ -428,7 +435,8 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
           <span className="min-w-0">{m.warning}</span>
         </p>
       )}
-      {m.error && (
+      {ended && (m.error || last) && <EngineEnd said={ended} busy={ended.action === 'shorten' && shorten?.busy} onAction={!last ? undefined : ended.action === 'shorten' ? shorten?.run : ended.action === 'goOn' ? chat.continueReply : () => chat.retry(m.id)} />}
+      {m.error && !ended && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm text-danger bg-danger/10">
           <span className={cn('flex-1', m.failureAction && 'basis-full')}>{m.failure || m.content || t('chat.replyFailed')}</span>
           {/* #3505: every saved Automatic role names a model that is gone: the way out is Settings, where the roles are chosen. */}
@@ -739,6 +747,13 @@ function ChatScreen() {
     go('chat');
   };
   const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming, answersElsewhere(messages, modelChoice.choice, project));
+  // "Shorten it" is offered only where it can help: a chat long enough to have something to shorten, a message without a pinned skill (the
+  // server refuses those), and once. It shortens, then sends the same message again.
+  const shortenTried = useRef(new Set<string>());
+  const shortenFor = (ask: Message | undefined, reply: Message) => {
+    if (ask?.role !== 'user' || ask.skill || !context.compactable || chat.tooLong || chat.saveError || (shortenTried.current.has(ask.content) && !context.busy)) return undefined;
+    return { busy: context.busy, run: () => { shortenTried.current.add(ask.content); void context.compact().then((done) => { if (done) chat.retry(reply.id); }); } };
+  };
 
   const viewport = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
@@ -985,7 +1000,7 @@ function ChatScreen() {
                       )}
                     </div>
                   ) : (
-                    <AssistantRow key={m.id} m={m} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
+                    <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={i === messages.length - 1 ? shortenFor(messages[i - 1], m) : undefined} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                 })()}
                 <WaitingApproval chat={chat} />

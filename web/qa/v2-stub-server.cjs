@@ -836,6 +836,36 @@ function streamReply(res, text, opts = {}) {
   for (const [at, ev] of steps) setTimeout(() => send(ev), at);
   setTimeout(() => { if (!res.destroyed) streamReplyNow(res, text, { ...opts, headersSent: true }); }, hold);
 }
+// The engine's state in the chat's own stream (made up; the shape of the gate's status). "QA engine <case>": see the cases below.
+const engineState = { shortened: false };
+function streamEngineStates(res, which) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  const t0 = Date.now();
+  const st = (state, more = {}, agoS = 0) => ({ type: 'engine', v: 1, call: 1, at: t0 + agoS * 1000, since: t0, state, final: false, wait: null, read: null, write: null, slowedBy: null, end: null, ...more });
+  const read = (done, leftS, more = {}, agoS = 0) => st('reading', { read: { total: 180960, kept: 0, done, pct: Math.round(done / 1809.6), tokPerS: 512, leftS, anew: 'all', why: 'slept', ...more } }, agoS);
+  const end = (why, retry = true) => [st('failed', { final: true, end: { why, retry } }), { type: 'error', text: 'The model stopped.' }];
+  const words = [st('writing', { write: { tokens: 3, tokPerS: 40, thinking: false } }), { type: 'delta', text: 'Every two weeks, and only when the top feels dry.' }, st('done', { final: true, end: { why: 'finished', retry: false } }), { type: 'done', model: 'Synthetic-27B' }];
+  const cases = {
+    long: [st('waiting', { wait: { position: 1, behind: 'chat', leftS: 62 } }), 3600, st('loading', { wait: { position: null, behind: 'model', leftS: 31 } }), 1500, read(2000, 350), 1800, read(83000, 185, {}, 185), 1800, read(90500, 260, {}, 200), 700, st('writing', { write: { tokens: 40, tokPerS: 38, thinking: true } }), 1300, ...words],
+    room: [st('waiting', { wait: { position: 1, behind: 'room', leftS: null } }), 4000, ...words],
+    // The feed ends in the middle: from then on only `queue` names the place.
+    place: [{ type: 'queue', state: 'queued', position: 3, etaS: 62 }, st('waiting', { wait: { position: 3, behind: 'chat', leftS: 62 } }), 3600, { type: 'queue', state: 'queued', position: 2, etaS: 62 }, 1500, ...words],
+    hold: [st('waiting', { wait: { position: 1, behind: 'hold', leftS: null } }), 4000, ...words],
+    odd: [st('polishing_the_moon'), 4000, ...words],
+    slow: [st('writing', { slowedBy: { kind: 'reading' }, write: { tokens: 4, tokPerS: 9, thinking: true } }), 4000, ...words],
+    again: [st('between', { end: { why: 'made_room', retry: true } }), st('reading', { call: 2, read: { total: 9000, kept: 8000, done: 8100, pct: 10, tokPerS: 500, leftS: 20, anew: 'no', why: null } }), 4000, ...words],
+    quick: [read(9000, 1, { total: 9000, anew: 'no', kept: 8000, why: null }), 300, ...words],
+    restarted: [st('reading'), 200, ...end('engine_restarted')], error: end('engine_error'), full: end('queue_full'), held: end('held'), noretry: end('engine_error', false),
+    toolong: engineState.shortened ? words : end('too_long', false),
+    length: [{ type: 'delta', text: 'A very long answer.' }, st('done', { final: true, end: { why: 'length', retry: false } }), { type: 'done', model: 'Synthetic-27B' }],
+  };
+  (async () => {
+    send0({ type: 'meta', model: 'Synthetic-27B' });
+    for (const e of cases[which] ?? words) { if (res.destroyed) return; if (typeof e === 'number') await new Promise((r) => setTimeout(r, e)); else send0(e); }
+    res.end();
+  })();
+  function send0(e) { if (!res.destroyed) res.write(`data: ${JSON.stringify(e)}\n\n`); }
+}
 function streamSteps(res, which) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
   const events = [{ type: 'meta', model: 'Synthetic-27B' }];
@@ -1794,7 +1824,7 @@ http.createServer(async (req, res) => {
     const choiceNote = PER_CHAT_MODEL && (b.routing !== undefined || b.model !== undefined) ? ` [routing=${b.routing ?? '-'} model=${b.model ?? '-'}${b.role !== undefined ? ` role=${b.role}` : ''}]` : '';
     const choiceModel = PER_CHAT_MODEL && b.routing === 'manual' && typeof b.model === 'string' ? b.model : undefined;
     // C15 Compact: the chat's memory reads lower afterwards.
-    if (b.compactOnly) { state.ctxUsed = 3000; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
+    if (b.compactOnly) { state.ctxUsed = 3000; engineState.shortened = true; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
     // C27 Task: start a synthetic code task that waits for permission.
     if (b.mode === 'cowork') { // the server's code-task mode value (rename pending server-side)
       const pr = state.projects.find((x) => x.id === b.projectId);
@@ -1845,6 +1875,7 @@ http.createServer(async (req, res) => {
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
     // A53: "QA steps" streams made-up steps with times between them, "QA steps diary" one with the Diary, "QA steps many" twenty-two quick ones.
+    if (msg.startsWith('QA engine')) return streamEngineStates(res, msg.slice('QA engine'.length).trim());
     if (msg.startsWith('QA steps')) return streamSteps(res, msg.slice('QA steps'.length).trim());
     if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webMode === 'off' ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webMode === 'off' ? 'off' : 'on' });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
