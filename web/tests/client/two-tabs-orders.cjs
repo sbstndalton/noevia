@@ -158,9 +158,8 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
   };
   // Acting on a question that is archived by now brings it back into the chat, as another version of it; the archive keeps its own copy.
   const old = new Set(server.archive.filter((e) => e.role === 'user').map((e) => e.content));
-  const acted = new Set();
   const revived = new Set();
-  const touch = (m) => { for (const q of written) if (q.text === m.content || (m.branches ?? []).some((b) => b?.content === q.text)) acted.add(q); if (old.has(m.content) || (m.branches ?? []).some((b) => old.has(b?.content))) for (const q of written.slice(0, 3)) if (q.text === m.content || (m.branches ?? []).some((b) => b?.content === q.text)) revived.add(q); };
+  const touch = (m) => { if (old.has(m.content) || (m.branches ?? []).some((b) => old.has(b?.content))) for (const q of written.slice(0, 3)) if (q.text === m.content || (m.branches ?? []).some((b) => b?.content === q.text)) revived.add(q); };
   const act = {
     S: (t) => { if (t.stream || t.waiting) return false; start(t, `m${++n}`); },
     O: (t) => { if (t.stream || t.waiting) return false; start(t, 'ok'); },
@@ -190,7 +189,6 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
     for (const m of msgs.slice(i)) if (m.role === 'user') touch(m);
     const text = `e${++n}`;
     start(t, text, t.regen.editBase(msgs, i), { turn: { variantOf: { kind: 'branch', user: msgs[i], tail: msgs.slice(i + 1) } } });
-    acted.add(written.find((q) => q.text === text));
   };
   for (const t of tabs) {
     t.streams.resetChatStreams(); t.streams.retainChatViewer('c'); net.tab = t;
@@ -208,9 +206,15 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
   for (const t of tabs) { if (t.stream) { by(t); await end(t); } }
   for (const t of tabs) { by(t); await readKept(t); }
   for (const t of [tabs[0], tabs[1], tabs[0]]) { by(t); t.fail = 0; t.lose = 0; persist(t, shown(t)); await idle(); if (t === tabs[0]) seen(t); }
-  if (limit < Infinity) for (const q of acted) if (server.archive.some((e) => e.content === q.text || (e.branches ?? []).some((b) => b?.content === q.text))) revived.add(q);
   for (const e of server.archive) if (e.role === 'user') old.add(e.content);
-  const problems = [...told, ...unseen]; problems.push(...check(written, [...server.archive, ...server.history], { revived, misplaced, old, chat: server.history }));
+  const problems = [...told, ...unseen];
+  if (limit < Infinity) {
+    // The server compares whole entries, so one that changed since (another version was chosen) goes to the archive once more, and the page is not told when a
+    // save archives. So here: nothing may be missing from archive and chat together, and the chat itself must be clean.
+    const all = places([...server.archive, ...server.history]), there = new Set([...all.questions.map(([c]) => c), ...all.answers.map(([, c]) => c)]);
+    for (const q of written) for (const text of [q.text, ...q.answers]) if (!there.has(text)) problems.push(`stored: "${text}" is lost`);
+    problems.push(...check(written, server.history, { whole: false, misplaced, old }));
+  } else problems.push(...check(written, [...server.archive, ...server.history], { revived, misplaced, old, chat: server.history }));
   for (const t of tabs) problems.push(...check(written, shown(t), { where: `tab ${t.name}`, whole: false, misplaced, old }));
   for (const t of tabs) shown(t).forEach((m, i, list) => { if (m.coworkRepository && list[i - 1]?.content.startsWith('task ') !== true) problems.push(`tab ${t.name}: the card of a task stands under "${list[i - 1]?.content}"`); });
   // Switching or editing builds the chat anew from what is saved; a card is not.

@@ -138,6 +138,12 @@ test('a message sent again keeps its later time, whichever copy has it, so the s
  for(const x of [{},{branches:[{content:'q0',mid:'q0',tail:[]},{content:'q',mid:'q',tail:[]}],branch:1}]){const with_=(l)=>[{...l[0],...x},...l.slice(1)];
   for(const out of [m.mergeTranscripts(with_(before),with_(again)),m.mergeTranscripts(with_(again),with_(before))]) assert.equal(out[0].at,9);}
 });
+test('a version stored while it waited for a new answer still shows one when it is chosen again',()=>{
+ const q={...u('q'),mid:'q',at:9,answers:va('a1','a2')},e=(tail,x)=>[{...u('e'),mid:'e',branches:[{content:'q',mid:'q',at:9,answers:va('a1','a2'),answer:2,tail},{content:'e',mid:'e',tail:[]}],branch:1,...x},a('ae')];
+ const ours=[{...q,answer:0,branches:[{content:'q',mid:'q',at:9,answers:va('a1','a2'),answer:0,tail:[]},{content:'e',mid:'e',tail:[a('ae')]}],branch:0},a('a1')];
+ const out=plain(m.mergeTranscripts(e([]),ours));
+ assert.deepEqual(texts(out),['q','a1']);assert.equal(out[0].answer,0);
+});
 test('#4639: a failed, empty or cut-off copy of the shown reply is no answer of its own',()=>{
  const q={...u('q'),answers:va('old'),answer:1};
  for(const left of [{...a('par'),failure:'Lost.'},a(''),{...a('partial answer and more'),interrupted:true}]){

@@ -372,10 +372,11 @@ function isGone(turn: Turn, opts: MergeOptions): boolean {
   return everyTurn([u, ...turn.replies]).every(({ user, texts }) => opts.gone!(user, texts));
 }
 
-function mergeTurns(theirs: Turn[], ours: Turn[], opts: MergeOptions): Turn[] {
+/** `beside`: the chat of a version that one copy does not show. No reply is on its way there, whatever that copy says. */
+function mergeTurns(theirs: Turn[], ours: Turn[], opts: MergeOptions & { beside?: boolean }): Turn[] {
   const match = matchTurns(theirs, ours);
   if (match.every((m) => m < 0)) {
-    const inside = { live: opts.live }; // the chat inside a version is whole, whatever is archived
+    const inside = { live: opts.live, beside: true }; // the chat inside a version is whole, whatever is archived
     const inOurs = insideVersion(theirs[0], ours);
     if (inOurs) {
       const kept = ours.filter((o, i) => i >= inOurs.turn || !isGone(o, opts));
@@ -400,7 +401,7 @@ function mergeTurns(theirs: Turn[], ours: Turn[], opts: MergeOptions): Turn[] {
     t = m + 1;
     const a = theirs[m], b = ours[i];
     const again = (list: Turn[], n: number) => !!list[n].user && list[n + 1]?.user?.content === list[n].user!.content;
-    const place: Place = { last: m === theirs.length - 1 && i === ours.length - 1, again: { theirs: again(theirs, m), ours: again(ours, i) }, live: opts.live };
+    const place: Place = { last: !opts.beside && m === theirs.length - 1 && i === ours.length - 1, again: { theirs: again(theirs, m), ours: again(ours, i) }, live: opts.live };
     if (!a.user || !b.user) {
       // A question that is archived stays there, unless it was answered anew here.
       const asked = isGone(b, opts) ? undefined : b.user;
@@ -438,7 +439,7 @@ function mergeVersions(x: { list: Version[]; live: number }, y: { list: Version[
   let live = -1;
   // The two are the same version, so their questions are one, whatever each copy knows it by.
   const one = (v: Version): Turn[] => { const [asked, ...rest] = chatOf(v); return [{ ...asked, user: { ...asked.user!, mid: 'one' } }, ...rest]; };
-  const join = (a: Version, b: Version): Version => withChat({ ...a, ...b }, mergeTurns(one(a), one(b), { live: opts.live }));
+  const join = (a: Version, b: Version): Version => withChat({ ...a, ...b }, mergeTurns(one(a), one(b), { live: opts.live, beside: true }));
   if (oneVersion) { taken.add(x.live); live = x.live; list[x.live] = y.list[y.live]; }
   y.list.forEach((v, n) => {
     if (oneVersion && n === y.live) return;
