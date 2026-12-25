@@ -209,20 +209,24 @@ async function onNewChat(w, fn, userId) {
       const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
       const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
       const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+      const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
+      const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: { suggestions: 'show' }, setLayout() {} };
       const h = d.React.createElement;
       let n = 0;
       /** What a reload does: nothing in memory is left, what the browser keeps is. */
       const reload = async (user = 'u1') => {
         (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
         (await d.ssr('/src/v2/data/chat-streams.ts')).clearChatStreams();
-        await d.mount(h(SessionContext.Provider, { key: ++n, value: { user: { id: user, username: user, displayName: user, role: 'member' }, signOut: async () => {}, setDiaryEnabled() {} } }, h(WorkspaceProvider, null, h(ChatSurface))));
+        await d.mount(h(SessionContext.Provider, { key: ++n, value: { user: { id: user, username: user, displayName: user, role: 'member' }, signOut: async () => {}, setDiaryEnabled() {} } }, h(ShellContext.Provider, { value: shell }, h(WorkspaceProvider, null, h(ChatSurface)))));
         await d.settle(300);
       };
+      const files = () => d.qa('[aria-label="Files attached to your message"] li').length;
       const attach = async () => {
+        const before = files();
         const input = d.q('input[type="file"]');
         Object.defineProperty(input, 'files', { value: [new d.w.File(['hello'], 'soup.txt', { type: 'text/plain' })], configurable: true });
         await d.act(async () => { input.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
-        await d.waitFor(() => chip(d).includes('soup.txt'), { what: 'the file on the message' });
+        await d.waitFor(() => files() > before && chip(d).includes('soup'), { what: 'the file on the message' });
       };
       const goTo = async (hash) => { await d.act(async () => { d.w.location.hash = hash; }); await d.settle(300); };
       await reload(userId);
