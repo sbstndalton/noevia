@@ -912,7 +912,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 Ok(m) => m,
                 Err(res) => return *res,
             };
-            turn_stream(&paths, &user, cli, turn).await
+            turn_stream(&paths, &user, cli, turn, None).await
         }
         // Answered above, before the runner is needed.
         Target::Enabled(_) => not_found(),
@@ -941,6 +941,7 @@ async fn turn_stream(
     user: &str,
     cli: Cli,
     turn: TurnRequest,
+    receipt: Option<Receipt>,
 ) -> Response<Body> {
     let req = RunnerRequest {
         turn: Some(turn),
@@ -956,7 +957,7 @@ async fn turn_stream(
     let (paths, user) = (paths.clone(), user.to_owned());
     crate::egress::spawn_in_context(async move {
         let mut lines = conn.rest.lines();
-        let how = relay(&mut lines, &tx, TURN_LIMITS).await;
+        let how = relay(&mut lines, &tx, TURN_LIMITS, receipt).await;
         drop(lines);
         drop(tx);
         if how != Relayed::Ended {
@@ -975,6 +976,77 @@ async fn turn_stream(
         }
     });
     sse_response(rx)
+}
+
+/// The longest answer a receipt is kept for, bytes.
+const RECEIPT_MAX: usize = 4 * 1024 * 1024;
+/// How long the end of a turn waits for its receipt.
+const RECEIPT_WAIT: Duration = Duration::from_secs(5);
+
+/// How the answer a [`Receipt`] listens to stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Running,
+    /// The program said it ended well.
+    Whole,
+    /// It failed, used a tool, went on after its end, or said something unknown here: no receipt.
+    Spoiled,
+}
+
+/// What a chat's turn needs for its receipt (server_projects::sign_in_receipts): only [`internal_turn`] makes one, for a
+/// turn that is given the typed message and nothing else.
+struct Receipt {
+    data_dir: PathBuf,
+    user: String,
+    chat: String,
+    cli: Cli,
+    question: String,
+    answer: String,
+    heard: Heard,
+}
+
+impl Receipt {
+    /// Takes in one event of the answer.
+    fn hear(&mut self, ev: &Value) {
+        let kind = ev.get("type").and_then(Value::as_str);
+        let text = ev.get("text").and_then(Value::as_str);
+        match (kind, text, self.heard) {
+            (Some("init" | "rate_limit"), ..) => {}
+            (Some("text"), Some(t), Heard::Running)
+                if self.answer.len().saturating_add(t.len()) <= RECEIPT_MAX =>
+            {
+                self.answer.push_str(t);
+            }
+            (Some("result"), _, Heard::Running)
+                if ev.get("ok").and_then(Value::as_bool) == Some(true) =>
+            {
+                self.heard = Heard::Whole;
+            }
+            _ => self.heard = Heard::Spoiled,
+        }
+    }
+
+    /// Keeps the receipt of a whole answer. One that cannot be kept only means that this answer does not go along later.
+    async fn keep(self) {
+        if self.heard != Heard::Whole || self.answer.is_empty() {
+            return;
+        }
+        let kept = tokio::task::spawn_blocking(move || {
+            server_projects::sign_in_receipts::issue(
+                &self.data_dir,
+                &self.user,
+                &self.chat,
+                self.cli.as_str(),
+                &self.question,
+                &self.answer,
+            )
+        });
+        match tokio::time::timeout(RECEIPT_WAIT, kept).await {
+            Ok(Ok(Ok(_))) => {}
+            Ok(Ok(Err(e))) => eprintln!("[cli-turn] a turn's receipt could not be kept: {e}"),
+            _ => eprintln!("[cli-turn] a turn's receipt was not kept in time"),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1008,6 +1080,7 @@ async fn relay<R: tokio::io::AsyncBufRead + Unpin>(
     lines: &mut tokio::io::Lines<R>,
     tx: &tokio::sync::mpsc::Sender<bytes::Bytes>,
     limits: TurnLimits,
+    mut receipt: Option<Receipt>,
 ) -> Relayed {
     let put = |b: bytes::Bytes| async move { tx.send_timeout(b, limits.send).await.is_ok() };
     let deadline = tokio::time::sleep(limits.max);
@@ -1019,6 +1092,16 @@ async fn relay<R: tokio::io::AsyncBufRead + Unpin>(
             line = lines.next_line() => {
                 let Ok(Some(line)) = line else { break Relayed::Interrupted };
                 let Ok(l) = serde_json::from_str::<TurnLine>(&line) else { break Relayed::Interrupted };
+                // Kept before the end is told, so the chat's next message already finds it.
+                match (&l, &mut receipt) {
+                    (TurnLine::Turn { ev }, Some(r)) => r.hear(ev),
+                    (TurnLine::End, Some(_)) if !tx.is_closed() => {
+                        if let Some(r) = receipt.take() {
+                            r.keep().await;
+                        }
+                    }
+                    _ => {}
+                }
                 let (data, end) = match l {
                     TurnLine::Turn { ev } => (json!({"t": "turn", "ev": ev}), false),
                     TurnLine::End => (json!({"t": "end"}), true),
@@ -1306,7 +1389,21 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
         caller,
         lineage,
     );
-    crate::egress::scope_context(ctx, turn_stream(&paths, &b.user_id, cli, turn)).await
+    let receipt = app
+        .config
+        .data_dir
+        .clone()
+        .zip(b.chat_id)
+        .map(|(data_dir, chat)| Receipt {
+            data_dir,
+            user: b.user_id.clone(),
+            chat,
+            cli,
+            question: turn.prompt.clone(),
+            answer: String::new(),
+            heard: Heard::Running,
+        });
+    crate::egress::scope_context(ctx, turn_stream(&paths, &b.user_id, cli, turn, receipt)).await
 }
 
 /// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.
@@ -1643,12 +1740,22 @@ mod tests {
         limits: TurnLimits,
         cap: usize,
     ) -> (Relayed, Vec<Value>) {
+        relayed_with(input, hold, limits, cap, None).await
+    }
+
+    async fn relayed_with(
+        input: &str,
+        hold: bool,
+        limits: TurnLimits,
+        cap: usize,
+        receipt: Option<Receipt>,
+    ) -> (Relayed, Vec<Value>) {
         let (mut runner, ours) = tokio::io::duplex(1 << 20);
         runner.write_all(input.as_bytes()).await.unwrap();
         let _keep = hold.then_some(runner);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(cap);
         let mut lines = tokio::io::BufReader::new(ours).lines();
-        let how = tokio::time::timeout(Duration::from_secs(5), relay(&mut lines, &tx, limits))
+        let how = tokio::time::timeout(Duration::from_secs(5), relay(&mut lines, &tx, limits, receipt))
             .await
             .expect("relay returns");
         drop(tx);
@@ -1683,6 +1790,87 @@ mod tests {
             assert_eq!(frames.len(), 2, "{frames:?}");
             assert_eq!(frames[1], json!({"t": "end", "error": "interrupted"}));
         }
+    }
+
+    const OWNER: &str = "11111111-2222-4333-8444-555555555555";
+
+    /// A receipt for "Q" in a chat the account has, and whose newest message it is.
+    fn listening(data: &std::path::Path) -> Receipt {
+        let user = data.join("users").join(OWNER);
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("free-chats.json"), r#"[{"id":"c1","title":"t"}]"#).unwrap();
+        std::fs::write(
+            user.join("history-c1.json"),
+            r#"{"history":[{"role":"user","content":"Q"}]}"#,
+        )
+        .unwrap();
+        Receipt {
+            data_dir: data.to_path_buf(),
+            user: OWNER.to_owned(),
+            chat: "c1".to_owned(),
+            cli: Cli::Claude,
+            question: "Q".to_owned(),
+            answer: String::new(),
+            heard: Heard::Running,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_whole_answer_without_a_tool_gets_a_receipt() {
+        let ev = |ev: Value| format!("{}\n", json!({"t": "turn", "ev": ev}));
+        let (a, b) = (
+            ev(json!({"type": "text", "text": " Hel"})),
+            ev(json!({"type": "text", "text": "lo\n"})),
+        );
+        let ok = ev(json!({"type": "result", "ok": true, "usage": {}}));
+        let end = "{\"t\":\"end\"}\n";
+        let limit = ev(json!({"type": "rate_limit", "status": "allowed"}));
+        let tool = ev(json!({"type": "tool_use", "id": "x", "name": "mcp__noevia__notes"}));
+        let error = ev(json!({"type": "error", "kind": "failed"}));
+        let odd = ev(json!({"type": "attachment", "text": "x"}));
+        let bad = ev(json!({"type": "result", "ok": false}));
+        for (label, input, kept) in [
+            ("whole", format!("{a}{limit}{b}{ok}{end}"), true),
+            ("a tool ran", format!("{a}{tool}{b}{ok}{end}"), false),
+            ("failed", format!("{a}{b}{error}{end}"), false),
+            ("failed at the end", format!("{a}{b}{ok}{error}{end}"), false),
+            ("not said to be well", format!("{a}{b}{bad}{end}"), false),
+            ("no result", format!("{a}{b}{end}"), false),
+            ("went on after its end", format!("{a}{ok}{b}{end}"), false),
+            ("something unknown", format!("{a}{odd}{b}{ok}{end}"), false),
+            ("cut off", format!("{a}{b}{ok}"), false),
+            ("nothing said", format!("{ok}{end}"), false),
+        ] {
+            let data = tempfile::tempdir().unwrap();
+            let r = listening(data.path());
+            let _ = relayed_with(&input, false, QUICK, 32, Some(r)).await;
+            let file = data
+                .path()
+                .join(format!("users/{OWNER}/sign-in-receipts-c1.json"));
+            assert_eq!(file.exists(), kept, "{label}");
+            let mut left = server_projects::sign_in_receipts::Receipts::of(data.path(), OWNER, "c1");
+            assert_eq!(left.take("Q", " Hello\n"), kept, "{label}: the exact answer");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_person_stopped_gets_no_receipt() {
+        let data = tempfile::tempdir().unwrap();
+        let r = listening(data.path());
+        let input = format!(
+            "{}\n{}\n{{\"t\":\"end\"}}\n",
+            json!({"t": "turn", "ev": {"type": "text", "text": "Hel"}}),
+            json!({"t": "turn", "ev": {"type": "result", "ok": true}})
+        );
+        let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(1);
+        drop(rx);
+        let mut lines = tokio::io::BufReader::new(input.as_bytes()).lines();
+        let how = relay(&mut lines, &tx, QUICK, Some(r)).await;
+        assert_eq!(how, Relayed::Gone);
+        assert!(!data
+            .path()
+            .join(format!("users/{OWNER}/sign-in-receipts-c1.json"))
+            .exists());
     }
 
     #[tokio::test]

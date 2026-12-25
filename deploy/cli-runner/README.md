@@ -145,6 +145,13 @@ each turn the runner removes everything in the account's Codex home except the s
 `installation_id`. Turns are shown only while `NOEVIA_FEATURE_CLI_TURNS` is on and the runner says it can run them, so
 an older runner pin keeps the row hidden.
 
+## Claude turns leave nothing behind
+
+`check-claude-pin.sh` runs the pinned claude through the sidecar's own turn code against a mock, with a made-up sign-in,
+and searches the account's home and the shared temporary directories for the question and the answer afterwards: after a
+turn that ended well, one with a very long question, one stopped half way and one that failed. Required for every bump of
+claude or of the Agent SDK.
+
 ## Network (slice 1b)
 
 `cli` is an internal network: no route out. The CLIs reach their providers only through **`cli-egress`**, the egress
