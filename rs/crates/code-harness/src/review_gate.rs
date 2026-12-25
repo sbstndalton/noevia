@@ -13,12 +13,18 @@
 //! carries `review: { reviewed, verdict, accepted, decision, headSha }`. A run cancelled before or
 //! during the review returns its result without one; a run that failed is never reviewed.
 //!
+//! Where the host keeps questions in the journal ([`Approvals::park`], the service does), the card
+//! waits there without a limit and without this run: the run ends, everything it held is given back,
+//! and the answer, tomorrow or after a restart, writes the task's end ([`answered`]).
+//!
 //! Pinned by `tests/fixtures/review-gate-node.v1.json`, recorded from core's own
 //! `createCodeHarness` and `createPlannerReview` by `tools/gen-review-gate-fixtures.cjs` (the
 //! sha256 of each source is in the fixture and in [`CODE_HARNESS_SHA256`] /
 //! [`CODE_REVIEW_SHA256`]).
 //!
 //! Named differences from Node:
+//! - A task that left no change ends by itself as completed, with `review.failed` `no_change` and
+//!   `review.decision` `none` in its result. Node puts a card with nothing on it in front of the person.
 //! - A request that asks for its code to be run ([`asks_to_run`]) is checked against the runs the
 //!   task reported (#3490): the reviewer is told them (`execution.runs`), and when no command ran
 //!   successfully, a verdict of `approve` becomes `request_changes` with a finding that says the
@@ -258,6 +264,59 @@ pub(crate) struct Gate<'a> {
     pub cancel: &'a Arc<Cancel>,
 }
 
+/// What the gate leaves the run with.
+pub(crate) enum Gated {
+    Done(JValue),
+    /// The card's row for the journal, where it waits without this run ([`answered`] ends it).
+    Waits(JValue),
+}
+
+/// code-workspace's word for a task that left no change.
+const NO_CHANGE: &str = "no_change";
+/// The `decision` of a task that had nothing to accept: nobody was asked.
+const NOTHING_ASKED: &str = "none";
+
+/// The `parked.kind` of a finished change that waits for a yes or a no.
+pub(crate) const PARKED_REVIEW: &str = "review";
+
+/// Only the person's own yes accepts.
+fn with_review(
+    result: JValue,
+    reviewed: JValue,
+    verdict: JValue,
+    head: JValue,
+    answer: &str,
+) -> JValue {
+    let mut out = match result {
+        JValue::Obj(items) => items,
+        _ => Vec::new(),
+    };
+    let accepted = answer == "approve" || answer == "approve_all";
+    wtf16::set(
+        &mut out,
+        "review",
+        JValue::obj([
+            ("reviewed", reviewed),
+            ("verdict", verdict),
+            ("accepted", JValue::Bool(accepted)),
+            ("decision", s(answer)),
+            ("headSha", head),
+        ]),
+    );
+    JValue::Obj(out)
+}
+
+/// The task's result once a parked card (its `parked` note) is answered.
+pub(crate) fn answered(note: &JValue, answer: &str) -> JValue {
+    with_review(
+        note.get("result").clone(),
+        note.get("reviewed").clone(),
+        note.get("verdict").clone(),
+        note.get("headSha").clone(),
+        answer,
+    )
+}
+
 /// `runSummary(result)`.
 fn run_summary(result: &JValue) -> String {
     let n = |k: &str| match result.get(k) {
@@ -289,7 +348,7 @@ impl Gate<'_> {
 
     /// `reviewGate(ctx, result)`: the result with its `review`, or as it was when the task was
     /// cancelled meanwhile.
-    pub(crate) fn run(&self, result: JValue) -> Result<JValue, Fail> {
+    pub(crate) fn run(&self, result: JValue) -> Result<Gated, Fail> {
         let shas = || {
             vec![
                 ("baseSha".to_string(), self.base_sha.clone()),
@@ -305,8 +364,9 @@ impl Gate<'_> {
                 (Some(c), None)
             }
             Err(e) => {
-                files_cut = e.code != Some("no_change");
-                let code = e.code.filter(|c| !c.is_empty()).unwrap_or("no_change");
+                files_cut = e.code != Some(NO_CHANGE);
+                // One that says nothing of itself is not taken for "no change": then he is asked.
+                let code = e.code.filter(|c| !c.is_empty()).unwrap_or("unreadable");
                 let reason = if e.message.is_empty() {
                     "The change could not be read."
                 } else {
@@ -319,6 +379,16 @@ impl Gate<'_> {
                 (None, Some(Err(fail)))
             }
         };
+        // Commits that take each other back leave nothing either.
+        if change.as_ref().is_some_and(|c| paths(c).is_empty()) && !files_cut {
+            outcome = Some(Err(RoleFail {
+                code: s(NO_CHANGE),
+                reason: s(
+                    "What the task changed was taken back again, so there is nothing to review.",
+                ),
+            }));
+        }
+        let nothing = matches!(&outcome, Some(Err(f)) if f.code.as_str() == Some(NO_CHANGE));
         let files = change.as_ref().map(paths);
         let asked = asks_to_run(self.prompt);
         let (commands, failed) = command_runs(&result);
@@ -408,7 +478,7 @@ impl Gate<'_> {
             }));
         }
         if self.cancel.is_cancelled() {
-            return Ok(result);
+            return Ok(Gated::Done(result));
         }
         let outcome = outcome.unwrap_or_else(|| {
             Err(RoleFail {
@@ -454,6 +524,17 @@ impl Gate<'_> {
                 )
             }
         };
+        if nothing {
+            // Nothing was changed (he declined it all, say): there is nothing to ask, so the task ends
+            // here and holds up nobody. The review on file says why.
+            return Ok(Gated::Done(with_review(
+                result,
+                JValue::Bool(false),
+                JValue::Null,
+                self.head_sha.clone(),
+                NOTHING_ASKED,
+            )));
+        }
         let recorded = self
             .jobs
             .get(self.task_id)
@@ -486,6 +567,23 @@ impl Gate<'_> {
             ("review", recorded),
             ("filesCut", JValue::Bool(files_cut)),
         ]);
+        let verdict = match &outcome {
+            Ok((v, _)) => s(v.verdict),
+            Err(_) => JValue::Null,
+        };
+        // The work is done and given back: nothing has to stay alive for the answer.
+        if let (Some(id), JValue::Obj(mut row)) = (self.approvals.park(), request.clone()) {
+            let note = JValue::obj([
+                ("id", s(&id)),
+                ("kind", s(PARKED_REVIEW)),
+                ("reviewed", JValue::Bool(reviewed)),
+                ("verdict", verdict),
+                ("headSha", self.head_sha.clone()),
+                ("result", result),
+            ]);
+            row.push(("parked".into(), note));
+            return Ok(Gated::Waits(JValue::Obj(row)));
+        }
         self.event("approval.requested", request.clone())?;
         let answer = self.approvals.ask(&request, &ended);
         self.event(
@@ -497,28 +595,13 @@ impl Gate<'_> {
             ("decision", s(&answer)),
             ("reviewed", JValue::Bool(reviewed)),
         ]);
-        // Only the person's own yes accepts.
-        let accepted = answer == "approve" || answer == "approve_all";
-        let verdict = match &outcome {
-            Ok((v, _)) => s(v.verdict),
-            Err(_) => JValue::Null,
-        };
-        let mut out = match result {
-            JValue::Obj(items) => items,
-            _ => Vec::new(),
-        };
-        wtf16::set(
-            &mut out,
-            "review",
-            JValue::obj([
-                ("reviewed", JValue::Bool(reviewed)),
-                ("verdict", verdict),
-                ("accepted", JValue::Bool(accepted)),
-                ("decision", s(&answer)),
-                ("headSha", self.head_sha.clone()),
-            ]),
-        );
-        Ok(JValue::Obj(out))
+        Ok(Gated::Done(with_review(
+            result,
+            JValue::Bool(reviewed),
+            verdict,
+            self.head_sha.clone(),
+            &answer,
+        )))
     }
 }
 

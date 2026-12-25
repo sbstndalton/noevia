@@ -836,6 +836,70 @@ function streamReply(res, text, opts = {}) {
   for (const [at, ev] of steps) setTimeout(() => send(ev), at);
   setTimeout(() => { if (!res.destroyed) streamReplyNow(res, text, { ...opts, headersSent: true }); }, hold);
 }
+// The engine's state in the chat's own stream (made up; the shape of the gate's status). "QA engine <case>": see the cases below.
+const engineState = { shortened: false };
+function streamEngineStates(res, which) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  const t0 = Date.now();
+  const st = (state, more = {}, agoS = 0) => ({ type: 'engine', v: 1, call: 1, at: t0 + agoS * 1000, since: t0, state, final: false, wait: null, read: null, write: null, slowedBy: null, end: null, ...more });
+  const read = (done, leftS, more = {}, agoS = 0) => st('reading', { read: { total: 180960, kept: 0, done, pct: Math.round(done / 1809.6), tokPerS: 512, leftS, anew: 'all', why: 'slept', ...more } }, agoS);
+  const end = (why, retry = true) => [st('failed', { final: true, end: { why, retry } }), { type: 'error', text: 'The model stopped.' }];
+  const words = [st('writing', { write: { tokens: 3, tokPerS: 40, thinking: false } }), { type: 'delta', text: 'Every two weeks, and only when the top feels dry.' }, st('done', { final: true, end: { why: 'finished', retry: false } }), { type: 'done', model: 'Synthetic-27B' }];
+  const cases = {
+    long: [st('waiting', { wait: { position: 1, behind: 'chat', leftS: 62 } }), 3600, st('loading', { wait: { position: null, behind: 'model', leftS: 31 } }), 1500, read(2000, 350), 1800, read(83000, 185, {}, 185), 1800, read(90500, 260, {}, 200), 700, st('writing', { write: { tokens: 40, tokPerS: 38, thinking: true } }), 1300, ...words],
+    room: [st('waiting', { wait: { position: 1, behind: 'room', leftS: null } }), 4000, ...words],
+    // The feed ends in the middle: from then on only `queue` names the place.
+    place: [{ type: 'queue', state: 'queued', position: 3, etaS: 62 }, st('waiting', { wait: { position: 3, behind: 'chat', leftS: 62 } }), 3600, { type: 'queue', state: 'queued', position: 2, etaS: 62 }, 1500, ...words],
+    hold: [st('waiting', { wait: { position: 1, behind: 'hold', leftS: null } }), 4000, ...words],
+    odd: [st('polishing_the_moon'), 4000, ...words],
+    slow: [st('writing', { slowedBy: { kind: 'reading' }, write: { tokens: 4, tokPerS: 9, thinking: true } }), 4000, ...words],
+    again: [st('between', { end: { why: 'made_room', retry: true } }), st('reading', { call: 2, read: { total: 9000, kept: 8000, done: 8100, pct: 10, tokPerS: 500, leftS: 20, anew: 'no', why: null } }), 4000, ...words],
+    quick: [read(9000, 1, { total: 9000, anew: 'no', kept: 8000, why: null }), 300, ...words],
+    restarted: [st('reading'), 200, ...end('engine_restarted')], error: end('engine_error'), full: end('queue_full'), held: end('held'), noretry: end('engine_error', false),
+    toolong: engineState.shortened ? words : end('too_long', false),
+    length: [{ type: 'delta', text: 'A very long answer.' }, st('done', { final: true, end: { why: 'length', retry: false } }), { type: 'done', model: 'Synthetic-27B' }],
+  };
+  (async () => {
+    send0({ type: 'meta', model: 'Synthetic-27B' });
+    for (const e of cases[which] ?? words) { if (res.destroyed) return; if (typeof e === 'number') await new Promise((r) => setTimeout(r, e)); else send0(e); }
+    res.end();
+  })();
+  function send0(e) { if (!res.destroyed) res.write(`data: ${JSON.stringify(e)}\n\n`); }
+}
+function streamSteps(res, which) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  const events = [{ type: 'meta', model: 'Synthetic-27B' }];
+  let calls = 0;
+  const wait = (ms) => events.push(ms);
+  const think = (text) => events.push({ type: 'reasoning', text });
+  const tool = (name, args, ms, result = 'Synthetic result.') => { const index = calls++; events.push({ type: 'tool', index, name, args: JSON.stringify(args) }, ms, { type: 'tool_result', index, name, text: result }); };
+  if (which === 'diary') {
+    tool('project_search', { query: 'harbour October' }, 900);
+    tool('diary_read_month', { month: '2026-10' }, 1200, 'Found 3 at the harbour.');
+    think('The harbour was in October. '); wait(300);
+    events.push({ type: 'delta', text: 'That was on the ninth.' });
+  } else if (which === 'many') {
+    for (let i = 1; i <= 21; i += 1) tool(i % 2 ? 'tavily_search' : 'project_read_file', i % 2 ? { query: `sauna, opening hours ${i}` } : { path: `Trips/prices-${i}.md` }, 60);
+    tool('project_create_file', { path: 'Trips/a second list.md' }, 1500);
+    events.push({ type: 'delta', text: 'Both days are planned.' });
+  } else {
+    think('Okay, the user wants a weekend plan. '); wait(900); think('Two days at the lake, and no car. '); wait(1100);
+    tool('tavily_search', { query: 'trains to the lake' }, 1100);
+    tool('project_read_file', { path: 'Trips/2026/timetable, winter hours.md' }, 1100);
+    tool('execute_command', { command: 'python3 /srv/app/private/route.py' }, 1300);
+    think('\n\nIs there still time for the sauna before the train back on Sunday afternoon? '); wait(900);
+    tool('project_create_file', { path: 'Trips/a list for both days.md' }, 900);
+    events.push({ type: 'delta', text: 'Take the 8:12 on Saturday, it goes straight there. Once around the lake before lunch, sauna at three. Sunday is for sleeping in, back at 4:40.' });
+  }
+  events.push({ type: 'usage', promptTokens: 10, completionTokens: 20, totalTokens: 30, tokensPerSecond: 40 }, { type: 'done', model: 'Synthetic-27B' });
+  (async () => {
+    for (const e of events) {
+      if (res.destroyed) return;
+      if (typeof e === 'number') await new Promise((r) => setTimeout(r, e)); else res.write(`data: ${JSON.stringify(e)}\n\n`);
+    }
+    res.end();
+  })();
+}
 function streamReplyNow(res, text, opts = {}) {
   const kept = opts.detach?.kept === true;
   if (!opts.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(kept ? { 'x-noevia-detached': '1' } : {}) });
@@ -873,8 +937,8 @@ function streamReplyNow(res, text, opts = {}) {
     if (pub) {
       send({ type: 'tool', index: 1, name: 'wikipedia_search', args: '{"q":"Node.js"}' });
       send({ type: 'tool_result', index: 1, name: 'wikipedia_search', public: true, text: 'Node.js is a JavaScript runtime (https://en.wikipedia.org/wiki/Node.js). Release notes: https://nodejs.org/en/blog/release/v26.0.0-with-a-long-path-segment-that-must-wrap-on-a-phone.' });
-      send({ type: 'tool', index: 2, name: 'diary_read_month', args: '{"month":"2026-11"}' });
-      send({ type: 'tool_result', index: 2, name: 'diary_read_month', text: 'QA entries: http://nas.local/diary/2026-11' });
+      send({ type: 'tool', index: 2, name: 'nc_notes_get_note', args: '{"id":"2026-11"}' });
+      send({ type: 'tool_result', index: 2, name: 'nc_notes_get_note', text: 'QA entries: http://nas.example.test/notes/2026-11' });
     }
   }
   if (opts.web343) {
@@ -1217,7 +1281,7 @@ const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((
 // QA_NOVIE_SCREEN=live|4001|4002|4004 serves her computer's screen as the front does (novie-screen-stub.cjs); POST /api/qa-novie-screen {mode, hand} changes it. QA_NOVIE_HAND=0: watching only.
 const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 // QA_NOVIE_TAB=1 makes the Agents tab a chat with a made-up Novie (novie-tab-stub.cjs); POST /api/qa-novie-tab {set:{...}} changes her, and its answer holds the made-up passkey.
-const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]));
+const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]), process.env.QA_NOVIE_HEAR === '1');
 const qaWorkflows = {
   mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
   nextExec: 100,
@@ -1354,9 +1418,10 @@ http.createServer(async (req, res) => {
     let file = path.join(DIST, p === '/' || p === '/index.html' ? 'ui-v2.html' : p);
     if (!path.extname(p) && (!fs.existsSync(file) || fs.statSync(file).isDirectory())) file = path.join(DIST, 'ui-v2.html');
     if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', ...(file.endsWith('.html') ? novieTab.page() : {}) });
     return fs.createReadStream(file).pipe(res);
   }
+  if (novieTab.hear(req, res, p)) return undefined;
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
   // "Describe a change": the words in the request pick the answer (busy, model, nothing, broken, unreadable, slow, paper for a light look; anything else is a deep-sea look).
@@ -1759,7 +1824,7 @@ http.createServer(async (req, res) => {
     const choiceNote = PER_CHAT_MODEL && (b.routing !== undefined || b.model !== undefined) ? ` [routing=${b.routing ?? '-'} model=${b.model ?? '-'}${b.role !== undefined ? ` role=${b.role}` : ''}]` : '';
     const choiceModel = PER_CHAT_MODEL && b.routing === 'manual' && typeof b.model === 'string' ? b.model : undefined;
     // C15 Compact: the chat's memory reads lower afterwards.
-    if (b.compactOnly) { state.ctxUsed = 3000; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
+    if (b.compactOnly) { state.ctxUsed = 3000; engineState.shortened = true; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
     // C27 Task: start a synthetic code task that waits for permission.
     if (b.mode === 'cowork') { // the server's code-task mode value (rename pending server-side)
       const pr = state.projects.find((x) => x.id === b.projectId);
@@ -1809,6 +1874,9 @@ http.createServer(async (req, res) => {
     }
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
+    // A53: "QA steps" streams made-up steps with times between them, "QA steps diary" one with the Diary, "QA steps many" twenty-two quick ones.
+    if (msg.startsWith('QA engine')) return streamEngineStates(res, msg.slice('QA engine'.length).trim());
+    if (msg.startsWith('QA steps')) return streamSteps(res, msg.slice('QA steps'.length).trim());
     if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webMode === 'off' ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webMode === 'off' ? 'off' : 'on' });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
@@ -2468,7 +2536,7 @@ http.createServer(async (req, res) => {
       if (b.default) state.reasoningDefault = b.default;
       if (b.maxEffort) state.reasoningMax = b.maxEffort;
     }
-    return json({ default: state.reasoningDefault, maxEffort: state.reasoningMax, effort: state.reasoningDefault, mode: 'real', admin: USER.role === 'admin' });
+    return json({ default: state.reasoningDefault, maxEffort: state.reasoningMax, effort: state.reasoningDefault, mode: state.reasoningDefault === 'default' ? 'off' : 'real', admin: USER.role === 'admin' }); // "off" at Auto, as the server says it (server-reasoning-settings, mode_for)
   }
   if (p === '/api/routing-default') { if (req.method === 'PUT') state.routingDefault = b.routing; return json({ routing: state.routingDefault, updated: 0 }); }
   if (p === '/api/sampling-settings') { if (req.method === 'PUT') state.sampling = b.enabled; return json({ enabled: state.sampling, admin: true }); }

@@ -80,6 +80,10 @@ export interface Message {
   /** How long the model thought before its answer began, measured on this client. */
   reasoningMs?: number;
   toolCalls?: ToolCallView[];
+  /** What this reply did, in order and with times, as its stream showed it (the live line). This session only, never saved. */
+  steps?: StepMark[];
+  /** What the engine does for this reply, or how it ended, from the stream's `engine` events. This session only, never saved. */
+  engine?: EngineView;
   error?: boolean;
   /** #1547: the failure sentence for a reply that failed. Set beside `content`, which then holds only the
    *  text that had streamed in before the failure (shown as incomplete); absent on older error replies,
@@ -149,6 +153,8 @@ export interface ReplyVariant {
   /** The answer's note (see Message.warning). */
   warning?: string;
   senderLabel?: string;
+  /** The sign-in that wrote this answer (Message.answeredBy, kind 'account'). Untrusted: read back with parseAnsweredBy. */
+  answeredBy?: unknown;
   routingDecision?: RoutingDecision;
   routeFallbacks?: RouteFallback[];
   sources?: SourceRef[];
@@ -196,6 +202,46 @@ export interface MessageStats {
   elapsedMs?: number;
   /** Seconds until the first word (noevia#4498). Only on a saved reply: a live one has it in `replyExtras`. */
   firstTokenSeconds?: number;
+}
+
+/** What the engine does for one answer, as its status said it, field by field (read in v2/lib/engine-line.ts). Null: it did not say. */
+export interface EngineStatus {
+  state: string;
+  /** Which of the answer's model calls this is. */
+  call: number | null;
+  at: number | null;
+  since: number | null;
+  wait: { position: number | null; behind: string | null; leftS: number | null } | null;
+  read: { total: number | null; kept: number | null; done: number | null; pct: number | null; tokPerS: number | null; leftS: number | null; anew: string | null; why: string | null } | null;
+  write: { tokens: number | null; tokPerS: number | null; thinking: boolean | null } | null;
+  slowed: boolean;
+  end: { why: string | null; retry: boolean | null } | null;
+}
+
+/** The state as the page keeps it with the reply: what has to be remembered from one event to the next. This session only, never saved. */
+export interface EngineView {
+  status: EngineStatus;
+  /** About how long, in seconds; within one state it never grows. */
+  leftS: number | null;
+  /** In steps of 5; within one reading it never falls. */
+  pct: number | null;
+  /** The server goes on with this answer when the page is closed. */
+  keeps: boolean;
+  /** The answer had begun to write and is being started again. */
+  again: boolean;
+}
+
+/** One step as the stream showed it: when, and which part of the reply it is. This session only, never saved. */
+export interface StepMark {
+  id: string;
+  type: 'thinking' | 'tool' | 'looking' | 'shortening';
+  since: number;
+  until?: number;
+  /** 'thinking': which part of the reply's thinking. */
+  from?: number;
+  to?: number;
+  /** 'tool': which of the reply's calls. */
+  call?: number;
 }
 
 export interface ToolCallView {

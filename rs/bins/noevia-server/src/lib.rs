@@ -103,6 +103,7 @@ pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
 pub mod engine_devices_routes;
+pub mod engine_line;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -128,6 +129,7 @@ pub mod kiwix_tools;
 pub mod legacy_proxy;
 #[cfg(feature = "rust-storage-reads")]
 pub mod legacy_webdav;
+pub mod live_state;
 pub mod load_model;
 pub mod load_wait;
 pub mod local_search;
@@ -953,8 +955,8 @@ pub struct App {
     pub rhythm_tick_task: std::sync::Mutex<Option<agents_tick::TickSchedulerHandle>>,
     pub engine_live: engine_devices_routes::Live,
     pub brain_mode: brain_mode_routes::Live,
-    /// GET /api/export/conversations runs one export at a time (#1315; export_routes.rs).
-    pub export: Arc<tokio::sync::Semaphore>,
+    /// GET /api/export/conversations: who has an export running or on its way (#1315; export_routes.rs).
+    pub export: export_routes::Exports,
     pub routing_files:
         Option<Result<server_routing_mode::storage::Root, server_routing_mode::storage::Fault>>,
     /// The Docling/OCR client of the extraction pipeline (sbstndalton/noevia#2191 round 5); `None`
@@ -1125,6 +1127,9 @@ impl App {
             config.maint.gate.as_ref().map(|g| g.base().to_owned()),
             allowed_local_hosts,
         );
+        if let (Some(_), Some(dir)) = (&config.hermes_diary_bridge, &config.data_dir) {
+            hermes_diary_bridge::start_records(&hermes_diary_bridge, dir);
+        }
         let app = Arc::new(App {
             approvals,
             turn_fences,
@@ -1197,7 +1202,7 @@ impl App {
             sampling_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_default: Arc::new(tokio::sync::Semaphore::new(4)),
-            export: Arc::new(tokio::sync::Semaphore::new(1)),
+            export: export_routes::Exports::new(server_export::disk::space()),
             brain_harness: Arc::new(brain_harness::BrainHarnessState::new(
                 config.brain_handover_v1,
             )),
@@ -2469,12 +2474,16 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         Some(routes::Native::Static) if static_files::canonical(&path) => {
             let statics = app.statics.clone();
             let (method, headers) = (req.method().clone(), req.headers().clone());
+            let creds = novie_tab::creds(&method, &headers);
             // File reads and first-time compression are blocking work.
-            tokio::task::spawn_blocking(move || statics.serve(&method, &headers, &path))
-                .await
-                .unwrap_or_else(|_| {
-                    reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
-                })
+            let mut res =
+                tokio::task::spawn_blocking(move || statics.serve(&method, &headers, &path))
+                    .await
+                    .unwrap_or_else(|_| {
+                        reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
+                    });
+            novie_tab::page_may_hear(&app, &creds, &mut res).await;
+            res
         }
         // The refusal table (residual_fallback.rs TABLE): a method a route row leaves out, which Node
         // answered with its 404 or 405 after its gate, is answered here, after the same gate. Last,
@@ -2504,6 +2513,15 @@ pub fn router(app: Arc<App>) -> Router {
 
 mod machine_json;
 pub mod restore_reconcile;
+
+/// What a start does to the stored tasks, in this order, before the first request is served. main.rs
+/// calls it, and so does every test that restarts a server: one that left it out would prove nothing.
+pub async fn before_serving(app: &std::sync::Arc<App>) {
+    // Complete the source-text sweep before the project store or public requests can run.
+    source_startup::run(app).await;
+    // Reconcile stale/restored agent runs and task journals before serving.
+    restore_reconcile::run(app).await;
+}
 pub mod source_startup;
 
 pub mod dav;
