@@ -1130,10 +1130,14 @@ fn handed_off(engine: SocketAddr, turn: &serde_json::Value) -> String {
     let mut rest = frame.as_object().unwrap().clone();
     rest.remove("type");
     let rest = serde_json::to_string(&rest).unwrap();
-    format!("{{\"type\":\"meta\",\"model\":\"good\"}}\n{{\"type\":\"prepared\",{}\n", &rest[1..])
+    format!(
+        "{{\"type\":\"meta\",\"model\":\"good\"}}\n{{\"type\":\"prepared\",{}\n",
+        &rest[1..]
+    )
 }
 
-/// noevia#4719: a turn that goes through core gets the card, whatever the reason it did; the Diary does not.
+/// noevia#4719: a turn that goes through core gets the card, whatever the reason it did. The Diary, a compaction and
+/// other providers do not: `offer_card_to_handed_off`'s own test.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deferred_turn_gets_the_card_whatever_the_reason() {
     let document = serde_json::json!({"id": "f1", "name": "qa.pdf", "content": "QA text", "document": {"state": "ready"}});
@@ -1143,18 +1147,43 @@ async fn a_deferred_turn_gets_the_card_whatever_the_reason() {
         {"id": "p-queued", "name": "B", "files": [queued], "chats": []}]});
     // (the reason in the decision log, what the client sends, whether the switch is on, whether the card is offered)
     let cases = [
-        ("files-document", serde_json::json!({"projectId": "p-document"}), true, true),
-        ("files-waiting", serde_json::json!({"projectId": "p-queued"}), true, true),
-        ("skills", serde_json::json!({"skillId": "qa-skill"}), true, true),
+        (
+            "files-document",
+            serde_json::json!({"projectId": "p-document"}),
+            true,
+            true,
+        ),
+        (
+            "files-waiting",
+            serde_json::json!({"projectId": "p-queued"}),
+            true,
+            true,
+        ),
+        (
+            "skills",
+            serde_json::json!({"skillId": "qa-skill"}),
+            true,
+            true,
+        ),
         ("space", serde_json::json!({"spaceId": 7}), true, true),
-        ("files-document", serde_json::json!({"projectId": "p-document"}), false, false),
-        ("diary", serde_json::json!({"spaceId": "diary"}), true, false),
+        (
+            "files-document",
+            serde_json::json!({"projectId": "p-document"}),
+            false,
+            false,
+        ),
     ];
     for (reason, extra, on, card) in cases {
         let mut switches = CARD_SWITCHES.to_vec();
-        switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some(if on { "true" } else { "false" })));
+        switches.push((
+            "NOEVIA_FEATURE_GENERATIVE_UI",
+            Some(if on { "true" } else { "false" }),
+        ));
         switches.push(("NOEVIA_FRONT_ONLY", None));
-        switches.push(("NOEVIA_PROJECT_STORE_TOKEN", Some("synthetic-store-token-0123456789abcdef")));
+        switches.push((
+            "NOEVIA_PROJECT_STORE_TOKEN",
+            Some("synthetic-store-token-0123456789abcdef"),
+        ));
         let f = spawn_front(true, &switches).await;
         std::fs::create_dir_all(&f.user_dir).unwrap();
         std::fs::write(f.user_dir.join("projects.json"), projects.to_string()).unwrap();
@@ -1166,8 +1195,19 @@ async fn a_deferred_turn_gets_the_card_whatever_the_reason() {
         let (status, text) = post(&f, "/api/chat", &body).await;
         assert_eq!(status, 200, "{reason}: {text}");
         let log = std::fs::read_to_string(f.data.join("system-one-decisions.jsonl")).unwrap();
-        assert!(log.contains(&format!("\"reason\":\"{reason}\"")), "{reason}: {log}");
-        assert!(f.node.hits.lock().unwrap().iter().any(|h| h == "POST /internal/chat/turn"), "{reason}");
+        assert!(
+            log.contains(&format!("\"reason\":\"{reason}\"")),
+            "{reason}: {log}"
+        );
+        assert!(
+            f.node
+                .hits
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|h| h == "POST /internal/chat/turn"),
+            "{reason}"
+        );
         assert_eq!(last_request(&f).1, card, "{reason}, switch {on}: offered");
         let shown = events(&text).iter().filter(|e| e["type"] == "ui").count();
         assert_eq!(shown, usize::from(card), "{reason}, switch {on}: {text}");

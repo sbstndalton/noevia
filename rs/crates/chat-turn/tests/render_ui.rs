@@ -614,6 +614,9 @@ fn the_card_is_still_there_once_more_tools_were_asked_for() {
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
     assert!(matches!(ended, Ended::Done));
     let widened = js::stringify(host.requests()[1].get("tools"));
-    assert!(widened.contains("qa_extra") && widened.contains("render_ui"), "{widened}");
+    assert!(
+        widened.contains("qa_extra") && widened.contains("render_ui"),
+        "{widened}"
+    );
     assert_eq!(of(&host.events(), "ui").len(), 1);
 }

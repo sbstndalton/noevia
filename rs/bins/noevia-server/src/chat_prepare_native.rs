@@ -4323,8 +4323,8 @@ pub(crate) fn offer_card_to_handed_off(p: &mut chat_turn::prepared::Prepared, on
             .as_deref()
             .is_some_and(crate::chat_graph::is_diary_space)
         || p.project_id.as_deref() == Some(retrieval::DIARY_EXTRAS_PROJECT);
-    let own_row = p.egress.is_none()
-        && p.provider.id == crate::provider_test_routes::default_provider_id();
+    let own_row =
+        p.egress.is_none() && p.provider.id == crate::provider_test_routes::default_provider_id();
     let cards = on && own_row && !diary && !p.compact_only && template_allows_tools(&p.model);
     offer_card(&mut p.tools, cards);
     p.genui = cards;
@@ -5189,9 +5189,15 @@ mod tests {
             ("diary project", true, |p| {
                 p.project_id = Some(retrieval::DIARY_EXTRAS_PROJECT.into());
             }),
-            ("diary journal", true, |p| p.diary_journal = Some("j".into())),
-            ("another provider", true, |p| p.provider.id = "qa-cloud".into()),
-            ("no tools in the template", true, |p| p.model = String::new()),
+            ("diary journal", true, |p| {
+                p.diary_journal = Some("j".into())
+            }),
+            ("another provider", true, |p| {
+                p.provider.id = "qa-cloud".into()
+            }),
+            ("no tools in the template", true, |p| {
+                p.model = String::new()
+            }),
         ];
         for (why, on, change) in cases {
             let mut p = base(&format!("[{read},{fake}]"));
@@ -5200,7 +5206,11 @@ mod tests {
                 p.model = model.clone();
             }
             super::offer_card_to_handed_off(&mut p, on);
-            assert_eq!((names(&p), p.genui), (vec!["qa_read".to_owned()], false), "{why}");
+            assert_eq!(
+                (names(&p), p.genui),
+                (vec!["qa_read".to_owned()], false),
+                "{why}"
+            );
         }
         for (tools, want) in [
             ("[]".to_owned(), vec!["render_ui"]),
