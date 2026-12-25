@@ -13,6 +13,7 @@ import { checkStaleShell } from '../shared/stale-shell-guard';
 import { startLogo } from './lib/logo-style';
 import { startGlass } from './shell/glass';
 import { startLanguage } from './i18n';
+import { fetchAppAhead, fetchForAccount } from './data/first-load';
 
 // The sign-in page is all that is fetched up front. The signed-in app, the first-run and passkey steps and the /device page are each their own chunk,
 // fetched only when that screen is the one shown.
@@ -41,13 +42,15 @@ startLanguage();
 // /device is where a signed-in person approves a native app's sign-in (A6). It replaces the app, still behind the sign-in. The code is read once, here.
 const devicePage = entry.kind === 'device';
 const deviceCode = entry.kind === 'device' ? takeDeviceCodeOffAddress(window, entry.code) : '';
+// After the first picture, so that it does not wait for the app's code.
+if (!devicePage) requestAnimationFrame(() => window.setTimeout(fetchAppAhead));
 
 // Noevia UI v2: a separate entry (ui-v2.html) served beside the legacy client. Phase 2 signs in
 // with the same session as the legacy UI and reads and writes the same chats (see data/).
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-    <SessionGate signIn={(p) => <SignIn {...p} />} guided={(p) => (p.mode === 'passkey' && p.user
+    <SessionGate onSignedIn={devicePage ? undefined : fetchForAccount} signIn={(p) => <SignIn {...p} />} guided={(p) => (p.mode === 'passkey' && p.user
       ? <Later><PasskeyOffer user={p.user} onFinished={p.onFinished} /></Later>
       : p.mode !== 'passkey' && <Later><SetupWizard key={p.user?.id ?? 'first-run'} {...p} mode={p.mode} initialUser={p.user} /></Later>)}>
       <Later>{devicePage ? <DeviceApprovalPage initialCode={deviceCode} /> : <SignedInApp />}</Later>
