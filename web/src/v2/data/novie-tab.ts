@@ -67,7 +67,7 @@ const AGAIN = 20;
 
 /** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
 export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
-  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now' | 'full' | 'not_read';
+  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now' | 'full' | 'not_read' | 'no_older';
 export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
 /** Why an answer of hers failed. `kept`: she has the message and answers later, so it is never to be sent again; the page makes `back` of it once she is there
  *  again, and `silent` when nothing has come for an hour. `away`: she may have it and still answer; `gone` is what becomes of that when nothing has come. */
@@ -96,6 +96,8 @@ export interface NovieState {
   lines: Line[];
   older: string | null;
   loadingOlder: boolean;
+  /** He has gone back as far as this chat goes. */
+  begins: boolean;
   live: Live | null;
   /** She can be told something in the middle of an answer. Not with an older door, and then there is no button for it. */
   steers: boolean;
@@ -178,7 +180,7 @@ interface Hint { id: string; text: string; line: Said; since: number; run: strin
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, begins: false, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', notes: [], tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -357,7 +359,7 @@ export class NovieTab {
       const before = this.state.lines;
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
-      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(folded(this.known), !!older, mood !== 'away'))), older } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(folded(this.known), !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
@@ -545,7 +547,7 @@ export class NovieTab {
     this.hush();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
-    this.set({ at: 'locked', note: null, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null }) });
+    this.set({ at: 'locked', note: null, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
   }
 
   async loadOlder(): Promise<void> {
@@ -559,11 +561,13 @@ export class NovieTab {
       if (!same()) return;
       this.known = [...more, ...this.known];
       this.deep = true;
-      this.set({ lines: folded([...more, ...this.state.lines]), older: next });
+      this.set({ lines: folded([...more, ...this.state.lines]), older: next, begins: next === null });
     };
     try {
       const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`).catch((e) => { if (codeOf(e).code === 'not_found') return null; throw e; });
       const found = page ? { more: page.messages.map(said), older: page.older } : first ? await this.before(first) : null;
+      // Her door gives a way back only when something is there. Nothing came all the same: that is no beginning, and the way stays.
+      if (page && !page.messages.length) throw new Refused('no_older');
       if (found) put(found.more, found.older);
       // It isn't in the history any more, or too far back: the newest ones, with a way that works. While an answer is being read, that is after it.
       else if (same()) { this.known = []; this.deep = false; this.gap = true; await this.refresh(true); }
