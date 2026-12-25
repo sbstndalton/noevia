@@ -1874,7 +1874,12 @@ mod tests {
     /// Seen live: Gemini's program wrote its own failure as the answer.
     #[tokio::test]
     async fn a_failure_gemini_reports_gets_no_receipt_even_when_the_turn_says_it_ended_well() {
-        let text = |t: &str| format!("{}\n", json!({"t": "turn", "ev": {"type": "text", "text": t}}));
+        let text = |t: &str| {
+            format!(
+                "{}\n",
+                json!({"t": "turn", "ev": {"type": "text", "text": t}})
+            )
+        };
         let ok = format!(
             "{}\n",
             json!({"t": "turn", "ev": {"type": "result", "ok": true}})
@@ -1886,16 +1891,37 @@ mod tests {
         let end = "{\"t\":\"end\"}\n";
         let warning = "\u{26a0} failed to construct executor: made up";
         for (label, answer, input, kept) in [
-            ("told as failed", warning, format!("{}{error}{end}", text(warning)), false),
-            ("told as failed, no text", "", format!("{error}{end}"), false),
-            ("told as well", warning, format!("{}{ok}{end}", text(warning)), false),
-            ("a real answer", "Mind the \u{26a0} sign.", format!("{}{ok}{end}", text("Mind the \u{26a0} sign.")), true),
+            (
+                "told as failed",
+                warning,
+                format!("{}{error}{end}", text(warning)),
+                false,
+            ),
+            (
+                "told as failed, no text",
+                "",
+                format!("{error}{end}"),
+                false,
+            ),
+            (
+                "told as well",
+                warning,
+                format!("{}{ok}{end}", text(warning)),
+                false,
+            ),
+            (
+                "a real answer",
+                "Mind the \u{26a0} sign.",
+                format!("{}{ok}{end}", text("Mind the \u{26a0} sign.")),
+                true,
+            ),
         ] {
             let data = tempfile::tempdir().unwrap();
             let mut r = listening(data.path());
             r.cli = Cli::Agy;
             let _ = relayed_with(&input, false, QUICK, 32, Some(r)).await;
-            let mut left = server_projects::sign_in_receipts::Receipts::of(data.path(), OWNER, "c1");
+            let mut left =
+                server_projects::sign_in_receipts::Receipts::of(data.path(), OWNER, "c1");
             assert_eq!(left.take("Q", answer), kept, "{label}");
         }
     }
