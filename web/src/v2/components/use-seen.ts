@@ -70,8 +70,8 @@ const roomGiven = new Set<HTMLElement>();
  *  Where there is no place for the mark at all, nothing is moved for it: he can still decline, and allow once the keyboard is gone. */
 function bring(marks: Marks, last: boolean): void {
   const mark = last ? marks.end : marks.start!;
+  const box = scrollerOf(mark), stood = box?.scrollTop ?? 0;
   mark.scrollIntoView({ block: 'center' });
-  const box = scrollerOf(mark);
   const to = (y: number): boolean => {
     if (!box) return false;
     const was = mark.getBoundingClientRect();
@@ -91,7 +91,8 @@ function bring(marks: Marks, last: boolean): void {
   roomGiven.add(box);
   if (tried()) return;
   takeRoomBack();
-  mark.scrollIntoView({ block: 'center' });
+  // With the beginning in the middle, a row that stays at the bottom would go out of sight, and "Decline" with it.
+  if (last) mark.scrollIntoView({ block: 'center' }); else box.scrollTop = stood;
 }
 /** "It goes on below". */
 export function showEnd(end: HTMLElement | null, start: HTMLElement | null = null): void { if (end) bring({ start, end }, true); }
