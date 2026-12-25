@@ -68,7 +68,7 @@ function createSteps() {
 /** Follows one reply's stream events and builds the transcript entry the client would have saved. */
 function createTurnRecord({ now = Date.now } = {}) {
   const startedAt = now();
-  let content = '', reasoning = '', narration = '', model, routingDecision, routeTarget, sources, stats, paused, failed = false, repetitionFailure = null;
+  let content = '', reasoning = '', narration = '', model, account, routingDecision, routeTarget, sources, stats, paused, failed = false, repetitionFailure = null;
   // #2544: the tool steps by the event's array index. Kept in a Map, not an Array: an index a provider sends as
   // 4294967294 made the array sparse with a length of about 4.3 billion, and every listing walked its holes and
   // stalled the process. Same rules as the array it replaces: an index up to 2^32-2 is an element (counted in the
@@ -77,7 +77,11 @@ function createTurnRecord({ now = Date.now } = {}) {
   function observe(ev) {
     if (!ev || typeof ev !== 'object') return;
     switch (ev.type) {
+      case 'answered_by':
+        if (ev.answeredBy?.kind === 'account') account = ev.answeredBy;
+        break;
       case 'meta':
+        if (ev.answeredBy?.kind === 'account') account = ev.answeredBy;
         if (ev.route) { model = str(ev.model) ? `Auto (${ev.route}) · ${ev.model}` : `Assistant · Auto (${ev.route})`; routingDecision = ev.routingDecision; }
         else if (str(ev.model)) model = ev.model;
         // #778: where the reply went and why (codes only). #1421 follow-up: a check that could not
@@ -170,6 +174,7 @@ function createTurnRecord({ now = Date.now } = {}) {
           role: 'assistant',
           content: trimmed.trim() ? trimmed : '',
           ...(model ? { model } : {}),
+          ...(account ? { answeredBy: account } : {}),
           ...(routingDecision && trimmed.trim() ? { routingDecision } : {}),
           ...(routeTarget ? { routeTarget } : {}),
           ...(reasoning && trimmed.trim() ? { reasoning } : {}),
@@ -197,6 +202,7 @@ function createTurnRecord({ now = Date.now } = {}) {
       role: 'assistant',
       content: stopped ? '' : text,
       model: stopped ? STOPPED_SENDER : model,
+      ...(account ? { answeredBy: account } : {}),
       ...(routingDecision && !stopped ? { routingDecision } : {}),
       ...(routeTarget ? { routeTarget } : {}),
       ...(reasoning && !stopped ? { reasoning } : {}),
@@ -216,7 +222,7 @@ function createTurnRecord({ now = Date.now } = {}) {
     const base = assistantEntry();
     if (!base) return null;
     const stopped = base.model === STOPPED_SENDER && !base.content;
-    const entry = stopped ? { role: 'assistant', content: '', model: base.model, ...(base.toolCalls ? { toolCalls: base.toolCalls } : {}) } : { ...base };
+    const entry = stopped ? { role: 'assistant', content: '', model: base.model, ...(account ? { answeredBy: account } : {}), ...(base.toolCalls ? { toolCalls: base.toolCalls } : {}) } : { ...base };
     if (stopped && reasoning.trim()) entry.reasoning = reasoning;
     if (!entry.content && !entry.reasoning && !(Array.isArray(entry.toolCalls) && entry.toolCalls.length) && !entry.paused) return null;
     return { ...entry, interrupted: true };
