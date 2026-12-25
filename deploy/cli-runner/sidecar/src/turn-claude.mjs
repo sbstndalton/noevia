@@ -103,9 +103,10 @@ export function buildOptions({ cwd, home, tmp, proxy, noProxy, allowedTools, exe
 
 // The plan's limit is said only where the program says so: these words, or its own report of the limit (classify).
 const USAGE = /usage limit|\b(hit|reached) your\b.{0,30}\blimit|\blimit reached|\bout of (extra usage|usage credits)/i;
-const RATE = /rate.?limit(ed)?/gi;
+// Taken out before USAGE looks: a rate limit, and Claude Code's own "(not your usage limit)" on a 429 of a busy server.
+const NOT_THE_PLAN = /rate.?limit(ed)?|not your usage limit/gi;
 // Turned down for now; the limit may be the reason or not. An overloaded provider and a refused request are neither: "failed".
-const TURNED_DOWN = /rate.?limit|too many requests|\b429\b|quota/i;
+const TURNED_DOWN = /rate.?limit|limiting requests|too many requests|\b429\b|quota/i;
 const AUTH = /not (logged|signed) in|\blogin\b|\b401\b|unauthori[sz]ed|invalid.*(credential|token)|authentication/i;
 
 /** A fixed sentence for an error; the CLI's own text is looked at, never passed on. */
@@ -113,7 +114,7 @@ export function classify(text, limit) {
   const t = String(text ?? "");
   // Claude Code reports "rejected" for every 429. It is the plan's limit only when it also names the window or when that ends.
   const rejected = limit?.status === "rejected";
-  if (USAGE.test(t.replace(RATE, "")) || (rejected && (limit.resetsAt || limit.rateLimitType))) {
+  if (USAGE.test(t.replace(NOT_THE_PLAN, "")) || (rejected && (limit.resetsAt || limit.rateLimitType))) {
     return {
       kind: "usage_limit",
       message: "The subscription's usage limit is reached. Pick another provider until it resets.",
