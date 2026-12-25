@@ -13,7 +13,18 @@ const PARA = 'The path follows the river for a while and then turns **uphill** p
 const HISTORY = Array.from({ length: 300 }, (_, i) => (i % 2 ? { role: 'assistant', model: 'Synthetic-27B', content: `Answer ${i}.\n\n${PARA}` } : { role: 'user', content: `Question ${i}: how long is the walk?` }));
 const WORDS = PARA.repeat(3).split(/(?<= )/);
 
-/** What the server does: files brotli 8, hashed ones kept for good; the rest goes to the stub. */
+// HEADERS says how files are kept: `live` (default) is what the public site sent on Dec 25, 2026: gzip; scripts, styles, fonts and pictures kept 4 hours, the manifest checked
+// each time, the page and version.json never kept. `late` is the same after those 4 hours: each kept file is asked about again and answered 304. `kept` is what a year-long
+// `immutable` on the hashed files under /v2-assets/ would give (not /v2-assets/logo/), everything else as `live`.
+const HEADERS = process.env.HEADERS || 'live';
+if (!['live', 'late', 'kept'].includes(HEADERS)) throw new Error(`HEADERS=${HEADERS}?`);
+const keepFor = (p, ext) => {
+  if (ext === '.html' || p === '/version.json') return 'no-store';
+  if (ext === '.webmanifest' || ext === '.json') return 'no-cache';
+  if (HEADERS === 'kept' && /^\/v2-assets\/[^/]+$/.test(p)) return 'public, max-age=31536000, immutable';
+  return HEADERS === 'late' ? 'max-age=0' : 'max-age=14400';
+};
+/** The files as the public site sends them; the rest goes to the stub. */
 function front(dist, port, stubPort) {
   const kept = new Map();
   const srv = http.createServer((req, res) => {
@@ -28,9 +39,9 @@ function front(dist, port, stubPort) {
     const f = path.join(dist, p === '/' ? 'index.html' : p);
     if (!p.startsWith('/api') && f.startsWith(dist) && fs.existsSync(f) && fs.statSync(f).isFile()) {
       const ext = path.extname(f);
-      if (!kept.has(f)) { const b = fs.readFileSync(f); kept.set(f, /\.(js|css|html|svg|json|webmanifest)$/.test(f) && b.length > 1024 ? { br: true, b: zlib.brotliCompressSync(b, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 8, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: b.length } }) } : { b }); }
+      if (!kept.has(f)) { const b = fs.readFileSync(f); kept.set(f, /\.(js|css|html|svg|json|webmanifest)$/.test(f) && b.length > 1024 ? { gz: true, b: zlib.gzipSync(b) } : { b }); }
       const k = kept.get(f), etag = '"' + k.b.length + '"';
-      const h = { 'content-type': TYPE[ext] || 'application/octet-stream', etag, 'cache-control': p.startsWith('/v2-assets/') ? 'public, max-age=31536000, immutable' : ext === '.html' || p === '/version.json' ? 'no-store' : 'no-cache', ...(k.br ? { 'content-encoding': 'br' } : {}) };
+      const h = { 'content-type': TYPE[ext] || 'application/octet-stream', etag, 'cache-control': keepFor(p, ext), ...(k.gz ? { 'content-encoding': 'gzip' } : {}) };
       if (req.headers['if-none-match'] === etag) { res.writeHead(304, h); res.end(); return; }
       res.writeHead(200, { ...h, 'content-length': k.b.length }); res.end(k.b); return;
     }

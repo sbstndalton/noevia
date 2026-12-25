@@ -180,6 +180,57 @@ test('while an answer comes in, the finished rows are not drawn again', async ()
   });
 });
 
+test('an older reply is drawn again when the answer to its own question arrives late: a write approval and a routing choice', async () => {
+  const streams = []; const held = {};
+  const stream = () => new Response(new ReadableStream({ start(c) { const e = new TextEncoder(); streams.push({ push: (x) => c.enqueue(e.encode(`data: ${JSON.stringify(x)}\n\n`)), end: () => c.close() }); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  const h = (rel, method) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: 'c1', title: 'T', updatedAt: 1, createdAt: 1 }] };
+    if (rel === '/api/chats/c1/history') return method === 'GET' ? { history: [{ role: 'user', content: 'Q' }, { role: 'assistant', content: 'A' }], revision: 'r1' } : { ok: true, revision: 'r2' };
+    if (rel === '/api/chat') return stream();
+    const asks = /^\/api\/tool-approvals\/(a1|r1)$/.exec(rel);
+    if (asks && method === 'POST') return new Promise((ok) => { held[asks[1]] = () => ok({ ok: true }); });
+    if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
+    if (rel.includes('/context')) return json({ error: 'none' }, 404);
+    return undefined;
+  };
+  await withDom(server, { hash: '#/chat/c1', handler: h }, async (d) => {
+    (await d.ssr('/src/v2/data/chat-draft.ts')).resetDraftClaim();
+    await fresh(d);
+    const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
+    await d.waitFor(() => d.qa('.msg-a').length === 1, { what: 'the chat' });
+    const say = async (text) => { await d.setValue(d.q('textarea[aria-label="Message"]'), text); await d.click(d.q('button[aria-label="Send"]')); };
+    const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))];
+    await say('Save it');
+    await d.waitFor(() => streams[0], { what: 'the first request' });
+    streams[0].push({ type: 'route_pending', id: 'r1', flag: 'unavailable' });
+    streams[0].push({ type: 'tool_pending', index: 0, name: 'qa_save', args: '{}', id: 'a1' });
+    streams[0].push({ type: 'delta', text: 'First' });
+    await d.waitFor(() => d.byText('button', 'Approve') && d.byText('button', 'Keep local'), { what: 'both questions' });
+    await d.click(d.byText('button', 'Approve'));
+    await d.click(d.byText('button', 'Keep local'));
+    await d.waitFor(() => held.a1 && held.r1, { what: 'both answers on their way' });
+    streams[0].push({ type: 'done', model: 'm' }); streams[0].end();
+    await d.waitFor(() => !d.q('[data-streaming=true]'), { what: 'the end of the first reply' });
+    await say('And now?');
+    await d.waitFor(() => streams[1], { what: 'the second request' });
+    streams[1].push({ type: 'delta', text: 'Second' });
+    await d.waitFor(() => d.q('[data-streaming=true]')?.textContent.includes('Second'), { what: 'the second reply' });
+    const older = d.qa('.msg-a')[1];
+    assert.match(older.textContent, /First/); assert.notEqual(older, d.q('[data-streaming=true]'), 'it is not the newest any more');
+    for (const id of ['a1', 'r1']) {
+      await d.settle(60);
+      const drawn = props(older); const text = older.textContent;
+      held[id]();
+      await d.waitFor(() => props(older) !== drawn, { timeout: 3000, what: `the older reply to be drawn again (${id})` });
+      if (id === 'a1') assert.notEqual(older.textContent, text, 'and it shows the new state of its tool');
+    }
+    streams[1].push({ type: 'done', model: 'm' }); streams[1].end();
+    await d.waitFor(() => !d.q('[data-streaming=true]'), { what: 'the end' });
+  });
+});
+
 test('the build: the scripts that run before the first paint have a name of their content, in both pages, and stay at their plain address', () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'first-load-'));
   try {
