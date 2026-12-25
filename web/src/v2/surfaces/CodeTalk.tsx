@@ -5,32 +5,32 @@ import { MarkdownPreview } from '../../shared/markdown-preview';
 import { PipelineDetails, PipelineStrip, ReviewVerdict } from '../components/PipelineCards';
 import { folderOf, foldersHere } from '../data/code-folder';
 import { SessionContext } from '../data/session';
-import { shortAge } from '../data/workspace';
-import { capabilityLine, elapsedText, isActiveCode, isMessageStart, metaLine, networkLines, resultLine, reviewDecision, taskOutcome, taskProblem, taskTitle } from '../lib/code-tab-model';
-import { waitsForEngine } from '../lib/task-model';
+import { capabilityLine, elapsedText, isActiveCode, isMessageStart, metaLine, networkLines, resultLine, reviewDecision, taskOutcome, taskProblem } from '../lib/code-tab-model';
+import { ownSteps, waitsForEngine } from '../lib/task-model';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
+import { formatAgo } from '../i18n/format';
 
 const STEPS = 6;
 
 const refusedSites = (task: CodeTask): string => (!isActiveCode(task) && task.result?.network ? networkLines(task.result.network)?.refused ?? '' : '');
 
 /** A task as talk: his message, what the assistant said, what it did as quiet lines, and what went wrong. */
-export function CodeTalk({ task, empty }: { task: CodeTask; /** It did nothing at all. */ empty: boolean }) {
+export function CodeTalk({ task, empty, unchanged = false }: { task: CodeTask; /** It did nothing at all. */ empty: boolean; /** The server says that it changed nothing. */ unchanged?: boolean }) {
   const t = useT();
   const [allSteps, setAllSteps] = useState(false);
   const active = isActiveCode(task);
   const problem = taskProblem(task);
   const output = task.assistantOutput?.text?.trim();
-  const steps = task.steps ?? [];
+  const steps = ownSteps(task);
   const net = refusedSites(task);
   const user = useContext(SessionContext)?.user.id ?? '';
   const folder = folderOf(task, foldersHere(user));
   return (
     <>
       {folder && <p data-code-folder="" className="code-quiet code-in"><Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{t('projects.code.worksIn', { folder })}</span></p>}
-      <div className="code-said"><div dir="auto">{taskTitle(task)}</div>{isMessageStart(task) && <p>{t('projects.code.messageStart')}</p>}</div>
+      {task.task?.trim() && <div className="code-said"><div dir="auto">{task.task}</div>{isMessageStart(task) && <p>{t('projects.code.messageStart')}</p>}</div>}
       <PipelineStrip task={task} />
       {output && (
         <section aria-label={t('projects.code.assistantSaid')} className="code-answer" dir="auto">
@@ -48,7 +48,7 @@ export function CodeTalk({ task, empty }: { task: CodeTask; /** It did nothing a
       {problem && <p role="alert" className="code-problem">{problem}</p>}
       {net && <p className="code-problem">{t('projects.code.netRefused', { hosts: net })}</p>}
       {!active && !problem && empty && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
-      {!active && task.review && !empty && <section aria-label={t('projects.pipe.reviewerFound')} className="code-about"><ReviewVerdict review={task.review} />{reviewDecision(task) && <p>{reviewDecision(task)}</p>}</section>}
+      {!active && task.review && !empty && <section aria-label={t('projects.pipe.reviewerFound')} className="code-about"><ReviewVerdict review={task.review} />{reviewDecision(task, unchanged) && <p>{reviewDecision(task, unchanged)}</p>}</section>}
     </>
   );
 }
@@ -63,7 +63,7 @@ export function TaskDetails({ task }: { task: CodeTask }) {
       <summary>{task.approval ? t('common.details') : `${taskOutcome(task)} · ${elapsedText(task)}`}</summary>
       <div>
         {task.approval && <p>{taskOutcome(task)} · {elapsedText(task)}</p>}
-        <p>{t('projects.code.updated', { when: shortAge(task.updatedAt) })}</p>
+        <p>{Date.now() - task.updatedAt < 60000 ? t('projects.code.updatedNow') : t('projects.code.updated', { when: formatAgo(task.updatedAt) })}</p>
         <p>{capabilityLine(task)}</p>
         {task.plan && task.plan.status !== 'skipped' && task.plan.subQuestions.length > 0 && (
           <div><p>{t('projects.code.planReported')}</p>

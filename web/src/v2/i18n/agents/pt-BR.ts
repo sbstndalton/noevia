@@ -39,7 +39,6 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.ctl.pauseBody": "Nenhuma nova execução de agente começa até você retomar. As que já estão em andamento não são canceladas.",
   "agents.feed.dismissFailed": "Não foi possível dispensar isso.",
   "agents.code.readFailed": "Não foi possível ler a tarefa.",
-  "agents.code.answered": "Essa solicitação já foi respondida. Atualizando.",
   "agents.code.sendFailed": "Não foi possível enviar sua resposta.",
   "agents.code.loading": "Carregando a solicitação…",
   "agents.code.notWaiting": "Esta tarefa não está mais aguardando uma solicitação.",
