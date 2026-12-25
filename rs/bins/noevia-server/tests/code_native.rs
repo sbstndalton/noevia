@@ -1505,7 +1505,8 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
         let node_done = journal.iter().find(|j| j["type"] == "job.completed").unwrap();
         assert_eq!(norm(&r.last(&task, "job.completed"), &pairs), node_done["data"], "the result as Node's");
         let (status, late) = r.call(OWNER, "POST", &approve, Some(decide(card["id"].as_str().unwrap()))).await;
-        assert_eq!((status, late), (409, answers[8]["body"].clone()));
+        assert_eq!((status, &late["error"]), (409, &answers[8]["body"]["error"]));
+        assert_eq!(late["code"], "answered");
         r.quiet().await;
 
         // A second Planner task, cancelled on its plan card.
@@ -1670,8 +1671,10 @@ async fn a_finished_change_waits_over_a_restart_and_is_accepted_once() {
         let (status, view) = r.view(OWNER, &task).await;
         assert_eq!((status, &view["status"]), (200, &json!("waiting_approval")), "{view}");
         assert_eq!(view["approval"], card, "the same question");
+        assert_eq!(view["holds"], false, "the next task may start");
         let (_, active) = r.call(OWNER, "GET", "/api/code/active", None).await;
         assert_eq!(active["tasks"][0]["approvalAction"], "review_change", "{active}");
+        assert_eq!(active["tasks"][0]["holds"], false);
         // It holds up nobody: the project's next task starts.
         let (status, next) = r.start(body).await;
         assert_eq!(status, 202, "{next}");
@@ -1685,8 +1688,9 @@ async fn a_finished_change_waits_over_a_restart_and_is_accepted_once() {
         assert_eq!(view["status"], "completed");
         assert_eq!(view["approval"], Value::Null);
         assert_eq!(view["result"]["review"]["accepted"], true);
+        assert_eq!(view.get("holds"), None, "nothing to hold any more");
         let (status, again) = r.call(OWNER, "POST", &path, Some(yes)).await;
-        assert_eq!(status, 409, "{again}");
+        assert_eq!((status, &again["code"]), (409, &json!("answered")), "{again}");
     })
     .await;
 }

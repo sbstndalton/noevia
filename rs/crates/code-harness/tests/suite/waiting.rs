@@ -530,7 +530,9 @@ fn a_stop_while_a_finished_change_waits_is_not_a_yes_and_a_late_yes_is_refused()
         let view = server.cancel(&w.tenant, PROJECT, &task).unwrap();
         assert_eq!(view.get("status").as_str(), Some("cancelled"), "at once");
         let late = w.answer(&server, &task, "approve", &id_of(&card));
-        assert_eq!(late.unwrap_err().status, Some(409));
+        let late = late.unwrap_err();
+        assert_eq!(late.status, Some(409));
+        assert_eq!(late.result.get("code").as_str(), Some("ended"));
         let job = w.job(&task);
         assert_eq!(job.status.as_str(), Some("cancelled"));
         assert_ne!(accepted(&job).0, Some(true));

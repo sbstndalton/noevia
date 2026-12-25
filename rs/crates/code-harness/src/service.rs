@@ -1571,14 +1571,20 @@ impl Service {
                 .unwrap_or_else(PoisonError::into_inner)
                 .get(approval_id)
                 .is_some_and(|until| *until > now);
-            return Err(fail(
-                409,
-                if was_expired {
-                    "This approval expired before anyone answered it."
-                } else {
-                    "That approval is no longer waiting."
-                },
-            ));
+            // Settled by another answer, or gone with its task.
+            let ended = matches!(tenant.store.get(task_id), Ok(Some(job))
+                if matches!(job.status.as_str(), Some("cancelled" | "failed" | "interrupted")));
+            return Err(Fail {
+                result: JValue::obj([("code", s(if ended { "ended" } else { "answered" }))]),
+                ..fail(
+                    409,
+                    if was_expired {
+                        "This approval expired before anyone answered it."
+                    } else {
+                        "That approval is no longer waiting."
+                    },
+                )
+            });
         }
         Ok(JValue::obj([("ok", JValue::Bool(true))]))
     }
