@@ -169,11 +169,7 @@ mod tests {
                 .iter()
                 .map(|c| format!(r#"{{"id":"{c}","title":"t"}}"#))
                 .collect();
-            std::fs::write(
-                dir.join("free-chats.json"),
-                format!("[{}]", list.join(",")),
-            )
-            .unwrap();
+            std::fs::write(dir.join("free-chats.json"), format!("[{}]", list.join(","))).unwrap();
             for c in chats {
                 ask(root.path(), user, c, question);
             }

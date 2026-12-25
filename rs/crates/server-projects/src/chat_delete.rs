@@ -1455,12 +1455,27 @@ mod tests {
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
         assert_eq!(
             files(&dir, "qa-c1").iter().filter(|p| p.exists()).count(),
-            4
+            files(&dir, "qa-c1").len()
         );
         assert!(files(&dir, "qa-c2").iter().all(|p| !p.exists()));
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
         assert!(files(&dir, "qa-c1").iter().all(|p| !p.exists()));
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 0);
+    }
+
+    #[test]
+    fn receipts_alone_left_by_a_cut_short_delete_go_too() {
+        let (root, dir) = setup();
+        seed_free(root.path(), &dir);
+        std::fs::write(dir.join(FREE_CHATS_FILE), "[]").unwrap();
+        write_tombstones(&dir, &["qa-c1".to_owned()]).unwrap();
+        let left = sign_in_receipts::file_for(&dir, "qa-c1");
+        for f in files(&dir, "qa-c1").iter().filter(|f| **f != left) {
+            std::fs::remove_file(f).unwrap();
+        }
+        assert!(left.exists());
+        assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
+        assert!(!left.exists());
     }
 
     #[test]

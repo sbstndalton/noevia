@@ -1725,21 +1725,18 @@ async fn a_chat_that_used_the_diary_or_cannot_be_read_never_reaches_the_program(
     let router = store_router(&w, true);
     let user = w.data.join("users").join(B);
     let plain = r#"{"history":[{"role":"user","content":"hi"}]}"#;
-    let call = r#"{"role":"assistant","content":"x","toolCalls":[{"name":"diary_read","args":"{}"}]}"#;
+    let call =
+        r#"{"role":"assistant","content":"x","toolCalls":[{"name":"diary_read","args":"{}"}]}"#;
     let write = |name: &str, text: &str| std::fs::write(user.join(name), text).unwrap();
-    write(
-        "history-called.json",
-        &format!(r#"{{"history":[{call}]}}"#),
-    );
+    write("history-called.json", &format!(r#"{{"history":[{call}]}}"#));
     write("history-archived.json", plain);
     write("history-archived.archive.jsonl", &format!("{call}\n"));
     write("history-damaged.json", "{\"history\":[");
     write("history-marked.json", plain);
     std::fs::create_dir_all(user.join("diary-touched")).unwrap();
     write(&format!("diary-touched/{}", hex("marked")), "");
-    let body = |chat: &str| {
-        serde_json::json!({"userId": B, "prompt": "hi", "chatId": chat}).to_string()
-    };
+    let body =
+        |chat: &str| serde_json::json!({"userId": B, "prompt": "hi", "chatId": chat}).to_string();
     for chat in ["called", "archived", "damaged", "marked", "diary-2026"] {
         let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &body(chat)).await;
         assert_eq!(status, 409, "{chat}: {text}");
@@ -1763,7 +1760,10 @@ async fn a_chat_that_used_the_diary_or_cannot_be_read_never_reaches_the_program(
     }
     let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
     assert_eq!(sent.lines().count(), 2);
-    assert!(!sent.contains("plain") && !sent.contains("new-one"), "{sent}");
+    assert!(
+        !sent.contains("plain") && !sent.contains("new-one"),
+        "{sent}"
+    );
 }
 
 /// A chat's turn on a sign-in leaves a receipt for exactly its question and answer, in the account the session belongs
@@ -1801,9 +1801,12 @@ async fn a_chat_s_turn_on_a_sign_in_leaves_its_receipt_and_no_other_turn_does() 
     let (status, text) = turn_sse(on, MEMBER, r#"{"prompt":"hi"}"#, r#""t":"end""#, 20).await;
     assert_eq!(status, 200, "{text}");
     let any = |dir: &Path| {
-        std::fs::read_dir(dir)
-            .unwrap()
-            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("sign-in-receipts"))
+        std::fs::read_dir(dir).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("sign-in-receipts")
+        })
     };
     assert!(!any(&member), "none of these is a turn of a chat of theirs");
     run(serde_json::json!({"userId": B, "prompt": "hi", "chatId": "c1"})).await;

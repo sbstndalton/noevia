@@ -1043,7 +1043,7 @@ impl Receipt {
         });
         match tokio::time::timeout(RECEIPT_WAIT, kept).await {
             Ok(Ok(Ok(_))) => {}
-            Ok(Ok(Err(e))) => eprintln!("[cli-turn] a turn's receipt could not be kept: {e}"),
+            Ok(Ok(Err(e))) => eprintln!("[cli-turn] a turn's receipt could not be kept: {e:?}"),
             _ => eprintln!("[cli-turn] a turn's receipt was not kept in time"),
         }
     }
@@ -1755,9 +1755,12 @@ mod tests {
         let _keep = hold.then_some(runner);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(cap);
         let mut lines = tokio::io::BufReader::new(ours).lines();
-        let how = tokio::time::timeout(Duration::from_secs(5), relay(&mut lines, &tx, limits, receipt))
-            .await
-            .expect("relay returns");
+        let how = tokio::time::timeout(
+            Duration::from_secs(5),
+            relay(&mut lines, &tx, limits, receipt),
+        )
+        .await
+        .expect("relay returns");
         drop(tx);
         let mut frames = Vec::new();
         while let Some(b) = rx.recv().await {
@@ -1833,7 +1836,11 @@ mod tests {
             ("whole", format!("{a}{limit}{b}{ok}{end}"), true),
             ("a tool ran", format!("{a}{tool}{b}{ok}{end}"), false),
             ("failed", format!("{a}{b}{error}{end}"), false),
-            ("failed at the end", format!("{a}{b}{ok}{error}{end}"), false),
+            (
+                "failed at the end",
+                format!("{a}{b}{ok}{error}{end}"),
+                false,
+            ),
             ("not said to be well", format!("{a}{b}{bad}{end}"), false),
             ("no result", format!("{a}{b}{end}"), false),
             ("went on after its end", format!("{a}{ok}{b}{end}"), false),
@@ -1848,8 +1855,13 @@ mod tests {
                 .path()
                 .join(format!("users/{OWNER}/sign-in-receipts-c1.json"));
             assert_eq!(file.exists(), kept, "{label}");
-            let mut left = server_projects::sign_in_receipts::Receipts::of(data.path(), OWNER, "c1");
-            assert_eq!(left.take("Q", " Hello\n"), kept, "{label}: the exact answer");
+            let mut left =
+                server_projects::sign_in_receipts::Receipts::of(data.path(), OWNER, "c1");
+            assert_eq!(
+                left.take("Q", " Hello\n"),
+                kept,
+                "{label}: the exact answer"
+            );
         }
     }
 
