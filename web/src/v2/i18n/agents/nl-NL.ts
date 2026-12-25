@@ -39,7 +39,6 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.ctl.pauseBody": "Er starten geen nieuwe agent-runs totdat je hervat. Runs die al bezig zijn, worden niet geannuleerd.",
   "agents.feed.dismissFailed": "Dat kon niet worden genegeerd.",
   "agents.code.readFailed": "De taak kon niet worden gelezen.",
-  "agents.code.answered": "Dat verzoek is al beantwoord. Wordt vernieuwd.",
   "agents.code.sendFailed": "Je antwoord kon niet worden verzonden.",
   "agents.code.loading": "Het verzoek wordt geladen…",
   "agents.code.notWaiting": "Deze taak wacht niet meer op een verzoek.",

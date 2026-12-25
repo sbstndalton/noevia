@@ -39,7 +39,6 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.ctl.pauseBody": "Inga nya agentkörningar startar förrän du återupptar. Körningar som redan pågår avbryts inte.",
   "agents.feed.dismissFailed": "Det gick inte att avfärda det.",
   "agents.code.readFailed": "Det gick inte att läsa uppgiften.",
-  "agents.code.answered": "Den begäran är redan besvarad. Uppdaterar.",
   "agents.code.sendFailed": "Det gick inte att skicka ditt svar.",
   "agents.code.loading": "Läser in begäran …",
   "agents.code.notWaiting": "Den här uppgiften väntar inte längre på en begäran.",

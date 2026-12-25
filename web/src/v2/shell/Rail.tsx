@@ -154,6 +154,8 @@ function ChatRowMenu({
   const { projects } = useWorkspace();
   const t = useT();
   const targets = chatMoveTargets(projects, chat);
+  // The menu gives the focus back to its button when it closes. The name's box comes after that, so it is the one that has it.
+  const rename = useRef(false);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -167,9 +169,9 @@ function ChatRowMenu({
           <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="right">
+      <DropdownMenuContent align="start" side="right" onCloseAutoFocus={(e) => { if (!rename.current) return; rename.current = false; e.preventDefault(); onRename(); }}>
         <DropdownMenuItem onSelect={onPin}>{chat.pinned ? <PinOff /> : <Pin />} {chat.pinned ? t('rail.unpin') : t('rail.pin')}</DropdownMenuItem>
-        <DropdownMenuItem onSelect={onRename}><Pencil /> {t('rail.rename')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => { rename.current = true; }}><Pencil /> {t('rail.rename')}</DropdownMenuItem>
         <DropdownMenuItem onSelect={onExport}><Download /> {t('rail.exportMarkdown')}</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t('rail.moveToProject')}</DropdownMenuLabel>
@@ -635,6 +637,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
           autoFocus
           defaultValue={c.title}
           aria-label={t('rail.chatName')}
+          onFocus={(e) => e.currentTarget.select()}
           className="h-6 min-w-0 flex-1 rounded-sm bg-field px-1.5 text-sm text-fg outline-none"
           onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) { clearGeneratedTitle(c.id); patch(c, { title }); } setRenaming(null); }}
           onKeyDown={(e) => {

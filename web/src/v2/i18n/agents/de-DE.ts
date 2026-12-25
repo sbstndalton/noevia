@@ -39,7 +39,6 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.ctl.pauseBody": "Es starten keine neuen Agentenläufe, bis du fortsetzt. Bereits laufende Läufe werden nicht abgebrochen.",
   "agents.feed.dismissFailed": "Das konnte nicht ausgeblendet werden.",
   "agents.code.readFailed": "Die Aufgabe konnte nicht gelesen werden.",
-  "agents.code.answered": "Diese Anfrage ist schon beantwortet. Wird aktualisiert.",
   "agents.code.sendFailed": "Deine Antwort konnte nicht gesendet werden.",
   "agents.code.loading": "Die Anfrage wird geladen …",
   "agents.code.notWaiting": "Diese Aufgabe wartet auf keine Anfrage mehr.",

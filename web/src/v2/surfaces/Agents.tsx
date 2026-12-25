@@ -22,7 +22,7 @@ import { Badge } from '../components/ui/badge';
 import { WholeDiff } from '../components/ApprovalCard';
 import { TaskApproval } from '../components/TaskApproval';
 import { plainError } from '../lib/errors';
-import { actionName, engineWords, neverBegan, waitsForEngine } from '../lib/task-model';
+import { answerRefused, actionName, engineWords, neverBegan, waitsForEngine } from '../lib/task-model';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -419,7 +419,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     setBusy(true); setError(null); now.current.open = false;
     try { await decideTask(task.projectId, task.id, approvalId, decision); }
-    catch (e) { if (live.current) setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : e instanceof Error ? e.message : t('agents.code.sendFailed')); }
+    catch (e) { if (live.current) setError(answerRefused(e)); }
     onDone();
     await read();
     if (live.current) setBusy(false);
