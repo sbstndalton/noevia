@@ -9,7 +9,8 @@
 //! of its own folder, or, sbstndalton/noevia-web#356, a free chat's own upload kept in noevia without
 //! storage: [`owns_local_chat_attachment`], deleted with no storage call); no browsable storage 400; storage-client.cjs `deleteFile` (a folder refused,
 //! conditional on the file's ETag), its failure worded as routes/projects.cjs `replyStorageFailure`
-//! words it or as the error's own status and message. Then the file leaves the list (saved under
+//! words it or as the error's own status and message. A chat's own file that one of its stored messages names is
+//! refused before the storage is asked (409 `fileInMessage`, [`kept_by_messages`]; not in Node). Then the file leaves the list (saved under
 //! the projects.json lock), and only once that is on disk (#1914) its document pages, upload
 //! original and images go (document-sources.cjs and uploads.cjs `prune`: an image a chat still
 //! names is retired, not deleted) and its RAG rows are queued for removal in the index outbox (an
@@ -382,6 +383,74 @@ fn referenced_assets(
     found
 }
 
+/// Why a chat's own file stays: a stored message has it, or its messages cannot be read.
+#[derive(Debug, PartialEq, Eq)]
+enum Kept {
+    InMessage,
+    Unreadable,
+}
+
+/// Whether `entry`, an answer, version or later message stored inside it names the file `name`.
+fn names_file(entry: &JValue, name: &str) -> bool {
+    let listed = matches!(entry.get("files"), JValue::Arr(files) if files.iter().any(|f| f.as_str() == Some(name)));
+    listed
+        || ["answers", "branches", "tail"].iter().any(|list| {
+            matches!(entry.get(list), JValue::Arr(items) if items.iter().any(|i| names_file(i, name)))
+        })
+}
+
+/// Whether the stored messages of the chat `safe`, archived ones too, let the file `name` go. The caller holds
+/// the transcript lock. A chat without a transcript has no message; one that is there and cannot be read whole keeps the file.
+fn kept_by_messages(dir: &Path, safe: &str, name: &str) -> Option<Kept> {
+    let text = |file: &Path| match crate::transcript::read_archive(file) {
+        Ok(None) => Ok(None),
+        Ok(Some(bytes)) => String::from_utf8(bytes).map(Some).map_err(|_| ()),
+        Err(_) => Err(()),
+    };
+    let read = || -> Result<bool, ()> {
+        let mut found = false;
+        if let Some(stored) = text(&crate::history::history_file(dir, safe))? {
+            let parsed = wtf16::parse(&stored).map_err(|_| ())?;
+            let JValue::Arr(history) = parsed.get("history") else {
+                return Err(());
+            };
+            found = history.iter().any(|m| names_file(m, name));
+        }
+        if let Some(archived) = text(&crate::history::archive_file(dir, safe))? {
+            for line in archived.lines().filter(|l| !l.trim().is_empty()) {
+                found |= names_file(&wtf16::parse(line).map_err(|_| ())?, name);
+            }
+        }
+        Ok(found)
+    };
+    match read() {
+        Ok(false) => None,
+        Ok(true) => Some(Kept::InMessage),
+        Err(()) => Some(Kept::Unreadable),
+    }
+}
+
+fn kept_reply(why: &Kept) -> Reply {
+    let (code, error) = match why {
+        Kept::InMessage => (
+            "fileInMessage",
+            "A message of this chat has this file, so it was not deleted.",
+        ),
+        Kept::Unreadable => (
+            "messagesUnreadable",
+            "This chat's messages cannot be read, so the file was not deleted.",
+        ),
+    };
+    Reply::json(
+        409,
+        wtf16::stringify(&JValue::obj([
+            ("error", JValue::Str(error.into())),
+            ("code", JValue::Str(code.into())),
+        ]))
+        .unwrap_or_default(),
+    )
+}
+
 /// DELETE /api/projects/{id}/files. `raw` is the id segment as the URL spelled it; `body` was read
 /// up to [`BODY_LIMIT`] (`over` past it); `remote` opens the user's storage.
 pub fn delete(
@@ -431,8 +500,22 @@ pub fn delete(
     if !in_folder && !local_only {
         return Reply::error(400, NOT_OWNED);
     }
+    // A chat's file that a stored message names stays. The transcript lock covers the whole look, and the delete of a
+    // file kept in noevia alone. Not a call to the storage: every save of the account would wait for it and give up.
+    let mut held = None;
+    if let Some(chat) = id.strip_prefix(crate::context::CONTEXT_PREFIX) {
+        held = match crate::transcript::lock_user(&dir) {
+            Ok(lock) => Some(lock),
+            Err(e) => return chats::store_failure(&e),
+        };
+        let name = target.rsplit('/').next().unwrap_or(&target);
+        if let Some(why) = kept_by_messages(&dir, &crate::history::safe_chat_id(chat), name) {
+            return kept_reply(&why);
+        }
+    }
     let mut answer: Option<Reply> = None;
     if !local_only {
+        drop(held.take());
         remote(&mut |r: &Remote<'_>| {
             answer = Some(match r {
                 Remote::None => Reply::error(400, "no browsable storage connected"),
@@ -676,5 +759,204 @@ mod tests {
         let mut quiet = p(r#"{"id":"q","files":[],"retiredAssets":[{"id":"old"}]}"#);
         prune_uploads(dir, &mut quiet, 1);
         assert!(matches!(quiet.get("retiredAssets"), JValue::Undefined));
+    }
+
+    // ── a chat's file that a message names ──────────────────────────────────────────────────
+
+    const USER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+    /// A storage that says what was asked of it, and whether the transcript lock was free then.
+    struct Dav {
+        dir: std::path::PathBuf,
+        calls: std::cell::RefCell<Vec<(String, bool)>>,
+    }
+    impl crate::project_storage::ProjectStorage for Dav {
+        fn create_folder(&self, _: &str) -> Result<bool, String> {
+            unreachable!()
+        }
+        fn write_new(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            unreachable!()
+        }
+        fn remove_empty_folder(&self, _: &str) -> Result<(bool, &'static str), String> {
+            unreachable!()
+        }
+        fn delete_file(&self, path: &str) -> Result<bool, FileError> {
+            let clock = std::cell::Cell::new(0);
+            let free = crate::lock::acquire_with(
+                &self.dir.join(crate::transcript::LOCK_NAME),
+                &|| clock.replace(i64::MAX),
+                &|_| (),
+            )
+            .is_ok();
+            self.calls.borrow_mut().push((path.to_owned(), free));
+            Ok(false)
+        }
+    }
+
+    /// One account: chat `c1` with a file in the storage and one in noevia alone, and a project.
+    struct Account {
+        root: tempfile::TempDir,
+        dav: Dav,
+    }
+    const PROJECTS: &str = r#"{"projects":[
+        {"id":"cowork-chat-context-c1","projectFolder":"r/c1","chats":[],"files":[
+            {"name":"r/c1/Text/a.txt","attachment":{"id":"x"},"source":"r/c1"},
+            {"name":"b.txt","attachment":{"id":"y"}}]},
+        {"id":"p1","projectFolder":"r/p1","chats":[{"id":"c1"}],"files":[
+            {"name":"r/p1/Text/a.txt","attachment":{"id":"z"},"source":"r/p1"}]}]}"#;
+
+    impl Account {
+        fn new() -> Account {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("users").join(USER);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(store::PROJECTS_FILE), PROJECTS).unwrap();
+            let calls = std::cell::RefCell::default();
+            Account {
+                root,
+                dav: Dav { dir, calls },
+            }
+        }
+
+        fn put(&self, file: &str, text: impl AsRef<[u8]>) {
+            std::fs::write(self.dav.dir.join(file), text).unwrap();
+        }
+
+        /// The status and the code of the answer.
+        fn delete(&self, project: &str, path: &str) -> (u16, String) {
+            let ctx = Ctx {
+                data_dir: self.root.path(),
+                user_id: USER,
+                switch: server_store::RustProjects::owned(),
+                now_ms: 1,
+            };
+            let body = format!(r#"{{"path":"{path}"}}"#);
+            let r = delete(ctx, project, body.as_bytes(), false, &|step| {
+                step(&Remote::Dav(&self.dav))
+            });
+            let code = match &r.body {
+                crate::Body::Json(t) => p(t).get("code").as_str().unwrap_or("").to_owned(),
+                crate::Body::Bytes { .. } => "bytes".to_owned(),
+            };
+            (r.status, code)
+        }
+
+        fn listed(&self, project: &str, path: &str) -> bool {
+            let projects = store::read(&self.dav.dir).unwrap();
+            let files = store::find(&projects, project).unwrap().get("files");
+            matches!(files, JValue::Arr(f) if f.iter().any(|f| f.get("name").as_str() == Some(path)))
+        }
+    }
+
+    const CHAT: &str = "cowork-chat-context-c1";
+    const STORED: &str = "r/c1/Text/a.txt";
+
+    #[test]
+    fn a_chats_file_stays_while_a_stored_message_names_it_wherever_that_message_is() {
+        let named = r#"{"role":"user","content":"q","files":["other.txt","a.txt","b.txt"]}"#;
+        let history = |entries: &str| format!(r#"{{"history":[{{"role":"user"}},{entries}]}}"#);
+        let answer = format!(
+            r#"{{"role":"user","content":"q","answers":[{{"content":"x"}},{{"content":"y","branches":[{{"tail":[{named}]}}]}}]}}"#
+        );
+        let branch = r#"{"role":"user","branches":[{"content":"v","files":["a.txt","b.txt"],"tail":[]}]}"#;
+        let tail = format!(
+            r#"{{"role":"user","branches":[{{"content":"v","tail":[{{"role":"assistant"}},{named}]}}]}}"#
+        );
+        for (at, file, text) in [
+            ("a message", "history-c1.json", history(named)),
+            ("another answer", "history-c1.json", history(&answer)),
+            ("a version", "history-c1.json", history(branch)),
+            ("the chat after a version", "history-c1.json", history(&tail)),
+            (
+                "the archive",
+                "history-c1.archive.jsonl",
+                format!("{{\"role\":\"user\"}}\n{named}\n"),
+            ),
+        ] {
+            let a = Account::new();
+            a.put("history-c1.json", r#"{"history":[]}"#);
+            a.put(file, text);
+            for path in [STORED, "b.txt"] {
+                let got = a.delete(CHAT, path);
+                assert_eq!(got, (409, "fileInMessage".into()), "{at}: {path}");
+                assert!(a.listed(CHAT, path), "{at}: {path}");
+            }
+            assert!(a.dav.calls.borrow().is_empty(), "{at}: storage not asked");
+        }
+    }
+
+    #[test]
+    fn a_file_no_message_of_the_chat_names_goes_as_before() {
+        let other = r#"{"history":[{"role":"user","content":"a.txt b.txt","files":["r/c1/Text/a.txt","A.txt","xb.txt"]}]}"#;
+        for transcript in [None, Some(r#"{"history":[]}"#), Some(other)] {
+            let a = Account::new();
+            if let Some(text) = transcript {
+                a.put("history-c1.json", text);
+            }
+            // Another chat's message has nothing to say here.
+            a.put(
+                "history-c2.json",
+                r#"{"history":[{"role":"user","files":["a.txt","b.txt"]}]}"#,
+            );
+            for path in [STORED, "b.txt"] {
+                assert_eq!(a.delete(CHAT, path), (200, String::new()), "{path}");
+                assert!(!a.listed(CHAT, path), "{path}");
+            }
+            // The one in noevia alone asks no storage; the lock is not kept through the call.
+            assert_eq!(*a.dav.calls.borrow(), [(STORED.to_owned(), true)]);
+        }
+    }
+
+    #[test]
+    fn a_chat_whose_messages_cannot_be_read_keeps_its_files() {
+        for (file, bytes) in [
+            ("history-c1.json", &b"{\"history\":[{\"role\""[..]),
+            ("history-c1.json", b""),
+            ("history-c1.json", b"{\"history\":{}}"),
+            ("history-c1.json", b"{\"history\":[{\"content\":\"\xff\"}]}"),
+            ("history-c1.archive.jsonl", b"{\"role\":\"user\"}\n{\"role\":\n"),
+        ] {
+            let a = Account::new();
+            a.put("history-c1.json", r#"{"history":[]}"#);
+            a.put(file, bytes);
+            for path in [STORED, "b.txt"] {
+                let got = a.delete(CHAT, path);
+                assert_eq!(got, (409, "messagesUnreadable".into()), "{file}: {path}");
+                assert!(a.listed(CHAT, path), "{file}: {path}");
+            }
+            assert!(a.dav.calls.borrow().is_empty(), "{file}");
+        }
+        let a = Account::new();
+        std::fs::create_dir(a.dav.dir.join("history-c1.json")).unwrap();
+        assert_eq!(a.delete(CHAT, "b.txt").0, 409, "not a file");
+    }
+
+    #[test]
+    fn a_projects_file_is_not_asked_about_and_a_save_under_way_is_waited_for() {
+        let a = Account::new();
+        a.put(
+            "history-c1.json",
+            r#"{"history":[{"role":"user","files":["a.txt"]}]}"#,
+        );
+        assert_eq!(a.delete("p1", "r/p1/Text/a.txt"), (200, String::new()));
+        assert!(!a.listed("p1", "r/p1/Text/a.txt"));
+
+        // A save that has begun and names the file is seen.
+        let a = Account::new();
+        let held = crate::transcript::lock_user(&a.dav.dir).unwrap();
+        std::thread::scope(|s| {
+            let dir = a.dav.dir.clone();
+            s.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                std::fs::write(
+                    dir.join("history-c1.json"),
+                    r#"{"history":[{"role":"user","files":["b.txt"]}]}"#,
+                )
+                .unwrap();
+                drop(held);
+            });
+            assert_eq!(a.delete(CHAT, "b.txt"), (409, "fileInMessage".into()));
+        });
+        assert!(a.listed(CHAT, "b.txt"));
     }
 }
