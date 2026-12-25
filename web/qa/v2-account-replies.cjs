@@ -4,15 +4,14 @@
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
-const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 const account = (label, provider, model) => ({ kind: 'account', label, provider, model });
 const stats = { promptTokens: 50, completionTokens: 6, totalTokens: 56, tokensPerSecond: 21.4, elapsedMs: 3500, firstTokenSeconds: 2.6 };
 const HISTORY = [
@@ -24,7 +23,7 @@ const HISTORY = [
 const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x', used: 56, reserve: 0, safety: 0, threshold: 28000, parts: [], compactedAt: null, covered: 0, updatedAt: 5 };
 
 (async () => {
-  const port = await freePort();
+  const port = takePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_PER_CHAT_MODEL: '1' }, stdio: 'ignore' });
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
