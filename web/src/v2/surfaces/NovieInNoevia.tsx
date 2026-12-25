@@ -5,7 +5,7 @@ import { DoorError, fetchDoor, fetchDoorEntries, setDoor as sendDoor, type Door,
 import { useSession } from '../data/session';
 import '../i18n/door';
 import { useT } from '../i18n';
-import { formatDateTime, formatTime } from '../i18n/format';
+import { formatDateTime, formatMonthDay, formatTime } from '../i18n/format';
 
 // Settings > Devices: "Novie can work in Noevia", one switch with what it lets her do today, and below it what she did last. Nothing at all is
 // drawn until the server has said that this account has it. The switch only ever shows what the server answered: "off" appears when it is off.
@@ -133,7 +133,7 @@ function DoorCard() {
       <div className="flex flex-col gap-1 px-3 pb-3 text-xs text-fg-muted">
         {door && !door.hasKey && <p data-novie-door-key="">{t('door.noKey')}</p>}
         {quiet && <p data-novie-door-since="">{quiet}</p>}
-        <p role="status" data-novie-door-note={note} className={WRONG.includes(note) ? 'text-warning' : undefined}>{note && t(`door.note.${note}`)}</p>
+        <p role="status" data-novie-door-note={note} className={WRONG.includes(note) ? 'text-warning' : note ? undefined : '-mt-1'}>{note && t(`door.note.${note}`)}</p>
         {(!door || note === 'unsaved') && (
           <Button size="sm" variant="secondary" className="min-h-touch self-start" disabled={busy} onClick={() => void turn(false)}>{t(door ? 'door.saveAgain' : 'door.turnOff')}</Button>
         )}
@@ -149,7 +149,7 @@ function DoorCard() {
             </ul>
           )}
           {entries && entries.length > FIRST && (
-            <Button size="sm" variant="ghost" className="min-h-touch self-start" aria-expanded={all} aria-controls={`${id}-list`} onClick={() => setAll(!all)}>{t(all ? 'door.less' : 'door.more')}</Button>
+            <Button size="sm" variant="ghost" className="-ml-3 min-h-touch self-start" aria-expanded={all} aria-controls={`${id}-list`} onClick={() => setAll(!all)}>{t(all ? 'door.less' : 'door.more')}</Button>
           )}
         </div>
       )}
@@ -157,21 +157,34 @@ function DoorCard() {
   );
 }
 
+/** The words of an entry's kind. "other" is not a key of its own name: the catalogue keeps `.other` for plurals. */
+function kindKey({ kind, diary }: DoorEntry) {
+  if (kind === 'chat' && diary) return 'door.kind.diaryChat';
+  return kind === 'other' ? 'door.kind.else' : `door.kind.${kind}` as const;
+}
+
+/** Short enough for a small phone: today only the time, this year no year. */
+function shortWhen(at: number): string {
+  const then = new Date(at);
+  const now = new Date();
+  if (then.toDateString() === now.toDateString()) return formatTime(at);
+  return then.getFullYear() === now.getFullYear() ? `${formatMonthDay(at)}, ${formatTime(at)}` : formatDateTime(at);
+}
+
 function Did({ entry }: { entry: DoorEntry }) {
   const t = useT();
-  const today = new Date(entry.at).toDateString() === new Date().toDateString();
-  const facts = [
+  const result = entry.result === 'ok' ? '' : t(`door.result.${entry.result}`);
+  const about = [
     entry.project ? entry.project.name ?? t('door.deleted') : '',
     entry.times > 1 ? t('door.times', { count: entry.times }) : '',
-    entry.result === 'ok' ? '' : t(`door.result.${entry.result}`),
   ].filter(Boolean).join(' · ');
   return (
-    <li className="flex items-baseline gap-3 py-1.5">
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="break-words text-sm text-fg">{entry.kind === 'chat' && entry.diary ? t('door.kind.diaryChat') : t(`door.kind.${entry.kind}`)}</span>
-        {facts && <span className="break-words text-xs text-fg-muted">{facts}</span>}
+    <li className="flex flex-col py-1.5">
+      <span className="flex items-baseline gap-3">
+        <span data-novie-door-kind="" className="min-w-0 flex-1 break-words text-sm text-fg">{t(kindKey(entry))}</span>
+        <time dateTime={new Date(entry.at).toISOString()} className="shrink-0 text-xs tabular-nums text-fg-muted">{shortWhen(entry.at)}</time>
       </span>
-      <time dateTime={new Date(entry.at).toISOString()} className="shrink-0 text-xs tabular-nums text-fg-muted">{today ? formatTime(entry.at) : formatDateTime(entry.at)}</time>
+      {(about || result) && <span data-novie-door-facts="" className={`break-words text-xs text-fg-muted ${about ? '' : 'first-letter:uppercase'}`}>{[about, result].filter(Boolean).join(' · ')}</span>}
     </li>
   );
 }

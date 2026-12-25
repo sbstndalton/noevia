@@ -36,7 +36,7 @@ export const IT_IT_DOOR: Record<DoorKey, string> = {
   "door.kind.code": "Elenco delle attività di codice",
   "door.kind.code_task": "Attività di codice",
   "door.kind.waiting": "Ciò che aspetta la tua risposta",
-  "door.kind.other": "Altro",
+  "door.kind.else": "Altro",
   "door.result.missing": "non trovato",
   "door.result.diary_off": "non letto, non può usare il tuo diario",
   "door.result.off": "rifiutato, era disattivato",

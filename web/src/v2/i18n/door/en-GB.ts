@@ -35,7 +35,7 @@ export const EN_GB_DOOR = {
   "door.kind.code": "List of code tasks",
   "door.kind.code_task": "Code task",
   "door.kind.waiting": "What waits for your answer",
-  "door.kind.other": "Something else",
+  "door.kind.else": "Something else",
   "door.result.missing": "not found",
   "door.result.diary_off": "not read, she may not use your Diary",
   "door.result.off": "refused, this was off",

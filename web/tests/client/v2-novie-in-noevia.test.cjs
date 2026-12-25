@@ -191,7 +191,7 @@ test('without a key of hers it says that she can\'t come in', async () => {
 
 // ── what she did last ──
 
-const rows = (d) => d.qa('li').map((li) => [...li.children].slice(0, 1).flatMap((c) => [...c.children].map((s) => s.textContent)).join(' | '));
+const rows = (d) => d.qa('li').map((li) => [...li.querySelectorAll('[data-novie-door-kind], [data-novie-door-facts]')].map((s) => s.textContent).join(' | '));
 
 test('the list: kind, project, how often, how it went; nothing else', async () => {
   const w = world({ on: true });
@@ -223,7 +223,7 @@ test('every agreed kind and result has its own words, in every language', async 
     assert.deepEqual([...m.DOOR_RESULTS], ['ok', 'missing', 'diary_off', 'off', 'slow']);
     for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
       const words = (await d.ssr(`/src/v2/i18n/door/${loc}.ts`))[`${loc.replace('-', '_').toUpperCase()}_DOOR`];
-      const kinds = m.DOOR_KINDS.map((k) => words[`door.kind.${k}`]);
+      const kinds = m.DOOR_KINDS.map((k) => words[`door.kind.${k === 'other' ? 'else' : k}`]);
       assert.equal(new Set(kinds).size, kinds.length, loc); assert.ok(kinds.every(Boolean), loc);
       for (const r of [...m.DOOR_RESULTS.filter((x) => x !== 'ok'), 'unclear']) assert.ok(words[`door.result.${r}`], `${loc} ${r}`);
     }

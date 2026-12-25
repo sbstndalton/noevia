@@ -36,7 +36,7 @@ export const SV_SE_DOOR: Record<DoorKey, string> = {
   "door.kind.code": "Listan med koduppgifter",
   "door.kind.code_task": "Koduppgift",
   "door.kind.waiting": "Det som väntar på ditt svar",
-  "door.kind.other": "Något annat",
+  "door.kind.else": "Något annat",
   "door.result.missing": "hittades inte",
   "door.result.diary_off": "inte läst, hon får inte använda din dagbok",
   "door.result.off": "nekades, det var av",

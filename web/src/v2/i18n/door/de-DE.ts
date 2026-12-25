@@ -36,7 +36,7 @@ export const DE_DE_DOOR: Record<DoorKey, string> = {
   "door.kind.code": "Liste der Code-Aufgaben",
   "door.kind.code_task": "Code-Aufgabe",
   "door.kind.waiting": "Was auf deine Antwort wartet",
-  "door.kind.other": "Etwas anderes",
+  "door.kind.else": "Etwas anderes",
   "door.result.missing": "nicht gefunden",
   "door.result.diary_off": "nicht gelesen, sie darf dein Tagebuch nicht nutzen",
   "door.result.off": "abgelehnt, es war aus",

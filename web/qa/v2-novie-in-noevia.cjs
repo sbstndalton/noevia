@@ -41,7 +41,7 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
     const p = await ctx.newPage();
     const errors = [];
     p.on('pageerror', (e) => errors.push(e.message));
-    const st = { on: true, changedAt: now - 7200, token: { id: 'd'.repeat(32), label: 'novie-door', lastUsedAt: now - 120 }, diary: false };
+    const st = { on: true, changedAt: now - 4 * 86400, token: { id: 'd'.repeat(32), label: 'novie-door', lastUsedAt: now - 120 }, diary: false };
     let mode = 'ok';
     let release = null;
     const send = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });

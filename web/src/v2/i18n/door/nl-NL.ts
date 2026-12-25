@@ -36,7 +36,7 @@ export const NL_NL_DOOR: Record<DoorKey, string> = {
   "door.kind.code": "Lijst met codetaken",
   "door.kind.code_task": "Codetaak",
   "door.kind.waiting": "Wat op je antwoord wacht",
-  "door.kind.other": "Iets anders",
+  "door.kind.else": "Iets anders",
   "door.result.missing": "niet gevonden",
   "door.result.diary_off": "niet gelezen, ze mag je dagboek niet gebruiken",
   "door.result.off": "geweigerd, dit stond uit",

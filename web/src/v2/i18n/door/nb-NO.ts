@@ -36,7 +36,7 @@ export const NB_NO_DOOR: Record<DoorKey, string> = {
   "door.kind.code": "Listen over kodeoppgaver",
   "door.kind.code_task": "Kodeoppgave",
   "door.kind.waiting": "Det som venter på svar fra deg",
-  "door.kind.other": "Noe annet",
+  "door.kind.else": "Noe annet",
   "door.result.missing": "ikke funnet",
   "door.result.diary_off": "ikke lest, hun kan ikke bruke dagboken din",
   "door.result.off": "avvist, dette var av",
