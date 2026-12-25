@@ -242,6 +242,26 @@ test('the switches could not be read: neither place was asked, and that is said;
   });
 });
 
+test('after the switches are back "nothing" is not said before the agents have answered; their own page says that it could not ask, and Try again asks', async () => {
+  const slow = () => new Promise((r) => { setTimeout(() => r({ needsYou: 1, unread: 0, running: 0, since: NOW, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: null } }), 400); });
+  const w = world({ code: [], switches: down, summary: slow });
+  await shell(w, { hash: '#/waiting' }, async (d) => {
+    w.switches = null;
+    await d.click(page(d).querySelector('[role="alert"] button'));
+    const said = [];
+    for (let i = 0; i < 60 && items(d).length === 0; i++) { said.push(NOTHING.test(page(d).textContent)); await d.settle(20); }
+    assert.deepEqual(items(d), ['agents/r1']);
+    assert.ok(said.length > 5 && !said.includes(true), `said on the way: ${said.filter(Boolean).length} of ${said.length}`);
+  });
+  const other = world({ switches: down });
+  await shell(other, { hash: '#/agents/tasks' }, async (d) => {
+    assert.ok(d.q('[data-agents-unreachable]'), 'not "switched off"');
+    other.switches = null;
+    await d.click(d.q('[data-agents-unreachable] button'));
+    await d.waitFor(() => !d.q('[data-agents-unreachable]') && /Run r1/.test(d.q('main').textContent), { what: 'the tasks', timeout: 2500 });
+  });
+});
+
 test('an answer without the list is no empty list, and a refusal that is not the server\'s own is no refusal', async () => {
   const html = () => new Response('<html>Sign in</html>', { status: 200, headers: { 'content-type': 'text/html' } });
   for (const runsAnswer of [() => ({}), html, () => ({ runs: [{ title: 'no id' }] })]) {

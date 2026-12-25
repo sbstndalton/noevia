@@ -64,13 +64,14 @@ const refusals = ({ name, app }) => ({
 const STOPPED = {
   usage_limit: ({ name }) => `${name} has reached your plan's usage limit. Try again later.`,
   not_signed_in: ({ name }) => `${name} is signed out. Sign in again in Settings → Providers.`,
+  no_answer: ({ name }) => `${name} did not start to answer, so this was stopped. Send the message again, or pick another model.`,
   // The program gives no reason that may be shown: only what is certain.
   failed: ({ name }) => `${name} could not answer. Try again in a moment, or pick another model.`,
 };
 
 /** Every cause of a failed turn the log may name. Only these words are ever written: whatever else arrives reads "unknown". */
 const LOGGED = new Set([
-  'failed', 'usage_limit', 'not_signed_in', // the runner's error events
+  'failed', 'usage_limit', 'not_signed_in', 'no_answer', // the runner's error events
   'too_long', 'interrupted', 'no_end', 'connection_lost', 'unreachable', 'not_configured', 'refused', // the way there
   'provider_disabled', 'chat_model_unavailable', 'diary_chat', // the front's codes
 ]);
@@ -98,9 +99,18 @@ async function* sseData(body) {
 }
 
 /** Who answers a turn on a subscription row, for the page: the account and, once its program has said so, the model it runs. */
-function answeredBy(provider, model = null) {
+function answeredBy(provider, model = null, earlier = null) {
   const id = cliTurnId(provider);
-  return id ? { kind: 'account', label: ROWS[id].name, provider: id, ...(model ? { model } : {}) } : null;
+  return id ? { kind: 'account', label: ROWS[id].name, provider: id, ...(model ? { model } : {}), ...(earlier ? { earlier } : {}) } : null;
+}
+/** What of the chat went along, in the front's own numbers (header x-noevia-earlier), or null when it said nothing readable. */
+function earlierOf(header) {
+  let v = null;
+  try { v = JSON.parse(String(header || '')); } catch { return null; }
+  const n = (x) => Number.isSafeInteger(x) && x >= 0;
+  if (!v || !['ok', 'alone'].includes(v.state) || ![v.sent, v.total, v.tooOld, v.unproven].every(n)) return null;
+  const from = Array.isArray(v.from) ? Object.values(ROWS).filter((r) => v.from.includes(r.cli)).map((r) => r.name) : [];
+  return { state: v.state, sent: v.sent, total: v.total, tooOld: v.tooOld, unproven: v.unproven, from };
 }
 /** A model's name as the program gave it, when it is one a page can show; anything else is not known. */
 const reportedModel = (v) => (typeof v === 'string' && /^[A-Za-z0-9][\x20-\x7e]{0,79}$/.test(v.trim()) ? v.trim() : null);
@@ -149,9 +159,10 @@ function chunk(id, model, delta, finish, usage) {
  * front refuses a model the account does not have (409 chat_model_unavailable).
  * `chatId` is the chat the message belongs to: the front looks there itself for any use of the Diary and refuses (409
  * diary_chat). It is never passed on to the program.
+ * `onEarlier` hears in numbers which earlier messages the front sent along (its switch `signInHistory`), before the model.
  * `onModel` hears the model the program itself says it runs ("opus" may answer as claude-opus-5-5), before any text.
  */
-function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, chatId = null, prompt, cookie = '', onModel = null, env = process.env, fetchImpl = fetch } = {}) {
+function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, chatId = null, prompt, cookie = '', onModel = null, onEarlier = null, env = process.env, fetchImpl = fetch } = {}) {
   const row = rowFor(providerId);
   if (!row) throw new Error('not a subscription row');
   const REFUSALS = refusals(row);
@@ -201,6 +212,8 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, cha
     }
     const model = typeof body.model === 'string' && body.model ? body.model.slice(0, 80) : providerId;
     const id = `chatcmpl-cli-${Date.now().toString(36)}`;
+    const earlier = earlierOf(r.headers.get('x-noevia-earlier'));
+    if (earlier) onEarlier?.(earlier);
     // The first cause only: one line a turn. A turn the person stopped did not fail.
     let failed = false;
     const onFail = (kind) => { if (!failed && !init.signal?.aborted) logFailure(providerId, kind, r.status); failed = true; };
