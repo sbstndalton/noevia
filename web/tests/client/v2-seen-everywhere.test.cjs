@@ -76,5 +76,5 @@ test('every card that asks has the rule: it says which question it is, or is one
   assert.deepEqual(own.sort(), ['NovieChat.tsx', 'TaskApproval.tsx']);
   assert.deepEqual(asks.sort(), ['AgentHome.tsx', 'Chat.tsx', 'EverythingFeed.tsx', 'PageSaveCard.tsx', 'ProjectBrowser.tsx', 'RunDetail.tsx']);
   assert.match(fs.readFileSync(path.join(V2, 'components/TaskApproval.tsx'), 'utf8'), /useSeen\(/);
-  assert.match(fs.readFileSync(path.join(V2, 'surfaces/NovieChat.tsx'), 'utf8'), /disabled=\{!seen \|\|/);
+  assert.match(fs.readFileSync(path.join(V2, 'surfaces/NovieChat.tsx'), 'utf8'), /disabled=\{says !== 'seen' \|\|/);
 });
