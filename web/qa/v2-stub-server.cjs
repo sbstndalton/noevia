@@ -2470,7 +2470,7 @@ http.createServer(async (req, res) => {
       if (b.default) state.reasoningDefault = b.default;
       if (b.maxEffort) state.reasoningMax = b.maxEffort;
     }
-    return json({ default: state.reasoningDefault, maxEffort: state.reasoningMax, effort: state.reasoningDefault, mode: 'real', admin: USER.role === 'admin' });
+    return json({ default: state.reasoningDefault, maxEffort: state.reasoningMax, effort: state.reasoningDefault, mode: state.reasoningDefault === 'default' ? 'off' : 'real', admin: USER.role === 'admin' }); // "off" at Auto, as the server says it (server-reasoning-settings, mode_for)
   }
   if (p === '/api/routing-default') { if (req.method === 'PUT') state.routingDefault = b.routing; return json({ routing: state.routingDefault, updated: 0 }); }
   if (p === '/api/sampling-settings') { if (req.method === 'PUT') state.sampling = b.enabled; return json({ enabled: state.sampling, admin: true }); }

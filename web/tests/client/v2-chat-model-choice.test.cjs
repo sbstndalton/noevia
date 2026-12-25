@@ -332,3 +332,47 @@ test('the feature name is known to the features list', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'shared', 'features', 'api.ts'), 'utf8');
   assert.match(src, /'perChatModel'/);
 });
+
+test('2-3: a model chosen for a new chat is kept beside the draft: a reload brings it back, sending or signing out takes it away, another account never gets it', async () => {
+  const type = (d, text) => d.setValue(d.q('textarea[aria-label="Message"]'), text);
+  /** The page is opened with what an earlier one left behind, as this account. */
+  const page = async (left, fn) => withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    for (const [k, v] of Object.entries(left)) d.w.localStorage.setItem(k, v);
+    await screen(d);
+    await fn(d, () => Object.fromEntries(Array.from({ length: d.w.localStorage.length }, (_, i) => d.w.localStorage.key(i)).filter((k) => k.startsWith('noevia:chat-draft')).map((k) => [k, d.w.localStorage.getItem(k)])));
+  });
+  const PICK = 'noevia:chat-draft-pick';
+  let left;
+  await page({}, async (d, kept) => {
+    await openList(d); await d.click(rowNamed(d, 'Smart')); await d.settle(200);
+    await type(d, 'Half a thought');
+    left = kept();
+    assert.ok(left[PICK]);
+  });
+  await page(left, async (d, kept) => {
+    assert.equal(d.q('textarea[aria-label="Message"]').value, 'Half a thought');
+    assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-A', 'the model he chose, not Auto');
+    await openList(d);
+    assert.equal(rowNamed(d, 'Smart').getAttribute('aria-checked'), 'true', 'and through the role he chose');
+    await d.click(rowNamed(d, 'Smart')); await d.settle(200);
+    await d.click(d.q('button[aria-label="Send"]')); await d.settle(300);
+    assert.equal(chatBodies(d)[0].model, 'Synthetic-Chat-A');
+    assert.equal(kept()[PICK], undefined, 'sent: gone with the draft');
+  });
+  // Without words there is no draft, and an old pick must not come back with later ones.
+  await page({ ...left, 'noevia:chat-drafts': '{}' }, async (d, kept) => {
+    assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto');
+    assert.equal(kept()[PICK], undefined);
+  });
+  await page({ ...left, [PICK]: left[PICK].replace(/"userId":"[^"]*"/, '"userId":"somebody-else"') }, async (d, kept) => {
+    assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto');
+    assert.equal(kept()[PICK], undefined);
+  });
+  await page({ ...left, [PICK]: left[PICK].replace(/"pick":\{[^}]*\}/, '"pick":{"routing":"manual","model":7}') }, async (d) => {
+    assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto', 'nothing that is no choice');
+  });
+  await page(left, async (d, kept) => {
+    (await d.ssr('/src/shared/chat-drafts.ts')).clearAllDrafts();
+    assert.deepEqual(kept(), {});
+  });
+});

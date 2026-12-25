@@ -84,6 +84,72 @@ pub struct Job {
     pub review: Option<JValue>,
     /// `Some` only on a journal with lifecycle authority events.
     pub authoritative: Option<Authority>,
+    /// A Code task's question that waits in the journal itself, with no program behind it.
+    pub parked: Option<Parked>,
+}
+
+/// A question written down to wait: the `approval.requested` row that carries `parked`
+/// (code-harness writes it; `parked.id` is the card's id, `parked.kind` what the answer does).
+#[derive(Debug, Clone)]
+pub struct Parked {
+    row: JValue,
+    /// What the person answered (`approve`, `approve_all`, `deny`; `aborted` on a stop).
+    pub decision: Option<String>,
+}
+
+impl Parked {
+    pub fn id(&self) -> &str {
+        self.note().get("id").as_str().unwrap_or("")
+    }
+
+    pub fn kind(&self) -> &str {
+        self.note().get("kind").as_str().unwrap_or("")
+    }
+
+    /// Whether the answer lets the task go on; otherwise it ends the task.
+    pub fn asleep(&self) -> bool {
+        self.kind() == "asleep"
+    }
+
+    /// What code-harness noted for itself: never on a card.
+    pub fn note(&self) -> &JValue {
+        self.row.get("parked")
+    }
+
+    /// The question as the page gets it.
+    pub fn card(&self) -> JValue {
+        let mut card = vec![("id".to_owned(), s(self.id()))];
+        if let JValue::Obj(items) = &self.row {
+            card.extend(items.iter().filter(|(k, _)| k != "parked").cloned());
+        }
+        JValue::Obj(card)
+    }
+
+    /// Whether this `approval.decided` row answers this question. A question asked beside it, whose
+    /// program is gone, may still write its own refusal.
+    fn answered_by(&self, d: &JValue) -> bool {
+        if self.asleep() {
+            d.get("id").as_str() == Some(self.id())
+        } else {
+            d.get("action") == self.row.get("action")
+        }
+    }
+}
+
+impl Job {
+    /// The question that waits in the journal, if nobody has answered it and the task has not ended.
+    pub fn waits(&self) -> Option<&Parked> {
+        self.parked
+            .as_ref()
+            .filter(|p| p.decision.is_none() && !terminal(&self.status))
+    }
+
+    /// Whether a restart leaves the task as it is: its question waits in the journal, or it is a finished
+    /// change whose answer is on file and whose end is still to be written. No program is behind either.
+    pub fn rests(&self) -> bool {
+        self.waits().is_some()
+            || (!terminal(&self.status) && self.parked.as_ref().is_some_and(|p| !p.asleep()))
+    }
 }
 
 /// One tool call as the journal recorded it: numbers and times. What was not recorded is `Null`.
@@ -539,6 +605,7 @@ fn empty_job() -> Job {
         updated_at: JValue::Undefined,
         review: None,
         authoritative: None,
+        parked: None,
     }
 }
 
@@ -813,9 +880,22 @@ pub fn derive(rows: &[JValue]) -> Job {
                     wtf16::set(items, "status", s(done));
                 }
             }
-            "approval.requested" => job.status = s("waiting_approval"),
+            "approval.requested" => {
+                job.status = s("waiting_approval");
+                let own = job.kind.as_str() == Some("code") && d.get("parked").is_object();
+                job.parked = own.then(|| Parked {
+                    row: d.clone(),
+                    decision: None,
+                });
+            }
             "approval.decided" => {
-                if !terminal(&job.status) {
+                if let Some(parked) = job.parked.as_mut().filter(|p| p.decision.is_none()) {
+                    if parked.answered_by(d) {
+                        parked.decision = d.get("decision").as_str().map(str::to_owned);
+                    }
+                }
+                // Somebody else's answer does not end this wait.
+                if !terminal(&job.status) && job.waits().is_none() {
                     job.status = s("running");
                 }
             }
