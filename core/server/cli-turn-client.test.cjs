@@ -445,6 +445,8 @@ test('what went along is passed on in the front\'s numbers, and only when they c
   const good = { state: 'ok', sent: 2, total: 5, tooOld: 1, unproven: 2, from: ['codex', 'claude', 'moon'] };
   for (const [header, want] of [
     [JSON.stringify(good), { ...good, from: ['ChatGPT', 'Claude', 'other'] }],
+    [JSON.stringify({ ...good, others: 1, old: false, seal: 'x' }), { ...good, from: ['ChatGPT', 'Claude', 'other'], others: 1, old: false }],
+    [JSON.stringify({ ...good, others: 1 }), { ...good, from: ['ChatGPT', 'Claude', 'other'] }],
     ['', null], ['{', null], [JSON.stringify({ ...good, sent: -1 }), null], [JSON.stringify({ ...good, state: 'x' }), null],
   ]) {
     const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream', ...(header ? { 'x-noevia-earlier': header } : {}) }); res.end(sse(TURN)); });
@@ -455,6 +457,17 @@ test('what went along is passed on in the front\'s numbers, and only when they c
     } finally { store.server.close(); }
   }
   assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), null, good).earlier, good);
+});
+
+test('the seal of the numbers the page showed goes to the front with the chat, and only when it is one', async () => {
+  const seal = 'ab'.repeat(32);
+  for (const [opts, want] of [[{ chatId: 'c1', seal }, seal], [{ chatId: 'c1', seal: 'AB' }, undefined], [{ chatId: 'c1', seal: 7 }, undefined], [{ chatId: 'c1' }, undefined], [{ seal }, undefined]]) {
+    const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse(TURN)); });
+    try {
+      await (await shim(store.env, opts)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })).text();
+      assert.equal(JSON.parse(store.seen[0].body).seal, want, JSON.stringify(opts));
+    } finally { store.server.close(); }
+  }
 });
 
 test('a chat that could not be checked says that, and to send it again', async () => {

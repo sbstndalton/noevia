@@ -8,17 +8,27 @@
 //!   history: [`State::Alone`]. One that used the Diary or stands in its project: [`State::Diary`]. One that could not be
 //!   looked at as a whole: [`State::Unchecked`]. With the last two the message must not go either.
 //! - One receipt per pair ([`Receipts::take`]); a pair without one stays here, whatever the page says about it.
+//! - With `others` a pair without a receipt goes as well when it is a plain answer of another model ([`plain`]) in a chat for
+//!   which it is on record from its first message whether the Diary was used ([`SURE_SINCE_MS`]). Those count as [`OTHER`].
 //! - The newest pairs that fit into [`MAX_BYTES`] go; none is cut and none is skipped to make room for an older one.
 
 use crate::history::{history_file, safe_chat_id};
 use crate::sign_in_receipts::Receipts;
 use crate::store::{self, StoreError};
-use crate::transcript::{existing_dir, lock_user, tombstoned};
+use crate::transcript::{archive_any, existing_dir, lock_user, tombstoned};
 use js_json::JValue;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// The most text of earlier messages that goes along, bytes.
 pub const MAX_BYTES: usize = 48 * 1024;
+
+/// [`Pair::cli`] of an answer another model gave (the home model or any other that is not a sign-in's).
+pub const OTHER: &str = "other";
+
+/// Since when a chat's use of the Diary is kept apart from its messages (the mark, live before this), epoch milliseconds:
+/// 2026-12-23 05:00 UTC. An older chat may have lost a call with a deleted message, so for it nobody can be sure.
+pub const SURE_SINCE_MS: f64 = 1_798_002_000_000.0;
 
 /// One earlier question with its answer, and the program that gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +59,10 @@ pub struct Earlier {
     pub pairs: Vec<Pair>,
     /// The questions before the new message.
     pub total: usize,
-    /// Pairs with a receipt that did not fit.
+    /// Pairs that did not fit.
     pub too_old: usize,
+    /// `None`: answers of other models were not asked for. `Some(true)`: they stay, the chat began before [`SURE_SINCE_MS`].
+    pub old: Option<bool>,
 }
 
 impl Earlier {
@@ -60,7 +72,35 @@ impl Earlier {
             pairs: Vec::new(),
             total: 0,
             too_old: 0,
+            old: None,
         }
+    }
+
+    /// How many of the answers that go along another model gave.
+    pub fn others(&self) -> usize {
+        self.pairs.iter().filter(|p| p.cli == OTHER).count()
+    }
+
+    /// A fingerprint of exactly these pairs in this chat, when an answer of another model is among them. The page gives back
+    /// the one it showed; only then may they go.
+    pub fn seal(&self, user: &str, chat: &str) -> Option<String> {
+        if self.others() == 0 {
+            return None;
+        }
+        let mut h = Sha256::new();
+        h.update(b"noevia-sign-in-earlier/1");
+        let mut add = |part: &str| {
+            h.update((part.len() as u64).to_be_bytes());
+            h.update(part.as_bytes());
+        };
+        add(user);
+        add(chat);
+        for p in &self.pairs {
+            add(&p.cli);
+            add(&p.question);
+            add(&p.answer);
+        }
+        Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
     }
 
     /// Questions that stay here because nothing proves where their answer came from.
@@ -69,6 +109,46 @@ impl Earlier {
             .saturating_sub(self.pairs.len())
             .saturating_sub(self.too_old)
     }
+}
+
+fn asked(m: &JValue) -> bool {
+    m.get("role").as_str() == Some("user")
+}
+
+/// Whether the message, or one in an earlier version of it, is from before [`SURE_SINCE_MS`] or does not say when it was sent.
+fn unsure(m: &JValue) -> bool {
+    let any = |list: &JValue, test: &dyn Fn(&JValue) -> bool| matches!(list, JValue::Arr(items) if items.iter().any(test));
+    asked(m)
+        && (!m.get("at").as_num().is_some_and(|at| at >= SURE_SINCE_MS)
+            || any(m.get("branches"), &|b| any(b.get("tail"), &unsure)))
+}
+
+/// Whether a message holds nothing but `known` fields; an empty one is as good as none.
+fn only(m: &JValue, known: &[&str]) -> bool {
+    let empty = |v: &JValue| match v {
+        JValue::Arr(items) => items.is_empty(),
+        v => !v.truthy(),
+    };
+    matches!(m, JValue::Obj(fields) if fields.iter().all(|(k, v)| known.contains(&k.as_str()) || empty(v)))
+}
+
+/// Whether this is a finished answer in plain text to a plain question. A list of what may be there, not of what may not: a
+/// tool, a source, a file, a card, a task, a stop, a failure and whatever comes later keep the pair here. So do an answer of
+/// a sign-in without a receipt (it was changed) and one that was kept on this server when others could go to a cloud model.
+fn plain(q: &JValue, a: &JValue) -> bool {
+    let route = a.get("routeTarget").get("route").as_str();
+    let by = a.get("answeredBy").get("kind").as_str();
+    only(q, &["role", "content", "at", "skill", "answers", "answer", "branches", "branch"])
+        && only(
+            a,
+            &[
+                "role", "content", "at", "model", "reasoning", "reasoningMs", "stats", "warning",
+                "routingDecision", "routeFallbacks", "routeTarget", "overflow", "answeredBy",
+            ],
+        )
+        && (!a.get("routeTarget").truthy() || route == Some("cloud"))
+        && (!a.get("answeredBy").truthy() || matches!(by, Some("local" | "cloud")))
+        && a.get("content").as_str().is_some_and(|t| !t.trim().is_empty())
 }
 
 /// The ids of the projects that list the chat, and whether any list does.
@@ -86,7 +166,8 @@ fn homes(dir: &Path, chat: &str) -> Result<(bool, Vec<String>), StoreError> {
 
 /// What may go along with the chat's next message. `now` is the message being sent; `None` asks before one is written.
 /// `diary_project` says whether a project id is the Diary's, `diary_chat` whether the chat with these stored messages ever
-/// used it (its mark and archive included); it must not take the account's transcript lock.
+/// used it (its mark and archive included); it must not take the account's transcript lock. `others`: answers of other
+/// models may go, too.
 pub fn read(
     data_dir: &Path,
     user: &str,
@@ -94,12 +175,21 @@ pub fn read(
     now: Option<&str>,
     diary_project: &dyn Fn(&str) -> bool,
     diary_chat: &dyn Fn(&JValue) -> Option<bool>,
+    others: bool,
 ) -> Earlier {
     if chat.is_empty() || safe_chat_id(chat) != chat {
         return Earlier::none(State::Alone);
     }
-    locked(data_dir, user, chat, now, diary_project, diary_chat)
-        .unwrap_or_else(|_| Earlier::none(State::Unchecked))
+    locked(
+        data_dir,
+        user,
+        chat,
+        now,
+        diary_project,
+        diary_chat,
+        others,
+    )
+            .unwrap_or_else(|_| Earlier::none(State::Unchecked))
 }
 
 fn locked(
@@ -109,6 +199,7 @@ fn locked(
     now: Option<&str>,
     diary_project: &dyn Fn(&str) -> bool,
     diary_chat: &dyn Fn(&JValue) -> Option<bool>,
+    others: bool,
 ) -> Result<Earlier, StoreError> {
     let dir = store::user_dir(data_dir, user)?;
     existing_dir(&dir)?;
@@ -139,7 +230,6 @@ fn locked(
     let JValue::Arr(messages) = &stored else {
         return Ok(Earlier::none(State::Alone));
     };
-    let asked = |m: &JValue| m.get("role").as_str() == Some("user");
     let before = match now {
         None => messages.as_slice(),
         Some(text) => match messages.iter().rposition(asked) {
@@ -149,9 +239,17 @@ fn locked(
             _ => return Ok(Earlier::none(State::Alone)),
         },
     };
+    let old = if others {
+        let Ok(archived) = archive_any(data_dir, user, chat, unsure) else {
+            return Ok(Earlier::none(State::Unchecked));
+        };
+        Some(archived || messages.iter().any(unsure))
+    } else {
+        None
+    };
     let mut receipts = Receipts::of(data_dir, user, chat);
     let total = before.iter().filter(|m| asked(m)).count();
-    let mut proven: Vec<Pair> = Vec::new();
+    let mut going: Vec<Pair> = Vec::new();
     for two in before.windows(2) {
         let [q, a] = two else { continue };
         if !asked(q) || a.get("role").as_str() != Some("assistant") {
@@ -161,8 +259,11 @@ fn locked(
         else {
             continue;
         };
-        if let Some(cli) = receipts.take_from(question, answer) {
-            proven.push(Pair {
+        let cli = receipts
+            .take_from(question, answer)
+            .or_else(|| (old == Some(false) && plain(q, a)).then(|| OTHER.to_owned()));
+        if let Some(cli) = cli {
+            going.push(Pair {
                 question: question.to_owned(),
                 answer: answer.to_owned(),
                 cli,
@@ -170,7 +271,7 @@ fn locked(
         }
     }
     let mut room = MAX_BYTES;
-    let fit = proven
+    let fit = going
         .iter()
         .rev()
         .take_while(|p| {
@@ -180,12 +281,13 @@ fn locked(
             fits
         })
         .count();
-    let too_old = proven.len().saturating_sub(fit);
+    let too_old = going.len().saturating_sub(fit);
     Ok(Earlier {
         state: State::Ok,
-        pairs: proven.split_off(too_old),
+        pairs: going.split_off(too_old),
         total,
         too_old,
+        old,
     })
 }
 
@@ -265,6 +367,7 @@ mod tests {
                 now,
                 &|p| p == "diary",
                 &|_| Some(false),
+                false,
             )
         }
     }
@@ -365,9 +468,16 @@ mod tests {
         c.say("user", "Now");
         assert_eq!(c.read(Some("Something else")), Earlier::none(State::Alone));
         let other = |chat: &str| {
-            read(c.root.path(), ANNA, chat, Some("Now"), &|_| false, &|_| {
-                Some(false)
-            })
+            let no = |_: &JValue| Some(false);
+            read(
+                c.root.path(),
+                ANNA,
+                chat,
+                Some("Now"),
+                &|_| false,
+                &no,
+                true,
+            )
         };
         assert_eq!(other("c2"), Earlier::none(State::Alone));
         assert_eq!(other(""), Earlier::none(State::Alone));
@@ -403,10 +513,19 @@ mod tests {
         );
         // The question is asked with the messages that would go.
         let seen = std::cell::RefCell::new(String::new());
-        let e = read(c.root.path(), ANNA, "c1", Some("Now"), &|_| false, &|h| {
+        let diary = |h: &JValue| {
             *seen.borrow_mut() = js_json::wtf16::stringify(h).unwrap();
             Some(true)
-        });
+        };
+        let e = read(
+            c.root.path(),
+            ANNA,
+            "c1",
+            Some("Now"),
+            &|_| false,
+            &diary,
+            true,
+        );
         assert_eq!(e, Earlier::none(State::Diary));
         assert!(seen.borrow().contains("One?"));
 
@@ -417,9 +536,15 @@ mod tests {
         assert_eq!(c.read(Some("Now")).state, State::Unchecked);
         // The mark or the archive could not be read.
         std::fs::remove_file(c.dir().join("projects.json")).unwrap();
-        let e = read(c.root.path(), ANNA, "c1", Some("Now"), &|_| false, &|_| {
-            None
-        });
+        let e = read(
+            c.root.path(),
+            ANNA,
+            "c1",
+            Some("Now"),
+            &|_| false,
+            &|_| None,
+            true,
+        );
         assert_eq!(e, Earlier::none(State::Unchecked));
     }
 
@@ -450,5 +575,102 @@ mod tests {
         c.turn("claude", "One?", "1");
         let e = c.read(None);
         assert_eq!((e.pairs.len(), e.total), (1, 1));
+    }
+
+    /// The chat with these stored entries (JSON), read with answers of other models asked for.
+    fn with_others(c: &Chat, entries: &[&str]) -> Earlier {
+        let text = format!(r#"{{"history":[{}]}}"#, entries.join(","));
+        std::fs::write(history_file(&c.dir(), "c1"), text).unwrap();
+        let no = |_: &JValue| Some(false);
+        read(
+            c.root.path(),
+            ANNA,
+            "c1",
+            None,
+            &|p| p == "diary",
+            &no,
+            true,
+        )
+    }
+    const Q: &str = r#"{"role":"user","content":"Home?","at":1798002000000}"#;
+    const A: &str = r#"{"role":"assistant","content":"HOME","model":"Synth-8B","stats":{"tokens":3},"reasoning":"hm"}"#;
+
+    #[test]
+    fn a_plain_answer_of_another_model_goes_along_only_when_asked_for_and_is_sealed() {
+        let c = Chat::new(None);
+        let e = with_others(&c, &[Q, A]);
+        assert_eq!(texts(&e), [(OTHER, "Home?", "HOME")]);
+        assert_eq!((e.others(), e.unproven(), e.old), (1, 0, Some(false)));
+        let seal = e.seal(ANNA, "c1").unwrap();
+        assert_eq!(e.seal(ANNA, "c1").as_deref(), Some(seal.as_str()));
+        assert_ne!(e.seal(ANNA, "c2"), Some(seal.clone()));
+        let changed = with_others(&c, &[Q, &A.replace("HOME", "HOME!")]);
+        assert_ne!(changed.seal(ANNA, "c1"), Some(seal));
+        // Not asked for: as before.
+        let e = c.read(None);
+        assert_eq!((e.pairs.len(), e.unproven(), e.old), (0, 1, None));
+        assert_eq!(e.seal(ANNA, "c1"), None);
+    }
+
+    #[test]
+    fn whatever_is_not_a_plain_finished_answer_stays() {
+        let c = Chat::new(None);
+        for more in [
+            r#""stopped":true"#,
+            r#""interrupted":true"#,
+            r#""error":true"#,
+            r#""failure":"x""#,
+            r#""paused":{"reason":"declined"}"#,
+            r#""toolCalls":[{"name":"web_search","status":"done"}]"#,
+            r#""sources":[{"n":1}]"#,
+            r#""ui":{"id":"u"}"#,
+            r#""coworkTask":{"id":"t"}"#,
+            r#""somethingNew":1"#,
+            r#""answeredBy":{"kind":"account","label":"Claude"}"#,
+            r#""answeredBy":{"label":"?"}"#,
+            r#""routeTarget":{"route":"local","reason":"sensitive-rule"}"#,
+        ] {
+            let e = with_others(&c, &[Q, &A.replace(r#""reasoning":"hm""#, more)]);
+            assert_eq!((e.pairs.len(), e.unproven()), (0, 1), "{more}");
+        }
+        for (more, goes) in [
+            (r#""files":["a.pdf"]"#, 0),
+            (r#""uiAnswer":{"uiId":"u"}"#, 0),
+            (r#""files":[]"#, 1),
+        ] {
+            let q = Q.replace(r#""at""#, &format!(r#"{more},"at""#));
+            assert_eq!(with_others(&c, &[&q, A]).pairs.len(), goes, "{more}");
+        }
+        let e = with_others(&c, &[Q, r#"{"role":"assistant","content":"  "}"#]);
+        assert_eq!(e.pairs.len(), 0);
+        let cloud = A.replace(
+            r#""reasoning":"hm""#,
+            r#""toolCalls":[],"routeTarget":{"route":"cloud","reason":"x"}"#,
+        );
+        assert_eq!(with_others(&c, &[Q, &cloud]).others(), 1);
+    }
+
+    #[test]
+    fn in_a_chat_from_before_the_mark_only_proven_pairs_go() {
+        let c = Chat::new(None);
+        let early = Q.replace("1798002000000", "1798001999999");
+        let undated = r#"{"role":"user","content":"Home?"}"#;
+        let version = Q.replace(
+            r#""at""#,
+            r#""branches":[{"content":"v","tail":[{"role":"user","content":"old"}]}],"at""#,
+        );
+        for old in [early.as_str(), undated, version.as_str()] {
+            let e = with_others(&c, &[old, A, Q, A]);
+            assert_eq!((e.pairs.len(), e.old), (0, Some(true)), "{old}");
+            assert_eq!(e.unproven(), 2);
+        }
+        // One old message in the archive is enough, and an archive that cannot be read says nothing.
+        let archive = c.dir().join("history-c1.archive.jsonl");
+        std::fs::write(&archive, format!("{Q}\n{undated}\n")).unwrap();
+        assert_eq!(with_others(&c, &[Q, A]).old, Some(true));
+        std::fs::write(&archive, format!("{Q}\n")).unwrap();
+        assert_eq!(with_others(&c, &[Q, A]).others(), 1);
+        std::fs::write(&archive, "{\n").unwrap();
+        assert_eq!(with_others(&c, &[Q, A]), Earlier::none(State::Unchecked));
     }
 }

@@ -289,7 +289,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const signInsOn = useFeature('cliSignIn').on;
   // What the person's accounts see of a chat, by the server's own switch. While it has not said (or could not be asked), only what holds either way is said.
   const history = useFeature('signInHistory');
-  const sees = !history.known || history.failed ? null : history.on
+  const others = useFeature('signInOthers').on;
+  const sees = !history.known || history.failed ? null : history.on && others
+    ? { short: t('chat.model.othersShort'), first: t('chat.model.othersNote'), more: t('chat.model.othersMore') }
+    : history.on
     ? { short: t('chat.model.knowsShort'), first: t('chat.model.knowsNote'), more: t('chat.model.knowsMore') }
     : { short: t('chat.model.freshShort'), first: t('chat.model.freshNote'), more: t('chat.model.freshMore') };
   const seesFirst = sees ? sees.first : t('chat.model.accountsNever');

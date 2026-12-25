@@ -12,6 +12,7 @@ import { STOPPED_SENDER, CODE_TASK_SENDER, statusDetail } from '../../shared/cha
 import { endsQueue, isPrefill, parseQueueEvent } from './inference-queue';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { codeTaskStartFailure, failedReply, failureCopy, isChatModelRefusal } from '../../shared/failure-copy';
+import { shownSeal } from '../../shared/cli-earlier';
 import { startFailureText } from '../lib/task-start-failure';
 import { t as sharedT } from '../../shared/i18n';
 import '../i18n/chat';
@@ -640,6 +641,7 @@ export async function startChatStream(opts: {
       ...loopDepthRequest(loopDepthForTurn(chatId)),
       ...(turn.skill ? { skill: turn.skill } : {}),
       ...requestFields(modelPick),
+      ...shownSeal(chatId),
       ...(turn.resend ? { resend: turn.resend } : {}),
       ...(turn.uiAnswer ? { uiAnswer: turn.uiAnswer } : {}) }, controller.signal, run.turnId)) {
       if (!isCurrentRun()) {

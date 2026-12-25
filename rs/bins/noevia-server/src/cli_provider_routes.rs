@@ -36,7 +36,7 @@ use cli_runner_proto::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use server_projects::sign_in_history::{Earlier, State};
+use server_projects::sign_in_history::{Earlier, State, OTHER};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -716,11 +716,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return set_enabled(app, &user, *cli, body).await;
     }
     if let Target::Earlier(chat) = &target {
-        return reply::json(
-            StatusCode::OK,
-            &in_numbers(&earlier(app, &user, chat, None).await),
-            true,
-        );
+        let e = earlier(app, &user, chat, None, app.config.sign_in_others).await;
+        let mut said = in_numbers(&e);
+        if let Some(seal) = e.seal(&user, chat) {
+            said["seal"] = seal.into();
+        }
+        return reply::json(StatusCode::OK, &said, true);
     }
     let Some(paths) = app.config.cli_runner.clone() else {
         return unavailable();
@@ -1316,6 +1317,9 @@ struct InternalTurnBody {
     /// The chat the message belongs to. Only looked up here, never handed to the runner.
     #[serde(default, rename = "chatId")]
     chat_id: Option<String>,
+    /// The `seal` of the numbers the page showed at the message box when this was sent, if it showed one.
+    #[serde(default)]
+    seal: Option<String>,
 }
 
 /// The chat's words when it stays here (chat-model-choice.cjs `PICK_DIARY_CHAT_TEXT`).
@@ -1347,13 +1351,20 @@ async fn diary_chat(app: &App, user: &str, chat: &str) -> bool {
 }
 
 /// What of the chat may go along with `now` (server_projects::sign_in_history), read off the async runtime. Whatever goes
-/// wrong reads as not checked: nothing is sent.
-async fn earlier(app: &App, user: &str, chat: &str, now: Option<&str>) -> Earlier {
+/// wrong reads as not checked: nothing is sent. `others`: with the answers of other models.
+async fn earlier(
+    app: &App,
+    user: &str,
+    chat: &str,
+    now: Option<&str>,
+    others: bool,
+) -> Earlier {
     let none = || Earlier {
         state: State::Unchecked,
         pairs: Vec::new(),
         total: 0,
         too_old: 0,
+        old: None,
     };
     let Some(dir) = app.config.data_dir.clone() else {
         return none();
@@ -1367,18 +1378,43 @@ async fn earlier(app: &App, user: &str, chat: &str, now: Option<&str>) -> Earlie
             now.as_deref(),
             &crate::agents_tools::is_diary_project,
             &|history| crate::chat_graph::used_diary_in(&dir, &user, &chat, history),
+            others,
         )
     })
     .await
     .unwrap_or_else(|_| none())
 }
 
-/// The numbers the page shows, before a message is sent and with its answer. No text.
+/// What goes along with `now`. Answers of other models only when the page showed exactly these before the message was sent:
+/// `shown` is the seal it got with those numbers. Without one, or when anything changed since, they stay here.
+async fn earlier_as_shown(
+    app: &App,
+    user: &str,
+    chat: &str,
+    now: &str,
+    shown: Option<&str>,
+) -> Earlier {
+    if let (true, Some(shown)) = (app.config.sign_in_others, shown) {
+        let e = earlier(app, user, chat, Some(now), true).await;
+        if e.others() == 0 || e.seal(user, chat).as_deref() == Some(shown) {
+            return e;
+        }
+    }
+    earlier(app, user, chat, Some(now), false).await
+}
+
+/// The numbers the page shows, before a message is sent and with its answer. No text. `others` and `old` stand there only
+/// where answers of other models may go along.
 fn in_numbers(e: &Earlier) -> Value {
-    let mut from: Vec<&str> = e.pairs.iter().map(|p| p.cli.as_str()).collect();
+    let mut from: Vec<&str> = e
+        .pairs
+        .iter()
+        .map(|p| p.cli.as_str())
+        .filter(|cli| *cli != OTHER)
+        .collect();
     from.sort_unstable();
     from.dedup();
-    json!({
+    let mut said = json!({
         "state": match e.state {
             State::Ok => "ok",
             State::Alone => "alone",
@@ -1390,7 +1426,12 @@ fn in_numbers(e: &Earlier) -> Value {
         "tooOld": e.too_old,
         "unproven": e.unproven(),
         "from": from,
-    })
+    });
+    if let Some(old) = e.old {
+        said["others"] = e.others().into();
+        said["old"] = old.into();
+    }
+    said
 }
 
 /// The header a chat's turn carries [`in_numbers`] back in.
@@ -1411,6 +1452,7 @@ fn with_earlier(e: &mut Earlier, now: &str) -> String {
                 "claude" => "Claude",
                 "codex" => "ChatGPT",
                 "agy" => "Gemini",
+                OTHER => "another assistant",
                 _ => "assistant",
             };
             said.push(json!({"who": "person", "text": p.question}));
@@ -1430,7 +1472,7 @@ fn with_earlier(e: &mut Earlier, now: &str) -> String {
 /// Node's chat calls it for a chat on the account's Claude subscription row, with the signed-in person's own account
 /// and only the message they typed; Rust-native dispatch will call the same path once the native executor runs chats.
 /// The same rules as `POST …/{claude,codex}/turn`: `cliSignIn` and `cliTurns` on (404 otherwise), the body exactly
-/// `{userId, prompt, model?, effort?, cli?, chatId?}` (400 otherwise), and the same SSE answer; the caller going away
+/// `{userId, prompt, model?, effort?, cli?, chatId?, seal?}` (400 otherwise), and the same SSE answer; the caller going away
 /// cancels the turn. A chat that ever used the Diary is refused (409 `diary_chat`) before anything reaches the runner.
 pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Response<Body> {
     if !app.config.cli_sign_in || !app.config.cli_turns {
@@ -1478,7 +1520,7 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
         if diary_chat(app, &b.user_id, chat).await {
             // Refused either way. This first look cannot tell a Diary chat from one it could not read; the closer one can.
             let why = if app.config.sign_in_history {
-                earlier(app, &b.user_id, chat, None).await.state
+                earlier(app, &b.user_id, chat, None, false).await.state
             } else {
                 State::Diary
             };
@@ -1523,7 +1565,8 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     let question = turn.prompt.clone();
     let mut along = None;
     if let (true, Some(chat)) = (app.config.sign_in_history, &b.chat_id) {
-        let mut e = earlier(app, &b.user_id, chat, Some(&question)).await;
+        let mut e =
+            earlier_as_shown(app, &b.user_id, chat, &question, b.seal.as_deref()).await;
         if let Some(refused) = not_sent(e.state) {
             return refused;
         }
@@ -1963,6 +2006,7 @@ mod tests {
                 .collect(),
             total: pairs.len(),
             too_old: 0,
+            old: None,
         }
     }
 

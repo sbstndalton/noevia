@@ -122,6 +122,8 @@ async function panelCloses(p, opener, what) {
       for (const [name, numbers, words] of [
         ['some', { state: 'ok', sent: 12, total: 15, tooOld: 2, unproven: 1, from: ['claude', 'codex'] }, /reads 12 of your 15 earlier questions/],
         ['none', { state: 'alone', sent: 0, total: 0, tooOld: 0, unproven: 0, from: [] }, /Only this message goes along/],
+        ['others', { state: 'ok', sent: 7, total: 9, tooOld: 0, unproven: 2, from: ['claude'], others: 4, old: false, seal: 'ab'.repeat(32) }, /Answers of other models in this chat go to \w+ too: 4\.[\s\S]*Staying here/],
+        ['old', { state: 'ok', sent: 2, total: 9, tooOld: 0, unproven: 7, from: ['claude'], others: 0, old: true }, /this chat began before Noevia recorded/],
         ['unchecked', { state: 'unchecked', sent: 0, total: 0, tooOld: 0, unproven: 0, from: [] }, /couldn’t be checked just now, so nothing from it goes/],
       ]) {
         along = numbers;

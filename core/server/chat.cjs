@@ -1292,7 +1292,7 @@ function createChatHandler({
       // H2: only the text the person typed, bound here before anything is built (RAG, attached files, tool notes,
       // summaries): the wire chat.cjs sends to the shim is never the prompt.
       let cliEarlier = null;
-      providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), model: pick ? chatChoice.model : routeTarget?.row ? null : project?.model || null, chatId, prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '',
+      providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), model: pick ? chatChoice.model : routeTarget?.row ? null : project?.model || null, chatId, seal: body.earlierSeal, prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '',
         onEarlier: (numbers) => { cliEarlier = numbers; send({ type: 'answered_by', answeredBy: cliTurn.answeredBy(provider, null, cliEarlier) }); },
         onModel: (name) => send({ type: 'answered_by', answeredBy: cliTurn.answeredBy(provider, name, cliEarlier) }) });
     }
