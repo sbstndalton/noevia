@@ -510,6 +510,12 @@ fn with_kept_fields(current: Option<&JValue>, chat: &JValue, per_chat_model: boo
         }
     }
     let finite = |v: &JValue| v.as_num().filter(|n| n.is_finite());
+    // When the chat was listed again: the server's own note, which no client sends.
+    match finite(&cur_get(crate::retention::RESTORED_AT)) {
+        Some(n) => store::set(&mut next, crate::retention::RESTORED_AT, JValue::Num(n)),
+        None if current.is_some() => remove(&mut next, crate::retention::RESTORED_AT),
+        None => {}
+    }
     let created = finite(&cur_get("createdAt")).or_else(|| finite(chat.get("createdAt")));
     match created {
         Some(n) => store::set(&mut next, "createdAt", JValue::Num(n)),

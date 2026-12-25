@@ -739,6 +739,7 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         "accounts.google.com",
         "oauth2.googleapis.com",
         "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
         "antigravity.google",
     ] {
         assert!(egress::host_allowed(host, &agy.domains), "{host}");
@@ -752,6 +753,9 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         "storage.googleapis.com",
         // Not needed to sign agy in (release-gate row R-AGY-HOSTS): a change must be deliberate.
         "www.googleapis.com",
+        // agy asks for it when Google's switches say so, and does without it.
+        "aicode.googleapis.com",
+        "x.daily-cloudcode-pa.googleapis.com",
         "evil-anthropic.com",
         "anthropic.com.evil.example",
         "localhost",
