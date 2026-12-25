@@ -10,6 +10,7 @@ import { useFeature } from '../data/features';
 import { Hearing, putIn, type HearDeps, type HearWhy } from '../data/hearing';
 import { SessionContext } from '../data/session';
 import { useHeldPlace } from '../lib/held-place';
+import { useRunFoot } from '../lib/run-foot';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
 import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
@@ -55,7 +56,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
-    <SurfaceLayout bare ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+    <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
       <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
         {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
         {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
@@ -226,6 +227,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     watch.observe(el); watch.observe(el.firstElementChild);
     return () => watch.disconnect();
   }, [stay]);
+  const foot = useRunFoot(stay); // the talk runs on beneath the box: a box that grows covers more of it
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
@@ -243,7 +245,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
 
   return (
     <>
-      <div ref={scroll} className="nt-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); remember(); }}>
+      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); remember(); }}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
@@ -267,11 +269,13 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {card && <Ask key={card.request} card={card} state={state} tab={tab} />}
         </div>
       </div>
+      <div ref={foot} className="run-foot nt-foot-run">
       <div ref={way} className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
       <Queue state={state} tab={tab} id={listId} open={listOpen} />
       <Box state={state} tab={tab} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: () => setListOpen(!listOpen) } : undefined} />
+      </div>
     </>
   );
 }

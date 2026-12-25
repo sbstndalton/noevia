@@ -123,7 +123,11 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-waits { display: none }
 :root[data-short-viewport] .nt-waits { display: flex; flex: none; align-items: center; gap: var(--sp-1); min-height: 44px; padding-inline: var(--sp-2); color: var(--text); font-size: 14px; font-weight: 500; white-space: nowrap }
 :root[data-short-viewport] .nt-box .composer[data-novie-composer="waits"]:has(> .nt-waits) > textarea { flex: 1 1 7em }
+/* Opened, it gets the room of the talk but for its last line (28 px, below the quiet place of 40): the box and its buttons stay in reach. */
+:root[data-short-viewport] .nt-foot-run { display: flex; flex-direction: column; max-height: calc(100% - var(--bar-bottom, 0px) - 68px) }
 :root[data-short-viewport] .nt-queue { flex: 0 1 auto; min-height: 44px }
+/* His message first, what Stop does with it after that. */
+:root[data-short-viewport] .nt-queue > [data-novie-after-stop] { order: 1 }
 :root[data-short-viewport] .nt-queue:not([data-open]) { display: none }
 :root[data-short-viewport] .nt-col { padding-bottom: var(--sp-2) }
 @media (prefers-reduced-motion: reduce) { :is(.nt-doing, .nt-hear) i { animation: none; opacity: 1 } }
