@@ -101,5 +101,16 @@ export const EN_GB_FOLDERS = {
   "folders.staysHomeSign": "stays on your own machines",
   "folders.mayNot": "not in this folder",
   "folders.why.tool": "Written by a chat or a tool, not by you",
+  "folders.take.take": "Take into the folder",
+  "folders.take.taking": "Taking it in…",
+  "folders.take.files": "Download",
+  "folders.take.loading": "Downloading…",
+  "folders.take.moved": "The folder has changed since this task began, so this work can’t be taken in. You can download it.",
+  "folders.take.changed": "This is no longer the version you saw. Look at the lines again.",
+  "folders.take.busy": "A task is working in this folder. Try again once it has ended.",
+  "folders.take.cut": "Not all changed lines are shown here, so this work can’t be taken in. You can download it.",
+  "folders.take.unread": "The changed lines could not be read, so this work can’t be taken in now.",
+  "folders.take.failed": "The work was not taken into the folder. Try again.",
+  "folders.take.noFiles": "The files could not be downloaded. Try again.",
 };
 export type FoldersKey = keyof typeof EN_GB_FOLDERS;

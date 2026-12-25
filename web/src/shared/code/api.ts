@@ -181,6 +181,15 @@ export const cancelTask = (projectId: string | null, id: string) => act(`${base(
 export const decideTask = (projectId: string | null, id: string, approvalId: string, decision: 'approve' | 'approve_all' | 'deny') =>
   act(`${base(projectId)}/${id}/approve`, { decision, approvalId }).then(r => readApiJson<{ ok: true }>(r)).then(done => { announceCodeTaskAnswer({ taskId: id, answer: decision }); return done; });
 
+/** Puts a finished task's work into the folder: exactly the version whose lines he saw. */
+export const takeResult = (projectId: string | null, id: string, head: string) => act(`${base(projectId)}/${id}/accept`, { head }).then(r => readApiJson<unknown>(r));
+/** The files a finished task changed, as one zip. */
+export const fetchResultFiles = async (projectId: string | null, id: string): Promise<Blob> => {
+  const r = await apiFetch(`${base(projectId)}/${id}/files`);
+  if (!r.ok) await readApiJson(r);
+  return r.blob();
+};
+
 /** What a networked task reached through the egress proxy, and what it was refused, by host. */
 export type NetworkActivity = {
   allowed: number; refused: number;

@@ -38,7 +38,9 @@ import { useT } from '../i18n';
 import { ActionWords, AnswersMean, ChangedCode, ChangesNote, linesHere, useChanges, type LinesHere } from './CodeAction';
 import { CodeBox, PausedNotice } from './CodeBox';
 import { FolderChoice } from './CodeChoices';
+import { CodeResult } from './CodeResult';
 import { CodeTalk, TaskDetails } from './CodeTalk';
+import { resultOf } from '../lib/code-result';
 import './code.css';
 
 /** The Code tab: `#/code` is the list on a phone and a new task on a computer (whose list is the menu beside it), `#/code/new` a new task, `#/code/<project>` one in
@@ -167,7 +169,10 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
   // No step, no word and no change: it never began. Lines that are there say otherwise, and one that he stopped himself may have been thinking.
   const empty = !!task && task.status !== 'cancelled' && neverBegan(task) && !(read.changes?.available && read.changes.files.length > 0);
-  const lies = task ? whereWorkLies(task, read.changes, alone) : '';
+  const result = canAct ? resultOf(task) : null;
+  /** The version he would take into the folder, with its lines on the page. */
+  const takes = result?.canTake && changes?.headSha ? `${task!.id} ${changes.headSha}` : '';
+  const lies = !task ? '' : result?.state === 'taken' ? t('projects.code.workTaken') : whereWorkLies(task, read.changes, alone);
   const start = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLSpanElement>(null);
   const endMark = <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />;
@@ -175,9 +180,9 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
   // A finished change: its end is the end of its lines, once they are there.
   const review = approval?.action === 'review_change';
   const lined = review && !!changes;
-  const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <div><ChangedCode changes={changes} waiting={review} />{lined && endMark}</div> : null;
+  const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <div><ChangedCode changes={changes} waiting={review || !!takes} />{(lined || takes) && endMark}</div> : null;
   const split = beside && !!block;
-  const seen = useSeen(approval && (!review || lined) ? approval.id : '', end, split);
+  const seen = useSeen(approval && (!review || lined) ? approval.id : takes, end, split);
   const length = !approval ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);
   const scroller = useRef<HTMLDivElement>(null);
   // A task opens at its end, where the question or the result is, and stays there as more comes or what is there grows (a font, the Markdown, the box below). It follows only
@@ -246,6 +251,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
             {approval && !inCode && !lined && endMark}
             {!split && block}
             {lies && <p data-work-lies="" className="code-lies">{lies}</p>}
+            {task && result && <CodeResult task={task} projectId={scope} result={result} head={changes?.headSha ?? null} lines={linesHere(read)} seen={seen} onRead={() => showEnd(end.current)} onDone={async () => { await code.load(); again(); }} />}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
             {state && !taskId && <MemberStart state={state} />}
           </div>

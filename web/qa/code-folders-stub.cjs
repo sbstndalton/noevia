@@ -99,11 +99,12 @@ function foldersServer(over = {}) {
     return { status: 405, body: { error: 'method not allowed' } };
   };
   /** The tasks in these folders (/api/code/tasks and /active): started, read, answered and stopped there. `rows`: those of projects, for the lists. */
-  Object.assign(s, { /** The assistant outside, `{ id, name, allowed }`, and the id he agreed to. */ assistant: over.assistant ?? null, agreed: over.agreed ?? null, tasks: [], rows: [], changes: undefined, starts: [], decisions: [], cancels: [] });
+  Object.assign(s, { /** The assistant outside, `{ id, name, allowed }`, and the id he agreed to. */ assistant: over.assistant ?? null, agreed: over.agreed ?? null, tasks: [], rows: [], changes: undefined, starts: [], taken: [], decisions: [], cancels: [] });
   const ended = (x) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(x.status);
   const named = (id) => { const f = s.folders.find((x) => x.id === id); return f ? { id: f.id, name: f.name } : null; };
   const rowOf = (x) => ({ id: x.id, projectId: null, projectName: null, folder: named(x.in), title: x.task, status: x.status, stage: x.stage ?? null, createdAt: x.createdAt, updatedAt: x.updatedAt, approvalAction: x.approval?.action ?? null });
-  const viewOf = ({ in: at, ...x }) => ({ ...x, folder: named(at) });
+  /** `x.lies`: what became of its work, `{ state, canTake, code }`; without it the server is from before that. */
+  const viewOf = ({ in: at, lies, ...x }) => ({ ...x, folder: named(at), ...(lies ? { resultIn: lies } : {}) });
   s.taskRoutes = (rel, method = 'GET', body = undefined) => {
     const [path] = rel.split('?');
     if (path !== '/api/code/active' && !/^\/api\/code\/tasks(\/|$)/.test(path)) return undefined;
@@ -122,12 +123,18 @@ function foldersServer(over = {}) {
       s.tasks.push({ id, in: body.folder, status: 'running', stage: null, error: null, createdAt: Date.now(), updatedAt: Date.now(), task: body.prompt.slice(0, 120), branch: `noevia/${id}`, capabilities: body.capabilities, steps: [{ id: 'harness.config', title: 'Pin the harness configuration', status: 'completed' }], plan: null, assistantOutput: null, approval: null, meta: null, identityHash: null, result: null });
       return { status: 202, body: { taskId: id, branch: `noevia/${id}`, repository: body.folder, capabilities: body.capabilities, domains: body.domains, harness: 'pi', promptPreparation: 'direct', sharedContext: false } };
     }
-    const m = /^\/api\/code\/tasks\/([^/]+)(?:\/(changes|approve|cancel))?$/.exec(path);
+    const m = /^\/api\/code\/tasks\/([^/]+)(?:\/(changes|approve|cancel|accept|files))?$/.exec(path);
     const x = m && s.tasks.find((y) => y.id === decodeURIComponent(m[1]));
     if (!x) return no(404, 'gone');
     const r = once(m[2] ?? 'task'); if (r) return r;
     if (m[2] !== 'cancel' && s.folders.find((f) => f.id === x.in)?.closed) return no(409, 'protected');
     if (m[2] === 'changes') return { status: 200, body: s.changes ?? { available: false, code: 'no_change' } };
+    if (m[2] === 'files') return { status: 200, body: { made: 'up' } };
+    if (m[2] === 'accept') {
+      if (!x.lies?.canTake) return no(409, x.lies?.code ?? 'gone');
+      if (body.head !== s.changes?.headSha) return no(409, 'changed');
+      s.taken.push({ task: x.id, ...body }); x.lies = { state: 'taken', canTake: false, code: null }; x.updatedAt = Date.now(); return { status: 200, body: viewOf(x) };
+    }
     if (m[2] === 'approve') {
       if (x.approval?.id !== body.approvalId) return no(409, 'refused');
       s.decisions.push({ task: x.id, ...body }); Object.assign(x, { status: 'running', approval: null, updatedAt: Date.now() }); return { status: 200, body: { ok: true } };
