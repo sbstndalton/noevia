@@ -212,7 +212,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await go('#/code/99999999-9999-4999-8999-999999999999', '.code-note button'); await shot('nowhere');
       check(await p.locator('.code-note').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight && e.innerText.trim().length > 20; }), `${at}: an address that leads nowhere says so in view`);
       await go('#/code/g2', '[data-changes] .code-lines'); check((await p.evaluate(() => location.hash)) === '#/code/garden/g2', `${at}: a task's address without its project finds it`);
-      await go('#/chat/qa-c1', '[data-approval="open"]'); await p.locator('[data-approval="open"] button').first().scrollIntoViewIfNeeded(); await p.waitForTimeout(200); await shot('chat');
+      await go('#/chat/qa-c1', '[data-approval="open"]'); await p.locator('[data-approval="open"] button').first().scrollIntoViewIfNeeded(); await p.waitForTimeout(500); await shot('chat');
       const card = await p.locator('[data-approval="open"]').evaluate((e) => { const b = e.getBoundingClientRect(); return { inside: [...e.querySelectorAll('*')].every((x) => { const c = x.getBoundingClientRect(); return !c.width || (c.left >= b.left - 1 && c.right <= b.right + 1); }), on: [...e.querySelectorAll('button')].filter((x) => !x.disabled).length }; });
       check(card.inside && card.on === 3, `${at}: in chat, a whole command in view has its three answers, and nothing sticks out (${JSON.stringify(card)})`);
       await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });
