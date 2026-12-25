@@ -622,28 +622,54 @@ mod tests {
         for (id, name, token) in [
             ("g-nd", "service:door:workspace:novie", "nvs_nd"),
             ("g-n2", "service:two:chat+workspace:novie", "nvs_n2"),
-            ("g-n3", "service:ws:workspace:hermes+workspace:novie", "nvs_n3"),
+            (
+                "g-n3",
+                "service:ws:workspace:hermes+workspace:novie",
+                "nvs_n3",
+            ),
         ] {
             grant(&f.node, id, "u1", name, token, FAR);
         }
         let it = verify(&f, "nvs_nd", Scope::WorkspaceNovie).unwrap();
         assert_eq!(it.scopes, [Scope::WorkspaceNovie]);
         for scope in Scope::ALL {
-            assert_eq!(verify(&f, "nvs_nd", scope).is_ok(), scope == Scope::WorkspaceNovie, "{scope:?}");
+            assert_eq!(
+                verify(&f, "nvs_nd", scope).is_ok(),
+                scope == Scope::WorkspaceNovie,
+                "{scope:?}"
+            );
             for mixed in ["nvs_n2", "nvs_n3"] {
-                assert_eq!(verify(&f, mixed, scope), Err(ServiceTokenDenied::WrongScope), "{mixed} {scope:?}");
+                assert_eq!(
+                    verify(&f, mixed, scope),
+                    Err(ServiceTokenDenied::WrongScope),
+                    "{mixed} {scope:?}"
+                );
             }
         }
         for other in ["nvs_all", "nvs_inf", "nvs_chat"] {
-            assert_eq!(verify(&f, other, Scope::WorkspaceNovie), Err(ServiceTokenDenied::WrongScope));
+            assert_eq!(
+                verify(&f, other, Scope::WorkspaceNovie),
+                Err(ServiceTokenDenied::WrongScope)
+            );
         }
         for m in ["GET", "POST", "HEAD"] {
-            for p in ["/api/novie/v1/projects", "/api/novie-door", "/api/workspace", "/app/hermes/api/status", "/v1/models"] {
+            for p in [
+                "/api/novie/v1/projects",
+                "/api/novie-door",
+                "/api/workspace",
+                "/app/hermes/api/status",
+                "/v1/models",
+            ] {
                 assert!(!allows(&[Scope::WorkspaceNovie], m, p), "{m} {p}");
             }
         }
-        f.node.execute("UPDATE users SET role='member' WHERE id='u1'", []).unwrap();
-        assert_eq!(verify(&f, "nvs_nd", Scope::WorkspaceNovie), Err(ServiceTokenDenied::WrongScope));
+        f.node
+            .execute("UPDATE users SET role='member' WHERE id='u1'", [])
+            .unwrap();
+        assert_eq!(
+            verify(&f, "nvs_nd", Scope::WorkspaceNovie),
+            Err(ServiceTokenDenied::WrongScope)
+        );
     }
 
     #[test]

@@ -26,13 +26,22 @@ impl Set {
             dir: tempfile::tempdir().unwrap(),
             env: HashMap::from([
                 (ENABLE_ENV, "1".to_owned()),
-                (ACCOUNT_ENV, "00000000-0000-4000-8000-0000000000a1".to_owned()),
+                (
+                    ACCOUNT_ENV,
+                    "00000000-0000-4000-8000-0000000000a1".to_owned(),
+                ),
                 (BIND_ENV, "127.0.0.1:8098".to_owned()),
                 (CLIENT_ENV, "127.0.0.1".to_owned()),
             ]),
         };
-        let cert = pem("CERTIFICATE", include_bytes!("../../tests/fixtures/synthetic-tls/leaf.der"));
-        let key = pem("PRIVATE KEY", include_bytes!("../../tests/fixtures/synthetic-tls/leaf.key.der"));
+        let cert = pem(
+            "CERTIFICATE",
+            include_bytes!("../../tests/fixtures/synthetic-tls/leaf.der"),
+        );
+        let key = pem(
+            "PRIVATE KEY",
+            include_bytes!("../../tests/fixtures/synthetic-tls/leaf.key.der"),
+        );
         set.file(CERT_FILE_ENV, &cert, 0o444);
         set.file(KEY_FILE_ENV, &key, 0o400);
         set.file(HER_KEY_FILE_ENV, HER_KEY, 0o444);
@@ -101,9 +110,18 @@ fn a_wrong_setting_is_refused_by_name_and_shows_no_value() {
 
 #[test]
 fn a_file_that_does_not_fit_is_refused() {
-    let key = pem("PRIVATE KEY", include_bytes!("../../tests/fixtures/synthetic-tls/leaf.key.der"));
-    let leaf = pem("CERTIFICATE", include_bytes!("../../tests/fixtures/synthetic-tls/leaf.der"));
-    let other = pem("CERTIFICATE", include_bytes!("../../tests/fixtures/synthetic-tls/ca.der"));
+    let key = pem(
+        "PRIVATE KEY",
+        include_bytes!("../../tests/fixtures/synthetic-tls/leaf.key.der"),
+    );
+    let leaf = pem(
+        "CERTIFICATE",
+        include_bytes!("../../tests/fixtures/synthetic-tls/leaf.der"),
+    );
+    let other = pem(
+        "CERTIFICATE",
+        include_bytes!("../../tests/fixtures/synthetic-tls/ca.der"),
+    );
     let two = format!("{leaf}{other}");
     for (name, text, mode, blamed) in [
         (KEY_FILE_ENV, key.as_str(), 0o440, KEY_FILE_ENV),
@@ -136,8 +154,16 @@ fn a_file_that_does_not_fit_is_refused() {
 #[test]
 fn a_forwarded_request_is_known_by_its_headers() {
     for name in [
-        "X-Forwarded-For", "x-forwarded-proto", "Forwarded", "X-Original-Forwarded-For", "Via", "X-Real-IP",
-        "CF-Connecting-IP", "cf-ray", "True-Client-IP", "X-Client-IP",
+        "X-Forwarded-For",
+        "x-forwarded-proto",
+        "Forwarded",
+        "X-Original-Forwarded-For",
+        "Via",
+        "X-Real-IP",
+        "CF-Connecting-IP",
+        "cf-ray",
+        "True-Client-IP",
+        "X-Client-IP",
     ] {
         let mut h = HeaderMap::new();
         h.insert(

@@ -313,7 +313,8 @@ impl Reader<'_> {
             pieces.push(piece);
         }
         for (id, chat) in self.chats(&p)? {
-            let piece = Piece::new(format!("chat:{id}"), "chat", By::Foreign).at(chat.get("updatedAt"));
+            let piece =
+                Piece::new(format!("chat:{id}"), "chat", By::Foreign).at(chat.get("updatedAt"));
             // The title of a chat that used the Diary can be Diary text, so a list never has it.
             pieces.push(if self.diary_chat(id) {
                 piece.state("diary")
@@ -497,7 +498,13 @@ impl Reader<'_> {
 
 fn task(id: &str, job: &Job) -> Piece {
     let words = str_of(&job.checkpoint, "task");
-    let first: String = words.lines().next().unwrap_or("").chars().take(200).collect();
+    let first: String = words
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect();
     Piece::new(id, "code", By::Foreign)
         .title(&first)
         .at(&job.updated_at)

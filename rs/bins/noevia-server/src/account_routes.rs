@@ -52,7 +52,12 @@ impl AccountLayer {
             switch,
             now,
         )
-        .with_novie_account(app.config.novie_door.as_ref().map(|d| d.account().to_owned()));
+        .with_novie_account(
+            app.config
+                .novie_door
+                .as_ref()
+                .map(|d| d.account().to_owned()),
+        );
         let a = Arc::new(match &app.feature_context {
             Some(context) => a.with_feature_context(context.controller()),
             None => a,

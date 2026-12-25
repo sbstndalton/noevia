@@ -43,7 +43,9 @@ fn put(dir: &Path, name: &str, text: &str, mode: u32) -> String {
 }
 
 fn settings(dir: &Path) -> Vec<(&'static str, String)> {
-    let mut spki = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
+    let mut spki = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
     spki.extend_from_slice(pen(0).verifying_key().as_bytes());
     let cert = include_bytes!("../fixtures/synthetic-tls/leaf.der");
     let key = include_bytes!("../fixtures/synthetic-tls/leaf.key.der");
@@ -77,7 +79,12 @@ fn write(dir: &Path, who: &str, name: &str, v: &Value) {
 }
 
 fn chat(dir: &Path, id: &str, history: Value) {
-    write(dir, OWNER_A, &format!("history-{id}.json"), &json!({"history": history}));
+    write(
+        dir,
+        OWNER_A,
+        &format!("history-{id}.json"),
+        &json!({"history": history}),
+    );
 }
 
 fn code_task(dir: &Path, id: &str, project: &str, said: &str) {
@@ -140,10 +147,19 @@ fn furnish(dir: &Path) {
             {"role": "user", "content": "What did I write?"},
             {"role": "assistant", "content": format!("{MARK} from the Diary"), "toolCalls": [{"name": "diary_search", "args": "{}"}]}]),
     );
-    chat(dir, "c-import", json!([{"role": "user", "content": "somebody's words"}]));
+    chat(
+        dir,
+        "c-import",
+        json!([{"role": "user", "content": "somebody's words"}]),
+    );
     chat(dir, "c-off", json!([{"role": "user", "content": MARK}]));
     chat(dir, "c-gone", json!([{"role": "user", "content": MARK}]));
-    write(dir, OWNER_A, "free-chats.json", &json!([{"id": "c-free", "title": MARK}]));
+    write(
+        dir,
+        OWNER_A,
+        "free-chats.json",
+        &json!([{"id": "c-free", "title": MARK}]),
+    );
     code_task(dir, TASK, "proj-lamp", "Fix the bulb\nand the fuse");
     code_task(dir, HIDDEN_TASK, "cowork-diary-extras", MARK);
     write(
@@ -195,7 +211,12 @@ async fn open(dir: &Path) -> Door {
     furnish(dir);
     let d = open_with(dir, &[]).await;
     let r = d.set(true).await;
-    assert_eq!((r.status, &r.json()["on"]), (200, &json!(true)), "{}", r.body);
+    assert_eq!(
+        (r.status, &r.json()["on"]),
+        (200, &json!(true)),
+        "{}",
+        r.body
+    );
     d
 }
 
@@ -241,7 +262,13 @@ fn get_(path: &str) -> Ask {
 impl Ask {
     fn headers(&self) -> Vec<String> {
         let time = self.time.to_string();
-        let text = words(self.method, &self.signed, self.body.0.as_bytes(), &time, &self.nonce);
+        let text = words(
+            self.method,
+            &self.signed,
+            self.body.0.as_bytes(),
+            &time,
+            &self.nonce,
+        );
         let signature = STANDARD.encode(pen(self.pen).sign(text.as_bytes()).to_bytes());
         let mut h = vec![
             format!("Authorization: Bearer {}", self.token),
@@ -273,7 +300,9 @@ impl Door {
         use tokio_rustls::rustls::{crypto::ring, pki_types, ClientConfig, RootCertStore};
         let mut roots = RootCertStore::empty();
         let ca = include_bytes!("../fixtures/synthetic-tls/ca.der");
-        roots.add(pki_types::CertificateDer::from(ca.to_vec())).unwrap();
+        roots
+            .add(pki_types::CertificateDer::from(ca.to_vec()))
+            .unwrap();
         let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
             .with_safe_default_protocol_versions()
             .unwrap()
@@ -287,7 +316,9 @@ impl Door {
     }
 
     async fn ask(&self, ask: &Ask) -> Reply {
-        say(&mut self.line().await.unwrap(), &ask.raw()).await.unwrap()
+        say(&mut self.line().await.unwrap(), &ask.raw())
+            .await
+            .unwrap()
     }
 
     async fn get(&self, path: &str) -> Reply {
@@ -304,7 +335,10 @@ impl Door {
     async fn no(&self, ask: &Ask) -> (u16, String) {
         let r = self.ask(ask).await;
         assert!(!r.body.contains("pieces"), "{}", r.body);
-        (r.status, r.json()["error"].as_str().unwrap_or("").to_owned())
+        (
+            r.status,
+            r.json()["error"].as_str().unwrap_or("").to_owned(),
+        )
     }
 
     async fn his(&self, method: &str, path: &str, body: &str) -> Reply {
@@ -345,18 +379,32 @@ async fn say(line: &mut TlsStream<TcpStream>, raw: &[u8]) -> Option<Reply> {
                 continue;
             };
             let head = head.to_ascii_lowercase();
-            let long: usize = head.split("content-length: ").nth(1)?.lines().next()?.parse().ok()?;
+            let long: usize = head
+                .split("content-length: ")
+                .nth(1)?
+                .lines()
+                .next()?
+                .parse()
+                .ok()?;
             if body.len() >= long {
                 let status = head.split_whitespace().nth(1)?.parse().ok()?;
-                return Some(Reply { status, body: body.to_owned() });
+                return Some(Reply {
+                    status,
+                    body: body.to_owned(),
+                });
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), read).await.unwrap()
+    tokio::time::timeout(Duration::from_secs(20), read)
+        .await
+        .unwrap()
 }
 
 fn find<'a>(pieces: &'a [Value], id: &str) -> &'a Value {
-    pieces.iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("{id} in {pieces:?}"))
+    pieces
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap_or_else(|| panic!("{id} in {pieces:?}"))
 }
 
 fn no(status: u16, code: &str) -> (u16, String) {
@@ -407,8 +455,14 @@ async fn set_up_it_is_still_shut_until_he_turns_it_on() {
     let state = door.his("GET", PAGE, "").await;
     assert_eq!(state.status, 200);
     let v = state.json();
-    assert_eq!((&v["on"], &v["changedAt"], &v["diary"]), (&json!(false), &Value::Null, &json!(false)));
-    assert_eq!((&v["token"]["id"], &v["token"]["label"]), (&json!(TOKEN_ID), &json!("novie-door")));
+    assert_eq!(
+        (&v["on"], &v["changedAt"], &v["diary"]),
+        (&json!(false), &Value::Null, &json!(false))
+    );
+    assert_eq!(
+        (&v["token"]["id"], &v["token"]["label"]),
+        (&json!(TOKEN_ID), &json!("novie-door"))
+    );
     assert!(!state.body.contains(TOKEN));
     let on = door.set(true).await.json();
     assert_eq!(on["on"], true);
@@ -433,13 +487,21 @@ async fn she_reads_his_projects_and_every_piece_says_who_wrote_it() {
 
     let parts = door.pieces("/projects/proj-lamp").await;
     let goal = find(&parts, "goal");
-    assert_eq!(goal, &json!({"id": "goal", "kind": "goal", "by": "him", "text": "Keep the light on", "size": 17}));
+    assert_eq!(
+        goal,
+        &json!({"id": "goal", "kind": "goal", "by": "him", "text": "Keep the light on", "size": 17})
+    );
     assert_eq!(find(&parts, "instructions")["by"], "him");
     let memory = find(&parts, "memory");
-    assert_eq!((&memory["by"], &memory["size"]), (&json!("him"), &json!(39)));
+    assert_eq!(
+        (&memory["by"], &memory["size"]),
+        (&json!("him"), &json!(39))
+    );
     let docs: Vec<&Value> = parts.iter().filter(|p| p["kind"] == "document").collect();
     assert_eq!(docs.len(), 3);
-    assert!(docs.iter().all(|p| p["by"] == "foreign" && p.get("text").is_none()));
+    assert!(docs
+        .iter()
+        .all(|p| p["by"] == "foreign" && p.get("text").is_none()));
     for p in &parts {
         assert!(p.get("text").is_none() || p["kind"] == "goal" || p["kind"] == "instructions");
     }
@@ -447,40 +509,76 @@ async fn she_reads_his_projects_and_every_piece_says_who_wrote_it() {
     let lines = door.pieces("/projects/proj-lamp/items/memory").await;
     let texts: Vec<&str> = lines.iter().map(|p| p["text"].as_str().unwrap()).collect();
     assert_eq!(texts, ["The stairs have 88 steps", "The lamp is new"]);
-    assert!(lines.iter().all(|p| p["by"] == "him" && p["kind"] == "memory"));
+    assert!(lines
+        .iter()
+        .all(|p| p["by"] == "him" && p["kind"] == "memory"));
     let one = door.pieces("/projects/proj-lamp/items/instructions").await;
-    assert_eq!((&one[0]["text"], &one[0]["by"]), (&json!("Answer in rhyme"), &json!("him")));
+    assert_eq!(
+        (&one[0]["text"], &one[0]["by"]),
+        (&json!("Answer in rhyme"), &json!("him"))
+    );
 
-    let read = |doc: &Value| format!("/projects/proj-lamp/items/{}", doc["id"].as_str().unwrap().replace(':', "%3A"));
+    let read = |doc: &Value| {
+        format!(
+            "/projects/proj-lamp/items/{}",
+            doc["id"].as_str().unwrap().replace(':', "%3A")
+        )
+    };
     let plan = door.pieces(&read(docs[0])).await;
-    assert_eq!((&plan[0]["title"], &plan[0]["by"]), (&json!("plan.md"), &json!("foreign")));
+    assert_eq!(
+        (&plan[0]["title"], &plan[0]["by"]),
+        (&json!("plan.md"), &json!("foreign"))
+    );
     assert_eq!(plan[0]["text"], format!("{MARK} plan"));
     let photo = door.pieces(&read(docs[2])).await;
-    assert_eq!((&photo[0]["state"], photo[0].get("text")), (&json!("no_text"), None));
+    assert_eq!(
+        (&photo[0]["state"], photo[0].get("text")),
+        (&json!("no_text"), None)
+    );
 
     // A chat: its title is nobody's for sure, each message says whose it is, a missing role is foreign.
-    let chat = door.pieces("/projects/proj-lamp/items/chat%3Ac-plain").await;
+    let chat = door
+        .pieces("/projects/proj-lamp/items/chat%3Ac-plain")
+        .await;
     let by: Vec<(&str, &str)> = chat
         .iter()
         .map(|p| (p["kind"].as_str().unwrap(), p["by"].as_str().unwrap()))
         .collect();
     assert_eq!(
         by,
-        [("chat", "foreign"), ("message", "him"), ("message", "assistant"), ("message", "foreign"), ("message", "foreign")]
+        [
+            ("chat", "foreign"),
+            ("message", "him"),
+            ("message", "assistant"),
+            ("message", "foreign"),
+            ("message", "foreign")
+        ]
     );
-    assert_eq!((&chat[1]["text"], &chat[1]["at"]), (&json!("Which red?"), &json!(1_798_100_000)));
+    assert_eq!(
+        (&chat[1]["text"], &chat[1]["at"]),
+        (&json!("Which red?"), &json!(1_798_100_000))
+    );
     // Imported: written by whoever it was, not by him.
     let old = door.pieces("/projects/proj-lamp/items/chat:c-import").await;
     assert_eq!(old[1]["by"], "foreign");
     // A list of imports that can't be read: nobody is guessed.
     std::fs::write(account(d.path(), OWNER_A).join("imported-chats.json"), "{").unwrap();
     let chat = door.pieces("/projects/proj-lamp/items/chat:c-plain").await;
-    assert_eq!((&chat[1]["by"], &chat[2]["by"]), (&json!("foreign"), &json!("assistant")));
+    assert_eq!(
+        (&chat[1]["by"], &chat[2]["by"]),
+        (&json!("foreign"), &json!("assistant"))
+    );
 
     let code = door.pieces("/code").await;
     assert_eq!(code.len(), 1, "{code:?}");
-    assert_eq!((&code[0]["id"], &code[0]["by"]), (&json!(TASK), &json!("foreign")));
-    assert_eq!((&code[0]["title"], &code[0]["state"]), (&json!("Fix the bulb"), &json!("completed")));
+    assert_eq!(
+        (&code[0]["id"], &code[0]["by"]),
+        (&json!(TASK), &json!("foreign"))
+    );
+    assert_eq!(
+        (&code[0]["title"], &code[0]["state"]),
+        (&json!("Fix the bulb"), &json!("completed"))
+    );
     let task = door.pieces(&format!("/code/{TASK}")).await;
     assert_eq!(task[0]["text"], "Fix the bulb\nand the fuse");
 }
@@ -543,16 +641,32 @@ async fn a_chat_that_used_the_diary_is_shut_with_his_diary_switch_off() {
     assert_eq!(find(&parts, "chat:c-empty")["state"], "diary");
     assert_eq!(find(&parts, "chat:c-plain")["title"], "Paint");
     for id in ["c-diary", "c-empty"] {
-        let r = door.get(&format!("/projects/proj-lamp/items/chat:{id}")).await;
-        assert_eq!((r.status, r.body.as_str()), (403, r#"{"error":"diary_off"}"#));
+        let r = door
+            .get(&format!("/projects/proj-lamp/items/chat:{id}"))
+            .await;
+        assert_eq!(
+            (r.status, r.body.as_str()),
+            (403, r#"{"error":"diary_off"}"#)
+        );
     }
     // There is no search in the list, under any name.
-    for path in ["/search?q=lantern", "/projects/proj-lamp/search?q=lantern", "/projects?q=lantern"] {
+    for path in [
+        "/search?q=lantern",
+        "/projects/proj-lamp/search?q=lantern",
+        "/projects?q=lantern",
+    ] {
         assert_eq!(door.no(&get_(path)).await, no(404, "missing"), "{path}");
     }
-    assert!(!d.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json").exists());
+    assert!(!d
+        .path()
+        .join("users")
+        .join(OWNER_A)
+        .join("hermes-diary-tainted.json")
+        .exists());
     let last = door.last().await;
-    assert!(last.iter().any(|e| e["kind"] == "chat" && e["result"] == "diary_off" && e["diary"] == true));
+    assert!(last
+        .iter()
+        .any(|e| e["kind"] == "chat" && e["result"] == "diary_off" && e["diary"] == true));
 }
 
 #[tokio::test]
@@ -582,10 +696,20 @@ async fn with_it_on_reading_one_is_a_diary_read_with_lock_and_log() {
     assert!(!egress::scope_context(model_key(), external_allowed()).await);
     let audit = owner_call(&door.b, "GET", "audit", COOKIE_A, Value::Null).await;
     let entries = audit.json();
-    let rows = entries["entries"].as_array().or_else(|| entries["audit"].as_array()).unwrap().clone();
-    let read: Vec<&Value> = rows.iter().filter(|e| e["operation"] == "read_chat").collect();
+    let rows = entries["entries"]
+        .as_array()
+        .or_else(|| entries["audit"].as_array())
+        .unwrap()
+        .clone();
+    let read: Vec<&Value> = rows
+        .iter()
+        .filter(|e| e["operation"] == "read_chat")
+        .collect();
     assert_eq!(read.len(), 1, "{}", audit.body);
-    assert_eq!((&read[0]["tokenId"], &read[0]["eventType"]), (&json!(TOK_A_LOCAL), &json!("read")));
+    assert_eq!(
+        (&read[0]["tokenId"], &read[0]["eventType"]),
+        (&json!(TOK_A_LOCAL), &json!("read"))
+    );
     assert!(!audit.body.contains(MARK) && !audit.body.contains("c-diary"));
 
     // With the lock on: her door still opens, his switch still moves, his own work goes on.
@@ -607,7 +731,10 @@ async fn no_lock_no_text() {
     let _ = std::fs::remove_file(&file);
     std::fs::create_dir(&file).unwrap();
     let r = door.get("/projects/proj-lamp/items/chat:c-diary").await;
-    assert_eq!((r.status, r.body.as_str()), (403, r#"{"error":"diary_off"}"#));
+    assert_eq!(
+        (r.status, r.body.as_str()),
+        (403, r#"{"error":"diary_off"}"#)
+    );
 }
 
 #[tokio::test]
@@ -618,20 +745,36 @@ async fn what_is_off_the_record_deleted_hidden_or_the_diarys_does_not_exist() {
     let file = account(d.path(), OWNER_A).join("projects.json");
     let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     // A copy of a Diary file, made before the Diary folder was chosen.
-    v["projects"][0]["files"].as_array_mut().unwrap().push(
-        json!({"name": "Notes/Diary/2031-01.md", "source": "Notes", "content": MARK}),
-    );
+    v["projects"][0]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "Notes/Diary/2031-01.md", "source": "Notes", "content": MARK}));
     v["projects"][0]["files"][0]["content"] = json!("plain");
     std::fs::write(&file, v.to_string()).unwrap();
     let door = open_with(d.path(), &[]).await;
     door.set(true).await;
     door.diary(true).await;
     let mut seen = String::new();
-    for path in ["/projects", "/projects/proj-lamp", "/projects/proj-old", "/code", "/waiting"] {
+    for path in [
+        "/projects",
+        "/projects/proj-lamp",
+        "/projects/proj-old",
+        "/code",
+        "/waiting",
+    ] {
         seen.push_str(&door.get(path).await.body);
     }
     assert!(!seen.contains(MARK), "{seen}");
-    for gone in ["c-off", "c-gone", "c-free", "Diary", "2031", "cowork-", "specialist", HIDDEN_TASK] {
+    for gone in [
+        "c-off",
+        "c-gone",
+        "c-free",
+        "Diary",
+        "2031",
+        "cowork-",
+        "specialist",
+        HIDDEN_TASK,
+    ] {
         assert!(!seen.contains(gone), "{gone}: {seen}");
     }
     let digest = sha256_hex("Notes\0Notes/Diary/2031-01.md");
@@ -656,7 +799,10 @@ async fn what_is_off_the_record_deleted_hidden_or_the_diarys_does_not_exist() {
     }
     // Deleted while the door is open.
     write(d.path(), OWNER_A, "projects.json", &json!({"projects": []}));
-    assert_eq!(door.no(&get_("/projects/proj-lamp")).await, no(404, "missing"));
+    assert_eq!(
+        door.no(&get_("/projects/proj-lamp")).await,
+        no(404, "missing")
+    );
 }
 
 // ── who gets in ──
@@ -672,25 +818,93 @@ async fn a_request_that_is_not_exactly_hers_now_is_refused() {
         a
     };
     let cases = [
-        ("another path", change(&|a| a.sent = format!("{V1}/waiting")), no(403, "signature")),
-        ("another query", change(&|a| a.sent.push_str("?after=0.0")), no(403, "signature")),
-        ("another spelling", change(&|a| a.sent = format!("{V1}/project%73")), no(403, "signature")),
-        ("with a host in it", change(&|a| a.sent = format!("https://door{V1}/projects")), no(403, "signature")),
-        ("a body put in", change(&|a| a.body = ("", "x")), no(403, "signature")),
-        ("another body", change(&|a| a.body = ("x", "y")), no(403, "signature")),
-        ("another's key", change(&|a| a.pen = 1), no(403, "signature")),
+        (
+            "another path",
+            change(&|a| a.sent = format!("{V1}/waiting")),
+            no(403, "signature"),
+        ),
+        (
+            "another query",
+            change(&|a| a.sent.push_str("?after=0.0")),
+            no(403, "signature"),
+        ),
+        (
+            "another spelling",
+            change(&|a| a.sent = format!("{V1}/project%73")),
+            no(403, "signature"),
+        ),
+        (
+            "with a host in it",
+            change(&|a| a.sent = format!("https://door{V1}/projects")),
+            no(403, "signature"),
+        ),
+        (
+            "a body put in",
+            change(&|a| a.body = ("", "x")),
+            no(403, "signature"),
+        ),
+        (
+            "another body",
+            change(&|a| a.body = ("x", "y")),
+            no(403, "signature"),
+        ),
+        (
+            "another's key",
+            change(&|a| a.pen = 1),
+            no(403, "signature"),
+        ),
         ("61 s late", change(&|a| a.time -= 62), no(403, "late")),
         ("61 s early", change(&|a| a.time += 62), no(403, "late")),
-        ("no such token", change(&|a| a.token = "nvs_qa-nobody"), no(401, "key")),
-        ("his model key", change(&|a| a.token = SVC_A_LOCAL), no(401, "key")),
-        ("a chat key", change(&|a| a.token = SVC_B_CHAT), no(401, "key")),
-        ("a web key", change(&|a| a.token = SVC_C_WEB), no(401, "key")),
-        ("the old key of the app", change(&|a| a.token = LEGACY_TOKEN), no(401, "key")),
-        ("forwarded", change(&|a| a.more = vec!["X-Forwarded-For: 127.0.0.1".into()]), no(401, "key")),
-        ("through a proxy", change(&|a| a.more = vec!["Via: 1.1 x".into()]), no(401, "key")),
-        ("through the tunnel", change(&|a| a.more = vec!["CF-Ray: x".into()]), no(401, "key")),
-        ("two tokens", change(&|a| a.more = vec![format!("Authorization: Bearer {TOKEN}")]), no(401, "key")),
-        ("two times", change(&|a| a.more = vec!["X-Novie-Time: 1".into()]), no(403, "signature")),
+        (
+            "no such token",
+            change(&|a| a.token = "nvs_qa-nobody"),
+            no(401, "key"),
+        ),
+        (
+            "his model key",
+            change(&|a| a.token = SVC_A_LOCAL),
+            no(401, "key"),
+        ),
+        (
+            "a chat key",
+            change(&|a| a.token = SVC_B_CHAT),
+            no(401, "key"),
+        ),
+        (
+            "a web key",
+            change(&|a| a.token = SVC_C_WEB),
+            no(401, "key"),
+        ),
+        (
+            "the old key of the app",
+            change(&|a| a.token = LEGACY_TOKEN),
+            no(401, "key"),
+        ),
+        (
+            "forwarded",
+            change(&|a| a.more = vec!["X-Forwarded-For: 127.0.0.1".into()]),
+            no(401, "key"),
+        ),
+        (
+            "through a proxy",
+            change(&|a| a.more = vec!["Via: 1.1 x".into()]),
+            no(401, "key"),
+        ),
+        (
+            "through the tunnel",
+            change(&|a| a.more = vec!["CF-Ray: x".into()]),
+            no(401, "key"),
+        ),
+        (
+            "two tokens",
+            change(&|a| a.more = vec![format!("Authorization: Bearer {TOKEN}")]),
+            no(401, "key"),
+        ),
+        (
+            "two times",
+            change(&|a| a.more = vec!["X-Novie-Time: 1".into()]),
+            no(403, "signature"),
+        ),
     ];
     for (what, ask, want) in cases {
         assert_eq!(door.no(&ask).await, want, "{what}");
@@ -703,8 +917,14 @@ async fn a_request_that_is_not_exactly_hers_now_is_refused() {
         String::new(),
     ] {
         let raw = format!("GET {V1}/projects HTTP/1.1\r\nHost: door\r\n{lines}\r\n");
-        let r = say(&mut door.line().await.unwrap(), raw.as_bytes()).await.unwrap();
-        assert!(matches!(r.status, 401 | 403) && !r.body.contains("pieces"), "{}", r.body);
+        let r = say(&mut door.line().await.unwrap(), raw.as_bytes())
+            .await
+            .unwrap();
+        assert!(
+            matches!(r.status, 401 | 403) && !r.body.contains("pieces"),
+            "{}",
+            r.body
+        );
     }
     // Signed and hers, but not on the list, or not a read.
     for (method, path) in [
@@ -723,7 +943,13 @@ async fn a_request_that_is_not_exactly_hers_now_is_refused() {
         ask.method = method;
         assert_eq!(door.no(&ask).await, no(404, "missing"), "{method} {path}");
     }
-    for path in ["/api/projects", "/api/workspace", "/", "/api/novie-door", "/api/diary/today"] {
+    for path in [
+        "/api/projects",
+        "/api/workspace",
+        "/",
+        "/api/novie-door",
+        "/api/diary/today",
+    ] {
         let mut ask = get_("");
         (ask.signed, ask.sent) = (path.into(), path.into());
         assert_eq!(door.no(&ask).await, no(404, "missing"), "{path}");
@@ -755,7 +981,11 @@ async fn a_number_counts_once_also_after_a_restart() {
     drop(door);
     let door = open_with(d.path(), &[]).await;
     assert_eq!(door.no(&ask).await, no(403, "twice"));
-    assert_eq!(door.get("/projects").await.status, 200, "the switch is still on");
+    assert_eq!(
+        door.get("/projects").await.status,
+        200,
+        "the switch is still on"
+    );
     // The list of numbers is broken: nothing is answered.
     std::fs::write(account(d.path(), OWNER_A).join("novie-door-used.json"), "{").unwrap();
     assert_eq!(door.no(&get_("/projects")).await, no(503, "unavailable"));
@@ -772,12 +1002,19 @@ async fn another_machine_gets_nothing_and_the_public_way_does_not_know_the_list(
             let mut h = ask.headers();
             h.extend(more.iter().cloned());
             let r = send(door.b.public_addr, "GET", &ask.sent, &h, "").await;
-            assert_eq!((r.status, r.body.as_str()), (403, r#"{"error":"forbidden"}"#));
+            assert_eq!(
+                (r.status, r.body.as_str()),
+                (403, r#"{"error":"forbidden"}"#)
+            );
         }
     }
     let h = cookie_hdrs(door.b.public_addr, COOKIE_A);
     let r = send(door.b.public_addr, "GET", &format!("{V1}/projects"), &h, "").await;
-    assert!(r.status != 200 && !r.body.contains("proj-lamp"), "{}", r.body);
+    assert!(
+        r.status != 200 && !r.body.contains("proj-lamp"),
+        "{}",
+        r.body
+    );
     // Nor on the Diary's door.
     let ask = get_("/projects");
     let r = send(door.b.internal_addr, "GET", &ask.sent, &ask.headers(), "").await;
@@ -793,7 +1030,10 @@ async fn her_key_opens_none_of_his_addresses() {
     let d = tempfile::tempdir().unwrap();
     let door = open(d.path()).await;
     let addr = door.b.public_addr;
-    let key = vec![format!("Authorization: Bearer {TOKEN}"), "Content-Type: application/json".into()];
+    let key = vec![
+        format!("Authorization: Bearer {TOKEN}"),
+        "Content-Type: application/json".into(),
+    ];
     let mut beside = cookie_hdrs(addr, COOKIE_A);
     beside.push(key[0].clone());
     for (method, path) in [
@@ -823,10 +1063,17 @@ async fn her_key_opens_none_of_his_addresses() {
     ] {
         for (how, h) in [("alone", &key), ("beside his cookie", &beside)] {
             let r = send(addr, method, path, h, r#"{"on":false}"#).await;
-            assert!(matches!(r.status, 401 | 403), "{method} {path} {how}: {} {}", r.status, r.body);
+            assert!(
+                matches!(r.status, 401 | 403),
+                "{method} {path} {how}: {} {}",
+                r.status,
+                r.body
+            );
         }
     }
-    let r = say(&mut door.line().await.unwrap(), &get_("/projects").raw()).await.unwrap();
+    let r = say(&mut door.line().await.unwrap(), &get_("/projects").raw())
+        .await
+        .unwrap();
     assert_eq!(r.status, 200, "nothing of that turned it off");
     // The Diary's own door: neither with her door key as the grant nor beside a grant.
     let h = bridge_hdrs(TOKEN, "novie-diary-switch", TOKEN);
@@ -841,7 +1088,14 @@ async fn the_key_is_made_only_for_the_one_account_alone_and_ends_with_it() {
     let addr = door.b.public_addr;
     let mint = async |cookie: &str, label: &str, scopes: Value| {
         let body = json!({"label": label, "scopes": scopes, "days": "never"}).to_string();
-        send(addr, "POST", "/api/admin/service-tokens", &cookie_hdrs(addr, cookie), &body).await
+        send(
+            addr,
+            "POST",
+            "/api/admin/service-tokens",
+            &cookie_hdrs(addr, cookie),
+            &body,
+        )
+        .await
     };
     let other = mint(COOKIE_B, "door", json!(["workspace:novie"])).await;
     assert_eq!(other.status, 400, "{}", other.body);
@@ -850,8 +1104,11 @@ async fn the_key_is_made_only_for_the_one_account_alone_and_ends_with_it() {
     assert_eq!(both.status, 400, "{}", both.body);
     let db = Connection::open(server_store::db_path(d.path())).unwrap();
     // At most six keys an account: make room.
-    db.execute("DELETE FROM device_grants WHERE id NOT IN (?1,?2)", [TOKEN_ID, TOK_A_LOCAL])
-        .unwrap();
+    db.execute(
+        "DELETE FROM device_grants WHERE id NOT IN (?1,?2)",
+        [TOKEN_ID, TOK_A_LOCAL],
+    )
+    .unwrap();
     let made = mint(COOKIE_A, "door", json!(["workspace:novie"])).await;
     assert_eq!(made.status, 201, "{}", made.body);
     // A name that holds both opens nothing, however it got there.
@@ -862,13 +1119,23 @@ async fn the_key_is_made_only_for_the_one_account_alone_and_ends_with_it() {
     .unwrap();
     assert_eq!(door.no(&get_("/projects")).await, no(401, "key"));
     // Another account's, no administrator any more, disabled, revoked: each is no key.
-    let name = "UPDATE device_grants SET client_name='service:novie-door:workspace:novie' WHERE id=?1";
+    let name =
+        "UPDATE device_grants SET client_name='service:novie-door:workspace:novie' WHERE id=?1";
     db.execute(name, [TOKEN_ID]).unwrap();
     assert_eq!(door.get("/projects").await.status, 200);
     for (spoil, mend) in [
-        (format!("UPDATE device_grants SET user_id='{OWNER_B}' WHERE id='{TOKEN_ID}'"), format!("UPDATE device_grants SET user_id='{OWNER_A}' WHERE id='{TOKEN_ID}'")),
-        (format!("UPDATE users SET role='member' WHERE id='{OWNER_A}'"), format!("UPDATE users SET role='admin' WHERE id='{OWNER_A}'")),
-        (format!("UPDATE users SET disabled_at=1 WHERE id='{OWNER_A}'"), format!("UPDATE users SET disabled_at=NULL WHERE id='{OWNER_A}'")),
+        (
+            format!("UPDATE device_grants SET user_id='{OWNER_B}' WHERE id='{TOKEN_ID}'"),
+            format!("UPDATE device_grants SET user_id='{OWNER_A}' WHERE id='{TOKEN_ID}'"),
+        ),
+        (
+            format!("UPDATE users SET role='member' WHERE id='{OWNER_A}'"),
+            format!("UPDATE users SET role='admin' WHERE id='{OWNER_A}'"),
+        ),
+        (
+            format!("UPDATE users SET disabled_at=1 WHERE id='{OWNER_A}'"),
+            format!("UPDATE users SET disabled_at=NULL WHERE id='{OWNER_A}'"),
+        ),
     ] {
         db.execute(&spoil, []).unwrap();
         assert_eq!(door.no(&get_("/projects")).await, no(401, "key"), "{spoil}");
@@ -886,8 +1153,21 @@ async fn off_ends_a_connection_held_open_and_the_next_request() {
     let d = tempfile::tempdir().unwrap();
     let door = open(d.path()).await;
     let mut used = door.line().await.unwrap();
-    assert_eq!(say(&mut used, &get_("/projects").raw()).await.unwrap().status, 200);
-    assert_eq!(say(&mut used, &get_("/waiting").raw()).await.unwrap().status, 200, "it stays open");
+    assert_eq!(
+        say(&mut used, &get_("/projects").raw())
+            .await
+            .unwrap()
+            .status,
+        200
+    );
+    assert_eq!(
+        say(&mut used, &get_("/waiting").raw())
+            .await
+            .unwrap()
+            .status,
+        200,
+        "it stays open"
+    );
     let mut idle = door.line().await.unwrap();
     // One in the middle of a request.
     let mut half = door.line().await.unwrap();
@@ -898,14 +1178,21 @@ async fn off_ends_a_connection_held_open_and_the_next_request() {
 
     let off = door.set(false).await;
     assert_eq!(off.json()["on"], false);
-    for (what, line) in [("used", &mut used), ("idle", &mut idle), ("half", &mut half)] {
+    for (what, line) in [
+        ("used", &mut used),
+        ("idle", &mut idle),
+        ("half", &mut half),
+    ] {
         let mut rest = Vec::new();
         let end = tokio::time::timeout(Duration::from_secs(3), line.read_to_end(&mut rest)).await;
         assert!(end.is_ok(), "{what} was left open");
         assert!(rest.is_empty(), "{what}");
     }
     assert_eq!(door.no(&get_("/projects")).await, no(403, "off"));
-    assert_eq!(door.no(&get_("/projects/proj-lamp/items/goal")).await, no(403, "off"));
+    assert_eq!(
+        door.no(&get_("/projects/proj-lamp/items/goal")).await,
+        no(403, "off")
+    );
 }
 
 #[tokio::test]
@@ -938,12 +1225,30 @@ async fn only_he_in_his_own_browser_moves_the_switch() {
         ("nobody", vec![origin.clone()]),
         ("no CSRF", vec![cookie(COOKIE_A), origin.clone()]),
         ("no origin", vec![cookie(COOKIE_A), csrf.clone()]),
-        ("another site", vec![cookie(COOKIE_A), csrf.clone(), "Origin: https://elsewhere.example".into()]),
-        ("the old key of the app", vec![format!("Authorization: Bearer {LEGACY_TOKEN}"), csrf, origin]),
+        (
+            "another site",
+            vec![
+                cookie(COOKIE_A),
+                csrf.clone(),
+                "Origin: https://elsewhere.example".into(),
+            ],
+        ),
+        (
+            "the old key of the app",
+            vec![
+                format!("Authorization: Bearer {LEGACY_TOKEN}"),
+                csrf,
+                origin,
+            ],
+        ),
     ] {
         let r = send(addr, "POST", PAGE, &h, r#"{"on":false}"#).await;
         assert!(r.status >= 400, "{who}: {} {}", r.status, r.body);
-        assert_eq!(door.get("/projects").await.status, 200, "{who} turned it off");
+        assert_eq!(
+            door.get("/projects").await.status,
+            200,
+            "{who} turned it off"
+        );
     }
     // For another administrator the addresses mean nothing.
     for path in ["", "/last"] {
@@ -956,9 +1261,16 @@ async fn only_he_in_his_own_browser_moves_the_switch() {
         assert_eq!(door.his("POST", PAGE, body).await.status, 400, "{body}");
     }
     assert_eq!(door.his("DELETE", PAGE, "").await.status, 405);
-    assert_eq!(door.his("POST", &format!("{PAGE}/last"), "{}").await.status, 405);
+    assert_eq!(
+        door.his("POST", &format!("{PAGE}/last"), "{}").await.status,
+        405
+    );
     let since = door.his("GET", PAGE, "").await.json()["changedAt"].clone();
-    assert_eq!(door.set(true).await.json()["changedAt"], since, "on again changes nothing");
+    assert_eq!(
+        door.set(true).await.json()["changedAt"],
+        since,
+        "on again changes nothing"
+    );
 }
 
 // ── the log and the limits ──
@@ -969,7 +1281,10 @@ async fn the_log_says_when_what_and_where_and_no_word_of_it() {
     let door = open(d.path()).await;
     door.diary(true).await;
     let parts = door.pieces("/projects/proj-lamp").await;
-    let doc = parts.iter().find(|p| p["title"] == "plan.md").unwrap()["id"].as_str().unwrap().to_owned();
+    let doc = parts.iter().find(|p| p["title"] == "plan.md").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     for path in [
         "/projects".to_owned(),
         "/projects/proj-lamp/items/chat:c-diary".into(),
@@ -988,10 +1303,24 @@ async fn the_log_says_when_what_and_where_and_no_word_of_it() {
         .iter()
         .map(|e| {
             let word = |v: &Value| v.as_str().unwrap_or("-").to_owned();
-            (word(&e["kind"]), word(&e["project"]["name"]), e["diary"] == true, word(&e["result"]), e["times"].as_i64().unwrap())
+            (
+                word(&e["kind"]),
+                word(&e["project"]["name"]),
+                e["diary"] == true,
+                word(&e["result"]),
+                e["times"].as_i64().unwrap(),
+            )
         })
         .collect();
-    let row = |kind: &str, project: &str, diary, result: &str, times| (kind.to_owned(), project.to_owned(), diary, result.to_owned(), times);
+    let row = |kind: &str, project: &str, diary, result: &str, times| {
+        (
+            kind.to_owned(),
+            project.to_owned(),
+            diary,
+            result.to_owned(),
+            times,
+        )
+    };
     assert_eq!(
         got,
         [
@@ -1005,11 +1334,25 @@ async fn the_log_says_when_what_and_where_and_no_word_of_it() {
             row("project", "Lighthouse", false, "ok", 1),
         ]
     );
-    let file = std::fs::read_to_string(account(d.path(), OWNER_A).join("novie-door-log.jsonl")).unwrap();
-    for word in [MARK, "c-diary", "c-plain", "Paint", "Lighthouse", "plan.md", &doc, TOKEN, TASK] {
+    let file =
+        std::fs::read_to_string(account(d.path(), OWNER_A).join("novie-door-log.jsonl")).unwrap();
+    for word in [
+        MARK,
+        "c-diary",
+        "c-plain",
+        "Paint",
+        "Lighthouse",
+        "plan.md",
+        &doc,
+        TOKEN,
+        TASK,
+    ] {
         assert!(!file.contains(word), "{word}");
     }
-    let mode = std::fs::metadata(account(d.path(), OWNER_A).join("novie-door-log.jsonl")).unwrap().permissions().mode();
+    let mode = std::fs::metadata(account(d.path(), OWNER_A).join("novie-door-log.jsonl"))
+        .unwrap()
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o600);
     // No log, no answer.
     let log = account(d.path(), OWNER_A).join("novie-door-log.jsonl");
@@ -1034,7 +1377,10 @@ async fn too_many_at_once_are_told_until_when() {
         assert!((0..=61).contains(&wait), "{wait}");
     }
     let last = door.last().await;
-    assert_eq!((&last[0]["result"], &last[0]["times"]), (&json!("slow"), &json!(1)));
+    assert_eq!(
+        (&last[0]["result"], &last[0]["times"]),
+        (&json!("slow"), &json!(1))
+    );
 }
 
 #[tokio::test]
@@ -1061,16 +1407,23 @@ async fn a_long_document_and_a_long_chat_come_in_pages() {
     let long = "tide €\n".repeat(280_000);
     v["projects"][0]["files"][0]["content"] = json!(long);
     std::fs::write(&file, v.to_string()).unwrap();
-    let many: Vec<Value> = (0..450).map(|i| json!({"role": "user", "content": format!("n{i}")})).collect();
+    let many: Vec<Value> = (0..450)
+        .map(|i| json!({"role": "user", "content": format!("n{i}")}))
+        .collect();
     chat(d.path(), "c-plain", json!(many));
     let door = open_with(d.path(), &[]).await;
     door.set(true).await;
     let parts = door.pieces("/projects/proj-lamp").await;
-    let doc = parts.iter().find(|p| p["title"] == "plan.md").unwrap()["id"].as_str().unwrap().to_owned();
+    let doc = parts.iter().find(|p| p["title"] == "plan.md").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     for (item, want_pages) in [(doc, 3), ("chat:c-plain".to_owned(), 3)] {
         let (mut texts, mut after, mut pages) = (Vec::new(), String::new(), 0);
         loop {
-            let r = door.get(&format!("/projects/proj-lamp/items/{item}{after}")).await;
+            let r = door
+                .get(&format!("/projects/proj-lamp/items/{item}{after}"))
+                .await;
             assert_eq!(r.status, 200, "{}", &r.body[..r.body.len().min(200)]);
             assert!(r.body.len() < 2 << 20);
             let v = r.json();

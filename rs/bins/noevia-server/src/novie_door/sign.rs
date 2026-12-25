@@ -72,8 +72,11 @@ pub fn check(
         .ok()
         .and_then(|raw| Signature::from_slice(&raw).ok())
         .ok_or(Bad::Signature)?;
-    key.verify_strict(words(method, target, body, time, nonce).as_bytes(), &signature)
-        .map_err(|_| Bad::Signature)?;
+    key.verify_strict(
+        words(method, target, body, time, nonce).as_bytes(),
+        &signature,
+    )
+    .map_err(|_| Bad::Signature)?;
     let at: i64 = time.parse().map_err(|_| Bad::Signature)?;
     if (now_s - at).abs() > WINDOW_S {
         return Err(Bad::Late);
@@ -141,7 +144,10 @@ mod tests {
             ("GET", "/api/novie/v1/project%73", b""),
             ("GET", target, b"x"),
         ] {
-            assert_eq!(check(&key, method, target, body, &good, now), Err(Bad::Signature));
+            assert_eq!(
+                check(&key, method, target, body, &good, now),
+                Err(Bad::Signature)
+            );
         }
         for h in [
             headers("1798100001", nonce, signature),
@@ -152,11 +158,17 @@ mod tests {
             headers(time, nonce, "x"),
             HeaderMap::new(),
         ] {
-            assert_eq!(check(&key, "GET", target, b"", &h, now), Err(Bad::Signature));
+            assert_eq!(
+                check(&key, "GET", target, b"", &h, now),
+                Err(Bad::Signature)
+            );
         }
         let mut two = good.clone();
         two.append(TIME, HeaderValue::from_static("1798100000"));
-        assert_eq!(check(&key, "GET", target, b"", &two, now), Err(Bad::Signature));
+        assert_eq!(
+            check(&key, "GET", target, b"", &two, now),
+            Err(Bad::Signature)
+        );
     }
 
     #[test]

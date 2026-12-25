@@ -124,7 +124,8 @@ impl Settings {
             _ => return Err(format!("{ENABLE_ENV}: expected 0, 1 or empty")),
         }
         let account = value(ACCOUNT_ENV);
-        if account.len() != 36 || server_projects::store::user_dir(Path::new("/"), &account).is_err()
+        if account.len() != 36
+            || server_projects::store::user_dir(Path::new("/"), &account).is_err()
         {
             return Err(format!("{ACCOUNT_ENV}: want the id of the one account"));
         }
@@ -178,8 +179,9 @@ fn bind_of(v: &str) -> Result<SocketAddr, String> {
     let at = match v.strip_prefix("auto:") {
         Some(port) => {
             let port: u16 = port.parse().map_err(|_| want())?;
-            let own = bridge::resolve_default_route_v4_live(false)
-                .map_err(|_| format!("{BIND_ENV}: auto finds no private address of its own here"))?;
+            let own = bridge::resolve_default_route_v4_live(false).map_err(|_| {
+                format!("{BIND_ENV}: auto finds no private address of its own here")
+            })?;
             SocketAddr::new(IpAddr::V4(own), port)
         }
         None => v.parse().map_err(|_| want())?,
@@ -206,7 +208,9 @@ fn text_of(path: &Path, forbidden: u32) -> Result<zeroize::Zeroizing<String>, &'
         .map_err(|_| UNREADABLE)?;
     let meta = file.metadata().map_err(|_| UNREADABLE)?;
     if !meta.is_file() || meta.permissions().mode() & forbidden != 0 {
-        return Err("must be a plain file that others can't change (and the key: can't read; mode 0400)");
+        return Err(
+            "must be a plain file that others can't change (and the key: can't read; mode 0400)",
+        );
     }
     let mut text = zeroize::Zeroizing::new(String::new());
     file.take(64 * 1024)
@@ -217,7 +221,8 @@ fn text_of(path: &Path, forbidden: u32) -> Result<zeroize::Zeroizing<String>, &'
 
 fn tls(cert: &str, key: &str) -> Result<Arc<rustls::ServerConfig>, String> {
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
-    let bad_cert = || format!("{CERT_FILE_ENV}: want one certificate (-----BEGIN CERTIFICATE-----)");
+    let bad_cert =
+        || format!("{CERT_FILE_ENV}: want one certificate (-----BEGIN CERTIFICATE-----)");
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert.as_bytes())
         .collect::<Result<_, _>>()
         .map_err(|_| bad_cert())?;
@@ -381,7 +386,11 @@ fn send(status: StatusCode, body: &Value) -> Response<Full<Bytes>> {
     res
 }
 
-async fn answer(app: &Arc<App>, settings: &Settings, req: Request<Incoming>) -> Response<Full<Bytes>> {
+async fn answer(
+    app: &Arc<App>,
+    settings: &Settings,
+    req: Request<Incoming>,
+) -> Response<Full<Bytes>> {
     match admitted(app, settings, req).await {
         Ok(body) => send(StatusCode::OK, &body),
         Err(no) => {
@@ -417,9 +426,9 @@ fn room(slot: &Mutex<VecDeque<Instant>>, most: usize, take: bool) -> Result<(), 
         asked.pop_front();
     }
     if asked.len() >= most {
-        let wait = asked
-            .front()
-            .map_or(MINUTE, |t| MINUTE.saturating_sub(now.saturating_duration_since(*t)));
+        let wait = asked.front().map_or(MINUTE, |t| {
+            MINUTE.saturating_sub(now.saturating_duration_since(*t))
+        });
         return Err(now_s() + wait.as_secs() as i64 + 1);
     }
     if take {
@@ -531,7 +540,8 @@ async fn signed(
         let store = layer.identity.store_blocking().map_err(|_| denied)?;
         let writer = layer.writes.writer().map_err(|_| denied)?;
         let scope = Scope::WorkspaceNovie;
-        let it = service::verify_service_bearer(&store, &writer, &token, scope, identity::now_ms())?;
+        let it =
+            service::verify_service_bearer(&store, &writer, &token, scope, identity::now_ms())?;
         Ok(it.user_id == account && it.account_role == Role::Admin && it.scopes == [scope])
     })
     .await
@@ -642,7 +652,8 @@ pub async fn is_him(app: &Arc<App>, creds: Creds, path: &str) -> bool {
         return false;
     }
     let (layer, path) = (Arc::clone(&app.identity), path.to_owned());
-    let asked = tokio::task::spawn_blocking(move || layer.gate_current_blocking(&creds, &path)).await;
+    let asked =
+        tokio::task::spawn_blocking(move || layer.gate_current_blocking(&creds, &path)).await;
     let Ok(Ok(it)) = asked else { return false };
     it.user.id == settings.account
         && it.user.role == Role::Admin
@@ -671,7 +682,11 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
                 .ok()
                 .and_then(|b| serde_json::from_slice::<Turn>(&b).ok());
             let Some(Turn { on }) = turn else {
-                return reply::error(StatusCode::BAD_REQUEST, "want {\"on\": true or false}", true);
+                return reply::error(
+                    StatusCode::BAD_REQUEST,
+                    "want {\"on\": true or false}",
+                    true,
+                );
             };
             if !set(app, &settings, on).await {
                 return unavailable();

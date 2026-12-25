@@ -419,8 +419,12 @@ mod tests {
         assert_eq!((got.len(), pages), (450, 3));
         let long = "ä€𝄞a".repeat(300_000);
         let one = [
-            Piece::new("a", "document", By::Foreign).title("T").text(&long),
-            Piece::new("b", "document", By::Foreign).title("U").text("end"),
+            Piece::new("a", "document", By::Foreign)
+                .title("T")
+                .text(&long),
+            Piece::new("b", "document", By::Foreign)
+                .title("U")
+                .text("end"),
         ];
         let (got, pages) = all(&one);
         assert_eq!(pages, long.len().div_ceil(PAGE_BYTES));
@@ -432,7 +436,10 @@ mod tests {
         assert!(text == long);
         assert_eq!(got.iter().filter(|p| p["title"] == "T").count(), 1);
         assert_eq!(got.last().unwrap()["text"], "end");
-        assert_eq!(page(&[], None).unwrap(), json!({"pieces": [], "next": null}));
+        assert_eq!(
+            page(&[], None).unwrap(),
+            json!({"pieces": [], "next": null})
+        );
     }
 
     #[test]
@@ -440,8 +447,18 @@ mod tests {
         let p = [Piece::new("a", "document", By::Foreign).text("ä")];
         assert!(page(&p, Some("after=0.0")).is_some());
         for bad in [
-            "", "after=", "after=0", "after=1.0", "after=0.1", "after=0.2", "after=0.9",
-            "after=-1.0", "after=0.0&x=1", "x=1", "after=0.0&after=0.0", "After=0.0",
+            "",
+            "after=",
+            "after=0",
+            "after=1.0",
+            "after=0.1",
+            "after=0.2",
+            "after=0.9",
+            "after=-1.0",
+            "after=0.0&x=1",
+            "x=1",
+            "after=0.0&after=0.0",
+            "After=0.0",
         ] {
             assert!(page(&p, Some(bad)).is_none(), "{bad}");
         }

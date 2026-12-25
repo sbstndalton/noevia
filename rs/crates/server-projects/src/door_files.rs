@@ -122,8 +122,13 @@ pub fn note(dir: &Path, row: &Row) -> Result<(), StoreError> {
         .map_err(StoreError::Io)?;
     if file.metadata().map_err(StoreError::Io)?.len() > LOG_BYTES {
         let all = rows(dir).map_err(StoreError::Io)?;
-        let newest = all.get(all.len().saturating_sub(KEEP_ROWS)..).unwrap_or(&[]);
-        write_atomic(&dir.join(LOG), &newest.iter().map(Row::line).collect::<String>())?;
+        let newest = all
+            .get(all.len().saturating_sub(KEEP_ROWS)..)
+            .unwrap_or(&[]);
+        write_atomic(
+            &dir.join(LOG),
+            &newest.iter().map(Row::line).collect::<String>(),
+        )?;
     }
     Ok(())
 }
@@ -133,12 +138,13 @@ pub fn last(dir: &Path) -> Result<Vec<(Row, u32)>, StoreError> {
     let mut out: Vec<(Row, u32)> = Vec::new();
     let mut oldest = 0;
     for row in rows(dir).map_err(StoreError::Io)?.into_iter().rev() {
+        let full = out.len() >= SHOWN;
         match out.last_mut() {
             Some((shown, times)) if shown.same(&row) && oldest - row.at <= TOGETHER_S => {
                 *times = times.saturating_add(1);
                 oldest = row.at;
             }
-            _ if out.len() >= SHOWN => break,
+            _ if full => break,
             _ => {
                 oldest = row.at;
                 out.push((row, 1));
@@ -159,7 +165,14 @@ mod tests {
         assert_eq!(switch(d.path()), (false, None));
         set_switch(d.path(), true, 5).unwrap();
         assert_eq!(switch(d.path()), (true, Some(5)));
-        for bad in ["", "{", "[]", r#"{"on":true}"#, r#"{"version":1,"on":"true"}"#, r#"{"version":2,"on":true}"#] {
+        for bad in [
+            "",
+            "{",
+            "[]",
+            r#"{"on":true}"#,
+            r#"{"version":1,"on":"true"}"#,
+            r#"{"version":2,"on":true}"#,
+        ] {
             std::fs::write(d.path().join(SWITCH), bad).unwrap();
             assert!(!switch(d.path()).0, "{bad}");
         }
@@ -189,10 +202,20 @@ mod tests {
             diary: false,
             result: "ok".into(),
         };
-        for r in [row(1, "chat"), row(2, "chat"), row(3, "goal"), row(4, "chat"), row(900, "chat")] {
+        for r in [
+            row(1, "chat"),
+            row(2, "chat"),
+            row(3, "goal"),
+            row(4, "chat"),
+            row(900, "chat"),
+        ] {
             note(d.path(), &r).unwrap();
         }
-        let seen: Vec<(i64, u32)> = last(d.path()).unwrap().iter().map(|(r, n)| (r.at, *n)).collect();
+        let seen: Vec<(i64, u32)> = last(d.path())
+            .unwrap()
+            .iter()
+            .map(|(r, n)| (r.at, *n))
+            .collect();
         assert_eq!(seen, [(900, 1), (4, 1), (3, 1), (2, 2)]);
         for i in 0..4000 {
             note(d.path(), &row(1000 + i * 1000, "document")).unwrap();
