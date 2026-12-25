@@ -432,7 +432,6 @@ impl Front {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn length(head: &str) -> usize {
     let line = head
         .lines()
@@ -440,10 +439,8 @@ fn length(head: &str) -> usize {
     line.unwrap().parse().unwrap()
 }
 
-#[cfg(target_os = "linux")]
 const SHORT: Duration = Duration::from_secs(1);
 
-#[cfg(target_os = "linux")]
 fn short_stall() -> Limits {
     Limits {
         keep_alive_idle: Duration::from_millis(400),
@@ -572,4 +569,101 @@ async fn an_export_on_an_almost_full_drive_is_a_507_and_leaves_nothing() {
     }
     assert!(f.audits().is_empty());
     assert_eq!(f.open_files(), 0);
+}
+
+/// Ten bytes of the hundred it says, then an error.
+struct Broken(bool);
+
+impl http_body::Body for Broken {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        let sent = std::mem::replace(&mut self.0, true);
+        std::task::Poll::Ready(Some(if sent {
+            Err(std::io::Error::other("synthetic"))
+        } else {
+            Ok(http_body::Frame::data(bytes::Bytes::from_static(
+                b"0123456789",
+            )))
+        }))
+    }
+}
+
+/// `/whole` and `/broken` are marked as an export is; `/slow` begins its answer after more than the stall limit.
+async fn marked_and_slow() -> SocketAddr {
+    use axum::body::Body;
+    use axum::http::{Request, Response};
+    let router = axum::Router::new().fallback(|req: Request<Body>| async move {
+        let body = match req.uri().path() {
+            "/whole" => Body::from(vec![b'x'; 1024 * 1024]),
+            "/broken" => Body::new(Broken(false)),
+            _ => {
+                tokio::time::sleep(SHORT * 5 / 2).await;
+                return Response::new(Body::from("slow"));
+            }
+        };
+        let mut res = Response::new(body);
+        if req.uri().path() == "/broken" {
+            res.headers_mut().insert(
+                "content-length",
+                axum::http::HeaderValue::from_static("100"),
+            );
+        }
+        res.extensions_mut().insert(noevia_server::serve::Download);
+        res
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(noevia_server::serve::serve_router(
+        listener,
+        router,
+        short_stall(),
+        std::future::pending(),
+    ));
+    addr
+}
+
+/// Sends a request on the open connection and reads the head of its answer: nothing when the connection is cut.
+async fn ask(s: &mut TcpStream, path: &str) -> Option<String> {
+    let req = format!("GET {path} HTTP/1.1\r\nhost: front.test\r\n\r\n");
+    s.write_all(req.as_bytes()).await.ok()?;
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(s.read_u8().await.ok()?);
+    }
+    Some(String::from_utf8(head).unwrap().to_ascii_lowercase())
+}
+
+/// The stall limit is the export's alone: whoever has the connection next may wait longer for an answer to begin.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_request_after_an_export_on_the_same_connection_is_answered() {
+    let mut s = TcpStream::connect(marked_and_slow().await).await.unwrap();
+    let head = ask(&mut s, "/whole").await.unwrap();
+    let mut whole = vec![0u8; length(&head)];
+    s.read_exact(&mut whole).await.unwrap();
+    let head = ask(&mut s, "/slow").await;
+    let head = head.expect("the slow request was cut");
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    let mut body = [0u8; 4];
+    s.read_exact(&mut body).await.unwrap();
+    assert_eq!(&body, b"slow");
+}
+
+/// An export broken off by an error takes its connection with it, so no later request can meet its limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_broken_off_ends_its_connection_and_the_next_one_is_free_of_it() {
+    let addr = marked_and_slow().await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    ask(&mut s, "/broken").await.unwrap();
+    let mut rest = Vec::new();
+    let ended = tokio::time::timeout(SHORT / 2, s.read_to_end(&mut rest)).await;
+    assert!(ended.is_ok(), "the connection was kept");
+    assert!(rest.len() < 100);
+    assert!(ask(&mut s, "/slow").await.is_none());
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    assert!(ask(&mut s, "/slow").await.is_some());
 }

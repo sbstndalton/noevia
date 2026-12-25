@@ -70,6 +70,7 @@ pub struct Download;
 
 /// The kernel's send buffer of a [`Download`]. It takes more only once a third of it is free, so with the usual
 /// megabytes a slow but steady reader would look stalled for minutes; with this, about 3 KB/s are enough.
+/// It stays for later answers on the connection: once set, the kernel no longer sizes the buffer by itself.
 const DOWNLOAD_SEND_BUFFER: usize = 256 * 1024;
 
 impl Default for Limits {
@@ -349,6 +350,8 @@ async fn serve_connection(
         let router = router.clone();
         act.in_flight.fetch_add(1, Ordering::Relaxed);
         act.touch();
+        // The connection may have sent a [`Download`] before; its limit is not this request's.
+        act.download.store(false, Ordering::Relaxed);
         let flight = InFlight(Arc::clone(&act));
         let act = Arc::clone(&act);
         req.extensions_mut()
