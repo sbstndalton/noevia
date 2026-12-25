@@ -69,6 +69,12 @@ pub(crate) enum Act {
     Ask(&'static str),
     /// Rewrites the last commit it finds.
     Amend,
+    /// Asks to read `a.txt` with the tool of this name: a call without a command.
+    Look(&'static str),
+    /// Asks for something that says of itself only its name, as pi's reads outside the folder do.
+    Named(&'static str),
+    /// Tells of a command that ran, with its exit code 0.
+    Ran,
 }
 
 #[derive(Default)]
@@ -140,9 +146,25 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
                             git(&tree, &["add", "--all"]);
                             git(&tree, &["commit", "-q", "--amend", "-m", "QA rewritten"]);
                         }
-                        Act::Ask(command) => {
+                        Act::Ran => {
+                            for update in [
+                                r#""sessionUpdate":"tool_call","toolCallId":"qa-ran","kind":"execute","title":"npm test","status":"in_progress","rawInput":{"command":"npm test"}"#,
+                                r#""sessionUpdate":"tool_call_update","toolCallId":"qa-ran","status":"completed","rawOutput":{"exitCode":0}"#,
+                            ] {
+                                let line = format!(
+                                    r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"qa-session","update":{{{update}}}}}}}"#
+                                );
+                                writer.write_all(format!("{line}\n").as_bytes()).ok()?;
+                            }
+                        }
+                        Act::Ask(command) | Act::Look(command) | Act::Named(command) => {
+                            let call = match act {
+                                Act::Look(_) => r#""kind":"read","rawInput":{"path":"a.txt"}"#.to_string(),
+                                Act::Named(_) => r#""kind":"other","rawInput":{"id":5}"#.to_string(),
+                                _ => format!(r#""kind":"execute","rawInput":{{"command":"{command}"}}"#),
+                            };
                             let ask = format!(
-                                r#"{{"jsonrpc":"2.0","id":{},"method":"session/request_permission","params":{{"sessionId":"qa-session","options":[{{"optionId":"allow_once","kind":"allow_once","name":"QA"}},{{"optionId":"reject_once","kind":"reject_once","name":"QA"}}],"toolCall":{{"toolCallId":"qa-{n}","kind":"execute","title":"{command}","rawInput":{{"command":"{command}"}}}}}}}}"#,
+                                r#"{{"jsonrpc":"2.0","id":{},"method":"session/request_permission","params":{{"sessionId":"qa-session","options":[{{"optionId":"allow_once","kind":"allow_once","name":"QA"}},{{"optionId":"reject_once","kind":"reject_once","name":"QA"}}],"toolCall":{{"toolCallId":"qa-{n}","title":"{command}",{call}}}}}}}"#,
                                 900 + n
                             );
                             writer.write_all(format!("{ask}\n").as_bytes()).ok()?;
@@ -305,8 +327,19 @@ impl World {
         }
     }
 
-    /// A server over this disk; a second one is what comes after a restart.
+    /// A server over this disk; a second one is what comes after a restart: before it serves, the
+    /// stored tasks go through the same reconcile as at every start (restore_reconcile.rs).
     pub(crate) fn server(&self) -> Arc<Service> {
+        let kinds = Some(vec!["code".to_string(), "browser".to_string()]);
+        server_projects::task_store::Store::new(
+            Path::new(&self.tenant),
+            server_projects::task_store::Options {
+                kinds,
+                ..Default::default()
+            },
+        )
+        .recover_reconcile(&|_| false)
+        .unwrap();
         let me = fs::metadata(&self.base).unwrap();
         let clock = self.clock.clone();
         Service::new(Options {
@@ -801,4 +834,95 @@ fn an_answer_that_cannot_go_on_yet_leaves_the_question() {
     until("the lease is back", || w.held() == 0);
     w.answer(&server, &task, "approve", &card).unwrap();
     assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+}
+
+/// The yes was to one tool. Another one with the same arguments is another question.
+#[test]
+fn a_yes_fits_only_the_tool_he_was_asked_about() {
+    let on = vec![Act::Look("open_file"), Act::Look("list_folder")];
+    let mut w = World::new(false, 250, vec![vec![Act::Look("list_folder")], on]);
+    let task = w.start(&w.server()).unwrap();
+    let card = w.parked(&task);
+    assert_eq!(card.get("command").as_str(), Some(""));
+    w.hold = Duration::from_secs(60);
+    w.seen.lock().unwrap().answers.clear();
+    let server = w.server();
+    w.answer(&server, &task, "approve", &id_of(&card)).unwrap();
+    let other = w.live_card(&server, &task);
+    w.answer(&server, &task, "deny", &other).unwrap();
+    w.ended(&task);
+    assert_eq!(
+        w.seen.lock().unwrap().answers,
+        ["open_file: refused", "list_folder: allowed"]
+    );
+}
+
+/// Where the page offers no "Allow" there is none: not for a waiting program, not for a sleeping
+/// task. The question stays, and a no is a no.
+#[test]
+fn a_question_that_hides_what_it_does_cannot_be_allowed() {
+    let named = || vec![Act::Named("tracker_close")];
+    for hold in [60_000, 250] {
+        let w = World::new(false, hold, vec![named(), vec![]]);
+        let server = w.server();
+        let task = w.start(&server).unwrap();
+        let card = if hold == 250 {
+            id_of(&w.parked(&task))
+        } else {
+            w.live_card(&server, &task)
+        };
+        for yes in ["approve", "approve_all"] {
+            let refused = w.answer(&server, &task, yes, &card).unwrap_err();
+            assert_eq!(refused.status, Some(409));
+            assert_eq!(refused.result.get("code").as_str(), Some("not_whole"));
+        }
+        assert_eq!(w.status(&task), "waiting_approval");
+        w.answer(&server, &task, "deny", &card).unwrap();
+        assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+    }
+}
+
+/// The tests ran before the task slept: its result, and so its review, still know of them.
+#[test]
+fn what_ran_before_the_sleep_still_counts() {
+    let first = vec![Act::Ran, Act::Ask("npm publish")];
+    let w = World::new(false, 250, vec![first, vec![Act::Ran]]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = w.parked(&task);
+    w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
+    let job = w.ended(&task);
+    let ran = job.result.get("meta").get("commands").as_num();
+    assert_eq!(ran, Some(2.0), "{:?}", job.result);
+}
+
+/// The server ended while the task took its folder up again, or git failed there: the question can
+/// still be answered.
+#[test]
+fn a_wake_up_that_was_cut_off_can_be_done_again() {
+    for claimed in [false, true] {
+        let w = World::new(false, 250, vec![asks("npm test"), vec![]]);
+        let task = w.start(&w.server()).unwrap();
+        let card = w.parked(&task);
+        let spaces = code_workspace::Workspaces::new(code_workspace::Options {
+            dir: w.tenant.clone(),
+            tree_root: None,
+            owner: None,
+            noevia: None,
+            mode: None,
+            epoch: "the server that ended".into(),
+            change_max_buffer: None,
+        });
+        if claimed {
+            spaces.reclaim(&task, &[]).unwrap();
+        } else {
+            let half = Path::new(spaces.trees_root()).join(&task);
+            fs::create_dir_all(half.join("half")).unwrap();
+        }
+        let server = w.server();
+        w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
+        assert_eq!(w.ended(&task).status.as_str(), Some("completed"), "{claimed}");
+        let branch = format!("noevia/task-{task}:WORK.md");
+        assert_eq!(git(&w.repo(), &["show", &branch]), "QA work");
+    }
 }

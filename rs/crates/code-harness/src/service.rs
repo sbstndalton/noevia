@@ -37,7 +37,7 @@
 //! through the same decide route and refused as `aborted` on a cancel.
 
 use crate::executor::{
-    Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, Next, Resume, StartRequest,
+    coded, Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, Next, Resume, StartRequest,
     PARKED_ASLEEP,
 };
 use crate::pipeline_host::{to_x, Live, Phase, PipeHarness, PipeJobs, PipeWorkspaces, StartState};
@@ -632,7 +632,7 @@ fn resume_note(card: &JValue, yes: bool) -> String {
     } else {
         "The person declined it. Do not do it; go on without it, or finish and say what is missing."
     };
-    format!("You already worked on this task. It was put aside while a question waited for the person, and what you did so far is in this folder. You had asked to do this:\n{what}\n\n{said}")
+    format!("You already worked on this task. It was put aside while a question waited for the person, and what you did so far is in this folder. Files that git ignores, such as installed packages and build output, are gone. You had asked to do this:\n{what}\n\n{said}")
 }
 
 struct Tenant {
@@ -713,14 +713,6 @@ fn fail(status: u16, message: &str) -> Fail {
         message: message.to_string(),
         public_message: Some(message.to_string()),
         result: JValue::Undefined,
-    }
-}
-
-/// A 409 the page goes by its code.
-fn coded(code: &str, message: &str) -> Fail {
-    Fail {
-        result: JValue::obj([("code", s(code))]),
-        ..fail(409, message)
     }
 }
 
@@ -892,7 +884,7 @@ impl Service {
         }
         // A question in the journal needs no program: the restart changes nothing for it.
         store
-            .recover(&|id| matches!(store.get(id), Ok(Some(job)) if job.waits().is_some()))
+            .recover(&|id| matches!(store.get(id), Ok(Some(job)) if job.rests()))
             .map_err(refused)?;
         let authority = o
             .pipeline
@@ -959,6 +951,15 @@ impl Service {
         workspaces
             .recover()
             .map_err(|e| Fail::new(e.status, e.message))?;
+        for id in store.ids() {
+            // The server ended while a sleeping task was taking its workspace up again: no program had
+            // it yet, so it is given back and the question can still be answered.
+            let asleep = matches!(store.get(&id), Ok(Some(job)) if job.waits().is_some());
+            let cut = |r: &JValue| r.get("status").as_str() == Some("interrupted");
+            if asleep && workspaces.get(&id).is_ok_and(|r| cut(&r)) {
+                let _ = workspaces.release(&id, false);
+            }
+        }
         let (engine, log, now, guard, inference) = (
             o.engine.clone(),
             o.log.clone(),
@@ -1700,6 +1701,26 @@ impl Service {
         ))
     }
 
+    /// Whether the open question holds all that a yes would allow ([`crate::whole::whole`]). One that is
+    /// open nowhere is answered as such later.
+    fn asks_whole(&self, tenant: &Tenant, task_id: &str, approval_id: &str) -> bool {
+        let here = self
+            .registry
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|w| w.id == approval_id && w.task_id == task_id)
+            .map(|w| crate::whole::whole(&w.request));
+        here.unwrap_or_else(|| match tenant.store.get(task_id) {
+            Ok(Some(job)) => job
+                .waits()
+                .filter(|p| p.id() == approval_id)
+                .is_none_or(|p| crate::whole::whole(&p.card())),
+            _ => true,
+        })
+    }
+
     /// Goes on with a sleeping task: a new turn of the agent in the same workspace, told what was
     /// asked and what the person said. Whatever refuses it leaves the question waiting.
     #[allow(clippy::too_many_arguments)]
@@ -1716,8 +1737,8 @@ impl Service {
         still: &dyn Fn() -> bool,
     ) -> Result<(), Fail> {
         if self.active(tenant, project_id) {
-            return Err(fail(
-                409,
+            return Err(coded(
+                "busy",
                 "Another task of this project is working right now. Your question still waits; answer it when that task has finished.",
             ));
         }
@@ -1786,6 +1807,7 @@ impl Service {
                 note: resume_note(&card, yes),
                 standing,
                 once: yes.then(|| crate::session::exactly(&card)),
+                so_far: Some(note.get("soFar").clone()),
             }),
             time_zone: note.get("timeZone").as_str().map(str::to_string),
             received_ms: Some((self.options.now)() as i64),
@@ -1821,6 +1843,13 @@ impl Service {
             return Err(fail(
                 503,
                 "The task is just being put aside. Try again in a moment.",
+            ));
+        }
+        // What the page would offer no "Allow" for is allowed by nobody; the question goes on waiting.
+        if decision != "deny" && !self.asks_whole(&tenant, task_id, approval_id) {
+            return Err(coded(
+                "not_whole",
+                "This question does not show all that it would allow, so it cannot be allowed. Decline it, or stop the task.",
             ));
         }
         let mut waiting = self.registry.holds(approval_id, task_id);

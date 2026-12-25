@@ -59,6 +59,7 @@ pub mod service;
 pub mod session;
 pub mod so_far;
 pub mod tool_schemas;
+pub mod whole;
 
 pub use meta::{
     coding_identity, identity_hash, read_agent, read_context, read_exit_code, read_usage, summarize,

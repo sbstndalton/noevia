@@ -817,7 +817,7 @@ impl Store {
     /// does not name, flagging jobs that already recorded tool activity (`tool.started`,
     /// `tool.completed`, `tool.uncertain`) or were `waiting_approval` with `needs_reconcile` so
     /// external effects are verified rather than replayed. Unreadable journals are left untouched
-    /// for review.
+    /// for review, and a Code job that rests in its journal ([`Job::rests`]) goes on resting.
     pub fn recover_reconcile(&self, live: &dyn Fn(&str) -> bool) -> Result<usize, Refusal> {
         let candidates: Vec<String> = {
             let _held = self.guard();
@@ -839,7 +839,7 @@ impl Store {
                 Ok(_) | Err(_) => continue,
             };
             let job = journals::derive(&journal.rows);
-            if finished(&job) || !self.of_kind(&job) {
+            if finished(&job) || !self.of_kind(&job) || job.rests() {
                 continue;
             }
             let had_tool = journal.rows.iter().any(|r| {
