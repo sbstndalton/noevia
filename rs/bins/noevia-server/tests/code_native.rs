@@ -1430,7 +1430,12 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
         // checkpoint where code-harness.cjs writes its start and identity checkpoints (so the last
         // checkpoint is compared, not every one), and the stand-in verifier no `measuredBy`
         // (code-verify.cjs adds 'verifier').
-        let ours_rows = r.journal(&task);
+        let mut ours_rows = r.journal(&task);
+        // The whole message is this port's own (noevia#4703).
+        for row in ours_rows.iter_mut().filter(|r| r["type"] == "job.started") {
+            let request = row["data"].as_object_mut().unwrap().remove("request");
+            assert!(request.is_some_and(|r| r.is_string()));
+        }
         let gate = |rows: &[Value]| rows.iter().position(|j| j["type"] == "task.stage" && j["data"]["to"] == "reviewing").unwrap();
         let (mine, theirs) = (gate(&ours_rows), gate(journal.as_slice()));
         let inputs = |rows: &[Value]| -> Vec<Value> {
@@ -1613,9 +1618,13 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
         let head = card["arguments"]["headSha"].as_str().unwrap().to_string();
         assert_eq!(head, git(&r.repo, &["rev-parse", &branch]));
         let node_card = &denied["asked"][0];
-        for k in ["action", "title", "kind", "command", "reason", "diff"] {
+        for k in ["action", "title", "kind", "command", "diff"] {
             assert_eq!(card[k], node_card[k], "{k}");
         }
+        // The page names the reviewer; the reason names nobody (noevia#4702).
+        let node_reason = node_card["reason"].as_str().unwrap();
+        let reason = node_reason.strip_prefix("The Planner\u{2019}s verdict is advice. ");
+        assert_eq!(card["reason"].as_str(), reason);
         assert_eq!(card["paths"], json!(["src/qa.js"]));
         assert_eq!(keys(&card["arguments"]), keys(&node_card["arguments"]));
         assert_eq!(card["review"]["verdict"], "approve");

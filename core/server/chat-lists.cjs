@@ -54,6 +54,8 @@ function withKeptFields(current, chat) {
     if (!(key in chat)) { if (current && typeof current[key] === 'boolean') next[key] = current[key]; }
     else if (typeof chat[key] !== 'boolean') { if (current && typeof current[key] === 'boolean') next[key] = current[key]; else delete next[key]; }
   }
+  // When the chat was listed again (Rust chat_restore.rs): the server's own note, which no client sends.
+  if (current) { if (Number.isFinite(current.restoredAt)) next.restoredAt = current.restoredAt; else delete next.restoredAt; }
   const created = Number.isFinite(current?.createdAt) ? current.createdAt : Number.isFinite(chat.createdAt) ? chat.createdAt : undefined;
   if (created === undefined) delete next.createdAt; else next.createdAt = created;
   return next;

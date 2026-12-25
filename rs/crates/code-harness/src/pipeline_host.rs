@@ -159,6 +159,8 @@ pub struct StartState {
     pub phase: Mutex<Phase>,
     /// The job, once created.
     pub task: Mutex<Option<String>>,
+    /// The whole message the task was started with: kept in the job's first row that can hold it.
+    pub request: String,
     pub gate: Option<Gate>,
     pub lease: Mutex<Option<Lease>>,
     pub log: Arc<dyn Fn(JValue) + Send + Sync>,
@@ -258,7 +260,10 @@ impl PipeJobs {
                 let _ = self.store.append(
                     id,
                     "job.failed",
-                    JValue::obj([("error", s(&wtf16::slice(&text, 500)))]),
+                    JValue::obj([
+                        ("error", s(&wtf16::slice(&text, 500))),
+                        ("request", s(&self.start.request)),
+                    ]),
                 );
                 Err(from_x(refusal))
             }
@@ -296,7 +301,21 @@ impl driver::Jobs for PipeJobs {
             .insert(id.clone(), self.start.clone());
         Ok(id)
     }
-    fn append(&self, id: &str, kind: &str, data: JValue) -> Result<(), Fail> {
+    fn append(&self, id: &str, kind: &str, mut data: JValue) -> Result<(), Fail> {
+        let queued = || {
+            *self
+                .start
+                .phase
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                == Phase::Queued
+        };
+        // A job that fails before it starts has no `job.started` to hold the message.
+        if kind == "job.started" || (kind == "job.failed" && queued()) {
+            if let JValue::Obj(items) = &mut data {
+                wtf16::set(items, "request", s(&self.start.request));
+            }
+        }
         if kind == "job.started" {
             self.enter(id)?;
             let mut phase = self
