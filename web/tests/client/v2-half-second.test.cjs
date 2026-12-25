@@ -86,6 +86,8 @@ for (const [name, [element, once, no, more, [yes, deny, always]]] of Object.entr
       assert.deepEqual([await w.key(once, true), await w.key(more, true), await w.key(no, true), await w.key(once, false)], [true, true, false, false]);
       await d.click(d.qa('button').find((x) => once.test(x.textContent))); // what a browser sends for Enter: a click without a pointer
       assert.deepEqual(w.got, [['q1', yes]]);
+      w.y = 160; await d.click(d.qa('button').find((x) => once.test(x.textContent)));
+      assert.equal(w.got.length, 1, 'the button moved in the very moment of the key: looked at once more at the press itself');
     });
   });
 }
