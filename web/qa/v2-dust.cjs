@@ -246,17 +246,17 @@ async function few(n, jobs) {
   };
 
   // The person's own colours: another palette, and true black off, where the page has a dark ground of its own.
-  const looks = async (name, appearance, black) => {
-    const on = await stub(), at = `look/${name}`;
+  const looks = async (name, appearance, black, size = phone) => {
+    const on = await stub(), at = `look/${size.name}/${name}`;
     try {
-      const { ctx, page, wrong, to } = await open(on, phone, 'dark');
+      const { ctx, page, wrong, to } = await open(on, size, 'dark');
       await page.addInitScript((a) => { localStorage.setItem('noevia.v2.appearance', JSON.stringify(a)); }, appearance);
       for (const [room, hash, ready] of [['chat', '#/chat/qa-c1', '.thread'], ['diary', '#/diary', '.journal-days button']]) {
         if (room === 'chat') await page.goto(`${on.base}/ui-v2.html${hash}`); else await to(hash);
         await page.locator(ready).first().waitFor({ timeout: 20_000 });
         await page.waitForTimeout(3000);
         await settled(page);
-        await page.screenshot({ path: path.join(OUT, `look-${name}-${room}.png`) });
+        await page.screenshot({ path: path.join(OUT, `look-${size.name}-${name}-${room}.png`) });
         const l = await page.evaluate(LOOK);
         check((l.bg === '0,0,0') === black, `${at}/${room}: ${black ? 'true black' : 'a dark ground of its own'}`, l.bg);
         check(l.on && l.free > 0.1 && l.worst >= 4.5, `${at}/${room}: it can be seen, and words over it read at 4.5:1 or more`, l);
@@ -482,7 +482,7 @@ async function few(n, jobs) {
   };
   try {
     // Six pages at a time: more of them wait for each other, and the pictures come late.
-    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => rest(phone), () => rest(computer), () => still(), () => alone('dark'), () => alone('light'), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer), () => looks('cobalt', { preset: 'cobalt' }, true), () => looks('not-black', { trueBlack: false }, false), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false), ...[[{ name: 'small', width: 320, height: 640, phone: true }, 'en-GB'], [{ name: 'small', width: 320, height: 640, phone: true }, 'de-DE'], [phone, 'en-GB'], [phone, 'fr-FR'], [{ name: 'laptop', width: 1280, height: 800 }, 'en-GB']].map(([s, l]) => () => nowhere(s, l))]);
+    const all = await few(6, [() => pictures(phone, 'dark'), () => pictures(phone, 'light'), () => pictures(computer, 'dark'), () => pictures(computer, 'light'), () => rest(phone), () => rest(computer), () => still(), () => alone('dark'), () => alone('light'), () => diary(phone, 'dark'), () => diary(phone, 'light'), () => diary(computer, 'dark'), () => diary(computer, 'light'), () => surprises(phone), () => surprises(computer), () => looks('cobalt', { preset: 'cobalt' }, true), () => looks('burgundy', {}, true, computer), () => looks('cobalt', { preset: 'cobalt' }, true, computer), () => looks('not-black', { trueBlack: false }, false, computer), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false, computer), () => looks('not-black', { trueBlack: false }, false), () => looks('cobalt-not-black', { preset: 'cobalt', trueBlack: false }, false), ...[[{ name: 'small', width: 320, height: 640, phone: true }, 'en-GB'], [{ name: 'small', width: 320, height: 640, phone: true }, 'de-DE'], [phone, 'en-GB'], [phone, 'fr-FR'], [{ name: 'laptop', width: 1280, height: 800 }, 'en-GB']].map(([s, l]) => () => nowhere(s, l))]);
     // Alone, so nothing else takes the processor.
     for (const size of [phone, computer]) all.push(...await Promise.allSettled([cost(size)]), ...await Promise.allSettled([scrolls(size)]));
     for (const r of all) if (r.status === 'rejected') check(false, `stopped: ${String(r.reason).slice(0, 400)}`);
