@@ -3,6 +3,7 @@
 // so unmounting Chat or switching chats never aborts the reply or drops its save; returning to a live
 // stream re-attaches without refetching history; only Stop and pagehide abort; markChatStreaming stays
 // accurate while streaming in the background. jsdom through Vite SSR (not a real browser).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -69,14 +70,14 @@ function createWorld(initial = {}, opts = {}) {
         freeChatWaiters += 1;
         await freeChatsGate.promise;
       }
-      freeChatsList = body.chats;
+      freeChatsList = mergeSaved(freeChatsList, body.chats);
       freeChatPosts.push(body);
       return { ok: true, skipped: [] };
     }
     if ((m = /^\/api\/projects\/([^/]+)\/chats$/.exec(rel)) && method === 'POST') {
       const pid = decodeURIComponent(m[1]);
       const proj = projectsList.find((p) => p.id === pid);
-      if (proj) proj.chats = body.chats;
+      if (proj) proj.chats = mergeSaved(proj.chats, body.chats);
       projectChatPosts.push({ projectId: pid, chats: body.chats });
       return { ok: true, skipped: [] };
     }

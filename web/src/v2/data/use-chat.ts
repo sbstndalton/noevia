@@ -8,6 +8,7 @@ import { canRetry } from '../lib/reply-retry';
 import { t as sharedT } from '../../shared/i18n';
 import '../i18n/chat';
 import { t } from '../i18n';
+import { letGoOfChat } from '../../shared/new-chat-files';
 import { planRegenerate, resendOutcome } from '../../shared/regenerate';
 import { answerInFlight, declinedOnStop } from '../../shared/stop-approvals';
 import { messageFromEntry, selectAnswer, selectBranch, withStoredAnswers } from '../../shared/transcript-variants';
@@ -339,6 +340,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     // A chat whose history failed to load is not sent to: a save would overwrite the stored transcript.
     if (historyFailedRef.current) { setSaveError(t('chat.loadFailed')); return { started: false }; }
     loadedFor.current = chatId;
+    letGoOfChat(chatId);
     const box = revBox.current;
     return startChatStream({
       chatId,
@@ -399,6 +401,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     if (isChatStreaming(chatId)) return;
     if (historyFailedRef.current) { setSaveError(t('chat.loadFailed')); return; }
     loadedFor.current = chatId;
+    letGoOfChat(chatId);
     const box = revBox.current;
     await startTaskTurn({
       chatId,

@@ -773,7 +773,7 @@ export async function startChatStream(opts: {
       else if (ev.type === 'usage') {
         const extras = replyExtrasFromUsage(ev);
         if (extras) patchEntryReply(entry, replyId, { replyExtras: extras });
-        patchEntryReply(entry, replyId, { stats: { promptTokens: ev.promptTokens ?? undefined, completionTokens: ev.completionTokens ?? undefined, totalTokens: ev.totalTokens ?? undefined, tokensPerSecond: ev.tokensPerSecond ?? undefined, elapsedMs: Date.now() - startedAt } });
+        patchEntryReply(entry, replyId, { stats: { promptTokens: ev.promptTokens ?? undefined, completionTokens: ev.completionTokens ?? undefined, totalTokens: ev.totalTokens ?? undefined, tokensPerSecond: ev.tokensPerSecond ?? undefined, elapsedMs: typeof ev.elapsedMs === 'number' ? ev.elapsedMs : Date.now() - startedAt } });
       } else if (ev.type === 'paused') {
         const applied = typeof ev.applied === 'number' && Number.isInteger(ev.applied) && ev.applied >= 0 ? ev.applied : 0;
         const pause: ReplyPause = ev.reason === 'declined' ? { reason: 'declined', applied, declined: declinedNames(ev.declined) }
