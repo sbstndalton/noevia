@@ -365,6 +365,55 @@ async function walk(browser, size, scheme) {
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
 }
 
+/** What she is doing elsewhere, in the longest words: whole on a narrow phone, gone when she is done, and nothing of it while the page is locked. */
+async function elsewhere(browser) {
+  for (const locale of ['en-GB', 'de-DE']) {
+    const { child, base } = await stub(true);
+    const ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, colorScheme: 'dark', isMobile: true, hasTouch: true, reducedMotion: 'reduce', locale: 'en-GB' });
+    const words = 'Finding out why the search in the settings misses some words', thread = 'Search in Noevia, and the settings that nobody can ever find';
+    const long = { kind: 'elsewhere', words, done: null, of: null, since: Date.now() - 600000, step: 'memory', where: 't3', thread };
+    try {
+      await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // this script presses the button
+      await ctx.addInitScript(() => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify('dark')); } catch { /* none */ } });
+      const page = await ctx.newPage();
+      await page.goto(`${base}/#/agents`);
+      await signIn(page);
+      await door(base, { doing: long });
+      await page.goto(`${base}/#/agents`);
+      await page.locator('[data-novie-unlock]').waitFor({ timeout: 20000 });
+      await passkey(ctx, page, base);
+      if (locale !== 'en-GB') { await ctx.addInitScript((l) => { Object.defineProperty(navigator, 'languages', { value: [l] }); Object.defineProperty(navigator, 'language', { value: l }); }, locale); await page.reload(); }
+      await page.locator('[data-novie-unlock]').waitFor({ timeout: 15000 });
+      check(!/T3|settings/.test(await page.locator('.nt').innerText()) && await page.locator('[data-novie-doing]').count() === 0, `${locale}: locked, nothing of what she does`);
+      await page.locator('[data-novie-unlock]').click();
+      const row = page.locator('[data-novie-doing]');
+      await row.waitFor({ timeout: 15000 });
+      const own = 'Drawing the harbour again, because the water was not right yet';
+      for (const [name, doing, says, has] of [
+        ['elsewhere', long, locale === 'en-GB' ? 'Busy in T3' : 'In T3 beschäftigt', [words, locale === 'en-GB' ? 'looking into her memory' : 'sieht in ihrem Gedächtnis nach']],
+        ['thread', { ...long, words: null, step: 'browsing', where: null }, locale === 'en-GB' ? 'Busy in another chat' : 'In einem anderen Chat beschäftigt', [thread]],
+        ['own', { kind: 'own', words: own, done: null, of: null, since: Date.now() - 600000 }, locale === 'en-GB' ? 'Doing something of her own' : 'Macht etwas Eigenes', [own]],
+      ]) {
+        await door(base, { doing });
+        // Not older than one look: no reload, and nobody presses anything.
+        await page.waitForFunction((w) => document.querySelector('[data-novie-doing]')?.textContent.includes(w), has[0], { timeout: 9000 });
+        for (const [width, height] of [[1280, 720], [568, 320], [393, 852], [320, 568]]) {
+          await page.setViewportSize({ width, height });
+          await page.waitForTimeout(250);
+          const seen = await page.evaluate(() => { const look = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return { text: e.textContent, cut: e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1, out: r.left < 0 || r.right > innerWidth, h: Math.round(r.height), top: r.top, bottom: r.bottom }; }; return { small: look(document.querySelector('.nt-bar small')), row: look(document.querySelector('[data-novie-doing]')), below: document.querySelector('.nt-scroll').getBoundingClientRect().top }; });
+          check(seen.small?.text === says && !seen.small.cut && !seen.small.out, `${locale} at ${width}: ${name}: beside her name, whole`, seen.small);
+          if (height > 480 && width !== 568) check(has.every((w) => seen.row.text.includes(w)) && !seen.row.cut && !seen.row.out && seen.row.h > 0 && seen.row.bottom <= seen.below + 0.5, `${locale} at ${width}: ${name}: all of it below her name`, seen);
+          if (width >= 393) check(!seen.row || seen.row.h <= 40, `${locale} at ${width}: ${name}: two lines at most`, seen.row);
+          await page.screenshot({ path: path.join(OUT, `doing-${name}-${width}-${locale}.png`) });
+        }
+      }
+      await door(base, { doing: null });
+      await page.waitForFunction(() => !document.querySelector('[data-novie-doing]'), null, { timeout: 9000 });
+      check(/^(Awake|Wach)$/.test(await page.locator('.nt-bar small').innerText()), `${locale}: she is done, and it says that she is awake`, await page.locator('.nt-bar small').innerText());
+    } catch (e) { check(false, `${locale}, elsewhere: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `doing-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
+  }
+}
+
 /** The buttons of the box in the longest words, on narrow phones: a second line is fine, a cut word is not. */
 async function narrow(browser) {
   for (const locale of ['en-GB', 'de-DE']) {
@@ -436,7 +485,7 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
-    await Promise.all([off(browser), narrow(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    await Promise.all([off(browser), narrow(browser), elsewhere(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

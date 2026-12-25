@@ -649,3 +649,55 @@ fn a_page_can_say_nothing_else() {
         assert!(refused::<Stop>(&json!({"run": run})), "{run}");
     }
 }
+
+/// What she is up to: closed lists and her own words as one plain line. What her door shouldn't have said goes no further.
+#[test]
+fn what_she_is_doing_says_only_what_belongs_to_it() {
+    let doing = |v: Value| {
+        let Event::State { doing, .. } =
+            serde_json::from_value(json!({"event": "state", "unlocked": true, "doing": v}))
+                .unwrap()
+        else {
+            unreachable!()
+        };
+        json!(doing.map(|d| d.told()))
+    };
+    let all = |kind: &str| json!({"kind": kind, "words": "Sorting\nyour photos", "done": 214, "of": 380, "since": 7, "step": "looking", "where": "t3", "thread": "Photos", "what": "MARKER"});
+    let line = |kind: &str, over: Value| {
+        let mut v = json!({"kind": kind, "words": null, "done": null, "of": null, "since": null, "step": null, "where": null, "thread": null});
+        for (k, x) in over.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    assert_eq!(
+        doing(all("elsewhere")),
+        line(
+            "elsewhere",
+            json!({"words": "Sorting your photos", "done": 214, "of": 380, "since": 7, "step": "looking", "where": "t3", "thread": "Photos"})
+        )
+    );
+    assert_eq!(
+        doing(all("own")),
+        line(
+            "own",
+            json!({"words": "Sorting your photos", "done": 214, "of": 380, "since": 7, "step": "looking"})
+        ),
+        "no place and no thread for something of her own"
+    );
+    for quiet in ["here", "night"] {
+        assert_eq!(doing(all(quiet)), line(quiet, json!({})));
+    }
+    // Her Diary is no step, and neither is a word from a newer door. The rest still counts; so it does when a field can't be read.
+    for step in ["diary", "moonwalking"] {
+        let said = json!({"kind": "elsewhere", "since": 7, "step": step, "where": "the moon", "done": "many", "words": "  "});
+        assert_eq!(
+            doing(said),
+            line("elsewhere", json!({"since": 7})),
+            "{step}"
+        );
+    }
+    for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
+        assert_eq!(doing(none.clone()), Value::Null, "{none}");
+    }
+}

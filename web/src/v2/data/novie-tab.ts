@@ -50,6 +50,8 @@ const HINT_BYTES = 4096;
 export const tooLongForNow = (text: string): boolean => text.length > HINT_BYTES / 4 && new TextEncoder().encode(text.trim()).length > HINT_BYTES;
 /** How often she is asked how she is while nothing else asks. The menus forget what is older (novie-mood.ts). */
 const LOOK_MS = 120_000;
+/** And while he looks at her page: what she does elsewhere is never older than that. So many looks go by when she isn't at anything. */
+const GLANCE_MS = 5_000, AWAKE_MS = 20_000;
 /** How often the page looks for an answer that she keeps (an hour), or may still give (about four minutes). */
 const LOOKS = { kept: 120, away: 12 } as const;
 const HEARD = 'noevia.v2.novieTab.heard.';
@@ -85,6 +87,13 @@ export interface Waiting { id: string; text: string; run: string | null; taking:
  *  step or the end. `asking`: the line broke, and it is being found out whether she has it. */
 export interface Told { id: string; text: string; how: 'going' | 'step' | 'thought' | 'read' | 'asking'; /** She has gone on since she read it. */ used: boolean; cut: boolean }
 
+/** What she is up to. `own`: something of her own; what, only in her own words. `words` are hers, `step` is where she is now, `thread` his chat with her. An older door says less. */
+export interface Doing {
+  kind: 'here' | 'elsewhere' | 'own' | 'night'; words: string | null; done: number | null; of: number | null; since: number | null;
+  step: 'planning' | 'memory' | 'reading' | 'looking' | 'listening' | 'searching' | 'browsing' | 'writing' | 'drawing' | 'terminal' | 'screen' | 'helping' | 'asking' | 'tool' | 'thinking' | null;
+  where: 't3' | 'phone' | 'terminal' | 'tab' | null; thread: string | null;
+}
+
 export interface NovieState {
   at: 'checking' | 'locked' | 'open' | 'unreachable';
   why: Code | null;
@@ -95,6 +104,8 @@ export interface NovieState {
   loadingOlder: boolean;
   /** He has gone back as far as this chat goes. */
   begins: boolean;
+  /** As she was at the last look; null when nobody knows. */
+  doing: Doing | null;
   live: Live | null;
   /** She can be told something in the middle of an answer. Not with an older door, and then there is no button for it. */
   steers: boolean;
@@ -177,7 +188,7 @@ interface Hint { id: string; text: string; line: Said; since: number; run: strin
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, begins: false, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -327,6 +338,14 @@ export class NovieTab {
     return this.state.at === 'open' && !this.closed && !this.now?.stream && !this.asking && (!this.waiting || this.state.mood === 'asleep') && this.deps.visible() ? this.refresh(false) : Promise.resolve();
   }
 
+  private looked = 0;
+  /** The same, more often while her page is in view: every few seconds while she does something elsewhere. What it says about his last message stays for a while. */
+  glance(): Promise<void> {
+    const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own';
+    const every = !this.listeners.size || mood === 'asleep' || note ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
+    return this.deps.now() - this.looked >= every - 500 ? this.look() : Promise.resolve();
+  }
+
   /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
   private async refresh(whole: boolean): Promise<void> {
     if (this.closed || this.now?.stream) return;
@@ -356,7 +375,8 @@ export class NovieTab {
       const before = this.state.lines;
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
-      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
+      this.looked = this.deps.now();
+      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
@@ -376,6 +396,7 @@ export class NovieTab {
       this.asking = false;
       const { code, retryAfter } = codeOf(e);
       if (code === 'locked') { this.lock(); return; }
+      this.set({ doing: null });
       const first = this.fails === 0;
       this.fails += 1;
       if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, code, retryAfter);
@@ -530,7 +551,7 @@ export class NovieTab {
     this.hush();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
-    this.set({ at: 'locked', note: null, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+    this.set({ at: 'locked', doing: null, note: null, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
   }
 
   async loadOlder(): Promise<void> {
@@ -854,7 +875,7 @@ export class NovieTab {
   /** She is done with one. */
   private async finish(): Promise<void> {
     this.now = null;
-    this.set({ live: null, card: null });
+    this.set({ live: null, card: null, doing: null });
     if (await this.next()) return;
     const ms = Math.min(this.owedMs(), this.gap ? 2000 : Infinity);
     if (ms === 0) await this.refresh(true); else if (ms < Infinity) this.again(ms);
@@ -1106,7 +1127,7 @@ export class NovieTab {
   }
 }
 
-interface Status { unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null;
+interface Status { doing?: Doing | null; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean }[] | null }
 interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number }[]; older: string | null }
@@ -1152,7 +1173,7 @@ export function novieTabOf(userId: string): NovieTab {
     current = new NovieTab(userId, undefined, unsent?.userId === userId ? unsent : null);
     unsent = null;
     // Also while he is on another page: her sign in the menus says how she is.
-    looking ??= setInterval(() => { void current?.look(); }, LOOK_MS);
+    looking ??= setInterval(() => { void current?.glance(); }, GLANCE_MS);
     (looking as { unref?: () => void }).unref?.();
   }
   return current;

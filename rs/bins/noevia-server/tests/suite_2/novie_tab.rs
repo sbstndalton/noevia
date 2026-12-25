@@ -1473,6 +1473,30 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
 
 /// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
 /// same with a door that says none of it.
+/// What she is up to elsewhere, and what of it he may see. Locked, and with an older door, nothing.
+#[tokio::test]
+async fn her_status_says_what_she_is_doing_elsewhere() {
+    let (_data, door, him) = tab().await;
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+    door.set(json!({"doing": {"kind": "elsewhere", "words": "Fixing the search", "done": null, "of": null, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "elsewhere", "words": "Fixing the search", "done": null, "of": null, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"})
+    );
+    // The door of today has five fields.
+    door.set(json!({"doing": {"kind": "own", "words": null, "done": null, "of": null, "since": 7}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "own", "words": null, "done": null, "of": null, "since": 7, "step": null, "where": null, "thread": null})
+    );
+    assert_eq!(
+        Him::new(him.at).get("/status").await.json(),
+        json!({"unlocked": false})
+    );
+    door.set(json!({"older": true}));
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+}
+
 #[tokio::test]
 async fn an_older_door_and_a_newer_one_both_work() {
     let (_data, door, him) = tab().await;
@@ -1520,7 +1544,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 9, "{keys:?}");
+    assert_eq!(keys.len(), 10, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;

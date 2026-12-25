@@ -22,7 +22,7 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 function madeUp() {
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
-  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
+  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: undefined, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
   const asked = [], touches = [], waits = [];
   let line = null;
   const deps = {
@@ -33,7 +33,7 @@ function madeUp() {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -1753,6 +1753,68 @@ test('her door starts again: "Show earlier messages" stays and works, whatever h
     await tab.loadOlder();
     assert.equal(tab.snapshot().lines.length, 100);
     tab.close();
+  });
+});
+
+test('what she is doing elsewhere: in her words and in ours, never more than is known, and not while she is with him or the page is locked', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m);
+    const it = (kind, more = {}) => ({ kind, words: null, done: null, of: null, since: null, step: null, where: null, thread: null, ...more });
+    const says = async (doing) => { m.she.doing = doing; await d.act(async () => { await tab.open(); }); return [d.q('.nt-bar small')?.textContent, d.q('[data-novie-doing]')?.textContent.replace(/\d+:\d\d( [ap]m)?/i, 'TIME') ?? null]; };
+    // An older door, and one that says that nothing is going on.
+    for (const none of [undefined, null, it('here', { words: 'x' }), it('night', { words: 'x' })]) assert.deepEqual(await says(none), ['Awake', null]);
+    // The door of today: five fields.
+    assert.deepEqual(await says({ kind: 'elsewhere', words: null, done: null, of: null, since: null }), ['Busy in another chat', null]);
+    assert.deepEqual(await says({ kind: 'own', words: null, done: null, of: null, since: Date.now() }), ['Doing something of her own', 'since TIME']);
+    // The next one.
+    assert.deepEqual(await says(it('elsewhere', { words: 'Fixing the search', step: 'browsing', where: 't3', thread: 'Search in Noevia', since: Date.now() })), ['Busy in T3', 'Fixing the search · reading a web page · since TIME']);
+    assert.deepEqual(await says(it('elsewhere', { step: 'thinking', thread: 'Search in Noevia' })), ['Busy in another chat', 'in “Search in Noevia” · thinking']);
+    for (const where of ['phone', 'terminal', 'tab']) assert.match((await says(it('elsewhere', { where })))[0], /^Busy (on|in) /, where);
+    for (const step of ['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']) assert.match((await says(it('elsewhere', { step })))[1], /^[a-z ]+$/, step);
+    assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214, of: 380 })), ['Doing something of her own', 'Sorting your photos, 214 of 380']);
+    assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214 })), ['Doing something of her own', 'Sorting your photos'], 'one number alone says nothing');
+    // Her words are words.
+    await says(it('own', { words: '<img src=x> **b**' }));
+    assert.equal(d.q('[data-novie-doing]').textContent, '<img src=x> **b**');
+    assert.equal(d.q('[data-novie-doing]').children.length, 0);
+    // With him: then the talk says it. Away: nobody knows. Locked: nothing at all.
+    m.she.runs = ['r_1'];
+    assert.deepEqual(await says(it('elsewhere', { words: 'x' })), ['Answering', null]);
+    m.she.runs = [];
+    await says(it('elsewhere', { words: 'x' }));
+    m.she.down = true;
+    await d.act(async () => { await tab.open(); });
+    assert.deepEqual([d.q('[data-novie-doing]'), tab.snapshot().doing], [null, null]);
+    m.she.down = false;
+    assert.equal((await says(it('elsewhere', { words: 'x' })))[1], 'x');
+    m.she.unlocked = false;
+    await d.act(async () => { await tab.open(); });
+    assert.deepEqual([d.q('[data-novie-doing]'), tab.snapshot().doing], [null, null]);
+    tab.close();
+  });
+});
+
+test('how often she is asked: every few seconds while she does something elsewhere and he looks, seldom otherwise', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), m = madeUp();
+    let now = Date.now();
+    m.deps.now = () => now;
+    const tab = new NovieTab('u1', m.deps);
+    const asks = async (seconds) => { const before = m.asked.filter((a) => a.p === '/status').length; for (let s = 5; s <= seconds; s += 5) { now += 5000; await tab.glance(); await tick(); } return m.asked.filter((a) => a.p === '/status').length - before; };
+    await tab.open();
+    assert.equal(await asks(120), 1, 'he looks at another page');
+    const away = tab.subscribe(() => {});
+    assert.equal(await asks(120), 6, 'she is awake');
+    m.she.doing = { kind: 'elsewhere', words: null, done: null, of: null, since: null };
+    await tab.open();
+    assert.equal(await asks(60), 12, 'she is busy elsewhere');
+    // What the page has to tell him stays longer than one look.
+    m.she.send = () => refuse('too_large', 413);
+    tab.type('Hello'); await tab.send(); await tick();
+    assert.ok(tab.snapshot().note);
+    await asks(20);
+    assert.ok(tab.snapshot().note, 'it still says why his message did not go');
+    away(); tab.close();
   });
 });
 

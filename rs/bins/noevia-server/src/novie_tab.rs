@@ -616,6 +616,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         wakes,
         runs,
         waiting,
+        doing,
         steer,
         added,
         approval,
@@ -631,7 +632,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         return Ok(res);
     }
     ok(
-        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting,
+        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
             "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "approval": approval}),
     )
 }
