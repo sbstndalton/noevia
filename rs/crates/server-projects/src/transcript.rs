@@ -541,7 +541,7 @@ fn archived_last(file: &Path, entries: &[JValue]) -> Option<u64> {
 }
 
 /// The archive's bytes, `None` when there is none. A symlink or anything but a regular file is an error.
-fn read_archive(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_archive(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = match std::fs::OpenOptions::new()
         .read(true)
