@@ -29,8 +29,8 @@ export function AccountEarlier({ earlier, name, onNewChat }: { earlier: Earlier;
           <PopoverTrigger asChild>
             <button type="button" className="min-h-8 phone:min-h-touch min-w-0 rounded-md px-1.5 text-left underline decoration-dotted underline-offset-4 outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring">{line}</button>
           </PopoverTrigger>
-          <PopoverContent side="top" align="start" className="w-auto max-w-sm px-3 py-2 text-xs text-fg-muted">
-            <ul className="flex flex-col gap-1">{details.map((d) => <li key={d}>{d}</li>)}</ul>
+          <PopoverContent side="top" align="start" className="w-auto max-w-(--radix-popover-content-available-width) px-3 py-2 text-xs text-fg-muted">
+            <ul className="flex max-w-sm flex-col gap-1">{details.map((d) => <li key={d}>{d}</li>)}</ul>
           </PopoverContent>
         </Popover>
       ) : <p role="status" className="min-w-0 px-1.5">{line}</p>}

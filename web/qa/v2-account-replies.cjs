@@ -23,6 +23,25 @@ const HISTORY = [
 ];
 const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x', used: 56, reserve: 0, safety: 0, threshold: 28000, parts: [], compactedAt: null, covered: 0, updatedAt: 5 };
 
+/** An open panel lies whole on the screen, 12 px from both sides. */
+async function panelFits(p, what) {
+  const at = await p.evaluate(() => { const b = document.querySelector('[data-slot="popover-content"]')?.getBoundingClientRect(); return b ? { left: Math.round(b.left), right: Math.round(innerWidth - b.right) } : null; });
+  check(!!at && at.left >= 12 && at.right >= 12, `${what} stays inside (${at ? `${at.left} px left, ${at.right} px right` : 'not open'})`);
+}
+/** It closes with a press beside it and with Escape. */
+async function panelCloses(p, opener, what) {
+  const open = p.locator('[data-slot="popover-content"]');
+  const gone = async () => { await p.waitForTimeout(350); return (await open.count()) === 0; };
+  // The empty edge beside the text: nothing there reacts by itself.
+  await p.mouse.click(p.viewportSize().width - 6, 200);
+  check(await gone(), `${what}: a press beside it closes it`);
+  await opener.click({ timeout: 3000 }).catch(() => undefined);
+  await p.waitForTimeout(350);
+  const again = (await open.count()) === 1;
+  await p.keyboard.press('Escape');
+  check(again && await gone(), `${what}: opens again, and Escape closes it`);
+}
+
 (async () => {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
@@ -30,8 +49,8 @@ const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x',
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* wait */ } await new Promise((r) => setTimeout(r, 100)); }
-    for (const [where, viewport, scheme] of [['computer', { width: 1169, height: 800 }, 'dark'], ['computer', { width: 1440, height: 900 }, 'light'], ['phone', { width: 390, height: 844 }, 'dark'], ['phone', { width: 390, height: 844 }, 'light']]) {
-      const phone = where === 'phone';
+    for (const [where, viewport, scheme] of [['computer', { width: 1169, height: 800 }, 'dark'], ['computer', { width: 1440, height: 900 }, 'light'], ['phone', { width: 390, height: 844 }, 'dark'], ['phone', { width: 390, height: 844 }, 'light'], ['small phone', { width: 320, height: 640 }, 'dark']]) {
+      const phone = where !== 'computer';
       const label = `${where} ${scheme}`;
       const ctx = await browser.newContext({ viewport, colorScheme: scheme, hasTouch: phone, isMobile: phone });
       const p = await ctx.newPage();
@@ -67,7 +86,14 @@ const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x',
       check(await p.locator('[data-context-meter]').count() === 0, `${label}: no memory gauge`);
       check(!/32,768/.test(await p.locator('body').innerText()), `${label}: no figure of the home model`);
       check(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${label}: nothing sticks out sideways`);
-      if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `reply-${where}-${scheme}.png`) }); }
+      if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `reply-${where.replace(' ', '-')}-${scheme}.png`) }); }
+      if (phone) {
+        const info = p.locator('[data-reply-actions] button[aria-label="Reply details"]').last();
+        await info.click({ timeout: 3000 }).catch(() => undefined);
+        await p.waitForTimeout(350);
+        await panelFits(p, `${label}: the details of a reply`);
+        await panelCloses(p, info, `${label}: the details of a reply`);
+      }
       if (!phone) {
         const line = p.locator('button[data-reply-line]').last();
         const whole = await line.innerText().catch(() => '');
@@ -105,9 +131,9 @@ const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x',
         check(words.test(text), `${label}: ${name}: ${text.replace(/\s+/g, ' ')}`);
         const low = await box.locator('button').evaluateAll((all) => all.filter((b) => b.getBoundingClientRect().height < (matchMedia('(pointer: coarse)').matches ? 44 : 24)).length).catch(() => 9);
         check(low === 0, `${label}: ${name}: buttons are high enough`);
-        if (name === 'some') { await box.locator('button').first().click({ timeout: 3000 }).catch(() => undefined); await p.waitForTimeout(350); check(await p.locator('[data-slot="popover-content"] li').count() === 3, `${label}: the press says what stays, and to whom answers go`); const free = await p.evaluate(() => { const d = document.querySelector('[data-slot="popover-content"]')?.getBoundingClientRect(); const b = document.querySelector('textarea[aria-label="Message"]').getBoundingClientRect(); return !!d && d.bottom <= b.top + 1; }); check(free, `${label}: the message box stays free under it`); }
+        if (name === 'some') { await box.locator('button').first().click({ timeout: 3000 }).catch(() => undefined); await p.waitForTimeout(350); check(await p.locator('[data-slot="popover-content"] li').count() === 3, `${label}: the press says what stays, and to whom answers go`); const free = await p.evaluate(() => { const d = document.querySelector('[data-slot="popover-content"]')?.getBoundingClientRect(); const b = document.querySelector('textarea[aria-label="Message"]').getBoundingClientRect(); return !!d && d.bottom <= b.top + 1; }); check(free, `${label}: the message box stays free under it`); await panelFits(p, `${label}: the panel over the line`); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `panel-${where.replace(' ', '-')}-${scheme}.png`) }); await panelCloses(p, box.locator('button').first(), `${label}: the panel over the line`); }
         check(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${label}: ${name}: nothing sticks out sideways`);
-        if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `earlier-${name}-${where}-${scheme}.png`) });
+        if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `earlier-${name}-${where.replace(' ', '-')}-${scheme}.png`) });
       }
       check(errors.length === 0, `${label}: no page error ${errors.join(' ')}`);
       await ctx.close();
