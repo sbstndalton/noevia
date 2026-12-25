@@ -58,6 +58,7 @@ fn edit_of(w: &inapp::Write) -> Edit {
 }
 
 /// One in-app write tool call (blocking): the server's result, or `None` (core's server answers).
+#[allow(clippy::too_many_arguments)]
 pub fn answer(
     app: &Arc<App>,
     uid: &str,

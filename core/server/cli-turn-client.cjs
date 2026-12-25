@@ -84,8 +84,16 @@ async function* sseData(body) {
   }
 }
 
-/** The relayed turn as /chat/completions events: {content}, {finish, usage}, {error}. */
-async function* turnParts(body, row) {
+/** Who answers a turn on a subscription row, for the page: the account and, once its program has said so, the model it runs. */
+function answeredBy(provider, model = null) {
+  const id = cliTurnId(provider);
+  return id ? { kind: 'account', label: ROWS[id].name, provider: id, ...(model ? { model } : {}) } : null;
+}
+/** A model's name as the program gave it, when it is one a page can show; anything else is not known. */
+const reportedModel = (v) => (typeof v === 'string' && /^[A-Za-z0-9][\x20-\x7e]{0,79}$/.test(v.trim()) ? v.trim() : null);
+
+/** The relayed turn as /chat/completions events: {content}, {finish, usage}, {error}. The model the program says it runs goes to `onModel`. */
+async function* turnParts(body, row, onModel) {
   for await (const f of sseData(body)) {
     if (f.t === 'end') {
       if (f.error === 'too_long') yield { error: `${row.name} ran too long and was stopped.` };
@@ -94,7 +102,8 @@ async function* turnParts(body, row) {
     }
     if (f.t !== 'turn' || !f.ev || typeof f.ev !== 'object') continue;
     const ev = f.ev;
-    if (ev.type === 'text' && typeof ev.text === 'string') yield { content: ev.text };
+    if (ev.type === 'init') { const model = reportedModel(ev.model); if (model) onModel?.(model); }
+    else if (ev.type === 'text' && typeof ev.text === 'string') yield { content: ev.text };
     else if (ev.type === 'result') {
       const u = ev.usage && typeof ev.usage === 'object' ? ev.usage : {};
       // The runner reports {input, output} for both programs.
@@ -120,8 +129,11 @@ function chunk(id, model, delta, finish, usage) {
  * history, attached files, tool notes, a summary request) is never read for the prompt. `cookie` is the browser's own
  * session cookie, which the front checks again (owner-started only, H1). One turn per chat request: a second call
  * (a retry, a tool round, a summary) is refused, so it can never start another turn.
+ * `model` is the model the chat picked; the row's own id, or none, is the program's own default and is not sent. The
+ * front refuses a model the account does not have (409 chat_model_unavailable).
+ * `onModel` hears the model the program itself says it runs ("opus" may answer as claude-opus-5-5), before any text.
  */
-function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env = process.env, fetchImpl = fetch } = {}) {
+function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, prompt, cookie = '', onModel = null, env = process.env, fetchImpl = fetch } = {}) {
   const row = rowFor(providerId);
   if (!row) throw new Error('not a subscription row');
   const REFUSALS = refusals(row);
@@ -146,24 +158,27 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
         method: 'POST', redirect: 'error', signal: init.signal,
         headers: { 'content-type': 'application/json', 'x-noevia-store-token': token, ...(typeof cookie === 'string' && cookie ? { cookie } : {}) },
         // The front takes "claude" when no program is named, so only the others name one.
-        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }) }),
+        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }), ...(typeof picked === 'string' && picked && picked !== providerId ? { model: picked } : {}) }),
       });
     } catch (e) {
       if (init.signal?.aborted) throw e;
       return errorResponse(503, REFUSALS[503]);
     }
     if (!r.ok || !r.body) {
-      // A 409 is "not installed" unless the front says the account switched this sign-in off (Settings > Providers).
+      // A 409 is "not installed" unless the front says the account switched this sign-in off (Settings > Providers), or
+      // that it does not have the picked model or is signed out.
       if (r.status === 409) {
         let code = '';
         try { code = String((await readCappedJson(r, 16 * 1024))?.code || ''); } catch { /* an empty, oversized, or odd body is the old 409 */ }
         if (code === 'provider_disabled') return errorResponse(409, `${row.name} is turned off in Settings. Turn it on in Settings > Providers, or choose another provider in the model popup.`);
+        if (code === 'not_signed_in') return errorResponse(409, STOPPED.not_signed_in(row));
+        if (code === 'chat_model_unavailable') return errorResponse(409, `${row.name} does not offer the model picked for this chat. Nothing was sent. Pick another model.`);
       }
       return errorResponse(r.status >= 400 ? r.status : 502, REFUSALS[r.status] || `${row.name} did not answer.`);
     }
     const model = typeof body.model === 'string' && body.model ? body.model.slice(0, 80) : providerId;
     const id = `chatcmpl-cli-${Date.now().toString(36)}`;
-    const parts = turnParts(r.body, row);
+    const parts = turnParts(r.body, row, onModel);
     if (body.stream === true) {
       const enc = new TextEncoder();
       const stream = new ReadableStream({
@@ -193,4 +208,4 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
   };
 }
 
-module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, configure, cliTurnId, isCliTurnProvider, subscriptionName, providerRow, fetchFor };
+module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, configure, cliTurnId, isCliTurnProvider, subscriptionName, answeredBy, providerRow, fetchFor };

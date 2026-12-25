@@ -1028,7 +1028,7 @@ async fn start(me: &Mine, body: JValue) -> Done {
     let dir = me.dir.to_str().ok_or(FAILED)?.to_owned();
     let service = code_routes::service(&me.app);
     Ok(
-        match code_routes::start(&me.app, service, dir, me.user.clone(), place, body).await {
+        match code_routes::start(&me.app, service, dir, me.user.clone(), place, body, true).await {
             Some((Ok(task), _)) => answer(StatusCode::ACCEPTED, &without_path(task)),
             Some((Err(e), _)) => refused(&e),
             None => Rejection::Unavailable.into_response(),
