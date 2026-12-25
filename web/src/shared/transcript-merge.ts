@@ -301,6 +301,9 @@ function withinVersion(list: Turn[], at: { turn: number; version: number }, merg
   return [...list.slice(0, at.turn), { ...shown, user: { ...shown.user!, branches: next, branch: at.version } }, ...rest];
 }
 
+/** A message sent again has a new time. The later one stays: by it the server knows which message a reply it keeps belongs to. */
+const lastSent = (a: HistoryEntry, b: HistoryEntry): { at?: number } => { const at = Math.max(a.at ?? 0, b.at ?? 0); return at ? { at } : {}; };
+
 /** The turn is in the archive as it is here. One that is being answered anew is not. */
 function isGone(turn: Turn, opts: MergeOptions): boolean {
   const u = turn.user;
@@ -343,8 +346,8 @@ function mergeTurns(theirs: Turn[], ours: Turn[], opts: MergeOptions): Turn[] {
     }
     const last = m === theirs.length - 1 && i === ours.length - 1;
     if (!a.user.branches && !b.user.branches) {
-      const adds = Object.keys(a.user).some((k) => !(k in b.user!));
-      out.push(mergeReplies(a, b, adds ? { ...a.user, ...b.user } : b.user, last, opts.live));
+      const adds = Object.keys(a.user).some((k) => !(k in b.user!)) || (a.user.at ?? 0) > (b.user.at ?? 0);
+      out.push(mergeReplies(a, b, adds ? { ...a.user, ...b.user, ...lastSent(a.user, b.user) } : b.user, last, opts.live));
       continue;
     }
     const restA = theirs.slice(m + 1), restB = ours.slice(i + 1);
@@ -352,7 +355,7 @@ function mergeTurns(theirs: Turn[], ours: Turn[], opts: MergeOptions): Turn[] {
     const oneVersion = sameVersion(x.list[x.live], y.list[y.live]);
     // Of two versions, ours is the one shown, and nothing of theirs belongs to it.
     const versions = mergeVersions(x, y, oneVersion, opts);
-    const user: HistoryEntry = { ...(oneVersion ? a.user : {}), ...b.user, branches: versions.list, branch: versions.live };
+    const user: HistoryEntry = { ...(oneVersion ? a.user : {}), ...b.user, ...(oneVersion ? lastSent(a.user, b.user) : {}), branches: versions.list, branch: versions.live };
     if (!oneVersion) {
       // The other copy may hold ours among its versions, with turns that came since.
       const { answers, answer, tail } = versions.list[versions.live];

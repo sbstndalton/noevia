@@ -60,8 +60,9 @@ const all = process.env.TWO_TABS_ALL === '1';
 for (const [what, setup] of [
   ['the page saves its replies', {}],
   ['the server keeps the replies', { kept: true }],
+  ['the same with a server that knows a message by its text alone', { kept: true, byText: true }],
   ['messages from before they had a time', { dated: false }],
-  ['the same, and the server keeps the replies', { dated: false, kept: true }],
+  ['the same, and the server keeps the replies', { dated: false, kept: true, byText: true }],
   ['the first question is archived meanwhile', { archived: 2, kept: true }],
   ['the archive ends between a question and its answer', { archived: 3 }],
 ]) {

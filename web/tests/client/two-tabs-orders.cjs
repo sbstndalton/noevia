@@ -70,12 +70,13 @@ const KEYS = { S: 'sends', O: 'sends "ok"', E: 'reply ends', R: 'regenerates', A
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 /** mods: two copies of { streams, variants, regen, edit }. `net` is where the pages' fetch goes: net.handler is set here. */
-async function play(mods, net, order, { dated = true, kept = false, archived = 0 } = {}) {
+async function play(mods, net, order, { dated = true, kept = false, archived = 0, byText = false } = {}) {
   let clock = START + 1000, n = 0, inFlight = 0;
   const first = startChat(dated);
   const server = { history: first.slice(archived), rev: 1, archive: first.slice(0, archived) };
-  // The server knows a kept reply's message by its text alone: of two "ok" sent at the same time it can take the other one. The page can't tell.
-  const misplaced = new Set();
+  // `byText`: a server from before Dec 25, 2026 knows a kept reply's message by its text alone. Of two "ok" sent at the same time it can take the other
+  // one, and the page can't tell. Nothing may be lost even then.
+  const misplaced = new Set(), told = new Set();
   const written = [['q1'], ['q2 old'], ['q2']].map(([text]) => ({ text, answers: text === 'q1' ? ['a1', 'a1b'] : text === 'q2' ? ['a2'] : ['a2 old'] }));
   const tabs = mods.map((m, i) => ({ ...m, name: 'ab'[i], hold: null, fail: 0, lose: 0, stream: null, running: null, rev: 'r1', loaded: null }));
   net.now = () => ++clock; net.tabs = tabs;
@@ -84,6 +85,7 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
     const method = init?.method ?? 'GET';
     if (url === '/api/chat') {
       const { clientSentAt } = JSON.parse(init.body); tab.sent = () => clientSentAt;
+      if (/"mid"/.test(init.body)) told.add('the mark of a message is sent to the model');
       const enc = new TextEncoder(); let ctrl;
       const body = new ReadableStream({ start(c) { ctrl = c; } });
       tab.stream = { push: (ev) => ctrl.enqueue(enc.encode(`data: ${JSON.stringify(ev)}\n\n`)), close: () => ctrl.close() };
@@ -123,7 +125,7 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
     await t.done; await idle();
     if (kept) {
       const last = server.history.at(-1);
-      if (last?.role === 'user' && last.content === asked && !tabs.some((x) => x.hold)) {
+      if (last?.role === 'user' && last.content === asked && (byText || !last.at || last.at === t.sent()) && !tabs.some((x) => x.hold)) {
         if (last.at !== t.sent()) misplaced.add(text);
         server.history = [...server.history, { role: 'assistant', content: text }]; server.rev += 1; }
       // What use-chat.ts does: read the saved copy; its reply is there, or the wait is given up.
@@ -181,7 +183,7 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
   for (const t of tabs) { if (t.stream) { by(t); await end(t); } }
   for (const t of tabs) { by(t); await readKept(t); }
   for (const t of [tabs[0], tabs[1], tabs[0]]) { by(t); t.fail = 0; t.lose = 0; persist(t, shown(t)); await idle(); }
-  const problems = check(written, [...server.archive, ...server.history], { revived, misplaced, old });
+  const problems = [...told]; problems.push(...check(written, [...server.archive, ...server.history], { revived, misplaced, old }));
   for (const t of tabs) problems.push(...check(written, shown(t), { where: `tab ${t.name}`, whole: false, misplaced, old }));
   for (const t of tabs) { by(t); if (t.streams.isChatTooLong('c')) problems.push(`tab ${t.name}: too long`); t.streams.resetChatStreams(); }
   return { problems: [...new Set(problems)], stored: server.history };
