@@ -95,6 +95,8 @@ pub mod decision_settings_routes;
 pub mod decision_state;
 pub mod delete_model;
 pub mod diary_backup;
+#[cfg(feature = "rust-storage-reads")]
+pub mod diary_place;
 pub mod diary_routes;
 pub mod diary_tag_suggest;
 pub mod document_workers;
