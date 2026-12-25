@@ -1020,4 +1020,41 @@ mod tests {
         });
         assert!(a.listed(CHAT, "b.txt"));
     }
+
+    /// No save gets in between the look and the delete of a file kept in noevia alone.
+    #[test]
+    fn the_lock_is_kept_until_a_file_in_noevia_alone_has_left_the_list() {
+        let a = Account::new();
+        let lock = a.dav.dir.join(crate::transcript::LOCK_NAME);
+        // The record is as the server keeps it after this, so the next delete writes nothing before it looks.
+        assert_eq!(a.delete(CHAT, STORED).0, 200);
+        // Whoever writes the list now makes the delete wait right before its first write.
+        let list = crate::lock::acquire(&a.dav.dir.join(store::PROJECTS_FILE)).unwrap();
+        std::thread::scope(|s| {
+            let deleting = s.spawn(|| {
+                let ctx = Ctx {
+                    data_dir: a.root.path(),
+                    user_id: USER,
+                    switch: server_store::RustProjects::owned(),
+                    now_ms: 1,
+                };
+                delete(ctx, CHAT, br#"{"path":"b.txt"}"#, false, &|_| ()).status
+            });
+            // Taken without a break for 300 ms, not only in passing.
+            let start = std::time::Instant::now();
+            let mut busy = 0;
+            while busy < 30 && start.elapsed().as_millis() < 2_000 {
+                let clock = std::cell::Cell::new(0);
+                let free =
+                    crate::lock::acquire_with(&lock, &|| clock.replace(i64::MAX), &|_| ()).is_ok();
+                busy = if free { 0 } else { busy + 1 };
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            drop(list);
+            assert_eq!(busy, 30, "kept while the delete waits for the list");
+            assert_eq!(deleting.join().unwrap(), 200);
+        });
+        assert!(!a.listed(CHAT, "b.txt"));
+        drop(crate::transcript::lock_user(&a.dav.dir).unwrap());
+    }
 }
