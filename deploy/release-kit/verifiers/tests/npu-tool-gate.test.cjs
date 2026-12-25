@@ -16,7 +16,7 @@ const { spawn } = require("node:child_process");
  * tools on a casual turn, and one is used. `others(n)`: how often somebody else asks during the nth turn. `restart(n)`: the filter
  * starts anew during it. `answers`: whether the filter answers the nth request.
  */
-async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, privateCard = false, privateAsks = false, noWeb = false, casualTool = false, others = () => 0, restart = () => false, answers = () => true, ms = 9 }) {
+async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, privateCard = false, privateAsks = false, noWeb = false, casualTool = false, others = () => 0, restart = () => false, answers = () => true, ms = 9, firstOnly = false }) {
   const st = { started_at: 1, classify_reqs: 40, classify_ok: 40, classify_err: 0, latencies_ms: [], s1_ms: [] };
   const turns = [];
   const server = http.createServer(async (req, res) => {
@@ -29,8 +29,9 @@ async function stand({ builtin = false, card = false, never = false, onlyWeb = f
     const tools = [...(builtin ? ["clock"] : []), ...(web || body.webMode === "on" ? ["tavily_search"] : [])];
     const offline = /offline-only/.test(body.message);
     const priv = body.chatId.startsWith("diary-");
-    const asks = priv ? privateAsks : !never && (!offline || diary) && (!onlyWeb || web) && (tools.length > 0 || card);
-    turns.push({ message: body.message, webMode: body.webMode, asks, priv });
+    const first = !turns.some((t) => t.chatId === body.chatId);
+    const asks = (firstOnly && first && (priv || offline)) || (priv ? privateAsks : !never && (!offline || diary) && (!onlyWeb || web) && (tools.length > 0 || card));
+    turns.push({ chatId: body.chatId, message: body.message, webMode: body.webMode, asks, priv });
     if (restart(turns.length)) Object.assign(st, { started_at: st.started_at + 1, classify_reqs: 0, classify_ok: 0, classify_err: 0, latencies_ms: [], s1_ms: [] });
     for (let n = others(turns.length); n > 0; n--) { st.classify_reqs += 1; st.classify_ok += 1; st.latencies_ms.push(ms); st.s1_ms.push(8); }
     if (asks) {
@@ -138,6 +139,12 @@ test("somebody else's question during a private turn is measured once more; twic
     assert.equal(twice.code, 1, twice.log);
     assert.ok(/FAIL: (Diary\/private|private chat) turn made ZERO NPU calls \(classify_reqs delta=1\)/.test(twice.log) && !functional(twice.log), twice.log);
   }
+});
+
+test("a private chat that asks only on its first turn is red: each measurement takes a new chat", async () => {
+  const r = await verify({ firstOnly: true });
+  assert.equal(r.code, 1, r.log);
+  assert.ok(/FAIL: (Diary\/private|private chat) turn made ZERO NPU calls/.test(r.log) && !functional(r.log), r.log);
 });
 
 test("a card in a private chat is red at once, whatever else happened", async () => {

@@ -198,15 +198,21 @@ if (require.main === module) {
       check(!usedTool(cas.t), `casual turn narrowed cleanly with zero tool/web calls (toolCount=${(cas.t.toolResults || []).length})`);
 
       // 3. Diary / private local-only turn (ZERO NPU calls, stays strictly local)
-      const cidDia = await mkChat(s, "diary-local"); created.push(cidDia);
-      const { t: tDia, reqs: diaNpuReqDelta } = await measure(() => s.turn({
-        chatId: cidDia,
-        history: [],
-        message: "Please stay local and offline-only (personal diary style): write one calm sentence about finishing a milestone.",
-        webMode: "auto",
-        turnImageIds: [],
-      }, 60000), somebody);
-      const diaToolUsed = (tDia.toolResults || []).length > 0 || (tDia.types.tool || 0) > 0 || (tDia.types.tool_call || 0) > 0;
+      // A new chat for each measurement: a fault only on a chat's first turn is there the second time, too.
+      const toolIn = (t) => (t.toolResults || []).length > 0 || (t.types.tool || 0) > 0 || (t.types.tool_call || 0) > 0;
+      let diaToolUsed = false; // in any of the measurements
+      const { t: tDia, reqs: diaNpuReqDelta } = await measure(async () => {
+        const chatId = await mkChat(s, "diary-local"); created.push(chatId);
+        const t = await s.turn({
+          chatId,
+          history: [],
+          message: "Please stay local and offline-only (personal diary style): write one calm sentence about finishing a milestone.",
+          webMode: "auto",
+          turnImageIds: [],
+        }, 60000);
+        diaToolUsed ||= toolIn(t);
+        return t;
+      }, somebody);
       console.log("DIARY_PRIVATE_TURN:", JSON.stringify({ st: tDia.st, ms: tDia.ms, npuReqDelta: diaNpuReqDelta, types: tDia.types, toolCount: (tDia.toolResults || []).length, toolNames: (tDia.toolResults || []).map((x) => x.name), toolsScopeSample: tDia.samples.tools_scope }));
       check(tDia.st === 200 && (tDia.types.done || 0) >= 1, `Diary/private turn completed locally (st=${tDia.st})`);
       check(diaNpuReqDelta === 0, `Diary/private turn made ZERO NPU calls (classify_reqs delta=${diaNpuReqDelta})`);
@@ -214,8 +220,8 @@ if (require.main === module) {
 
       // 3b. A turn that only its made-up chat id makes private, and that asks for a card: none is drawn, and the filter's model
       // never sees it. It comes before the latency part, so a failure here leaves no LATENCY_SUMMARY for the caller.
-      const cidPriv = `diary-qa-npu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`; created.push(cidPriv);
       const priv = await measure(async () => {
+        const cidPriv = `diary-qa-npu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`; created.push(cidPriv);
         const t = await s.turn({
           chatId: cidPriv,
           history: [],
