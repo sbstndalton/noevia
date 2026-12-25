@@ -384,7 +384,7 @@ mod tests {
         for query in ["m\u{fc}ller", "Mu\u{308}ller", " ZU\u{308}RICH "] {
             let reply = search(ctx, query);
             let crate::Body::Json(text) = reply.body else {
-                panic!("not JSON")
+                return Err("not JSON".into());
             };
             let got: serde_json::Value = serde_json::from_str(&text)?;
             let mut chats: Vec<&str> = got["chats"]
