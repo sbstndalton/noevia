@@ -89,5 +89,6 @@ export const EN_GB_FOLDERS = {
   "folders.mayReadUnnamed": "The coding assistant would see the files in this folder. Allow it for this folder?",
   "folders.allow": "Allow",
   "folders.originHow": "To be safe, they stay out. If you know one and want it here, add it to the project again yourself, with “{button}” under Files. That copy then counts as yours.",
+  "folders.workStays": "This work is kept on its own copy. The next task starts without it.",
 };
 export type FoldersKey = keyof typeof EN_GB_FOLDERS;

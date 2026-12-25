@@ -66,7 +66,7 @@ test('its changes are read there too, and where the work lies is said', async ()
   const s = world({}); s.changes = LINES; s.tasks.push(mine({ status: 'completed', result: { tools: 2 } }));
   await code({ s, hash: '#/code/task/o1' }, async (d) => {
     assert.equal(d.asked(/\/api\/code\/tasks\/o1\/changes$/), 1); assert.match(d.page(), /a\.js/);
-    assert.ok(d.q('[data-work-lies]'));
+    assert.equal(d.q('[data-work-lies]').textContent, 'This work is kept on its own copy. The next task starts without it.', 'he can’t put it together by hand there');
   });
 });
 
@@ -78,9 +78,10 @@ test('gone, closed, or no answer: each says what it is, and nothing of a closed 
     s.folders[0].closed = 'protected'; await d.settle(150);
     assert.ok(d.q('[data-code-closed]')); assert.doesNotMatch(d.page(), /Looking at the code/); assert.equal(d.q('[data-code-box]'), null);
   });
-  const off = world({ refuse: { task: { status: 500, body: { error: 'x' } } } }); off.tasks.push(mine());
+  const off = world(); off.tasks.push(mine()); const answers = off.taskRoutes; let broken = true;
+  off.taskRoutes = (rel, ...rest) => (broken && /tasks\/o1$/.test(rel) ? { status: 500, body: { error: 'x' } } : answers(rel, ...rest));
   await code({ s: off, hash: '#/code/task/o1' }, async (d) => {
-    assert.match(d.page(), /could/i); await d.click(d.button('Try again')); await d.settle(150); assert.equal(d.q('[data-task-id]').dataset.taskId, 'o1');
+    assert.match(d.page(), /Could not load/); broken = false; await d.click(d.button('Try again')); await d.settle(150); assert.equal(d.q('[data-task-id]').dataset.taskId, 'o1');
   });
 });
 
@@ -205,7 +206,7 @@ test('a no starts nothing and loses no word; he is asked again only when he pres
 test('the assistant changes on the way: at the start he is asked then, and a yes to one is none to another', async () => {
   await code({}, async (d) => {
     await d.write('Sort the beds'); d.s.assistant = FIRST; await d.send(); await d.settle(100);
-    assert.match(d.question().title, /Example Cloud/); assert.equal(d.s.tasks.length, 0);
+    assert.match(d.question().title, /Example Cloud/); assert.equal(d.s.tasks.length, 0); assert.equal(d.q('.code-problem'), null, 'the question says it, and nothing else');
     d.s.assistant = OTHER; await d.click(d.button('Allow')); await d.settle(150);
     assert.equal(d.s.agreed, null); assert.equal(d.s.tasks.length, 0); assert.match(d.question().title, /Other Cloud/); assert.match(d.page(), /Something changed in the meantime/);
     await d.click(d.button('Allow')); await d.settle(200);

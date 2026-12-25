@@ -90,4 +90,5 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayReadUnnamed": "De codeassistent zou de bestanden in deze map zien. Toestaan voor deze map?",
   "folders.allow": "Toestaan",
   "folders.originHow": "Voor de zekerheid blijven ze erbuiten. Ken je er een en wil je die hier hebben, voeg die dan zelf opnieuw toe aan het project, met ‘{button}’ onder Bestanden. Die kopie geldt dan als van jou.",
+  "folders.workStays": "Dit werk staat in een eigen kopie. De volgende taak begint zonder dit werk.",
 };

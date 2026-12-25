@@ -24,6 +24,8 @@ export interface CodeProject {
    *  tasks run while she may read (rs diary_lock_jobs.rs). */
   paused: boolean;
   load: () => Promise<void>;
+  /** What was said about the last thing he pressed goes: a question says it now. */
+  quiet: () => void;
   start: (body: StartTask) => Promise<string | null>;
   decide: (task: CodeTask, decision: Decision, approvalId: string) => void;
   stop: (task: CodeTask) => void;
@@ -121,7 +123,7 @@ export function useCodeProject(projectId: string, canAct: boolean, aloneId = '')
     } finally { if (here()) setBusy(''); }
   };
   return {
-    state: mine.state, missing: mine.missing, alone, error: actionError || readError || aloneError, busy, paused, load,
+    state: mine.state, missing: mine.missing, alone, error: actionError || readError || aloneError, busy, paused, load, quiet: () => setActionError(''),
     start: async (body) => (await act('start', () => (ownFolder(body.repository) ? startInFolder(body) : startTask(projectId, body)), startFailure))?.taskId ?? null,
     decide: (task, decision, approvalId) => {
       // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.

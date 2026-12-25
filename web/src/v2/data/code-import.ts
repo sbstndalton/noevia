@@ -2,6 +2,7 @@
 // A server without these addresses, or with the switch off, answers 404: then nothing of this shows anywhere.
 import { useContext, useEffect, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
+import { useFeature } from './features';
 import { SessionContext } from './session';
 import { latestRequestGate } from './latest-request';
 
@@ -117,10 +118,11 @@ function loadOnce(): void {
 /** A folder of his own that a task can work in, by its id: it starts at another address than one of the server's. */
 export const ownFolder = (id: string): CodeFolder | undefined => kept.offer?.folders.find((f) => f.id === id && f.kind !== 'server' && !f.closed);
 
-/** The folders, for an administrator. Read when a page that shows them opens. */
+/** The folders, for an administrator, while Code is switched on. Read when a page that shows them opens. */
 export function useCodeFolders(): Pick<Kept, 'offer' | 'coming' | 'missed'> {
   const user = useContext(SessionContext)?.user;
-  const id = user?.role === 'admin' ? user.id : '';
+  const on = useFeature('codeHarness').on;
+  const id = user?.role === 'admin' && on ? user.id : '';
   const now = useSyncExternalStore(subscribe, () => kept, () => NONE);
   useEffect(() => {
     if (kept.user !== id) { gate = latestRequestGate(); set({ ...NONE, user: id }); }

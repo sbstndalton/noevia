@@ -123,10 +123,10 @@ export const isMessageStart = (task: Pick<CodeTask, 'task'>): boolean => (task.t
 export const wayOut = (sites: readonly string[]): string => `${t('projects.code.may.network')}${sites.length === 0 ? '' : `: ${sites.length === 1 ? sites[0] : tPlural('projects.code.sitesCount', sites.length)}`}`;
 /** Where the work of a stopped task lies. The next one starts from the folder as it is, and only a merge puts a finished task's work into it (hub lanes/ui/PLAN-code-import.md, 7).
  *  Nothing is said where nobody can tell whether there is work: the changes were not read, or there are none. */
-export function whereWorkLies(task: CodeTask, changes: CodeChanges | null): string {
+export function whereWorkLies(task: CodeTask, changes: CodeChanges | null, /** In a folder of his own, where he can't put it together by hand. */ own = false): string {
   if (isActiveCode(task) || !changes) return '';
   if (task.lifecycle === 'merged' || task.result?.merged === true) return t('projects.code.workTaken');
-  return (changes.available ? changes.files.length > 0 : changes.code === 'too_large') ? t('projects.code.workStays') : '';
+  return (changes.available ? changes.files.length > 0 : changes.code === 'too_large') ? t(own ? 'folders.workStays' : 'projects.code.workStays') : '';
 }
 /** Why a stopped task shows no changes. */
 export function changesMissing(code: string): string {

@@ -167,7 +167,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
   // No step, no word and no change: it never began. Lines that are there say otherwise, and one that he stopped himself may have been thinking.
   const empty = !!task && task.status !== 'cancelled' && neverBegan(task) && !(read.changes?.available && read.changes.files.length > 0);
-  const lies = task ? whereWorkLies(task, read.changes) : '';
+  const lies = task ? whereWorkLies(task, read.changes, alone) : '';
   const start = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLSpanElement>(null);
   const endMark = <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />;
@@ -338,7 +338,7 @@ function Again({ projectId, task, state, code, onStarted }: { projectId: string 
 function AtWork({ live, here, own }: { live: AtWorkTask; here: boolean; /** The next one would work in a folder of his own. */ own: boolean }) {
   const t = useT();
   const why = own || live.projectId === null ? t('folders.alone') : here ? t('projects.code.onePerProject') : '';
-  return <p className="code-box-busy">{t(live.status === 'waiting_approval' ? 'projects.code.boxWaits' : waitsForEngine(live) ? 'projects.code.engine.box' : 'projects.code.boxWorks')} {why} {!here && <button type="button" onClick={() => openTask(live)}>{t('projects.code.openTask')}</button>}</p>;
+  return <p className="code-box-busy">{t(live.status === 'waiting_approval' ? 'projects.code.boxWaits' : waitsForEngine(live) ? 'projects.code.engine.box' : 'projects.code.boxWorks')} {why}{why && !here && ' '}{!here && <button type="button" onClick={() => openTask(live)}>{t('projects.code.openTask')}</button>}</p>;
 }
 
 /** A new task: one question, under it the folder, the box at the bottom, and nothing else. What the list cannot hold is said over the box: a record nobody can read, and on a

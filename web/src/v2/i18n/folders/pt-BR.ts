@@ -90,4 +90,5 @@ export const PT_BR_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayReadUnnamed": "O assistente de programação veria os arquivos desta pasta. Permitir para esta pasta?",
   "folders.allow": "Permitir",
   "folders.originHow": "Por segurança, ficam de fora. Se você conhece algum e quer que ele entre, adicione-o de novo ao projeto com “{button}”, em Arquivos. Essa cópia conta então como sua.",
+  "folders.workStays": "Este trabalho fica na própria cópia. A próxima tarefa começa sem ele.",
 };

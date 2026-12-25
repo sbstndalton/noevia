@@ -90,4 +90,5 @@ export const IT_IT_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayReadUnnamed": "L’assistente di programmazione vedrebbe i file di questa cartella. Consentirlo per questa cartella?",
   "folders.allow": "Consenti",
   "folders.originHow": "Per sicurezza restano fuori. Se ne conosci uno e lo vuoi qui, aggiungilo di nuovo tu al progetto con “{button}”, in File. Quella copia conta allora come tua.",
+  "folders.workStays": "Questo lavoro resta nella sua copia. La prossima attività inizia senza.",
 };

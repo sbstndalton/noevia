@@ -90,4 +90,5 @@ export const SV_SE_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayReadUnnamed": "Kodassistenten skulle se filerna i den här mappen. Tillåta det för den här mappen?",
   "folders.allow": "Tillåt",
   "folders.originHow": "För säkerhets skull lämnas de utanför. Känner du till en och vill ha med den, lägg själv till den i projektet igen med ”{button}” under Filer. Den kopian räknas då som din.",
+  "folders.workStays": "Det här arbetet ligger i sin egen kopia. Nästa uppgift börjar utan det.",
 };

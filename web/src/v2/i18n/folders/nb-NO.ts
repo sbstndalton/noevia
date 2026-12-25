@@ -90,4 +90,5 @@ export const NB_NO_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayReadUnnamed": "Kodeassistenten ville se filene i denne mappen. Tillate det for denne mappen?",
   "folders.allow": "Tillat",
   "folders.originHow": "For sikkerhets skyld blir de ikke med. Kjenner du en av dem og vil ha den her, legg den til i prosjektet på nytt selv, med «{button}» under Filer. Den kopien regnes da som din.",
+  "folders.workStays": "Dette arbeidet ligger i sin egen kopi. Neste oppgave starter uten det.",
 };

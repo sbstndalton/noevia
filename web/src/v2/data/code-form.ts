@@ -71,7 +71,7 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
     const id = await code.start(body);
     if (id) { rememberStart(user, id, body); draft.clear(); setChoices(forOneTask); onStarted(id, !!own); }
     // The assistant became another one since it was looked at.
-    else if (own && await yes.look()) yes.want();
+    else if (own && await yes.look()) { yes.want(); code.quiet(); }
   };
   const start = async () => { if (ready && yes.asked) yes.want(); else await begin(); };
   /** The yes; after a Start he pressed the task begins, with the words that are in the box. */

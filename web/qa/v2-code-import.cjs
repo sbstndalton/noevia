@@ -66,7 +66,7 @@ const contrast = () => {
       const view = (name) => p.locator(`[data-code-import="${name}"]`).waitFor({ state: 'visible', timeout: 8000 });
       const look = async (n) => {
         await p.waitForTimeout(350); await shot(n);
-        const m = await p.evaluate(() => { const e = document.querySelector('[data-choice-sheet]'); const r = e.getBoundingClientRect(); const small = [...e.querySelectorAll('button, input')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.textContent.slice(0, 20)); return { in: r.left >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1 && r.top >= 0, side: e.scrollWidth - e.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth, small }; });
+        const m = await p.evaluate(() => { const e = document.querySelector('[data-choice-sheet]'); const r = (e.closest('[data-slot="popover-content"], [data-slot="drawer-content"]') ?? e).getBoundingClientRect(); /* a menu longer than the window scrolls in itself */ const small = [...e.querySelectorAll('button, input')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.textContent.slice(0, 20)); return { in: r.left >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1 && r.top >= 0, side: e.scrollWidth - e.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth, small }; });
         check(m.in && m.side <= 0 && m.page <= 0 && (!phone || m.small.length === 0), `${at} ${n}: whole, nothing sideways, big enough (${JSON.stringify(m)})`);
         const weak = await p.evaluate(contrast); check(weak.length === 0, `${at} ${n}: every word is readable (${weak.join(' | ') || 'all 4.5 and more'})`);
       };

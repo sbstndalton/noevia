@@ -18,6 +18,7 @@ const CLOUD = { kind: 'cloud', assistants: ['Example Cloud'] };
 async function sheet({ s = foldersServer(), role = 'admin', page = '', projects = Object.entries(PROJECTS).map(([id, name]) => project(id, name)), language, phone = false } = {}, fn) {
   s.projects = { ...PROJECTS, ...s.projects };
   const handler = (rel, method, body) => {
+    if (rel === '/api/features') return { flags: { codeHarness: true }, features: [] };
     if (rel === '/api/workspace') return { projects, freeChats: [], chats: [], folders: [] };
     const r = s.routes(rel, method, body);
     return r && json(r.body, r.status);
