@@ -924,7 +924,14 @@ async fn a_file_tool_in_the_diary_folder_marks_the_chat_before_it_runs() {
     }
     assert_eq!(marks(&dir), 0);
     // What the way out asks (cli_provider_routes.rs, chat_native.rs).
-    let used = || noevia_server::chat_graph::used_diary(w.dir.path(), A, CHAT);
+    let sent = js_json::JValue::Arr(history(CLEAN));
+    let used = || {
+        let graph = noevia_server::chat_graph::used_diary(w.dir.path(), A, CHAT);
+        // The same for a chat whose earlier messages would go along.
+        let along = noevia_server::chat_graph::used_diary_in(w.dir.path(), A, CHAT, &sent);
+        assert_eq!(along, Some(graph));
+        graph
+    };
     assert!(!used());
     // In it, by another spelling, and a folder above it: marked when the server is asked.
     for (tool, path) in [
