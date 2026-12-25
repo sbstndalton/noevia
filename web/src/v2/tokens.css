@@ -1394,7 +1394,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --radix-tooltip-content-transform-origin: initial;
 }
 [data-slot="popover-content"].model-picker-pop {
-  width: min(536px, calc(100vw - 1.5rem));
+  width: min(540px, calc(100vw - 1.5rem));
   max-height: min(404px, var(--radix-popover-content-available-height, 404px), calc(100dvh - 1.5rem));
   padding: 0;
   overflow: hidden;
@@ -1496,19 +1496,13 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   flex-direction: column;
 }
 .model-picker-effort {
-  width: 148px;
+  width: 164px;
   flex: none;
   min-height: 0;
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--border);
   overflow-y: auto;
-}
-.model-picker-effort-btn {
-  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-instant) var(--ease-out);
-}
-.model-picker-effort-btn:active:not(:disabled) {
-  transform: scale(0.98);
 }
 .model-picker-search {
   display: flex;
@@ -1900,11 +1894,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-keyboard-open="true"] .model-picker-mobile-search-wrap {
   padding: 6px 10px 6px;
 }
-@media (pointer: coarse) {
-  .model-picker-effort .model-picker-effort-btn {
-    min-height: 44px;
-  }
-}
 
 .model-picker-footer {
   display: flex;
@@ -1977,7 +1966,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 @media (pointer: coarse) {
   [data-slot="popover-content"].model-picker-pop {
-    width: min(536px, calc(100vw - 1.5rem));
+    width: min(540px, calc(100vw - 1.5rem));
   }
   .model-picker-rail {
     width: 56px;
@@ -1991,7 +1980,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     right: -6px;
   }
   .model-picker-row-btn,
-  .model-picker-effort-btn,
   .model-picker-scope-btn,
   .model-picker-show-all {
     min-height: 44px;
@@ -2301,6 +2289,18 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .nv-msg-in {
   animation: nv-msg-in var(--dur-md) var(--ease-emphasized) backwards;
 }
+
+/* The live line (components/LiveSteps.tsx): one list with two heights. Folded, its window is one row high and stands at the current step
+   (--at rows down); opened, it is as high as the list. The movements are played by the component, and not at all under "Reduce motion". */
+.nv-steps { --step-row: 1.75rem; position: relative; }
+.nv-steps-window { overflow: hidden; }
+.nv-steps[data-open="false"] > .nv-steps-window { height: var(--step-row); }
+.nv-steps[data-open="false"] > .nv-steps-window > ol { translate: 0 calc(var(--at, 0) * -1 * var(--step-row)); }
+.nv-steps[data-open="false"] [data-step-inside] { display: none; }
+.nv-engine-numbers { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-1) var(--sp-6); width: fit-content; max-width: 100%; }
+.nv-step-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; height: var(--step-row); text-align: start; }
+/* To the finger, a row that opens is as high as any button; with a mouse, and for rows that do not open, it stays as drawn. */
+@media (pointer: coarse) { .nv-steps[data-open="true"] button.nv-step-row { height: var(--tap); } }
 
 .nv-route-in {
   animation: nv-route-in var(--dur-sm) var(--ease-standard) backwards;

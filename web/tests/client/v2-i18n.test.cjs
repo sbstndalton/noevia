@@ -546,6 +546,36 @@ test('the connection, device and data helper sentences, and the import summary, 
   } finally { await lang.restore(); }
 });
 
+test('an export the server refuses for now says why in every language, as the page shows it (#4507)', async () => {
+  const lang = await languageProbe();
+  const savedFetch = globalThis.fetch;
+  try {
+    const { downloadConversations } = await ssr('/src/v2/data/account-data.ts');
+    const { plainError } = await ssr('/src/v2/lib/errors.ts');
+    const refuse = (status, body) => { globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }); };
+    const shown = async () => {
+      const saved = globalThis.document;
+      globalThis.document = { cookie: '' };
+      try { await downloadConversations(); } catch (e) { return plainError(e, 'FALLBACK'); } finally { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; }
+      return assert.fail('an export');
+    };
+    const seen = new Set();
+    for (const code of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+      await lang.setupLanguage(code);
+      for (const [status, why] of [[429, 'exportRunning'], [503, 'exportsBusy'], [507, 'exportNoSpace']]) {
+        refuse(status, { code: why, error: 'The English sentence of the server.' });
+        const text = await shown();
+        assert.doesNotMatch(text, /FALLBACK|The English sentence|account\.data/, `${code} ${why}`);
+        seen.add(text);
+      }
+    }
+    assert.equal(seen.size, 27);
+    // A 503 that is not about exports keeps its own words.
+    refuse(503, { error: 'The server is starting up.' });
+    assert.equal(await shown(), 'The server is starting up.');
+  } finally { globalThis.fetch = savedFetch; await lang.restore(); }
+});
+
 // ── 5. The rule that keeps converted files converted ───────────────────────────────────────
 
 /** Files whose text is fully routed through t(). A new phase adds its files here when they are converted (and `node scripts/v2-i18n-todo.cjs` shows 0 for them).
@@ -556,8 +586,8 @@ const CONVERTED = [
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/CommandPalette.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/SlimMenu.tsx' }, { file: 'shell/PhoneMenu.tsx' }, { file: 'shell/MenuButton.tsx' }, { file: 'surfaces/NovieChat.tsx' }, { file: 'surfaces/NovieComputer.tsx' }, { file: 'surfaces/NovieKeyboard.tsx' }, { file: 'shell/SettingsPage.tsx' }, { file: 'shell/ConstitutionPane.tsx' }, { file: 'shell/SettingsDialog.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'surfaces/AgentsOff.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx' }, { file: 'components/ToolsSheet.tsx' },
-  { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
-  { file: 'components/AccountReply.tsx' }, { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' },
+  { file: 'components/ContextMeter.tsx' }, { file: 'components/LiveSteps.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
+  { file: 'components/AccountReply.tsx' }, { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' }, { file: 'components/EngineLine.tsx' },
   { file: 'components/SecretInput.tsx' }, { file: 'components/SkillPin.tsx' }, { file: 'components/RouteWhy.tsx' }, { file: 'components/QuickToggles.tsx' }, { file: 'components/ui/dialog.tsx' }, { file: 'components/ui/sheet.tsx' }, { file: 'components/ui/toast.tsx' },
   { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
   { file: 'shell/LayoutEditor.tsx' },
