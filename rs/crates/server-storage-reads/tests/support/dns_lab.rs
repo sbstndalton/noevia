@@ -50,10 +50,12 @@ fn bind(v6: bool, port: u16) -> std::io::Result<TcpListener> {
     listener.set_nonblocking(true)?;
     Ok(listener)
 }
-/// Ports already taken on the other family are skipped; this many in a row means no loopback.
-const PORT_TRIES: usize = 64;
+/// Ports already taken on the other family are skipped. A machine full of other tests' connections can be out of ports
+/// for a moment, so this goes on until one comes free; twenty seconds without one means no loopback.
+const PORT_WAIT: Duration = Duration::from_secs(20);
 pub fn listener(v6: bool) -> Bound {
-    for _ in 0..PORT_TRIES {
+    let start = std::time::Instant::now();
+    while start.elapsed() < PORT_WAIT {
         let listener =
             bind(v6, 0).unwrap_or_else(|_| panic!("CONTROL IPv6/IPv4 loopback required"));
         let port = listener
@@ -74,7 +76,7 @@ pub fn listener(v6: bool) -> Bound {
                     _other: other,
                 }
             }
-            Err(rustix::io::Errno::ADDRINUSE) => {}
+            Err(rustix::io::Errno::ADDRINUSE) => std::thread::sleep(Duration::from_millis(1)),
             Err(_) => panic!("CONTROL IPv6/IPv4 loopback required"),
         }
     }
@@ -82,12 +84,15 @@ pub fn listener(v6: bool) -> Bound {
 }
 /// An IPv4 and an IPv6 listener on one port.
 pub fn pair() -> (TcpListener, TcpListener) {
-    for _ in 0..PORT_TRIES {
+    let start = std::time::Instant::now();
+    while start.elapsed() < PORT_WAIT {
         let v4 = bind(false, 0).unwrap_or_else(|_| panic!("CONTROL IPv4 loopback required"));
         let port = v4.local_addr().unwrap_or_else(|_| unreachable!()).port();
         match bind(true, port) {
             Ok(v6) => return (v4, v6),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             Err(_) => panic!("CONTROL IPv6 loopback required"),
         }
     }
