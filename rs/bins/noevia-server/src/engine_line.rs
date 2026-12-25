@@ -6,6 +6,8 @@
 //!   ticket and the user lane's secret. Neither goes any further, and of the gate's object only known fields do:
 //!   numbers, yes/no and short code words.
 //! - What only this server knows wins while it lasts: summing up older messages, a tool at work, a card that waits.
+//!   Several tools can run at once: a tool is at work until the last of them has ended.
+//! - Every request to the model begins anew: words of the answer before it say nothing about it.
 //! - `final` comes once, when the answer is over, never between two calls.
 //! - A change of `state` always goes out at once; anything else once a second, the newest one.
 //! - A gate without the feed (404), one that is full or one that breaks off: the turn's own events are what is left,
@@ -42,7 +44,24 @@ struct State {
     sent: Option<Value>,
     sent_at: Option<Instant>,
     seq: u64,
+    /// Tools that run now.
+    tools: usize,
     over: bool,
+}
+
+/// A tool that runs, until this is dropped, also when its turn is.
+pub struct ToolRuns(Arc<Line>);
+
+impl Drop for ToolRuns {
+    fn drop(&mut self) {
+        let now = crate::identity::now_ms();
+        self.0.change(|s| {
+            s.tools = s.tools.saturating_sub(1);
+            if s.tools == 0 {
+                s.own = Some(Live::after(s.own.as_ref(), Doing::Working, now));
+            }
+        });
+    }
 }
 
 pub struct Line {
@@ -144,7 +163,23 @@ impl Line {
 
     /// What the turn itself knows it is doing.
     pub fn own(&self, doing: Doing, now: i64) {
-        self.change(|s| s.own = Some(Live::after(s.own.as_ref(), doing, now)));
+        self.change(|s| {
+            // One result is in, and others are still being fetched.
+            let doing = match doing {
+                Doing::Working if s.tools > 0 => Doing::Tool,
+                other => other,
+            };
+            s.own = Some(Live::after(s.own.as_ref(), doing, now));
+        });
+    }
+
+    /// A tool begins.
+    pub fn tool(self: &Arc<Self>, now: i64) -> ToolRuns {
+        self.change(|s| {
+            s.tools += 1;
+            s.own = Some(Live::after(s.own.as_ref(), Doing::Tool, now));
+        });
+        ToolRuns(Arc::clone(self))
     }
 
     /// A new lease: its feed replaces the one before.
@@ -265,36 +300,78 @@ impl Reader {
     }
 }
 
-/// Follows the gate's feed for one lease until it says `final`, the turn is gone or it cannot be had.
+/// Why a feed cannot be had. Only a word or a number: neither the gate's address nor the ticket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoFeed {
+    /// The user lane has no secret here.
+    NoSecret,
+    /// The gate said this; 404: it has no such feed or never saw the request, 503: too many feeds.
+    Status(u16),
+    /// No answer, or none that is a feed.
+    NoAnswer,
+}
+
+impl std::fmt::Display for NoFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoFeed::NoSecret => f.write_str("no lane secret"),
+            NoFeed::Status(code) => write!(f, "status {code}"),
+            NoFeed::NoAnswer => f.write_str("no answer"),
+        }
+    }
+}
+
+/// [`feed`], with one line in the log when it cannot be had: the answer goes on, only its line knows less.
 pub async fn follow(
     line: std::sync::Weak<Line>,
     gate: Arc<crate::model_maint::gate::Gate>,
     ticket: String,
     lease: u64,
 ) {
+    if let Err(why) = feed(line, gate, ticket, lease).await {
+        eprintln!("[live-line] the gate's feed could not be followed: {why}");
+    }
+}
+
+/// Follows the gate's feed for one lease until it says `final`, the turn is gone or it cannot be had.
+async fn feed(
+    line: std::sync::Weak<Line>,
+    gate: Arc<crate::model_maint::gate::Gate>,
+    ticket: String,
+    lease: u64,
+) -> Result<(), NoFeed> {
     for _ in 0..TRIES {
-        let Some(mut res) = gate.events(&ticket).await else {
-            break;
+        let mut res = match gate.events(&ticket).await {
+            Ok(res) => res,
+            // Nobody waits for it any more.
+            Err(_) if line.strong_count() == 0 => return Ok(()),
+            Err(why) => return Err(why),
         };
         let mut reader = Reader::default();
         while let Ok(Ok(Some(bytes))) = tokio::time::timeout(SILENT, res.chunk()).await {
             let Some(objects) = reader.take(&bytes) else {
                 break;
             };
-            let Some(line) = line.upgrade() else { return };
+            let Some(line) = line.upgrade() else {
+                return Ok(());
+            };
             for object in objects {
                 line.gate(lease, known(&object));
                 if object.get("final") == Some(&Value::Bool(true)) {
-                    return;
+                    return Ok(());
                 }
             }
         }
         // Old numbers are no longer true.
-        let Some(line) = line.upgrade() else { return };
+        let Some(line) = line.upgrade() else {
+            return Ok(());
+        };
         line.gate(lease, None);
         drop(line);
         tokio::time::sleep(EVERY).await;
     }
+    // It broke off each time.
+    Err(NoFeed::NoAnswer)
 }
 
 /// Lets the newest numbers out each second while the turn is there.
@@ -403,6 +480,77 @@ mod tests {
         assert_eq!(sent.iter().filter(|v| v["final"] == true).count(), 1);
         let seqs: Vec<u64> = sent.iter().map(|v| v["seq"].as_u64().unwrap()).collect();
         assert_eq!(seqs, (1..=9).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn a_new_request_begins_anew_whatever_was_written_before() {
+        let (l, sent) = line();
+        let n = l.lease();
+        l.gate(n, Some(told("writing", json!({"write": {"tokens": 3}}))));
+        l.own(Doing::Writing { thinking: false }, 1);
+        l.gate(n, Some(told("between", json!({}))));
+        l.own(Doing::Working, 2);
+        l.gate(n, Some(told("reading", json!({"read": {"pct": 5}}))));
+        l.own(Doing::Writing { thinking: false }, 3);
+        // The gate is a moment behind.
+        l.gate(n, Some(told("reading", json!({"read": {"pct": 99}}))));
+        assert_eq!(states(&sent), ["writing", "working", "reading", "writing"]);
+    }
+
+    #[test]
+    fn a_tool_is_at_work_until_the_last_one_has_ended() {
+        let (l, sent) = line();
+        let n = l.lease();
+        l.gate(n, Some(told("between", json!({}))));
+        let (one, two) = (l.tool(1), l.tool(2));
+        drop(one);
+        // Its result goes out while the other still runs.
+        l.own(Doing::Working, 3);
+        l.gate(n, Some(told("between", json!({}))));
+        assert_eq!(states(&sent), ["tool"]);
+        drop(two);
+        assert_eq!(states(&sent), ["tool", "working"]);
+        l.own(Doing::Working, 5);
+        drop(l.tool(6));
+        assert_eq!(states(&sent), ["tool", "working", "tool", "working"]);
+    }
+
+    /// Why a feed could not be had, from a gate that answers `head`; and what it was asked.
+    async fn refused(head: &'static str, secret: Option<&str>) -> (Result<(), NoFeed>, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let gate = crate::model_maint::gate::Gate::new(&base, None).unwrap();
+        let gate = Arc::new(gate.with_lane_tokens(secret, None));
+        let asked = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0; 8192];
+            let n = s.read(&mut buf).await.unwrap();
+            let _ = s.write_all(head.as_bytes()).await;
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let (l, _sent) = line();
+        let got = feed(Arc::downgrade(&l), gate, "qa-ticket".into(), l.lease()).await;
+        let asked = if secret.is_some() { asked.await.unwrap() } else { String::new() };
+        (got, asked)
+    }
+
+    #[tokio::test]
+    async fn a_feed_that_cannot_be_had_says_why_and_neither_where_nor_with_what() {
+        let secret = Some("synthetic-lane-secret");
+        for (head, why, words) in [
+            ("HTTP/1.1 503 X\r\ncontent-length: 0\r\n\r\n", NoFeed::Status(503), "status 503"),
+            ("HTTP/1.1 401 X\r\ncontent-length: 0\r\n\r\n", NoFeed::Status(401), "status 401"),
+            ("HTTP/1.1 200 X\r\ncontent-type: text/html\r\ncontent-length: 0\r\n\r\n", NoFeed::NoAnswer, "no answer"),
+            ("", NoFeed::NoAnswer, "no answer"),
+        ] {
+            let (got, asked) = refused(head, secret).await;
+            assert_eq!(got, Err(why), "{head}");
+            assert_eq!(why.to_string(), words);
+            assert!(asked.starts_with("GET /gate/v1/events HTTP/1.1"), "{asked}");
+        }
+        let (got, _) = refused("", None).await;
+        assert_eq!((got, NoFeed::NoSecret.to_string()), (Err(NoFeed::NoSecret), "no lane secret".to_owned()));
     }
 
     #[test]

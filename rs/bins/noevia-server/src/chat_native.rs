@@ -2824,6 +2824,8 @@ impl Host for FrontHost {
             return Err("This operation was aborted".into());
         }
         let slot = self.take_or_enter_slot();
+        // The model gets it now, whatever it wrote before.
+        self.note_live(|| Some(Doing::Working));
         let answer = with_lease_renewal(
             || self.send_engine(request),
             |sent| async move { self.renew_lease(&sent).await },
@@ -3642,8 +3644,10 @@ impl Host for FrontHost {
                 call._busy = Some(crate::chat_detach::counted());
             }
         }
-        self.note_live(|| Some(Doing::Tool));
+        let running = self.line.as_ref();
+        let running = running.map(|l| l.tool(crate::identity::now_ms()));
         let ran = self.run_tool(run).await;
+        drop(running);
         // No answer from the tool is no proof that it did nothing, so only a refusal counts as not run.
         if held && matches!(&ran, Ran::Done { not_run: false, .. } | Ran::Threw(_)) {
             if let Ok(mut call) = self.held_call.lock() {

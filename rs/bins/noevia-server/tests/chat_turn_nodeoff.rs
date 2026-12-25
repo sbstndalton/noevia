@@ -37,6 +37,8 @@ const CARD_ASK: &str = "QA synthetic: ask me with a card";
 const GATE_ADMIN: &str = "synthetic-gate-admin-secret";
 const GATE_USER: &str = "synthetic-user-lane-secret";
 const SLOW_ASK: &str = "QA synthetic: answer piece by piece";
+/// With [`SLOW_ASK`]: the first answer holds a call written as text, so the server asks once more.
+const TWICE_ASK: &str = "and write a call first";
 const CARD: &str = r#"{"v":1,"nodes":[{"type":"choices","id":"drink","mode":"single","options":[{"id":"a","label":"Tea"},{"id":"b","label":"Coffee"}]}]}"#;
 const UNAVAILABLE_BODY: &str = r#"{"error":"The server is not answering. Please retry."}"#;
 
@@ -266,7 +268,26 @@ async fn mock_engine() -> Arc<MockEngine> {
                             }
                             if v["messages"].to_string().contains(SLOW_ASK) {
                                 let asked = (ticket, v["messages"].to_string());
-                                e.tickets.lock().unwrap().push(asked);
+                                let first = {
+                                    let mut seen = e.tickets.lock().unwrap();
+                                    seen.push(asked);
+                                    seen.len() == 1
+                                };
+                                if first && v["messages"].to_string().contains(TWICE_ASK) {
+                                    let call = "Let me look.\n<tool_call>\n<function=web_search>\n<parameter=query>\nqa\n</parameter>\n</function>\n</tool_call>";
+                                    let chunk = serde_json::json!({"id": "qa-t", "object": "chat.completion.chunk", "created": 0, "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": call}, "finish_reason": "stop"}]});
+                                    return Ok(Response::builder()
+                                        .status(200)
+                                        .header("content-type", "text/event-stream")
+                                        .body(
+                                            Full::new(Bytes::from(format!(
+                                                "data: {chunk}\n\ndata: [DONE]\n\n"
+                                            )))
+                                            .map_err(|err| match err {})
+                                            .boxed(),
+                                        )
+                                        .unwrap());
+                                }
                                 return Ok(piece_by_piece(Arc::clone(&e.pieces)).await);
                             }
                             let sse = format!(
@@ -1460,6 +1481,40 @@ async fn the_gates_feed_becomes_the_answers_one_line() {
     }
 }
 
+/// The first answer was no answer, and the model is asked again: while it reads again, the line says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_read_after_words_is_told_as_reading() {
+    let f = spawn_front(true, &with_the_feed()).await;
+    f.engine
+        .feed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let chat = "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9730";
+    let ask = open_ask(&f, (&f.jar, &f.csrf), chat, &format!("{SLOW_ASK} {TWICE_ASK}"));
+    for _ in 0..500 {
+        if f.engine.tickets.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(f.engine.tickets.lock().unwrap().len(), 2, "asked again");
+    let read = serde_json::json!({"read": {"total": 1000, "pct": 50}});
+    gate_says(&f, None, "reading", read).await;
+    until(&f, chat, "reading again", |v| {
+        v["engine"]["state"] == "reading" && v["engine"]["read"]["pct"] == 50
+    })
+    .await;
+    f.engine.pieces.add_permits(3);
+    let sse = ask.await.unwrap();
+    let line: Vec<String> = events(&sse)
+        .iter()
+        .filter(|e| e["type"] == "engine")
+        .map(|e| e["state"].as_str().unwrap().to_owned())
+        .collect();
+    let at = |s: &str| line.iter().position(|x| x == s);
+    assert!(at("writing") < at("reading"), "words came before it: {line:?}");
+    assert_eq!(line.last().map(String::as_str), Some("done"));
+}
+
 /// Two accounts write at the same time. The gate can't tell them apart (one credential for all), so it is this server that
 /// must: each gets the feed of its own chat, on its own stream and when it comes back, and nothing of the other's.
 #[tokio::test(flavor = "multi_thread")]
@@ -1561,8 +1616,10 @@ async fn without_the_gates_feed_the_answer_is_as_before() {
     );
     assert!(f.engine.feed_asked.lock().unwrap().is_empty());
 
-    // Switched off: not a word of it, and the gate is not asked.
-    let f = spawn_front(true, &CARD_SWITCHES).await;
+    // Switched off, with everything else the feed needs: not a word of it, and the gate is not asked.
+    let mut off = with_the_feed();
+    off.retain(|(k, _)| *k != "NOEVIA_LIVE_STATUS");
+    let f = spawn_front(true, &off).await;
     f.engine
         .feed
         .store(true, std::sync::atomic::Ordering::SeqCst);
