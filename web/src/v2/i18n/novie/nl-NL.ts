@@ -13,7 +13,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.lock.kept": "Je bericht staat nog in het vak.",
   "novie.reach.title": "Novie antwoordt niet",
   "novie.reach.updateTitle": "Noevia heeft een update nodig",
-  "novie.reach.body": "Haar computer staat misschien uit, of de verbinding is weg. Niets van wat je zei is verloren.",
+  "novie.reach.body": "Haar computer staat misschien uit, of de verbinding is weg. Deze pagina blijft het proberen.",
   "novie.hello.title": "Hallo, {name}.",
   "novie.hello.titleNoName": "Hallo.",
   "novie.hello.body": "Dit is je gesprek met Novie. Er is nog niets gezegd.",

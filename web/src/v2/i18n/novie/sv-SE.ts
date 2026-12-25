@@ -13,7 +13,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.lock.kept": "Ditt meddelande står kvar i rutan.",
   "novie.reach.title": "Novie svarar inte",
   "novie.reach.updateTitle": "Noevia behöver uppdateras",
-  "novie.reach.body": "Hennes dator kan vara avstängd, eller så är förbindelsen nere. Inget du har sagt är borta.",
+  "novie.reach.body": "Hennes dator kan vara avstängd, eller så är förbindelsen nere. Den här sidan fortsätter att försöka.",
   "novie.hello.title": "Hej, {name}.",
   "novie.hello.titleNoName": "Hej.",
   "novie.hello.body": "Det här är ditt samtal med Novie. Inget har sagts här än.",

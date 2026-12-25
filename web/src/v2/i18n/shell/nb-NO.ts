@@ -234,7 +234,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.make.savedToSpace": "Lagret i Rom",
   "settingsPage.constitution": "Regler for området",
   "shell.workspaces.noviesPlace.captionLabel": "Siste besøk",
-  "shell.workspaces.noviesPlace.captionFallback": "Stille strand",
+  "shell.workspaces.noviesPlace.captionFallback": "Uten tittel",
   "shell.workspaces.noviesPlace.loading": "Laster øyeblikksbilde…",
   "shell.workspaces.noviesPlace.empty": "Ingen øyeblikksbilder ennå. Neste besøk vises her.",
   "shell.workspaces.noviesPlace.invalid": "Det nyeste øyeblikksbildet kunne ikke vises trygt.",

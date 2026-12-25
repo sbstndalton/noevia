@@ -13,7 +13,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.lock.kept": "Deine Nachricht steht noch im Feld.",
   "novie.reach.title": "Novie antwortet nicht",
   "novie.reach.updateTitle": "Noevia braucht ein Update",
-  "novie.reach.body": "Ihr Rechner ist vielleicht aus, oder die Verbindung zu ihm ist unterbrochen. Nichts, was du gesagt hast, ist verloren.",
+  "novie.reach.body": "Ihr Computer ist vielleicht aus, oder die Verbindung zu ihm ist unterbrochen. Diese Seite versucht es weiter.",
   "novie.hello.title": "Hallo, {name}.",
   "novie.hello.titleNoName": "Hallo.",
   "novie.hello.body": "Hier sprichst du mit Novie. Bisher wurde noch nichts gesagt.",

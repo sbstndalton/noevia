@@ -13,7 +13,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.lock.kept": "Meldingen din står fortsatt i feltet.",
   "novie.reach.title": "Novie svarer ikke",
   "novie.reach.updateTitle": "Noevia må oppdateres",
-  "novie.reach.body": "Maskinen hennes kan være av, eller forbindelsen er nede. Ingenting du har sagt, er borte.",
+  "novie.reach.body": "Maskinen hennes kan være av, eller forbindelsen er nede. Denne siden fortsetter å prøve.",
   "novie.hello.title": "Hei, {name}.",
   "novie.hello.titleNoName": "Hei.",
   "novie.hello.body": "Dette er samtalen din med Novie. Ingenting er sagt her ennå.",

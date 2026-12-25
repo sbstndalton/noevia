@@ -234,7 +234,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.make.savedToSpace": "Sparad i Yta",
   "settingsPage.constitution": "Regler för arbetsytan",
   "shell.workspaces.noviesPlace.captionLabel": "Senaste besöket",
-  "shell.workspaces.noviesPlace.captionFallback": "Lugn strand",
+  "shell.workspaces.noviesPlace.captionFallback": "Utan titel",
   "shell.workspaces.noviesPlace.loading": "Läser in ögonblicksbild…",
   "shell.workspaces.noviesPlace.empty": "Ingen ögonblicksbild ännu. Nästa besök visas här.",
   "shell.workspaces.noviesPlace.invalid": "Den senaste ögonblicksbilden kunde inte visas säkert.",

@@ -234,7 +234,7 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "shell.make.savedToSpace": "Im Bereich gespeichert",
   "settingsPage.constitution": "Arbeitsbereich-Regeln",
   "shell.workspaces.noviesPlace.captionLabel": "Letzter Besuch",
-  "shell.workspaces.noviesPlace.captionFallback": "Ruhige Küste",
+  "shell.workspaces.noviesPlace.captionFallback": "Ohne Titel",
   "shell.workspaces.noviesPlace.loading": "Momentaufnahme wird geladen…",
   "shell.workspaces.noviesPlace.empty": "Noch keine Momentaufnahme. Der nächste Besuch erscheint hier.",
   "shell.workspaces.noviesPlace.invalid": "Die neueste Momentaufnahme konnte nicht sicher angezeigt werden.",

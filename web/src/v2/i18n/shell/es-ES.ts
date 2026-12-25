@@ -234,7 +234,7 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.make.savedToSpace": "Guardado en Espacio",
   "settingsPage.constitution": "Reglas del espacio",
   "shell.workspaces.noviesPlace.captionLabel": "Última visita",
-  "shell.workspaces.noviesPlace.captionFallback": "Orilla tranquila",
+  "shell.workspaces.noviesPlace.captionFallback": "Sin título",
   "shell.workspaces.noviesPlace.loading": "Cargando instantánea…",
   "shell.workspaces.noviesPlace.empty": "Aún no hay ninguna instantánea. La próxima visita aparecerá aquí.",
   "shell.workspaces.noviesPlace.invalid": "La última instantánea no se pudo mostrar de forma segura.",

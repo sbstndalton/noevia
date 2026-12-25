@@ -13,7 +13,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.lock.kept": "Il tuo messaggio è ancora nella casella.",
   "novie.reach.title": "Novie non risponde",
   "novie.reach.updateTitle": "Noevia va aggiornato",
-  "novie.reach.body": "Il suo computer potrebbe essere spento, o la connessione è caduta. Nulla di ciò che hai detto è perso.",
+  "novie.reach.body": "Il suo computer potrebbe essere spento, o la connessione è caduta. Questa pagina continua a provare.",
   "novie.hello.title": "Ciao, {name}.",
   "novie.hello.titleNoName": "Ciao.",
   "novie.hello.body": "Questa è la tua conversazione con Novie. Non è ancora stato detto nulla.",

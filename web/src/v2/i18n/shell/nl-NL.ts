@@ -234,7 +234,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.make.savedToSpace": "Opgeslagen in Ruimte",
   "settingsPage.constitution": "Werkruimteregels",
   "shell.workspaces.noviesPlace.captionLabel": "Laatste bezoek",
-  "shell.workspaces.noviesPlace.captionFallback": "Rustige kust",
+  "shell.workspaces.noviesPlace.captionFallback": "Zonder titel",
   "shell.workspaces.noviesPlace.loading": "Momentopname laden…",
   "shell.workspaces.noviesPlace.empty": "Nog geen momentopname. Het volgende bezoek verschijnt hier.",
   "shell.workspaces.noviesPlace.invalid": "De laatste momentopname kon niet veilig worden weergegeven.",
