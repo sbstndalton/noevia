@@ -274,7 +274,7 @@ test('"Shorten it": shortens, sends the same message again, and is not offered a
   });
 });
 
-test('no "Shorten it" where it cannot help: a short chat, the message alone too long, or shortening that failed', async () => {
+test('no "Shorten it" where it cannot help: a short chat or the message alone too long; after a failed shortening it can be pressed again', async () => {
   const tooLong = () => [st('failed', { final: true, end: { why: 'too_long', retry: false } }), { type: 'error', text: 'x' }];
   const short = world({ answers: [tooLong()] });
   await withDom(server, { hash: short.hash, handler: short.handler }, async (d) => {
@@ -292,8 +292,15 @@ test('no "Shorten it" where it cannot help: a short chat, the message alone too 
   await withDom(server, { hash: fails.hash, handler: fails.handler }, async (d) => {
     await mount(d); await send(d);
     await d.click((await d.waitFor(() => d.q('[data-engine-end] button'))));
-    await d.waitFor(() => fails.compacts === 1 && !d.q('[data-engine-end] button'));
+    await d.waitFor(() => fails.compacts === 1 && d.q('[data-engine-end] button') && !d.q('[data-engine-end] button').disabled, { what: 'the button again after a failed shortening' });
+    assert.equal(d.q('[data-engine-end] button').textContent, 'Shorten it');
     assert.equal(fails.chats.length, 1, 'nothing is sent when it was not shortened');
+    // The second press works: shortened, and sent once.
+    fails.compactFails = false;
+    await d.click(d.q('[data-engine-end] button'));
+    await d.waitFor(() => fails.compacts === 2 && fails.chats.length === 2, { what: 'the second try' });
+    await d.settle(300);
+    assert.equal(fails.chats.length, 2, 'once, not twice');
   });
 });
 
@@ -306,6 +313,27 @@ test('"Your message is still here" only when the server really has it', async ()
       await d.waitFor(() => d.q('[data-engine-end="broke"]'), { what: 'how it ended' });
       await d.settle(300);
       assert.match(d.q('[data-engine-end]').textContent, words);
+    });
+  }
+});
+
+test('"Your message is still here" is about this message, not an older one with the same words', async () => {
+  const { serverHasMessage, rememberServerCopy } = await server.ssrLoadModule('/src/v2/data/server-copy.ts');
+  const u = (content) => ({ role: 'user', content }); const a = (content) => ({ role: 'assistant', content });
+  rememberServerCopy('c', [u('Go on'), a('x')]);
+  assert.equal(serverHasMessage('c', u('Go on'), 1), true);
+  assert.equal(serverHasMessage('c', u('Go on'), 2), false, 'the second one never arrived');
+  assert.equal(serverHasMessage('c', u('Go on'), 0), false); assert.equal(serverHasMessage('c', undefined, 1), false); assert.equal(serverHasMessage('other', u('Go on'), 1), false);
+  // In the chat: he has written the same words before, and this time the save fails, or is still on its way.
+  const saved = [u('And in winter?'), a('Less.')];
+  for (const [how, post] of [['fails', () => json({ error: 'no' }, 500)], ['is still on its way', () => new Promise(() => {})], ['lands', null]]) {
+    const w = world({ saved, answers: [[st('failed', { final: true, end: { why: 'engine_error', retry: true } }), { type: 'error', text: 'x' }]] });
+    const handler = (rel, method, body) => (post && /\/history$/.test(rel) && method === 'POST' ? post() : w.handler(rel, method, body));
+    await withDom(server, { hash: w.hash, handler }, async (d) => {
+      await mount(d); await send(d);
+      await d.waitFor(() => d.q('[data-engine-end="broke"]'), { what: 'how it ended' });
+      await d.settle(300);
+      assert.equal(/still here/.test(d.q('[data-engine-end]').textContent), how === 'lands', `the save ${how}`);
     });
   }
 });
