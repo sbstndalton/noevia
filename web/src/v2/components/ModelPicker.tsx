@@ -283,6 +283,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const aiPane = useAiAvailable();
   const aiSettled = useAiProbeSettled();
   const signInsOn = useFeature('cliSignIn').on;
+  const remembers = useFeature('signInHistory').on;
 
   useEffect(() => {
     setFavorites(readFavoriteModels(userId));
@@ -1047,7 +1048,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const isFav = favorites.includes(m.id);
     const standard = m.wireModel === g.providerId;
     // Short on the account's first line; the whole sentence stands once above all of them (data-accounts-note).
-    const subNote = g.subscription && standard ? t('chat.model.freshShort') : null;
+    const subNote = g.subscription && standard ? t(remembers ? 'chat.model.knowsShort' : 'chat.model.freshShort') : null;
     const markLabel = cliName(g.providerId, g.label) ?? g.label;
     // No model is named to the account's program then, so it answers with its standard one: said as a model, not as an account.
     const name = g.subscription && standard ? t('chat.model.standard', { name: m.name }) : m.name;
@@ -1065,7 +1066,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           tabIndex={useMenuRoles ? (stop === m.id || firstFallbackId === m.id ? 0 : -1) : undefined}
           disabled={readOnlyFree || busy}
           onClick={() => selectCloud(g, m)}
-          title={g.subscription ? `${name} — ${t('chat.model.freshNote')}` : `${name} — ${g.label}`}
+          title={g.subscription ? `${name} — ${t(remembers ? 'chat.model.knowsNote' : 'chat.model.freshNote')}` : `${name} — ${g.label}`}
           className={rowBtn}
         >
           {!hideRowIconOnMobile && <ProviderMark icon={icon} label={markLabel} compact />}
@@ -1205,7 +1206,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         {subCloudList.length > 0 && (
           <div role="group" aria-label={t('chat.model.subscriptions')} data-model-subscriptions className="flex flex-col gap-0.5 pt-0.5">
             {/* What he has to know before he picks one: whole, never cut. */}
-            <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{t('chat.model.freshNote')}</p>
+            <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{t(remembers ? 'chat.model.knowsNote' : 'chat.model.freshNote')}</p>
             {subCloudList.map((g) => {
               const first = g.models.findIndex((m) => m.wireModel !== g.providerId);
               return g.models.map((m, i) => (

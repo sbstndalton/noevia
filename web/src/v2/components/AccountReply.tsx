@@ -1,6 +1,7 @@
 import type { AnsweredBy } from '../../shared/answered-by';
 import '../i18n/chat';
 import { useT } from '../i18n';
+import { formatCount } from '../i18n/format';
 import { accountReplyName } from '../lib/account-reply';
 import { monogramFor } from '../lib/model-picker-state';
 
@@ -14,8 +15,14 @@ export function AccountBy({ by }: { by: AnsweredBy }) {
   );
 }
 
-/** Under the newest of them: what the account does not know when the next message is written. */
+/** Under the newest of them: what of the chat the account did not know. A server that says what went along is quoted; else each message went alone. */
 export function AccountFreshNote({ by }: { by: AnsweredBy }) {
   const t = useT();
-  return <p role="note" data-account-fresh className="text-xs text-fg-muted">{t('chat.answeredBy.fresh', { name: by.label })}</p>;
+  const along = by.earlier;
+  // The whole chat went along, or there was nothing before: nothing to say.
+  if (along && along.sent === along.total && along.state === 'ok') return null;
+  const n = (v: number) => formatCount(v, undefined, 0);
+  const words = !along ? t('chat.answeredBy.fresh', { name: by.label })
+    : along.sent > 0 ? t('chat.earlier.read', { name: by.label, sent: n(along.sent), total: n(along.total) }) : t('chat.earlier.readNone', { name: by.label });
+  return <p role="note" data-account-fresh className="text-xs text-fg-muted">{words}</p>;
 }

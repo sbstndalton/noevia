@@ -36,7 +36,10 @@ import { useFeature } from '../data/features';
 import { chatDestinations } from '../../shared/chat-frame';
 import { useContextMeter } from '../data/context-meter';
 import { AccountBy, AccountFreshNote } from '../components/AccountReply';
-import { accountOfReply, accountReplyName, answersElsewhere } from '../lib/account-reply';
+import { accountOfReply, accountReplyName, answersElsewhere, pickedAccount } from '../lib/account-reply';
+import { AccountEarlier } from '../components/AccountEarlier';
+import { useEarlier } from '../data/earlier';
+import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { useChatAttachments, useFileDrop } from '../data/chat-attachments';
 import { pastedName } from '../lib/chat-attach';
 import { NoeviaMark } from '../components/NoeviaMark';
@@ -568,6 +571,9 @@ export function ChatSurface() {
   return assistantId === null ? <ChatScreen /> : null;
 }
 
+/** The composer text of a chat that has no address yet. */
+const NEW_CHAT_DRAFT = 'new-chat';
+
 function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
@@ -583,7 +589,7 @@ function ChatScreen() {
   const chatId = sub || freshId;
   const freshHere = fresh && fresh.chatId === chatId ? fresh : null;
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.
-  const draftKey = sub || 'new-chat';
+  const draftKey = sub || NEW_CHAT_DRAFT;
   const row = chats.find((c) => c.id === chatId) ?? null;
   // A chat started from a project page is filed in that project from its first message. Looked up for the chat open now
   // (this surface stays mounted when another chat opens, so a value kept from the first render would belong to an earlier chat).
@@ -700,7 +706,24 @@ function ChatScreen() {
     setFresh({ chatId: id, projectId: sessionProjectId });
     setFreshId(id);
     go('chat');
+    return id;
   };
+  // What the picked sign-in will read of this chat. "New chat" takes the pick and what is typed along; nothing is sent, and the text stays here too.
+  const accountName = pickedAccount(modelChoice.choice, project);
+  const earlier = useEarlier(chatId, accountName !== null, messages.length, chat.streaming);
+  const carry = useRef<{ chatId: string; choice: NonNullable<typeof modelChoice.choice> } | null>(null);
+  const newChatWithAccount = () => {
+    const [typed, waiting] = [readDraft(draftKey), readDraft(NEW_CHAT_DRAFT)];
+    // Something else may already wait unsent in the new chat's box: it is kept.
+    if (typed.trim()) writeDraft(NEW_CHAT_DRAFT, waiting.trim() && waiting !== typed ? `${waiting}\n\n${typed}` : typed);
+    const id = startNewSession();
+    carry.current = modelChoice.choice ? { chatId: id, choice: modelChoice.choice } : null;
+  };
+  useEffect(() => {
+    if (!modelChoice.enabled || carry.current?.chatId !== chatId) return;
+    modelChoice.choose(carry.current.choice);
+    carry.current = null;
+  }, [chatId, modelChoice]);
   const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming, answersElsewhere(messages, modelChoice.choice, project));
 
   const viewport = useRef<HTMLDivElement>(null);
@@ -969,6 +992,7 @@ function ChatScreen() {
           <div className="dock print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
+            {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
               <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
