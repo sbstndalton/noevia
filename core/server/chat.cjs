@@ -2495,6 +2495,8 @@ function createChatHandler({
         timeToFirstToken: exchangeFirstTokenMs === null ? null : exchangeFirstTokenMs / 1000,
         drafted: exchangeUsage.hasMtp ? exchangeUsage.drafted : null,
         accepted: exchangeUsage.hasMtp ? exchangeUsage.accepted : null,
+        // The page and the saved reply show this one time (#4713).
+        elapsedMs: Math.max(0, Date.now() - exchangeStartedAt),
       });
     };
     // Track final-answer content separately for each round. Reasoning may contain

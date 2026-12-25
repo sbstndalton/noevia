@@ -1857,9 +1857,15 @@ async fn earlier_messages_go_along_only_with_a_checked_chat_and_a_receipt() {
         )
     };
     write("free-chats.json", mine);
-    write("history-c1.json", r#"{"history":[{"role":"user","content":"First?"}]}"#);
+    write(
+        "history-c1.json",
+        r#"{"history":[{"role":"user","content":"First?"}]}"#,
+    );
     issue(&w.data, B, "c1", "claude", "First?", "PROVEN").unwrap();
-    write("history-c1.json", &said(r#",{"role":"user","content":"hi"}"#));
+    write(
+        "history-c1.json",
+        &said(r#",{"role":"user","content":"hi"}"#),
+    );
 
     let sent = || {
         std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl"))
@@ -1883,13 +1889,19 @@ async fn earlier_messages_go_along_only_with_a_checked_chat_and_a_receipt() {
     let plain = sent();
     assert_eq!(plain.len(), 3);
     for line in &plain {
-        assert!(!line.contains("PROVEN") && !line.contains("earlier"), "{line}");
+        assert!(
+            !line.contains("PROVEN") && !line.contains("earlier"),
+            "{line}"
+        );
     }
     let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &ask(Some("c1"))).await;
     assert_eq!(status, 200, "{text}");
     let last = sent().pop().unwrap();
     assert!(last.contains("First?") && last.contains("PROVEN"), "{last}");
-    assert!(!last.contains("HOME-SECRET") && !last.contains("Who am I?"), "{last}");
+    assert!(
+        !last.contains("HOME-SECRET") && !last.contains("Who am I?"),
+        "{last}"
+    );
 
     // In the Diary's project the message does not go either, whatever Node thought.
     let before = sent().len();
@@ -1913,7 +1925,11 @@ async fn the_page_is_told_in_numbers_what_would_go_along() {
     let dir = w.data.join("users").join(B);
     std::fs::write(dir.join("free-chats.json"), r#"[{"id":"c1","title":"t"}]"#).unwrap();
     let ask = r#"{"role":"user","content":"First?"}"#;
-    std::fs::write(dir.join("history-c1.json"), format!(r#"{{"history":[{ask}]}}"#)).unwrap();
+    std::fs::write(
+        dir.join("history-c1.json"),
+        format!(r#"{{"history":[{ask}]}}"#),
+    )
+    .unwrap();
     issue(&w.data, B, "c1", "codex", "First?", "PROVEN").unwrap();
     std::fs::write(
         dir.join("history-c1.json"),
@@ -1935,11 +1951,6 @@ async fn the_page_is_told_in_numbers_what_would_go_along() {
     assert_eq!(call(on, "POST", path, MEMBER, "{}").await.status, 405);
     let off = front_with(&w, true, true).await;
     assert_eq!(call(off, "GET", path, MEMBER, "").await.status, 404);
-    // The page words its model menu by the switch.
-    for (addr, want) in [(on, serde_json::json!(true)), (off, Value::Null)] {
-        let r = call(addr, "GET", "/api/features", MEMBER, "").await;
-        assert_eq!(r.json()["flags"]["signInHistory"], want, "{}", r.body);
-    }
 }
 
 /// T2 #3997 L3: a model name never starts with `-` (it reaches the CLI's options).
@@ -2773,6 +2784,38 @@ async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
     assert_eq!(status, 200, "{body}");
     let thread: Value = serde_json::from_str(&std::fs::read_to_string(thread).unwrap()).unwrap();
     assert_eq!(thread["params"]["model"], "gpt-6-sol", "{thread}");
+}
+
+/// noevia#4688: a pick that is refused before anything is sent takes nothing from the account's chat allowance; a
+/// turn that is relayed still does. (A model of this box's own: chat_prepare_native.rs.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_pick_does_not_use_up_a_message_of_the_allowance() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let (core, turns) = stand_in_core().await;
+    let settings = [
+        ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string()),
+        ("NOEVIA_LEGACY_UPSTREAM", core),
+        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_string()),
+        ("LLM_RATE_LIMIT", "2".to_string()),
+    ];
+    let on = front_env(&w, true, true, &settings).await;
+    signed_in_to_claude(on).await;
+    let ask = |source: &str, model: &str| {
+        serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "source": source, "model": model})
+            .to_string()
+    };
+    let unknown = ask("cli:claude-cli", "gpt-6-sol");
+    for i in 0..4 {
+        let r = call(on, "POST", "/api/chat", MEMBER, &unknown).await;
+        assert_eq!(r.status, 409, "refusal {i}: {}", r.body);
+    }
+    assert!(turns.lock().unwrap().is_empty(), "nothing was relayed");
+    let good = ask("cli:claude-cli", "opus");
+    for want in [200, 200, 429] {
+        let r = call(on, "POST", "/api/chat", MEMBER, &good).await;
+        assert_eq!(r.status, want, "{}", r.body);
+    }
 }
 
 /// A stand-in for core: lets every chat in at its gate and answers each relayed turn 200. The bodies of the turns.

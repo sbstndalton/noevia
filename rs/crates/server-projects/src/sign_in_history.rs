@@ -182,7 +182,7 @@ fn locked(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
     use crate::sign_in_receipts::{file_for, issue, Issued};
@@ -276,10 +276,7 @@ mod tests {
         c.say("user", "Three?");
         let e = c.read(Some("Three?"));
         assert_eq!(e.state, State::Ok);
-        assert_eq!(
-            texts(&e),
-            [("claude", "One?", "1"), ("codex", "Two?", "2")]
-        );
+        assert_eq!(texts(&e), [("claude", "One?", "1"), ("codex", "Two?", "2")]);
         assert_eq!((e.total, e.too_old, e.unproven()), (2, 0, 0));
     }
 
@@ -293,7 +290,10 @@ mod tests {
         c.turn("claude", "Two?", "2");
         c.say("user", "Now");
         let e = c.read(Some("Now"));
-        assert_eq!(texts(&e), [("claude", "One?", "1"), ("claude", "Two?", "2")]);
+        assert_eq!(
+            texts(&e),
+            [("claude", "One?", "1"), ("claude", "Two?", "2")]
+        );
         assert_eq!((e.total, e.unproven()), (4, 2));
     }
 
@@ -328,7 +328,10 @@ mod tests {
         let e = c.read(Some("Now"));
         // "big" fits (its own 3 bytes and "newest" + "n" use the ten that were left), the old one no longer does.
         assert_eq!(
-            e.pairs.iter().map(|p| p.question.as_str()).collect::<Vec<_>>(),
+            e.pairs
+                .iter()
+                .map(|p| p.question.as_str())
+                .collect::<Vec<_>>(),
             ["big", "newest"]
         );
         assert_eq!((e.total, e.too_old), (3, 1));
@@ -337,7 +340,10 @@ mod tests {
         c.say("user", "Now");
         let e = c.read(Some("Now"));
         assert_eq!(
-            e.pairs.iter().map(|p| p.question.as_str()).collect::<Vec<_>>(),
+            e.pairs
+                .iter()
+                .map(|p| p.question.as_str())
+                .collect::<Vec<_>>(),
             ["newest", "one more"],
             "the small old one is not sent around the gap"
         );
@@ -350,7 +356,11 @@ mod tests {
         c.turn("claude", "One?", "1");
         c.say("user", "Now");
         assert_eq!(c.read(Some("Something else")), Earlier::none(State::Alone));
-        let other = |chat: &str| read(c.root.path(), ANNA, chat, Some("Now"), &|_| false, &|_| false);
+        let other = |chat: &str| {
+            read(c.root.path(), ANNA, chat, Some("Now"), &|_| false, &|_| {
+                false
+            })
+        };
         assert_eq!(other("c2"), Earlier::none(State::Alone));
         assert_eq!(other(""), Earlier::none(State::Alone));
         assert_eq!(other("../c1"), Earlier::none(State::Alone));
@@ -377,7 +387,11 @@ mod tests {
         let mut c = Chat::new(Some("work"));
         c.turn("claude", "One?", "1");
         c.say("user", "Now");
-        assert_eq!(c.read(Some("Now")).pairs.len(), 1, "another project is fine");
+        assert_eq!(
+            c.read(Some("Now")).pairs.len(),
+            1,
+            "another project is fine"
+        );
         // The question is asked with the messages that would go.
         let seen = std::cell::RefCell::new(String::new());
         let e = read(c.root.path(), ANNA, "c1", Some("Now"), &|_| false, &|h| {
