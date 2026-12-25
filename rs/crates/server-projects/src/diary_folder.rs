@@ -150,10 +150,12 @@ pub fn drop_copies(ctx: Ctx<'_>, diary: &Diary) -> Result<usize, String> {
         return Ok(0);
     }
     let dir = store::user_dir(ctx.data_dir, ctx.user_id).map_err(|e| format!("{e:?}"))?;
+    // First: a Code folder made from such a copy is closed whatever becomes of the projects.
+    let closed = crate::code_import::close_folders(&dir, diary);
     if !dir.join(store::PROJECTS_FILE).exists() {
-        return Ok(0);
+        return closed.map(|_| 0);
     }
-    store::update(&dir, ctx.switch, |projects| {
+    let went: Result<usize, String> = store::update(&dir, ctx.switch, |projects| {
         let mut went = 0;
         // (project, name, whether an upload of that name stays)
         let mut names: Vec<(String, String, bool)> = Vec::new();
@@ -235,7 +237,14 @@ pub fn drop_copies(ctx: Ctx<'_>, diary: &Diary) -> Result<usize, String> {
         }
         (Ok(went), true)
     })
-    .map_err(|e| format!("{e:?}"))?
+    .map_err(|e| format!("{e:?}"))?;
+    // Told only now, so that it kept no copy in a project.
+    match (went, closed) {
+        (Ok(went), Ok(_)) => Ok(went),
+        (Ok(went), Err(e)) => Err(format!("{e}; {went} copies went out of the projects")),
+        (Err(e), Ok(_)) => Err(e),
+        (Err(e), Err(folders)) => Err(format!("{e}; {folders}")),
+    }
 }
 
 #[cfg(test)]
@@ -447,6 +456,43 @@ mod tests {
         assert!(listed(&dir).is_empty());
         let jobs = outbox::pending_rag(&dir, false).unwrap();
         assert_eq!(jobs.len(), 1);
+    }
+
+    #[test]
+    fn a_code_folder_that_cannot_be_closed_holds_up_nothing_and_is_named() {
+        const U: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let root = tempfile::tempdir().unwrap();
+        // So deep that the mark's path in the folder with the long name is longer than a path may be: that fails for
+        // whoever asks, also for root.
+        let mut data = root.path().to_owned();
+        while data.as_os_str().len() < 3700 {
+            data.push("d".repeat(100));
+        }
+        let dir = data.join("users").join(U);
+        let all = dir.join("code-folders");
+        let long = format!("f_{}", "b".repeat(4088 - all.as_os_str().len() - 3));
+        for id in ["f_a", long.as_str(), "f_c"] {
+            std::fs::create_dir_all(all.join(id)).unwrap();
+        }
+        assert!(all.join(&long).join("closed").as_os_str().len() >= 4095);
+        std::fs::write(
+            dir.join(store::PROJECTS_FILE),
+            r#"{"projects":[{"id":"p1","files":[{"name":"Life/Journal/a.md","source":"Life","content":"made up"}]}]}"#,
+        )
+        .unwrap();
+        let ctx = Ctx {
+            data_dir: &data,
+            user_id: U,
+            switch: server_store::RustProjects::owned(),
+            now_ms: 1,
+        };
+        let got = drop_copies(ctx, &Diary::of("webdav", "Life/Journal")).unwrap_err();
+        assert!(got.contains(&long) && !got.contains("f_a") && !got.contains("f_c"));
+        assert!(got.starts_with("not closed: "), "told after all were tried");
+        assert!(!got.contains("Journal"), "no name of a file");
+        assert!(all.join("f_a/closed").exists() && all.join("f_c/closed").exists());
+        let left = std::fs::read_to_string(dir.join(store::PROJECTS_FILE)).unwrap();
+        assert!(!left.contains("made up"), "the copy is still in the project");
     }
 
     #[test]

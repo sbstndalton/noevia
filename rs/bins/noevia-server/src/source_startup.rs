@@ -27,6 +27,7 @@ pub async fn run(app: &Arc<App>) {
             let Ok(dir) = server_projects::store::user_dir(&data_dir, &id) else {
                 continue;
             };
+            crate::code_folder_routes::sweep_at_start(&a, &dir);
             // Copies of Diary entries that a refresh of an earlier version put into projects (#4557): before
             // the migration, whose backup would keep them.
             match crate::project_routes::diary_folder(&a, &id) {
@@ -64,7 +65,11 @@ pub(crate) fn drop_diary_copies(
         switch: app.config.rust_projects,
         now_ms: crate::identity::now_ms(),
     };
-    match server_projects::diary_folder::drop_copies(ctx, diary) {
+    let dropped = server_projects::diary_folder::drop_copies(ctx, diary);
+    if let Ok(dir) = server_projects::store::user_dir(data_dir, user) {
+        crate::code_folder_routes::stop_closed(app, user, &dir);
+    }
+    match dropped {
         Ok(0) => {}
         Ok(n) => println!("[sources] {n} copies from the Diary folder taken out of projects"),
         Err(e) => eprintln!("[sources] copies from the Diary folder could not be taken out: {e}"),

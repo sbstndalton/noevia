@@ -247,6 +247,72 @@ pub async fn machine_target(app: &Arc<App>, user: &str) -> Option<JValue> {
 }
 
 /// What the front's answer was built from, besides the project and the tune state.
+/// Whether an address is on this machine or the network at home: a private or loopback address, or a name only such a
+/// network knows. Anything that can't be told is not.
+fn at_home(url: &str) -> bool {
+    use std::net::IpAddr;
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let v4 = |ip: std::net::Ipv4Addr| {
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            // The range set aside for carriers, which private overlay networks use.
+            || matches!(ip.octets(), [100, b, ..] if (64..128).contains(&b))
+    };
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => v4(ip),
+        Some(url::Host::Ipv6(ip)) => match IpAddr::V6(ip).to_canonical() {
+            IpAddr::V4(ip) => v4(ip),
+            IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        },
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            !name.is_empty()
+                && (!name.contains('.')
+                    || [".local", ".lan", ".internal", ".home.arpa", ".localhost"]
+                        .iter()
+                        .any(|end| name.ends_with(end)))
+        }
+        None => false,
+    }
+}
+
+/// Where the model behind Code tasks runs now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Outside the house, or not to be told.
+    pub cloud: bool,
+    /// The addresses it is reached at: what a yes to a cloud one was said for.
+    pub at: Vec<String>,
+    /// The service's name in Noevia's own list.
+    pub name: String,
+}
+
+pub async fn place(app: &Arc<App>, user: &str) -> Option<Place> {
+    let settings = &app.config.code.facts;
+    let read = read(app, user).await?;
+    let target = code::code_target(|r| read.target(r), || Some(read.roles.clone())).ok()?;
+    let base = |v: &JValue| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    if target.truthy() {
+        let at = base(target.get("baseUrl"))?;
+        return Some(Place {
+            cloud: !at_home(&at),
+            at: vec![at],
+            name: base(target.get("machine").get("name")).unwrap_or_default(),
+        });
+    }
+    let row = settings.deployment.as_ref()?.provider();
+    let engine = code::engine(&settings.env, &row, &read.roles, &read.last_loaded).ok()?;
+    let at = vec![base(row.get("baseUrl"))?, base(engine.get("baseUrl"))?];
+    Some(Place {
+        cloud: provider::is_external(Some(&row)) || !at.iter().all(|a| at_home(a)),
+        at,
+        name: base(row.get("label")).unwrap_or_default(),
+    })
+}
+
 struct Read {
     machines: Option<serde_json::Value>,
     roles: JValue,
@@ -441,6 +507,32 @@ mod tests {
             .headers()
             .get(MARKER.0)
             .is_none());
+    }
+
+    #[test]
+    fn only_addresses_of_a_home_network_are_at_home() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let v4 = |[a, b, c, d]: [u8; 4]| Ipv4Addr::new(a, b, c, d);
+        for home in [[127, 0, 0, 1], [10, 1, 2, 3], [172, 20, 0, 2], [192, 168, 7, 9], [100, 100, 1, 1]] {
+            let ip = v4(home);
+            assert!(at_home(&format!("http://{ip}:8080/v1")), "{ip}");
+            assert!(at_home(&format!("http://[{}]", ip.to_ipv6_mapped())), "{ip}");
+        }
+        for away in [[8, 8, 8, 8], [100, 128, 0, 1], [172, 32, 0, 1]] {
+            let ip = v4(away);
+            assert!(!at_home(&format!("http://{ip}:8080/v1")), "{ip}");
+            assert!(!at_home(&format!("http://[{}]", ip.to_ipv6_mapped())), "{ip}");
+        }
+        let v6 = |first: u16| Ipv6Addr::new(first, 0xdb8, 0, 0, 0, 0, 0, 1);
+        assert!(at_home(&format!("http://[{}]", v6(0xfd00))) && !at_home(&format!("http://[{}]", v6(0x2001))));
+        assert!(at_home("http://[::1]:9") && at_home("http://engine:8080/v1"));
+        for end in ["local", "lan", "internal", "home.arpa", "localhost"] {
+            assert!(at_home(&format!("http://box.{end}")) && at_home(&format!("http://box.{end}.")), "{end}");
+            assert!(!at_home(&format!("http://box.{end}.example.com")) && !at_home(&format!("http://x.box{end}")), "{end}");
+        }
+        for away in ["", "nonsense", "https://api.example.com/v1", "file:///x"] {
+            assert!(!at_home(away), "{away}");
+        }
     }
 
     #[test]

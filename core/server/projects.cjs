@@ -27,6 +27,8 @@ const projectOperations = require('./project-operations.cjs');
  * @param {(storage, connection, root, project) => Promise<string>} deps.createProjectFolder
  * @param {(userId:string, projectId:string, name:string, text:string, options:object) => Promise<object>} [deps.nativeTextWrite]
  *   the front's text write (NOEVIA_RUST_PROJECT_WRITE=1); null keeps writeProjectTextFile's own path
+ * @param {(what:object) => Promise<void>} [deps.noteWrite]
+ *   project-store-client.cjs originsNote: asked before this process's own text write, which a throw stops
  * @param {(userId:string) => void} [deps.onProjectsChanged]  workspace.cjs's nudge (the chat vault
  *   mirror) when a refresh took in another writer's change
  */
@@ -35,6 +37,7 @@ function createProjectStore({
   PROJECTS, FREE_CHATS, PROJECT_ROOT_FOLDER, createProjectFolder,
   onProjectsChanged = () => {},
   nativeTextWrite = null,
+  noteWrite = null,
 }) {
   // ── Projects config: instructions, files, memories, model ─────────────────
 
@@ -515,6 +518,8 @@ function createProjectStore({
         }
         if (remote) ifMatch = await confirmStoredVersion(remote, expectName, current);
       } else if (remote && !project.projectFolder) project.projectFolder = await ensureProjectFolder(project);
+      // Before a byte goes anywhere: what a tool wrote is known when it comes back (the front's origins_op.rs).
+      if (noteWrite) await noteWrite({ user: currentWorkspace().userId, project: project.id, file: edit && !adopt ? expectName : uploads.destinationFor(project, name, { connection: remote }), text: String(text) });
       let file;
       try {
         // noevia#2799: a create is create-only, so a file of that name already in storage that no sync

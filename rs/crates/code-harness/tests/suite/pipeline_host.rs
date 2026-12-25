@@ -154,6 +154,7 @@ fn start(f: &Fixture, body: &str) -> JValue {
     let project = Project {
         id: "qa-project",
         record: &record,
+        folder: None,
     };
     let resolve = || Ok(Resolved::default());
     f.service
@@ -569,6 +570,7 @@ fn relayed_pipe_harness_enforces_pinned_machine_and_refuses_mismatches() {
         let project = Project {
             id: "qa-project",
             record: &record,
+            folder: None,
         };
         let resolve = || {
             Ok(Resolved {

@@ -23,6 +23,13 @@ It does constrain what it is told:
 - **The connection is the lifetime.** Hanging up — a cancelled task, a restarted web container —
   kills the agent's process group. noevia never reaches across the container boundary.
 
+- **A clean start, when noevia asks for one** (`"clean": true` in the first line; tasks in a person's own
+  Code folder). The agent then runs alone, and only after every other process is gone and every scratch
+  mount (`/tmp`, `$HOME`, `/dev/shm`) is empty. The supervisor says so with one line,
+  `{"noevia":"clean"}`, before the agent starts; noevia sends nothing until it has read it, so a sandbox
+  that can't say it is never used. It is cleaned again afterwards, and nothing else starts before that.
+  The native supervisor (`CODE_SANDBOX_SUPERVISOR_IMPL=rust`) doesn't have this yet: such tasks are refused.
+
 There is no authentication, on purpose. The port is on an internal network with one member; a
 deployment where anything else can reach it has already lost, and a shared secret in an
 environment variable would imply otherwise. `deploy/examples/code-sandbox.override.yml` is the

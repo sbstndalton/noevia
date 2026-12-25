@@ -94,6 +94,8 @@ function createCredentialOriginCheck(origins) {
  *   track R5: the Rust front's tool call (`POST /v1/mcp/call`, noevia-rs mcp_call.rs). While `enabled()`
  *   (NOEVIA_RUST_MCP_CALLS=1), a routed call is the front's: the credential, the transport, the back-off and
  *   the text are decided there, and this process keeps the routing and the result reducer.
+ * @param {(what: object) => Promise<void>} [deps.noteWrite]   project-store-client.cjs originsNote: asked before this
+ *   process sends a call itself; the front decides whether the tool may write, and a throw stops the call.
  * @param {(projectId: string, userId: string) => object} [deps.searchVersions]   council p21: with
  *   NOEVIA_RUST_INAPP_SEARCH=1 the front answers the in-process server's project_search itself, and its search
  *   filters by this process's wanted versions (rag.cjs `wantedVersions`, what searchProject sends the native
@@ -110,6 +112,7 @@ function createMcpWiring({
   directoryCheckMs = 250,
   nativeCalls = null,
   searchVersions = null,
+  noteWrite = null,
 }) {
   const rateLimit = require('./tool-rate-limit.cjs');
   const REFRESH_ASK_MS = 5000;
@@ -510,6 +513,11 @@ function createMcpWiring({
     const rateKey = `${server.id}\u0000${PER_USER_AUTH.has(server.auth) ? String(scope.getStore()?.authn?.user?.id || '') : ''}`;
     const coolingMs = toolRateLimit.remaining(rateKey);
     if (coolingMs > 0) return rateLimit.coolingDownText(name, coolingMs);
+    const account = scope.getStore()?.workspace?.userId ?? scope.getStore()?.authn?.user?.id;
+    if (noteWrite && account) {
+      try { await noteWrite({ user: String(account), server: server.id, auth: String(server.auth || ''), name, arguments: args ?? {}, write: !!isWriteTool(name) }); }
+      catch { return 'ERROR: noevia could not note who wrote this file, so nothing was written. Try again shortly.'; }
+    }
     const callStartedAt = typeof toolRateLimit.now === 'function' ? toolRateLimit.now() : Date.now();
     try {
       const transport = transportFor(server);

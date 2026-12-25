@@ -19,6 +19,9 @@
 //     (CODE_SANDBOX_MAX_CONNECTIONS, default 4; more are refused with a JSON-RPC error), and an
 //     agent running longer than `maxWallMs` (CODE_SANDBOX_MAX_WALL_MS, default 2 h) is stopped
 //     — SIGTERM to its group, SIGKILL after the grace period.
+//   * A start line with `"clean": true` runs alone and starts with nothing of an earlier task:
+//     no other process, and /tmp, the home and every other scratch mount empty. It is answered
+//     with one line, `{"noevia":"clean"}`, before the agent runs; a step that fails refuses it.
 //
 // It listens on an internal network only. There is no authentication here on purpose: a
 // deployment that lets anything but noevia reach this port has already lost, and a shared
@@ -73,6 +76,63 @@ function parseStartJs(line) {
   let cwd;
   try { cwd = String(start.cwd || ''); } catch { cwd = null; }
   return { start: true, cwd, env: cleanEnv(start.env, null) };
+}
+
+/**
+ * Whether the start line asks for a sandbox with nothing of an earlier task in it. Read here under
+ * both implementations: it is this process's own business, not part of what the bridge decides.
+ */
+function wantsClean(line) {
+  try { const start = JSON.parse(line); return !!start && start.clean === true; } catch { return false; }
+}
+
+/** The answer to such a start, sent before the agent runs. noevia sends nothing until it reads it. */
+const CLEAN_LINE = JSON.stringify({ noevia: 'clean' }) + '\n';
+
+const fromEnv = () => { const { HOME: dir } = process.env; return dir; };
+
+/**
+ * Every writable directory an earlier task can have left something in: the tmpfs (and message
+ * queue) mounts this user can write to. Only mounts are ever emptied, so this code run outside
+ * its container cannot empty somebody's real home. Throws unless /tmp and the home are both there.
+ */
+function scratchMounts({ mountinfo = fs.readFileSync('/proc/self/mountinfo', 'utf8'), home = fromEnv(),
+  writable = (dir) => { try { fs.accessSync(dir, fs.constants.W_OK); return true; } catch { return false; } } } = {}) {
+  const found = [];
+  for (const line of mountinfo.split('\n')) {
+    const [before, after] = line.split(' - ');
+    if (!after) continue;
+    const dir = String(before.split(' ')[4] || '').replace(/\\([0-7]{3})/g, (_, n) => String.fromCharCode(parseInt(n, 8)));
+    if (['tmpfs', 'ramfs', 'mqueue'].includes(after.split(' ')[0]) && writable(dir) && !found.includes(dir)) found.push(dir);
+  }
+  for (const needed of ['/tmp', home]) {
+    if (!needed || !found.includes(needed)) throw new Error('a scratch directory is not a mount of its own');
+  }
+  return found;
+}
+
+/** Removes all that is in `dir`, links as links, and a directory without permissions too. */
+function emptyDir(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const at = path.join(dir, entry.name);
+    if (entry.isDirectory()) { fs.chmodSync(at, 0o700); emptyDir(at); fs.rmdirSync(at); } else fs.unlinkSync(at);
+  }
+}
+
+/** Every process here but the supervisor, its guardian and the container's first one. */
+function otherProcesses(own = [1, process.pid, process.ppid]) {
+  const others = [];
+  for (const name of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(name) || own.includes(Number(name))) continue;
+    let stat;
+    try { stat = fs.readFileSync(`/proc/${name}/stat`, 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ESRCH') continue;
+      throw e;
+    }
+    // The state follows the name in brackets, which may itself hold brackets. Z has ended.
+    if (stat.slice(stat.lastIndexOf(')') + 2)[0] !== 'Z') others.push(Number(name));
+  }
+  return others;
 }
 
 /**
@@ -196,7 +256,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
   maxConnections = DEFAULT_MAX_CONNECTIONS, maxWallMs = DEFAULT_MAX_WALL_MS, kill = process.kill.bind(process), bridgeImpl = 'js',
   useReaper = (process.platform === 'linux' && spawnFn === spawn),
   reaperPath = DEFAULT_REAPER_PATH, pythonBin = DEFAULT_PYTHON_BIN,
-  reaperEscalationSlackMs = 2000,
+  reaperEscalationSlackMs = 2000, scratch = scratchMounts, others = otherProcesses, cleanMs = 5000,
   onOrphanSweep = () => triggerGuardianOrSweep(reaperPath, pythonBin, log) }) {
   // SANDBOX_BRIDGE_IMPL=rust (#999): the start line and insideRoot's decision through
   // sandbox-bridge.wasm, and the flag handed to the agent (pi-acp-bridge.cjs reads it). A module
@@ -207,6 +267,27 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
   const cap = positive(maxConnections, DEFAULT_MAX_CONNECTIONS);
   const wall = positive(maxWallMs, DEFAULT_MAX_WALL_MS);
   let live = 0;
+  // A clean start has the sandbox to itself until it has been cleaned up after; `dirty` is a
+  // clean-up that failed, and then nothing starts before one has worked.
+  let exclusive = false, dirty = false;
+  const clean = async () => {
+    try {
+      const until = Date.now() + cleanMs;
+      for (let round = 0; others().length; round++) {
+        if (Date.now() >= until) throw new Error('a process would not end');
+        if (round % 10 === 0) onOrphanSweep();
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const dirs = scratch();
+      dirs.forEach(emptyDir);
+      if (others().length || dirs.some((dir) => fs.readdirSync(dir).length)) throw new Error('something came back');
+      return true;
+    } catch (error) {
+      // The code alone: a message can hold the name of what was left.
+      log(`clean-up failed (${error.code || (error.message.includes('/') ? 'error' : error.message)})`);
+      return false;
+    }
+  };
   const sockets = new Set();
   const server = net.createServer((socket) => {
     sockets.add(socket);
@@ -219,9 +300,22 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
         error: { code: -32000, message: `The sandbox is already running ${cap} agents; try again when one finishes.` } }) + '\n');
       return;
     }
+    if (exclusive) {
+      log('refused: a task has the sandbox to itself');
+      socket.on('error', () => {});
+      socket.end(JSON.stringify({ jsonrpc: '2.0', id: null,
+        error: { code: -32000, message: 'The sandbox is busy with one task; try again when it finishes.' } }) + '\n');
+      return;
+    }
     live++;
-    let counted = true;
-    const release = () => { if (counted) { counted = false; live--; } };
+    let counted = true, alone = false, preparing = null, asked = false, held = '';
+    const release = () => {
+      if (!counted) return;
+      counted = false;
+      if (!alone) { live--; return; }
+      // What this task leaves is gone before anyone else's starts.
+      Promise.resolve(preparing).then(clean).then((ok) => { dirty = !ok; exclusive = false; live--; });
+    };
     let wallTimer = null;
     // `pid` outlives `agent`: the agent exiting does not end its process group, and anything it
     // left running in the background must still be stopped when the connection goes.
@@ -274,6 +368,11 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
 
     socket.on('data', (chunk) => {
       if (done) return;
+      if (preparing) {
+        held += chunk;
+        if (asked || held.length > MAX_START_LINE) refuse('nothing may be sent before the sandbox is clean');
+        return;
+      }
       if (agent) return agent.stdin.write(chunk);   // the ACP stream, untouched
       buffer += chunk;
       if (buffer.length > MAX_START_LINE) return refuse('start line too long');
@@ -290,6 +389,22 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
       if (!start.start) return refuse('the first line must be noevia’s start message');
       if (!cwd) return refuse('that workspace is not inside this sandbox');
 
+      asked = wantsClean(line);
+      if (!asked && !dirty) return run(start, cwd, rest);
+      if (live > 1) return refuse('the sandbox is busy, and this task needs it to itself');
+      if (asked && rest) return refuse('nothing may be sent before the sandbox is clean');
+      exclusive = alone = true;
+      preparing = clean().then((ok) => {
+        dirty = !ok;
+        preparing = null;
+        if (done || socket.destroyed) return;
+        if (!ok) return refuse('the sandbox could not be cleaned');
+        if (asked) socket.write(CLEAN_LINE);
+        run(start, cwd, rest + held);
+      });
+    });
+
+    const run = (start, cwd, rest) => {
       const env = cleanEnv(start.env);
       if (rust) env.SANDBOX_BRIDGE_IMPL = 'rust';
       let spawnCmd = command;
@@ -337,7 +452,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
         socket.end();
       });
       if (rest) child.stdin.write(rest);
-    });
+    };
 
     // The connection IS the lifetime. noevia hanging up, the task being cancelled and the web
     // container restarting all look the same from here, and all mean: stop the agent.
@@ -351,7 +466,7 @@ function createSupervisor({ command, args = [], root, spawnFn = spawn, log = () 
     close: () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(() => r()); }) };
 }
 
-module.exports = { createSupervisor, insideRoot, containedJs, parseStartJs, cleanEnv, ALLOWED_ENV, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_WALL_MS, sweepOrphans, validateReaper, notifyGuardianOrSweep, enableNonDumpable };
+module.exports = { createSupervisor, wantsClean, scratchMounts, emptyDir, otherProcesses, CLEAN_LINE, insideRoot, containedJs, parseStartJs, cleanEnv, ALLOWED_ENV, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_WALL_MS, sweepOrphans, validateReaper, notifyGuardianOrSweep, enableNonDumpable };
 
 if (require.main === module) {
   let nonDumpableAddon = DEFAULT_NONDUMPABLE_ADDON;

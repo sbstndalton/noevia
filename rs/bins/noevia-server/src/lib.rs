@@ -80,6 +80,7 @@ pub mod cli_provider_routes;
 pub mod cli_wipe_pending;
 pub mod code_egress;
 pub mod code_facts;
+pub mod code_folder_routes;
 pub mod code_net;
 pub mod code_relay;
 pub mod code_routes;
@@ -288,6 +289,8 @@ pub mod novies_place_routes;
 pub mod storage_tools_call;
 pub mod sweep_host;
 pub mod task_routes;
+#[cfg(feature = "rust-storage-reads")]
+pub mod origins_op;
 #[cfg(feature = "rust-storage-reads")]
 pub mod text_write_op;
 pub mod tool_approval_routes;
@@ -870,6 +873,10 @@ pub struct App {
     pub code_service: std::sync::OnceLock<Arc<code_harness::service::Service>>,
     /// The places for reading what a Code task changed (task_routes.rs `changes`), this App's own.
     pub code_changes_reads: Arc<tokio::sync::Semaphore>,
+    /// The places for looking at and bringing in a Code folder (code_folder_routes.rs), this App's own.
+    pub code_folder_places: Arc<tokio::sync::Semaphore>,
+    /// The imports that run (code_folder_routes.rs).
+    pub code_folder_jobs: code_folder_routes::Jobs,
     /// Browser tasks, when the front runs them (browser_routes.rs, NOEVIA_RUST_BROWSER=1).
     pub browser_service: std::sync::OnceLock<Arc<browser_task::service::Service>>,
     /// Shared local search sidecar provider (local_search.rs, NOEVIA_FEATURE_LOCAL_SEARCH, default off).
@@ -1155,6 +1162,8 @@ impl App {
             code_egress: code_egress::Issuer::new(&config),
             code_service: std::sync::OnceLock::new(),
             code_changes_reads: Arc::new(tokio::sync::Semaphore::new(task_routes::CHANGES_READS)),
+            code_folder_jobs: code_folder_routes::Jobs::default(),
+            code_folder_places: Arc::new(tokio::sync::Semaphore::new(code_folder_routes::AT_ONCE)),
             browser_service: std::sync::OnceLock::new(),
             local_search: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
@@ -1795,6 +1804,13 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     if native.is_none() {
         let at = whatwg.as_deref().unwrap_or(&path);
         if code_routes::parse(req.method().as_str(), at).is_some() {
+            native = Some(routes::Native::Projects);
+        }
+    }
+    // With NOEVIA_CODE_FOLDERS=1 a person's own Code folders too (code_folder_routes.rs); unset, they are Node's 404.
+    if native.is_none() && app.config.code_folders {
+        let at = whatwg.as_deref().unwrap_or(&path);
+        if code_folder_routes::parse(req.method().as_str(), at).is_some() {
             native = Some(routes::Native::Projects);
         }
     }

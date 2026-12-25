@@ -179,6 +179,8 @@ pub enum Route {
     Tasks(crate::task_routes::Target),
     /// A Code task action, only while the front runs Code tasks (code_routes.rs).
     Code(crate::code_routes::Action),
+    /// A person's own Code folders, only while they are on (code_folder_routes.rs).
+    CodeFolders(crate::code_folder_routes::Ask),
     /// A Browser task action (browser_routes.rs), when the front owns them.
     Browser,
     /// A Browser task write the front refuses while it runs no Browser tasks (browser_routes.rs,
@@ -500,6 +502,10 @@ pub async fn serve(
     let route = route(parts.method.as_str(), &path)
         .or_else(|| crate::code_routes::parse(parts.method.as_str(), &path).map(Route::Code))
         .or_else(|| {
+            let ask = || crate::code_folder_routes::parse(parts.method.as_str(), &path);
+            (app.config.code_folders).then(ask)?.map(Route::CodeFolders)
+        })
+        .or_else(|| {
             (app.config.browser.executor
                 && crate::browser_routes::owns(parts.method.as_str(), &path))
             .then_some(Route::Browser)
@@ -573,6 +579,9 @@ pub async fn serve(
     if let Route::Code(action) = route {
         return crate::code_routes::serve(app, authn, data_dir, action, body).await;
     }
+    if let Route::CodeFolders(ask) = route {
+        return crate::code_folder_routes::serve(app, authn, data_dir, ask, body).await;
+    }
     if let Route::Browser = route {
         let method = parts.method.as_str().to_string();
         return crate::browser_routes::serve(app, authn, data_dir, method, path, body).await;
@@ -600,6 +609,7 @@ pub async fn serve(
         Route::Research { .. }
         | Route::Tasks(_)
         | Route::Code(_)
+        | Route::CodeFolders(_)
         | Route::Browser
         | Route::BrowserRefused => None,
         Route::Upload { .. } => Some(assets::BODY_LIMIT),
@@ -1103,6 +1113,7 @@ pub async fn serve(
                     | Route::Research { .. }
                     | Route::Tasks(_)
                     | Route::Code(_)
+                    | Route::CodeFolders(_)
                     | Route::Browser
                     | Route::BrowserRefused,
                     _,

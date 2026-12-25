@@ -401,6 +401,7 @@ fn the_planner_preparation_answers_as_core_recorded_it() {
         let project = Project {
             id: "qa-project",
             record: &record,
+            folder: None,
         };
         let resolve = || {
             Ok(Resolved {
@@ -607,6 +608,7 @@ fn a_start_that_panics_fails_its_job_and_leaves_nothing_live() {
     let project = Project {
         id: "qa-project",
         record: &record,
+        folder: None,
     };
     let resolve = || Ok(Resolved::default());
     let body = wtf16::parse(

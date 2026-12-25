@@ -135,6 +135,7 @@ fn service_with_worktree_helper_calls_deferred_handover_seal_and_cleanup(
     let project = Project {
         id: "p1",
         record: &record,
+        folder: None,
     };
     let started = service
         .start(

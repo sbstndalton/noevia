@@ -167,6 +167,7 @@ html5ever = "0.35"
 code-actions = { path = "../../crates/code-actions" }
 code-harness = { path = "../../crates/code-harness" }
 code-harness-config = { path = "../../crates/code-harness-config" }
+code-workspace = { path = "../../crates/code-workspace" }
 code-engine-relay = { path = "../../crates/code-engine-relay" }
 # Track R11: the Code engine facts the front can answer for itself (code_facts.rs).
 engine-facts = { path = "../../crates/engine-facts" }

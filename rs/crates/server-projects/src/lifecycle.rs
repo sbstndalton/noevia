@@ -796,6 +796,7 @@ pub fn remove(ctx: Ctx<'_>, dir: &Path, id: &str, purge_chats: bool) -> Result<b
     // noevia#2798: the project's operation markers (an operation still running finds its own gone),
     // and whatever a cleanup of it left set aside.
     clear_operations(&operations_dir(dir, id));
+    crate::origins::forget(dir, id);
     let folder = removed
         .get("projectFolder")
         .as_str()

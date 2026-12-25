@@ -481,3 +481,35 @@ fn has_live_is_the_open_workspaces_own_task() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// A page may be the person's own storage: from the start on nothing linked is known to be theirs, and what was typed is
+/// a tool's. What can't be noted isn't done.
+#[test]
+fn a_task_is_noted_as_it_starts_and_so_is_what_it_types() {
+    use server_projects::origins::{Known, Origin};
+    let r = rig(Duration::from_secs(5));
+    let linked = obj(r#"{"name":"Docs/a.md","source":"Docs"}"#);
+    let of = |text: &str| Known::read(&r.base, PROJECT).of(&linked, text);
+    // Refused before it starts: nothing to note.
+    let none = obj(r#"{"domains":[]}"#);
+    assert!(r.service.start(&r.base, PROJECT, &none).is_err());
+    assert_eq!(of("a day"), Origin::Folder);
+    let t = r.start();
+    assert_eq!(of("a day"), Origin::Unknown);
+    let typed = obj(r#"{"type":"fill","ref":"e1","text":"a day"}"#);
+    let _ = r.service.act(&r.base, PROJECT, &t, &typed);
+    assert_eq!(of("a day"), Origin::Tool);
+
+    let list = r.base.join("project-origins/written");
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    let said = r.service.act(&r.base, PROJECT, &t, &typed);
+    assert_eq!(said.unwrap_err().public.as_deref(), Some(server_projects::origins::NOT_KEPT));
+    r.service.cancel(&r.base, PROJECT, &t).unwrap();
+    r.until(&t, "cancelled");
+    let jobs = || std::fs::read_dir(r.base.join("jobs")).unwrap().count();
+    let before = jobs();
+    let ask = obj(r#"{"domains":["shop.example.test"]}"#);
+    assert!(r.service.start(&r.base, PROJECT, &ask).is_err());
+    assert_eq!(jobs(), before, "no task was made");
+}

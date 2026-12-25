@@ -300,7 +300,7 @@ fn refused(e: &Fail) -> Response<Body> {
     answer(status, &JValue::obj(body))
 }
 
-fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
+pub(crate) fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
     reply::json_text(
         status,
         wtf16::stringify(body).unwrap_or_else(|| "null".into()),
@@ -317,7 +317,7 @@ fn failed() -> Response<Body> {
 }
 
 /// core `readJson`: at most 1 MiB, an empty body is `{}`.
-async fn read_json(body: Body) -> Result<JValue, Box<Response<Body>>> {
+pub(crate) async fn read_json(body: Body) -> Result<JValue, Box<Response<Body>>> {
     let read = crate::account_routes::read_body(body, BODY_LIMIT)
         .await
         .map_err(|()| Box::new(reply::error(StatusCode::BAD_REQUEST, "invalid JSON", true)))?;
@@ -336,7 +336,7 @@ async fn read_json(body: Body) -> Result<JValue, Box<Response<Body>>> {
 }
 
 /// `String(x || '')`.
-fn text_of(v: &JValue) -> String {
+pub(crate) fn text_of(v: &JValue) -> String {
     if v.truthy() {
         to_js_string(v).unwrap_or_default()
     } else {
@@ -990,8 +990,12 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
 /// its answer on `/internal/code/engine`, or `None`. A project core
 /// does not know (or a bridge that is not mounted, which answers the same 404) is no answer: the
 /// front has just found it.
-async fn core_facts(app: &App, user: &str, project: &str) -> Option<JValue> {
-    let body = json!({ "user": user, "projectId": project });
+async fn core_facts(app: &App, user: &str, project: Option<&str>) -> Option<JValue> {
+    // A task outside any chat project: core has none to look up, and its other facts are the same.
+    let body = match project {
+        Some(project) => json!({ "user": user, "projectId": project }),
+        None => json!({ "user": user, "folder": true }),
+    };
     let (status, bytes) = app
         .config
         .research
@@ -1009,7 +1013,7 @@ async fn core_facts(app: &App, user: &str, project: &str) -> Option<JValue> {
 async fn resolve(
     app: Arc<App>,
     user: String,
-    project: String,
+    project: Option<String>,
     record: JValue,
     native: Arc<std::sync::atomic::AtomicBool>,
     named: Option<String>,
@@ -1020,7 +1024,7 @@ async fn resolve(
     // this runs on a start's blocking worker, which must not wait unbounded.
     let facts = tokio::time::timeout(
         ENGINE_DEADLINE,
-        crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, &project)),
+        crate::code_facts::native(&app, &user, &record, || core_facts(&app, &user, project.as_deref())),
     )
     .await
     .map_err(|_| down())?
@@ -1176,12 +1180,38 @@ async fn resolve(
     })
 }
 
-fn fail(status: u16, message: &str) -> Fail {
+pub(crate) fn fail(status: u16, message: &str) -> Fail {
     Fail {
         status: Some(status),
         message: message.to_string(),
         public_message: Some(message.to_string()),
         result: JValue::Undefined,
+    }
+}
+
+/// What a task is started for.
+pub(crate) struct Place {
+    /// The project, folder or repository (code_folder_routes.rs) the task belongs to.
+    pub project: String,
+    /// The project's record; of a folder or a repository only its id.
+    pub record: JValue,
+    /// It belongs to no chat project (code_folder_routes.rs).
+    pub outside: bool,
+    /// The person's own folder.
+    pub folder: Option<code_harness::service::Repo>,
+    /// The task in that folder asks for a way to other machines.
+    pub sites: bool,
+}
+
+impl Place {
+    fn project(id: String, record: JValue) -> Place {
+        Place {
+            project: id,
+            record,
+            outside: false,
+            folder: None,
+            sites: false,
+        }
     }
 }
 
@@ -1192,16 +1222,81 @@ fn started_by_person(authn: &server_auth::Identity) -> bool {
     matches!(authn.credential, server_auth::Credential::Session { .. })
 }
 
-/// code-service.cjs `start` for one project the caller owns: the service's answer, or `None` when
-/// the blocking task did not finish (a panic).
+/// What a turn at this place needs, asked again at every start and every waking: in a person's own folder also whether
+/// its files may go where the turn would take them.
+async fn resolve_at(
+    app: &Arc<App>,
+    user: &str,
+    place: &Place,
+    native: Arc<std::sync::atomic::AtomicBool>,
+    named: Option<String>,
+    person: bool,
+) -> Result<Resolved, Fail> {
+    let project = (!place.outside).then(|| place.project.clone());
+    let resolved = resolve(
+        Arc::clone(app),
+        user.to_owned(),
+        project,
+        place.record.clone(),
+        native,
+        named,
+        person,
+    )
+    .await?;
+    if let Some(folder) = &place.folder {
+        crate::code_folder_routes::checked(app, user, &folder.id, place.sites, &resolved).await?;
+    }
+    Ok(resolved)
+}
+
+/// The answer to a task's question: the service's, or `None` when the blocking task did not finish. A task whose question
+/// waited without a program goes on with what a start learns, as the person who answers.
 #[allow(clippy::too_many_arguments)]
-async fn start(
+pub(crate) async fn decide(
     app: &Arc<App>,
     service: Arc<Service>,
     dir: String,
     user: String,
-    project_id: String,
-    record: JValue,
+    place: Place,
+    task: String,
+    (decision, approval): (String, String),
+    person: bool,
+) -> Option<Result<JValue, Fail>> {
+    let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
+    let caller = crate::egress::current_context().map(|c| c.detached_clone());
+    let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
+    tokio::task::spawn_blocking(move || {
+        let resolve = |named: Option<&str>| {
+            let named = named.map(str::to_string);
+            let resolved = resolve_at(&app, &user, &place, Arc::default(), named, person);
+            rt.block_on(resolved).map(|resolved| Resolved {
+                grants: grants.clone(),
+                ..resolved
+            })
+        };
+        service.decide_with(
+            &dir,
+            Some(&user),
+            &place.project,
+            &task,
+            &decision,
+            &approval,
+            &resolve,
+        )
+    })
+    .await
+    .ok()
+}
+
+/// code-service.cjs `start` for one project the caller owns: the service's answer, or `None` when
+/// the blocking task did not finish (a panic).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start(
+    app: &Arc<App>,
+    service: Arc<Service>,
+    dir: String,
+    user: String,
+    place: Place,
     body: JValue,
     person: bool,
 ) -> Option<(Result<JValue, Fail>, bool)> {
@@ -1228,20 +1323,13 @@ async fn start(
     tokio::task::spawn_blocking(move || {
         let _held = permit;
         let project = Project {
-            id: &project_id,
-            record: &record,
+            id: &place.project,
+            record: &place.record,
+            folder: place.folder.as_ref(),
         };
         let resolve = || {
-            rt.block_on(resolve(
-                Arc::clone(&app),
-                user.clone(),
-                project_id.clone(),
-                record.clone(),
-                Arc::clone(&flag),
-                named.clone(),
-                person,
-            ))
-            .map(|resolved| Resolved {
+            let resolved = resolve_at(&app, &user, &place, Arc::clone(&flag), named.clone(), person);
+            rt.block_on(resolved).map(|resolved| Resolved {
                 grants: grants.clone(),
                 ..resolved
             })
@@ -1326,7 +1414,7 @@ pub async fn serve(
                 Ok(b) => b,
                 Err(r) => return *r,
             };
-            match start(app, service, dir, user, project_id, record, body, person).await {
+            match start(app, service, dir, user, Place::project(project_id, record), body, person).await {
                 Some((Ok(v), native)) => {
                     crate::code_facts::mark(answer(StatusCode::ACCEPTED, &v), native)
                 }
@@ -1346,42 +1434,12 @@ pub async fn serve(
                 text_of(body.get("decision")),
                 text_of(body.get("approvalId")),
             );
-            // A task whose question waited without a program goes on with what a start learns, as the
-            // person who answers.
-            let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
-            let caller = crate::egress::current_context().map(|c| c.detached_clone());
-            let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
-            let work = tokio::task::spawn_blocking(move || {
-                let resolve = |named: Option<&str>| {
-                    rt.block_on(resolve(
-                        Arc::clone(&app),
-                        user.clone(),
-                        project_id.clone(),
-                        record.clone(),
-                        Arc::default(),
-                        named.map(str::to_string),
-                        person,
-                    ))
-                    .map(|resolved| Resolved {
-                        grants: grants.clone(),
-                        ..resolved
-                    })
-                };
-                service.decide_with(
-                    &dir,
-                    Some(&user),
-                    &project_id,
-                    &task,
-                    &decision,
-                    &approval,
-                    &resolve,
-                )
-            })
-            .await;
-            match work {
-                Ok(Ok(v)) => answer(StatusCode::OK, &v),
-                Ok(Err(e)) => refused(&e),
-                Err(_) => Rejection::Unavailable.into_response(),
+            let place = Place::project(project_id, record);
+            let said = (decision, approval);
+            match decide(app, service, dir, user, place, task, said, person).await {
+                Some(Ok(v)) => answer(StatusCode::OK, &v),
+                Some(Err(e)) => refused(&e),
+                None => Rejection::Unavailable.into_response(),
             }
         }
         Action::Cancel(_, task) => {
@@ -1530,18 +1588,7 @@ pub async fn cowork(
     };
     let start_body = cowork_body(&body);
     Some(
-        match start(
-            app,
-            service(app),
-            dir,
-            user,
-            project_id,
-            record,
-            start_body,
-            person,
-        )
-        .await
-        {
+        match start(app, service(app), dir, user, Place::project(project_id, record), start_body, person).await {
             Some((Ok(task), native)) => crate::code_facts::mark(
                 answer(
                     StatusCode::ACCEPTED,

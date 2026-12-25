@@ -190,7 +190,7 @@ fn core_handler(state: Arc<Mutex<CoreState>>) -> Handler {
             "/internal/tasks/facts" if st.node_owns => ok(json!({"enabled": true, "facts": {}})),
             "/internal/tasks/facts" => ok(json!({"enabled": true, "owner": "front"})),
             "/internal/code/engine" => {
-                if body["projectId"] != PROJECT {
+                if body["projectId"] != PROJECT && body["folder"] != true {
                     return (
                         404,
                         "application/json",
@@ -333,6 +333,10 @@ enum Agent {
 #[derive(Default)]
 struct Sandbox {
     prompts: usize,
+    /// Starts that asked for a clean sandbox (all of them were told it is).
+    cleans: usize,
+    /// All the front sent after the start line.
+    heard: String,
     /// The engine the agent was given (base URL, key), [`Agent::Relay`] only.
     engine: Option<(String, String)>,
     /// What the relay answered the agent: `GET models`, then `POST chat/completions`.
@@ -392,7 +396,14 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                 let mut pending_prompt: Option<Value> = None;
                 while let Ok(Some(line)) = lines.next_line().await {
                     let m: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    if m["noevia"] != "start" {
+                        state.lock().unwrap().heard.push_str(&line);
+                    }
                     let out = match m["method"].as_str() {
+                        None if m["clean"] == true => {
+                            state.lock().unwrap().cleans += 1;
+                            "{\"noevia\":\"clean\"}\n".to_owned()
+                        }
                         Some("initialize") => rpc(
                             &m["id"],
                             json!({"protocolVersion": 1, "agentInfo": {"name": "qa-agent", "version": "0.1"}}),
@@ -794,6 +805,7 @@ async fn rig(o: Opts) -> Rig {
         ("CODE_REPOS", format!("qa-repo|{}", repo.display())),
         ("CODE_HARNESS_ENDPOINT", sandbox_addr.to_string()),
         ("CODE_HARNESS_VERSION", "0.0.0-qa".into()),
+        ("NOEVIA_RUST_PROJECT_WRITE", "1".into()),
         ("CODE_VERIFY_ENDPOINT", verify_addr.to_string()),
         // The default provider the front's engine facts name for the role engine (core's
         // `codeRoleEndpoint`): the synthetic model endpoint.
@@ -2998,6 +3010,7 @@ async fn code_relay_revokes_ncr_token_on_timeout() {
             let project = Project {
                 id: PROJECT,
                 record: &record,
+                folder: None,
             };
             let body =
                 js_json::wtf16::parse(r#"{"repository":"qa-repo","prompt":"QA timeout"}"#).unwrap();
@@ -3842,3 +3855,6 @@ async fn local_relay_planner_with_review_uses_per_turn_leases_and_keeps_key_off_
     })
     .await;
 }
+
+#[path = "code_native/folders.rs"]
+mod folders;

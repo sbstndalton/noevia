@@ -706,6 +706,7 @@ pub fn router_with_app(
     #[cfg(feature = "rust-storage-reads")]
     {
         router = crate::text_write_op::route(router, store.clone(), app.clone());
+        router = crate::origins_op::route(router, store.clone());
     }
     let reranker_store = store.clone();
     let reranker_app = app.clone();

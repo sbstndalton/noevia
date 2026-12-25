@@ -783,3 +783,98 @@ fn connecting_is_bounded_by_the_handshake_and_a_cancel() {
         "{e:?}"
     );
 }
+
+/// Connects asking for a clean start, to a stand-in that answers the start line with `says`.
+fn clean_start(says: &'static str) -> (Result<(), Error>, String, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stand_in = std::thread::spawn(move || {
+        let (mut w, _) = listener.accept().unwrap();
+        w.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
+        let mut r = BufReader::new(w.try_clone().unwrap());
+        let mut first = String::new();
+        r.read_line(&mut first).unwrap();
+        // Nothing may come before the answer: a sandbox that is still cleaning has no agent.
+        let mut early = String::new();
+        r.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let _ = r.read_line(&mut early);
+        assert_eq!(early, "", "the client spoke before the sandbox had answered");
+        r.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(700)))
+            .unwrap();
+        w.write_all(says.as_bytes()).unwrap();
+        let mut after = String::new();
+        for answer in [
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"qa"}}"#,
+        ] {
+            if r.read_line(&mut after).unwrap_or(0) == 0 {
+                break;
+            }
+            writeln!(w, "{answer}").unwrap();
+        }
+        (first, after)
+    });
+    let mut options = Options::new(Transport::Socket(format!("127.0.0.1:{port}")), "/w");
+    options.clean = true;
+    options.handshake = Duration::from_millis(500);
+    let got = connect(options, Arc::new(Quiet), Cancel::new()).map(|_| ());
+    let (first, after) = stand_in.join().unwrap();
+    (got, first, after)
+}
+
+#[test]
+fn a_clean_start_speaks_to_the_agent_only_after_the_sandbox_confirmed_it() {
+    let (got, first, after) = clean_start("{\"noevia\":\"clean\"}\n");
+    assert!(got.is_ok());
+    let first = js_json::wtf16::parse(first.trim()).unwrap();
+    assert_eq!(first.get("clean"), &JValue::Bool(true));
+    assert!(after.contains("\"initialize\"") && after.contains("\"session/new\""));
+
+    // Silence is what an older sandbox gives; the others are a refusal and an agent that talks.
+    for says in [
+        "",
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"busy\"}}\n",
+        "{\"noevia\":\"clear\"}\n",
+        "{\"noevia\":\"clean\"",
+    ] {
+        let (got, _, after) = clean_start(says);
+        let e = got.expect_err("not confirmed");
+        assert_eq!(e.message, "The coding sandbox did not confirm a clean start.");
+        assert_eq!(after, "", "nothing is sent to an agent after {says:?}");
+    }
+}
+
+#[test]
+fn an_agent_started_without_a_sandbox_cannot_have_a_clean_start() {
+    let mut options = Options::new(
+        Transport::Spawn {
+            command: "/bin/true".into(),
+            args: Vec::new(),
+        },
+        "/",
+    );
+    options.clean = true;
+    let e = connect(options, Arc::new(Quiet), Cancel::new())
+        .map(|_| ())
+        .expect_err("refused");
+    assert_eq!(e.message, "The coding sandbox did not confirm a clean start.");
+}
+
+#[test]
+fn an_ordinary_start_line_does_not_mention_a_clean_start() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let line = std::thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        line
+    });
+    let mut options = Options::new(Transport::Socket(format!("127.0.0.1:{port}")), "/w");
+    options.handshake = Duration::from_millis(500);
+    assert!(connect(options, Arc::new(Quiet), Cancel::new()).is_err());
+    assert!(!line.join().unwrap().contains("clean"));
+}

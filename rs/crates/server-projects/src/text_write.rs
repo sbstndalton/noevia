@@ -490,6 +490,15 @@ fn locked(env: &Env<'_>, id: &str, name: &str, text: &str, edit: &Edit) -> Resul
         condition,
         ..Default::default()
     };
+    // Before a byte goes anywhere, so that no file a tool wrote is ever taken for one of the person's (crate::origins).
+    let will_be = if is_edit && !adopt {
+        expect_name.clone()
+    } else {
+        uploads::destination_for(&project_folder, name, remote.is_some(), None, "")
+    };
+    if crate::origins::tool(&dir, id, &will_be, Some(text)).is_err() {
+        return Err(crate::origins::NOT_KEPT.to_owned());
+    }
     let ingested = match uploads::ingest(&ingest_env, name, &bytes, &opts) {
         Ok(i) => i,
         Err(Fail::Storage(e)) if e.code.as_deref() == Some("changed") => {
@@ -538,6 +547,12 @@ fn locked(env: &Env<'_>, id: &str, name: &str, text: &str, edit: &Edit) -> Resul
     }
     if file.get("document").truthy() {
         document_ingest::mark_indexing(&mut file);
+    }
+    if file_name != will_be
+        && crate::origins::tool(&dir, id, &file_name, None).is_err()
+    {
+        discard();
+        return Err("the project could not be saved; the project list was not changed".to_owned());
     }
     // The job is written before the record that says "queued" (as an upload does).
     let earlier = if ingested.queued {
@@ -1389,5 +1404,113 @@ mod tests {
             before
         );
         assert!(outbox::jobs(&dir).unwrap().is_empty());
+    }
+
+    /// Each way a tool's text could pass for somebody else's: an edit, a full rewrite, a new file, and a write that fails.
+    #[test]
+    fn what_a_tool_writes_into_a_project_is_a_tools_whatever_was_there() {
+        use crate::origins::{person, Known, Origin};
+        let (root, dir) = rig(
+            r#"{"projects":[{"id":"qa-p","name":"QA","modes":["chat"],"chats":[],"files":[
+                {"name":"his.md","content":"his"},{"name":"old.md","content":"old"},{"name":"kept.md","content":"kept"}]}]}"#,
+        );
+        let env = Env {
+            ctx: Ctx {
+                data_dir: root.path(),
+                user_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                switch: server_store::RustProjects::owned(),
+                now_ms: 1,
+            },
+            storage: &Storage::None,
+            engine: &NoEngine,
+            limits: &Limits::from_env(),
+            project_root: "noevia projects",
+            lock_wait: Duration::from_secs(5),
+        };
+        for (name, text) in [("his.md", "his"), ("kept.md", "kept")] {
+            let f = JValue::obj([("name", JValue::from(name))]);
+            person(&dir, "qa-p", &f, Some(text)).unwrap();
+        }
+        let origins = || -> Vec<(String, Origin)> {
+            let known = Known::read(&dir, "qa-p");
+            let all =
+                wtf16::parse(&std::fs::read_to_string(dir.join("projects.json")).unwrap()).unwrap();
+            let mut of: Vec<_> = arr(arr(all.get("projects"))[0].get("files"))
+                .iter()
+                .map(|f| {
+                    let text = workspace_view::source_text(&dir, "qa-p", f).unwrap();
+                    let name = f.get("name").as_str().unwrap().to_owned();
+                    (name, known.of(f, &text))
+                })
+                .collect();
+            of.sort_by(|a, b| a.0.cmp(&b.0));
+            of
+        };
+        let is = |all: &[(&str, Origin)]| -> Vec<(String, Origin)> {
+            all.iter().map(|(n, o)| ((*n).to_owned(), *o)).collect()
+        };
+        let before = [
+            ("his.md", Origin::Person),
+            ("kept.md", Origin::Person),
+            ("old.md", Origin::Unknown),
+        ];
+        assert_eq!(origins(), is(&before));
+        let edit = |name: &str| Edit {
+            expect_name: JValue::from(name),
+            ..Edit::default()
+        };
+        write_text(&env, "qa-p", "his.md", "his, and more", &edit("his.md")).unwrap();
+        write_text(&env, "qa-p", "old.md", "all new", &edit("old.md")).unwrap();
+        write_text(&env, "qa-p", "new.md", "a day", &Edit::default()).unwrap();
+        // Refused: nothing was written, and his file is still his.
+        assert!(write_text(&env, "qa-p", "kept.md", "x", &edit("gone.md")).is_err());
+        let after = [
+            ("his.md", Origin::Tool),
+            ("kept.md", Origin::Person),
+            ("new.md", Origin::Tool),
+            ("old.md", Origin::Tool),
+        ];
+        assert_eq!(origins(), is(&after));
+        // Can't be noted: isn't written.
+        let list = dir.join("project-origins/written");
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        let was = std::fs::read(dir.join("projects.json")).unwrap();
+        assert_eq!(
+            write_text(&env, "qa-p", "more.md", "x", &Edit::default()),
+            Err(crate::origins::NOT_KEPT.to_owned())
+        );
+        assert_eq!(std::fs::read(dir.join("projects.json")).unwrap(), was);
+    }
+
+    #[test]
+    fn a_research_report_is_not_his_upload() {
+        use crate::origins::{Known, Origin};
+        let (root, dir) = rig(
+            r#"{"projects":[{"id":"qa-p","name":"QA","modes":["chat"],"chats":[],"files":[]}]}"#,
+        );
+        let user = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let env = crate::research_report::Env {
+            ctx: Ctx {
+                data_dir: root.path(),
+                user_id: user,
+                switch: server_store::RustProjects::owned(),
+                now_ms: 1,
+            },
+            storage: &Storage::None,
+            engine: &NoEngine,
+            limits: &Limits::from_env(),
+            catalogue: None,
+            project_root: "noevia projects",
+            lock_wait: Duration::from_secs(5),
+        };
+        let target = crate::research_report::target_key(user, "qa-p", "Report.md", "", None);
+        let wrote = crate::research_report::write(&env, "qa-p", "Report.md", "a day", &target);
+        assert!(wrote.is_ok());
+        let all =
+            wtf16::parse(&std::fs::read_to_string(dir.join("projects.json")).unwrap()).unwrap();
+        let file = &arr(arr(all.get("projects"))[0].get("files"))[0];
+        assert_eq!(file.get("name").as_str(), Some("Report.md"));
+        assert_eq!(Known::read(&dir, "qa-p").of(file, "a day"), Origin::Tool);
     }
 }

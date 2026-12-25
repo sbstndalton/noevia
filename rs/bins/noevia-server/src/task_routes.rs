@@ -260,7 +260,7 @@ pub(crate) fn unreachable() -> Response<Body> {
     reply::error(StatusCode::SERVICE_UNAVAILABLE, NODE_UNREACHABLE, true)
 }
 
-fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
+pub(crate) fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
     let id = job.id.as_str().unwrap_or("");
     match facts.get("approvals").get(id) {
         // A question that waits in the journal, with no program behind it.
@@ -278,7 +278,7 @@ fn view_of(surface: Surface, job: &journals::Job, card: &JValue) -> JValue {
 
 /// `holds` on an unfinished Code task: whether it keeps the project's next one from starting. One whose
 /// question waits without a program does not.
-fn with_holds(mut view: JValue, job: &journals::Job) -> JValue {
+pub(crate) fn with_holds(mut view: JValue, job: &journals::Job) -> JValue {
     if let JValue::Obj(items) = &mut view {
         if !journals::terminal(&job.status) {
             let holds = JValue::Bool(job.waits().is_none());
@@ -342,9 +342,10 @@ pub async fn serve(
     if let Target::Changes(raw, task) = target {
         return changes(app, data_dir, user, raw, task).await;
     }
+    let own_folders = app.config.code_folders;
     let work = tokio::task::spawn_blocking(move || match target {
-        Target::Active => list(&data_dir, &user, &facts, true),
-        Target::All => list(&data_dir, &user, &facts, false),
+        Target::Active => list(&data_dir, &user, &facts, true, own_folders),
+        Target::All => list(&data_dir, &user, &facts, false, own_folders),
         // Answered above.
         Target::Changes(..) => failed(Surface::Code),
         Target::State(surface, raw) => {
@@ -489,6 +490,7 @@ fn list(
     user: &str,
     facts: &JValue,
     unfinished: bool,
+    own_folders: bool,
 ) -> Response<Body> {
     const FAILED: &str = "Could not load active tasks";
     let Ok(dir) = server_projects::store::user_dir(data_dir, user) else {
@@ -505,22 +507,36 @@ fn list(
     let Ok(jobs) = journals::list(data_dir, user, Surface::Code, None, unfinished) else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, FAILED, true);
     };
+    // A task in an own folder belongs to no project; its row names the folder instead (code_folder_routes.rs).
+    let folders = if own_folders {
+        crate::code_folder_routes::names(&dir)
+    } else {
+        Vec::new()
+    };
     let mut matching: Vec<_> = jobs
         .iter()
         .filter_map(|job| {
             let own = job.project_id.as_str()?;
-            let (_, name) = names.iter().find(|(id, _)| *id == own)?;
-            Some((job, *name))
+            if let Some((_, name)) = names.iter().find(|(id, _)| *id == own) {
+                return Some((job, *name, None));
+            }
+            let folder = own_folders.then(|| crate::code_folder_routes::folder_of(&folders, own))??;
+            Some((job, &JValue::Null, Some(folder)))
         })
         .collect();
     // Stable: newest first stays the order within both halves.
-    matching.sort_by_key(|(job, _)| journals::terminal(&job.status));
+    matching.sort_by_key(|(job, ..)| journals::terminal(&job.status));
     let limit = if unfinished { ACTIVE_LIMIT } else { LIST_LIMIT };
     let tasks = matching
         .iter()
         .take(limit)
-        .map(|(job, name)| {
-            let row = journals::active_row(job, name, &card_of(facts, job));
+        .map(|(job, name, folder)| {
+            let mut row = journals::active_row(job, name, &card_of(facts, job));
+            if let Some(folder) = folder {
+                server_projects::store::set(&mut row, "projectId", JValue::Null);
+                server_projects::store::set(&mut row, "folder", folder.clone());
+                server_projects::store::set(&mut row, "createdAt", job.created_at.clone());
+            }
             with_holds(row, job)
         })
         .collect();

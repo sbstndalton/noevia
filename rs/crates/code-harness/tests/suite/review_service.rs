@@ -206,6 +206,7 @@ fn start(on: Box<dyn Fn() -> bool + Send + Sync>) -> Run {
     let project = Project {
         id: "qa-project",
         record: &record,
+        folder: None,
     };
     let resolve = || {
         Ok(Resolved {

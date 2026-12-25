@@ -53,6 +53,27 @@ function service(extra = {}) {
   return { svc, workspace, fake };
 }
 
+test('a task is noted before it starts and before it types, and does neither without a yes', { skip: skipWasm }, async () => {
+  ran++;
+  const noted = [];
+  let refuse = false;
+  const { svc, workspace, fake } = service({ noteWrite: async (what) => { noted.push([what.arguments, what.write, fake.effects.length]); if (refuse) throw new Error('front down'); } });
+  await assert.rejects(() => svc.start(workspace, project, { domains: [] }), /at least one domain/);
+  assert.deepEqual(noted, []);
+  const { taskId } = await svc.start(workspace, project, { domains: ['shop.example.test'] });
+  const go = { type: 'navigate', url: ORIGIN };
+  await svc.act(workspace, project, taskId, go);
+  assert.deepEqual(noted, [[null, true, 0], [go, true, 0]]);
+  refuse = true;
+  const before = fake.effects.length;
+  await assert.rejects(() => svc.act(workspace, project, taskId, go), /could not note who wrote/);
+  assert.equal(fake.effects.length, before);
+  await svc.cancel(workspace, project, taskId);
+  const other = { id: 'p2' };
+  await assert.rejects(() => svc.start(workspace, other, { domains: ['shop.example.test'] }), /could not note who wrote/);
+  assert.equal(svc.active?.(workspace, other)?.length ?? 0, 0);
+});
+
 test('a task needs at least one domain, and only reachable ones', { skip: skipWasm }, async () => {
   ran++;
   const { svc, workspace } = service();
@@ -283,7 +304,7 @@ test('#2261 a workspace object dropped and read again does not make the same pro
   await svc.cancel(again, project, started.taskId);
 });
 
-test.after(() => { if (!skipWasm) assert.equal(ran, 18, 'a wasm-guarded test body did not run'); });
+test.after(() => { if (!skipWasm) assert.equal(ran, 19, 'a wasm-guarded test body did not run'); });
 
 test('Browser awaits grant and scoped cleanup, retaining the final native report before Forget and completion', async () => {
   const workspace = { dir: temp('noevia-browser-controlled-') }, fake = fakeBrowser(); let giveGrant, takeGrant, revokeEntered, ackEntered;

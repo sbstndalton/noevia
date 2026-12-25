@@ -546,6 +546,7 @@ const projectStore = require('./projects.cjs').createProjectStore({
   fs, path, rag, storageClient, documentSources, authService, currentWorkspace,
   PROJECTS, FREE_CHATS, PROJECT_ROOT_FOLDER, createProjectFolder, onProjectsChanged: (userId) => projectsChangedElsewhere(userId),
   nativeTextWrite: process.env.NOEVIA_RUST_PROJECT_WRITE === '1' ? (user, projectId, name, text, options) => PROJECT_STORE.textWrite(user, projectId, name, text, options) : null,
+  noteWrite: (what) => PROJECT_STORE.originsNote(what),
 });
 const {
   saveProjects, getProject, sanitizeChats, loadChats, saveChats, saveFreeChats,
@@ -658,6 +659,7 @@ const browserService = require('./browser-service.cjs').createBrowserService({
   },
   egress: codeEgress,
   log: (entry) => console.log('[browser]', JSON.stringify(entry)),
+  noteWrite: (what) => PROJECT_STORE.originsNote(what),
 });
 const browserRoutes = require('./routes/browser.cjs').createBrowserRoutes({
   features, getProject, workspace: () => currentWorkspace(), json, readJson, service: browserService,
@@ -780,6 +782,7 @@ const mcpWiring = createMcpWiring({
   // Council p21: NOEVIA_RUST_INAPP_SEARCH=1 (off by default) lets the front answer the in-app project_search;
   // it needs this process's wanted versions with the call. Unset, no call changes.
   searchVersions: process.env.NOEVIA_RUST_INAPP_SEARCH === '1' ? (projectId, userId) => rag.wantedVersions(projectId, userId) : null,
+  noteWrite: (what) => PROJECT_STORE.originsNote(what),
 });
 const { state: mcpState, oauthServerIds, accountReady, discoverMcpTools, warmMcpTools, executeMcpToolCall, operatorServerFor, executeOperatorToolCall } = mcpWiring;
 

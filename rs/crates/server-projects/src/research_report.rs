@@ -75,7 +75,7 @@ pub fn storage_account(
     ])
 }
 
-fn target_key(
+pub(crate) fn target_key(
     user: &str,
     project: &str,
     name: &str,
@@ -333,7 +333,12 @@ pub fn write(
         progress: &|_| {},
         lock_wait: env.lock_wait,
     };
-    let reply = upload::organized_locked(&upload_env, &dir, id, &body, name, bytes, "", None);
+    let will_be = uploads::destination_for(folder, name, remote.is_some(), None, "");
+    if crate::origins::tool(&dir, id, &will_be, Some(text)).is_err() {
+        return Err(refused(503, crate::origins::NOT_KEPT));
+    }
+    let reply =
+        upload::organized_locked(&upload_env, &dir, id, &body, name, bytes, "", None, false);
     upload::prune(&dir, ctx, id);
     if reply.status < 400 {
         return Ok(());

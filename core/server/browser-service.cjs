@@ -54,7 +54,7 @@ function view(job, pending = null) {
  *   `frontOwned` (rust-browser-executor.cjs, NOEVIA_RUST_BROWSER=1): the Rust front runs Browser tasks. This process
  *   then never recovers a tenant's browser journals and starts, runs, answers, finishes and cancels none.
  */
-function createBrowserService({ launch, egress = null, log = () => {}, now = Date.now,
+function createBrowserService({ launch, egress = null, noteWrite = null, log = () => {}, now = Date.now,
   timeoutMs = APPROVAL_TIMEOUT_MS, idleTimeoutMs = IDLE_TIMEOUT_MS, direct = false, frontOwned = false }) {
   if (typeof launch !== 'function') throw Error('A browser service needs a browser to launch.');
   // Keyed on the directory, not the workspace object (#2261): see code-service.cjs; a new object over the same
@@ -125,6 +125,13 @@ function createBrowserService({ launch, egress = null, log = () => {}, now = Dat
     return job;
   }
 
+  /** What a task types counts as a write nobody can place; without the front's yes nothing is done. */
+  async function noted(workspace, action) {
+    if (!noteWrite) return;
+    try { await noteWrite({ user: workspace.userId, server: 'browser', auth: 'none', name: 'browser', arguments: action, write: true }); }
+    catch { throw fail(503, 'noevia could not note who wrote this file, so nothing was written. Try again shortly.'); }
+  }
+
   return {
     grantable: Object.freeze(['open_browser']),
     network: () => !!egress && (typeof egress.available !== 'function' || egress.available()),
@@ -165,6 +172,8 @@ function createBrowserService({ launch, egress = null, log = () => {}, now = Dat
       // "already running" until a restart happens to call recover() on it.
       if (!egress && !direct) throw fail(503, 'Browser tasks need the egress proxy (D15) configured on this server.');
       const id = jobs.create({ kind: 'browser', projectId: project.id, capabilities: ['open_browser'] });
+      // The page may be the person's own storage (the front's origins_op.rs): not noted, not started.
+      try { await noted(workspace, null); } catch (e) { jobs.cancel(id); throw e; }
       const downloadsDir = path.join(workspace.dir, 'browser-downloads', id);
       let grant = null;
       try { grant = egress && domains.length ? await egress.grant({ taskId: id, domains }) : null; }
@@ -363,6 +372,7 @@ function createBrowserService({ launch, egress = null, log = () => {}, now = Dat
       const job = owned(workspace, project, taskId);
       if (job.status !== 'running' && job.status !== 'waiting_approval') throw fail(409, 'This task is not running.');
       if (!action || typeof action.type !== 'string' || !action.type) throw fail(400, 'Name an action to run.');
+      await noted(workspace, action);
       const s = sessions.get(taskId);
       if (!s) throw fail(409, 'This task is not open for actions.');
       return new Promise((resolve, reject) => s.enqueue({ action, resolve, reject }));

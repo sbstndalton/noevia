@@ -21,6 +21,8 @@
 //        An external provider's key never leaves this process: `apiKey` is null when `external` is true.
 //     -> 404 when the project is not that user's, or one the app keeps for itself or that names the Diary: Code knows
 //        none of those, and nothing about them is read (task_routes.rs `no_code_for`).
+//   {user, folder: true} instead: a task outside any chat project (noevia-server code_folder_routes.rs). The same
+//   answer with an empty `context`; no project is looked up.
 //
 // Reached only by the front's own loopback calls (trusted-front.cjs); anything else gets the 404 of an unknown path.
 const { trustedFront } = require('./trusted-front.cjs');
@@ -58,18 +60,19 @@ function createCodeEngineBridge({ secret, json, readJson, asUser, getProject, en
     let body;
     try { body = await readJson(req); } catch { json(res, 400, { error: 'invalid JSON' }); return true; }
     const { user, projectId } = body || {};
-    if (typeof user !== 'string' || !user || typeof projectId !== 'string' || !projectId) { json(res, 400, { error: 'A user and a project are required.' }); return true; }
-    if (internalProject({ id: projectId }) || isDiarySpace(projectId)) { json(res, 404, { error: 'project not found' }); return true; }
+    const outside = body?.folder === true && projectId === undefined;
+    if (typeof user !== 'string' || !user || (!outside && (typeof projectId !== 'string' || !projectId))) { json(res, 400, { error: 'A user and a project are required.' }); return true; }
+    if (!outside && (internalProject({ id: projectId }) || isDiarySpace(projectId))) { json(res, 404, { error: 'project not found' }); return true; }
     try {
       const answer = await asUser(user, async () => {
-        const project = getProject(projectId);
-        if (!project) return null;
+        const project = outside ? null : getProject(projectId);
+        if (!project && !outside) return null;
         const remote = machine() === true;
         const endpoint = remote ? null : engine();
         return {
           engine: endpoint ? { baseUrl: endpoint.baseUrl ?? null, apiKey: endpoint.apiKey ?? null, model: endpoint.model ?? null,
             contextTokens: endpoint.contextTokens ?? null } : null,
-          machine: remote, paused: !remote && (await paused()) === true, context: String(context(project) || ''),
+          machine: remote, paused: !remote && (await paused()) === true, context: outside ? '' : String(context(project) || ''),
           ...(role && roleWanted() === true ? { role: roleFacts(remote ? null : role()) } : {}),
         };
       });

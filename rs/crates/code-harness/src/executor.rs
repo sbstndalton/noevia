@@ -240,6 +240,8 @@ pub struct StartRequest {
     pub harness: String,
     pub model: Option<String>,
     pub sandbox_kind: String,
+    /// The task must have the sandbox to itself, with nothing of an earlier one in it.
+    pub alone: bool,
     pub prompt_preparation: String,
     pub context: String,
     pub tenant_id: Option<String>,
@@ -1393,6 +1395,7 @@ impl Executor {
             options.harness = Some(req.harness.clone());
             options.proxy = proxy;
             options.model = chosen.clone();
+            options.clean = req.alone;
             options.base_path = self.deps.base_path.clone();
             options.base_lang = self.deps.base_lang.clone();
             let connected = code_acp::connect(

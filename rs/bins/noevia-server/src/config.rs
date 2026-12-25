@@ -116,6 +116,8 @@ pub struct Config {
     /// NOEVIA_RUST_CODE_RELAY_LOCAL=1 (noevia#2122): Code on this machine's engine goes through the relay
     /// too. Strict as [`Config::code_relay`]; without that one, such a start is refused. Off by default.
     pub code_relay_local: bool,
+    /// `NOEVIA_CODE_FOLDERS=1`: a person's own Code folders (code_folder_routes.rs).
+    pub code_folders: bool,
     /// NOEVIA_RUST_CHAT_FENCE=1 (chat executor slice 2, step D): the native prepare takes its turn token from this
     /// front's own fence owner instead of Node's `turn-fence` op. Needs NOEVIA_RUST_TURN_FENCE=1 (without it this
     /// is inert). Strict: unset, empty or `0` off; `1` on; else no start.
@@ -958,6 +960,10 @@ impl Config {
         )?;
         let code_relay =
             crate::code_relay::parse_switch(get(crate::code_relay::SWITCH).as_deref())?;
+        let code_folders = crate::node_presence::parse_strict(
+            crate::code_folder_routes::SWITCH,
+            get(crate::code_folder_routes::SWITCH).as_deref(),
+        )? && crate::code_folder_routes::only_the_front_writes(&get);
         let code_relay_local =
             crate::code_relay::parse_local_switch(get(crate::code_relay::LOCAL_SWITCH).as_deref())?;
         let chat_fence = crate::node_presence::parse_strict(
@@ -1519,6 +1525,7 @@ impl Config {
             turn_fence,
             code_relay,
             code_relay_local,
+            code_folders,
             chat_fence,
             approval_revoke,
             tool_exec,

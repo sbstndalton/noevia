@@ -599,6 +599,23 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     if cooling > 0.0 && !(inapp.is_some() && own_storage_tool(name) && b.storage_tools_enabled()) {
         return Answer::plain(tool_rate_limit::cooling_down_text(name, cooling));
     }
+    // Before the call can write anything: what a tool wrote is known when it comes back as a file (server_projects::origins).
+    let account = req
+        .workspace_user
+        .as_deref()
+        .filter(|u| !u.is_empty())
+        .unwrap_or(&req.user);
+    let note = Note {
+        server: server.id.clone(),
+        auth: server.auth.clone(),
+        name: req.name.clone(),
+        arguments: req.arguments.clone(),
+        write: req.write,
+    };
+    if !note.keep(b.data_dir(), account).await {
+        eprintln!("[tools] {name} not run: who writes could not be noted");
+        return Answer::plain(format!("ERROR: {}", server_projects::origins::NOT_KEPT));
+    }
     let native = match &inapp {
         Some((uid, pid, target)) => match b
             .inapp_write(
@@ -698,6 +715,103 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
                 js_json::js_slice(&f.message, 300)
             )),
         },
+    }
+}
+
+/// A tool call as the record of who wrote a file needs it (server_projects::origins). Core's own calls come here too,
+/// through [`crate::origins_op`].
+pub(crate) struct Note {
+    pub server: String,
+    pub auth: String,
+    pub name: String,
+    pub arguments: JValue,
+    pub write: bool,
+}
+
+/// Nextcloud's tools that write the one file their `path` names. Every other one may write a file nobody can name.
+const NAMES_ITS_FILE: [&str; 3] = [
+    "nc_webdav_write_file",
+    "nc_webdav_create_directory",
+    "nc_webdav_delete_resource",
+];
+
+impl Note {
+    /// Whether this tool only reads by noevia's own list, for the very server the list names. What a server says of its
+    /// own tools proves nothing.
+    fn only_reads(&self) -> bool {
+        static READS: std::sync::LazyLock<std::collections::HashSet<(String, String)>> =
+            std::sync::LazyLock::new(|| {
+                let boxes = crate::mcp_manifest::manifest_with(true, true);
+                let of = |key: &str| -> Vec<(String, String)> {
+                    boxes
+                        .iter()
+                        .flat_map(|b| {
+                            let server = b.get("server").as_str().unwrap_or("").to_owned();
+                            let names = match b.get(key) {
+                                JValue::Arr(names) => names.as_slice(),
+                                _ => &[],
+                            };
+                            names
+                                .iter()
+                                .filter_map(JValue::as_str)
+                                .map(move |n| (server.clone(), n.to_owned()))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect()
+                };
+                // In one box a read and in another not: not a read.
+                let writes: std::collections::HashSet<_> = boxes
+                    .iter()
+                    .flat_map(|b| {
+                        let server = b.get("server").as_str().unwrap_or("");
+                        let list = |key: &str| match b.get(key) {
+                            JValue::Arr(names) => names.as_slice(),
+                            _ => &[],
+                        };
+                        let reads = list("reads");
+                        list("tools")
+                            .iter()
+                            .filter(|t| !reads.contains(t))
+                            .filter_map(JValue::as_str)
+                            .map(|n| (server.to_owned(), n.to_owned()))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                of("reads")
+                    .into_iter()
+                    .filter(|r| !writes.contains(r))
+                    .collect()
+            });
+        !self.write && READS.contains(&(self.server.clone(), self.name.clone()))
+    }
+
+    /// Whether the arguments name the only file this call writes. noevia's own tools do, or note the file themselves
+    /// (server-projects text_write).
+    fn named(&self) -> bool {
+        self.auth == "internal"
+            || self.auth == "nextcloud"
+                && NAMES_ITS_FILE.contains(&self.name.as_str())
+                && self
+                    .arguments
+                    .get("path")
+                    .as_str()
+                    .is_some_and(|p| !p.trim_matches('/').is_empty())
+    }
+
+    /// Notes it for the account. `false`: the call must not be made. An account without a directory is refused as well:
+    /// what is written for it now would be nobody's later.
+    pub(crate) async fn keep(self, data_dir: Option<std::path::PathBuf>, account: &str) -> bool {
+        if self.only_reads() {
+            return true;
+        }
+        let dir = data_dir.and_then(|d| server_projects::store::user_dir(&d, account).ok());
+        // No account, no project a file could come back to.
+        let Some(dir) = dir else { return true };
+        crate::egress::spawn_blocking_in_context(move || {
+            server_projects::origins::call(&dir, &self.arguments, self.named()).is_ok()
+        })
+        .await
+        .unwrap_or(false)
     }
 }
 

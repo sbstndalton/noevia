@@ -411,6 +411,13 @@ pub(crate) fn prune_if_changed(dir: &Path, ctx: Ctx<'_>, id: &str) {
     }
 }
 
+/// The person's own file (crate::origins), as the list has it now. One that couldn't be kept has no origin, which says less
+/// and never more.
+fn uploaded(dir: &Path, id: &str, file: &JValue) {
+    let text = file.get("content").as_str();
+    let _ = crate::origins::person(dir, id, file, text);
+}
+
 /// `withSourceLock`'s end: the stored originals and images no source points at go (#1914).
 pub(crate) fn prune(dir: &Path, ctx: Ctx<'_>, project: &str) {
     let r = store::update(dir, ctx.switch, |projects| {
@@ -492,6 +499,7 @@ fn organized(env: &Env<'_>, dir: &Path, id: &str, body: &JValue, input_name_raw:
         &input_bytes,
         &folder_path,
         importing.then_some(import_rel.as_str()),
+        true,
     );
     prune(dir, ctx, id);
     drop(op);
@@ -508,6 +516,8 @@ pub(crate) fn organized_locked(
     input_bytes: &[u8],
     folder_path: &str,
     import_rel: Option<&str>,
+    // The person sent it; a tool's file was noted by the caller (crate::origins).
+    his: bool,
 ) -> Reply {
     let ctx = env.ctx;
     let (_, project) = match crate::originals::project(ctx, id) {
@@ -787,6 +797,9 @@ pub(crate) fn organized_locked(
             return r;
         }
         recorded = true;
+        if his {
+            uploaded(dir, id, &file);
+        }
         if !ingested.queued && extract_queue::pending(dir, id, &file_name).is_some() {
             let _ = extract_queue::clear(dir, id, &file_name);
         }
@@ -983,6 +996,7 @@ fn legacy_locked(
                 return chats::store_failure(&e);
             }
         }
+        uploaded(dir, id, &file);
         if !queued && extract_queue::pending(dir, id, raw_name).is_some() {
             let _ = extract_queue::clear(dir, id, raw_name);
         }
@@ -1208,6 +1222,7 @@ fn legacy_locked(
             discard_after(storage, replace, &name, &written);
             return r;
         }
+        uploaded(dir, id, &f);
         if !queued && extract_queue::pending(dir, id, &name).is_some() {
             let _ = extract_queue::clear(dir, id, &name);
         }
@@ -1514,6 +1529,42 @@ mod tests {
             1,
             "the record was replaced, not duplicated"
         );
+    }
+
+    /// Each of the ways an upload can take: grouped, plain, a document, with a storage and without.
+    #[test]
+    fn what_he_uploads_is_noted_as_his_and_only_as_long_as_it_is_that_file() {
+        use crate::origins::{Known, Origin};
+        let plain = |name: &str, bytes: &[u8]| {
+            format!(r#"{{"name":"{name}","dataBase64":"{}"}}"#, b64(bytes))
+        };
+        let pdf = b"%PDF-1.4 synthetic";
+        for (remote, name, body) in [
+            (true, "a.md", organized("a.md", b"his", "")),
+            (false, "a.md", organized("a.md", b"his", "")),
+            (true, "r.pdf", organized("r.pdf", pdf, "")),
+            (false, "a.md", plain("a.md", b"his")),
+            (false, "r.pdf", plain("r.pdf", pdf)),
+            (true, "r.pdf", plain("r.pdf", pdf)),
+        ] {
+            let rig = Rig::new(PROJECT);
+            let (status, said) = rig.post(remote, &body);
+            assert_eq!(status, 200, "{said:?}");
+            let files = rig.files();
+            let file = files
+                .iter()
+                .find(|f| f.get("name").as_str().is_some_and(|n| n.ends_with(name)))
+                .unwrap();
+            let known = Known::read(&rig.dir(), "proj-a");
+            let text = crate::sources::text(&rig.dir(), "proj-a", file).unwrap_or_default();
+            assert_eq!(known.of(file, &text), Origin::Person, "{remote} {body}");
+            // The same name with something else in it.
+            let mut other = file.clone();
+            for key in ["attachment", "document"] {
+                store::set(&mut other, key, JValue::Null);
+            }
+            assert_ne!(known.of(&other, "other"), Origin::Person);
+        }
     }
 
     #[test]

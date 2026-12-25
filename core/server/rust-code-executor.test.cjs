@@ -104,6 +104,22 @@ test('the engine bridge answers one start\'s facts, as that user, for that user\
   } finally { await broken.close(); }
 });
 
+test('a task outside any project gets the same facts, no project is looked up and no context goes along', async () => {
+  const { handle, seen } = engineBridge();
+  const { call, close } = await serve(handle);
+  try {
+    const own = await call({ user: 'qa-user', projectId: 'qa-project' });
+    const before = seen.length;
+    const r = await call({ user: 'qa-user', folder: true });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body, { ...own.body, context: '' });
+    assert.ok(!JSON.stringify(seen.slice(before)).includes('project'));
+    for (const bad of [{ user: 'qa-user' }, { user: 'qa-user', folder: 'yes' }, { user: 'qa-user', folder: true, projectId: 7 }, { folder: true }]) {
+      assert.equal((await call(bad)).status, 400, JSON.stringify(bad));
+    }
+  } finally { await close(); }
+});
+
 test('the engine bridge knows no project the app keeps for itself and none that names the Diary, and reads nothing of it', async () => {
   for (const projectId of ['cowork-diary-extras', 'cowork-chat-context-qa', 'specialist-qa', 'diary-qa', 'Diary']) {
     const looked = [];
