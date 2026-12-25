@@ -105,7 +105,7 @@ const METER = { historyCount: 2, model: 'Synth', limit: 32768, limitSource: 'x',
         check(words.test(text), `${label}: ${name}: ${text.replace(/\s+/g, ' ')}`);
         const low = await box.locator('button').evaluateAll((all) => all.filter((b) => b.getBoundingClientRect().height < (matchMedia('(pointer: coarse)').matches ? 44 : 24)).length).catch(() => 9);
         check(low === 0, `${label}: ${name}: buttons are high enough`);
-        if (name === 'some') { await box.locator('button').first().click({ timeout: 3000 }).catch(() => undefined); await p.waitForTimeout(350); check(await p.locator('[data-slot="popover-content"] li').count() === 3, `${label}: the press says what stays, and to whom answers go`); }
+        if (name === 'some') { await box.locator('button').first().click({ timeout: 3000 }).catch(() => undefined); await p.waitForTimeout(350); check(await p.locator('[data-slot="popover-content"] li').count() === 3, `${label}: the press says what stays, and to whom answers go`); const free = await p.evaluate(() => { const d = document.querySelector('[data-slot="popover-content"]')?.getBoundingClientRect(); const b = document.querySelector('textarea[aria-label="Message"]').getBoundingClientRect(); return !!d && d.bottom <= b.top + 1; }); check(free, `${label}: the message box stays free under it`); }
         check(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${label}: ${name}: nothing sticks out sideways`);
         if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `earlier-${name}-${where}-${scheme}.png`) });
       }

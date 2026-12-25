@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 
 const n = (v: number) => formatCount(v, undefined, 0);
 
-/** At the message box, before anything is sent: how much of this chat the picked sign-in will read. A press says what stays here and why. */
+/** At the message box, before anything is sent: how much of this chat the picked sign-in will read. A press says what stays here and why, above the line: the box below stays free. */
 export function AccountEarlier({ earlier, name, onNewChat }: { earlier: Earlier; name: string; onNewChat: () => void }) {
   const t = useT();
   const { state, sent, total, tooOld, unproven, from } = earlier;
@@ -29,12 +29,12 @@ export function AccountEarlier({ earlier, name, onNewChat }: { earlier: Earlier;
           <PopoverTrigger asChild>
             <button type="button" className="min-h-8 phone:min-h-touch min-w-0 rounded-md px-1.5 text-left underline decoration-dotted underline-offset-4 outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring">{line}</button>
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-auto max-w-sm px-3 py-2 text-xs text-fg-muted">
+          <PopoverContent side="top" align="start" className="w-auto max-w-sm px-3 py-2 text-xs text-fg-muted">
             <ul className="flex flex-col gap-1">{details.map((d) => <li key={d}>{d}</li>)}</ul>
           </PopoverContent>
         </Popover>
       ) : <p role="status" className="min-w-0 px-1.5">{line}</p>}
-      {nothing && <Button type="button" size="sm" variant="ghost" onClick={onNewChat}>{t('chat.earlier.newChat', { name })}</Button>}
+      {nothing && <Button type="button" size="sm" variant="ghost" className="-ml-1.5" onClick={onNewChat}>{t('chat.earlier.newChat', { name })}</Button>}
     </div>
   );
 }
