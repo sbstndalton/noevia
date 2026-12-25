@@ -48,6 +48,21 @@ test('keys and folders in a command never reach a step', () => {
   assert.equal(step(call('tavily_search', { query: 'what is sk-proj_12345678abcd' })).detail, null, 'a key in a search is hidden too');
 });
 
+test('a key word hides the words of every kind of step, not only of a command', () => {
+  const of = (name, args) => m.replySteps({ toolCalls: [call(name, args)] }, { live: false, label })[0];
+  for (const words of ['my password is hunter2', 'Bearer abc', 'api_key for the router', 'the secret of the safe', 'Passwort: Sommer', 'Mein Kennwort', 'mi contraseña es sol', 'le mot de passe du wifi', 'a senha do cofre', 'het wachtwoord', 'passordet mitt', 'lösenordet']) {
+    for (const [name, args] of [['tavily_search', { query: words }], ['project_read_file', { path: `Notes/${words}.md` }], ['project_create_file', { path: `Notes/${words}.md` }], ['todo_write', { todos: [{ content: words, status: 'in_progress' }] }], ['execute_command', { command: `echo ${words}` }]]) {
+      const step = of(name, args);
+      assert.equal(step.detail, null, `${name}: ${words}`);
+      assert.notEqual(step.kind, 'other');
+    }
+    assert.equal(m.latestThought(`So I should write down that ${words} for later. `, true), null, `thinking: ${words}`);
+    assert.equal(m.readStep({ v: 1, event: 'step', step: 's', kind: 'searching', state: 'started', title: 'T', detail: words }).detail, null, `her step: ${words}`);
+  }
+  assert.equal(of('tavily_search', { query: 'passport office opening hours' }).detail, 'passport office opening hours', 'a word that only looks alike stays');
+  assert.equal(of('tavily_search', { query: 'trains to the lake' }).detail, 'trains to the lake');
+});
+
 test('one plain line: no markup of direction or control, cut between words', () => {
   assert.equal(m.oneLine('a\u202Eb\u0000\n\tc'), 'ab c');
   const long = m.oneLine('word '.repeat(40));
