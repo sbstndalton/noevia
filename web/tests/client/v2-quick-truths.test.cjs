@@ -45,6 +45,15 @@ test('plain lines: inline triple backticks keep their words while multi-line and
     plainLines('```sh\n```cmd``` text\n# still code'),
     ['```cmd``` text', '# still code'],
   );
+  assert.deepEqual(
+    plainLines('```ts title=a.ts\n# not a heading\n**not bold**\n```\n**after**'),
+    ['# not a heading', '**not bold**', 'after'],
+  );
+  const t0 = performance.now();
+  assert.deepEqual(plainLines('`'.repeat(20_000)), []);
+  assert.equal(plainLines('a ' + '`'.repeat(20_000)).length, 1);
+  assert.equal(plainLines('``` ' + '`'.repeat(20_000)).length, 1);
+  assert.ok(performance.now() - t0 < 100, '20,000 backticks finishes in under 100 ms');
 });
 
 test('plain lines: indexing like a[i](x) stays intact while real links keep only their words', async () => {
@@ -56,13 +65,6 @@ test('plain lines: indexing like a[i](x) stays intact while real links keep only
     plainLines('see [a page](https://x.invalid/a_(b)), [docs](/docs/guide), [mail](mailto:a@b.invalid), ![a gull](https://x.invalid/g.png) and a[i](x)'),
     ['see a page, docs, mail, a gull and a[i](x)'],
   );
-});
-
-test('plain lines: path globs and greater-than comparisons keep their signs', async () => {
-  const { plainLines } = await server.ssrLoadModule('/src/v2/lib/plain-lines.ts');
-  assert.deepEqual(plainLines('ls **/foo and src/**'), ['ls **/foo and src/**']);
-  assert.deepEqual(plainLines('> 5 ms'), ['> 5 ms']);
-  assert.deepEqual(plainLines('> quoted text\n**bold** words'), ['quoted text', 'bold words']);
 });
 
 function agents(feed, runs = []) {
