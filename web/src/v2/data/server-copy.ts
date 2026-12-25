@@ -1,47 +1,58 @@
-import type { Message } from '../../shared/types';
+import type { HistoryEntry, Message } from '../../shared/types';
+import { markOf } from '../../shared/transcript-merge';
 
 // What the server holds of a chat, as far as this page knows for a fact: the transcript it sent, or the one it just accepted. Asked before a sentence such as
 // "Your message and this half are safe" is shown. Nothing known means no such sentence.
 
-type Entry = { role: string; content: string; at?: number };
+type Entry = HistoryEntry;
 const KEEP = 6;
 const copies = new Map<string, readonly Entry[]>();
-// Every message of the person the server is known to have had in a chat (text, and the times it was sent; 0 is unknown). Unlike the copy,
-// this never shrinks: the server moves a long chat's oldest messages to its archive.
-const had = new Map<string, Map<string, Set<number>>>();
+/** The revision each of those copies has at the server. */
+const revisions = new Map<string, string | null>();
+/** Chats whose copy a running or queued save still needs. */
+const needed = new Set<string>();
+// The mark of every message of the person the server is known to have had in a chat. Unlike the copy, this never shrinks: the server moves a
+// long chat's oldest messages to its archive.
+const had = new Map<string, Set<string>>();
+// Chats that have an archive.
+const archived = new Set<string>();
+const nameOf = (e: Entry): string => markOf(e) ?? `:${e.content}`;
 
-export function rememberServerCopy(chatId: string, history: readonly Entry[]): void {
+export function rememberServerCopy(chatId: string, history: readonly Entry[], revision: string | null = null, archivedCount = 0): void {
+  if (archivedCount > 0) archived.add(chatId);
   copies.delete(chatId);
   copies.set(chatId, history);
-  noteServerHad(chatId, history);
-  for (const id of copies.keys()) { if (copies.size <= KEEP) break; copies.delete(id); had.delete(id); }
+  revisions.set(chatId, revision);
+  const names = had.get(chatId) ?? new Set<string>();
+  had.set(chatId, names);
+  for (const e of history) if (e.role === 'user') names.add(nameOf(e));
+  for (const id of [...copies.keys()]) { if (copies.size <= KEEP) break; if (!needed.has(id) && id !== chatId) { copies.delete(id); revisions.delete(id); had.delete(id); } }
 }
 
-/** The server sent or accepted these messages, whatever it holds by now. */
-export function noteServerHad(chatId: string, history: readonly Entry[]): void {
-  const known = had.get(chatId);
-  if (!known && !copies.has(chatId)) return; // only for a chat whose copy is known, so that nothing grows past KEEP
-  const texts = known ?? new Map<string, Set<number>>();
-  had.set(chatId, texts);
-  for (const e of history) {
-    if (e.role !== 'user') continue;
-    const times = texts.get(e.content) ?? new Set<number>();
-    texts.set(e.content, times.add(e.at || 0));
-  }
+/** The chat as the server has it at `revision`, or null when this page does not know that copy. */
+export function serverCopyAt(chatId: string, revision: string | null): readonly Entry[] | null {
+  return revision !== null && revisions.get(chatId) === revision ? copies.get(chatId) ?? null : null;
 }
 
-/** #4581: tells whether the server ever had a message of the person, or undefined when nothing is known of the chat. Two messages with the
- *  same text and different times are two. */
-export function serverHadIn(chatId: string): ((message: Entry) => boolean) | undefined {
-  const texts = had.get(chatId);
-  if (!texts) return undefined;
-  return (m) => { const times = texts.get(m.content); return !!times && (!m.at || times.has(m.at)); };
+/** #4581: whether the server is known to have had a message of the person. */
+export const serverHad = (chatId: string, message: Entry): boolean => !!had.get(chatId)?.has(nameOf(message));
+
+export function noteArchive(chatId: string): void { archived.add(chatId); }
+/** For a merge (MergeOptions.gone): the messages that are in the chat's archive when a copy no longer starts with them. Undefined without an archive. */
+export const goneFrom = (chatId: string): ((message: Entry) => boolean) | undefined => (archived.has(chatId) ? (message) => serverHad(chatId, message) : undefined);
+
+/** Keeps a chat's copy while saves of it are open. */
+export function needServerCopy(chatId: string, needs: boolean): void {
+  if (needs) needed.add(chatId); else needed.delete(chatId);
 }
 
 /** Sign-out: nothing of any chat stays. */
 export function forgetServerCopies(): void {
   copies.clear();
+  revisions.clear();
+  needed.clear();
   had.clear();
+  archived.clear();
 }
 
 /** The server has exactly this answer, right after exactly this message. */

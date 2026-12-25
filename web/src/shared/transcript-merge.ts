@@ -45,22 +45,6 @@ export function unionVariants<T extends { content: string }>(first: readonly T[]
   return out;
 }
 
-/** A user turn with the answers and versions of both copies. The entry itself when the other adds nothing. */
-function withVariantsOf(entry: HistoryEntry, other: HistoryEntry): HistoryEntry {
-  if (entry.role !== 'user' || (entry.answers === undefined && entry.branches === undefined && other.answers === undefined && other.branches === undefined)) return entry;
-  const answers = unionVariants(entry.answers, other.answers);
-  const branches = unionVariants(entry.branches, other.branches, true);
-  const grew = (answers?.length ?? 0) !== (entry.answers?.length ?? 0) || (branches?.length ?? 0) !== (entry.branches?.length ?? 0) || (branches ?? []).some((b, n) => b !== entry.branches?.[n]);
-  if (!grew) return entry;
-  return { ...entry, ...(answers !== undefined ? { answers, answer: entry.answer ?? other.answer } : {}), ...(branches !== undefined ? { branches, branch: entry.branch ?? other.branch } : {}) };
-}
-
-/** `winner`'s shared start with the answers and versions `other` holds for the same turns. */
-function shareVariants(winner: HistoryEntry[], other: HistoryEntry[], shared: number): HistoryEntry[] {
-  const out = winner.map((entry, i) => (i < shared ? withVariantsOf(entry, other[i]) : entry));
-  return out.every((entry, i) => entry === winner[i]) ? winner : out;
-}
-
 /** #1784: a reply core kept for a client that went away (chat-interrupted-turn.cjs). */
 function serverKept(e: HistoryEntry): boolean {
   return e.role === 'assistant' && e.interrupted === true;
@@ -76,32 +60,6 @@ function settledHere(e: HistoryEntry): boolean {
   return !(e.paused?.reason === 'stopped' && !e.content.trim());
 }
 
-/** The same message, as far as it says when it was sent (`at`, #3867): two user messages with different times are two. */
-export const sameSent = (a: Pick<HistoryEntry, 'role' | 'content' | 'at'>, b: Pick<HistoryEntry, 'role' | 'content' | 'at'>): boolean =>
-  a.role === b.role && a.content === b.content && (a.role !== 'user' || !a.at || !b.at || a.at === b.at);
-
-/** #4581: `ours` from the entry at which `theirs`, a server copy whose oldest entries were archived, begins. Messages can
- *  repeat ("ok", "Done."), so the place is the one where the two copies stay equal for longest, the earliest on a tie.
- *  `ours` itself when that is its first entry, or when the server's first entry is not in it.
- *  To be merged only for a chat known to have an archive: messages without a time are told apart by text alone, and a turn
- *  edited on another device to a text that ours holds later then looks the same as a cut.
- *  `had` says whether the server is known to have had a message. No message of the person that it may never have had (its save
- *  failed) is left out: `ours` stays whole then. Without `had`, one of the person's messages must be among the equal ones, since
- *  a reply alone ("Done.") says little about where the copy begins. */
-export function fromServerStart(theirs: HistoryEntry[], ours: HistoryEntry[], had?: (message: HistoryEntry) => boolean): HistoryEntry[] {
-  let start = 0;
-  let longest = 0;
-  for (let k = 0; k + longest < ours.length; k++) {
-    let run = 0;
-    while (run < theirs.length && k + run < ours.length && sameSent(theirs[run], ours[k + run])) run++;
-    if (run > longest) { longest = run; start = k; }
-  }
-  if (start === 0) return ours;
-  const byPerson = (e: HistoryEntry) => e.role === 'user';
-  const safe = had ? ours.slice(0, start).filter(byPerson).every(had) : ours.slice(start, start + longest).some(byPerson);
-  return safe ? ours.slice(start) : ours;
-}
-
 /** A saved reply as one stored answer of its turn (the same fields as answerOf in transcript-variants.ts). */
 function answerFrom(e: HistoryEntry): ReplyVariant {
   const v = {
@@ -109,37 +67,6 @@ function answerFrom(e: HistoryEntry): ReplyVariant {
     routingDecision: e.routingDecision, routeFallbacks: e.routeFallbacks, sources: e.sources, stopped: e.stopped, ui: e.ui,
   };
   return Object.fromEntries(Object.entries(v).filter(([, value]) => value !== undefined)) as unknown as ReplyVariant;
-}
-
-/** #4639: the turn `user` once the merge shows `shown` and leaves out `dropped`, the other copy's reply to it. A turn that keeps
- *  answers or versions keeps that reply as an answer too: the server appends a regenerated reply without storing it as one.
- *  Not a failed or empty reply, nor the server's cut-off copy of the reply that is shown (#1784). */
-function withDropped(user: HistoryEntry, shown: HistoryEntry, dropped: HistoryEntry): HistoryEntry {
-  if (user.role !== 'user' || (user.answers === undefined && user.branches === undefined)) return user;
-  if (dropped.failure || !dropped.content.trim() || dropped.content === shown.content) return user;
-  if (serverKept(dropped) && (shown.content.startsWith(dropped.content) || dropped.content.startsWith(shown.content))) return user;
-  const answers = user.answers ?? [answerFrom(shown)];
-  if (answers.some((v) => v.content === dropped.content)) return user;
-  return { ...user, answers: [...answers, answerFrom(dropped)], answer: user.answer ?? 0 };
-}
-
-/** #4639: each turn's `answer` names the answer shown under it. The next save writes the shown answer into that place, so a
- *  pointer the other copy left at another answer would have that one overwritten. A shown answer that is not stored yet gets a
- *  free place. The list itself when every pointer is right. */
-function pointedAtShown(list: HistoryEntry[]): HistoryEntry[] {
-  let changed = false;
-  const out = list.map((user, i) => {
-    const shown = list[i + 1];
-    if (user.role !== 'user' || !user.answers || shown?.role !== 'assistant') return user;
-    const slot = user.answer ?? 0;
-    if (user.answers[slot]?.content === shown.content) return user;
-    const stored = user.answers.findIndex((v) => v.content === shown.content);
-    const answer = stored >= 0 ? stored : Math.max(slot, user.answers.length);
-    if (answer === slot) return user;
-    changed = true;
-    return { ...user, answer };
-  });
-  return changed ? out : list;
 }
 
 /** Of two copies' replies to the same turn, the one that is shown. */
@@ -156,74 +83,282 @@ function shownReply(theirs: HistoryEntry, ours: HistoryEntry): HistoryEntry {
   return theirs.content.length > ours.content.length ? theirs : ours;
 }
 
-/** Merge the server's copy of a transcript with ours after a concurrent save. The shared start is
- *  kept once; if one copy extends the other it wins; otherwise the other device's later turns come
- *  first, then ours, so no user turn either device wrote is lost.
- *
- *  Roles must keep alternating, because the transcript is replayed to the model and strict chat
- *  templates reject two assistant turns in a row. When both devices answered the same user turn
- *  (the other device's turns end in an answer and ours start with one), only one answer is kept:
- *  if the other device wrote nothing but that answer, the longer of the two (ours on a tie, as the
- *  newer); if it went on to further turns, its answer stays and ours, which answered an earlier
- *  question than the one now above it, is dropped. A turn that keeps its answers keeps that one too (withDropped). */
-export function mergeTranscripts(theirs: HistoryEntry[], ours: HistoryEntry[]): HistoryEntry[] {
-  return pointedAtShown(mergeCopies(theirs, ours));
+// ── Two copies of one chat (#4581, #4638, #4639) ──
+//
+// A chat is read as turns: a message of the person and the reply to it. A turn is known by the mark of its message, never by its place or its
+// text, so the same turn of two copies becomes one and a second "ok" stays a second one. What differs inside a turn is kept in it: other
+// answers as answers, other versions (Edit & re-run) as versions, each with the chat that followed it. Merging a copy that is in already changes nothing.
+
+type Marked = { content: string; mid?: string; at?: number };
+interface Turn { user?: HistoryEntry; replies: HistoryEntry[] }
+/** One version of a turn: `tail` is all that followed it. */
+type Version = TurnBranch;
+
+/** The mark of a message whose turn has none and that was sent before messages had a time: only its text tells which one it is. */
+export const UNDATED = 'undated';
+/** The mark of a message, or undefined. A message saved before marks existed is known by the time it was sent. */
+export function markOf(e: Marked): string | undefined {
+  if (e.mid) return e.mid === UNDATED ? undefined : e.mid;
+  return e.at ? `t${e.at}` : undefined;
+}
+/** The mark a message keeps when it is sent again (Regenerate, Retry), since that gives it a new time. */
+export const keptMark = (e: Marked): string => markOf(e) ?? UNDATED;
+
+function sameMessage(a: Marked, b: Marked): boolean {
+  const x = markOf(a), y = markOf(b);
+  if (x === undefined || y === undefined) return x === y && a.content === b.content;
+  // A page from before marks saves a message without its mark; the time and the text are still there.
+  return x === y || (!(a.mid && b.mid) && !!a.at && a.at === b.at && a.content === b.content);
 }
 
-function mergeCopies(theirs: HistoryEntry[], ours: HistoryEntry[]): HistoryEntry[] {
-  let shared = 0;
-  while (shared < theirs.length && shared < ours.length && same(theirs[shared], ours[shared])) shared++;
-  if (shared === theirs.length) return shareVariants(ours, theirs, shared);
-  if (shared === ours.length) return shareVariants(theirs, ours, shared);
-  const tail = theirs.slice(shared);
-  const mine = ours.slice(shared);
-  const start = shareVariants(theirs.slice(0, shared), ours, shared);
-  const turn = start[shared - 1];
-  // A turn that keeps its answers holds both replies, whatever the other device wrote behind it (its last message may still wait for a reply).
-  const bothKept = tail[0].role === 'assistant' && (turn?.answers !== undefined || turn?.branches !== undefined);
-  if (mine[0].role === 'assistant' && (bothKept || tail[tail.length - 1].role === 'assistant')) {
-    const shown = tail.length === 1 ? shownReply(tail[0], mine[0]) : tail[0];
-    const before = turn && shown.role === 'assistant' ? [...start.slice(0, -1), withDropped(turn, shown, shown === mine[0] ? tail[0] : mine[0])] : start;
-    return [...before, shown, ...tail.slice(1), ...mine.slice(1)];
+function turnsOf(list: readonly HistoryEntry[]): Turn[] {
+  const turns: Turn[] = [];
+  for (const e of list) {
+    if (e.role === 'user') turns.push({ user: e, replies: [] });
+    else if (turns.length) turns[turns.length - 1].replies.push(e);
+    else turns.push({ replies: [e] });
   }
-  return [...start, ...tail, ...mine];
+  return turns;
+}
+const entriesOf = (turns: readonly Turn[]): HistoryEntry[] => turns.flatMap((t) => (t.user ? [t.user, ...t.replies] : t.replies));
+
+/** The versions of a turn; the one shown is followed by `rest`, whatever its stored copy says. */
+function versionsOf(user: HistoryEntry, rest: HistoryEntry[]): { list: Version[]; live: number } {
+  const shown: Version = {
+    content: user.content, ...(user.skill ? { skill: user.skill } : {}), ...(user.answers !== undefined ? { answers: user.answers, answer: user.answer ?? 0 } : {}),
+    ...(user.mid ? { mid: user.mid } : {}), ...(user.at ? { at: user.at } : {}), tail: rest,
+  };
+  if (user.branches === undefined) return { list: [shown], live: 0 };
+  const live = user.branch ?? 0;
+  const list = [...user.branches] as Version[];
+  list[live] = shown;
+  return { list: list.filter(Boolean), live: list.slice(0, live).filter(Boolean).length };
 }
 
-/** A merge that was held back while a reply streamed (#1515). `ours` is the transcript that merge was
- *  built from; `merged` already contains those turns. */
-export interface DeferredMerge { merged: HistoryEntry[]; ours: HistoryEntry[] }
+function sameTurn(a: Turn, b: Turn): boolean {
+  if (!a.user || !b.user) return false;
+  if (sameMessage(a.user, b.user)) return true;
+  if (!a.user.branches && !b.user.branches) return false;
+  const x = versionsOf(a.user, []).list, y = versionsOf(b.user, []).list;
+  return x.some((v) => y.some((w) => sameMessage(v, w)));
+}
 
-/** Fold a held-back merge into the transcript as it is now. The turns added since `ours` sit after it, so
- *  they are appended to `merged` as they are. Merging `merged` with `current` again would write the turns
- *  of `ours` a second time, because `merged` already holds them.
- *  #4638: a reply to the last turn of `ours` goes right behind that turn, also when `merged` holds newer turns or the server's
- *  copy of the reply by then. Turns at the end of `ours` that a Regenerate or an Edit replaced since are replaced in `merged`
- *  too, and a new answer to the last turn also when `merged` holds other turns behind it. `live` is the entry of `current` still
- *  being written; it is the one shown. Falls back to a plain merge when another turn changed that `merged` holds turns behind. */
-export function foldDeferredMerge(deferred: DeferredMerge, current: HistoryEntry[], live?: HistoryEntry): HistoryEntry[] {
-  const { merged, ours } = deferred;
-  let kept = 0;
-  while (kept < ours.length && kept < current.length && same(ours[kept], current[kept])) kept++;
-  const replaced = ours.slice(kept);
-  const end = merged.length - replaced.length;
-  const last = end >= 0 && replaced.every((entry, i) => same(entry, merged[end + i]));
-  const onlyReply = replaced.length === 1 && replaced[0].role === 'assistant' && current[kept - 1]?.role === 'user';
-  if (!last && !onlyReply) return mergeTranscripts(merged, current);
-  const head = last ? merged.slice(0, end) : merged;
-  const [first, ...rest] = current.slice(kept);
-  const asked = current[kept - 1];
-  let at = asked?.role === 'user' ? head.length - 1 : -1;
-  while (at >= 0 && !same(head[at], asked)) at--;
-  if (at < 0) return [...head, ...current.slice(kept)];
-  // Regenerate changes only what the turn keeps (its answers), so the turn is taken as it is now.
-  const turn = withVariantsOf(asked, head[at]);
-  if (first?.role !== 'assistant') return pointedAtShown([...head.slice(0, at), turn, ...head.slice(at + 1), ...current.slice(kept)]);
-  const there = head[at + 1]?.role === 'assistant' ? head[at + 1] : undefined;
-  // An answer the turn already keeps is the one that this reply replaced.
-  const older = !!there && !!asked.answers?.some((v) => v.content === there.content);
-  const shown = !there || first === live || older ? first : shownReply(there, first);
-  const left = shown === first ? there : first;
-  return pointedAtShown([...head.slice(0, at), left ? withDropped(turn, shown, left) : turn, shown, ...head.slice(there ? at + 2 : at + 1), ...rest]);
+/** Versions without a mark are told apart by the text and the reply that followed (the same text edited in twice makes two, #1616). */
+function sameVersion(a: Version, b: Version): boolean {
+  if (!sameMessage(a, b)) return false;
+  if (markOf(a) !== undefined) return true;
+  const x = (a.tail ?? []).slice(0, 1).filter((e) => e.role === 'assistant'), y = (b.tail ?? []).slice(0, 1).filter((e) => e.role === 'assistant');
+  // The reply may have been answered anew or switched since: then it is among the other one's answers.
+  const among = (e: HistoryEntry, v: Version) => !!v.answers?.some((k) => k?.content === e.content);
+  const shared = !!a.answers?.some((v) => !!v?.content && b.answers?.some((k) => k?.content === v.content));
+  return shared || !x.length || !y.length || same(x[0], y[0]) || among(x[0], b) || among(y[0], a);
+}
+
+/** Which turn of `theirs` each turn of `ours` is; -1 for none. Marks decide. Turns without one (sent before December 14) are compared by text,
+ *  in the one position in which most of them agree; when two positions agree alike, the ends are put together, since a chat loses its start only. */
+function matchTurns(theirs: Turn[], ours: Turn[]): number[] {
+  const found = ours.map(() => -1);
+  const byMark = new Map<string, number>();
+  theirs.forEach((t, i) => { if (t.user) for (const v of versionsOf(t.user, []).list) { const m = markOf(v); if (m && !byMark.has(m)) byMark.set(m, i); } });
+  const byTime = new Map<number, number>();
+  theirs.forEach((t, i) => { if (t.user?.at && !byTime.has(t.user.at)) byTime.set(t.user.at, i); });
+  let last = -1;
+  ours.forEach((o, i) => {
+    if (!o.user) return;
+    let hit = -1;
+    for (const v of versionsOf(o.user, []).list) { const m = markOf(v); if (m && byMark.has(m)) { hit = byMark.get(m)!; break; } }
+    if (hit < 0 && o.user.at) { const at = byTime.get(o.user.at) ?? -1; if (at >= 0 && sameTurn(theirs[at], o)) hit = at; }
+    if (hit > last) { found[i] = hit; last = hit; }
+  });
+  const plain = (list: Turn[]) => list.map((t, i) => ({ t, i })).filter(({ t }) => t.user && versionsOf(t.user, []).list.some((v) => markOf(v) === undefined));
+  const free = new Set(found);
+  const x = plain(theirs).filter(({ i }) => !free.has(i)), y = plain(ours).filter(({ i }) => found[i] < 0);
+  let best = 0, shift = 0;
+  const most = Math.min(x.length, y.length);
+  // `s` 0 puts the ends together; the others are tried only when that is not already a full match.
+  for (let d = 0; d < x.length + y.length && most > 0 && best < most; d++) for (const s of d ? [d, -d] : [0]) {
+    let hits = 0;
+    for (let n = 0; n < y.length; n++) { const m = x.length - y.length + n + s; if (m >= 0 && m < x.length && sameTurn(x[m].t, y[n].t)) hits += 1; }
+    if (hits > best) { best = hits; shift = s; }
+  }
+  if (best) y.forEach(({ t, i }, n) => { const m = x.length - y.length + n + shift; if (m >= 0 && m < x.length && sameTurn(x[m].t, t)) found[i] = x[m].i; });
+  // The archiving can part a question from its reply: that copy then starts with the reply, which stands before the first turn both have.
+  if (theirs[0] && !theirs[0].user) {
+    const next = found.indexOf(1);
+    const at = next >= 0 ? next - 1 : ours.findLastIndex((o) => sameReplies(o.replies, theirs[0].replies));
+    if (at >= 0 && found[at] < 0 && sameReplies(ours[at].replies, theirs[0].replies)) found[at] = 0;
+  }
+  if (ours[0] && !ours[0].user && found[0] < 0) {
+    const next = found.length > 1 ? found[1] : -1;
+    const at = next >= 0 ? next - 1 : theirs.findLastIndex((t) => sameReplies(t.replies, ours[0].replies));
+    if (at >= 0 && !found.includes(at) && sameReplies(theirs[at].replies, ours[0].replies)) found[0] = at;
+  }
+  // Keep the order of both copies.
+  let top = -1;
+  return found.map((f) => { if (f < 0) return f; if (f <= top) return -1; top = f; return f; });
+}
+const sameReplies = (a: HistoryEntry[], b: HistoryEntry[]): boolean => a.length > 0 && a.length === b.length && a.every((e, i) => same(e, b[i]));
+
+/** The turn is being answered (again): its message is there without a reply, and it was sent later than the other copy's or waits for a new answer. */
+function awaited(turn: Turn, other: Turn): boolean {
+  const u = turn.user;
+  if (!u || turn.replies.length) return false;
+  return (u.answers !== undefined && (u.answer ?? 0) >= u.answers.length) || (u.at ?? 0) > (other.user?.at ?? 0);
+}
+
+/** One turn out of both copies' replies and answers. `last`: nothing follows it in either copy. */
+function mergeReplies(theirs: Turn, ours: Turn, user: HistoryEntry, last: boolean, live?: HistoryEntry): Turn {
+  const kept: ReplyVariant[] = [...(unionVariants(theirs.user?.answers, ours.user?.answers) ?? [])];
+  const has = (list: ReplyVariant[] | undefined, e: HistoryEntry) => !!list?.some((v) => v?.content === e.content);
+  const t = theirs.replies[theirs.replies.length - 1], o = ours.replies[ours.replies.length - 1];
+  const versioned = theirs.user?.answers !== undefined || ours.user?.answers !== undefined;
+  // One sending of a message makes one reply, so two copies of it are that reply, one of them cut short or still without its end.
+  const oneRun = !!theirs.user?.at && theirs.user.at === ours.user?.at && !!t && !!o && !has(theirs.user.answers, o) && !has(ours.user.answers, t);
+  const cut = (e: HistoryEntry, by: HistoryEntry) => !!e.failure || !e.content.trim() || ((serverKept(e) || serverKept(by)) && (e.content.startsWith(by.content) || by.content.startsWith(e.content)));
+  let shown: HistoryEntry | undefined;
+  let left: HistoryEntry | undefined;
+  if (t && o) {
+    if (o === live) shown = o;
+    else if (same(t, o) || oneRun || cut(t, o) || cut(o, t)) shown = has(ours.user?.answers, t) && !has(theirs.user?.answers, o) ? o : shownReply(t, o);
+    else shown = versioned ? o : shownReply(t, o);
+    left = shown === o ? t : o;
+    if (oneRun || same(t, o)) { const n = left === shown ? -1 : kept.findIndex((v) => v?.content === left!.content); if (n >= 0 && left.content !== shown.content) kept.splice(n, 1); left = undefined; }
+  } else if (t) { if (awaited(ours, theirs)) left = t; else shown = t; }
+  else if (o) { if (last && awaited(theirs, ours) && o !== live) left = o; else shown = o; }
+  const extra = [...theirs.replies.slice(0, -1), ...ours.replies.slice(0, -1)].filter((e) => !(shown && same(e, shown)));
+  const worth = (e: HistoryEntry) => !!e.content.trim() && !e.failure && !(shown && e !== shown && cut(e, shown)) && !(!shown && (e.stopped || serverKept(e)));
+  const others = [...(left ? [left] : []), ...extra].filter((e) => worth(e) && !has(kept, e));
+  if (!versioned && !others.length) return { user, replies: shown ? [shown] : [] };
+  if (!versioned && shown && worth(shown) && !has(kept, shown)) kept.push(answerFrom(shown));
+  for (const e of others) if (!has(kept, e)) kept.push(answerFrom(e));
+  // `answer` names the answer shown (#4639): the next save writes what is shown into that place.
+  let place = shown?.content.trim() ? kept.findIndex((v) => v?.content === shown!.content) : -1;
+  const mine = ours.user?.answers?.[ours.user.answer ?? 0];
+  if (place >= 0 && mine && shown === o && mine.content === shown.content) { const same2 = kept.lastIndexOf(mine); if (same2 >= 0) place = same2; }
+  if (place < 0 && shown && worth(shown) && shown !== live) { kept.push(answerFrom(shown)); place = kept.length - 1; }
+  return { user: { ...user, answers: kept, answer: place >= 0 ? place : kept.length }, replies: shown ? [shown] : [] };
+}
+
+/** `gone`: the message is in the chat's archive, so only its older turns at the start are left out. */
+export interface MergeOptions { gone?: (message: HistoryEntry) => boolean; live?: HistoryEntry }
+
+/** After an archiving one copy can start in the middle of the other's: with a turn that the other holds only in an earlier version of a question that is
+ *  archived by now. Where that is: the turn and its version. */
+function insideVersion(start: Turn | undefined, list: Turn[]): { turn: number; version: number } | null {
+  if (!start) return null;
+  const isStart = (t: Turn) => (start.user ? sameTurn(t, start) : sameReplies(t.replies, start.replies));
+  for (let turn = 0; turn < list.length; turn++) {
+    const u = list[turn].user;
+    if (!u?.branches) continue;
+    const { list: versions, live } = versionsOf(u, []);
+    const version = versions.findIndex((v, n) => n !== live && turnsOf(v.tail ?? []).some((t) => isStart(t) || insideVersion(start, [t]) !== null));
+    if (version >= 0) return { turn, version };
+  }
+  return null;
+}
+
+/** `list` with `more` merged into the chat that followed one version of a turn; `show` makes that version the one shown. */
+function withinVersion(list: Turn[], at: { turn: number; version: number }, merge: (tail: Turn[]) => Turn[], show: boolean): Turn[] {
+  const { user, replies } = list[at.turn];
+  const versions = versionsOf(user!, entriesOf([{ replies }, ...list.slice(at.turn + 1)]));
+  const v = versions.list[at.version];
+  const tail = entriesOf(merge(turnsOf(v.tail ?? [])));
+  const next = versions.list.map((w, n) => (n === at.version ? { ...w, tail } : w));
+  if (!show) return list.map((t, n) => (n === at.turn ? { ...t, user: { ...user!, branches: next, branch: versions.live } } : t));
+  const { tail: _tail, ...message } = v;
+  return [...list.slice(0, at.turn), ...turnsOf([{ role: 'user', ...message, branches: next, branch: at.version }, ...tail])];
+}
+
+function mergeTurns(theirs: Turn[], ours: Turn[], opts: MergeOptions): Turn[] {
+  const match = matchTurns(theirs, ours);
+  if (match.every((m) => m < 0)) {
+    const inside = { live: opts.live }; // the chat inside a version is whole, whatever is archived
+    const inOurs = insideVersion(theirs[0], ours);
+    if (inOurs) {
+      const kept = ours.filter((o, i) => i >= inOurs.turn || !o.user || !opts.gone?.(o.user));
+      return withinVersion(kept, { ...inOurs, turn: inOurs.turn - (ours.length - kept.length) }, (tail) => mergeTurns(theirs, tail, inside), false);
+    }
+    const inTheirs = insideVersion(ours[0], theirs);
+    if (inTheirs) return withinVersion(theirs, inTheirs, (tail) => mergeTurns(tail, ours, inside), true);
+  }
+  const out: Turn[] = [];
+  const first = match.findIndex((m) => m >= 0);
+  let t = 0;
+  for (let i = 0; i < ours.length; i++) {
+    const m = match[i];
+    if (m < 0) {
+      if (theirs.length && (first < 0 || i < first) && opts.gone && (ours[i].user ? opts.gone(ours[i].user!) : first >= 0)) continue;
+      // The other device's new turns come first, then ours.
+      if (first >= 0 && i > first && !match.slice(i).some((x) => x >= 0)) { while (t < theirs.length) out.push(theirs[t++]); }
+      out.push(ours[i]);
+      continue;
+    }
+    while (t < m) out.push(theirs[t++]);
+    t = m + 1;
+    const a = theirs[m], b = ours[i];
+    if (!a.user || !b.user) { out.push(!a.user && b.user && !opts.gone?.(b.user) ? b : a); continue; } // a question that is archived stays there
+    const restA = theirs.slice(m + 1), restB = ours.slice(i + 1);
+    const x = versionsOf(a.user, entriesOf([{ replies: a.replies }, ...restA])), y = versionsOf(b.user, entriesOf([{ replies: b.replies }, ...restB]));
+    const oneVersion = (x.list.length === 1 && y.list.length === 1) || sameVersion(x.list[x.live], y.list[y.live]);
+    // Of two versions, ours is the one shown, and nothing of theirs belongs to it.
+    const user: HistoryEntry = oneVersion ? { ...a.user, ...b.user } : { ...b.user };
+    const versions = x.list.length > 1 || y.list.length > 1 ? mergeVersions(x, y, oneVersion, opts) : undefined;
+    if (versions) { user.branches = versions.list; user.branch = versions.live; }
+    if (!oneVersion) return [...out, { user, replies: b.replies }, ...restB];
+    out.push(mergeReplies(a, b, user, !restA.length && !restB.length, opts.live));
+  }
+  if (first < 0 && !out.length) return theirs;
+  // Nothing in common: theirs, then ours.
+  return first < 0 ? [...theirs, ...out] : [...out, ...theirs.slice(t)];
+}
+
+function mergeVersions(x: { list: Version[]; live: number }, y: { list: Version[]; live: number }, oneVersion: boolean, opts: MergeOptions): { list: Version[]; live: number } {
+  const list = [...x.list];
+  const taken = new Set<number>();
+  let live = -1;
+  const join = (a: Version, b: Version): Version => {
+    const asTurn = (v: Version): HistoryEntry => ({ role: 'user', content: v.content, mid: 'one', ...(v.at ? { at: v.at } : {}), ...(v.answers !== undefined ? { answers: v.answers, answer: v.answer } : {}) });
+    const [turn, ...rest] = turnsOf(synced(entriesOf(mergeTurns(turnsOf([asTurn(a), ...(a.tail ?? [])]), turnsOf([asTurn(b), ...(b.tail ?? [])]), { live: opts.live }))));
+    const { answers, answer } = turn.user!;
+    return { ...a, ...b, ...(answers !== undefined ? { answers, answer } : {}), tail: entriesOf([{ replies: turn.replies }, ...rest]) };
+  };
+  if (oneVersion) { taken.add(x.live); live = x.live; list[x.live] = y.list[y.live]; }
+  y.list.forEach((v, n) => {
+    if (oneVersion && n === y.live) return;
+    const exact = (a: Version) => sameVersion(a, v) && sameTail(a.tail ?? [], v.tail ?? []);
+    let i = list.findIndex((a, k) => !taken.has(k) && exact(a));
+    if (i < 0) i = list.findIndex((a, k) => !taken.has(k) && sameVersion(a, v));
+    if (i < 0) { i = list.length; list.push(v); } else list[i] = join(list[i], v);
+    taken.add(i);
+    if (n === y.live) live = i;
+  });
+  return { list, live };
+}
+
+/** The stored copy of each turn's shown version, brought up to date with what follows the turn. */
+function synced(list: HistoryEntry[]): HistoryEntry[] {
+  const out = [...list];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const e = out[i];
+    if (e.role !== 'user' || !e.branches) continue;
+    const { list: versions, live } = versionsOf(e, out.slice(i + 1));
+    out[i] = { ...e, branches: versions, branch: live };
+  }
+  return out;
+}
+
+/** Merge the server's copy of a chat with ours. Every message, answer and version of both is in the result once, each answer with its question.
+ *  What this page shows stays shown; the other device's new turns come before ours. */
+export function mergeTranscripts(theirs: HistoryEntry[], ours: HistoryEntry[], opts: MergeOptions = {}): HistoryEntry[] {
+  return synced(entriesOf(mergeTurns(turnsOf(theirs), turnsOf(ours), opts)));
+}
+
+/** #4581: whether `theirs` lacks turns at the start that the server is known to have had: they were archived, or the chat was changed by a page
+ *  that cannot say so. The caller asks the server which. */
+export function lacksStart(theirs: HistoryEntry[], ours: HistoryEntry[], had: (message: HistoryEntry) => boolean): boolean {
+  const mine = turnsOf(ours);
+  const first = matchTurns(turnsOf(theirs), mine).findIndex((m) => m >= 0);
+  return mine.slice(0, first < 0 ? mine.length : first).some((t) => !!t.user && had(t.user));
 }
 
 /** #1516: true when the saved copy is the transcript on screen plus newer turns (another tab added them).
