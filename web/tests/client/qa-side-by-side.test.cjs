@@ -12,7 +12,7 @@ test('no browser script names a port or looks for one by itself', () => {
   for (const f of fs.readdirSync(QA).filter((n) => n.endsWith('.cjs') && !servers.has(n))) {
     const src = fs.readFileSync(path.join(QA, f), 'utf8');
     for (const [what, re] of [['a fixed port', /\bport\s*=\s*(?:Number\([^)]*\|\|\s*)?\d{4,5}\b/i], ['a fixed address', /(?:goto|fetch|flow|phone|desktop|base *=)[^;\n]*(?:127\.0\.0\.1|localhost):\d{4}/i],
-      ['a fixed port for a stub', /\b(?:run|startStub|withStub)\(\s*\d{4,5}\b/], ['a port of the system', /\.listen\(0\b/]]) if (re.test(src)) wrong.push(`${f}: ${what}`);
+      ['a fixed port for a stub', /\b(?:run|startStub|withStub)\(\s*\d{4,5}\b/], ['a port of the system', /\.listen\(0\b/], ['a port counted from another one', /\bport\s*\+\s*\d/i]]) if (re.test(src)) wrong.push(`${f}: ${what}`);
     if (/v2-stub-server\.cjs['"]\), String\(/.test(src) && !/require\('\.\/ports\.cjs'\)/.test(src)) wrong.push(`${f}: no takePort()`);
   }
   assert.deepEqual(wrong, [], 'use takePort() from qa/ports.cjs');
