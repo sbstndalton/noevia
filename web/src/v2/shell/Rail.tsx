@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
-  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , Workflow } from 'lucide-react';
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
 import {
@@ -76,7 +76,6 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   make: { icon: LayoutGrid },
   settings: { icon: Settings },
   code: { icon: Code2 },
-  workflows: { icon: Workflow },
 };
 
 type Nav = (s: Surface, sub?: string) => void;
@@ -1035,7 +1034,7 @@ export function AgentStopSection({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-/** Agents' list: Everything (RailPrimary above), then Tasks, Workflows, Novie's Place, her computer, #Channels, Sessions, and on a computer Stop all agents. */
+/** Agents' list: Everything (RailPrimary above), then Tasks, Novie's Place, her computer, #Channels, Sessions, and on a computer Stop all agents. */
 function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place, computer, extra }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
   const parts = useHashParts();
@@ -1043,7 +1042,6 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
   const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
   const agentsAvailable = useAgentsAvailable();
-  const { on: nativeWorkflows } = useFeature('nativeWorkflows');
   const recent = useRecentRuns();
   const { needsYou } = useActiveTasks();
   const [showAllSessions, setShowAllSessions] = useState(false);
@@ -1056,10 +1054,6 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
       <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
         onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
-      {nativeWorkflows && (
-        <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={(onAgents && parts[0] === 'workflows') || surface === 'workflows'}
-          onClick={() => nav('agents', 'workflows')} />
-      )}
       {place && <RailRow icon={Waves} label={place.name} collapsed={collapsed} active={place.open} onClick={place.go} />}
       {extra}
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={collapsed} active={computer.open} onClick={computer.go} />}
@@ -1154,7 +1148,7 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
   if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0]} onClick={() => { go('agents'); onNavigate?.(); }} trailing={working ? <span className="ms-auto flex-none text-xs text-fg-muted">{t('rail.hers.working')}</span> : null} />;
-  const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
+  const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'channels';
   return (
     <RailRow
       icon={agents ? Layers : SquarePen}
