@@ -39,7 +39,6 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.ctl.pauseBody": "No se inician ejecuciones nuevas hasta que reanudes. Las que ya están en curso no se cancelan.",
   "agents.feed.dismissFailed": "No se pudo descartar eso.",
   "agents.code.readFailed": "No se pudo leer la tarea.",
-  "agents.code.answered": "Esa solicitud ya está respondida. Actualizando.",
   "agents.code.sendFailed": "No se pudo enviar tu respuesta.",
   "agents.code.loading": "Cargando la solicitud…",
   "agents.code.notWaiting": "Esta tarea ya no espera ninguna solicitud.",
