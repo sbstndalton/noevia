@@ -54,7 +54,11 @@ fn homes_from_before(root: &Path) -> PathBuf {
     // What claude could do while codex's files were its own as well.
     std::fs::write(account.join("codex/taken"), "codex").unwrap();
     std::fs::hard_link(account.join("codex/taken"), account.join("claude/taken")).unwrap();
-    std::fs::set_permissions(account.join("codex/taken"), PermissionsExt::from_mode(0o666)).unwrap();
+    std::fs::set_permissions(
+        account.join("codex/taken"),
+        PermissionsExt::from_mode(0o666),
+    )
+    .unwrap();
     symlink("../codex/sign-in", account.join("claude/led")).unwrap();
     std::fs::set_permissions(account.join("codex"), PermissionsExt::from_mode(0o777)).unwrap();
     for p in tree(&account).into_keys() {
