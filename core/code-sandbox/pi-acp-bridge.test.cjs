@@ -416,3 +416,84 @@ test('every sentence passes the page\'s rule, and pi\'s words choose the right o
     assert.equal(modelFailure(text), MODEL_FAILED[key], String(text));
   }
 });
+
+// ── a message in the middle of a turn (code goes on, step B2b) ─────────────────────────────────
+
+/** A turn that runs, and what pi and noevia have said since. */
+async function midTurn() {
+  const child = fakePi();
+  const h = harness({ spawnFn: () => child });
+  const pi = (event) => child.stdout.emit('data', `${JSON.stringify(event)}\n`);
+  const toldPi = () => child.stdin.writes.map((w) => JSON.parse(w));
+  h.send({ id: 1, method: 'session/new', params: { cwd: '/task' } }); await flush();
+  h.send({ id: 2, method: 'session/prompt', params: { sessionId: 'pi-1', prompt: [{ type: 'text', text: 'begin' }] } }); await flush();
+  pi({ type: 'response', id: toldPi().at(-1).id, command: 'prompt', success: true }); await flush();
+  pi({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'begin' }] } });
+  let n = 10;
+  const steer = async (messageId, text, answer = true) => {
+    const id = n++;
+    h.send({ id, method: '_noevia/steer', params: { sessionId: 'pi-1', messageId, text } }); await flush();
+    const asked = toldPi().filter((m) => m.type === 'steer').at(-1);
+    if (answer && asked?.message === text) { pi({ type: 'response', id: asked.id, command: 'steer', success: true }); await flush(); }
+    return h.out.find((m) => m.id === id);
+  };
+  /** pi answers the take-back it was asked for. */
+  const givesBack = async () => { await flush(); const asked = toldPi().filter((m) => m.type === 'clear_queue').at(-1); if (asked) pi({ type: 'response', id: asked.id, command: 'clear_queue', success: true, data: { steering: [], followUp: [] } }); await flush(); await flush(); };
+  const states = () => h.out.filter((m) => m.method === '_noevia/steered').map((m) => `${m.params.messageId} ${m.params.state}`);
+  return { ...h, child, pi, toldPi, steer, givesBack, states };
+}
+
+test('steer: a message goes to pi without an abort, says when it will be read, and that it was', async () => {
+  const t = await midTurn();
+  assert.deepEqual((await t.steer('m-1', 'look there too')).result, { at: 'thought' });
+  t.pi({ type: 'tool_execution_start', toolCallId: 'c1', toolName: 'bash', args: {} });
+  assert.deepEqual((await t.steer('m-2', 'and there')).result, { at: 'step' });
+  assert.ok(!t.toldPi().some((m) => m.type === 'abort'));
+  assert.deepEqual(t.states(), [], 'nothing is said to be read yet');
+  t.pi({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'look there too' }] } }); await flush();
+  assert.deepEqual(t.states(), ['m-1 read']);
+  t.pi({ type: 'agent_settled' }); await t.givesBack();
+  assert.deepEqual(t.states(), ['m-1 read', 'm-2 not_read'], 'pi kept the second one and would never have read it');
+  const end = t.out.findIndex((m) => m.id === 2); const said = t.out.findIndex((m) => m.params?.state === 'not_read');
+  assert.ok(end > said, 'said before the turn is answered');
+  assert.equal(t.out[end].result.stopReason, 'end_turn');
+});
+
+test('steer: a stop takes the message back before the abort, and says so', async () => {
+  const t = await midTurn(); await t.steer('m-1', 'look there too');
+  t.send({ method: 'session/cancel' }); await flush();
+  assert.ok(!t.toldPi().some((m) => m.type === 'abort'), 'the abort waits: pi throws the message away with it');
+  await t.givesBack();
+  assert.deepEqual(t.toldPi().slice(-2).map((m) => m.type), ['clear_queue', 'abort']);
+  assert.deepEqual(t.states(), ['m-1 not_read']);
+  t.pi({ type: 'agent_settled' }); await flush(); await flush();
+  assert.equal(t.out.find((m) => m.id === 2).result.stopReason, 'cancelled');
+});
+
+test('steer: a pi that does not give its messages back does not hold up a stop for long', async () => {
+  const t = await midTurn(); await t.steer('m-1', 'look there too');
+  t.send({ method: 'session/cancel' }); await new Promise((r) => { setTimeout(r, 2200); });
+  assert.equal(t.toldPi().at(-1).type, 'abort'); assert.deepEqual(t.states(), ['m-1 not_read']);
+});
+
+test('steer: too late is refused and pi is not asked; no other text gets through', async () => {
+  const t = await midTurn(); t.pi({ type: 'agent_settled' }); await flush(); await flush();
+  assert.equal((await t.steer('m-1', 'too late', false)).error.code, -32011);
+  assert.ok(!t.toldPi().some((m) => m.type === 'steer'));
+  const u = await midTurn();
+  for (const text of ['', '  ', '/quit', 7]) assert.equal((await u.steer('m-2', text, false)).error.code, -32602, JSON.stringify(text));
+  for (let i = 0; i < 5; i++) await u.steer(`m-${i}`, `n ${i}`);
+  assert.equal((await u.steer('m-9', 'one more', false)).error.code, -32012);
+});
+
+test('steer: a pi that dies tells of every message it had not read', async () => {
+  const t = await midTurn(); await t.steer('m-1', 'look there too');
+  t.child.emit('exit', 1, null); await flush();
+  assert.deepEqual(t.states(), ['m-1 not_read']);
+});
+
+test('steer: the bridge says that it can', async () => {
+  const child = fakePi(); const { send, out } = harness({ spawnFn: () => child });
+  send({ id: 1, method: 'initialize', params: {} }); await flush();
+  assert.equal(out[0].result.agentCapabilities._meta.noevia.steer, true);
+});

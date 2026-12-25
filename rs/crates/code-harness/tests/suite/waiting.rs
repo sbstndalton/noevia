@@ -75,6 +75,12 @@ pub(crate) enum Act {
     Named(&'static str),
     /// Tells of a command that ran, with its exit code 0.
     Ran,
+    /// Waits for a message in the middle of the turn and takes it; `true`: says that it read it.
+    Takes(bool),
+    /// Says that it read the message with this number.
+    Claims(&'static str),
+    /// Works until it is stopped.
+    Hangs,
     /// The turn ends with this error instead of an answer.
     Fail(&'static str),
     /// Asks to run this command and does not wait for the answer.
@@ -83,11 +89,19 @@ pub(crate) enum Act {
     Wait,
 }
 
+fn steered(id: &str) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"_noevia/steered\",\"params\":{{\"sessionId\":\"qa-session\",\"messageId\":\"{id}\",\"state\":\"read\"}}}}\n"
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct Seen {
     pub(crate) prompts: Vec<String>,
     /// `allowed` or `refused` for each question answered to a turn that still listened.
     pub(crate) answers: Vec<String>,
+    /// The messages taken in the middle of a turn.
+    pub(crate) taken: Vec<String>,
     pub(crate) open: usize,
     go: bool,
 }
@@ -127,6 +141,9 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
         let m = next()?;
         let id = m.get("id").as_num();
         let result = match m.get("method").as_str() {
+            Some("initialize") if turn.iter().any(|act| matches!(act, Act::Takes(_))) => {
+                r#"{"protocolVersion":1,"agentCapabilities":{"_meta":{"noevia":{"steer":true}}},"agentInfo":{"name":"qa-agent","version":"0.1"}}"#
+            }
             Some("initialize") => {
                 r#"{"protocolVersion":1,"agentInfo":{"name":"qa-agent","version":"0.1"}}"#
             }
@@ -169,6 +186,28 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
                         Act::Amend => {
                             git(&tree, &["add", "--all"]);
                             git(&tree, &["commit", "-q", "--amend", "-m", "QA rewritten"]);
+                        }
+                        Act::Claims(id) => writer.write_all(steered(id).as_bytes()).ok()?,
+                        Act::Hangs => while next().is_some() {},
+                        Act::Takes(reads) => {
+                            let m = loop {
+                                let m = next()?;
+                                if m.get("method").as_str() == Some("_noevia/steer") {
+                                    break m;
+                                }
+                            };
+                            let given = m.get("params");
+                            let text = given.get("text").as_str()?.to_string();
+                            seen.lock().unwrap().taken.push(text);
+                            if *reads {
+                                let id = given.get("messageId").as_str()?;
+                                writer.write_all(steered(id).as_bytes()).ok()?;
+                            }
+                            let answer = format!(
+                                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"at\":\"step\"}}}}\n",
+                                m.get("id").as_num()?
+                            );
+                            writer.write_all(answer.as_bytes()).ok()?;
                         }
                         Act::Ran => {
                             for update in [

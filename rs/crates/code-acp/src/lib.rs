@@ -59,6 +59,11 @@ pub use env::{
     agent_env, read_agent, read_claude_settings, session_metadata, split_endpoint, Proxy,
 };
 
+/// A message in the middle of a turn: `{ sessionId, messageId, text }`, answered `{ at }`
+/// (core/code-sandbox/pi-acp-bridge.cjs).
+pub const STEER: &str = "_noevia/steer";
+/// The agent's word on such a message: `{ messageId, state }`, `read` or `not_read`.
+pub const STEERED: &str = "_noevia/steered";
 /// ACP `protocolVersion` noevia speaks.
 pub const PROTOCOL_VERSION: f64 = 1.0;
 /// From `session/cancel` to SIGKILL for a spawned agent.
@@ -120,6 +125,8 @@ pub trait Handlers: Send + Sync {
     fn write_text_file(&self, params: &JValue) -> Result<JValue, Refusal>;
     /// `session/update`; never answered, and a failure in it is not the task's.
     fn session_update(&self, update: &JValue);
+    /// A notification of an extension (its method begins with `_`); never answered.
+    fn extension(&self, _method: &str, _params: &JValue) {}
 }
 
 type Hook = Box<dyn Fn() + Send + Sync>;
@@ -437,6 +444,9 @@ impl Shared {
             return;
         }
         if matches!(id, JValue::Undefined) {
+            if let Some(own) = method.as_str().filter(|m| m.starts_with('_')) {
+                self.handlers.extension(own, params);
+            }
             return;
         }
         let which = match method.as_str() {
@@ -682,9 +692,43 @@ pub struct Connection {
     session_id: String,
     session_value: JValue,
     agent: JValue,
+    steers: bool,
     model: Option<String>,
     cancel: Arc<Cancel>,
     hook: u64,
+}
+
+/// Puts a message into the running turn of a connection (noevia's own extension of ACP, spoken by the
+/// pi bridge). It does not keep the agent running.
+#[derive(Clone)]
+pub struct Steerer {
+    shared: Arc<Shared>,
+    session: JValue,
+}
+
+impl Steerer {
+    /// The agent's answer: it has the message and reads it before its next step. `None`: no answer within
+    /// `wait`, so it may have it. An error: it has not.
+    pub fn steer(
+        &self,
+        message_id: &str,
+        text: &str,
+        wait: Duration,
+    ) -> Result<Option<JValue>, Error> {
+        let params = JValue::obj([
+            ("sessionId", self.session.clone()),
+            ("messageId", JValue::Str(message_id.into())),
+            ("text", JValue::Str(text.into())),
+        ]);
+        let answer = self.shared.request(STEER, params);
+        match answer.recv_timeout(wait) {
+            Ok(answer) => answer.map(Some),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(Error::new("The coding harness stopped."))
+            }
+        }
+    }
 }
 
 impl Drop for Connection {
@@ -707,6 +751,14 @@ impl Connection {
     /// What the agent said about itself at `initialize` (`{ name, version, protocolVersion }`).
     pub fn agent(&self) -> &JValue {
         &self.agent
+    }
+
+    /// The way into the running turn, where the agent said it has one.
+    pub fn steerer(&self) -> Option<Steerer> {
+        self.steers.then(|| Steerer {
+            shared: self.shared.clone(),
+            session: self.session_value.clone(),
+        })
     }
 
     /// `session/prompt`: the agent's final answer. The connection is stopped afterwards either way.
@@ -1038,7 +1090,10 @@ pub fn connect(
             ]),
         ),
     ]);
-    let agent = read_agent(&wait(shared.request("initialize", init)).map_err(abandon)?);
+    let said = wait(shared.request("initialize", init)).map_err(abandon)?;
+    let agent = read_agent(&said);
+    let own = said.get("agentCapabilities").get("_meta").get("noevia");
+    let steers = own.get("steer").as_bool() == Some(true);
     let meta = session_metadata(
         options.permission.as_ref(),
         options.harness.as_deref(),
@@ -1071,6 +1126,7 @@ pub fn connect(
         session_id: id,
         session_value: value,
         agent,
+        steers,
         model: options.model,
         cancel,
         hook,

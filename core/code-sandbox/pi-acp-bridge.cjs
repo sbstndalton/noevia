@@ -11,6 +11,8 @@
 //   pi message_update text deltas                                    ->  agent_message_chunk
 //   pi tool_execution_start / _end                                   ->  tool_call / tool_call_update
 //   pi extension_ui_request "confirm" from noevia's gate             ->  session/request_permission
+//   ACP _noevia/steer (a message in the middle of a turn)            ->  pi steer
+//   pi message_start with that message                               ->  _noevia/steered
 //
 // The gate (server/code-harness-config.cjs, written into pi's agent dir by noevia) puts the real
 // tool name and full input in the confirm message, so noevia classifies the actual command. Any
@@ -51,6 +53,15 @@ const MODEL_FAILED = {
 };
 // The JSON-RPC code of that answer to `session/prompt`; noevia shows its message to the person.
 const MODEL_FAILED_CODE = -32010;
+// A message in the middle of a turn (code goes on, step B2b): pi keeps it and reads it before its next
+// model call; nothing is broken off. Two things pi 0.87 does not say, and this bridge does: a message that
+// came too late is kept there and never read, and `abort` throws a waiting one away. So what pi still
+// has is taken back before a turn is answered and before every abort, and reported as not read.
+const STEER = '_noevia/steer';
+const STEERED = '_noevia/steered';
+const MAX_STEERS = 5;
+/** How long the end of a turn or a stop waits for pi to give its messages back. */
+const TAKE_BACK_MS = 2000;
 // Calls noevia allowed that pi has not finished yet; bounded like `refusals`.
 const MAX_ALLOWED_CALLS = 200;
 
@@ -127,6 +138,13 @@ function toolResultFor(event, ran) {
   return update;
 }
 
+/** The text of a pi message, whichever way it holds it. */
+function textOf(message) {
+  const content = message?.content;
+  if (typeof content === 'string') return content;
+  return (Array.isArray(content) ? content : []).filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('');
+}
+
 /** Which of [`MODEL_FAILED`]'s sentences fits pi's error text. The text itself goes nowhere. */
 function modelFailure(text) {
   const said = String(text ?? '');
@@ -176,6 +194,20 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
   let pi = null, sessionId = null, turn = null, piSeq = 0, closed = false;
   let modelError = null; // the running turn's last model message failed: the sentence for the person
   const piPending = new Map();
+  /** Messages pi has and has not read, in the order they came: `{messageId, text}`. */
+  let steers = [];
+  /** Tool calls that run now: a message is read when they are done, else after the thought. */
+  const tools = new Set();
+  const steered = (steer, state) => send({ method: STEERED, params: { sessionId, messageId: steer.messageId, state } });
+  /** What pi has not read comes back; it is told as that, never dropped. */
+  async function takeBack() {
+    if (!steers.length) return;
+    const slow = new Promise((resolve) => { const timer = setTimeout(resolve, TAKE_BACK_MS); timer.unref?.(); });
+    await Promise.race([piCommandWithId({ type: 'clear_queue' }), slow]);
+    // pi's own "read" for a message comes before this answer; what is still here was not.
+    const back = steers; steers = [];
+    for (const steer of back) steered(steer, 'not_read');
+  }
 
   const send = (message) => { try { output.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'); } catch { /* client gone */ } };
   const notify = (update) => send({ method: 'session/update', params: { sessionId, update } });
@@ -229,6 +261,8 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
     if (closed) return;
     closed = true;
     onLog(reason);
+    for (const steer of steers) steered(steer, 'not_read');
+    steers = [];
     if (error) send({ id: null, error: { code: -32000, message: reason } });
     refuseAllPending();
     killPi('SIGTERM');
@@ -300,6 +334,14 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
   function onPiEvent(event) {
     if (event.type === 'response' && event.id && piPending.has(event.id)) { piPending.get(event.id)(event); piPending.delete(event.id); return; }
     if (event.type === 'extension_ui_request') { void onUiRequest(event); return; }
+    if (event.type === 'message_start' && event.message?.role === 'user' && steers.length) {
+      const text = textOf(event.message);
+      const at = steers.findIndex((steer) => steer.text === text);
+      if (at !== -1) steered(steers.splice(at, 1)[0], 'read');
+      return;
+    }
+    if (event.type === 'tool_execution_start') tools.add(String(event.toolCallId));
+    if (event.type === 'tool_execution_end') tools.delete(String(event.toolCallId));
     if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'text_delta') {
       notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: String(event.assistantMessageEvent.delta ?? '') } });
     } else if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'thinking_delta') {
@@ -316,10 +358,14 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
     } else if (event.type === 'agent_settled' && turn) {
       // `agent_end` finishes only one low-level run; retry, compaction or continuation may
       // follow. `agent_settled` is pi 0.87's promise that the whole user turn is actually done.
-      const done = turn; turn = null;
-      if (modelError && !done.cancelled) { onLog(`the model failed: ${modelError}`); done(Promise.reject(Object.assign(Error(modelError), { code: MODEL_FAILED_CODE }))); return; }
-      done({ stopReason: done.cancelled ? 'cancelled' : 'end_turn' });
+      const done = turn; turn = null; tools.clear();
+      void takeBack().then(() => settle(done));
     }
+  }
+
+  function settle(done) {
+    if (modelError && !done.cancelled) { onLog(`the model failed: ${modelError}`); done(Promise.reject(Object.assign(Error(modelError), { code: MODEL_FAILED_CODE }))); return; }
+    done({ stopReason: done.cancelled ? 'cancelled' : 'end_turn' });
   }
 
   function startPi(cwd) {
@@ -344,7 +390,7 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
   }
 
   const methods = {
-    initialize: async () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: false },
+    initialize: async () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: false, _meta: { noevia: { steer: true } } },
       agentInfo: { name: 'pi (noevia bridge)', version: '1' }, authMethods: [] }),
     'session/new': async (params) => {
       if (sessionId) throw Object.assign(Error('One session per bridge'), { code: -32602 });
@@ -363,6 +409,22 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
       if (accepted && accepted.success === false) { turn = null; return { stopReason: 'refusal' }; }
       return finished;
     },
+    // `{messageId, text}` for the running turn: `{at}` says when pi will read it. Refused (-32011) when no
+    // turn runs any more: pi is not even asked, for it would keep the message and never read it.
+    [STEER]: async (params) => {
+      const { messageId, text } = params || {};
+      if (typeof messageId !== 'string' || !messageId || typeof text !== 'string' || !text.trim() || text.startsWith('/')) throw Object.assign(Error('Not a message'), { code: -32602 });
+      if (!pi || params.sessionId !== sessionId || !turn || turn.cancelled) throw Object.assign(Error('The turn is over'), { code: -32011 });
+      if (steers.length >= MAX_STEERS) throw Object.assign(Error('Too many messages wait'), { code: -32012 });
+      const steer = { messageId, text };
+      steers.push(steer);
+      const kept = await piCommandWithId({ type: 'steer', message: text });
+      if (kept?.success === false) {
+        // Not said twice: a take-back in between has reported it already.
+        if (steers.includes(steer)) { steers = steers.filter((x) => x !== steer); throw Object.assign(Error('pi did not take it'), { code: -32011 }); }
+      }
+      return { at: tools.size ? 'step' : 'thought' };
+    },
   };
 
   function onClientMessage(message) {
@@ -373,7 +435,7 @@ function createBridge({ input, output, piCommand = 'pi', piArgs = null, spawnFn 
       resolve?.(message.error ? null : message.result, message.error || null);
       return;
     }
-    if (message.method === 'session/cancel') { if (turn) turn.cancelled = true; toPi({ type: 'abort' }); return; }
+    if (message.method === 'session/cancel') { if (turn) turn.cancelled = true; void takeBack().then(() => toPi({ type: 'abort' })); return; }
     const handler = methods[message.method];
     if (!handler) { if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: 'Method not found' } }); return; }
     handler(message.params).then((result) => send({ id: message.id, result }),

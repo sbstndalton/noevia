@@ -8,7 +8,7 @@
     clippy::panic
 )]
 
-use crate::waiting::{finished_change, git, id_of, resolved, Act, World, PROJECT};
+use crate::waiting::{finished_change, git, id_of, resolved, until, Act, World, PROJECT};
 use code_harness::executor::Fail;
 use code_harness::service::{Project, Ran, Service, MAX_QUEUED};
 use js_json::{wtf16, JValue};
@@ -447,4 +447,169 @@ fn a_message_changed_on_two_devices_is_not_lost_in_silence() {
     assert_eq!(now.get("domains"), &sites);
     server.cancel(&w.tenant, PROJECT, &one).unwrap();
     w.ended(&one);
+}
+
+/// "Now": message `n` into the running turn.
+fn now(w: &World, server: &Service, task: &str, n: usize) -> JValue {
+    let text = format!(
+        r#"{{"queue":"now","repository":"qa-repo","prompt":"QA: message {n}.","continues":"{task}","messageId":"qa-message-{n}"}}"#
+    );
+    server.queue_now(&w.tenant, PROJECT, &body(&text)).unwrap()
+}
+
+fn takes(w: &World, server: &Service, task: &str) {
+    until("the turn takes messages", || server.takes_now(&w.tenant, task));
+}
+
+/// The first message that waits, as the page gets it.
+fn front(w: &World, server: &Service, chain: &str) -> JValue {
+    let view = server.queue_view(&w.tenant, PROJECT, chain);
+    match view.get("messages") {
+        JValue::Arr(messages) => messages.first().cloned().unwrap_or(JValue::Null),
+        _ => JValue::Null,
+    }
+}
+
+fn held(w: &World, server: &Service, chain: &str) -> Option<String> {
+    queue(w, server, chain).0
+}
+
+/// Read in the middle of the turn, it belongs to that task: nothing breaks off, it gets no turn of its
+/// own, and the reviewer of the queue's next message is told of it.
+#[test]
+fn a_message_read_in_the_running_turn_never_runs_again() {
+    let turn = vec![Act::Takes(true), Act::Write("B.md"), Act::Commit];
+    let w = World::new(false, 60_000, vec![turn, writes("C.md")]);
+    let server = w.server();
+    let one = first(&w, &server);
+    takes(&w, &server, &one);
+    // It waited for its turn first.
+    add(&w, &server, &one, 1).unwrap();
+    let said = now(&w, &server, &one, 1);
+    assert_eq!(said.get("state").as_str(), Some("added"), "{said:?}");
+    assert_eq!(said.get("at").as_str(), Some("step"));
+    assert_eq!(said.get("taskId").as_str(), Some(&*one));
+    let job = w.ended(&one);
+    assert_eq!(job.added.len(), 1);
+    assert_eq!(job.added[0].get("text").as_str(), Some("QA: message 1."));
+    assert_eq!(job.added[0].get("state").as_str(), Some("read"));
+    assert!(run_due(&w, &server).is_empty(), "not a second time");
+    assert!(queue(&w, &server, &one).1.is_empty());
+    let again = now(&w, &server, &one, 1);
+    assert_eq!(again.get("state").as_str(), Some("read"), "{again:?}");
+    let again = add(&w, &server, &one, 1).unwrap();
+    assert_eq!(again.get("taskId").as_str(), Some(&*one), "{again:?}");
+    add(&w, &server, &one, 2).unwrap();
+    let two = run_due(&w, &server);
+    w.ended(&two[0]);
+    let seen = w.seen.lock().unwrap();
+    assert_eq!(seen.taken, ["QA: message 1."]);
+    assert_eq!(seen.prompts.len(), 2);
+    assert!(seen.prompts[1].contains("the person added:") && seen.prompts[1].contains("> QA: message 1."));
+}
+
+/// The turn ended before it was read: it is the next message, before all others, once.
+#[test]
+fn a_message_that_came_too_late_is_the_next_one() {
+    let turn = vec![Act::Takes(false), Act::Write("B.md"), Act::Commit];
+    let w = World::new(false, 60_000, vec![turn, writes("C.md"), writes("D.md")]);
+    let server = w.server();
+    let one = first(&w, &server);
+    takes(&w, &server, &one);
+    add(&w, &server, &one, 1).unwrap();
+    assert_eq!(now(&w, &server, &one, 2).get("state").as_str(), Some("added"));
+    assert!(w.ended(&one).added.is_empty(), "the task never read it");
+    let next = front(&w, &server, &one);
+    assert_eq!(next.get("messageId").as_str(), Some("qa-message-2"));
+    assert_eq!(next.get("late").as_bool(), Some(true));
+    // And one that finds no running turn at all.
+    let said = now(&w, &server, &one, 3);
+    assert_eq!(said.get("late").as_bool(), Some(true), "{said:?}");
+    let waiting = ["QA: message 3.", "QA: message 2.", "QA: message 1."];
+    assert_eq!(queue(&w, &server, &one), (None, waiting.map(String::from).to_vec()));
+    let two = run_due(&w, &server);
+    w.ended(&two[0]);
+    let three = run_due(&w, &server);
+    w.ended(&three[0]);
+    let seen = w.seen.lock().unwrap();
+    assert!(seen.prompts[1].contains("QA: message 3."));
+    assert!(seen.prompts[2].contains("QA: message 2."));
+}
+
+/// Stop overtook it: his words are still there, whole, with the page closed and after a restart, and
+/// nothing but he himself sends them again.
+#[test]
+fn a_message_a_stop_overtook_waits_for_him() {
+    let w = World::new(false, 60_000, vec![vec![Act::Takes(false), Act::Hangs], writes("C.md")]);
+    let server = w.server();
+    let one = first(&w, &server);
+    takes(&w, &server, &one);
+    now(&w, &server, &one, 1);
+    assert!(queue(&w, &server, &one).1.is_empty(), "the task has it");
+    let change = r#""change","messageId":"qa-message-1","prompt":"QA: other words.""#;
+    let refused = say(&w, &server, &one, change).unwrap_err();
+    assert_eq!(refused.result.get("taskId").as_str(), Some(&*one));
+    server.cancel(&w.tenant, PROJECT, &one).unwrap();
+    w.ended(&one);
+    for server in [server, w.server()] {
+        let message = front(&w, &server, &one);
+        assert_eq!(message.get("state").as_str(), Some("not_read"));
+        assert_eq!(message.get("text").as_str(), Some("QA: message 1."));
+        assert_eq!(held(&w, &server, &one).as_deref(), Some("stopped"));
+    }
+    let server = w.server();
+    say(&w, &server, &one, r#""go_on""#).unwrap();
+    assert!(run_due(&w, &server).is_empty(), "his go on is not for this one");
+    assert_eq!(held(&w, &server, &one).as_deref(), Some("not_read"));
+    add(&w, &server, &one, 1).unwrap();
+    let two = run_due(&w, &server);
+    assert_eq!(two.len(), 1);
+    w.ended(&two[0]);
+    assert_eq!(w.seen.lock().unwrap().prompts.len(), 2);
+}
+
+/// The server ends while the agent has it: it was written down before the agent got it.
+#[test]
+fn a_message_given_to_a_turn_survives_the_end_of_the_server() {
+    let w = World::new(false, 60_000, vec![vec![Act::Takes(false), Act::Hangs]]);
+    let old = w.server();
+    let one = first(&w, &old);
+    takes(&w, &old, &one);
+    now(&w, &old, &one, 1);
+    let server = w.server();
+    assert_eq!(w.status(&one), "interrupted");
+    let (why, texts) = queue(&w, &server, &one);
+    assert_eq!((why.as_deref(), texts), (Some("failed"), vec!["QA: message 1.".to_string()]));
+    old.cancel(&w.tenant, PROJECT, &one).unwrap();
+}
+
+/// An agent can only have read what it was given.
+#[test]
+fn an_agent_cannot_make_a_waiting_message_disappear() {
+    let turn = vec![Act::Takes(true), Act::Claims("qa-message-2"), Act::Write("B.md"), Act::Commit];
+    let w = World::new(false, 60_000, vec![turn]);
+    let server = w.server();
+    let one = first(&w, &server);
+    takes(&w, &server, &one);
+    add(&w, &server, &one, 2).unwrap();
+    now(&w, &server, &one, 1);
+    assert_eq!(w.ended(&one).added.len(), 1);
+    assert_eq!(queue(&w, &server, &one).1, ["QA: message 2."]);
+}
+
+/// A task that read it and then slept on a question still knows it when it goes on.
+#[test]
+fn a_message_read_before_a_sleep_is_not_forgotten() {
+    let turn = vec![Act::Takes(true), Act::Ask("npm test")];
+    let w = World::new(false, 300, vec![turn, asks()]);
+    let server = w.server();
+    let one = w.start(&server).unwrap();
+    takes(&w, &server, &one);
+    now(&w, &server, &one, 1);
+    let card = id_of(&w.parked(&one));
+    assert!(!server.takes_now(&w.tenant, &one), "nothing runs that could take one");
+    w.answer(&server, &one, "approve", &card).unwrap();
+    w.ended(&one);
+    let seen = w.seen.lock().unwrap();
+    assert!(seen.prompts[1].contains("Added while you worked:") && seen.prompts[1].contains("QA: message 1."));
 }

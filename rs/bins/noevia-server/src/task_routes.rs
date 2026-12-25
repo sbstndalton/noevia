@@ -563,6 +563,20 @@ async fn changes(
         .unwrap_or_else(|_| Rejection::Unavailable.into_response())
 }
 
+/// Whether the task takes a message while it works, and those it took.
+fn with_now(
+    service: &code_harness::service::Service,
+    dir: &str,
+    job: &journals::Job,
+) -> [(String, JValue); 2] {
+    let takes = !journals::terminal(&job.status)
+        && service.takes_now(dir, job.id.as_str().unwrap_or(""));
+    [
+        ("now".to_owned(), JValue::Bool(takes)),
+        ("added".to_owned(), JValue::Arr(job.added.clone())),
+    ]
+}
+
 /// The Code facts' word that a finished task takes another message here.
 const GOES_ON: &str = "goesOn";
 
@@ -678,6 +692,9 @@ async fn chain(
                         JValue::Arr(names.into_iter().map(JValue::Str).collect())
                     });
                     items.push(("files".to_owned(), files));
+                    if queued {
+                        items.extend(with_now(&service, dir, job));
+                    }
                 }
                 view
             })
@@ -809,6 +826,7 @@ fn task_view(
             {
                 let chain = job.chain.as_deref().or(job.id.as_str()).unwrap_or("");
                 items.push(("queue".to_owned(), service.queue_view(dir, project, chain)));
+                items.extend(with_now(service, dir, &job));
             }
             // Only here, not in the lists.
             if let (Surface::Code, JValue::Obj(items)) = (surface, &mut view) {
