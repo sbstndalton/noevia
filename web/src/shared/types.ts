@@ -118,8 +118,8 @@ export interface Message {
   coworkRepository?: string;
   /** The project passages placed in this reply's prompt (#552), in prompt order. */
   sources?: SourceRef[];
-  /** On a user turn: the files attached with this message, by name (#1514). Shown as chips; this client's
-   *  session only, since the server's transcript does not carry them. */
+  /** On a user turn: the files attached with this message, by name (#1514). Shown as chips, and saved with the
+   *  transcript, so they are there after a reload. */
   files?: string[];
   /** On a user turn: the Skill pin it was sent with, `skill_<id>@<sha256>` (#571), so Retry survives a reload. */
   skill?: string;
@@ -168,6 +168,8 @@ export interface ReplyVariant {
 export interface TurnBranch {
   content: string;
   skill?: string;
+  /** The names of the files this version was sent with (Message.files). The server keeps a file that a version names. */
+  files?: string[];
   answers?: ReplyVariant[];
   answer?: number;
   tail: HistoryEntry[];
@@ -534,6 +536,8 @@ export interface HistoryEntry {
   sources?: SourceRef[];
   /** User turns only (#571): the exact Skill pin the message was sent with. */
   skill?: string;
+  /** User turns: the names of the files the message was sent with (Message.files). Untrusted: read back with storedFiles. */
+  files?: unknown;
   /** Assistant turns (#658): the reply ended early after saving changes. */
   paused?: ReplyPause;
   /** #2116: assistant turns only: the reply failed. The sentence the person was shown, saved so a reload still shows

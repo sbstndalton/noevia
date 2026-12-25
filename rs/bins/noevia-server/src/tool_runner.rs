@@ -358,6 +358,15 @@ pub(crate) fn mark_diary(user_dir: &Path, chat: &str) -> std::io::Result<()> {
         .map(drop)
 }
 
+/// [`diary_marked`], or `None` when it cannot be told.
+pub(crate) fn diary_mark_seen(user_dir: &Path, chat: &str) -> Option<bool> {
+    match std::fs::metadata(diary_mark(user_dir, chat)) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 fn diary_mark(user_dir: &Path, chat: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
     let safe: String = chat

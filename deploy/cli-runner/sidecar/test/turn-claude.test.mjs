@@ -132,6 +132,21 @@ test("a usage limit is a fixed sentence with the reset time; the CLI's own text 
   assert.ok(!JSON.stringify(err).includes("Claude AI usage limit reached"));
 });
 
+test("a turn without a sign of the model ends with our own sentence, and the CLI is gone; a stopped one says nothing", async () => {
+  const a = account();
+  writeFileSync(join(a["home"], "stub-mode"), "silent");
+  const begun = Date.now();
+  const events = await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 }));
+  assert.deepEqual(events.map((e) => e.kind ?? e.type), ["init", "no_answer"]);
+  assert.ok(Date.now() - begun >= 1400);
+  const abort = new AbortController();
+  setTimeout(() => abort.abort(), 1000);
+  assert.deepEqual((await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500, abort }))).map((e) => e.type), ["init"]);
+  // Once the model began, this limit is over: an answer that takes longer than it comes whole.
+  writeFileSync(join(a["home"], "stub-mode"), "slow");
+  assert.equal((await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 }))).at(-1).type, "result");
+});
+
 test("classify: sign-in problems and other failures get fixed sentences", () => {
   assert.equal(classify("Please run claude login").kind, "not_signed_in");
   assert.equal(classify("boom").kind, "failed");
