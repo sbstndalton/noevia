@@ -505,6 +505,7 @@ const {
   documentSources,
   workspace: () => currentWorkspace(),
   serverRemote: (id) => require('./diary-scope.cjs').remoteServer(mcpWiring.serverById(id)),
+  storageConnection: () => { const id = requestScope.getStore()?.authn?.user?.id || currentWorkspace().userId; return id ? authService.getStorage(id) : null; },
   executeMcp: (name, args, signal, serverId) => executeMcpToolCall(name, args, signal, serverId),
 });
 // GET /api/toolboxes/permitted is the Rust front's (sbstndalton/noevia#2202 round 2, rust-toolboxes-permitted.cjs):
