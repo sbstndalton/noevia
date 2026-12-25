@@ -1525,6 +1525,11 @@ test('scrolled up: a line says that there is something new, and a question of he
       assert.match(pill().textContent, /question/);
       await scrollTo(1000);
       assert.equal(pill().dataset.novieBelow, 'question', 'it stays');
+      const lifted = () => pill().parentElement.style.getPropertyValue('--shows');
+      assert.equal(lifted(), '0px');
+      await scrollTo(2030);
+      assert.deepEqual([pill().dataset.novieBelow, lifted()], ['question', '30px'], 'the top of her question shows: the line stands above it, not on its buttons');
+      await scrollTo(1000);
       await d.act(async () => { m.say({ event: 'text', add: 'two ' }); await tick(); });
       assert.equal(pill().dataset.novieBelow, 'question', 'whatever else comes');
       await d.click(pill());

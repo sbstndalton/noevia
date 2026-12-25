@@ -146,6 +146,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const fresh = useRef(false);
   const words = live?.text;
   const started = useRef(false);
+  const way = useRef<HTMLDivElement>(null);
   const lookBelow = useCallback(() => {
     const el = scroll.current;
     if (!el) return;
@@ -155,6 +156,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     top.current = el.scrollTop;
     const ask = el.querySelector('[data-novie-ask]')?.getBoundingClientRect(), view = el.getBoundingClientRect();
     const hidden = !!ask && (ask.top > view.bottom - 48 || ask.bottom < view.top + 48);
+    // The line lies over the talk. Where the top of her question shows already, it stands right above that, never on a button of it.
+    way.current?.style.setProperty('--shows', `${ask && ask.top > view.bottom - 48 ? Math.max(0, Math.ceil(view.bottom - ask.top)) : 0}px`);
     setBelow(hidden ? 'question' : fresh.current ? 'new' : null);
   }, []);
   // He has moved up and the browser has not said so yet: her next word must not take him back.
@@ -261,7 +264,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {card && <Ask key={card.request} card={card} state={state} tab={tab} />}
         </div>
       </div>
-      <div className="nt-below">
+      <div ref={way} className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
       <Queue state={state} tab={tab} />

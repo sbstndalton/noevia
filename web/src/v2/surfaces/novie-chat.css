@@ -68,7 +68,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-queue button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }
 .nt-below { position: relative; flex: none; height: 0 }
 .nt-below button { position: absolute; bottom: var(--sp-2); left: 50%; display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding-inline: var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 14px; font-weight: 600; white-space: nowrap; transform: translateX(-50%) }
-.nt-below button[data-novie-below="question"] { background: var(--warning) }
+.nt-below button[data-novie-below="question"] { bottom: calc(var(--sp-2) + var(--shows, 0px)); background: var(--warning) }
 /* While she asks something, the way to what is new has a row of its own: it must never lie over the buttons of her question. The way to her question is there only while that
    is out of view, and lies over the talk: a row would take room from it, and what he had read of the question would count as unread. */
 .nt[data-asks] .nt-below:has([data-novie-below="new"]) { height: auto }
