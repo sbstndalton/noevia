@@ -361,6 +361,7 @@ async function few(n, jobs) {
       await settled(page);
       await shot('14-doing');
       const busy = await page.evaluate(LOOK);
+      check((await rose()).n > 100, `${at}: and it can still be seen`, await rose());
       check(busy.worst >= 4.5, `${at}: her light behind that line leaves it at 4.5:1 or more`, busy);
       await door({ doing: null });
       await door({ novie: 'asleep', wakes: Date.now() + 3_600_000 });
