@@ -432,3 +432,22 @@ fn a_task_that_slept_still_knows_what_was_said_before() {
     assert!(prompt.contains("> QA: tidy the notes."), "{prompt}");
     assert!(prompt.contains("The person declined it."));
 }
+
+/// He deleted the branch while the question waited: the task does not start over in silence. The
+/// question stays, and Stop still works.
+#[test]
+fn a_sleeping_task_whose_branch_is_gone_says_so_and_starts_nothing() {
+    let asks = vec![Act::Write("B.md"), Act::Ask("npm test")];
+    let w = World::new(false, 250, vec![asks, vec![]]);
+    let server = w.server();
+    let one = task_of(&send(&w, &server, PROJECT, "QA: test.", "").unwrap());
+    let card = id_of(&w.parked(&one));
+    git(&w.repo(), &["branch", "-q", "-D", &branch(&one)]);
+    for said in ["approve", "deny"] {
+        assert_eq!(code(w.answer(&server, &one, said, &card)), "work_missing");
+    }
+    assert_eq!(w.status(&one), "waiting_approval");
+    assert_eq!(w.seen.lock().unwrap().prompts.len(), 1);
+    server.cancel(&w.tenant, PROJECT, &one).unwrap();
+    assert_eq!(w.status(&one), "cancelled");
+}

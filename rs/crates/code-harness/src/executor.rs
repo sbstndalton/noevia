@@ -826,6 +826,12 @@ impl Executor {
         still: &dyn Fn() -> bool,
         decided: JValue,
     ) -> Result<(), Fail> {
+        // Its branch had work and is gone (deleted, or an older copy restored): it never starts over from
+        // the first commit in silence.
+        let stands = self.deps.workspaces.standing(task_id).ok().flatten();
+        if stands.is_some_and(|s| s.gone) {
+            return Err(coded("work_missing", BRANCH_NOT_TAKEN));
+        }
         let claim = ClaimRequest {
             repo_path: None,
             harness: &req.harness,
