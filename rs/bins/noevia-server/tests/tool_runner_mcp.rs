@@ -923,6 +923,9 @@ async fn a_file_tool_in_the_diary_folder_marks_the_chat_before_it_runs() {
         assert_eq!(got, ("read".to_owned(), false), "{path}");
     }
     assert_eq!(marks(&dir), 0);
+    // What the way out asks (cli_provider_routes.rs, chat_native.rs).
+    let used = || noevia_server::chat_graph::used_diary(w.dir.path(), A, CHAT);
+    assert!(!used());
     // In it, by another spelling, and a folder above it: marked when the server is asked.
     for (tool, path) in [
         ("nc_webdav_read_file", "Diary/a.md"),
@@ -932,6 +935,10 @@ async fn a_file_tool_in_the_diary_folder_marks_the_chat_before_it_runs() {
         marked_at_call.lock().unwrap().clear();
         assert_eq!(text(ask(tool, path).await).0, "read", "{path}");
         assert_eq!(*marked_at_call.lock().unwrap(), [1], "{path}");
+        // It stays when the transcript is saved again, and that names no Diary tool.
+        assert!(used(), "{path}");
+        save_transcript(&w, CHAT, CLEAN);
+        assert!(used(), "{path}");
         // From then on the chat is core's, as after a Diary tool.
         assert!(ask("nc_webdav_read_file", "Work/a.md").await.is_none());
         std::fs::remove_dir_all(dir.join("diary-touched")).unwrap();

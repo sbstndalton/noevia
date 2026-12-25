@@ -8,7 +8,7 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-A chat whose file tools touch the Diary folder is marked as one that used the Diary (#4670). Until now only the Diary's own tools set that mark; a chat that read the same files with a storage tool could be moved to an outside provider and took the answers along. The place decides: the Diary folder and what is in it, a folder above it, a folder that was it before, and any path that can't be judged. The mark is set before the tool runs, and if it can't be set, the tool isn't run. Files in other folders set no mark. Chats from before this version aren't marked afterwards.
+A chat whose file tools touch the Diary folder counts as one that used the Diary, as with the Diary's own tools (#4670). The place decides, not the tool. The mark is set before the tool runs, and if it can't be set, the tool isn't run. Files in other folders set no mark.
 
 A folder that was once the Diary folder stays private. Choosing another Diary folder moves nothing, and until now the old folder was then an ordinary one: chats with a cloud model and agents could read it, and it could be copied into projects. Now it stays closed to them, and Settings, Storage lists it with a button that makes it ordinary. This holds when the storage address changes on the same server, and for a Diary that lay at the top of the storage: then the whole storage stays closed to them. Folders left before this version are not known. A Diary folder that can't be used (`.`, `../x`, a space before or after a name) is refused when saving.
 

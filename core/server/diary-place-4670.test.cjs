@@ -50,6 +50,21 @@ test('the chat is marked before the call runs, and tools that leave this server 
   }
 });
 
+test('the mark stays: another process reads it, and a transcript that no longer names the call changes nothing', async (t) => {
+  const w = world(t);
+  const ask = (chatId) => require('node:child_process').execFileSync(process.execPath, ['-e',
+    'require(process.argv[1]).diaryTouched({ workspace: { dir: process.argv[2] }, chatId: process.argv[3], history: [] }).then((r) => console.log(r))',
+    path.join(__dirname, 'diary-scope.cjs'), w.dir, chatId], { encoding: 'utf8' }).trim();
+  const save = (history) => fs.writeFileSync(path.join(w.dir, 'history-chat-1.json'), JSON.stringify({ history }));
+  save([{ role: 'user', content: 'hi' }]);
+  assert.equal(ask('chat-1'), 'false');
+  await w.run(READ, { path: 'Papers/Diary/a.md' });
+  assert.equal(ask('chat-1'), 'true');
+  save([]);
+  assert.equal(ask('chat-1'), 'true');
+  assert.equal(ask('chat-2'), 'false');
+});
+
 test('an ordinary folder beside it leaves no mark, nor does a call that is refused unread', async (t) => {
   const w = world(t);
   assert.equal((await w.run(READ, { path: 'Papers/Work/a.md' })).text, 'result');
@@ -80,5 +95,6 @@ test('every tool the file boxes offer is judged by its place, and index.cjs hand
   assert.ok(seen >= 20);
   assert.match(fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8'), /storageConnection: \(\) => \{ const id = requestScope\.getStore\(\)\?\.authn\?\.user\?\.id \|\| currentWorkspace\(\)\.userId; return id \? authService\.getStorage\(id\) : null; \},/);
   // The Rust runner says the same when it can't mark.
-  assert.ok(fs.readFileSync(path.join(__dirname, '../../rs/bins/noevia-server/src/diary_place.rs'), 'utf8').includes(`"${UNMARKED_TEXT}"`));
+  const rs = ['../..', '../../..'].map((up) => path.join(__dirname, up, 'rs/bins/noevia-server/src/diary_place.rs')).find((f) => fs.existsSync(f));
+  assert.ok(fs.readFileSync(rs, 'utf8').includes(`"${UNMARKED_TEXT}"`));
 });
