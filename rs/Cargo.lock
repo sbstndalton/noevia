@@ -4577,6 +4577,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "server-features",
+ "storage-path",
  "tempfile",
 ]
 
