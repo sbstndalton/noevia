@@ -406,7 +406,7 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.engine.goesOn": "Seguirá en cuanto el motor esté libre.",
   "projects.code.engine.box": "Una tarea espera al motor.",
   "projects.code.neverBegan": "La tarea terminó antes de empezar.",
-  "projects.code.ended": "Terminada",
+  "projects.code.ended": "Cerrada",
   "projects.code.toBox": "Volver a poner sus palabras en el cuadro",
   "projects.code.olderDraft": "Un borrador anterior: {text}",
   "projects.code.waitsElsewhere.one": "1 tarea te espera en otro proyecto.",

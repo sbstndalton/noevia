@@ -406,7 +406,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.engine.goesOn": "Cela continuera dès que le moteur sera libre.",
   "projects.code.engine.box": "Une tâche attend le moteur.",
   "projects.code.neverBegan": "La tâche s’est terminée avant de commencer.",
-  "projects.code.ended": "Terminée",
+  "projects.code.ended": "Clôturée",
   "projects.code.toBox": "Remettre son texte dans le champ",
   "projects.code.olderDraft": "Un brouillon plus ancien : {text}",
   "projects.code.waitsElsewhere.one": "1 tâche vous attend dans un autre projet.",

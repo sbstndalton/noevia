@@ -94,7 +94,7 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.hear.stop": "Arrêter et l’écrire",
   "novie.hear.asking": "En attente du micro…",
   "novie.hear.listening": "À l’écoute",
-  "novie.hear.notReady": "Le micro n’a pas pu être prêt. Rien n’a été entendu ; réessayez.",
+  "novie.hear.notReady": "Le micro n’était pas prêt. Rien n’a été entendu ; réessayez.",
   "novie.hear.writing": "Mise par écrit…",
   "novie.hear.time": "{time} sur {max}",
   "novie.hear.refused": "Cette page ne peut pas utiliser le micro. Autorisez-le dans les réglages de votre navigateur ou de votre téléphone, puis touchez à nouveau.",

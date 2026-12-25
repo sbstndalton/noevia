@@ -94,7 +94,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.hear.stop": "Ferma e scrivi",
   "novie.hear.asking": "In attesa del microfono…",
   "novie.hear.listening": "In ascolto",
-  "novie.hear.notReady": "Il microfono non è diventato pronto. Non si è sentito nulla; riprova.",
+  "novie.hear.notReady": "Il microfono non era pronto. Non si è sentito nulla; riprova.",
   "novie.hear.writing": "Lo sto scrivendo…",
   "novie.hear.time": "{time} di {max}",
   "novie.hear.refused": "Questa pagina non può usare il microfono. Consentilo nelle impostazioni del browser o del telefono, poi tocca di nuovo.",

@@ -94,7 +94,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.hear.stop": "Stoppen en opschrijven",
   "novie.hear.asking": "Wacht op de microfoon…",
   "novie.hear.listening": "Luistert",
-  "novie.hear.notReady": "De microfoon kwam niet gereed. Er is niets gehoord; probeer het nog eens.",
+  "novie.hear.notReady": "De microfoon was niet op tijd klaar. Er is niets gehoord; probeer het nog eens.",
   "novie.hear.writing": "Wordt opgeschreven…",
   "novie.hear.time": "{time} van {max}",
   "novie.hear.refused": "Deze pagina mag de microfoon niet gebruiken. Sta het toe in de instellingen van je browser of telefoon en tik dan opnieuw.",

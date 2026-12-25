@@ -407,7 +407,7 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.engine.box": "Uma tarefa está aguardando o motor.",
   "projects.code.neverBegan": "A tarefa terminou antes de começar.",
   "projects.code.ended": "Encerrada",
-  "projects.code.toBox": "Colocar o texto de volta no campo",
+  "projects.code.toBox": "Colocar o texto de volta na caixa",
   "projects.code.olderDraft": "Um rascunho anterior: {text}",
   "projects.code.waitsElsewhere.one": "1 tarefa espera por você em outro projeto.",
   "projects.code.waitsElsewhere.other": "{count} tarefas esperam por você em outros projetos.",

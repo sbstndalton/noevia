@@ -462,7 +462,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.queue.actionFailedError": "Warteschlange konnte nicht aktualisiert werden. Bitte erneut versuchen.",
   "chat.queue.itemInFlightError": "Diese eingereihte Nachricht wird bereits gesendet.",
   "chat.queue.orderMismatchError": "Die Warteschlange wurde andernorts geändert. Liste aktualisiert.",
-  "chat.queue.attachmentsDisabled": "Entferne oder beende Anhänge vor dem Einreihen oder sofortigen Senden.",
+  "chat.queue.attachmentsDisabled": "Entferne die Anhänge oder warte, bis sie fertig sind, bevor du einreihst oder sofort sendest.",
   "chat.steer.notAcceptingError": "Diese Antwort kann gerade nicht gelenkt werden.",
   "chat.steer.noActiveRunError": "Es gibt keine laufende Antwort zum Lenken.",
   "chat.steer.action": "Stoppen und jetzt senden",
