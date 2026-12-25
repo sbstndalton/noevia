@@ -8,7 +8,7 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-The card for the work of a failed Code task says why in the same plain sentence as the task itself, with the same `failure: {"id", "detail"}`; raw text of a broken connection, a path or an address is not on it (#4701).
+The card for the work of a failed Code task says why in the same plain sentence as the task itself, with the same `failure: {"id", "detail"}`; raw text of a broken connection, a path or an address is not on it, and is sent to no reviewer model. A project's chat that is told about recent Code tasks gets a plain sentence too (#4701).
 
 A Code task whose last model call failed no longer loses its review (#4687). With the Planner review on, a task that had saved changes on its branch before it failed still shows them for acceptance. The task is still called failed, with the same sentence, and the card says that it did not finish. A failed task without changes, a stopped one, and one the rules ended are not reviewed. Accepting merges nothing by itself.
 

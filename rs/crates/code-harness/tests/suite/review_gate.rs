@@ -784,6 +784,11 @@ const MODEL_FAILED: &str = "The model did not answer, so the task stopped. Try a
 /// The fixture's scenario `name`, but the agent's turn ends with [`MODEL_FAILED`]; `extra` steps come
 /// just before that, and `keys` are set on the scenario.
 fn failing(name: &str, extra: Vec<JValue>, keys: Vec<(&str, JValue)>) -> Ran {
+    failing_with(MODEL_FAILED, name, extra, keys)
+}
+
+/// [`failing`], with `why` as the error the turn ends with.
+fn failing_with(why: &str, name: &str, extra: Vec<JValue>, keys: Vec<(&str, JValue)>) -> Ran {
     let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
     let mut sc = f.get("scenarios").get(name).clone();
     let JValue::Obj(items) = &mut sc else {
@@ -803,7 +808,7 @@ fn failing(name: &str, extra: Vec<JValue>, keys: Vec<(&str, JValue)>) -> Ran {
         return run(name, &sc);
     };
     let failure = format!(
-        "{{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{{\"code\":-32010,\"message\":\"{MODEL_FAILED}\"}}}}\n"
+        "{{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{{\"code\":-32010,\"message\":\"{why}\"}}}}\n"
     );
     script[at] = JValue::obj([("send", s(&failure))]);
     for (i, step) in extra.into_iter().enumerate() {
@@ -1021,4 +1026,47 @@ fn a_failed_task_says_what_really_happened() {
     let (job, mut seen) = view(&ran);
     server_projects::task_failure::tell(&job, &mut seen);
     assert!(seen.get("failure").is_nullish() && seen.get("error").is_nullish());
+}
+
+/// noevia#4701: the raw text of a failure, with a path or an address in it, is sent to no reviewer model (it
+/// can be one in the cloud), stands on no card and in no log, and in the journal only as the task's error.
+#[test]
+fn a_raw_failure_goes_to_no_model_no_card_and_no_log() {
+    const TOLD: &str = "Something went wrong on the server, so the task stopped.";
+    for raw in [
+        "Broken pipe (os error 32)",
+        "connect ECONNREFUSED 192.0.2.1:8080 for /made/up/place/notes.md",
+    ] {
+        let ran = failing_with(raw, "approved-and-accepted", Vec::new(), Vec::new());
+        let end = ran.journal.last().unwrap();
+        assert_eq!(end.get("type").as_str(), Some("job.failed"));
+        assert_eq!(end.get("data").get("error").as_str(), Some(raw), "kept");
+        let sent = text(&ran.calls);
+        let told = format!("The run did not finish: {TOLD}");
+        assert!(sent.contains(&told), "the reviewer is told: {sent}");
+        let JValue::Arr(cards) = &ran.asked else {
+            panic!()
+        };
+        assert_eq!(cards.len(), 1);
+        let reason = cards[0].get("reason").as_str().unwrap();
+        assert!(reason.contains(TOLD), "{reason}");
+        let failure = cards[0].get("failure");
+        assert_eq!(text(failure), r#"{"id":"unknown","detail":null}"#);
+        let mut before: Vec<JValue> = ran.journal.clone();
+        let JValue::Obj(last) = before.pop().unwrap().get("data").clone() else {
+            panic!()
+        };
+        before.extend(last.into_iter().filter(|(k, _)| k != "error").map(|(_, v)| v));
+        for (what, all) in [
+            ("the reviewer model", sent),
+            ("the card", text(&ran.asked)),
+            ("the log", text(&ran.logs)),
+            ("the reviewer's log", text(&ran.review_logs)),
+            ("the rest of the journal", text(&JValue::Arr(before))),
+        ] {
+            for part in [raw, "os error", "ECONN", "192.0.2.1", "/made/up"] {
+                assert!(!all.contains(part), "{what}: {part} in {all}");
+            }
+        }
+    }
 }
