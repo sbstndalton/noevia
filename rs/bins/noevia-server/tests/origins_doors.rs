@@ -35,6 +35,7 @@ const WRITERS: [&str; 10] = [
 #[rustfmt::skip]
 const KNOWN: &[(&str, &str, usize, &str)] = &[
     ("bins/noevia-server/src/mcp_call.rs", "origins::call(", 1, "every tool call that writes: storage_write_file, Nextcloud, any other server"),
+    ("bins/noevia-server/src/origins_op.rs", "origins::tool(", 1, "a project file core saves itself, NOEVIA_RUST_PROJECT_WRITE off"),
     ("bins/noevia-server/src/project_storage_io.rs", "writes::write_file(", 1, "project_storage.rs"),
     ("bins/noevia-server/src/source_storage_io.rs", "writes::write_file(", 1, "SourceStorage::write, see storage.write"),
     ("crates/storage-tools/src/lib.rs", "writes::write_file(", 1, "storage_write_file, through mcp_call.rs"),
@@ -166,7 +167,7 @@ impl Backend for Fake {
         Some(self.data.clone())
     }
     async fn servers(&self) -> Vec<ServerSpec> {
-        [("noevia", "internal"), ("files", "nextcloud"), ("other", "none")]
+        [("noevia", "internal"), ("nextcloud", "nextcloud"), ("other", "none")]
             .map(|(id, auth)| ServerSpec {
                 id: id.to_owned(),
                 url: "http://127.0.0.1:9/qa".to_owned(),
@@ -242,32 +243,103 @@ fn request(server: &str, name: &str, arguments: &str, write: bool) -> Request {
     }
 }
 
+/// One call to a new account; what the linked file counted as when it arrived, or `None` when it never did.
+async fn once(server: &str, tool: &str, arguments: &str, write: bool, home: bool) -> Option<Origin> {
+    let d = tempfile::tempdir().unwrap();
+    if home {
+        std::fs::create_dir_all(d.path().join("users").join(USER)).unwrap();
+    }
+    let fake = Fake {
+        data: d.path().to_owned(),
+        then: Mutex::default(),
+    };
+    let limits = Mutex::new(RateLimit::default());
+    let said = execute(&fake, &limits, &request(server, tool, arguments, write)).await;
+    let then = fake.then.lock().unwrap().first().copied();
+    assert_eq!(then.is_none(), said.text.starts_with("ERROR: noevia could not note"), "{}", said.text);
+    then
+}
+
 #[tokio::test]
 async fn a_tool_call_that_writes_is_noted_before_it_is_made() {
     for (server, tool, arguments) in [
         ("noevia", "storage_write_file", r#"{"path":"Work/told.md","content":"a day"}"#),
-        ("files", "nc_webdav_write_file", r#"{"path":"/Work/told.md","content":"changed there"}"#),
-        ("files", "nc_notes_create_note", r#"{"title":"QA","content":"a day"}"#),
+        ("nextcloud", "nc_webdav_write_file", r#"{"path":"/Work/told.md","content":"changed there"}"#),
+        ("nextcloud", "nc_notes_create_note", r#"{"title":"QA","content":"a day"}"#),
         ("other", "put_it_somewhere", r#"{"what":[{"text":"a day"}]}"#),
     ] {
-        let d = tempfile::tempdir().unwrap();
-        let home = d.path().join("users").join(USER);
-        std::fs::create_dir_all(&home).unwrap();
-        let fake = Fake {
-            data: d.path().to_owned(),
-            then: Mutex::default(),
-        };
-        let limits = Mutex::new(RateLimit::default());
-        // A read leaves nothing.
-        execute(&fake, &limits, &request(server, tool, arguments, false)).await;
-        execute(&fake, &limits, &request(server, tool, arguments, true)).await;
-        assert_eq!(*fake.then.lock().unwrap(), [Origin::Folder, Origin::Tool], "{tool}");
-        // Can't be noted: isn't made.
-        let list = home.join("project-origins/written");
-        std::fs::remove_file(&list).unwrap();
-        std::fs::create_dir(&list).unwrap();
-        let said = execute(&fake, &limits, &request(server, tool, arguments, true)).await;
-        assert!(said.text.starts_with("ERROR: noevia could not note"), "{}", said.text);
-        assert_eq!(fake.then.lock().unwrap().len(), 2, "{tool} was made all the same");
+        assert_eq!(once(server, tool, arguments, true, true).await, Some(Origin::Tool), "{tool}");
+        // An account without its directory: what is written now would be nobody's later.
+        assert_eq!(once(server, tool, arguments, true, false).await, None, "{tool}");
     }
+}
+
+#[tokio::test]
+async fn a_write_nobody_can_place_leaves_no_linked_file_known() {
+    let text = r#"{"path":"Else/x.md","title":"told","content":"more"}"#;
+    // The file it names is another one: this one stays what it was.
+    for tool in ["nc_webdav_write_file", "nc_webdav_create_directory", "nc_webdav_delete_resource"] {
+        assert_eq!(once("nextcloud", tool, text, true, true).await, Some(Origin::Folder), "{tool}");
+    }
+    assert_eq!(once("noevia", "storage_write_file", text, true, true).await, Some(Origin::Folder));
+    for (server, tool, arguments) in [
+        ("nextcloud", "nc_notes_append_content", text),
+        ("nextcloud", "nc_webdav_move_resource", text),
+        ("nextcloud", "nc_webdav_write_file", r#"{"content":"more"}"#),
+        ("nextcloud", "nc_webdav_write_file", r#"{"path":"/","content":"more"}"#),
+        ("nextcloud", "nc_webdav_write_file", r#"{"path":["Else/x.md"],"content":"more"}"#),
+        // The same name on another server is another tool.
+        ("other", "nc_webdav_write_file", text),
+    ] {
+        assert_eq!(once(server, tool, arguments, true, true).await, Some(Origin::Unknown), "{server} {tool} {arguments}");
+    }
+}
+
+#[tokio::test]
+async fn a_call_is_a_write_unless_noevias_own_list_says_it_only_reads() {
+    let ask = r#"{"path":"Work/told.md"}"#;
+    assert_eq!(once("nextcloud", "nc_webdav_read_file", ask, false, true).await, Some(Origin::Folder));
+    // Said to be a write by whoever asks: then it is one.
+    assert_eq!(once("nextcloud", "nc_webdav_read_file", ask, true, true).await, Some(Origin::Tool));
+    for (server, tool) in [
+        ("other", "nc_webdav_read_file"),
+        ("other", "get_something"),
+        ("nextcloud", "nc_webdav_write_file"),
+        ("nextcloud", "nc_brand_new_tool"),
+    ] {
+        assert_eq!(once(server, tool, ask, false, true).await, Some(Origin::Tool), "{server} {tool}");
+        assert_eq!(once(server, tool, ask, false, false).await, None, "{server} {tool}");
+    }
+}
+
+/// A Code folder's files are read by its own import, by its tasks and by nobody else: no chat, tool, search or prompt is
+/// handed them. A new reader fails here until somebody has said how it keeps a folder at home that must stay there.
+#[test]
+fn nobody_else_opens_a_code_folder() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let mut files = Vec::new();
+    rust_files(&root.join("bins"), &mut files);
+    rust_files(&root.join("crates"), &mut files);
+    let mut found = BTreeSet::new();
+    for at in files {
+        let name = at.strip_prefix(&root).unwrap().to_str().unwrap().to_owned();
+        let text = code(&at);
+        if !name.contains("/tests/")
+            && ["\"code-folders", "folders::DIR", "Folders::new(", "\"code-workspaces", "Workspaces::new("]
+                .iter()
+                .any(|open| text.contains(open))
+        {
+            found.insert(name);
+        }
+    }
+    let known = [
+        // The addresses of this feature: names, counts and changes, for the person's own page.
+        "bins/noevia-server/src/code_folder_routes.rs",
+        // Closes them.
+        "crates/server-projects/src/code_import.rs",
+        // Makes them, and the task's own copy for the assistant that was checked at the start.
+        "crates/code-workspace/src/folders.rs",
+        "crates/code-workspace/src/lib.rs",
+    ];
+    assert_eq!(found, known.map(str::to_owned).into());
 }

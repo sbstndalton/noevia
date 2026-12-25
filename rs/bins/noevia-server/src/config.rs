@@ -961,7 +961,7 @@ impl Config {
         let code_folders = crate::node_presence::parse_strict(
             crate::code_folder_routes::SWITCH,
             get(crate::code_folder_routes::SWITCH).as_deref(),
-        )?;
+        )? && crate::code_folder_routes::only_the_front_writes(&|k| get(k));
         let code_relay_local =
             crate::code_relay::parse_local_switch(get(crate::code_relay::LOCAL_SWITCH).as_deref())?;
         let chat_fence = crate::node_presence::parse_strict(

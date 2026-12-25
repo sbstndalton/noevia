@@ -157,8 +157,16 @@ fn garden() -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn off_the_addresses_are_not_there() {
+    not_there(&[]).await;
+    // On, but core would write project files itself, or is told to.
+    not_there(&[ON, ("NOEVIA_RUST_PROJECT_WRITE", "0")]).await;
+    not_there(&[ON, ("NOEVIA_RUST_PROJECT_WRITE", "")]).await;
+    not_there(&[ON, ("NOEVIA_RUST_PROJECTS", "0")]).await;
+}
+
+async fn not_there(env: &'static [(&'static str, &'static str)]) {
     within(async {
-        let r = rig(opts(&[])).await;
+        let r = rig(opts(env)).await;
         for (m, p) in [
             ("GET", "/api/code/folders"),
             ("POST", "/api/code/folders"),
@@ -728,6 +736,10 @@ async fn his_word_takes_a_file_along_and_the_folder_stays_home_for_good() {
             let ask = json!({"folder": id, "prompt": "QA", "capabilities": ["read_repository", way], "staysHome": false, "cloudOk": true});
             assert_eq!(code(r.call(OWNER, "POST", "/api/code/tasks", Some(ask)).await), (409, "local_only".into()), "{way}");
         }
+        for sites in [json!(["qa.example"]), json!("qa.example")] {
+            let ask = json!({"folder": id, "prompt": "QA", "domains": sites});
+            assert_eq!(code(r.call(OWNER, "POST", "/api/code/tasks", Some(ask)).await), (409, "local_only".into()), "sites by name alone");
+        }
         // Another account, and a second import.
         assert_eq!(r.begin(OTHER, &id).await.0, 404);
         assert_eq!(r.preview().await["code"], "already_imported");
@@ -735,10 +747,15 @@ async fn his_word_takes_a_file_along_and_the_folder_stays_home_for_good() {
         // The file leaves the project: the folder's history has it all the same.
         r.project(OWNER, json!(&files[1..]), &json!({}));
         assert_eq!(r.folder(&id).await["staysHome"], true);
-        // A task at home works.
+        // A task at home works. Its assistant is given no tool server, so it can hand the files to none.
         let (status, v) = r.begin(OWNER, &id).await;
         assert_eq!(status, 202, "{v}");
         r.task_until(v["taskId"].as_str().unwrap(), |v| v["status"] == "completed").await;
+        {
+            let s = r.sandbox.lock().unwrap();
+            assert_eq!((s.heard.matches("mcpServers").count(), s.heard.matches("\"mcpServers\":[]").count()), (1, 1));
+            assert!(s.heard.contains("QA: greet."));
+        }
         r.quiet().await;
         // Taken out and brought in again: asked again, nothing is remembered.
         r.project(OWNER, json!(files), &json!({}));
@@ -769,6 +786,12 @@ async fn no_yes_takes_a_folder_that_stays_home_to_another_assistant() {
             std::fs::write(&facts, now.to_string()).unwrap();
             let (status, v) = r.begin(OWNER, &id).await;
             assert_eq!((status, &v["code"]), (409, &json!("local_only")), "{v}");
+            for more in [json!({"model": "qa-other-model"}), json!({"cloudOk": true, "staysHome": false}), json!({"harness": "qa-nobody"})] {
+                let mut ask = json!({"folder": id, "prompt": "QA: greet."});
+                ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                let (status, v) = r.call(OWNER, "POST", "/api/code/tasks", Some(ask)).await;
+                assert!(matches!(status, 400 | 409), "{more}: {status} {v}");
+            }
             let (_, v) = r.call(OWNER, "GET", &at, None).await;
             assert_eq!((&v["allowed"], &v["code"]), (&json!(false), &json!("local_only")));
             let yes = json!({"assistant": there["assistant"], "cloudOk": true});

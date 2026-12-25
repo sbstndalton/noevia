@@ -22,6 +22,7 @@ mod retrieval_store;
 mod sampling_settings;
 mod specialist_page_save;
 mod storage_integrations;
+mod origins_op;
 mod text_write_op;
 mod turn_fence_routes;
 mod vault_mirror;

@@ -675,6 +675,21 @@ mod tests {
     }
 
     #[test]
+    fn after_a_write_nobody_can_place_linked_files_are_asked_about_too() {
+        let mut r = Rig::new(webdav());
+        r.diary_used = true;
+        let p = project(&text("Notes/list.md", Some("Notes"), "old, and a day"));
+        assert_eq!(paths(&r.select(&p).unwrap()), ["Notes/list.md"]);
+        let ask = wtf16::parse(r#"{"title":"list","add":"a day"}"#).unwrap();
+        crate::origins::call(r.dir.path(), &ask, false).unwrap();
+        let s = r.select(&p).unwrap();
+        assert_eq!((s.files.len(), asked(&s)), (0, vec!["Notes/list.md false".to_owned()]));
+        r.mine.insert(("Notes/list.md".into(), sha_hex(b"old, and a day")));
+        let s = r.select(&p).unwrap();
+        assert_eq!((paths(&s), s.stays_home), (vec!["Notes/list.md"], true));
+    }
+
+    #[test]
     fn what_is_known_to_be_private_is_never_asked_about() {
         let mut r = Rig::new(webdav());
         r.diary_used = true;

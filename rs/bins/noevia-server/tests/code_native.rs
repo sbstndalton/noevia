@@ -804,6 +804,7 @@ async fn rig(o: Opts) -> Rig {
         ("CODE_REPOS", format!("qa-repo|{}", repo.display())),
         ("CODE_HARNESS_ENDPOINT", sandbox_addr.to_string()),
         ("CODE_HARNESS_VERSION", "0.0.0-qa".into()),
+        ("NOEVIA_RUST_PROJECT_WRITE", "1".into()),
         ("CODE_VERIFY_ENDPOINT", verify_addr.to_string()),
         // The default provider the front's engine facts name for the role engine (core's
         // `codeRoleEndpoint`): the synthetic model endpoint.

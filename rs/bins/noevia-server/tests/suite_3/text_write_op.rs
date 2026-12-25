@@ -161,4 +161,40 @@ async fn the_op_writes_for_the_account_core_names_and_nobody_else() {
         )
     );
     assert_eq!(listed(B), vec!["b.md".to_owned()]);
+
+    // This door notes who writes, for the whole text as it is saved: core has put an edit's text together before it asks.
+    use server_projects::origins::{Known, Origin};
+    let home = d.path().join("users").join(B);
+    let origin = |name: &str, source: Option<&str>, text: &str| {
+        let f = serde_json::json!({"name": name, "source": source}).to_string();
+        Known::read(&home, "qa-p").of(&js_json::parse(&f).unwrap(), text)
+    };
+    let first = "QA synthetic text";
+    let whole = "QA synthetic text\nand a piece";
+    assert_eq!(origin("b.md", None, first), Origin::Tool);
+    assert_eq!(origin("Docs/copy.md", Some("Docs"), whole), Origin::Folder);
+    let edit = |text: &str| {
+        serde_json::json!({"user": B, "project": "qa-p", "name": "b.md", "text": text, "expectName": "b.md",
+            "expectContent": first, "expectAttachment": attachment(&home)})
+        .to_string()
+    };
+    let (status, reply) = op(Some(TOKEN), edit(whole)).await;
+    assert_eq!((status, &reply["error"]), (200, &serde_json::Value::Null), "{reply}");
+    // The same text comes back under any name; the piece alone was never the file.
+    assert_eq!(origin("Docs/copy.md", Some("Docs"), whole), Origin::Tool);
+    assert_eq!(origin("Docs/piece.md", Some("Docs"), "and a piece"), Origin::Folder);
+    // Not noted: not written.
+    let list = home.join("project-origins/written");
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    let (status, reply) = op(Some(TOKEN), create(B, "more.md")).await;
+    assert_eq!(status, 200);
+    assert!(reply["error"].as_str().unwrap().contains("could not note"), "{reply}");
+    assert_eq!(listed(B), vec!["b.md".to_owned()]);
+}
+
+/// The id of the one file's original, as core sends it with an edit.
+fn attachment(home: &std::path::Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(home.join("projects.json")).unwrap();
+    j(&text)["projects"][0]["files"][0]["attachment"]["id"].clone()
 }

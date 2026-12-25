@@ -41,6 +41,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 pub const SWITCH: &str = "NOEVIA_CODE_FOLDERS";
+/// With this off core saves project files itself again.
+const FRONT_WRITES: &str = "NOEVIA_RUST_PROJECT_WRITE";
+/// Retired: nothing asks it, and the supervisor passes it on to nobody. Whoever sets it to anything but 1 wants core's
+/// writers back, so that counts as off too; unset is the rule.
+const FRONT_PROJECTS: &str = "NOEVIA_RUST_PROJECTS";
 const FOLDERS: &str = "/api/code/folders";
 const TASKS: &str = "/api/code/tasks";
 /// Folders an account may have, and the bytes brought into them all.
@@ -197,6 +202,22 @@ const NO_PLANNER: No = (
 const BAD: No = (400, "invalid", "This request cannot be read.");
 /// All a start's own check may refuse with: it goes through the service as its sentence.
 const OF_A_START: [No; 5] = [LOCAL_ONLY, CLOUD_YES, CLOSED, UNAVAILABLE, GONE];
+
+/// Whether all project files are written by this front, where who writes them is noted. If not, Code folders stay off
+/// whatever [`SWITCH`] says: what an import goes by would have gaps nobody sees.
+pub(crate) fn only_the_front_writes(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    let off = if get(FRONT_WRITES).as_deref() != Some("1") {
+        FRONT_WRITES
+    } else if get(FRONT_PROJECTS).is_some_and(|v| v != "1") {
+        FRONT_PROJECTS
+    } else {
+        return true;
+    };
+    if get(SWITCH).as_deref() == Some("1") {
+        eprintln!("noevia-server: {SWITCH} stays off: it needs {off}=1");
+    }
+    false
+}
 
 fn no((status, code, words): No) -> Response<Body> {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -1162,13 +1183,16 @@ pub(crate) async fn checked(
     .map_err(refuse)
 }
 
-/// Whether the task asks for a way to other machines.
+/// Whether the task asks for a way to other machines. Sites named without the capability open nothing today; asking is
+/// enough all the same.
 fn asks_for_sites(body: &JValue) -> bool {
     let asked = |v: &JValue| {
         v.as_str()
             .is_some_and(|c| code_harness::service::OFFLINE.contains(&c) || c == "git_push")
     };
     matches!(body.get("capabilities"), JValue::Arr(all) if all.iter().any(asked))
+        || !matches!(body.get("domains"), JValue::Undefined | JValue::Null | JValue::Arr(_))
+        || matches!(body.get("domains"), JValue::Arr(all) if !all.is_empty())
 }
 
 async fn start(me: &Mine, body: JValue) -> Done {

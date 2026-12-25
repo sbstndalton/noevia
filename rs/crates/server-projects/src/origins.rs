@@ -36,7 +36,7 @@ pub enum Origin {
     /// Has a storage folder as its source, and no tool is known to have written it there. Whether the folder is the Diary's
     /// is `diary_folder`'s question, and whether noevia writes there itself `code_import`'s.
     Folder,
-    /// No record of it.
+    /// No record of it; or a linked file, once a tool wrote somewhere nobody can name.
     Unknown,
     /// A tool of noevia's wrote it, or that can't be ruled out.
     Tool,
@@ -89,6 +89,11 @@ fn path_mark(path: &str) -> String {
 
 /// The project list keeps this much of a file's text (upload.rs, sync.rs).
 const LISTED: usize = 200_000;
+
+/// A tool wrote somewhere nobody can name: from now on every file of a linked folder may be the one.
+fn anywhere_mark() -> String {
+    sha_hex(b"anywhere")
+}
 
 /// The marks of a text a tool writes, whatever the file is called.
 fn of_text(text: &str) -> Vec<String> {
@@ -163,11 +168,16 @@ pub fn tool(dir: &Path, project: &str, name: &str, text: Option<&str>) -> Result
 }
 
 /// A tool call that writes somewhere is about to be made with these arguments: the storage tools' or another server's.
-/// Which argument is the text and which the path only that tool knows, so each counts as both. `Err`: it must not be made.
-pub fn call(dir: &Path, arguments: &JValue) -> Result<(), NotKept> {
+/// Which argument is the text and which the path only that tool knows, so each counts as both. `named`: the caller knows
+/// this tool, and that the arguments name the only file it writes. Any other may have written any file of the storage, so
+/// that no linked file is known to be the person's afterwards. `Err`: it must not be made.
+pub fn call(dir: &Path, arguments: &JValue, named: bool) -> Result<(), NotKept> {
     let mut texts = Vec::new();
     strings(arguments, 0, &mut texts)?;
     let mut marks = BTreeSet::new();
+    if !named {
+        marks.insert(anywhere_mark());
+    }
     let mut names = Vec::new();
     for text in texts {
         marks.extend(of_text(text));
@@ -181,7 +191,13 @@ pub fn call(dir: &Path, arguments: &JValue) -> Result<(), NotKept> {
             }
         }
         if !text.is_empty() && text.len() <= MAX_PATH && !text.contains('\n') {
-            marks.insert(path_mark(text));
+            // The tool's storage may begin further up than the connection: the ends of the path count as well.
+            let mut rest = Some(text);
+            for _ in 0..32 {
+                let Some(path) = rest else { break };
+                marks.insert(path_mark(path));
+                rest = path.split_once('/').map(|(_, r)| r);
+            }
             names.push(text);
         }
         if marks.len() > MAX_MARKS {
@@ -330,7 +346,7 @@ impl Known {
         {
             return Origin::Tool;
         }
-        if linked {
+        if linked && !written.contains(&anywhere_mark()) {
             Origin::Folder
         } else {
             Origin::Unknown
@@ -444,9 +460,9 @@ mod tests {
     fn a_tool_calls_text_and_path_are_known_when_the_file_comes_back() {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path();
-        call(dir, &args(r#"{"path":"/Docs//Day.md","content":"a day","mode":"create"}"#)).unwrap();
-        call(dir, &args(r#"{"to":{"folder":"Work","file":"w.md"},"add":["more"]}"#)).unwrap();
-        call(dir, &args(r#"{"path":"Pics/p.txt","data":"YSBwaWN0dXJl"}"#)).unwrap();
+        call(dir, &args(r#"{"path":"/Docs//Day.md","content":"a day","mode":"create"}"#), true).unwrap();
+        call(dir, &args(r#"{"to":{"folder":"Work","file":"w.md"},"add":["more"]}"#), true).unwrap();
+        call(dir, &args(r#"{"path":"Pics/p.txt","data":"YSBwaWN0dXJl"}"#), true).unwrap();
         for (name, text) in [
             ("Docs/day.md", "changed since"),
             ("Docs/other.md", "a day"),
@@ -460,9 +476,31 @@ mod tests {
         // The path is the storage's; an upload of that name was never there.
         assert_eq!(of(dir, &file("Docs/day.md", None), "his"), Origin::Unknown);
         let deep = format!("{}1{}", "[".repeat(70), "]".repeat(70));
-        assert_eq!(call(dir, &args(&deep)), Err(NotKept));
+        assert_eq!(call(dir, &args(&deep), true), Err(NotKept));
         let many: Vec<String> = (0..5000).map(|i| format!("\"{i}\"")).collect();
-        assert_eq!(call(dir, &args(&format!("[{}]", many.join(",")))), Err(NotKept));
+        assert_eq!(call(dir, &args(&format!("[{}]", many.join(","))), true), Err(NotKept));
+    }
+
+    #[test]
+    fn after_a_write_nobody_can_place_no_linked_file_is_known_to_be_his() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let linked = file("Notes/list.md", Some("Notes"));
+        let mut his = file("Garden/Text/up.md", Some("Garden"));
+        person(dir, "p", &his, Some("up")).unwrap();
+        call(dir, &args(r#"{"path":"Cloud/Work/a.md","content":"x"}"#), true).unwrap();
+        assert_eq!(of(dir, &linked, "old, and a day"), Origin::Folder);
+        // The connection may begin below the tool's own root.
+        assert_eq!(of(dir, &file("Work/a.md", Some("Work")), "y"), Origin::Tool);
+        // A note is added to by its title: neither the path nor the whole text is in the call.
+        call(dir, &args(r#"{"title":"list","add":"a day"}"#), false).unwrap();
+        assert_eq!(of(dir, &linked, "old, and a day"), Origin::Unknown);
+        assert_eq!(of(dir, &file("Else/b.md", Some("Else")), "b"), Origin::Unknown);
+        // His upload is still that upload; what a tool is known to have written is still a tool's.
+        assert_eq!(of(dir, &his, "up"), Origin::Person);
+        assert_eq!(of(dir, &file("Work/a.md", Some("Work")), "y"), Origin::Tool);
+        crate::store::set(&mut his, "name", JValue::from("Garden/Text/other.md"));
+        assert_eq!(of(dir, &his, "up"), Origin::Unknown);
     }
 
     #[test]

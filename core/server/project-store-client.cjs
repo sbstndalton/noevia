@@ -376,6 +376,14 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
      *  expectAttachment, adoptTo and adoptAccount; a key is sent only when its value is not undefined
      *  (null stays null). The front answers { file } (the source record as saved) or { error } (a
      *  message written for the model, thrown unchanged); 404 is a removed account. */
+    /** Before this process writes a file or sends a tool call itself: the front keeps who writes it (origins_op.rs).
+     *  Throws unless it says so, and the caller then writes nothing. `what`: `{ user, server, auth, name, arguments,
+     *  write }` for a call, `{ user, project, file, text }` for a file. */
+    async originsNote(what) {
+      let kept = false;
+      try { const { status, body } = await call('origins/note', what, TEXT_WRITE_WAIT_MS); kept = status === 200 && !!body && body.kept === true; } catch { /* not kept */ }
+      if (!kept) throw Object.assign(new Error('noevia could not note who wrote this file, so nothing was written. Try again shortly.'), { status: 503, code: 'ORIGIN_NOT_KEPT' });
+    },
     async textWrite(user, project, name, text, options = {}) {
       const body = { user, project, name, text };
       for (const key of TEXT_WRITE_OPTIONS) if (options && options[key] !== undefined) body[key] = options[key];
