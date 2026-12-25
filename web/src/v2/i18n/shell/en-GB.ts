@@ -312,7 +312,7 @@ export const EN_GB_SHELL = {
   "rail.hers.onlyHers": "Her answer was stopped, the earlier tasks were not. Try again.",
   "rail.hers.longWaits": "A long message still waits, and Novie reads it next. In the talk you can stop it too.",
   "shell.notLoaded": "This page couldn’t be loaded. Noevia tries again by itself.",
-  "rail.hers.days": "Earlier days",
+  "rail.hers.talks": "Earlier talks",
   "rail.hers.allDays": "Show all {count}",
   "rail.hers.olderDays": "Even older ones are further up in the talk.",
 };

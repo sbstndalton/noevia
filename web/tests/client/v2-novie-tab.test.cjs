@@ -265,12 +265,12 @@ test('her menu lists earlier days; one opens the talk there, says which it is, a
     const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
     const tab = new NovieTab('u1', m.deps), h = d.React.createElement;
     await d.mount(h(NovieHomeContext.Provider, { value: { on: true, known: true } }, h(RailList, { mode: 'agents', surface: 'agents', collapsed: false, rail: [], agentNav: {} }), h(NovieChat, { tab })));
-    await d.waitFor(() => d.q('[data-her-days]'), { what: 'the days' });
-    const rows = () => d.qa('[data-her-days] .nav-i');
+    await d.waitFor(() => d.q('[data-her-talks]'), { what: 'the days' });
+    const rows = () => d.qa('[data-her-talks] .nav-i');
     assert.deepEqual([rows().length, rows()[0].textContent, rows()[7].textContent], [8, 'Yesterday', 'Show all 9'], 'today is the talk itself, and no number: her door still counts her notes');
     await d.click(rows()[7]);
     assert.equal(rows().length, 9);
-    assert.match(d.q('[data-her-days]').textContent, /Even older ones are further up/);
+    assert.match(d.q('[data-her-talks]').textContent, /Even older ones are further up/);
     await d.click(rows()[1]);
     await d.waitFor(() => d.q('[data-novie-past]'), { what: 'that day' });
     assert.equal(d.q('[data-novie-past]').dataset.noviePast, day(2));
@@ -286,7 +286,7 @@ test('her menu lists earlier days; one opens the talk there, says which it is, a
     assert.equal(d.q('[data-novie-past]'), null, 'after yesterday comes now');
     assert.ok(d.q('[data-novie-ask]'));
     await d.act(async () => { tab.close(); });
-    assert.equal(d.q('[data-her-days]'), null, 'after a sign-out nothing of it is in the menu');
+    assert.equal(d.q('[data-her-talks]'), null, 'after a sign-out nothing of it is in the menu');
   });
 });
 

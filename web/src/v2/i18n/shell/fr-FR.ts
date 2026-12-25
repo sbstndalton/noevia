@@ -313,7 +313,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "rail.hers.onlyHers": "Sa réponse a été arrêtée, mais pas les tâches précédentes. Réessayez.",
   "rail.hers.longWaits": "Un long message attend encore, et Novie le lit ensuite. Vous pouvez aussi l’arrêter dans la conversation.",
   "shell.notLoaded": "Cette page n’a pas pu être chargée. Noevia réessaie d’elle-même.",
-  "rail.hers.days": "Jours précédents",
+  "rail.hers.talks": "Conversations précédentes",
   "rail.hers.allDays": "Afficher les {count}",
   "rail.hers.olderDays": "Les plus anciens sont plus haut dans la conversation.",
 };
