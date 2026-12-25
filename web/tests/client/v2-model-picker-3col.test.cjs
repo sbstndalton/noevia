@@ -1685,6 +1685,70 @@ test('2-1: another model keeps the thinking level he set for the chat, and back 
   });
 });
 
+test('2-4: a project chat without a choice of its own ticks the row the project answers with', async () => {
+  const project = (more) => ({ id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1, ...more });
+  const ticked = async (proj, choice) => {
+    let names;
+    await withDom(server, { hash: '#/chat/pc1', handler: world({ project: proj }).handler }, async (d) => {
+      await openPicker(d, { project: proj, choice, onChoose: () => {}, onClear: () => {} });
+      assert.equal(d.q('[data-scope="chat"]')?.getAttribute('aria-checked') ?? 'true', 'true');
+      names = d.qa('[role="menuitemradio"][aria-checked="true"]').map((r) => r.querySelector('span span').textContent.trim());
+    });
+    return names;
+  };
+  assert.deepEqual(await ticked(project(), null), ['Auto']);
+  assert.deepEqual(await ticked(project({ routing: 'manual', model: 'Synth-Plain-8B' }), null), ['Synth-Plain-8B']);
+  assert.deepEqual(await ticked(project({ routing: 'manual', model: 'Synth-Plain-8B' }), { routing: 'auto' }), ['Auto'], 'its own choice counts before the project');
+});
+
+test('2-5: every word of the search counts by itself, in any order', async () => {
+  const { everyWord } = await server.ssrLoadModule('/src/v2/lib/model-tiers.ts');
+  for (const [q, want] of [['qwen4 unbound', true], ['unbound qwen4', true], ['  QWEN4   35b ', true], ['qwen4 bound3', false], ['', true]]) assert.equal(everyWord('Qwen4-35B-A3B-Unbound-v1.4', q), want, q);
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    await openPicker(d);
+    await d.setValue(d.q('[data-slot="popover-content"] input[type="search"]'), '35b synth');
+    await d.settle(100);
+    const names = d.qa('[data-slot="popover-content"] [role="menuitemradio"]').map((r) => r.textContent);
+    assert.ok(names.some((n) => n.includes('Synth-Think-35B')) && names.every((n) => !n.includes('Synth-Plain-8B')), names.join(' | '));
+    await d.setValue(d.q('[data-slot="popover-content"] input[type="search"]'), 'think alpha');
+    await d.settle(100);
+    assert.ok(d.qa('[data-slot="popover-content"] [role="menuitemradio"]').some((n) => n.textContent.includes('alpha-think')), 'outside models too');
+  });
+});
+
+test('a level that could not be saved: plain words, never the browser\'s own, and "only an administrator" only when that is why', async () => {
+  for (const [answer, want] of [
+    [() => { throw new TypeError('Failed to fetch'); }, 'Could not change the effort.'],
+    [() => new Response('{}', { status: 503 }), 'Could not change the effort.'],
+    [() => new Response('{}', { status: 403 }), 'Only an administrator can change the default effort.'],
+  ]) {
+    await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+      const before = globalThis.fetch;
+      globalThis.fetch = async (url, init) => (String(url).includes('/api/reasoning-settings') && (init?.method || 'GET').toUpperCase() === 'PUT' ? answer() : before(url, init));
+      try {
+        await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+        await pickLevel(d, 'high');
+        await d.waitFor(() => d.q('[data-slot="popover-content"] [role="alert"]'), { what: 'the words' });
+        assert.equal(d.q('[data-slot="popover-content"] [role="alert"]').textContent, want);
+      } finally { globalThis.fetch = before; }
+    });
+  }
+});
+
+test('"Sign in" is not offered while the accounts are still being read, only when they are there and one is missing', async () => {
+  const w = world();
+  let answer;
+  const lists = new Promise((r) => { answer = r; });
+  const handler = async (p, method, body) => { if (p === '/api/cli-providers' && method === 'GET') await lists; return w.handler(p, method, body); };
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await openPicker(d);
+    assert.ok(d.qa('[role="menuitemradio"]').length > 0, 'the menu is there');
+    assert.ok(!d.q('[data-subscription-signin]'), 'nobody knows yet whether he is signed in');
+    answer();
+    await d.waitFor(() => d.q('[data-subscription-signin]'), { what: 'the row, now that it is true' });
+  });
+});
+
 test('a thinking slider that is not his to change is seen and does not move', async () => {
   const w = world({ reasoning: { default: 'low', maxEffort: 'high', effort: 'low', mode: 'real', admin: false } });
   await withDom(server, { role: 'member', hash: '#/chat', handler: w.handler }, async (d) => {
@@ -1696,6 +1760,56 @@ test('a thinking slider that is not his to change is seen and does not move', as
     await d.settle(550);
     assert.equal(levelNow(d.q('[data-step-slider]')), 'low', 'the keys change nothing');
     assert.deepEqual(w.puts, []);
+  });
+});
+
+test('a level chosen with the keys and a model right after it: both count, and the model from before does not come back', async () => {
+  const reasoning = { default: 'low', maxEffort: 'high', effort: 'low', mode: 'real', admin: false };
+  for (const way of ['press', 'alt']) {
+    const picks = [];
+    await withDom(server, { role: 'member', hash: '#/chat', handler: world({ reasoning }).handler }, async (d) => {
+      await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }, onChoose: (c) => picks.push(c) });
+      const slider = d.q('[data-step-slider]');
+      await d.act(async () => { slider.focus(); slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+      const row = d.qa('[role="menuitemradio"]').find((r) => r.textContent.includes('Synth-Plain-8B'));
+      if (way === 'press') await d.act(async () => { row.focus(); row.click(); });
+      else {
+        const n = d.qa('[data-shortcut-hint]').find((k) => row.contains(k)).dataset.shortcutHint;
+        await d.act(async () => { slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: n, code: `Digit${n}`, altKey: true, bubbles: true, cancelable: true })); });
+      }
+      await d.settle(700);
+      if (way === 'press') assert.deepEqual(picks[0], { routing: 'manual', model: 'Synth-Think-35B', effort: 'high' }, 'the level is settled before the next thing he does');
+      const last = picks.at(-1);
+      assert.deepEqual(last, { routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' }, `${way}: ${JSON.stringify(picks)}`);
+    });
+  }
+});
+
+test('"Yours stays" names no more than the maximum allows', async () => {
+  for (const [maxEffort, want] of [['high', /Yours stays: High\./], ['low', /Yours stays: Low\./], ['default', null]]) {
+    await withDom(server, { role: 'member', hash: '#/chat', handler: world({ reasoning: { default: 'default', maxEffort, effort: 'default', mode: 'real', admin: false } }).handler }, async (d) => {
+      await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Plain-8B', effort: 'high' } });
+      const note = d.q('[data-effort-kept]');
+      if (want) assert.match(note.textContent, want, maxEffort); else assert.ok(!note, 'nothing of his is left to name');
+    });
+  }
+});
+
+test('an administrator in a plain chat: an old level of the chat goes with the next model, and with the next level', async () => {
+  const old = { routing: 'manual', model: 'Synth-Think-35B', effort: 'high' };
+  const w = world({ reasoning: { default: 'low', effort: 'low', mode: 'real', admin: true } });
+  const picks = [];
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: old, onChoose: (c) => picks.push(c) });
+    await d.click(d.qa('[role="menuitemradio"]').find((r) => r.textContent.includes('Synth-Plain-8B')));
+    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Plain-8B' }]);
+  });
+  picks.length = 0;
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: old, onChoose: (c) => picks.push(c) });
+    await pickLevel(d, 'default');
+    assert.deepEqual(w.puts, [{ default: 'default' }]);
+    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B' }], 'what the slider shows is what is sent');
   });
 });
 

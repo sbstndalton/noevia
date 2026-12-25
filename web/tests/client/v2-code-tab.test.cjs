@@ -238,6 +238,17 @@ test('Code says how many tasks wait for him, not how many work, and without a ba
   }
 });
 
+test('a member on a phone reads on the list who starts a task, with and without tasks; an administrator does not', async () => {
+  const LINE = /Only an administrator can start or answer tasks\./;
+  await shell({ phone: true, role: 'member', hash: '#/code', tasks: [] }, async (d) => {
+    const page = d.q('main [data-code-page="list"]');
+    assert.match(page.textContent, /No tasks yet\. When an administrator starts one, it shows here\./);
+    assert.match(page.textContent, LINE);
+  });
+  await shell({ phone: true, role: 'member', hash: '#/code', tasks: [ROWS[0]] }, async (d) => { const page = d.q('main [data-code-page="list"]'); assert.ok(page.querySelector('[data-task-id="a"]')); assert.match(page.textContent, LINE); });
+  await shell({ phone: true, hash: '#/code', tasks: [], active: [] }, async (d) => assert.doesNotMatch(d.q('main [data-code-page="list"]').textContent, /administrator/));
+});
+
 test('a server without the list: an administrator gets the unfinished tasks, told so, and no error', async () => {
   for (const status of [404, 405]) {
     await shell({ hash: '#/code', tasks: () => json({ error: 'x' }, status) }, async (d) => {
