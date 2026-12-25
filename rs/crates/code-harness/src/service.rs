@@ -716,6 +716,18 @@ fn fail(status: u16, message: &str) -> Fail {
     }
 }
 
+/// [`Store::chain`], every link of it checked against the project; a broken one is said as that.
+fn chain_of(tenant: &Tenant, id: &str, project_id: &str) -> Result<Vec<Job>, Fail> {
+    use server_projects::task_store::CHAIN_BROKEN;
+    tenant.store.chain(id, project_id).map_err(|r| {
+        if r.message == CHAIN_BROKEN {
+            coded("chain_broken", CHAIN_BROKEN)
+        } else {
+            refused(r)
+        }
+    })
+}
+
 /// The ids of `chain` (oldest first) up to and with `last`, newest first.
 fn before(chain: &[Job], last: &str) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
@@ -1231,7 +1243,7 @@ impl Service {
         };
         let start_fresh = *body.get("startFresh") == JValue::Bool(true);
         let before = match &earlier {
-            Some(id) => before(&tenant.store.chain(id).map_err(refused)?, id),
+            Some(id) => before(&chain_of(&tenant, id, project.id)?, id),
             None => Vec::new(),
         };
         let so_far = match &earlier {
@@ -1371,15 +1383,14 @@ impl Service {
         project_id: &str,
         earlier: String,
     ) -> Result<String, Fail> {
-        let chain = tenant.store.chain(&earlier).map_err(refused)?;
+        let chain = chain_of(tenant, &earlier, project_id)?;
         let at = chain
             .iter()
             .position(|j| j.id.as_str() == Some(earlier.as_str()))
             .map_or(chain.len(), |at| at + 1);
         let after = chain.get(at..).unwrap_or(&[]);
         let failed = |j: &Job| {
-            j.project_id.as_str() == Some(project_id)
-                && server_projects::task_journals::terminal(&j.status)
+            server_projects::task_journals::terminal(&j.status)
                 && j.id
                     .as_str()
                     .is_some_and(|id| matches!(tenant.workspaces.get(id), Ok(JValue::Null)))
@@ -1401,13 +1412,8 @@ impl Service {
         earlier: &str,
         start: Option<(&str, bool)>,
     ) -> Result<so_far::Told, Fail> {
-        let mut chain = tenant.store.chain(earlier).map_err(refused)?;
-        let own = |job: &Job| {
-            job.kind.as_str() == Some("code") && job.project_id.as_str() == Some(project_id)
-        };
-        let at = chain
-            .iter()
-            .position(|j| j.id.as_str() == Some(earlier) && own(j));
+        let mut chain = chain_of(tenant, earlier, project_id)?;
+        let at = chain.iter().position(|j| j.id.as_str() == Some(earlier));
         let Some(at) = at else {
             return Err(fail(404, "Task not found"));
         };
@@ -1479,8 +1485,7 @@ impl Service {
     ) -> Result<(Vec<Job>, JValue), Fail> {
         let tenant = self.tenant(dir)?;
         self.owned(&tenant, project_id, task_id)?;
-        let mut chain = tenant.store.chain(task_id).map_err(refused)?;
-        chain.retain(|j| j.project_id.as_str() == Some(project_id));
+        let chain = chain_of(&tenant, task_id, project_id)?;
         let last = chain
             .last()
             .filter(|j| server_projects::task_journals::terminal(&j.status))

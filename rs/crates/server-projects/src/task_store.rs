@@ -123,6 +123,9 @@ pub const NEEDS_RECONCILE_APPROVAL_REASON: &str =
     "The server restarted while waiting for approval; verify before retrying.";
 /// Two messages after one finished job: only the first goes on from it.
 pub const NOT_THE_LAST: &str = "This task already goes on in a newer one";
+/// A link of a chain that leads out of the project, to no job that can be read, or in a circle.
+pub const CHAIN_BROKEN: &str =
+    "An earlier task of this chain cannot be read or does not belong to it, so it cannot go on. Start a new task.";
 const UNREADABLE: &str = "Unreadable job journal; review required";
 
 /// A refused operation: jobs.cjs's `Error`, with its `status` (`None`: an error without one,
@@ -597,34 +600,59 @@ impl Store {
         Ok(None)
     }
 
-    /// The chain `id` is in, oldest first. Links that lead nowhere or in a circle end it.
-    pub fn chain(&self, id: &str) -> Result<Vec<Job>, Refusal> {
+    /// The chain of Code jobs `id` is in, oldest first, all of them this project's (and this account's: a
+    /// store is one account's). Every link is checked by itself: one that leads to another project's
+    /// job, to none here, to one that cannot be read, or in a circle refuses the whole chain
+    /// ([`CHAIN_BROKEN`]). Nothing is ever skipped to find another.
+    pub fn chain(&self, id: &str, project_id: &str) -> Result<Vec<Job>, Refusal> {
         let _held = self.guard();
-        self.chain_unlocked(id)
+        self.chain_unlocked(id, project_id)
     }
 
-    fn chain_unlocked(&self, id: &str) -> Result<Vec<Job>, Refusal> {
+    fn chain_unlocked(&self, id: &str, project_id: &str) -> Result<Vec<Job>, Refusal> {
+        let broken = || Refusal::new(Some(409), CHAIN_BROKEN);
+        let own = |name: &str, job: &Job| {
+            job.id.as_str() == Some(name)
+                && job.kind.as_str() == Some("code")
+                && job.project_id.as_str() == Some(project_id)
+        };
         let mut all = std::collections::BTreeMap::new();
+        let mut unread = Vec::new();
         for id in self.ids() {
-            if let Some(job) = self.readable(&id)? {
-                all.insert(id, job);
+            match self.readable(&id)? {
+                Some(job) => {
+                    all.insert(id, job);
+                }
+                None => unread.push(id),
             }
         }
-        let mut out: std::collections::VecDeque<Job> = all.remove(id).into_iter().collect();
+        let start = all.remove(id).filter(|job| own(id, job));
+        let start = start.ok_or_else(|| Refusal::new(Some(404), "Task not found"))?;
+        let mut out = std::collections::VecDeque::from([start]);
         while let Some(before) = out.front().and_then(|j| j.continues.clone()) {
-            match all.remove(&before) {
-                Some(job) => out.push_front(job),
-                None => break,
-            }
+            // Taken out of `all`, so a circle finds nothing here either.
+            let job = all.remove(&before).filter(|job| own(&before, job));
+            out.push_front(job.ok_or_else(broken)?);
         }
         while let Some(last) = out.back().and_then(|j| j.id.as_str().map(str::to_string)) {
-            let next = all
+            if unread
                 .iter()
-                .find(|(_, j)| j.continues.as_deref() == Some(last.as_str()))
-                .map(|(id, _)| id.clone());
-            match next.and_then(|id| all.remove(&id)) {
-                Some(job) => out.push_back(job),
-                None => break,
+                .any(|id| self.named_by_unreadable(id, "continues").as_deref() == Some(&last))
+            {
+                return Err(broken());
+            }
+            let next: Vec<String> = all
+                .iter()
+                .filter(|(_, j)| j.continues.as_deref() == Some(last.as_str()))
+                .map(|(id, _)| id.clone())
+                .collect();
+            match next.as_slice() {
+                [] => break,
+                [one] => {
+                    let job = all.remove(one).filter(|job| own(one, job));
+                    out.push_back(job.ok_or_else(broken)?);
+                }
+                _ => return Err(broken()),
             }
         }
         Ok(out.into())
@@ -639,20 +667,17 @@ impl Store {
         let _held = self.guard();
         let mut first = None;
         if let Some(earlier) = earlier {
-            let chain = self.chain_unlocked(earlier)?;
-            let same = |j: &Job| {
-                j.kind.as_str() == Some(job.kind) && j.project_id.as_str() == job.project_id
-            };
+            if job.kind != "code" {
+                return Err(Refusal::new(None, "Only Code jobs go on from one another"));
+            }
+            let chain = self.chain_unlocked(earlier, job.project_id.unwrap_or(""))?;
             match chain.last() {
-                Some(last) if last.id.as_str() == Some(earlier) && same(last) => {
+                Some(last) if last.id.as_str() == Some(earlier) => {
                     if !finished(last) {
                         return Err(Refusal::new(Some(409), "The earlier task has not finished"));
                     }
                 }
-                Some(_) if chain.iter().any(same) => {
-                    return Err(Refusal::new(Some(409), NOT_THE_LAST));
-                }
-                _ => return Err(Refusal::new(Some(404), "Task not found")),
+                _ => return Err(Refusal::new(Some(409), NOT_THE_LAST)),
             }
             first = chain.first().and_then(|j| {
                 j.chain
@@ -880,13 +905,12 @@ impl Store {
         }
     }
 
-    /// The chain that the first line of a journal names, for one that cannot be read whole.
-    fn chain_of_unreadable(&self, id: &str) -> Option<String> {
+    /// What the first line of a journal says under `key`, for one that cannot be read whole.
+    fn named_by_unreadable(&self, id: &str, key: &str) -> Option<String> {
         let raw = read_plain(&self.file(id).ok()?).ok()??;
         let first = raw.split(|b| *b == b'\n').next()?;
         let row = wtf16::parse(&String::from_utf8_lossy(first)).ok()?;
-        let chain = row.get("data").get("chain").as_str()?;
-        Some(chain.to_string())
+        Some(row.get("data").get(key).as_str()?.to_string())
     }
 
     /// jobs.cjs `prune`: finished jobs of this store's kinds older than `retain_ms`, and all but the
@@ -909,7 +933,7 @@ impl Store {
                 Some(job) if self.of_kind(&job) => jobs.push((id, job)),
                 Some(_) => {}
                 None => {
-                    unread.extend(self.chain_of_unreadable(&id));
+                    unread.extend(self.named_by_unreadable(&id, "chain"));
                     unread.push(id);
                 }
             }

@@ -1352,7 +1352,7 @@ fn clean_up_keeps_a_chain_whole() {
     };
     for any in [&one, &two, &three] {
         assert_eq!(
-            ids(store.chain(any).unwrap()),
+            ids(store.chain(any, "qa-p").unwrap()),
             [one.clone(), two.clone(), three.clone()]
         );
     }

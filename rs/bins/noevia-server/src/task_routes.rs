@@ -582,6 +582,15 @@ async fn chain(
             Err(e) if e.status == Some(404) => {
                 return reply::error(StatusCode::NOT_FOUND, "Task not found", true)
             }
+            Err(e) if e.result.get("code").as_str() == Some("chain_broken") => {
+                return answer(
+                    StatusCode::CONFLICT,
+                    &JValue::obj([
+                        ("error", JValue::Str(e.message)),
+                        ("code", JValue::from("chain_broken")),
+                    ]),
+                )
+            }
             Err(_) => return failed(Surface::Code),
         };
         let first = jobs.first().map_or(JValue::Null, |j| j.id.clone());

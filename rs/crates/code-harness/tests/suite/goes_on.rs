@@ -572,3 +572,51 @@ fn with_its_branch_open_in_the_registered_folder_the_work_is_not_denied() {
     assert!(prompt.contains("holds the work as it was left"), "{prompt}");
     assert!(!prompt.contains("Nothing was changed then"), "{prompt}");
 }
+
+/// A finished Code task's journal as it could stand on a disk, written by hand.
+fn planted(tenant: &str, id: &str, project: &str, continues: &str) {
+    let jobs = std::path::Path::new(tenant).join("jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    let rows = format!(
+        "{{\"job\":\"{id}\",\"seq\":1,\"type\":\"job.created\",\"at\":1,\"data\":{{\"kind\":\"code\",\"projectId\":\"{project}\",\"parentId\":null,\"capabilities\":[],\"continues\":\"{continues}\"}}}}\n{{\"job\":\"{id}\",\"seq\":2,\"type\":\"job.completed\",\"at\":2,\"data\":{{}}}}\n"
+    );
+    std::fs::write(jobs.join(format!("{id}.jsonl")), rows).unwrap();
+}
+
+/// A chain leads only through this project's own tasks of this account. One wrong link ends it: nothing
+/// starts, no other task is taken instead, and nothing of the wrong one is told or shown.
+#[test]
+fn a_chain_with_a_wrong_link_goes_nowhere() {
+    let id = |n: u8| format!("00000000-0000-4000-8000-0000000000{n:02}");
+    for wrong in ["another project", "another account", "a circle", "damaged"] {
+        let w = World::new(false, 60_000, vec![finished_change()]);
+        let server = w.server();
+        let one = first(&w, &server);
+        let (middle, last) = (id(1), id(2));
+        planted(&w.tenant, &last, PROJECT, &middle);
+        match wrong {
+            "another project" => planted(&w.tenant, &middle, "qa-other", &one),
+            // It is there, in the other account's own folder, and it is that account's.
+            "another account" => {
+                let other = w.repo().parent().unwrap().join("other-tenant");
+                planted(other.to_str().unwrap(), &middle, PROJECT, &one);
+            }
+            "a circle" => planted(&w.tenant, &middle, PROJECT, &last),
+            _ => {
+                planted(&w.tenant, &middle, PROJECT, &one);
+                let file = w.journal(&middle);
+                let text = std::fs::read_to_string(&file).unwrap();
+                let (first, rest) = text.split_once('\n').unwrap();
+                std::fs::write(&file, format!("{first}\nnot a row\n{rest}")).unwrap();
+            }
+        }
+        let before = tasks(&w);
+        for more in ["", r#","startFresh":true"#] {
+            assert_eq!(code(next(&w, &server, &last, more)), "chain_broken", "{wrong}");
+        }
+        assert_eq!(tasks(&w), before, "{wrong}: no task was made");
+        assert_eq!(w.seen.lock().unwrap().prompts.len(), 1, "{wrong}");
+        let shown = server.chain(&w.tenant, PROJECT, &last).unwrap_err();
+        assert_eq!(shown.result.get("code").as_str(), Some("chain_broken"));
+    }
+}
