@@ -294,6 +294,7 @@ async function flagReads(tab, answers, fn) {
   };
   const settle = () => new Promise((resolve) => real(resolve, 5));
   const applied = [];
+  tab.cache.clearRequestCache(); // an answer kept from before would stand in for the first one here
   try {
     const stop = tab.in(() => tab.flags.startFlagReads(() => tab.features.fetchFeatureFlags(), (flags, failed = false) => applied.push([flags, failed])));
     await settle();
