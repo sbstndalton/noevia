@@ -332,7 +332,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.notify.readyBody": "Noevia har svarat klart.",
   "chat.notify.failedTitle": "Svaret misslyckades",
   "chat.notify.failedBody": "Noevia kunde inte svara klart.",
-  "chat.task.adminOnly": "Bara en administratör kan starta en kodningsuppgift.",
+  "chat.task.adminOnly": "Bara en administratör kan starta en koduppgift.",
   "chat.task.harnessOff": "Kodmiljön är avstängd på den här servern, så uppgiften startades inte.",
   "chat.task.signedOut": "Du loggades ut, så uppgiften startades inte. Logga in och försök igen.",
   "chat.task.startFailed": "Uppgiften startades inte. Inget ändrades. Försök igen.",

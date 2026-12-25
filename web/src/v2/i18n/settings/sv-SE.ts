@@ -330,7 +330,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.prov.signedOut": "Inte inloggad",
   "settings.prov.adminNote": "Bara en administratör kan ändra hur den lokala motorn körs.",
   "settings.prov.agents.title": "Kodagenter",
-  "settings.prov.agents.hint": "Agenter som kan ta en kodningsuppgift. Var och en loggar in med sitt eget officiella verktyg och ditt eget konto; Noevia ser eller sparar aldrig dess token.",
+  "settings.prov.agents.hint": "Agenter som kan ta en koduppgift. Var och en loggar in med sitt eget officiella verktyg och ditt eget konto; Noevia ser eller sparar aldrig dess token.",
   "settings.prov.agents.unavailable": "Inte tillgänglig",
   "settings.prov.agents.signsInWith": "Loggar in med {modes}",
   "settings.prov.agents.mode.cli": "egen inloggning",

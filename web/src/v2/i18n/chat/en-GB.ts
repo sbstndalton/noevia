@@ -331,7 +331,7 @@ export const EN_GB_CHAT = {
   "chat.notify.readyBody": "Noevia finished answering.",
   "chat.notify.failedTitle": "Reply failed",
   "chat.notify.failedBody": "Noevia could not finish answering.",
-  "chat.task.adminOnly": "Only an administrator can start a coding task.",
+  "chat.task.adminOnly": "Only an administrator can start a code task.",
   "chat.task.harnessOff": "The coding harness is off on this server, so the task did not start.",
   "chat.task.signedOut": "You were signed out, so the task did not start. Sign in and try again.",
   "chat.task.startFailed": "The task did not start. Nothing was changed. Try again.",

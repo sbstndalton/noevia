@@ -332,7 +332,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.notify.readyBody": "Noevia is klaar met antwoorden.",
   "chat.notify.failedTitle": "Antwoord mislukt",
   "chat.notify.failedBody": "Noevia kon het antwoord niet afmaken.",
-  "chat.task.adminOnly": "Alleen een beheerder kan een codeertaak starten.",
+  "chat.task.adminOnly": "Alleen een beheerder kan een codetaak starten.",
   "chat.task.harnessOff": "De codeeromgeving staat uit op deze server, dus de taak is niet gestart.",
   "chat.task.signedOut": "Je bent afgemeld, dus de taak is niet gestart. Log in en probeer het opnieuw.",
   "chat.task.startFailed": "De taak is niet gestart. Er is niets gewijzigd. Probeer het opnieuw.",

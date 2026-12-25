@@ -332,7 +332,7 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.notify.readyBody": "Noevia terminó de responder.",
   "chat.notify.failedTitle": "La respuesta falló",
   "chat.notify.failedBody": "Noevia no pudo terminar de responder.",
-  "chat.task.adminOnly": "Solo un administrador puede iniciar una tarea de programación.",
+  "chat.task.adminOnly": "Solo un administrador puede iniciar una tarea de código.",
   "chat.task.harnessOff": "El entorno de programación está desactivado en este servidor, así que la tarea no se inició.",
   "chat.task.signedOut": "Se cerró tu sesión, así que la tarea no se inició. Inicia sesión e inténtalo de nuevo.",
   "chat.task.startFailed": "La tarea no se inició. No se cambió nada. Inténtalo de nuevo.",

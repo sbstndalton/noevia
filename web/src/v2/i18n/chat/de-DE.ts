@@ -332,7 +332,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.notify.readyBody": "Noevia hat die Antwort fertiggestellt.",
   "chat.notify.failedTitle": "Antwort fehlgeschlagen",
   "chat.notify.failedBody": "Noevia konnte die Antwort nicht fertigstellen.",
-  "chat.task.adminOnly": "Nur ein Administrator kann eine Coding-Aufgabe starten.",
+  "chat.task.adminOnly": "Nur ein Administrator kann eine Code-Aufgabe starten.",
   "chat.task.harnessOff": "Die Coding-Umgebung ist auf diesem Server aus, daher wurde die Aufgabe nicht gestartet.",
   "chat.task.signedOut": "Du wurdest abgemeldet, daher wurde die Aufgabe nicht gestartet. Melde dich an und versuche es noch einmal.",
   "chat.task.startFailed": "Die Aufgabe wurde nicht gestartet. Es wurde nichts verändert. Versuche es noch einmal.",

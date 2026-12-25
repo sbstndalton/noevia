@@ -329,7 +329,7 @@ export const EN_GB_SETTINGS = {
   "settings.prov.signedOut": "Not signed in",
   "settings.prov.adminNote": "Only an administrator can change how the local engine runs.",
   "settings.prov.agents.title": "Coding agents",
-  "settings.prov.agents.hint": "Agents that can take a coding task. Each one signs in through its own official tool with your own account; Noevia never sees or stores its tokens.",
+  "settings.prov.agents.hint": "Agents that can take a code task. Each one signs in through its own official tool with your own account; Noevia never sees or stores its tokens.",
   "settings.prov.agents.unavailable": "Unavailable",
   "settings.prov.agents.signsInWith": "Signs in with {modes}",
   "settings.prov.agents.mode.cli": "its own login",

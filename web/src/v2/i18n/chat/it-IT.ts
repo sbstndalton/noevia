@@ -332,7 +332,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.notify.readyBody": "Noevia ha finito di rispondere.",
   "chat.notify.failedTitle": "Risposta non riuscita",
   "chat.notify.failedBody": "Noevia non è riuscita a finire di rispondere.",
-  "chat.task.adminOnly": "Solo un amministratore può avviare un’attività di codifica.",
+  "chat.task.adminOnly": "Solo un amministratore può avviare un’attività di codice.",
   "chat.task.harnessOff": "L’ambiente di codifica è disattivato su questo server, quindi l’attività non è partita.",
   "chat.task.signedOut": "Sei stato disconnesso, quindi l’attività non è partita. Accedi e riprova.",
   "chat.task.startFailed": "L’attività non è partita. Non è cambiato nulla. Riprova.",

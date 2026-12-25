@@ -330,7 +330,7 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.prov.signedOut": "Sin iniciar sesión",
   "settings.prov.adminNote": "Solo un administrador puede cambiar cómo se ejecuta el motor local.",
   "settings.prov.agents.title": "Agentes de programación",
-  "settings.prov.agents.hint": "Agentes que pueden encargarse de una tarea de programación. Cada uno inicia sesión con su propia herramienta oficial y tu propia cuenta; Noevia nunca ve ni guarda sus tokens.",
+  "settings.prov.agents.hint": "Agentes que pueden encargarse de una tarea de código. Cada uno inicia sesión con su propia herramienta oficial y tu propia cuenta; Noevia nunca ve ni guarda sus tokens.",
   "settings.prov.agents.unavailable": "No disponible",
   "settings.prov.agents.signsInWith": "Inicia sesión con {modes}",
   "settings.prov.agents.mode.cli": "su propio acceso",

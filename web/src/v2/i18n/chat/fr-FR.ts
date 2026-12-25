@@ -332,7 +332,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.notify.readyBody": "Noevia a fini de répondre.",
   "chat.notify.failedTitle": "Échec de la réponse",
   "chat.notify.failedBody": "Noevia n’a pas pu finir de répondre.",
-  "chat.task.adminOnly": "Seul un administrateur peut démarrer une tâche de codage.",
+  "chat.task.adminOnly": "Seul un administrateur peut démarrer une tâche de code.",
   "chat.task.harnessOff": "L’environnement de codage est désactivé sur ce serveur : la tâche n’a donc pas démarré.",
   "chat.task.signedOut": "Vous avez été déconnecté, la tâche n’a donc pas démarré. Reconnectez-vous et réessayez.",
   "chat.task.startFailed": "La tâche n’a pas démarré. Rien n’a été modifié. Réessayez.",
