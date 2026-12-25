@@ -985,6 +985,9 @@ mod tests {
             "/api/models/x%2f%2e%2e%2f%2e%2e%2fchat",
             "/api/projects/p1/browser",
             "/api/projects/p1/browser/t1/act",
+            // Shut like the save of the same words.
+            "/api/projects/p1/config",
+            "/api/projects/p1/draft",
             "/api/models/mtp-artifact",
             "/api/models/pull",
             "/api/models/machines",

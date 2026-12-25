@@ -790,6 +790,7 @@ pub fn remove(ctx: Ctx<'_>, dir: &Path, id: &str, purge_chats: bool) -> Result<b
         Err(e) => return Err(chats::save_failure(&e, DELETE_FAILED)),
     };
     // #1914: everything below runs only now that the list without it is on disk.
+    crate::drafts::forget(ctx, id);
     clear_dir(&uploads_dir(dir, id));
     clear_dir(&documents_dir(dir, id));
     clear_dir(&store::asset_dir(dir, id));

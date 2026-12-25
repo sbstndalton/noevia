@@ -1729,6 +1729,12 @@ symlink, so a symlink counts as gone. Nothing in the list is chat-live, so no pa
 
 ## sbstndalton/noevia#2191 round 9 (capability `rust-project-config`) and #2190 (capability `rust-admin-users`)
 
+**A route Node never had (Dec 2026): `/api/projects/{projectId}/draft?of=memory|instructions`.** What a person has typed there and
+not saved yet, for a signed-in browser only (403 for a device or service token). `GET` answers `{saved, draft: {n, text, base,
+at} | null}`, `PUT {text, base, edit, step, seen}` answers `{n, at}` or 409 with `code` `newer` (and that `draft`) or `ended`,
+`DELETE` with `edit`, `n` or both answers `{ok: true}`. A save through `/config` ends the draft it names in `draft: {of, edit}`.
+The rules are in crates/server-projects drafts.rs.
+
 Two groups move, each as one owner (Core's refusal and the front's capability of the same name; the web supervisor
 and assemble-release.sh refuse a mixed pair, old/old stays valid). The node-route floor in `tests/front.rs` is 28 (after the Diary and MCP rounds that landed beside it).
 

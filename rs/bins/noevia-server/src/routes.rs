@@ -307,6 +307,7 @@ const PROJECT_ROUTES: &[&str] = &[
     PROJECT_FOLDER_IMPORT,
     PROJECT_SOURCE_JOB,
     PROJECT_CONFIG,
+    PROJECT_DRAFT,
     SKILLS,
     SKILL_MANIFESTS,
     SKILL_CONTENT,
@@ -393,6 +394,7 @@ pub(crate) const PROJECT_FILES: &str = "/api/projects/{id}/files";
 /// under `rust-project-config` (sbstndalton/noevia#2191 round 9); Node refuses them (core
 /// rust-project-config.cjs).
 pub(crate) const PROJECT_CONFIG: &str = "/api/projects/{projectId}/config";
+pub(crate) const PROJECT_DRAFT: &str = "/api/projects/{projectId}/draft";
 pub(crate) const SKILLS: &str = "/api/projects/{projectId}/instruction-skills";
 pub(crate) const SKILL_MANIFESTS: &str = "/api/projects/{projectId}/instruction-skills/manifests";
 pub(crate) const SKILL_CONTENT: &str =
@@ -1916,6 +1918,9 @@ mod tests {
         let on = Switches::default();
         for (m, p) in [
             ("POST", "/api/projects/p1/config"),
+            ("GET", "/api/projects/p1/draft"),
+            ("PUT", "/api/projects/p1/draft"),
+            ("DELETE", "/api/projects/p1/draft"),
             ("GET", "/api/projects/p1/instruction-skills"),
             ("PUT", "/api/projects/p1/instruction-skills"),
             ("GET", "/api/projects/p1/instruction-skills/manifests"),
@@ -1930,6 +1935,7 @@ mod tests {
         for (m, p) in [
             ("GET", "/api/projects/p1/config"),
             ("PUT", "/api/projects/p1/config"),
+            ("POST", "/api/projects/p1/draft"),
             ("POST", "/api/projects/p1/instruction-skills"),
             ("DELETE", "/api/projects/p1/instruction-skills"),
             ("POST", "/api/projects/p1/instruction-skills/manifests"),

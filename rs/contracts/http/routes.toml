@@ -1136,6 +1136,14 @@ path = "/api/projects/{projectId}/config"
 owner = "rust"
 methods = ["POST"]
 
+# What is typed into a project's instructions or memory and not saved yet (crates/server-projects drafts.rs); the web
+# client that calls it ships after it.
+[[route]]
+path = "/api/projects/{projectId}/draft"
+owner = "rust"
+methods = ["DELETE", "GET", "PUT"]
+client = false
+
 # sbstndalton/noevia#2191 (rust-project-reads): a source's stored text or original, the front's
 # (bins/noevia-server project_routes.rs); Node refuses the GET (core rust-project-reads.cjs).
 [[route]]

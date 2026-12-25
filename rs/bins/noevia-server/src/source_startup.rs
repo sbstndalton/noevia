@@ -2,6 +2,25 @@
 use crate::App;
 use std::sync::Arc;
 
+/// Every hour, and at once: drafts older than their seven days go, whether or not anybody opens them again.
+pub fn keep_drafts(app: &Arc<App>) {
+    let Some(data_dir) = app.config.data_dir.clone() else {
+        return;
+    };
+    tokio::spawn(async move {
+        loop {
+            let dir = data_dir.clone();
+            let swept = tokio::task::spawn_blocking(move || {
+                server_projects::drafts::sweep(&dir, crate::identity::now_ms())
+            });
+            if let Ok(n @ 1..) = swept.await {
+                println!("noevia-server: {n} old drafts removed");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+        }
+    });
+}
+
 pub async fn run(app: &Arc<App>) {
     let Some(data_dir) = app.config.data_dir.clone() else {
         return;

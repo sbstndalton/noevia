@@ -165,6 +165,10 @@ pub enum Route {
         project: String,
         skill: String,
     },
+    /// /api/projects/{projectId}/draft (GET, PUT, DELETE): typed and not saved yet (crates/server-projects drafts.rs)
+    Draft {
+        project: String,
+    },
     /// POST /api/projects/{project}/skills/install (round 9)
     SkillInstall {
         project: String,
@@ -299,6 +303,11 @@ pub fn route(method: &str, path: &str) -> Option<Route> {
         ("POST", [project, "config"]) if !project.is_empty() => Some(Route::Config {
             project: (*project).to_string(),
         }),
+        ("GET" | "PUT" | "DELETE", [project, "draft"]) if !project.is_empty() => {
+            Some(Route::Draft {
+                project: (*project).to_string(),
+            })
+        }
         ("GET", [project, "instruction-skills"]) if !project.is_empty() => Some(Route::SkillList {
             project: (*project).to_string(),
         }),
@@ -573,6 +582,11 @@ pub async fn serve(
     if let Route::Code(action) = route {
         return crate::code_routes::serve(app, authn, data_dir, action, body).await;
     }
+    // His own words on his own page: a phone's or a service's token has no draft to read or write.
+    let person = matches!(authn.credential, server_auth::Credential::Session { .. });
+    if matches!(route, Route::Draft { .. }) && !person {
+        return reply::error(StatusCode::FORBIDDEN, "Open this in the app.", true);
+    }
     if let Route::Browser = route {
         let method = parts.method.as_str().to_string();
         return crate::browser_routes::serve(app, authn, data_dir, method, path, body).await;
@@ -618,6 +632,8 @@ pub async fn serve(
         Route::SourceSync { .. } => None,
         Route::FolderImportPlan { .. } => Some(server_projects::upload::PLAN_LIMIT),
         Route::Config { .. } => Some(server_projects::config::BODY_LIMIT),
+        Route::Draft { .. } if parts.method == "PUT" => Some(server_projects::drafts::BODY_LIMIT),
+        Route::Draft { .. } => None,
         Route::SkillSelect { .. } | Route::SkillInstall { .. } => {
             Some(server_projects::skill_routes::BODY_LIMIT)
         }
@@ -775,6 +791,7 @@ pub async fn serve(
                 user: authn.user.id.clone(),
                 project: project.clone(),
                 body: upload,
+                person,
                 regate: Regate {
                     layer: Arc::clone(&regate_layer),
                     creds: regate_creds.clone(),
@@ -865,6 +882,7 @@ pub async fn serve(
             | Route::SaveHistory { .. }
             | Route::MoveChat { .. }
             | Route::Context { .. }
+            | Route::Draft { .. }
             | Route::DeleteFreeChat { .. }
             | Route::DeleteChat { .. }
             | Route::CreateProject
@@ -1062,6 +1080,26 @@ pub async fn serve(
                         version.as_deref(),
                         known.as_deref(),
                     )
+                }
+                (Route::Draft { project }, upload) => {
+                    use server_projects::drafts;
+                    let asked = |key: &str| {
+                        url::form_urlencoded::parse(query.as_deref().unwrap_or("").as_bytes())
+                            .find(|(k, _)| k == key)
+                            .map(|(_, v)| v.into_owned())
+                    };
+                    let of = asked("of");
+                    match upload {
+                        Some(b) => drafts::put(ctx, &project, of.as_deref(), &b.bytes, b.over),
+                        None if method == "DELETE" => drafts::delete(
+                            ctx,
+                            &project,
+                            of.as_deref(),
+                            asked("edit").as_deref(),
+                            asked("n").as_deref(),
+                        ),
+                        None => drafts::get(ctx, &project, of.as_deref()),
+                    }
                 }
                 (Route::DeleteProject { project }, _) => lifecycle::delete(ctx, &project),
                 (Route::DeleteFile { project }, Some(b)) => match &file_inputs {

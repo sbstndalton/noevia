@@ -480,6 +480,7 @@ async fn server_main(
     noevia_server::admin_user_routes::report_orphan_folders(&app).await;
     // Complete the source-text sweep before the project store or public requests can run.
     noevia_server::source_startup::run(&app).await;
+    noevia_server::source_startup::keep_drafts(&app);
     // Reconcile stale/restored agent runs and task journals before serving.
     noevia_server::restore_reconcile::run(&app).await;
 

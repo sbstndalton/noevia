@@ -32,6 +32,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub user: String,
     pub project: String,
+    /// A signed-in browser: a save of its text ends the draft it names (crates/server-projects drafts.rs).
+    pub person: bool,
     pub body: Option<server_account::Body>,
     pub regate: Regate,
 }
@@ -111,6 +113,7 @@ async fn run_config(work: Config) -> Response<Body> {
         data_dir,
         user,
         project,
+        person,
         body,
         regate,
     } = work;
@@ -213,13 +216,12 @@ async fn run_config(work: Config) -> Response<Body> {
             provider_known: &known,
             chat_model: &chat,
         };
-        respond(server_projects::config::post(
-            ctx(&data_dir, &user),
-            &project,
-            &bytes,
-            over,
-            &env,
-        ))
+        let ctx = ctx(&data_dir, &user);
+        let answer = server_projects::config::post(ctx, &project, &bytes, over, &env);
+        if person && answer.status == 200 {
+            server_projects::drafts::saved(ctx, &project, &bytes);
+        }
+        respond(answer)
     })
     .await;
     done.unwrap_or_else(|_| internal())

@@ -413,17 +413,19 @@ pub fn try_remove_folder(data_dir: &std::path::Path, id: &str) -> Result<(), Fol
         error,
     };
     match std::fs::symlink_metadata(&dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(failed(e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(e)),
         Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
-            std::fs::remove_file(&dir).map_err(failed)
+            std::fs::remove_file(&dir).map_err(failed)?;
         }
         Ok(_) => match std::fs::remove_dir_all(&dir) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(failed(e)),
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(failed(e)),
         },
     }
+    // What was typed and not saved lies beside the accounts' folders.
+    server_projects::drafts::forget_account(data_dir, id).map_err(failed)
 }
 
 /// [`try_remove_folder`] as a yes or no.

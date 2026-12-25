@@ -779,3 +779,152 @@ async fn an_install_the_client_abandons_is_still_saved() {
     }
     assert_eq!(stored(&f)["files"][0]["name"], "slow-skill/SKILL.md");
 }
+
+const MARK: &str = "QA words nobody has saved";
+
+async fn draft(f: &Front, method: &str, query: &str, body: &str) -> (u16, serde_json::Value) {
+    let path = format!("/api/projects/p1/draft?of=memory{query}");
+    let (status, _, text) = call(f.addr, method, &path, &json_headers(f), body).await;
+    (status, serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
+}
+
+/// Sends the marked words as step `step` of `edit`.
+async fn typed(f: &Front, edit: &str, step: u32) -> (u16, serde_json::Value) {
+    let (status, now) = draft(f, "GET", "", "").await;
+    assert_eq!(status, 200, "{now}");
+    let body = serde_json::json!({"text": MARK, "base": now["saved"], "edit": edit, "step": step, "seen": now["draft"]["n"]});
+    draft(f, "PUT", "", &body.to_string()).await
+}
+
+fn holds(dir: &std::path::Path, words: &str) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        let at = e.path();
+        if at.is_dir() {
+            holds(&at, words)
+        } else {
+            String::from_utf8_lossy(&std::fs::read(&at).unwrap()).contains(words)
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_draft_comes_back_to_its_box_and_nowhere_else() {
+    let f = front().await;
+    publish_catalogue(&f);
+    seed_project(&f, "");
+    let (status, v) = typed(&f, "qa-round-1", 1).await;
+    assert_eq!(status, 200, "{v}");
+    let (_, back) = draft(&f, "GET", "", "").await;
+    assert_eq!((&back["draft"]["text"], &back["draft"]["n"]), (&serde_json::json!(MARK), &v["n"]));
+    // In its own place, and in no file of the account's folder, which is what everything else reads.
+    assert!(holds(&f.data.join("project-drafts"), MARK));
+    assert!(!holds(&f.data.join("users"), MARK));
+    // What a page, a search or an export is told.
+    for path in [
+        "/api/workspace",
+        "/api/projects/p1/chats",
+        "/api/projects/p1/instruction-skills",
+        "/api/projects/p1/draft?of=instructions",
+        "/api/chats/search?q=nobody",
+        "/api/workspace/search?q=nobody",
+        "/api/export/conversations",
+    ] {
+        let (status, _, text) = call(f.addr, "GET", path, &headers(&f), "").await;
+        assert!(status < 500, "{path}: {status}");
+        assert!(!text.contains(MARK), "{path}");
+    }
+    // Another method is nobody's.
+    let (status, _) = draft(&f, "POST", "", "{}").await;
+    assert_eq!(status, 502, "not the front's");
+}
+
+#[tokio::test]
+async fn a_save_ends_the_draft_it_names_and_a_refused_one_keeps_it() {
+    let f = front().await;
+    publish_catalogue(&f);
+    seed_project(&f, "");
+    typed(&f, "qa-round-1", 1).await;
+    let save = |was: &str| format!(r#"{{"memories":["{MARK}"],"was":{{"memories":[{was}]}},"instructions":"i","draft":{{"of":"memory","edit":"qa-round-1"}}}}"#);
+    // Refused for something else in the same patch: his words stay.
+    let refused = save("").replace(r#""instructions":"i""#, r#""icon":"rocket""#);
+    assert_eq!(config(&f, &refused).await.0, 400);
+    assert_eq!(draft(&f, "GET", "", "").await.1["draft"]["text"], MARK);
+    let (status, v) = config(&f, &save("")).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(stored(&f)["memories"], serde_json::json!([MARK]));
+    assert!(stored(&f).get("draft").is_none(), "nothing of it in the project");
+    assert!(!holds(&f.data.join("project-drafts"), MARK));
+    // The closing page's last words, after the save.
+    let (status, v) = typed(&f, "qa-round-1", 2).await;
+    assert_eq!((status, &v["code"]), (409, &serde_json::json!("ended")));
+}
+
+#[tokio::test]
+async fn a_draft_is_for_a_signed_in_page_and_goes_with_its_project() {
+    let f = front().await;
+    publish_catalogue(&f);
+    seed_project(&f, "");
+    typed(&f, "qa-round-1", 1).await;
+    let token = "nva_synthetic-drafts-device-0001";
+    let c = Connection::open(server_store::db_path(&f.data)).unwrap();
+    let now = noevia_server::identity::now_ms();
+    c.execute(
+        "INSERT INTO device_grants VALUES('g-draft',?3,'Synthetic client',?1,?1,?2,'ip','ua')",
+        (now, now + 86_400_000, &f.user),
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO device_tokens VALUES(?1,'g-draft','access',?2,?3,NULL,NULL)",
+        (server_auth::js::digest(token), now, now + 3_600_000),
+    )
+    .unwrap();
+    let bearer = format!("Bearer {token}");
+    let device = [("authorization", bearer.as_str()), ("origin", ORIGIN), ("content-type", "application/json")];
+    let path = "/api/projects/p1/draft?of=memory";
+    let (status, _, _) = call(f.addr, "GET", "/api/workspace", &device, "").await;
+    assert_eq!(status, 200, "the token itself is good");
+    for (method, body) in [("GET", ""), ("PUT", "{}"), ("DELETE", "")] {
+        let (status, _, text) = call(f.addr, method, path, &device, body).await;
+        assert_eq!(status, 403, "{method} {text}");
+        let (status, _, _) = call(f.addr, method, path, &[("origin", ORIGIN)], body).await;
+        assert_eq!(status, 401, "{method}");
+    }
+    let no_csrf = [("cookie", f.jar.as_str()), ("origin", ORIGIN)];
+    assert_eq!(call(f.addr, "PUT", path, &no_csrf, "{}").await.0, 403);
+    // A client's save ends no draft of his.
+    let save = r#"{"goal":"g2","draft":{"of":"memory","edit":"qa-round-1"}}"#;
+    call(f.addr, "POST", "/api/projects/p1/config", &device, save).await;
+    assert_eq!(draft(&f, "GET", "", "").await.1["draft"]["text"], MARK);
+
+    let (status, _, text) = call(f.addr, "DELETE", "/api/projects/p1", &json_headers(&f), "").await;
+    assert_eq!(status, 200, "{text}");
+    assert!(!holds(&f.data.join("project-drafts"), MARK));
+    assert_eq!(draft(&f, "GET", "", "").await.0, 404);
+}
+
+#[tokio::test]
+async fn an_old_draft_goes_while_the_server_runs_and_with_the_account() {
+    let f = front().await;
+    seed_project(&f, "");
+    typed(&f, "qa-round-1", 1).await;
+    let mut files = Vec::new();
+    for account in std::fs::read_dir(f.data.join("project-drafts")).unwrap().flatten() {
+        if account.path().is_dir() {
+            files.extend(std::fs::read_dir(account.path()).unwrap().flatten());
+        }
+    }
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    let file = std::fs::File::options().write(true).open(files[0].path()).unwrap();
+    file.set_modified(old).unwrap();
+    noevia_server::source_startup::keep_drafts(&f.app);
+    for _ in 0..200 {
+        if !holds(&f.data.join("project-drafts"), MARK) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(!holds(&f.data.join("project-drafts"), MARK));
+    typed(&f, "qa-round-2", 1).await;
+    assert!(noevia_server::admin_user_routes::remove_folder(&f.data, &f.user));
+    assert!(!holds(&f.data, MARK));
+}

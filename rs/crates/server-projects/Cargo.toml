@@ -34,6 +34,7 @@ upload-sniff = { path = "../upload-sniff" }
 project-file-names = { path = "../project-file-names" }
 document-read = { path = "../document-read" }
 storage-path = { path = "../storage-path" }
+policy-leaves = { path = "../policy-leaves" }
 toolboxes-permitted = { path = "../toolboxes-permitted" }
 url = "2.5"
 unicode-normalization = "0.1"
