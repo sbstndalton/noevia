@@ -38,7 +38,7 @@ export const NB_NO_FOLDERS: Record<FoldersKey, string> = {
   "folders.why.name": "Navn eller mappe Kode ikke kan bruke",
   "folders.why.duplicate": "Samme navn som en annen fil",
   "folders.why.unreadable": "Kan ikke leses",
-  "folders.why.other": "En annen grunn",
+  "folders.why.unknown": "En annen grunn",
   "folders.namesMore": "og {count} til",
   "folders.showNames": "Vis navn",
   "folders.have": "Dette prosjektet er allerede i Kode.",

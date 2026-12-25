@@ -38,9 +38,10 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, onNoF
   const place = useRef<HTMLDivElement>(null);
   const had = useRef(false);
   // The box and the question take each other's place: the focus that was in one goes to the other. Words that are there stay there.
-  useEffect(() => { if (had.current) place.current?.querySelector<HTMLElement>(asks ? '[data-question]' : 'textarea')?.focus({ preventScroll: true }); had.current = false; }, [asks]);
+  // A box that is gone tells nobody that he left it.
+  useEffect(() => { if (asks) { setInBox(false); onWriting(false); } if (had.current) place.current?.querySelector<HTMLElement>(asks ? '[data-question]' : 'textarea')?.focus({ preventScroll: true }); had.current = false; }, [asks]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the two change places
   const hold = () => { had.current = !!place.current?.contains(document.activeElement); };
-  const send = () => { hold(); { if (f.needsFolder) onNoFolder(); else void f.start(); };
+  const send = () => { hold(); if (f.needsFolder) onNoFolder(); else void f.start(); };
   const named = asked?.name ? showDirectionControls(asked.name) : '';
   return (
     <>

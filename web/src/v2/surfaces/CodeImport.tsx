@@ -57,7 +57,7 @@ function Out({ left }: { left: LeftOut[] }) {
   return (
     <div data-left-out="" className="ci-out">
       <p>{t.plural('folders.out', left.reduce((n, l) => n + l.count, 0))}</p>
-      <ul>{left.map((l) => { const why = WHY.find((x) => x === l.reason) ?? 'other'; return <Counted key={l.reason} name={t(`folders.why.${why}`)} count={l.count} names={l.names} />; })}</ul>
+      <ul>{left.map((l) => { const why = WHY.find((x) => x === l.reason) ?? 'unknown'; return <Counted key={l.reason} name={t(`folders.why.${why}`)} count={l.count} names={l.names} />; })}</ul>
     </div>
   );
 }

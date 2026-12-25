@@ -38,7 +38,7 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.why.name": "Naam of map die Code niet kan gebruiken",
   "folders.why.duplicate": "Zelfde naam als een ander bestand",
   "folders.why.unreadable": "Niet te lezen",
-  "folders.why.other": "Een andere reden",
+  "folders.why.unknown": "Een andere reden",
   "folders.namesMore": "en nog {count}",
   "folders.showNames": "Namen tonen",
   "folders.have": "Dit project staat al in Code.",

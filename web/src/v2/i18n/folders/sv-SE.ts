@@ -38,7 +38,7 @@ export const SV_SE_FOLDERS: Record<FoldersKey, string> = {
   "folders.why.name": "Namn eller mapp som Kod inte kan använda",
   "folders.why.duplicate": "Samma namn som en annan fil",
   "folders.why.unreadable": "Går inte att läsa",
-  "folders.why.other": "Annat skäl",
+  "folders.why.unknown": "Annat skäl",
   "folders.namesMore": "och {count} till",
   "folders.showNames": "Visa namn",
   "folders.have": "Det här projektet finns redan i Kod.",

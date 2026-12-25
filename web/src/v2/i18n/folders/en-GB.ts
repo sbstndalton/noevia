@@ -37,7 +37,7 @@ export const EN_GB_FOLDERS = {
   "folders.why.name": "Name or folder Code can’t use",
   "folders.why.duplicate": "Same name as another file",
   "folders.why.unreadable": "Can’t be read",
-  "folders.why.other": "Another reason",
+  "folders.why.unknown": "Another reason",
   "folders.namesMore": "and {count} more",
   "folders.showNames": "Show names",
   "folders.have": "This project is already in Code.",

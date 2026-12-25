@@ -38,7 +38,7 @@ export const IT_IT_FOLDERS: Record<FoldersKey, string> = {
   "folders.why.name": "Nome o cartella che Codice non accetta",
   "folders.why.duplicate": "Stesso nome di un altro file",
   "folders.why.unreadable": "Non leggibile",
-  "folders.why.other": "Altro motivo",
+  "folders.why.unknown": "Altro motivo",
   "folders.namesMore": "e altri {count}",
   "folders.showNames": "Mostra i nomi",
   "folders.have": "Questo progetto è già in Codice.",
