@@ -37,6 +37,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { Badge } from '../components/ui/badge';
 import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { MarkdownPreview } from '../../shared/markdown-preview';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button, buttonVariants } from '../components/ui/button';
@@ -288,13 +289,13 @@ function FeedCheckInCard({
       {item.kind === 'briefing' && item.points && item.points.length > 0 && (
         <ul className="flex list-disc flex-col gap-1.5 pl-5 text-sm text-fg-muted">
           {item.points.map((point, idx) => (
-            <li key={`${idx}-${point}`}>{point}</li>
+            <li key={`${idx}-${point}`}><MarkdownPreview text={point} autolink /></li>
           ))}
         </ul>
       )}
 
       {item.kind !== 'briefing' && item.body && (
-        <p className="whitespace-pre-wrap break-words text-sm text-fg-muted">{item.body}</p>
+        <div dir="auto" data-feed-body="" className="min-w-0 break-words text-sm text-fg-muted"><MarkdownPreview text={item.body} autolink /></div>
       )}
 
       <InlineTaskLinks links={item.links} runId={item.runId} channelLink={channelLink} onTask={onTask} />
@@ -1004,7 +1005,7 @@ export function EverythingFeed({
                         <span className="font-medium text-fg">
                           {entry.failed ? t('agents.feed.taskFailed') : t('agents.feed.taskDone')}
                         </span>
-                        {entry.body && <bdi className="max-w-full break-words">{entry.body}</bdi>}
+                        {entry.body && <div dir="auto" data-feed-body="" className="w-full min-w-0 break-words"><MarkdownPreview text={entry.body} autolink /></div>}
                         <a
                           href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
                           data-draft-open-task=""
