@@ -723,6 +723,10 @@ check "CLI turns: switch.sh may plan turns when sign-in is on (DRY, nothing comm
 check "CLI look: NOEVIA_FEATURE_CLI_UPDATE_LOOK has its ^1\$ front row and its config.rs code row once" '[ "$(grep -cxF "NOEVIA_FEATURE_CLI_UPDATE_LOOK ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_FEATURE_CLI_UPDATE_LOOK " "$kit/switch-code.txt")" = 1 ]'
 setup cl1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_UPDATE_LOOK 1 -
 check "CLI look: switch.sh refuses it while sign-in is off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_CLI_UPDATE_LOOK>NOEVIA_FEATURE_CLI_SIGN_IN" <<<"$out"'
+# Earlier messages for a sign-in: never on without turns.
+check "Sign-in history: one front row and one config.rs code row" '[ "$(grep -cxF "NOEVIA_FEATURE_SIGN_IN_HISTORY ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_FEATURE_SIGN_IN_HISTORY " "$kit/switch-code.txt")" = 1 ]'
+setup sh1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_SIGN_IN_HISTORY 1 -
+check "Sign-in history: switch.sh refuses it while turns are off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_SIGN_IN_HISTORY>NOEVIA_FEATURE_CLI_TURNS" <<<"$out"'
 for k in NOEVIA_RUST_BROWSER; do
   check "held: $k is a row in held-switches.txt (until its reviewer clears it)" 'grep -qx "'$k'" "$kit/held-switches.txt"'
   setup e2h; run env DRY=1 bash "$K/switch.sh" "$k" 1 -

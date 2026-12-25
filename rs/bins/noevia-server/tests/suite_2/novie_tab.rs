@@ -1163,9 +1163,8 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     });
     let said = said.await;
     assert_eq!(code(&said), (423, "locked".into()));
-    // Her door no longer knows the unlock, so the browser is told to forget it.
-    assert_eq!(said.cookies().len(), 2);
-    assert!(said.cookies().iter().all(|c| c.contains("Max-Age=0")));
+    // Nothing about the cookie: the browser may hold another tab's new unlock by now (noevia#4689).
+    assert!(said.cookies().is_empty(), "{:?}", said.cookies());
 
     let locked = Him::new(him.at);
     assert_eq!(
@@ -1471,6 +1470,38 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
     assert_eq!(code(&him.get("/status").await), (503, "lost".into()));
 }
 
+/// What she is up to elsewhere, and what of it he may see. Locked, and with an older door, nothing.
+#[tokio::test]
+async fn her_status_says_what_she_is_doing_elsewhere() {
+    let (_data, door, him) = tab().await;
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+    door.set(json!({"doing": {"kind": "elsewhere", "words": "Fixing the search", "done": null, "of": null, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "elsewhere", "words": "Fixing the search", "done": null, "of": null, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"})
+    );
+    // The door of today has five fields.
+    door.set(
+        json!({"doing": {"kind": "own", "words": null, "done": null, "of": null, "since": 7}}),
+    );
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "own", "words": null, "done": null, "of": null, "since": 7, "step": null, "where": null, "thread": null})
+    );
+    // A door that says more than belongs to something of her own: no place and no thread go on to his page.
+    door.set(json!({"doing": {"kind": "own", "words": "Drawing", "done": null, "of": null, "since": 7, "step": "drawing", "where": "t3", "thread": "Search in Noevia"}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "own", "words": "Drawing", "done": null, "of": null, "since": 7, "step": "drawing", "where": null, "thread": null})
+    );
+    assert_eq!(
+        Him::new(him.at).get("/status").await.json(),
+        json!({"unlocked": false})
+    );
+    door.set(json!({"older": true}));
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+}
+
 /// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
 /// same with a door that says none of it.
 #[tokio::test]
@@ -1520,7 +1551,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 9, "{keys:?}");
+    assert_eq!(keys.len(), 10, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -1538,6 +1569,27 @@ async fn an_older_door_and_a_newer_one_both_work() {
         (&reply["code"], &reply["text"]),
         (&json!("failed"), &json!("I was about to say"))
     );
+}
+
+/// noevia#4689: tab A asked with the unlock from before her door started again, tab B unlocked meanwhile, and A's answer
+/// comes last. Both share one cookie, so A's answer must leave it alone.
+#[tokio::test]
+async fn a_late_locked_leaves_the_new_unlock_of_another_tab_alone() {
+    let (_data, door, a) = tab().await;
+    door.set(json!({"forget": true}));
+    let mut b = Him::new(a.at);
+    b.unlock(&door).await;
+    let status = a.get("/status").await;
+    assert_eq!(status.json(), json!({"unlocked": false}));
+    assert!(status.cookies().is_empty(), "{:?}", status.cookies());
+    let history = a.get("/history").await;
+    assert_eq!(code(&history), (423, "locked".into()));
+    assert!(history.cookies().is_empty(), "{:?}", history.cookies());
+    assert_eq!(b.get("/status").await.json()["unlocked"], json!(true));
+    // Locking on purpose still takes it away, in every tab.
+    let gone = b.post("/unlock", json!({"step": "lock"})).await;
+    assert_eq!(gone.cookies().len(), 2);
+    assert!(gone.cookies().iter().all(|c| c.contains("Max-Age=0")));
 }
 
 #[tokio::test]

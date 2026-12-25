@@ -261,6 +261,90 @@ pub enum Mood {
     Away,
 }
 
+/// What she is up to. `Own` is something of her own: what she writes about it herself is told, and a step if her door says one; never where it is or in which chat.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpTo {
+    Here,
+    Elsewhere,
+    Own,
+    Night,
+}
+
+/// The step she is at, from a closed list. Her Diary is not on it: a word that isn't here is none at all.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtStep {
+    Planning,
+    Memory,
+    Reading,
+    Looking,
+    Listening,
+    Searching,
+    Browsing,
+    Writing,
+    Drawing,
+    Terminal,
+    Screen,
+    Helping,
+    Asking,
+    Tool,
+    /// Between two steps, and while she writes.
+    Thinking,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Where {
+    T3,
+    Phone,
+    Terminal,
+    Tab,
+}
+
+/// `words` are hers, `thread` is the name of his chat with her. An older door has neither, nor `step` and `place`; one that can't be read is none, and the rest still counts.
+#[derive(Serialize, Deserialize)]
+pub struct Doing {
+    kind: UpTo,
+    #[serde(default, deserialize_with = "if_good")]
+    words: Option<Words<60>>,
+    #[serde(default, deserialize_with = "if_good")]
+    done: Option<u32>,
+    #[serde(default, deserialize_with = "if_good")]
+    of: Option<u32>,
+    #[serde(default, deserialize_with = "if_good")]
+    since: Option<u64>,
+    #[serde(default, deserialize_with = "if_good")]
+    step: Option<AtStep>,
+    #[serde(rename = "where", default, deserialize_with = "if_good")]
+    place: Option<Where>,
+    #[serde(default, deserialize_with = "if_good")]
+    thread: Option<Words<60>>,
+}
+
+impl Doing {
+    /// Only what belongs to its kind, whatever her door says: nothing of a night, and no place and no thread for something of her own.
+    pub fn told(self) -> Self {
+        let said = |w: Option<Words<60>>| w.filter(|w| !w.0.trim().is_empty());
+        let (hers, elsewhere) = (
+            matches!(self.kind, UpTo::Own | UpTo::Elsewhere),
+            self.kind == UpTo::Elsewhere,
+        );
+        let words = said(self.words).filter(|_| hers);
+        let counted = words.is_some();
+        Doing {
+            kind: self.kind,
+            done: self.done.filter(|_| counted),
+            of: self.of.filter(|_| counted),
+            words,
+            since: self.since.filter(|_| hers),
+            step: self.step.filter(|_| hers),
+            place: self.place.filter(|_| elsewhere),
+            thread: said(self.thread).filter(|_| elsewhere),
+        }
+    }
+}
+
 /// Why she hasn't read a message yet.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -503,6 +587,8 @@ pub enum Event {
         /// Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         waiting: Option<Vec<Waits>>,
+        #[serde(default, deserialize_with = "if_good")]
+        doing: Option<Box<Doing>>,
         /// Whether she can be told something in the middle of an answer. Not with an older door.
         #[serde(default, deserialize_with = "if_good")]
         steer: Option<bool>,
