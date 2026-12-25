@@ -1066,7 +1066,7 @@ test('#4638: a second switch of a version, or a message, right after a first one
   const elsewhere = { role: 'user', content: 'Elsewhere' };
   for (const [what, then, saves, end] of [
     ['a second switch', (h) => h.chat.chooseAnswer(h.chat.messages[0].id, 1), 2, ['Q', 'second', 'Elsewhere']],
-    ['a message', (h) => { void h.chat.send('Mine'); }, 2, ['Q', 'first', 'Elsewhere', 'Mine']],
+    ['a message', (h) => { void h.chat.send('Mine'); }, 2, ['Q', 'second', 'Elsewhere', 'Mine']],
   ]) {
     const world = createWorld({ 'chat-a': { history: stored, revision: 'r1' } });
     await withDom(server, { hash: '#/chat/chat-a', handler: world.handler }, async (d) => {
@@ -1077,6 +1077,7 @@ test('#4638: a second switch of a version, or a message, right after a first one
       await d.settle(40);
       assert.deepEqual(world.chats['chat-a'].history.map((m) => m.content), end, `${what}: stored`);
       assert.deepEqual(h.chat.messages.map((m) => m.content).filter(Boolean), end, `${what}: on screen`);
+      assert.deepEqual(world.chats['chat-a'].history[0].answers.map((v) => v.content), ['first', 'second'], `${what}: both answers can still be chosen`);
     });
   }
 });

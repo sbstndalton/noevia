@@ -95,10 +95,12 @@ test('#4639: the pointer of a merged turn names the answer that is shown, and no
   ['this tab regenerated, the other one went on',[u('q'),a(long),u('e'),a('re')],[{...u('q'),answers:va(long),answer:1},a('new'),u('next')],[long,'new'],long],
   ['this tab asked for a new answer that has not come yet',[u('q'),a(long)],[{...u('q'),answers:va(long),answer:1}],[long],long],
   ['a re-run with the same text',[{...u('q'),branches:[{content:'q',tail:[a(long)]},{content:'q',tail:[a('new')]}],branch:1},a('new')],[u('q'),a(long),u('next')],[long,'new'],long],
+  ['another answer chosen here, a message without a reply there',[{...u('q'),answers:va(long,'new'),answer:1},a('new'),u('e')],[{...u('q'),answers:va(long,'new'),answer:0},a(long),u('next')],[long,'new'],'new'],
   ['two devices regenerated',[{...u('q'),answers:va(long,'laptop'),answer:1},a('laptop')],[{...u('q'),answers:va(long,'phone one'),answer:1},a('phone one')],[long,'laptop','phone one'],'phone one'],
  ];
  for(const [what,theirs,ours,answers,shown] of cases){
   const out=plain(m.mergeTranscripts(theirs,ours));
+  assert.deepEqual(texts(out.slice(1)).filter(c=>answers.includes(c)),[shown],`${what}: no answer under another message`);
   assert.deepEqual(out[0].answers.map(x=>x.content).sort(),[...answers].sort(),what);
   assert.equal(out[1].content,shown,what);assert.equal(out[0].answers[out[0].answer].content,shown,what);
  }
@@ -126,6 +128,12 @@ test('#4638: folding a held merge: replies, new answers and edits land where the
  // A reply still being written stays, also when an earlier turn changed.
  const live=a('');
  assert.equal(fold([...before,u('E'),a('rE')],before,[u('q, edited'),live],live),'q a E rE q, edited ');
+ assert.equal(fold([...merged,a('r')],ours,[...ours,live],live),'q a E rE mine ','not the server\'s copy of it: its text is still coming');
+ // The first message is answered anew while the other device has gone on behind it.
+ const anew={...u('q'),answers:va('a'),answer:1};
+ assert.equal(fold([...before,u('E'),a('rE')],before,[anew,live],live),'q  E rE');
+ assert.equal(fold([...before,u('E')],before,[anew,a('a2')]),'q a2 E');
+ assert.equal(fold([...before,u('E')],before,[anew]),'q a E','its reply has not come yet');
 });
 test('#4581: the server copy is matched by a message of the person, and no message it may never have had is left out',()=>{
  const ours=chat('q1 Done. q2 a2 x');

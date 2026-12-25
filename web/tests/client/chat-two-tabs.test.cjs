@@ -146,7 +146,8 @@ test('#4581: in an archived chat, a message whose save failed is never left out,
       const { rememberServerCopy } = await tab.d.ssr('/src/v2/data/server-copy.ts');
       rememberServerCopy('c1', old); // what the page read when the chat was opened
       await tab.send('mine');
-      await tab.saved(2);
+      // The first save gives way to the one that holds the reply, so one save is enough.
+      await tab.d.waitFor(() => s.saves >= 1 && !tab.streams.getChatStreamSnapshot('c1').streaming && s.history.at(-1).content === 'Noted.', { what: `${what}: the reply saved` });
       const mine = s.history.filter((h) => h.role === 'user').map((h) => h.content);
       for (const text of [...left, 'from the other tab']) assert.equal(mine.filter((c) => c === text).length, 1, `${what}: ${text}`);
       if (own === old) assert.deepEqual(contents(s.history), [...contents(theirs), 'mine', 'Noted.'], `${what}: nothing archived comes back`);

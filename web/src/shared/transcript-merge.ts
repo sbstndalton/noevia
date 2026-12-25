@@ -178,9 +178,11 @@ function mergeCopies(theirs: HistoryEntry[], ours: HistoryEntry[]): HistoryEntry
   const tail = theirs.slice(shared);
   const mine = ours.slice(shared);
   const start = shareVariants(theirs.slice(0, shared), ours, shared);
-  if (tail[tail.length - 1].role === 'assistant' && mine[0].role === 'assistant') {
+  const turn = start[shared - 1];
+  // A turn that keeps its answers holds both replies, whatever the other device wrote behind it (its last message may still wait for a reply).
+  const bothKept = tail[0].role === 'assistant' && (turn?.answers !== undefined || turn?.branches !== undefined);
+  if (mine[0].role === 'assistant' && (bothKept || tail[tail.length - 1].role === 'assistant')) {
     const shown = tail.length === 1 ? shownReply(tail[0], mine[0]) : tail[0];
-    const turn = start[shared - 1];
     const before = turn && shown.role === 'assistant' ? [...start.slice(0, -1), withDropped(turn, shown, shown === mine[0] ? tail[0] : mine[0])] : start;
     return [...before, shown, ...tail.slice(1), ...mine.slice(1)];
   }
@@ -196,18 +198,18 @@ export interface DeferredMerge { merged: HistoryEntry[]; ours: HistoryEntry[] }
  *  of `ours` a second time, because `merged` already holds them.
  *  #4638: a reply to the last turn of `ours` goes right behind that turn, also when `merged` holds newer turns or the server's
  *  copy of the reply by then. Turns at the end of `ours` that a Regenerate or an Edit replaced since are replaced in `merged`
- *  too. `live` is the entry of `current` still being written; it always stays. Falls back to a plain merge when an earlier
- *  turn changed, one that `merged` holds other turns behind. */
+ *  too, and a new answer to the last turn also when `merged` holds other turns behind it. `live` is the entry of `current` still
+ *  being written; it is the one shown. Falls back to a plain merge when another turn changed that `merged` holds turns behind. */
 export function foldDeferredMerge(deferred: DeferredMerge, current: HistoryEntry[], live?: HistoryEntry): HistoryEntry[] {
   const { merged, ours } = deferred;
   let kept = 0;
   while (kept < ours.length && kept < current.length && same(ours[kept], current[kept])) kept++;
-  const replaced = ours.length - kept;
-  const end = merged.length - replaced;
-  if (end < 0 || !ours.slice(kept).every((entry, i) => same(entry, merged[end + i]))) {
-    return live ? [...mergeTranscripts(merged, current.filter((entry) => entry !== live)), live] : mergeTranscripts(merged, current);
-  }
-  const head = merged.slice(0, end);
+  const replaced = ours.slice(kept);
+  const end = merged.length - replaced.length;
+  const last = end >= 0 && replaced.every((entry, i) => same(entry, merged[end + i]));
+  const onlyReply = replaced.length === 1 && replaced[0].role === 'assistant' && current[kept - 1]?.role === 'user';
+  if (!last && !onlyReply) return mergeTranscripts(merged, current);
+  const head = last ? merged.slice(0, end) : merged;
   const [first, ...rest] = current.slice(kept);
   const asked = current[kept - 1];
   let at = asked?.role === 'user' ? head.length - 1 : -1;
