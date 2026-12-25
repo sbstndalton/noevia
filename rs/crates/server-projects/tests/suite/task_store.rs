@@ -1340,7 +1340,11 @@ fn clean_up_keeps_a_chain_whole() {
     let three = chained(&store, Some(&two)).unwrap();
     done(&store, &three);
     store.prune().unwrap();
-    assert_eq!(store.ids().len(), 3, "three messages are one of the two that stay");
+    assert_eq!(
+        store.ids().len(),
+        3,
+        "three messages are one of the two that stay"
+    );
     let ids = |jobs: Vec<server_projects::task_journals::Job>| -> Vec<String> {
         jobs.iter()
             .map(|j| j.id.as_str().unwrap().to_string())

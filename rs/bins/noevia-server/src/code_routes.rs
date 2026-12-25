@@ -945,44 +945,45 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
             let s = &app.config.code;
             let rt = tokio::runtime::Handle::current();
             let egress = front_egress(app).map(|e| e as Arc<dyn Egress>);
-            let worktree_helper = s.worktree_helper.clone().map(|c| {
-                Arc::new(c) as Arc<dyn code_harness::service::WorktreeHelper>
-            });
+            let worktree_helper = s
+                .worktree_helper
+                .clone()
+                .map(|c| Arc::new(c) as Arc<dyn code_harness::service::WorktreeHelper>);
             Service::new_with_worktree_helper(
                 Options {
                     turn_times: Some(crate::chat_prepare_shadow::server_time_zone()),
-                repos: parse_repos(&s.repos),
-                harnesses: default_harnesses(
-                    s.harness_name.as_deref(),
-                    s.harness_version.as_deref(),
-                ),
-                sandboxed: s.endpoint.is_some(),
-                transport: s.transport(),
-                tree_root: s.tree_root.clone(),
-                harness_user: parse_user(s.harness_user.as_deref()),
-                egress,
-                // Every start resolves its own engine (core's bridge); none is ever run without it.
-                engine: Arc::new(Engine::default),
-                inference: None,
-                guard: Arc::new(|| false),
-                log: Arc::new(|entry| log_code(&entry)),
-                now: Arc::new(server_projects::task_store::date_now),
-                timeout: s.question_wait.unwrap_or(APPROVAL_TIMEOUT),
-                base_path: s.path.clone(),
-                base_lang: s.lang.clone(),
-                new_id: Arc::new(server_projects::source_jobs::new_id),
-                epoch: server_projects::source_jobs::new_id(),
-                pipeline: Some(Arc::new(FrontPipeline {
-                    app: Arc::downgrade(app),
-                    rt: rt.clone(),
-                    verify: Arc::new(code_verify::Adapter::new(Some(Box::new(
-                        code_verify::Verify::new(code_verify::Options {
-                            log: Box::new(|e| log_code(&e.to_json())),
-                            ..code_verify::Options::new(s.verify_endpoint.clone())
-                        }),
-                    )
-                        as Box<dyn code_verify::Verifier>))),
-                })),
+                    repos: parse_repos(&s.repos),
+                    harnesses: default_harnesses(
+                        s.harness_name.as_deref(),
+                        s.harness_version.as_deref(),
+                    ),
+                    sandboxed: s.endpoint.is_some(),
+                    transport: s.transport(),
+                    tree_root: s.tree_root.clone(),
+                    harness_user: parse_user(s.harness_user.as_deref()),
+                    egress,
+                    // Every start resolves its own engine (core's bridge); none is ever run without it.
+                    engine: Arc::new(Engine::default),
+                    inference: None,
+                    guard: Arc::new(|| false),
+                    log: Arc::new(|entry| log_code(&entry)),
+                    now: Arc::new(server_projects::task_store::date_now),
+                    timeout: s.question_wait.unwrap_or(APPROVAL_TIMEOUT),
+                    base_path: s.path.clone(),
+                    base_lang: s.lang.clone(),
+                    new_id: Arc::new(server_projects::source_jobs::new_id),
+                    epoch: server_projects::source_jobs::new_id(),
+                    pipeline: Some(Arc::new(FrontPipeline {
+                        app: Arc::downgrade(app),
+                        rt: rt.clone(),
+                        verify: Arc::new(code_verify::Adapter::new(Some(Box::new(
+                            code_verify::Verify::new(code_verify::Options {
+                                log: Box::new(|e| log_code(&e.to_json())),
+                                ..code_verify::Options::new(s.verify_endpoint.clone())
+                            }),
+                        )
+                            as Box<dyn code_verify::Verifier>))),
+                    })),
                 },
                 worktree_helper,
             )

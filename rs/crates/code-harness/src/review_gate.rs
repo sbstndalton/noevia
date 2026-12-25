@@ -273,7 +273,13 @@ pub(crate) enum Gated {
 pub(crate) const PARKED_REVIEW: &str = "review";
 
 /// Only the person's own yes accepts.
-fn with_review(result: JValue, reviewed: JValue, verdict: JValue, head: JValue, answer: &str) -> JValue {
+fn with_review(
+    result: JValue,
+    reviewed: JValue,
+    verdict: JValue,
+    head: JValue,
+    answer: &str,
+) -> JValue {
     let mut out = match result {
         JValue::Obj(items) => items,
         _ => Vec::new(),

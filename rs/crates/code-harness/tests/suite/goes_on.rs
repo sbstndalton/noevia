@@ -92,10 +92,17 @@ fn the_next_message_works_on_the_same_branch() {
     assert_eq!(made.get("told").get("messages").as_num(), Some(1.0));
     assert_eq!(w.ended(&two).status.as_str(), Some("completed"));
     let files = git(&w.repo(), &["ls-tree", "--name-only", &branch(&one)]);
-    assert_eq!(files.lines().collect::<Vec<_>>(), ["B.md", "NEW.md", "a.txt"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["B.md", "NEW.md", "a.txt"]
+    );
     let count = ["rev-list", "--count", &branch(&one)];
     assert_eq!(git(&w.repo(), &count), "3", "only new commits");
-    assert_eq!(std::fs::read(w.journal(&one)).unwrap(), before, "finished stays finished");
+    assert_eq!(
+        std::fs::read(w.journal(&one)).unwrap(),
+        before,
+        "finished stays finished"
+    );
     // What was said is there, quoted, and the new message is the task.
     let prompt = w.seen.lock().unwrap().prompts[1].clone();
     assert!(prompt.contains("> QA: tidy the notes."), "{prompt}");
@@ -122,7 +129,10 @@ fn a_merged_branch_starts_from_main_with_the_conversation() {
     let one = first(&w, &server);
     git(&w.repo(), &["merge", "-q", "--ff-only", &branch(&one)]);
     let main = git(&w.repo(), &["rev-parse", "main"]);
-    assert_eq!(workspace(&w, &server, &one).get("merged"), &JValue::Bool(true));
+    assert_eq!(
+        workspace(&w, &server, &one).get("merged"),
+        &JValue::Bool(true)
+    );
     let made = next(&w, &server, &one, "").unwrap();
     let two = task_of(&made);
     assert_eq!(made.get("from").as_str(), Some("main"));
@@ -148,11 +158,18 @@ fn a_squashed_branch_is_recognised_and_a_moved_main_is_not_taken_for_one() {
     assert_eq!(stands.get("merged"), &JValue::Bool(false));
     let made = next(&w, &server, &one, "").unwrap();
     let two = task_of(&made);
-    assert_eq!(made.get("from").as_str(), Some("branch"), "nothing by itself");
+    assert_eq!(
+        made.get("from").as_str(),
+        Some("branch"),
+        "nothing by itself"
+    );
     w.ended(&two);
     git(&r, &["merge", "-q", "--squash", &branch(&one)]);
     git(&r, &["commit", "-qm", "Squashed"]);
-    assert_eq!(workspace(&w, &server, &one).get("merged"), &JValue::Bool(true));
+    assert_eq!(
+        workspace(&w, &server, &one).get("merged"),
+        &JValue::Bool(true)
+    );
     let made = next(&w, &server, &two, "").unwrap();
     assert_eq!(made.get("from").as_str(), Some("main"));
     w.ended(&task_of(&made));
@@ -164,7 +181,10 @@ fn a_missing_branch_is_said_before_anything_runs() {
     let server = w.server();
     let one = first(&w, &server);
     git(&w.repo(), &["branch", "-q", "-D", &branch(&one)]);
-    assert_eq!(workspace(&w, &server, &one).get("gone"), &JValue::Bool(true));
+    assert_eq!(
+        workspace(&w, &server, &one).get("gone"),
+        &JValue::Bool(true)
+    );
     assert_eq!(code(next(&w, &server, &one, "")), "branch_gone");
     assert_eq!(tasks(&w), 1, "no task was made");
     let made = next(&w, &server, &one, r#","startFresh":true"#).unwrap();
@@ -201,7 +221,16 @@ fn a_branch_he_has_open_is_left_alone() {
     let one = first(&w, &server);
     let tip = git(&w.repo(), &["rev-parse", &branch(&one)]);
     let mine = w.repo().parent().unwrap().join("his-folder");
-    git(&w.repo(), &["worktree", "add", "-q", mine.to_str().unwrap(), &branch(&one)]);
+    git(
+        &w.repo(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            mine.to_str().unwrap(),
+            &branch(&one),
+        ],
+    );
     let made = next(&w, &server, &one, "").unwrap();
     let two = task_of(&made);
     assert_eq!(made.get("from").as_str(), Some("beside"));
@@ -286,7 +315,13 @@ fn another_project_s_task_cannot_be_continued() {
     let other = send(&w, &server, "qa-other", "QA: go on.", &after(&one));
     assert_eq!(other.unwrap_err().status, Some(404));
     assert_eq!(tasks(&w), 1);
-    assert_eq!(server.chain(&w.tenant, "qa-other", &one).unwrap_err().status, Some(404));
+    assert_eq!(
+        server
+            .chain(&w.tenant, "qa-other", &one)
+            .unwrap_err()
+            .status,
+        Some(404)
+    );
 }
 
 #[test]
@@ -309,7 +344,11 @@ fn a_reviewer_reads_only_the_new_change() {
     let server = w.server();
     let one = task_of(&send(&w, &server, PROJECT, "QA: tidy the notes.", "").unwrap());
     let card = w.parked(&one);
-    assert_eq!(code(next(&w, &server, &one, "")), "question", "his answer first");
+    assert_eq!(
+        code(next(&w, &server, &one, "")),
+        "question",
+        "his answer first"
+    );
     w.answer(&server, &one, "approve", &id_of(&card)).unwrap();
     let two = task_of(&next(&w, &server, &one, "").unwrap());
     w.parked(&two);
@@ -318,7 +357,10 @@ fn a_reviewer_reads_only_the_new_change() {
     let files = state.get("execution").get("changedFiles").clone();
     assert_eq!(files, JValue::Arr(vec![JValue::Str("B.md".into())]));
     let prompt = w.seen.lock().unwrap().prompts[1].clone();
-    assert!(prompt.contains("The person accepted the change."), "{prompt}");
+    assert!(
+        prompt.contains("The person accepted the change."),
+        "{prompt}"
+    );
 }
 
 /// "Allow for this task" ends with its task.
@@ -351,7 +393,9 @@ fn a_task_that_slept_still_knows_what_was_said_before() {
     let card = w.parked(&two);
     w.answer(&server, &two, "deny", &id_of(&card)).unwrap();
     w.ended(&two);
-    until("the third turn", || w.seen.lock().unwrap().prompts.len() == 3);
+    until("the third turn", || {
+        w.seen.lock().unwrap().prompts.len() == 3
+    });
     let prompt = w.seen.lock().unwrap().prompts[2].clone();
     assert!(prompt.contains("> QA: tidy the notes."), "{prompt}");
     assert!(prompt.contains("The person declined it."));

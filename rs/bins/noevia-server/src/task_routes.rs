@@ -527,9 +527,16 @@ fn with_chain(mut view: JValue, job: &journals::Job, facts: &JValue) -> JValue {
 }
 
 /// `last` in a list of all tasks: nobody has gone on from this one.
-fn with_last(mut row: JValue, job: &journals::Job, jobs: &[journals::Job], facts: &JValue) -> JValue {
+fn with_last(
+    mut row: JValue,
+    job: &journals::Job,
+    jobs: &[journals::Job],
+    facts: &JValue,
+) -> JValue {
     if let (JValue::Obj(items), Some(true)) = (&mut row, facts.get(GOES_ON).as_bool()) {
-        let last = !jobs.iter().any(|j| j.continues.as_deref() == job.id.as_str());
+        let last = !jobs
+            .iter()
+            .any(|j| j.continues.as_deref() == job.id.as_str());
         items.push(("last".to_owned(), JValue::Bool(last)));
     }
     row

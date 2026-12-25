@@ -654,9 +654,11 @@ impl Store {
                 }
                 _ => return Err(Refusal::new(Some(404), "Task not found")),
             }
-            first = chain
-                .first()
-                .and_then(|j| j.chain.clone().or_else(|| j.id.as_str().map(str::to_string)));
+            first = chain.first().and_then(|j| {
+                j.chain
+                    .clone()
+                    .or_else(|| j.id.as_str().map(str::to_string))
+            });
         }
         if job.kind.is_empty() {
             return Err(Refusal::new(None, "Job kind required"));

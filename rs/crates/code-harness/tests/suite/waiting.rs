@@ -159,7 +159,10 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
             }
             _ => continue,
         };
-        let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}\n", id?);
+        let line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}\n",
+            id?
+        );
         writer.write_all(line.as_bytes()).ok()?;
     }
 }
@@ -379,7 +382,9 @@ impl World {
         until("the question waits in the journal", || {
             self.job(task).waits().is_some()
         });
-        until("the sandbox is let go", || self.seen.lock().unwrap().open == 0);
+        until("the sandbox is let go", || {
+            self.seen.lock().unwrap().open == 0
+        });
         until("the lease is back", || self.held() == 0);
         self.job(task).waits().unwrap().card()
     }
@@ -403,7 +408,13 @@ impl World {
         self.gate.held.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn answer(&self, server: &Service, task: &str, said: &str, card: &str) -> Result<JValue, Fail> {
+    pub(crate) fn answer(
+        &self,
+        server: &Service,
+        task: &str,
+        said: &str,
+        card: &str,
+    ) -> Result<JValue, Fail> {
         let resolve = |_: Option<&str>| Ok(resolved());
         server.decide_with(
             &self.tenant,
@@ -609,7 +620,10 @@ fn a_question_sleeps_over_hours_and_a_restart_and_a_yes_allows_that_one_action_o
         .iter()
         .any(|a| a.contains("allowed")));
     let work = git(&w.repo(), &["show", &format!("noevia/task-{task}:WORK.md")]);
-    assert_eq!(work, "QA work", "saved, though the agent never committed it");
+    assert_eq!(
+        work, "QA work",
+        "saved, though the agent never committed it"
+    );
 
     w.pass(9);
     let mut w = w;
@@ -673,14 +687,16 @@ fn a_stop_ends_a_sleeping_task_and_a_late_yes_starts_nothing() {
 /// He answers in the moment the task is being put aside.
 #[test]
 fn an_answer_while_the_task_falls_asleep_is_not_lost() {
-    let mut w = World::new(false, 250, vec![asks("npm test"), vec![Act::Ask("npm test")]]);
+    let mut w = World::new(
+        false,
+        250,
+        vec![asks("npm test"), vec![Act::Ask("npm test")]],
+    );
     w.slow = true;
     let server = w.server();
     let task = w.start(&server).unwrap();
     let card = w.live_card(&server, &task);
-    until("the program is gone", || {
-        w.seen.lock().unwrap().open == 0
-    });
+    until("the program is gone", || w.seen.lock().unwrap().open == 0);
     assert!(w.job(&task).waits().is_none(), "still on its way");
     w.seen.lock().unwrap().answers.clear();
     w.answer(&server, &task, "approve", &card).unwrap();
@@ -691,7 +707,11 @@ fn an_answer_while_the_task_falls_asleep_is_not_lost() {
 /// What refuses the wake-up leaves the question waiting: a tune, or the project's running task.
 #[test]
 fn an_answer_that_cannot_go_on_yet_leaves_the_question() {
-    let mut w = World::new(false, 250, vec![asks("npm test"), asks("npm run a"), vec![]]);
+    let mut w = World::new(
+        false,
+        250,
+        vec![asks("npm test"), asks("npm run a"), vec![]],
+    );
     let task = w.start(&w.server()).unwrap();
     let card = id_of(&w.parked(&task));
     w.hold = Duration::from_secs(60);

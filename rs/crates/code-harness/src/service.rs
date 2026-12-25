@@ -44,9 +44,9 @@ use crate::pipeline_host::{to_x, Live, Phase, PipeHarness, PipeJobs, PipeWorkspa
 pub use crate::pipeline_host::{Parts, Setup, NOT_SET_UP, PLANNER_PREPARATION};
 use crate::review_gate::{answered, PARKED_REVIEW};
 use crate::session::Ended;
+use crate::so_far;
 use code_acp::Transport;
 use code_pipeline::driver::{self, Pipeline, Signal};
-use crate::so_far;
 use code_workspace::git::js_trim;
 use code_workspace::goes_on::{missing_text, NOTHING_SAVED};
 use code_workspace::{Ids, Options as WsOptions, Workspaces};
@@ -730,7 +730,9 @@ fn message_id(body: &JValue) -> Result<Option<String>, Fail> {
         JValue::Undefined | JValue::Null => Ok(None),
         JValue::Str(id)
             if (8..=64).contains(&id.len())
-                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
         {
             Ok(Some(id.clone()))
         }
@@ -878,7 +880,10 @@ impl Service {
                 continue;
             };
             let open = !server_projects::task_journals::terminal(&job.status);
-            if let Some(parked) = job.parked.as_ref().filter(|p| open && p.kind() == PARKED_REVIEW)
+            if let Some(parked) = job
+                .parked
+                .as_ref()
+                .filter(|p| open && p.kind() == PARKED_REVIEW)
             {
                 if let Some(answer) = &parked.decision {
                     let _ = close(&store, &id, parked, answer);
@@ -1216,7 +1221,12 @@ impl Service {
                     "A planned task cannot go on from an earlier one yet.",
                 ));
             }
-            Some(id) => Some(self.so_far(&tenant, project.id, id, Some((repo.path.as_str(), start_fresh)))?),
+            Some(id) => Some(self.so_far(
+                &tenant,
+                project.id,
+                id,
+                Some((repo.path.as_str(), start_fresh)),
+            )?),
         };
         if self.active(&tenant, project.id) {
             let busy = "This project already has a task running.";
@@ -1346,15 +1356,25 @@ impl Service {
         let own = |job: &Job| {
             job.kind.as_str() == Some("code") && job.project_id.as_str() == Some(project_id)
         };
-        let at = chain.iter().position(|j| j.id.as_str() == Some(earlier) && own(j));
+        let at = chain
+            .iter()
+            .position(|j| j.id.as_str() == Some(earlier) && own(j));
         let Some(at) = at else {
             return Err(fail(404, "Task not found"));
         };
-        let stands = || tenant.workspaces.standing(earlier).map_err(|e| Fail::new(e.status, e.message));
+        let stands = || {
+            tenant
+                .workspaces
+                .standing(earlier)
+                .map_err(|e| Fail::new(e.status, e.message))
+        };
         let mut folder = NOTHING_SAVED;
         if let Some((repo_path, fresh)) = start {
             if at + 1 != chain.len() {
-                return Err(coded("not_the_last", "This task already goes on in a newer one."));
+                return Err(coded(
+                    "not_the_last",
+                    "This task already goes on in a newer one.",
+                ));
             }
             let last = chain.get(at);
             if last.is_some_and(|j| j.waits().is_some()) {
@@ -1364,11 +1384,18 @@ impl Service {
                 return Err(coded("running", "This task is still working."));
             }
             if chain.len() >= MAX_CHAIN {
-                return Err(coded("chain_full", "This task has grown too long. Start a new one."));
+                return Err(coded(
+                    "chain_full",
+                    "This task has grown too long. Start a new one.",
+                ));
             }
             if let Some(stands) = stands()? {
-                if std::fs::canonicalize(repo_path).ok().as_deref() != Some(Path::new(&stands.repo)) {
-                    return Err(coded("other_folder", "The earlier task worked in another folder."));
+                if std::fs::canonicalize(repo_path).ok().as_deref() != Some(Path::new(&stands.repo))
+                {
+                    return Err(coded(
+                        "other_folder",
+                        "The earlier task worked in another folder.",
+                    ));
                 }
                 if let Some(code) = stands.missing().filter(|_| !fresh) {
                     return Err(coded(code, missing_text(code)));
@@ -1393,7 +1420,12 @@ impl Service {
     /// The whole chain `task_id` is in, from any of its tasks: `{ chain, tasks, workspace }`, the tasks
     /// with their journals for the caller to show, and where the work stands now (none while the last
     /// one works, or when it never had a workspace).
-    pub fn chain(&self, dir: &str, project_id: &str, task_id: &str) -> Result<(Vec<Job>, JValue), Fail> {
+    pub fn chain(
+        &self,
+        dir: &str,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<(Vec<Job>, JValue), Fail> {
         let tenant = self.tenant(dir)?;
         self.owned(&tenant, project_id, task_id)?;
         let mut chain = tenant.store.chain(task_id).map_err(refused)?;
@@ -1598,9 +1630,20 @@ impl Service {
         decision: &str,
         approval_id: &str,
     ) -> Result<JValue, Fail> {
-        self.decide_with(dir, None, project_id, task_id, decision, approval_id, &|_| {
-            Err(fail(503, "Code tasks are unavailable right now. Try again shortly."))
-        })
+        self.decide_with(
+            dir,
+            None,
+            project_id,
+            task_id,
+            decision,
+            approval_id,
+            &|_| {
+                Err(fail(
+                    503,
+                    "Code tasks are unavailable right now. Try again shortly.",
+                ))
+            },
+        )
     }
 
     /// The answer to a question that waits in the journal. `None`: this one does not.
@@ -1644,9 +1687,17 @@ impl Service {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         waits()?;
-        Some(self.wake(tenant, user_id, project_id, task_id, &job, parked, decision, resolve, &|| {
-            waits().is_some()
-        }))
+        Some(self.wake(
+            tenant,
+            user_id,
+            project_id,
+            task_id,
+            &job,
+            parked,
+            decision,
+            resolve,
+            &|| waits().is_some(),
+        ))
     }
 
     /// Goes on with a sleeping task: a new turn of the agent in the same workspace, told what was
@@ -1673,7 +1724,10 @@ impl Service {
         let note = parked.note();
         let list = |v: &JValue| -> Vec<String> {
             match v {
-                JValue::Arr(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                JValue::Arr(a) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
                 _ => Vec::new(),
             }
         };

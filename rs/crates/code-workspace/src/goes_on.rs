@@ -34,8 +34,7 @@ pub struct Standing {
 }
 
 /// [`Standing::folder`] where the earlier task left nothing.
-pub const NOTHING_SAVED: &str =
-    "Nothing was changed then, and the folder is main as it is today.";
+pub const NOTHING_SAVED: &str = "Nothing was changed then, and the folder is main as it is today.";
 
 /// Where the new task started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +213,11 @@ impl Workspaces {
         }
         let from = standing.from();
         let (branch, start, root) = match from {
-            From::Branch => (Some(standing.branch.as_str()), standing.tip.as_deref(), standing.root.clone()),
+            From::Branch => (
+                Some(standing.branch.as_str()),
+                standing.tip.as_deref(),
+                standing.root.clone(),
+            ),
             From::Beside => (None, standing.tip.as_deref(), standing.root.clone()),
             From::Main => (None, None, None),
         };
