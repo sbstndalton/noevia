@@ -20,6 +20,7 @@ const card = (draw, fn) => withDom(server, { role: 'admin', handler: (rel) => (r
   try {
     const got = [];
     await d.mount(await draw(d, got));
+    await d.waitFor(() => d.q('[data-approval="open"]'), { what: 'the card (saving a page is loaded late)' });
     await d.settle(60);
     const b = (re) => [...d.q('[data-approval="open"]').querySelectorAll('button')].filter((x) => re.test(x.textContent));
     await fn(d, { got, allow: () => b(/^(Approve|Allow)/), no: () => b(/^(Deny|Decline)/)[0], way: () => d.q('[data-question-more]'), look: (yes) => d.act(async () => { for (const o of [...watching]) o.cb([{ isIntersecting: yes, target: o.el }]); }) });
