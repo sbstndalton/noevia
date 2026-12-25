@@ -521,20 +521,12 @@ impl MigrationGate for FileMigrationGate {
             filename: None,
             filename2: None,
         })?;
-        let lock_file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.tenant_root.join("managed-diary.lock"))
+        let lock = crate::held_lock::HeldLock::wait(&self.tenant_root.join("managed-diary.lock"))
             .map_err(|e| BackendError::Os {
                 errno: e.raw_os_error().unwrap_or(0),
                 filename: None,
                 filename2: None,
             })?;
-        lock_file.lock().map_err(|e| BackendError::Os {
-            errno: e.raw_os_error().unwrap_or(0),
-            filename: None,
-            filename2: None,
-        })?;
         MIGRATION_DEPTH.with(|d| {
             d.borrow_mut().insert(self.tenant_root.clone(), 1);
         });
@@ -548,7 +540,7 @@ impl MigrationGate for FileMigrationGate {
         }
         let _depth = DepthDrop(self.tenant_root.clone());
         let res = f();
-        drop(lock_file);
+        drop(lock);
         res
     }
 
