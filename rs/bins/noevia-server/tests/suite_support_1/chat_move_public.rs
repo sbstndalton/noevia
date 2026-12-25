@@ -544,7 +544,11 @@ async fn a_long_list_takes_a_move_and_busy_refuses_without_metadata_loss_and_has
         assert_eq!(project.as_array().unwrap().len(), want.len());
     }
     let (project, _) = now();
-    let moved = project.as_array().unwrap().iter().find(|c| c["id"] == "qa raw!");
+    let moved = project
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "qa raw!");
     assert_eq!(moved.unwrap()["title"], "kept title");
     let before = lists(&f.user_dir());
     let file = std::fs::OpenOptions::new()

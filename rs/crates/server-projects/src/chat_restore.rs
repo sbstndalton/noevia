@@ -417,11 +417,15 @@ mod tests {
         let kept = || a.dir.join(format!("history-{id}.json")).exists();
         const DAY_MS: i64 = 86_400_000;
         // It is far older than 30 days on the day it comes back.
-        assert!(NOW - MADE > 31 * DAY_MS);
+        const { assert!(NOW - MADE > 31 * DAY_MS) };
         assert_eq!(restore(ctx(NOW)), 1);
         assert_eq!(listed().unwrap()["updatedAt"], json!(MADE + 9));
-        let rename = json!({"chats": [{"id": id, "title": "Mine", "updatedAt": MADE + 9}]}).to_string();
-        assert_eq!(free_chats::post(ctx(NOW), rename.as_bytes(), false, false).status, 200);
+        let rename =
+            json!({"chats": [{"id": id, "title": "Mine", "updatedAt": MADE + 9}]}).to_string();
+        assert_eq!(
+            free_chats::post(ctx(NOW), rename.as_bytes(), false, false).status,
+            200
+        );
         for days in [0, 1, 30] {
             crate::retention::sweep(ctx(NOW + days * DAY_MS)).unwrap();
             assert_eq!(listed().unwrap()["title"], json!("Mine"), "day {days}");
