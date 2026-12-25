@@ -547,7 +547,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.q.goesOn.other": "Det fortsätter nedanför: {count} rader totalt",
   "projects.code.q.note": "Assistentens anteckning",
   "projects.code.q.noteCut": "Resten av anteckningen saknas.",
-  "projects.code.q.changeCut": "En del av den här ändringen saknas.",
+  "projects.code.q.changeCut": "En del av den här ändringen saknas här.",
   "projects.code.q.changeUnshown": "En ändring kan inte visas.",
   "projects.code.q.unlisted.one": "1 ändring till finns inte med.",
   "projects.code.q.unlisted.other": "{count} ändringar till finns inte med.",
