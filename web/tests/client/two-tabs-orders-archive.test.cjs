@@ -1,9 +1,7 @@
 'use strict';
-// One chat open in two tabs, every order of actions (two-tabs-play.cjs): a chat whose oldest messages are in the archive.
+// One chat open in two tabs, every order of actions (two-tabs-play.cjs): a chat whose oldest messages are in the archive. One start state a file: a whole file has 120 seconds, also on a busy machine.
 const { everyOrder } = require('./two-tabs-play.cjs');
 
 everyOrder([
   ['the first question is archived meanwhile', { archived: 2, kept: true }],
-  ['the archive ends between a question and its answer', { archived: 3 }],
-  ['each save moves the oldest messages to the archive', { limit: 5 }],
 ]);
