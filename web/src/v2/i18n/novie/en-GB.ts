@@ -16,6 +16,8 @@ export const EN_GB_NOVIE = {
   "novie.hello.titleNoName": "Hello.",
   "novie.hello.body": "This is your talk with Novie. Nothing has been said here yet.",
   "novie.older": "Show earlier messages",
+  "novie.begins": "This chat begins here.",
+  "novie.why.noOlder": "The earlier messages didn’t come. Try again later.",
   "novie.sending": "Sending…",
   "novie.thinking": "She has your message.",
   "novie.uses": "Using: {name}",
