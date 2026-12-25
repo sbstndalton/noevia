@@ -881,6 +881,8 @@ const LOCAL: &str =
 const OUTSIDE: &str = r#"[{"id":"say","name":"Say","kind":"transform","op":"text","input":"You said {{input.q}}"},
     {"id":"post","name":"Post","kind":"http","method":"POST","url":"https://outside.example.com/in","body":"{{steps.say}}"}]"#;
 
+const FETCHES: &str = r#"[{"id":"get","name":"Get","kind":"http","method":"GET","url":"https://outside.example.com/?q=hi"}]"#;
+
 /// The account whose workflow it is, and another one.
 const OWN: Option<&str> = Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 const OTHER: Option<&str> = Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
@@ -987,14 +989,18 @@ async fn while_a_token_is_locked_a_webhook_starts_and_only_its_outside_calls_are
         assert_eq!(run.output.as_deref(), Some("You said hi"));
     }
     // Without the lock the same step gets as far as looking the address up.
-    let (status, _, lookups) = webhook("token", None, OUTSIDE).await;
-    assert_eq!((status, lookups), (202, 1));
+    for steps in [OUTSIDE, FETCHES] {
+        let (status, _, lookups) = webhook("token", None, steps).await;
+        assert_eq!((status, lookups), (202, 1));
+    }
     // The caller may hold another account's locked key and know only this workflow's secret, so a lock there
     // counts as much as one here.
     for (scope, locked) in [("token", OWN), ("token", OTHER), ("account", OTHER)] {
-        let (status, run, lookups) = webhook(scope, locked, OUTSIDE).await;
-        assert_eq!((status, lookups), (202, 0), "{scope} {locked:?}");
-        assert_eq!(run.unwrap().state, "failed", "{scope} {locked:?}");
+        for steps in [OUTSIDE, FETCHES] {
+            let (status, run, lookups) = webhook(scope, locked, steps).await;
+            assert_eq!((status, lookups), (202, 0), "{scope} {locked:?}");
+            assert_eq!(run.unwrap().state, "failed", "{scope} {locked:?}");
+        }
     }
     // A lock on the workflow's own whole account refuses the call itself, as before.
     let (status, run, _) = webhook("account", OWN, LOCAL).await;
