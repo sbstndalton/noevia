@@ -74,6 +74,20 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
         const [a, b] = [await differs(pic['off menu'], pic['little menu']), await differs(pic['off menu'], pic['more menu'])]; check(a >= 2 && b >= a, `${at}: the menu shows the choice (${a}%, ${b}%)`);
         if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
       }
+      // The end of a talk stands above the message box, not under it: chat, Code and the start of a chat, on a phone and on a computer.
+      if (PARTS.includes('floats')) for (const phone of [true, false]) {
+        const ctx = await context(browser, phone, 'dark', { appearance: { preset: 'cobalt', trueBlack: false, glass: 'more' } }); const p = await ctx.newPage();
+        for (const [name, hash] of [['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['code', '#/code']]) {
+          await stand(p, hash);
+          const e = await p.evaluate(async () => {
+            const s = [...document.querySelectorAll('.run [data-slot="scroll-area-viewport"], .run-scroll')].filter((x) => x.clientHeight > 100)[0]; const last = document.getElementById('qa-fill')?.lastElementChild; if (!s || !last) return null;
+            s.scrollTop = s.scrollHeight; await new Promise((r) => setTimeout(r, 300)); const covers = [...document.querySelectorAll('.run-foot, .tabbar')].map((x) => x.getBoundingClientRect()).filter((r) => r.height > 0).map((r) => r.top); const b = last.getBoundingClientRect();
+            return { end: Math.round(b.bottom), free: Math.round(Math.min(window.innerHeight, ...covers)), top: Math.round(s.getBoundingClientRect().top) };
+          });
+          check(e === null || (e.end <= e.free + 1 && e.end > e.free - 160), `${engine} ${phone ? 'phone' : 'computer'} ${name}: the end stands above what covers the page (${JSON.stringify(e)})`);
+        }
+        await ctx.close();
+      }
       // On a computer: everything that floats, the side list and the message box, over a chat that has been scrolled.
       if (PARTS.includes('floats')) for (const mode of ['dark', 'light']) for (const theme of ['burgundy', 'cobalt']) for (const trueBlack of mode === 'dark' ? [true, false] : [false]) {
         const at = `${engine} computer ${mode} ${theme}${trueBlack ? ' on True black' : ''}`; const seen = {};
@@ -84,10 +98,10 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           for (const [name, sel, open] of FLOATS) {
             try {
               await stand(p, '#/chat/qa-c1'); if (open) await open(p); const el = p.locator(sel).last(); await el.waitFor({ state: 'visible', timeout: 8000 }); await p.waitForTimeout(500); const box = await el.boundingBox();
-              seen[`${name} ${glass}`] = { box, pic: await p.screenshot({ clip: box }), css: await el.evaluate((e) => { const c = getComputedStyle(e); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none' }; }) };
+              seen[`${name} ${glass}`] = { box, pic: await p.screenshot({ clip: box }), whole: SHOTS && open ? await p.screenshot() : null, css: await el.evaluate((e) => { const c = getComputedStyle(e); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none' }; }) };
             } catch (e) { check(false, `${at} ${name} ${glass}: ${e.message.split('\n')[0]}`); }
           }
-          if (SHOTS && theme === 'burgundy') { fs.mkdirSync(SHOTS, { recursive: true }); for (const [name] of FLOATS) { const s = seen[`${name} ${glass}`]; if (s) fs.writeFileSync(path.join(SHOTS, `float-${mode}${trueBlack ? '-black' : ''}-${name.replace(/ /g, '-')}-${glass}.png`), s.pic); } }
+          if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [name] of FLOATS) { const s = seen[`${name} ${glass}`]; if (s?.whole) fs.writeFileSync(path.join(SHOTS, `float-${mode}${trueBlack ? '-black' : ''}-${theme}-${name.replace(/ /g, '-')}-${glass}.png`), s.whole); } }
           await ctx.close();
         }
         for (const [name] of FLOATS) {
