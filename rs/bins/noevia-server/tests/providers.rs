@@ -1170,6 +1170,11 @@ async fn a_removal_waits_for_the_files_lock_and_survives_the_client_leaving() {
     }
     drop(s);
     tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        read_rows(&private_path(&f, A)).len(),
+        1,
+        "nothing is removed while another writer holds the lock"
+    );
     lock.unlock().unwrap();
     for _ in 0..600 {
         if read_rows(&private_path(&f, A)).is_empty() {
