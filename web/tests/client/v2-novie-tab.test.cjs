@@ -2273,6 +2273,43 @@ test('an earlier day, and her door starts again: "Show earlier messages" works t
   });
 });
 
+test('the row of buttons gets another height while the question is open: what counts as seen goes by the new one, and nothing is allowed on an old measure', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; this.on = []; } observe(el) { this.on.push(el); watching.push(this); } disconnect() { this.on = []; } };
+    const box = d.w.HTMLElement.prototype.getBoundingClientRect, at = { row: 60, foot: 300, end: 400 };
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains('nt-foot')) return { top: at.foot, bottom: at.foot + at.row, height: at.row, left: 0, right: 0, width: 0 };
+      if (this.hasAttribute('data-novie-end')) return { top: at.end - 1, bottom: at.end, height: 1, left: 0, right: 0, width: 0 };
+      return box.call(this);
+    };
+    try {
+      const m = madeUp();
+      Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'echo\n'.repeat(120) }) });
+      const { ends } = await page(d, m), off = () => d.q('[data-novie-allow]').disabled;
+      const resized = async () => { await d.act(async () => { for (const w of [...new Set(watching)]) if (w.on.some((e) => e.classList.contains('nt-foot'))) w.fn([]); }); };
+      assert.deepEqual([ends().length, ends()[0].options.rootMargin], [1, '0px 0px -60px 0px']);
+      await resized();
+      assert.equal(ends().length, 1, 'the same height: the same measure');
+      // Turned upright: the row is higher now, and the end lies under it.
+      at.row = 144; at.foot = 216; at.end = 293;
+      await d.act(async () => ends()[0].fn([{ isIntersecting: true }]));
+      assert.equal(off(), true, 'an old measure allows nothing');
+      await resized();
+      assert.deepEqual([ends().length, ends().at(-1).options.rootMargin], [2, '0px 0px -144px 0px']);
+      // And on its side again.
+      at.row = 60; at.foot = 300;
+      await resized();
+      assert.equal(ends().at(-1).options.rootMargin, '0px 0px -60px 0px');
+      at.end = 299;
+      await d.act(async () => ends().at(-1).fn([{ isIntersecting: true }]));
+      assert.equal(off(), false);
+      await resized();
+      assert.equal(ends().length, 3, 'seen is seen');
+    } finally { d.w.HTMLElement.prototype.getBoundingClientRect = box; global.ResizeObserver = kept; }
+  });
+});
+
 test('earlier messages that do not come are no beginning: it says so, and the way to them stays; at the real beginning it says that', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
@@ -2296,6 +2333,30 @@ test('earlier messages that do not come are no beginning: it says so, and the wa
     await d.act(async () => { await tab.open(); await tick(); });
     assert.deepEqual([tab.snapshot().at, tab.snapshot().begins], ['locked', false]);
     tab.close();
+  });
+});
+
+test('her door starts again, and the earlier messages do not come: no beginning either, and what he has loaded stays', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    // 100: the earliest one on the page stands first on a page of the walk, and the page before it is empty. 50: a page of the walk itself is.
+    for (const [loaded, empty] of [[1, (q) => q.get('limit') === '50'], [2, (q) => q.get('limit') === '100']]) {
+      const m = madeUp(), her = forgetful(m, many(0, 300)), tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      for (let i = 0; i < loaded; i += 1) await tab.loadOlder();
+      const had = tab.snapshot().lines.length, fetch = m.deps.fetch;
+      assert.equal(had, 50 + loaded * 50);
+      her.restart();
+      let none = 0;
+      m.deps.fetch = async (url, init) => { const [path, query] = url.split('?'), q = new URLSearchParams(query), said = await fetch(url, init); if (path.endsWith('/history') && q.get('before') && said.status === 200 && empty(q)) { none += 1; return new Response(JSON.stringify({ messages: [], older: null }), { status: 200 }); } return said; };
+      await tab.loadOlder(); await tick();
+      const s = tab.snapshot();
+      assert.deepEqual([none, s.lines.length, s.begins, !!s.older, s.note?.code], [1, had, false, true, 'no_older']);
+      m.deps.fetch = fetch;
+      await tab.loadOlder(); await tick();
+      assert.ok(tab.snapshot().lines.length > had, 'and later they come');
+      tab.close();
+    }
   });
 });
 
