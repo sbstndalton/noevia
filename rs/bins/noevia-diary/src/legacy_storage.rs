@@ -5707,10 +5707,11 @@ mod tests {
             ),
         );
         for (early, days, waiting) in [(2, [true, true], None), (99, [false, true], Some(1))] {
-            dav_state.too_early.lock().unwrap().insert(
-                "Entries/2025/October/October 1, 2025.md".into(),
-                early,
-            );
+            dav_state
+                .too_early
+                .lock()
+                .unwrap()
+                .insert("Entries/2025/October/October 1, 2025.md".into(), early);
             let (st, val) = read_json(
                 handle_server(
                     &app,
@@ -5988,7 +5989,6 @@ mod tests {
             objects: Arc::new(Mutex::new(objects)),
             saw_sigv4: Arc::new(AtomicBool::new(false)),
             force_status: Arc::new(Mutex::new(None)),
-            too_early: Arc::default(),
         };
         let router = Router::new()
             .fallback(mock_s3_handler)
@@ -7589,7 +7589,6 @@ mod tests {
             objects,
             saw_sigv4: saw_sigv4.clone(),
             force_status: Arc::new(Mutex::new(None)),
-            too_early: Arc::default(),
         };
         let router = Router::new().fallback(mock_s3_handler).with_state(s3_state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

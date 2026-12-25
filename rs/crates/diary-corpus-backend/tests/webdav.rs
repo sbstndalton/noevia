@@ -361,7 +361,11 @@ impl Transport for &Early {
         Ok(HttpResponse {
             status: if ready { 200 } else { 425 },
             headers: vec![("ETag".into(), "\"qa1\"".into())],
-            body: if ready { b"QA day".to_vec() } else { Vec::new() },
+            body: if ready {
+                b"QA day".to_vec()
+            } else {
+                Vec::new()
+            },
         })
     }
 }

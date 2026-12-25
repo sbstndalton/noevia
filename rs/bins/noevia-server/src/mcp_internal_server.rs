@@ -795,14 +795,17 @@ impl<P: Ports> Server<P> {
                     JValue::Undefined | JValue::Null | JValue::Bool(false) => "",
                     _ => return None,
                 };
-                let waiting =
-                    matches!(body.get("stillProcessing"), JValue::Num(n) if *n > 0.0);
+                let waiting = matches!(body.get("stillProcessing"), JValue::Num(n) if *n > 0.0);
                 if waiting {
                     let text = match log.trim() {
                         "" => String::new(),
                         log => diary_month_text(&month, log),
                     };
-                    return Some(format!("{STILL_PROCESSING}\n\n{text}").trim_end().to_owned());
+                    return Some(
+                        format!("{STILL_PROCESSING}\n\n{text}")
+                            .trim_end()
+                            .to_owned(),
+                    );
                 }
                 if log.trim().is_empty() {
                     // The month list is only a hint: unreadable, the wording stays core's.

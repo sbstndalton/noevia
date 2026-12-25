@@ -730,7 +730,8 @@ impl Diary {
                 if method != "GET" {
                     return not_allowed();
                 }
-                self.on_this_day_at(&ctx, query.tz.as_deref(), now_ms()).await
+                self.on_this_day_at(&ctx, query.tz.as_deref(), now_ms())
+                    .await
             }
         }
     }
@@ -1149,11 +1150,16 @@ impl Diary {
         let mut found: Vec<(chrono::NaiveDate, String)> = Vec::new();
         for id in on_this_day::months_to_read(today, &ids) {
             let reply = match self
-                .read_json(ctx, &format!("/api/day?month={}", encode_uri_component(&id)))
+                .read_json(
+                    ctx,
+                    &format!("/api/day?month={}", encode_uri_component(&id)),
+                )
                 .await
             {
                 Ok(r) if r.ok => r,
-                Ok(r) if coded(&r).is_some() || upstream_down(r.status) => return relay_failure(&r),
+                Ok(r) if coded(&r).is_some() || upstream_down(r.status) => {
+                    return relay_failure(&r)
+                }
                 Err(e) => return call_failed(e),
                 Ok(_) => return internal(),
             };
@@ -1179,7 +1185,10 @@ impl Diary {
                 .into_iter()
                 .map(|(date, excerpt)| {
                     JValue::obj([
-                        ("year", JValue::Num(f64::from(chrono::Datelike::year(&date)))),
+                        (
+                            "year",
+                            JValue::Num(f64::from(chrono::Datelike::year(&date))),
+                        ),
                         ("day", JValue::Str(date.format("%Y-%m-%d").to_string())),
                         ("excerpt", JValue::Str(excerpt)),
                     ])
