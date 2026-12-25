@@ -54,7 +54,11 @@ function world(over = {}) {
     if (p === '/api/providers/status') return { providers: over.status ?? PROVIDER_STATUS };
     if (p === '/api/auto-roles') return over.roles ?? { configured: false, roles: {}, machineModels: [] };
     if (p === '/api/reasoning-settings' && method === 'PUT') { puts.push(body); return { default: body.default }; }
-    if (p === '/api/reasoning-settings') return over.reasoning ?? { default: 'low', effort: 'low', mode: 'real', admin: over.admin ?? true };
+    if (p === '/api/reasoning-settings') {
+      // As the server says it: "off" at Auto, whatever the model can do.
+      const said = over.reasoning ?? { default: 'low', effort: 'low', mode: 'real', admin: over.admin ?? true };
+      return { ...said, mode: said.effort === 'default' ? 'off' : said.mode };
+    }
     if (/^\/api\/projects\/[^/]+\/config$/.test(p) && method === 'POST') { puts.push(body); return { ok: true }; }
     if (p === '/api/machines') return { machines: [] };
     if (p === '/api/cli-providers') return { providers: over.cliProviders ?? [] };
@@ -1692,5 +1696,30 @@ test('a thinking slider that is not his to change is seen and does not move', as
     await d.settle(550);
     assert.equal(levelNow(d.q('[data-step-slider]')), 'low', 'the keys change nothing');
     assert.deepEqual(w.puts, []);
+  });
+});
+
+test('on Auto the thinking level stays in the menu, on every size and in every kind of chat, or nobody gets away from Auto', async () => {
+  // The live server's list says nothing of what a model can do.
+  const models = LOCAL_MODELS.filter((m) => !m.failed).map(({ capabilities: _, ...m }) => m);
+  const project = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  for (const mobile of [false, true]) for (const admin of [true, false]) for (const [what, open] of [
+    ['a new chat', { choice: null }], ['a chat on Auto', { choice: { routing: 'auto' } }], ['a chat with a model', { choice: { routing: 'manual', model: 'Synth-Think-35B' } }],
+    ['a project chat', { project, choice: null, onClear: () => {} }], ['the project itself', { project, onChoose: null }],
+  ]) {
+    const w = world({ models, project: open.project, reasoning: { default: 'default', maxEffort: 'high', effort: 'default', mode: 'real', admin } });
+    await withDom(server, { role: admin ? 'admin' : 'member', hash: '#/chat', handler: w.handler }, async (d) => {
+      await openPicker(d, { mobile, ...open });
+      const slider = d.q(`${mobile ? '[data-mobile-options] ' : ''}[data-effort-column] [data-step-slider]`);
+      assert.ok(slider, `${mobile ? 'phone' : 'computer'}, ${admin ? 'administrator' : 'member'}, ${what}`);
+      assert.equal(levelNow(slider), 'default');
+    });
+  }
+  // Where the list says that a model can't think there is still no slider, on Auto and on High.
+  for (const mobile of [false, true]) for (const effort of ['default', 'high']) for (const [models, choice] of [
+    [LOCAL_MODELS, { routing: 'manual', model: 'Synth-Plain-8B' }], [[LOCAL_MODELS[1]], { routing: 'auto' }],
+  ]) await withDom(server, { hash: '#/chat', handler: world({ models, reasoning: { default: effort, effort, mode: 'real', admin: true } }).handler }, async (d) => {
+    await openPicker(d, { mobile, choice });
+    assert.ok(!d.q('[data-step-slider]'), `${mobile ? 'phone' : 'computer'}, ${effort}, ${JSON.stringify(choice)}`);
   });
 });
