@@ -281,8 +281,9 @@ test('a refused flag read keeps the last flags and is retried once the other tab
 // #4585. The two halves of #4587 (jay23606): what the page knows stays while the server doesn't know its switches yet, and it asks again.
 async function flagReads(tab, answers, fn) {
   const timers = [], real = globalThis.setTimeout, realClear = globalThis.clearTimeout, realFetch = globalThis.fetch;
-  globalThis.setTimeout = (run, ms) => { timers.push({ run, ms }); return timers.length; };
-  globalThis.clearTimeout = () => undefined;
+  let ids = 0;
+  globalThis.setTimeout = (run, ms) => { ids += 1; timers.push({ id: ids, run, ms, cleared: false }); return ids; };
+  globalThis.clearTimeout = (id) => { if (id) timers.find((t) => t.id === id && (t.cleared = true)); };
   let asked = 0;
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url;
@@ -324,6 +325,31 @@ test('#4585: a page opened right after a start knows nothing until the server do
     assert.deepEqual(page.applied, [[{}, true]], 'then everything is off, and marked as not the server\'s word');
     assert.equal(page.timers.length, 1, 'and it goes on asking');
   })));
+
+test('#4585: an answer that comes before the next planned try, good or a refusal, cancels that try', () => twoTabs(({ tabs }) => {
+  const answered = async (answer, applied) => flagReads(tabs.a, [NOT_KNOWN, answer], async (page) => {
+    assert.deepEqual(page.timers.map((t) => t.cleared), [false], 'a try is planned');
+    await page.changed(); // somebody saved a switch meanwhile, so the page reads at once
+    assert.deepEqual(page.applied, [[applied, false]]);
+    assert.deepEqual(page.timers.map((t) => t.cleared), [true], 'the planned try is off');
+  });
+  return answered([200, { flags: { previews: true } }], { previews: true }).then(() => answered([403, { error: 'no' }], {}));
+}));
+
+test('#4585: the switches of one account are gone at sign-out and when another account signs in, and stay for the same one', () => twoTabs(async ({ tabs, storage }) => {
+  const { a } = tabs;
+  const KEY = a.device.FEATURE_FLAGS_KEY;
+  assert.match(fs.readFileSync(path.join(root, 'src/shared/features/useFeatureFlags.ts'), 'utf8'), new RegExp(`const CACHE_KEY = '${KEY}';`), 'the key the page writes');
+  a.in(() => a.device.claimDeviceState('user-a'));
+  storage.setItem(KEY, '{"previews":true}');
+  a.in(() => a.device.claimDeviceState('user-a'));
+  assert.equal(storage.peek(KEY), '{"previews":true}', 'the same account keeps them');
+  a.in(() => a.device.claimDeviceState('user-b')); // the session of user-a ran out: no sign-out came before
+  assert.equal(storage.peek(KEY), null, 'another account');
+  storage.setItem(KEY, '{"previews":true}');
+  a.in(() => a.device.clearDeviceState());
+  assert.equal(storage.peek(KEY), null, 'sign-out');
+}));
 
 test('#4585: any other failure still turns everything off at once and is asked again', () => twoTabs(({ tabs }) =>
   flagReads(tabs.a, [[200, { flags: { previews: true } }], [503, { error: 'busy' }], [200, { flags: { previews: true } }]], async (page) => {
