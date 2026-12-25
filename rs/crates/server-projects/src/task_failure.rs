@@ -120,20 +120,24 @@ fn explain(error: &str, cause: Option<&str>) -> (&'static str, String, Option<St
     }
 }
 
+/// What the person is told of a recorded `error`: the plain sentence, and `failure: { id, detail }`.
+pub fn told(error: &str, cause: Option<&str>) -> (String, JValue) {
+    let (id, sentence, detail) = explain(error, cause);
+    let detail = detail.map_or(JValue::Null, JValue::Str);
+    (
+        sentence,
+        JValue::obj([("id", JValue::from(id)), ("detail", detail)]),
+    )
+}
+
 /// Puts `failure` into a failed task's view, and a plain sentence into its `error`. Any other task's stays.
 pub fn tell(job: &Job, view: &mut JValue) {
     let (Some("failed"), JValue::Obj(items)) = (job.status.as_str(), view) else {
         return;
     };
-    let (id, sentence, detail) =
-        explain(job.error.as_str().unwrap_or_default(), job.cause.as_str());
+    let (sentence, failure) = told(job.error.as_str().unwrap_or_default(), job.cause.as_str());
     wtf16::set(items, "error", JValue::Str(sentence));
-    let detail = detail.map_or(JValue::Null, JValue::Str);
-    wtf16::set(
-        items,
-        "failure",
-        JValue::obj([("id", JValue::from(id)), ("detail", detail)]),
-    );
+    wtf16::set(items, "failure", failure);
 }
 
 #[cfg(test)]

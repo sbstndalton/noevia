@@ -75,6 +75,10 @@ enum Act {
     Ran,
     /// The turn ends with this error instead of an answer.
     Fail(&'static str),
+    /// Asks to run this command and does not wait for the answer.
+    AskOn(&'static str),
+    /// Waits until the test says [`Seen::go`].
+    Wait,
 }
 
 #[derive(Default)]
@@ -83,6 +87,7 @@ struct Seen {
     /// `allowed` or `refused` for each question answered to a turn that still listened.
     answers: Vec<String>,
     open: usize,
+    go: bool,
 }
 
 /// The fake sandbox: each connection plays the next turn.
@@ -132,6 +137,14 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
                 seen.lock().unwrap().prompts.push(prompt);
                 for (n, act) in turn.iter().enumerate() {
                     match act {
+                        Act::AskOn(command) => {
+                            let ask = format!(
+                                r#"{{"jsonrpc":"2.0","id":{},"method":"session/request_permission","params":{{"sessionId":"qa-session","options":[{{"optionId":"allow_once","kind":"allow_once","name":"QA"}},{{"optionId":"reject_once","kind":"reject_once","name":"QA"}}],"toolCall":{{"toolCallId":"qa-{n}","title":"{command}","kind":"execute","rawInput":{{"command":"{command}"}}}}}}}}"#,
+                                900 + n
+                            );
+                            writer.write_all(format!("{ask}\n").as_bytes()).ok()?;
+                        }
+                        Act::Wait => until("the test says go", || seen.lock().unwrap().go),
                         Act::Fail(why) => {
                             let line = format!(
                                 r#"{{"jsonrpc":"2.0","id":{},"error":{{"code":-32010,"message":"{why}"}}}}"#,
@@ -630,7 +643,6 @@ fn of_many_answers_at_once_one_counts() {
     assert_eq!(accepted(&w.job(&task)).1.as_deref(), Some(ok[0]));
 }
 
-/// Nothing is left to accept: the task ends by itself, says so, and the project is free at once.
 const FAILED: &str = "The model did not answer, so the task stopped. Try again in a moment.";
 
 /// noevia#4687: the work of a run that failed is offered as a finished one's is, also after a restart,
@@ -689,6 +701,66 @@ fn a_failed_run_without_work_asks_nothing_and_a_stop_at_the_card_is_a_stop() {
     let job = w.ended(&task);
     assert_eq!(job.status.as_str(), Some("cancelled"));
     assert_ne!(accepted(&job).0, Some(true));
+}
+
+/// Every answer the page gets about a task, and what the journal says beside its own note (`parked`) and
+/// the task's recorded error.
+fn shown(w: &World, server: &Service, task: &str) -> String {
+    let job = w.job(task);
+    let card = job.waits().map_or(JValue::Null, |p| p.card());
+    let mut view = server_projects::task_journals::code_view(&job, &card);
+    server_projects::task_failure::tell(&job, &mut view);
+    let row = server_projects::task_journals::active_row(&job, &JValue::Null, &card);
+    let mut all = vec![view, row, server.facts(&w.tenant).unwrap()];
+    for line in w.rows(task) {
+        let JValue::Obj(mut items) = line.get("data").clone() else {
+            continue;
+        };
+        let kind = line.get("type").as_str();
+        items.retain(|(k, _)| k != "parked" && !(kind == Some("job.failed") && k == "error"));
+        all.push(JValue::Obj(items));
+    }
+    wtf16::stringify(&JValue::Arr(all)).unwrap()
+}
+
+/// noevia#4701: the system's own text of a broken connection is on no card and in no answer; the card says
+/// the same sentence, with the same id, as the task does in the end.
+#[test]
+fn the_card_of_a_failed_run_shows_no_raw_text() {
+    const UNKNOWN: &str = "Something went wrong on the server, so the task stopped.";
+    for raw in [
+        "Broken pipe (os error 32)",
+        "connect ECONNREFUSED 192.0.2.1:8080",
+        "ENOENT: no such file or directory, open '/made/up/place'",
+    ] {
+        let mut turn = finished_change();
+        turn.push(Act::Fail(raw));
+        let w = World::new(true, 60, vec![turn]);
+        let server = w.server();
+        let task = w.start(&server).unwrap();
+        let card = w.parked(&task);
+        let reason = card.get("reason").as_str().unwrap();
+        assert!(
+            reason.starts_with(&format!("The task did not finish: {UNKNOWN} ")),
+            "{reason}"
+        );
+        assert_eq!(card.get("failure").get("id").as_str(), Some("unknown"));
+        let clean = |at: &str| {
+            let all = shown(&w, &server, &task);
+            for part in [raw, "os error", "ECONN", "192.0.2.1", "/made/up"] {
+                assert!(!all.contains(part), "{at}: {part} in {all}");
+            }
+        };
+        clean("waiting");
+        w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
+        // The record keeps what really happened; the person gets the same sentence as on the card.
+        let job = w.ended(&task);
+        assert_eq!(job.error.as_str(), Some(raw));
+        clean("ended");
+        let late = server.cancel(&w.tenant, PROJECT, &task).unwrap();
+        assert_eq!(late.get("error").as_str(), Some(UNKNOWN));
+        assert_eq!(late.get("failure"), card.get("failure"));
+    }
 }
 
 fn ends_without_a_question(w: &World, server: &Service, task: &str) {

@@ -273,9 +273,17 @@ pub(crate) struct Gate<'a> {
     pub head_sha: JValue,
     pub engine_key: Option<String>,
     pub grant_token: JValue,
-    /// The sentence the run failed with, when it did not finish.
-    pub failed: Option<&'a str>,
+    /// What the run failed with, when it did not finish.
+    pub failed: Option<Failure<'a>>,
     pub cancel: &'a Arc<Cancel>,
+}
+
+/// What a run failed with: the recorded error, which can be raw text, and the id of its cause where the run
+/// knew better. The error itself goes nowhere but into the journal's own note and the task's end.
+#[derive(Clone, Copy)]
+pub(crate) struct Failure<'a> {
+    pub error: &'a str,
+    pub cause: Option<&'a str>,
 }
 
 /// What the gate leaves the run with.
@@ -376,6 +384,10 @@ impl Gate<'_> {
         };
         // Whether `files` is not all of them (noevia#4607): the list ends at 200, and a change that
         // could not be read has none. A task that committed nothing really changed none.
+        // Only this is said of the failure, to the person and to the reviewer (noevia#4701).
+        let told = self
+            .failed
+            .map(|f| server_projects::task_failure::told(f.error, f.cause));
         let files_cut;
         let (change, mut outcome) = match self.workspaces.change(self.task_id, 200) {
             Ok(c) => {
@@ -385,8 +397,10 @@ impl Gate<'_> {
             Err(e) => {
                 files_cut = e.code != Some(NO_CHANGE);
                 // One that says nothing of itself is not taken for "no change": then he is asked.
-                let code = e.code.filter(|c| !c.is_empty()).unwrap_or("unreadable");
-                let reason = if e.message.is_empty() {
+                // Without a code it is the system's own text, which nobody is shown.
+                let coded = e.code.filter(|c| !c.is_empty());
+                let code = coded.unwrap_or("unreadable");
+                let reason = if coded.is_none() || e.message.is_empty() {
                     "The change could not be read."
                 } else {
                     &e.message
@@ -443,8 +457,7 @@ impl Gate<'_> {
             };
             let changed = JValue::Arr(files.clone().unwrap_or_default());
             let mut summary = run_summary(&result);
-            if let Some(why) = self.failed {
-                let why = wtf16::slice(why, 300);
+            if let Some((why, _)) = &told {
                 summary.push_str(&format!(" The run did not finish: {why}"));
             }
             let mut execution = vec![
@@ -549,10 +562,9 @@ impl Gate<'_> {
                 )
             }
         };
-        let reason = match self.failed {
-            Some(why) => format!(
-                "The task did not finish: {} What it saved before that is on its branch. {reason}",
-                wtf16::slice(why, 300)
+        let reason = match &told {
+            Some((why, _)) => format!(
+                "The task did not finish: {why} What it saved before that is on its branch. {reason}"
             ),
             None => reason,
         };
@@ -578,7 +590,7 @@ impl Gate<'_> {
             JValue::Arr(f) => f.iter().take(50).cloned().collect(),
             _ => Vec::new(),
         };
-        let request = JValue::obj([
+        let mut request = vec![
             ("taskId", s(self.task_id)),
             ("action", s(REVIEW_ACTION)),
             ("title", s("Accept this change")),
@@ -598,7 +610,10 @@ impl Gate<'_> {
             ("diff", JValue::Null),
             ("review", recorded),
             ("filesCut", JValue::Bool(files_cut)),
-        ]);
+        ];
+        // The same as in the task's own answer once it has ended.
+        request.extend(told.map(|(_, failure)| ("failure", failure)));
+        let request = JValue::obj(request);
         let verdict = match &outcome {
             Ok((v, _)) => s(v.verdict),
             Err(_) => JValue::Null,
@@ -608,7 +623,11 @@ impl Gate<'_> {
             let note = JValue::obj([
                 ("id", s(&id)),
                 ("kind", s(PARKED_REVIEW)),
-                ("failed", self.failed.map_or(JValue::Null, s)),
+                ("failed", self.failed.map_or(JValue::Null, |f| s(f.error))),
+                (
+                    "cause",
+                    self.failed.and_then(|f| f.cause).map_or(JValue::Null, s),
+                ),
                 ("reviewed", JValue::Bool(reviewed)),
                 ("verdict", verdict),
                 ("headSha", self.head_sha.clone()),

@@ -7,6 +7,7 @@
 //! - A finished change's reason says nothing about whose verdict it is (noevia#4702); Node's sentence
 //!   is put back in front here.
 //! - The row that starts a job, or fails one that never started, has the whole `request` (noevia#4703).
+//! - The view of a failed task has a `failure`, and its `error` may be another sentence than Node's.
 //! - A failed job's row has a `cause` where its error names the wrong one (noevia#4701).
 use js_json::JValue;
 
@@ -44,11 +45,18 @@ pub fn without_added(v: &JValue) -> JValue {
                 Some("plan") => &[],
                 _ => &["changes", "changesTotal"],
             };
+            // The one failure whose view the recordings have.
+            let paused = v.get("failure").get("id").as_str() == Some("models_changing");
+            let failed = has("identityHash") && has("failure");
             JValue::Obj(
                 items
                     .iter()
-                    .filter(|(k, _)| !added.contains(&k.as_str()))
+                    .filter(|(k, _)| !(added.contains(&k.as_str()) || failed && k == "failure"))
                     .map(|(k, x)| match (k.as_str(), x.as_str()) {
+                        ("error", Some(_)) if failed && paused => (
+                            k.clone(),
+                            JValue::Str(code_harness::executor::INFERENCE_PAUSED.into()),
+                        ),
                         ("reason", Some(OURS)) if question => {
                             (k.clone(), JValue::Str(format!("{NODES}{OURS}")))
                         }

@@ -588,6 +588,9 @@ fn close(store: &Store, task_id: &str, parked: &Parked, answer: &str) -> Result<
     let mut data = Vec::new();
     if let Some(error) = failed.filter(|_| kind == "job.failed") {
         data.push(("error".to_string(), s(error)));
+        if let cause @ JValue::Str(_) = parked.note().get("cause") {
+            data.push(("cause".to_string(), cause.clone()));
+        }
     }
     if review {
         data.push(("result".to_string(), answered(parked.note(), answer)));
@@ -1685,7 +1688,12 @@ impl Service {
         self.owned(&tenant, project_id, task_id)?;
         let view_now = || -> Result<JValue, Fail> {
             Ok(match tenant.store.get(task_id).map_err(refused)? {
-                Some(job) => code_view(&job, &JValue::Null),
+                Some(job) => {
+                    let mut view = code_view(&job, &JValue::Null);
+                    // It may have failed before the stop came: in words, as in every other answer.
+                    server_projects::task_failure::tell(&job, &mut view);
+                    view
+                }
                 None => JValue::Null,
             })
         };

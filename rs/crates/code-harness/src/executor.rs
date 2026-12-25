@@ -384,7 +384,10 @@ impl Handle {
     }
 }
 
-/// What a failure tells the person.
+/// The `cause` of a run whose agent never answered at all.
+const UNREACHABLE: &str = "assistant_unreachable";
+
+/// What a failure is recorded with.
 fn said(e: &Fail) -> String {
     let m = e
         .public_message
@@ -1112,7 +1115,7 @@ impl Executor {
                         ("result".to_string(), result),
                     ];
                     if handle.unreachable.lock().is_ok_and(|u| *u) {
-                        data.push(("cause".into(), s("assistant_unreachable")));
+                        data.push(("cause".into(), s(UNREACHABLE)));
                     }
                     JValue::Obj(data)
                 })
@@ -1188,8 +1191,21 @@ impl Executor {
             return Err(e);
         }
         let why = clip(&said(&e), 500);
+        let unreachable = handle.unreachable.lock().is_ok_and(|u| *u);
+        let failed = review_gate::Failure {
+            error: &why,
+            cause: unreachable.then_some(UNREACHABLE),
+        };
         let gate = catch_unwind(AssertUnwindSafe(|| {
-            self.review_gate(task_id, handle, req, &**reviewer, cancel, made, Some(&why))
+            self.review_gate(
+                task_id,
+                handle,
+                req,
+                &**reviewer,
+                cancel,
+                made,
+                Some(failed),
+            )
         }));
         match gate {
             // The card waits in the journal, and with it the sentence the task then fails with.
@@ -1211,7 +1227,7 @@ impl Executor {
         reviewer: &dyn Reviewer,
         cancel: &Arc<Cancel>,
         result: JValue,
-        failed: Option<&str>,
+        failed: Option<review_gate::Failure<'_>>,
     ) -> Result<Gated, Fail> {
         let nullish = |v: &JValue| match v {
             JValue::Undefined => JValue::Null,
