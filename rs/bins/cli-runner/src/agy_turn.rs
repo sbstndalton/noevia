@@ -116,12 +116,14 @@ impl Refusals {
     /// For the runner's log: `None` when no try failed.
     pub fn summary(&self) -> Option<String> {
         let tries = self.0 .0.load(Ordering::Relaxed);
-        let status = self.last().map_or("no status".to_owned(), |s| format!("HTTP {s}"));
+        let status = self
+            .last()
+            .map_or("no status".to_owned(), |s| format!("HTTP {s}"));
         (tries > 0).then(|| format!("tries in vain: {tries}, last {status}"))
     }
 
     /// Reads agy's log until it ends. Nothing of it is kept or written anywhere but these two numbers.
-    fn listen(&self, log: impl io::Read) {
+    pub(crate) fn listen(&self, log: impl io::Read) {
         let mut log = io::BufReader::new(log);
         let mut line = Vec::new();
         loop {
@@ -970,7 +972,10 @@ mod tests {
         );
         assert_eq!(
             heard(format!("{unavailable}{limit}")),
-            (told("tries in vain: 2, last HTTP 429"), json!("usage_limit"))
+            (
+                told("tries in vain: 2, last HTTP 429"),
+                json!("usage_limit")
+            )
         );
     }
 

@@ -502,18 +502,21 @@ async fn drive(
     loop {
         let (quick, late) = turn.hurry().unzip();
         due = quick.map(|d| due.unwrap_or_else(|| Instant::now() + d));
-        let mut until = Instant::now() + QUIET_TIMEOUT;
-        let mut late_event = None;
-        if !turn.alive() && first_sign < until {
-            (until, late_event) = (first_sign, Some(turn.silent()));
-        }
-        if let Some(due) = due.filter(|d| *d < until) {
-            (until, late_event) = (due, late);
-        }
-        let line =
-            tokio::time::timeout_at(until, sidecar::next_line_max(stdout, MAX_CODEX_LINE)).await;
+        let quiet = Instant::now() + QUIET_TIMEOUT;
+        let sign = (!turn.alive()).then_some(first_sign);
+        let until = [Some(quiet), sign, due].into_iter().flatten().min();
+        let line = tokio::time::timeout_at(
+            until.unwrap_or(quiet),
+            sidecar::next_line_max(stdout, MAX_CODEX_LINE),
+        )
+        .await;
         let Ok(Ok(Some(line))) = line else {
-            let ev = late_event.filter(|_| line.is_err());
+            // Asked now, not before the wait: what the turn heard meanwhile decides the words.
+            let ev = match (line, late) {
+                (Err(_), Some(late)) if due == until => Some(late),
+                (Err(_), _) if sign == until => Some(turn.silent()),
+                _ => None,
+            };
             let last = ev.map_or(fail, |ev| TurnLine::Turn { ev });
             crate::write_line(out, &last).await;
             return;
@@ -672,6 +675,16 @@ mod tests {
             assert_eq!(took.as_secs(), FIRST_SIGN.as_secs(), "{name}");
             assert_eq!(events, [no_answer(name)]);
         }
+        // What agy's log told in the meantime decides the words at the end.
+        let mut limited = gemini();
+        let heard = limited.refusals();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            heard.listen(&b"x attempt 5 failed (Error 429, Message: x), retrying in 20s\n"[..]);
+        });
+        let (events, took) = driven(&mut limited, vec![]).await;
+        assert_eq!(took.as_secs(), FIRST_SIGN.as_secs());
+        assert_eq!(events[0]["kind"], "usage_limit", "{events:?}");
         let thinks = note(
             "item/started",
             json!({"item": {"type": "reasoning", "id": "r"}}),
