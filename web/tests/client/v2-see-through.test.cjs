@@ -39,7 +39,7 @@ test('bars, menus, foot and message box: every word is AA over white, black and 
       for (const [picture, rgb] of Object.entries({ white: [255, 255, 255], black: [0, 0, 0], yellow: [255, 255, 0], cyan: [0, 255, 255], magenta: [255, 0, 255], red: [255, 0, 0], green: [0, 255, 0], blue: [0, 0, 255] })) {
       const behind = filtered({ rgb, alpha: 1 }, `saturate(${choice === 'more' ? 1.6 : 1.3}) ${floats ? TAME[mode] : oled ? TAME.bar : ''}`);
       // The message box lies on the ground of a bar.
-      const ground = what === 'message box' ? through(see, oled ? BOX.black[choice] : BOX[choice], through(hex(resolve('var(--bg)', vars)), bar, behind)) : through(see, floats ? FLOAT[choice][mode] : bar, behind);
+      const ground = what === 'message box' ? through(see, oled ? BOX.black[choice] : BOX[choice], through(hex(resolve('var(--bg)', vars)), bar, behind)) : through(see, floats && !oled ? FLOAT[choice][mode] : bar, behind);
       for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
         const got = contrastOf(resolve(`var(${role})`, inside), ground); least = Math.min(least, got);
         assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} ${choice}: ${role} on the ${what} over ${picture} is ${got.toFixed(2)}:1`);

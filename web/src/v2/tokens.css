@@ -2249,15 +2249,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; --see-float: 62%; }
 :root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; --see-float: 38%; }
 /* True black: the bars and the message box as well. The blur is lighter, so that lines and blocks of text stay to be seen as shapes, never as letters. */
-:root[data-theme="dark"][data-oled] { --bar-tame: brightness(0.5); --see-strength: 52%; --see-box: 45%; --see-blur: 16px; }
-:root[data-transparency="more"][data-theme="dark"][data-oled] { --see-strength: 32%; --see-box: 20%; --see-blur: 10px; }
+:root[data-theme="dark"][data-oled] { --bar-tame: brightness(0.5); --see-strength: 52%; --see-box: 45%; --see-float: 52%; --see-blur: 16px; }
+:root[data-transparency="more"][data-theme="dark"][data-oled] { --see-strength: 32%; --see-box: 20%; --see-float: 32%; --see-blur: 10px; }
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
 .slim-menu { --see: var(--menu-slim); }
 .composer { --see: var(--elevated); }
 /* Everything that floats over the page (components/ui: dialog, popover, menu, select, side sheet, tray, notice): one surface, so none is forgotten. A question that has to be
    answered (alert dialog, an approval inside) and the small black name of a button (tooltip) stay solid. */
-.nv-float { --see: var(--elevated); }
+.nv-float { --see: var(--elevated); --see-fill: var(--see-float); }
 .nv-float:is([data-slot="sheet-content"], [data-inf-dialog]) { --see: var(--surface); }
 .run-foot { background: var(--see); }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
@@ -2265,7 +2265,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu, .run-foot, [data-home-docked] .home-box, .composer, .side-scroll .side-label, .side-archive, .nv-float) {
       --text-muted: color-mix(in oklab, var(--text) 94%, var(--see)); --text-subtle: color-mix(in oklab, var(--text) 90%, var(--see));
       --danger: var(--danger-lift); --warning: var(--warning-lift); --success: var(--success-lift);
-      background-color: color-mix(in oklab, var(--see) var(--see-strength), transparent);
+      background-color: color-mix(in oklab, var(--see) var(--see-fill, var(--see-strength)), transparent);
     }
     & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)) var(--bar-tame); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)) var(--bar-tame); }
     & .nv-float { -webkit-backdrop-filter: blur(var(--see-float-blur)) saturate(var(--see-colour)) var(--see-tame); backdrop-filter: blur(var(--see-float-blur)) saturate(var(--see-colour)) var(--see-tame); }
@@ -2276,7 +2276,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     & .composer.composer.composer { --border: color-mix(in oklab, var(--text) 18%, transparent); }
     & .composer.composer.composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
-    & .nv-float { background-color: color-mix(in oklab, var(--see) var(--see-float), transparent); }
     /* The shade over the page behind a window lets more of it through as well: under the full one there would be nothing left to see. */
     & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
     /* What stays at the top of one while the rest scrolls beneath it. */
