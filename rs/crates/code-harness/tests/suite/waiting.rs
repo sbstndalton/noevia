@@ -1,0 +1,702 @@
+//! Questions that wait for the person: for hours (a made-up clock), with the page closed, over a
+//! restart, next to a stop, answered late and answered twice. An unanswered one is never a yes, and
+//! while one waits nothing is held: no agent program, no inference lease, no place in the project.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use code_acp::Transport;
+use code_harness::executor::{Egress, Engine, Fail, Holding, Lease};
+use code_harness::review_gate::{Outcome, Reviewer};
+use code_harness::service::{
+    default_harnesses, Inference, Options, Parts, Project, Repo, Resolved, Service, Setup,
+};
+use code_pipeline::driver::{self, Signal};
+use code_pipeline::Verdict;
+use code_workspace::Ids;
+use js_json::{wtf16, JValue};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const HOUR: u64 = 3_600_000;
+const PROJECT: &str = "qa-project";
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", "/nonexistent")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "QA")
+        .env("GIT_AUTHOR_EMAIL", "qa@example.invalid")
+        .env("GIT_COMMITTER_NAME", "QA")
+        .env("GIT_COMMITTER_EMAIL", "qa@example.invalid")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What one turn of the fake agent does, in order.
+#[derive(Clone)]
+enum Act {
+    Write(&'static str),
+    Commit,
+    /// Asks to run this command and keeps the answer.
+    Ask(&'static str),
+}
+
+#[derive(Default)]
+struct Seen {
+    prompts: Vec<String>,
+    /// `allowed` or `refused` for each question answered to a turn that still listened.
+    answers: Vec<String>,
+    open: usize,
+}
+
+/// The fake sandbox: each connection plays the next turn.
+fn sandbox(turns: Vec<Vec<Act>>) -> (u16, Arc<Mutex<Seen>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let all = seen.clone();
+    std::thread::spawn(move || {
+        for turn in turns {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            all.lock().unwrap().open += 1;
+            let seen = all.clone();
+            std::thread::spawn(move || {
+                let _ = play(stream, &turn, &seen);
+                seen.lock().unwrap().open -= 1;
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// `None`: the server hung up.
+fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut writer = stream;
+    let mut next = || -> Option<JValue> {
+        let mut line = String::new();
+        (reader.read_line(&mut line).ok()? > 0).then(|| wtf16::parse(line.trim_end()).unwrap())
+    };
+    let mut tree = PathBuf::new();
+    loop {
+        let m = next()?;
+        let id = m.get("id").as_num();
+        let result = match m.get("method").as_str() {
+            Some("initialize") => {
+                r#"{"protocolVersion":1,"agentInfo":{"name":"qa-agent","version":"0.1"}}"#
+            }
+            Some("session/new") => {
+                tree = m.get("params").get("cwd").as_str()?.into();
+                r#"{"sessionId":"qa-session"}"#
+            }
+            Some("session/prompt") => {
+                let prompt = wtf16::stringify(m.get("params")).unwrap();
+                seen.lock().unwrap().prompts.push(prompt);
+                for (n, act) in turn.iter().enumerate() {
+                    match act {
+                        Act::Write(name) => fs::write(tree.join(name), "QA work\n").unwrap(),
+                        Act::Commit => {
+                            git(&tree, &["add", "--all"]);
+                            git(&tree, &["commit", "-qm", "QA change"]);
+                        }
+                        Act::Ask(command) => {
+                            let ask = format!(
+                                r#"{{"jsonrpc":"2.0","id":{},"method":"session/request_permission","params":{{"sessionId":"qa-session","options":[{{"optionId":"allow_once","kind":"allow_once","name":"QA"}},{{"optionId":"reject_once","kind":"reject_once","name":"QA"}}],"toolCall":{{"toolCallId":"qa-{n}","kind":"execute","title":"{command}","rawInput":{{"command":"{command}"}}}}}}}}"#,
+                                900 + n
+                            );
+                            writer.write_all(format!("{ask}\n").as_bytes()).ok()?;
+                            let answer = loop {
+                                let m = next()?;
+                                if m.get("id").as_num() == Some((900 + n) as f64) {
+                                    break m;
+                                }
+                            };
+                            let outcome = answer.get("result").get("outcome");
+                            let yes = outcome.get("optionId").as_str() == Some("allow_once");
+                            let said = if yes { "allowed" } else { "refused" };
+                            seen.lock()
+                                .unwrap()
+                                .answers
+                                .push(format!("{command}: {said}"));
+                        }
+                    }
+                }
+                r#"{"stopReason":"end_turn"}"#
+            }
+            _ => continue,
+        };
+        let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}\n", id?);
+        writer.write_all(line.as_bytes()).ok()?;
+    }
+}
+
+struct Approves;
+
+impl Reviewer for Approves {
+    fn review(&self, _: &JValue, _: &Signal) -> Outcome {
+        Ok((
+            Verdict {
+                verdict: "approve",
+                summary: "QA change looks right.".encode_utf16().collect(),
+                findings: Vec::new(),
+            },
+            false,
+        ))
+    }
+}
+
+struct Host {
+    review: bool,
+}
+
+impl Setup for Host {
+    fn enabled(&self) -> bool {
+        false
+    }
+    fn create(&self, _: Parts, _: &Resolved) -> Option<driver::Deps> {
+        None
+    }
+    fn review_enabled(&self) -> bool {
+        self.review
+    }
+    fn reviewer(&self, _: &Resolved) -> Arc<dyn Reviewer> {
+        Arc::new(Approves)
+    }
+}
+
+/// The gate a tune waits for: how many leases are out, and whether a tune runs.
+#[derive(Default)]
+struct Gate {
+    held: Arc<AtomicUsize>,
+    tuning: AtomicBool,
+}
+
+struct Out(Arc<AtomicUsize>);
+
+impl Holding for Out {}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Inference for Gate {
+    fn enter(&self) -> Result<Lease, Fail> {
+        self.held.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Out(self.held.clone())))
+    }
+    fn paused(&self) -> bool {
+        self.tuning.load(Ordering::SeqCst)
+    }
+}
+
+/// A network grant whose end takes a moment, so a task takes a moment to fall asleep.
+struct SlowEgress;
+
+impl Egress for SlowEgress {
+    fn endpoint(&self) -> Option<String> {
+        Some("egress:3128".into())
+    }
+    fn grant(&self, _: &str, _: &[String]) -> Result<JValue, Fail> {
+        Ok(JValue::obj([("token", JValue::Str("qa-token".into()))]))
+    }
+    fn revoke(&self, _: &JValue) -> Result<JValue, Fail> {
+        std::thread::sleep(Duration::from_millis(700));
+        let report = JValue::obj([("final", JValue::Bool(true))]);
+        Ok(JValue::obj([
+            ("confirmed", JValue::Bool(true)),
+            ("report", report),
+        ]))
+    }
+    fn forget(&self, _: &JValue, _: &str) -> Result<JValue, Fail> {
+        Ok(JValue::Null)
+    }
+}
+
+/// One tenant's disk and what outlives a server.
+struct World {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    tenant: String,
+    port: u16,
+    seen: Arc<Mutex<Seen>>,
+    clock: Arc<AtomicU64>,
+    gate: Arc<Gate>,
+    review: bool,
+    slow: bool,
+    /// How long a question may hold the program.
+    hold: Duration,
+}
+
+impl World {
+    fn new(review: bool, hold_ms: u64, turns: Vec<Vec<Act>>) -> World {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let repo = base.join("qa-repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "--template=", "-b", "main"]);
+        fs::write(repo.join("a.txt"), "qa a\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "QA first"]);
+        let tenant = base.join("tenant");
+        fs::create_dir_all(&tenant).unwrap();
+        let (port, seen) = sandbox(turns);
+        World {
+            tenant: tenant.to_str().unwrap().into(),
+            base,
+            _dir: dir,
+            port,
+            seen,
+            clock: Arc::new(AtomicU64::new(1_000_000)),
+            gate: Arc::default(),
+            review,
+            slow: false,
+            hold: Duration::from_millis(hold_ms),
+        }
+    }
+
+    /// A server over this disk; a second one is what comes after a restart.
+    fn server(&self) -> Arc<Service> {
+        let me = fs::metadata(&self.base).unwrap();
+        let clock = self.clock.clone();
+        Service::new(Options {
+            turn_times: None,
+            repos: vec![Repo {
+                id: "qa-repo".into(),
+                path: self.repo().to_str().unwrap().into(),
+            }],
+            harnesses: default_harnesses(None, None),
+            sandboxed: true,
+            transport: Some(Transport::Socket(format!("127.0.0.1:{}", self.port))),
+            tree_root: None,
+            harness_user: Some(Ids {
+                uid: me.uid(),
+                gid: me.gid(),
+            }),
+            egress: self.slow.then(|| Arc::new(SlowEgress) as Arc<dyn Egress>),
+            engine: Arc::new(Engine::default),
+            inference: Some(self.gate.clone()),
+            guard: Arc::new(|| false),
+            log: Arc::new(|_| {}),
+            now: Arc::new(move || clock.load(Ordering::SeqCst) as f64),
+            timeout: self.hold,
+            base_path: std::env::var("PATH").ok(),
+            base_lang: None,
+            new_id: Arc::new(server_projects::source_jobs::new_id),
+            epoch: server_projects::source_jobs::new_id(),
+            pipeline: Some(Arc::new(Host {
+                review: self.review,
+            })),
+        })
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.base.join("qa-repo")
+    }
+
+    fn pass(&self, hours: u64) {
+        self.clock.fetch_add(hours * HOUR, Ordering::SeqCst);
+    }
+
+    fn start(&self, server: &Service) -> Result<String, Fail> {
+        let record = JValue::obj([("id", JValue::Str(PROJECT.into()))]);
+        let project = Project {
+            id: PROJECT,
+            record: &record,
+        };
+        let more = if self.slow {
+            r#","network"],"domains":["example.com"]"#
+        } else {
+            "]"
+        };
+        let body = format!(
+            r#"{{"repository":"qa-repo","prompt":"QA: tidy the notes.","capabilities":["read_repository","edit_file","execute_command"{more}}}"#
+        );
+        let body = wtf16::parse(&body).unwrap();
+        let resolve = || Ok(resolved());
+        server
+            .start(&self.tenant, Some("qa-user"), &project, &resolve, &body)
+            .map(|v| v.get("taskId").as_str().unwrap().to_string())
+    }
+
+    fn rows(&self, task: &str) -> Vec<JValue> {
+        fs::read_to_string(self.journal(task))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| wtf16::parse(l).unwrap())
+            .collect()
+    }
+
+    fn journal(&self, task: &str) -> PathBuf {
+        Path::new(&self.tenant)
+            .join("jobs")
+            .join(format!("{task}.jsonl"))
+    }
+
+    /// The question as it waits on disk, with nothing behind it.
+    fn parked(&self, task: &str) -> JValue {
+        until("the question waits in the journal", || {
+            self.job(task).waits().is_some()
+        });
+        until("the sandbox is let go", || self.seen.lock().unwrap().open == 0);
+        until("the lease is back", || self.held() == 0);
+        self.job(task).waits().unwrap().card()
+    }
+
+    fn job(&self, task: &str) -> server_projects::task_journals::Job {
+        server_projects::task_journals::derive(&self.rows(task))
+    }
+
+    fn status(&self, task: &str) -> String {
+        self.job(task).status.as_str().unwrap().to_string()
+    }
+
+    fn ended(&self, task: &str) -> server_projects::task_journals::Job {
+        until("the task ends", || {
+            server_projects::task_journals::terminal(&self.job(task).status)
+        });
+        self.job(task)
+    }
+
+    fn held(&self) -> usize {
+        self.gate.held.load(Ordering::SeqCst)
+    }
+
+    fn answer(&self, server: &Service, task: &str, said: &str, card: &str) -> Result<JValue, Fail> {
+        let resolve = |_: Option<&str>| Ok(resolved());
+        server.decide_with(
+            &self.tenant,
+            Some("qa-user"),
+            PROJECT,
+            task,
+            said,
+            card,
+            &resolve,
+        )
+    }
+
+    fn live_card(&self, server: &Service, task: &str) -> String {
+        let id = || {
+            let facts = server.facts(&self.tenant).unwrap();
+            let id = facts.get("approvals").get(task).get("id").as_str();
+            id.map(str::to_string)
+        };
+        until("a question", || id().is_some());
+        id().unwrap()
+    }
+
+    fn count(&self, task: &str, kind: &str) -> usize {
+        self.rows(task)
+            .iter()
+            .filter(|r| r.get("type").as_str() == Some(kind))
+            .count()
+    }
+}
+
+fn resolved() -> Resolved {
+    Resolved {
+        engine: Some(Engine {
+            base_url: Some("http://qa-engine.invalid:8080/v1".into()),
+            api_key: None,
+            model: Some("qa-model".into()),
+            context_tokens: Some(8192.0),
+        }),
+        ..Resolved::default()
+    }
+}
+
+fn id_of(card: &JValue) -> String {
+    card.get("id").as_str().unwrap().to_string()
+}
+
+fn accepted(job: &server_projects::task_journals::Job) -> (Option<bool>, Option<String>) {
+    let review = job.result.get("review");
+    (
+        review.get("accepted").as_bool(),
+        review.get("decision").as_str().map(str::to_string),
+    )
+}
+
+fn finished_change() -> Vec<Act> {
+    vec![Act::Write("NEW.md"), Act::Commit]
+}
+
+// ── "Accept the finished change?" ───────────────────────────────────────────────────────────
+
+/// Three days with the page closed: nobody reads the task in between, and nothing is held for it.
+#[test]
+fn a_finished_change_waits_for_days_with_the_page_closed_and_holds_nothing() {
+    let w = World::new(true, 60, vec![finished_change(), finished_change()]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = w.parked(&task);
+    assert_eq!(card.get("action").as_str(), Some("review_change"));
+    assert_eq!(card.get("parked"), &JValue::Undefined);
+    std::thread::sleep(Duration::from_millis(400));
+    w.pass(72);
+    assert_eq!(w.status(&task), "waiting_approval");
+    assert_eq!(w.count(&task, "approval.decided"), 0);
+    assert_eq!((w.held(), w.seen.lock().unwrap().open), (0, 0));
+    // The project goes on meanwhile.
+    let second = w.start(&server).unwrap();
+    w.parked(&second);
+
+    w.answer(&server, &task, "approve", &id_of(&card)).unwrap();
+    let job = w.ended(&task);
+    assert_eq!(job.status.as_str(), Some("completed"));
+    assert_eq!(accepted(&job), (Some(true), Some("approve".into())));
+    assert_eq!(w.status(&second), "waiting_approval", "its own question");
+}
+
+#[test]
+fn a_finished_change_waits_over_restarts_and_a_no_is_a_no() {
+    let w = World::new(true, 60, vec![finished_change()]);
+    let task = w.start(&w.server()).unwrap();
+    let card = w.parked(&task);
+    for _ in 0..2 {
+        let server = w.server();
+        server.facts(&w.tenant).unwrap();
+        w.pass(9);
+        assert_eq!(w.status(&task), "waiting_approval");
+        assert_eq!(w.count(&task, "job.interrupted"), 0);
+    }
+    let server = w.server();
+    w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
+    let job = w.ended(&task);
+    assert_eq!(accepted(&job), (Some(false), Some("deny".into())));
+}
+
+/// The answer was on file and the server ended before it wrote the task's end.
+#[test]
+fn an_answer_on_file_counts_after_a_restart_and_only_as_what_it_was() {
+    for (said, yes) in [("approve", true), ("deny", false)] {
+        let w = World::new(true, 60, vec![finished_change()]);
+        let server = w.server();
+        let task = w.start(&server).unwrap();
+        let card = w.parked(&task);
+        w.answer(&server, &task, said, &id_of(&card)).unwrap();
+        w.ended(&task);
+        let text = fs::read_to_string(w.journal(&task)).unwrap();
+        let cut = text.trim_end().rfind('\n').unwrap();
+        assert!(text[cut..].contains("job.completed"));
+        fs::write(w.journal(&task), &text[..=cut]).unwrap();
+        w.server().facts(&w.tenant).unwrap();
+        let job = w.job(&task);
+        assert_eq!(job.status.as_str(), Some("completed"), "{said}");
+        assert_eq!(accepted(&job), (Some(yes), Some(said.into())));
+    }
+}
+
+#[test]
+fn a_stop_while_a_finished_change_waits_is_not_a_yes_and_a_late_yes_is_refused() {
+    for restart in [false, true] {
+        let w = World::new(true, 60, vec![finished_change()]);
+        let mut server = w.server();
+        let task = w.start(&server).unwrap();
+        let card = w.parked(&task);
+        if restart {
+            server = w.server();
+        }
+        w.pass(8);
+        let view = server.cancel(&w.tenant, PROJECT, &task).unwrap();
+        assert_eq!(view.get("status").as_str(), Some("cancelled"), "at once");
+        let late = w.answer(&server, &task, "approve", &id_of(&card));
+        assert_eq!(late.unwrap_err().status, Some(409));
+        let job = w.job(&task);
+        assert_eq!(job.status.as_str(), Some("cancelled"));
+        assert_ne!(accepted(&job).0, Some(true));
+    }
+}
+
+#[test]
+fn of_many_answers_at_once_one_counts() {
+    let w = World::new(true, 60, vec![finished_change()]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = id_of(&w.parked(&task));
+    let ok = std::thread::scope(|s| {
+        let all: Vec<_> = (0..8)
+            .map(|n| {
+                let (w, server, task, card) = (&w, &server, &task, &card);
+                let said = if n % 2 == 0 { "approve" } else { "deny" };
+                s.spawn(move || match w.answer(server, task, said, card) {
+                    Ok(_) => Some(said),
+                    Err(e) => {
+                        assert_eq!(e.status, Some(409));
+                        None
+                    }
+                })
+            })
+            .collect();
+        all.into_iter()
+            .filter_map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(ok.len(), 1, "{ok:?}");
+    assert_eq!(w.count(&task, "approval.decided"), 1);
+    assert_eq!(accepted(&w.job(&task)).1.as_deref(), Some(ok[0]));
+}
+
+// ── a question in the middle of a run ───────────────────────────────────────────────────────
+
+fn asks(command: &'static str) -> Vec<Act> {
+    vec![Act::Write("WORK.md"), Act::Ask(command)]
+}
+
+/// The program is let go with its work saved; after nine hours and a restart the yes goes on in the
+/// same folder, and allows that one command once.
+#[test]
+fn a_question_sleeps_over_hours_and_a_restart_and_a_yes_allows_that_one_action_once() {
+    let on = vec![
+        Act::Ask("npm test -- other"),
+        Act::Ask("npm test"),
+        Act::Ask("npm test"),
+    ];
+    let w = World::new(false, 250, vec![asks("npm test"), on]);
+    let task = w.start(&w.server()).unwrap();
+    let card = w.parked(&task);
+    assert_eq!(card.get("command").as_str(), Some("npm test"));
+    assert_eq!(card.get("asleep"), &JValue::Bool(true));
+    assert_eq!(w.count(&task, "approval.decided"), 0, "nobody answered");
+    assert!(!w
+        .seen
+        .lock()
+        .unwrap()
+        .answers
+        .iter()
+        .any(|a| a.contains("allowed")));
+    let work = git(&w.repo(), &["show", &format!("noevia/task-{task}:WORK.md")]);
+    assert_eq!(work, "QA work", "saved, though the agent never committed it");
+
+    w.pass(9);
+    let mut w = w;
+    w.hold = Duration::from_secs(60);
+    w.seen.lock().unwrap().answers.clear();
+    let server = w.server();
+    w.answer(&server, &task, "approve", &id_of(&card)).unwrap();
+    // Another command is another question.
+    let other = w.live_card(&server, &task);
+    assert_ne!(other, id_of(&card));
+    w.answer(&server, &task, "deny", &other).unwrap();
+    // The allowed one runs without a question; the second time it is one again.
+    until("the third question", || {
+        w.seen.lock().unwrap().answers.len() == 2
+    });
+    let again = w.live_card(&server, &task);
+    w.answer(&server, &task, "deny", &again).unwrap();
+    assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+    let seen = w.seen.lock().unwrap();
+    assert_eq!(
+        seen.answers,
+        [
+            "npm test -- other: refused",
+            "npm test: allowed",
+            "npm test: refused"
+        ]
+    );
+    assert_eq!(seen.prompts.len(), 2);
+    assert!(seen.prompts[1].contains("QA: tidy the notes."));
+    assert!(seen.prompts[1].contains("The person allowed it."));
+}
+
+#[test]
+fn a_no_to_a_sleeping_question_goes_on_without_the_action() {
+    let w = World::new(false, 250, vec![asks("npm test"), vec![Act::Write("B.md")]]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = w.parked(&task);
+    w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
+    assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+    let seen = w.seen.lock().unwrap();
+    assert!(seen.prompts[1].contains("The person declined it."));
+    let twice = w.answer(&server, &task, "approve", &id_of(&card));
+    assert_eq!(twice.unwrap_err().status, Some(409));
+}
+
+#[test]
+fn a_stop_ends_a_sleeping_task_and_a_late_yes_starts_nothing() {
+    let w = World::new(false, 250, vec![asks("npm test"), asks("npm test")]);
+    let task = w.start(&w.server()).unwrap();
+    let card = w.parked(&task);
+    let server = w.server();
+    server.cancel(&w.tenant, PROJECT, &task).unwrap();
+    assert_eq!(w.status(&task), "cancelled");
+    let late = w.answer(&server, &task, "approve", &id_of(&card));
+    assert_eq!(late.unwrap_err().status, Some(409));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(w.seen.lock().unwrap().prompts.len(), 1);
+}
+
+/// He answers in the moment the task is being put aside.
+#[test]
+fn an_answer_while_the_task_falls_asleep_is_not_lost() {
+    let mut w = World::new(false, 250, vec![asks("npm test"), vec![Act::Ask("npm test")]]);
+    w.slow = true;
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = w.live_card(&server, &task);
+    until("the program is gone", || {
+        w.seen.lock().unwrap().open == 0
+    });
+    assert!(w.job(&task).waits().is_none(), "still on its way");
+    w.seen.lock().unwrap().answers.clear();
+    w.answer(&server, &task, "approve", &card).unwrap();
+    assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+    assert_eq!(w.seen.lock().unwrap().answers, ["npm test: allowed"]);
+}
+
+/// What refuses the wake-up leaves the question waiting: a tune, or the project's running task.
+#[test]
+fn an_answer_that_cannot_go_on_yet_leaves_the_question() {
+    let mut w = World::new(false, 250, vec![asks("npm test"), asks("npm run a"), vec![]]);
+    let task = w.start(&w.server()).unwrap();
+    let card = id_of(&w.parked(&task));
+    w.hold = Duration::from_secs(60);
+    let server = w.server();
+    w.gate.tuning.store(true, Ordering::SeqCst);
+    let tuned = w.answer(&server, &task, "approve", &card);
+    assert_eq!(tuned.unwrap_err().status, Some(503));
+    assert_eq!(w.status(&task), "waiting_approval");
+    w.gate.tuning.store(false, Ordering::SeqCst);
+
+    let other = w.start(&server).unwrap();
+    w.live_card(&server, &other);
+    let busy = w.answer(&server, &task, "approve", &card).unwrap_err();
+    assert_eq!(busy.status, Some(409));
+    assert!(busy.message.contains("still waits"), "{busy:?}");
+    assert_eq!(w.status(&task), "waiting_approval");
+    server.cancel(&w.tenant, PROJECT, &other).unwrap();
+    w.ended(&other);
+    until("the lease is back", || w.held() == 0);
+    w.answer(&server, &task, "approve", &card).unwrap();
+    assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+}

@@ -13,6 +13,10 @@
 //! carries `review: { reviewed, verdict, accepted, decision, headSha }`. A run cancelled before or
 //! during the review returns its result without one; a run that failed is never reviewed.
 //!
+//! Where the host keeps questions in the journal ([`Approvals::park`], the service does), the card
+//! waits there without a limit and without this run: the run ends, everything it held is given back,
+//! and the answer, tomorrow or after a restart, writes the task's end ([`answered`]).
+//!
 //! Pinned by `tests/fixtures/review-gate-node.v1.json`, recorded from core's own
 //! `createCodeHarness` and `createPlannerReview` by `tools/gen-review-gate-fixtures.cjs` (the
 //! sha256 of each source is in the fixture and in [`CODE_HARNESS_SHA256`] /
@@ -258,6 +262,48 @@ pub(crate) struct Gate<'a> {
     pub cancel: &'a Arc<Cancel>,
 }
 
+/// What the gate leaves the run with.
+pub(crate) enum Gated {
+    Done(JValue),
+    /// The card's row for the journal, where it waits without this run ([`answered`] ends it).
+    Waits(JValue),
+}
+
+/// The `parked.kind` of a finished change that waits for a yes or a no.
+pub(crate) const PARKED_REVIEW: &str = "review";
+
+/// Only the person's own yes accepts.
+fn with_review(result: JValue, reviewed: JValue, verdict: JValue, head: JValue, answer: &str) -> JValue {
+    let mut out = match result {
+        JValue::Obj(items) => items,
+        _ => Vec::new(),
+    };
+    let accepted = answer == "approve" || answer == "approve_all";
+    wtf16::set(
+        &mut out,
+        "review",
+        JValue::obj([
+            ("reviewed", reviewed),
+            ("verdict", verdict),
+            ("accepted", JValue::Bool(accepted)),
+            ("decision", s(answer)),
+            ("headSha", head),
+        ]),
+    );
+    JValue::Obj(out)
+}
+
+/// The task's result once a parked card (its `parked` note) is answered.
+pub(crate) fn answered(note: &JValue, answer: &str) -> JValue {
+    with_review(
+        note.get("result").clone(),
+        note.get("reviewed").clone(),
+        note.get("verdict").clone(),
+        note.get("headSha").clone(),
+        answer,
+    )
+}
+
 /// `runSummary(result)`.
 fn run_summary(result: &JValue) -> String {
     let n = |k: &str| match result.get(k) {
@@ -289,7 +335,7 @@ impl Gate<'_> {
 
     /// `reviewGate(ctx, result)`: the result with its `review`, or as it was when the task was
     /// cancelled meanwhile.
-    pub(crate) fn run(&self, result: JValue) -> Result<JValue, Fail> {
+    pub(crate) fn run(&self, result: JValue) -> Result<Gated, Fail> {
         let shas = || {
             vec![
                 ("baseSha".to_string(), self.base_sha.clone()),
@@ -408,7 +454,7 @@ impl Gate<'_> {
             }));
         }
         if self.cancel.is_cancelled() {
-            return Ok(result);
+            return Ok(Gated::Done(result));
         }
         let outcome = outcome.unwrap_or_else(|| {
             Err(RoleFail {
@@ -486,6 +532,23 @@ impl Gate<'_> {
             ("review", recorded),
             ("filesCut", JValue::Bool(files_cut)),
         ]);
+        let verdict = match &outcome {
+            Ok((v, _)) => s(v.verdict),
+            Err(_) => JValue::Null,
+        };
+        // The work is done and given back: nothing has to stay alive for the answer.
+        if let (Some(id), JValue::Obj(mut row)) = (self.approvals.park(), request.clone()) {
+            let note = JValue::obj([
+                ("id", s(&id)),
+                ("kind", s(PARKED_REVIEW)),
+                ("reviewed", JValue::Bool(reviewed)),
+                ("verdict", verdict),
+                ("headSha", self.head_sha.clone()),
+                ("result", result),
+            ]);
+            row.push(("parked".into(), note));
+            return Ok(Gated::Waits(JValue::Obj(row)));
+        }
         self.event("approval.requested", request.clone())?;
         let answer = self.approvals.ask(&request, &ended);
         self.event(
@@ -497,28 +560,13 @@ impl Gate<'_> {
             ("decision", s(&answer)),
             ("reviewed", JValue::Bool(reviewed)),
         ]);
-        // Only the person's own yes accepts.
-        let accepted = answer == "approve" || answer == "approve_all";
-        let verdict = match &outcome {
-            Ok((v, _)) => s(v.verdict),
-            Err(_) => JValue::Null,
-        };
-        let mut out = match result {
-            JValue::Obj(items) => items,
-            _ => Vec::new(),
-        };
-        wtf16::set(
-            &mut out,
-            "review",
-            JValue::obj([
-                ("reviewed", JValue::Bool(reviewed)),
-                ("verdict", verdict),
-                ("accepted", JValue::Bool(accepted)),
-                ("decision", s(&answer)),
-                ("headSha", self.head_sha.clone()),
-            ]),
-        );
-        Ok(JValue::Obj(out))
+        Ok(Gated::Done(with_review(
+            result,
+            JValue::Bool(reviewed),
+            verdict,
+            self.head_sha.clone(),
+            &answer,
+        )))
     }
 }
 

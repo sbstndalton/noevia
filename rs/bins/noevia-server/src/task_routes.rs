@@ -263,7 +263,8 @@ pub(crate) fn unreachable() -> Response<Body> {
 fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
     let id = job.id.as_str().unwrap_or("");
     match facts.get("approvals").get(id) {
-        JValue::Undefined => JValue::Null,
+        // A question that waits in the journal, with no program behind it.
+        JValue::Undefined => job.waits().map_or(JValue::Null, journals::Parked::card),
         card => card.clone(),
     }
 }
