@@ -1155,6 +1155,7 @@ test('two buttons with words while she works, Stop beside them; no "Tell Novie n
     await write('Look left');
     const group = d.q('.nt-box .nt-acts');
     assert.deepEqual([...group.children].map((b) => b.textContent || b.getAttribute('aria-label')), ['Stop', 'Tell Novie now', 'Send when Novie is done']);
+    assert.deepEqual([d.q('[data-novie-tell]').title, d.q('[data-novie-send="later"]').title], ['Tell Novie now', 'Send when Novie is done']);
     await d.click(d.q('[data-novie-tell]'));
     await d.act(async () => { m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); await tick(); });
     assert.match(d.q('[data-novie-told]').nextElementSibling.textContent, /^Novie reads this at the next step\.$/);
