@@ -24,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use env::Env;
-use pairing::{CoreView, End, Features, NodeOut, Refusal};
+use pairing::{CoreView, End, NodeOut, Refusal};
 
 /// How long one `node -e` probe or the `--features` query may run before it is stopped (TERM, then
 /// KILL two seconds later). Every one is bounded, so a hanging require cannot hold the container's start

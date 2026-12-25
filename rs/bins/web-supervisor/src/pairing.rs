@@ -1572,7 +1572,10 @@ mod tests {
         assert!(answer(false, End::NotStarted, "").is_err_and(|r| r.0.contains("could not be run")));
         assert!(answer(false, End::Ran, "").is_err_and(|r| r.0.contains("gave no answer")));
         assert!(answer(true, End::Ran, "rust-auth\n").is_ok_and(|f| f.has("rust-auth")));
-        assert!(answer(true, End::Ran, "").is_ok(), "an old front that lists nothing is refused by the pairing");
+        assert!(
+            answer(true, End::Ran, "").is_ok(),
+            "an old front that lists nothing is refused by the pairing"
+        );
     }
 
     #[test]
@@ -1717,8 +1720,14 @@ mod tests {
 
     #[test]
     fn owner_loop_pairing_matrix_requires_both_front_feature_and_core_verify_key_export() {
-        let with_cap = Features::parse(&format!("{}\nowner-loop-cap-ed25519-v1", BASE.split_whitespace().collect::<Vec<_>>().join("\n")));
-        let with_old_feat = Features::parse(&format!("{}\nowner-loop-secret-fd", BASE.split_whitespace().collect::<Vec<_>>().join("\n")));
+        let with_cap = Features::parse(&format!(
+            "{}\nowner-loop-cap-ed25519-v1",
+            BASE.split_whitespace().collect::<Vec<_>>().join("\n")
+        ));
+        let with_old_feat = Features::parse(&format!(
+            "{}\nowner-loop-secret-fd",
+            BASE.split_whitespace().collect::<Vec<_>>().join("\n")
+        ));
         let new_core = Fake::default().file(
             "server/owner-loop.cjs",
             "module.exports = { takeLoopVerifyKeyFromEnv };",
