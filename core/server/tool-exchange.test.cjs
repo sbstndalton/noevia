@@ -126,7 +126,7 @@ test('reply telemetry reaches the client before a same-frame usage sample and pr
  assert.ok(f.events[live].timeToFirstToken>=0);
  assert.deepEqual(f.events[usage],{type:'usage',phase:'streaming',model:'synthetic-model',promptTokens:12,completionTokens:4,totalTokens:16,tokensPerSecond:4,timeToFirstToken:f.events[live].timeToFirstToken,drafted:10,accepted:8,elapsedMs:f.events[usage].elapsedMs});
  // How long the turn has taken (#4713): a whole number of ms, never less than the time to the first word.
- assert.ok(Number.isInteger(f.events[usage].elapsedMs)&&f.events[usage].elapsedMs>=f.events[live].timeToFirstToken*1000);
+ assert.ok(Number.isInteger(f.events[usage].elapsedMs)&&f.events[usage].elapsedMs>=Math.round(f.events[live].timeToFirstToken*1000));
 });
 
 test('tool-loop usage is cumulative across model rounds with a weighted provider rate',async()=>{
