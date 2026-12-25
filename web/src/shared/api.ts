@@ -68,7 +68,7 @@ export class AccountChangedError extends Error {
 export async function readApiJson<T>(response: Response): Promise<T> {
   let body: unknown = null;
   try { body = await response.json(); } catch { /* empty */ }
-  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status, ...(typeof (body as { code?: unknown } | null)?.code === 'string' ? { code: (body as { code: string }).code } : {}) });
   return body as T;
 }
 

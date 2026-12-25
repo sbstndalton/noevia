@@ -89,7 +89,7 @@ const VIEWPORTS = [
           await route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'real', admin: false }),
+            body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'off', admin: false }),
           });
           return;
         }
@@ -154,7 +154,7 @@ const VIEWPORTS = [
       const p = await ctx.newPage();
       await p.route('**/api/reasoning-settings*', async (route) => {
         if (route.request().method() === 'GET') {
-          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'real', admin: false }) });
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'off', admin: false }) });
           return;
         }
         await route.continue();
@@ -187,7 +187,7 @@ const VIEWPORTS = [
       });
       await p.route('**/api/reasoning-settings*', async (route) => {
         if (route.request().method() === 'GET') {
-          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'real', admin: false }) });
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'off', admin: false }) });
           return;
         }
         await route.continue();
