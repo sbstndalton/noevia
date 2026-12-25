@@ -144,3 +144,11 @@ test('a hold let go somewhere else does not eat the next press', async () => {
     assert.equal(saved(), 'slate');
   });
 });
+
+test('what you are looking at and what the button does next are never the same words, in any language', async () => {
+  for (const lang of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const words = (await server.ssrLoadModule(`/src/v2/i18n/settings/${lang}.ts`))[`${lang.replace('-', '_').toUpperCase()}_SETTINGS`];
+    assert.ok(words['settings.theme.showing'].includes('{name}') && words['settings.theme.show'].includes('{name}'), lang);
+    assert.notEqual(words['settings.theme.showing'], words['settings.theme.show'], lang);
+  }
+});

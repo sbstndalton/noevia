@@ -51,10 +51,12 @@ export const SETTINGS: Record<string, { page: string } | { hash: string }> = {
   usage: { hash: '#/engine/usage' }, models: { hash: '#/engine' }, machines: { hash: '#/engine/machines' }, status: { hash: '#/engine' }, capabilities: { hash: '#/engine' },
 };
 
-/** The v2 category a `#/settings/<page>` hash names (a page slug such as `your-data`), or null for no page. */
+/** Every Settings page by its address (`#/settings/your-data`). The sidebar search offers only what is listed here, so it holds the same pages as
+ *  SETTINGS_PAGE_LIST (a test compares them; importing that list would put all its search words into the first download). */
 export const SETTINGS_PAGES: Record<string, string> = {
   appearance: 'Appearance', layout: 'Layout', mods: 'Mods', keybindings: 'Keybindings', account: 'Account', devices: 'Devices', assistant: 'Assistant', memory: 'Memory', integrations: 'Integrations',
   privacy: 'Privacy', constitution: 'Constitution', 'your-data': 'Your data', engine: 'Engine', members: 'Members', 'service-tokens': 'Service tokens', backups: 'Backups', 'web-address': 'Web address',
+  providers: 'Providers', environments: 'Environments', agent: 'Agent', general: 'General', archive: 'Archive', about: 'About',
 };
 
 function segments(pathname: string): string[] | null {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Archive, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
   MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,
@@ -85,7 +85,7 @@ import '../i18n/shell';
 import '../i18n/settings';
 import { useT, type V2Key } from '../i18n';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
-import { scrollPaneTo } from '../lib/scroll-pane';
+import { scrollPaneOf, scrollPaneTo } from '../lib/scroll-pane';
 
 /** Only an administrator is offered these (the panes also render nothing for anyone else). */
 const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;
@@ -301,11 +301,11 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
 type PageProps = {
   themeState: ReturnType<typeof useTheme>;
   layoutState: ReturnType<typeof useLayout>; modsState?: ReturnType<typeof useMods>; onResetUi: () => void;
-  /** Desktop and tablet: drawn in a dialog over the page the person came from. */
+  /** Desktop and tablet: drawn in a dialog over the page the person came from. A phone has it as a page of its own. */
   modal?: boolean;
 };
 
-/** Settings has addresses (`#/settings` and `#/settings/<page>`), so Back, reload and deep links all work. The app always shows it as a dialog, on a phone as a sheet; without `modal` (tests that mount the page alone) it draws its own frame. Its words for the interface language
+/** Settings has addresses (`#/settings` and `#/settings/<page>`), so Back, reload and deep links all work. Wider screens show it as a dialog (`modal`); on a phone it is a tab, a page in the app's own frame. Its words for the interface language
  *  are fetched with the page code, so the page waits for them the first time (a moment, never English-then-German). */
 export function SettingsPage(props: PageProps) {
   const ready = useT().ready;
@@ -554,11 +554,26 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // A page opens at its top, not at the last page's scroll position.
   useEffect(() => {
     if (isMobile || pendingScroll) return;
-    let pane = heading.current?.parentElement ?? null;
-    while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+    const pane = scrollPaneOf(heading.current);
     if (pane) pane.scrollTop = 0;
     // Only a change of page does this: the end of a jump must not undo where it landed.
   }, [view.page, isMobile]);
+
+  // On a phone the list and its groups share one scroll box: a group opens at its top (a jump to a section starts after this),
+  // and Back returns to the row it was opened from. Remembered while the list is drawn, because a shorter group cuts the position off.
+  const page = useRef<HTMLDivElement>(null);
+  const listTop = useRef(0);
+  useLayoutEffect(() => {
+    if (!isMobile) return;
+    const pane = scrollPaneOf(page.current);
+    if (pane) pane.scrollTop = onList ? listTop.current : 0;
+    if (!onList) return;
+    const remember = (e: Event) => {
+      if (e.target instanceof Element && e.target.contains(page.current)) listTop.current = e.target.scrollTop;
+    };
+    document.addEventListener('scroll', remember, { capture: true, passive: true });
+    return () => document.removeEventListener('scroll', remember, true);
+  }, [viewKey, onList, isMobile]);
 
   const noMatchNote = (
     <div role="status" data-testid="settings-no-match" className="flex flex-col items-start gap-3 text-sm text-fg-muted">
@@ -757,7 +772,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   );
 
   const body = (
-    <div className="settings" data-settings-page="">
+    <div ref={page} className="settings" data-settings-page="">
       {isMobile ? searchBar : sidebar}
       {onList && (
         <nav aria-label={t('settings.pagesNav')} className="snav snav-list">

@@ -252,3 +252,9 @@ test('source: the bottom bar has one definition, with no per-mode or per-preset 
   assert.match(src, /\{!isMobile && hasMenu && \(/, 'and so is the second menu');
   assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'AgentStop.tsx'), 'utf8'), /MoreAgentStop/);
 });
+
+test('source: a phone tab holds its own 44 px, so a lower bar or a smaller label never makes it smaller', () => {
+  const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
+  assert.match(css, /\n\.tabbar button \{[^}]*min-height: var\(--tap\)/);
+  assert.match(css, /--tap: 44px/);
+});

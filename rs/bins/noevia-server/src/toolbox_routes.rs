@@ -40,11 +40,11 @@ const CODE_BOX: &str = "code";
 const REASONS: [(&str, &str); 11] = [
     (
         "connect",
-        "Connect this account in Settings → Integrations first.",
+        "Connect this account in Settings → Connected apps first.",
     ),
     (
         "signIn",
-        "Sign in to this service in Settings → Integrations first.",
+        "Sign in to this service in Settings → Connected apps first.",
     ),
     ("diaryOff", "The Diary add-on is off for this account."),
     ("blocked", "Blocked in your tool permissions."),
@@ -890,7 +890,7 @@ mod differential {
                 }
             }
         }
-        // #3493: the two setup-reason sentences name Settings → Integrations now; the frozen JS answers carry the
+        // #3493 / #4032: some reason sentences were reworded; the frozen JS answers carry the
         // old wording, so it is put back (the frozen file is pinned and is never regenerated through this path).
         let mut out = JValue::Arr(out);
         if !admin && !cowork {
@@ -1026,7 +1026,7 @@ mod differential {
         }
     }
 
-    /// #3493 / #4032: every `reason` text that was reworded, put back as the frozen JS printed it.
+    /// #4032: every `reason` text that was reworded, put back as the frozen JS printed it.
     fn old_reason_wording(v: &mut JValue) {
         match v {
             JValue::Arr(items) => items.iter_mut().for_each(old_reason_wording),
@@ -1035,10 +1035,6 @@ mod differential {
                     if k == "reason" {
                         if let JValue::Str(t) = val {
                             *t = t
-                                .replace(
-                                    "Settings → Integrations first.",
-                                    "Settings → Connected apps first.",
-                                )
                                 .replace(
                                     "Coding tools are available inside a project's Code tab.",
                                     "Switch this session to Cowork to use the coding harness.",
@@ -1165,16 +1161,16 @@ mod differential {
 }
 
 /// sbstndalton/noevia#3493: every connector and storage setup hint the person sees names one Settings path
-/// (Settings → Integrations, and its Storage section for the storage connection) and no server setting.
+/// (Settings → Connected apps, and its Storage section for the storage connection) and no server setting.
 #[cfg(test)]
 mod setup_hints {
     use super::REASONS;
 
     const WRONG: [&str; 9] = [
+        "Integrations",
         "MCP_",
         "_TOKEN",
         "_ORIGINS",
-        "Connected apps",
         "Connectors",
         "Diary & storage",
         "Settings → Storage",
@@ -1197,18 +1193,18 @@ mod setup_hints {
                 .find(|(c, _)| *c == code)
                 .copied()
                 .unwrap_or_default();
-            check(hint, "Settings → Integrations");
+            check(hint, "Settings → Connected apps");
         }
         check(
             crate::gdrive_tools::NOT_CONNECTED,
-            "Settings → Integrations",
+            "Settings → Connected apps",
         );
-        check(drive_tools::NOT_CONNECTED, "Settings → Integrations");
+        check(drive_tools::NOT_CONNECTED, "Settings → Connected apps");
         for hint in [
             crate::storage_tools_call::NO_STORAGE,
             crate::storage_tools_call::DIARY_AT_ROOT,
         ] {
-            check(hint, "Settings → Integrations → Storage");
+            check(hint, "Settings → Connected apps → Storage");
         }
     }
 
