@@ -764,7 +764,7 @@ async fn make(me: &Mine, body: &JValue) -> Done {
         all.insert(job.clone(), kept);
     }
     let (id, mine, app) = (job.clone(), me.clone(), Arc::clone(&me.app));
-    let mut work = tokio::spawn(async move {
+    let mut work = crate::egress::spawn_in_context(async move {
         let done = off_thread(move || {
             let _held = permit;
             build(&mine, &name, from.as_ref())
