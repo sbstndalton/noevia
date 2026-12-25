@@ -39,7 +39,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
     await p.evaluate(([lines, on]) => {
       delete document.documentElement.dataset.glass; // a software-drawn browser is slow: that is not what is looked at here
       const all = [...document.querySelectorAll('.run [data-slot="scroll-area-viewport"], .run-scroll')].filter((e) => e.clientHeight > 100); const s = all[0]; if (!s || !on) return;
-      if (!document.getElementById('qa-fill')) { const i = document.createElement('div'); i.id = 'qa-fill'; i.style.padding = '0 16px'; i.innerHTML = Array.from({ length: 40 }, (_, k) => `<p style="margin:10px 0">${lines[k % 3]}</p>`).join(''); (s.dataset.slot ? s.firstElementChild : s).append(i); }
+      if (!document.getElementById('qa-fill')) { const i = document.createElement('div'); i.id = 'qa-fill'; i.style.padding = '0 16px'; i.innerHTML = Array.from({ length: 40 }, (_, k) => `<p style="margin:10px 0">${lines[k % 3]}${window.innerWidth < 768 ? '' : ` ${lines[(k + 1) % 3]} ${lines[(k + 2) % 3]}`}</p>`).join(''); (s.dataset.slot ? s.firstElementChild : s).append(i); }
       s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) / 2);
     }, [FILL, fill]);
     await p.waitForTimeout(200);

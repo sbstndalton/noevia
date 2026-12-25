@@ -2217,7 +2217,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* A bottom sheet has no bottom edge. */
 /* Settings > Transparency. Off: solid. More: lets more of the page through; the quiet greys and the signal words step up with it, so every word stays at AA over the worst
    page there can be (tests/client/v2-glass.test.cjs measures it on every theme). */
-:root[data-transparency="more"] { --glass-blur: 18px; }
+:root[data-transparency="more"] { --glass-blur: 10px; }
 :root[data-transparency="more"]:not([data-custom]) { --glass-strength: 30%; }
 :root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --glass-strength: 36%; }
 :root[data-transparency="more"][data-own-glass] .nv-glass, :root[data-transparency="more"]:not([data-custom]) .nv-glass { --text-muted: var(--text); --text-subtle: var(--text); --danger: color-mix(in oklab, var(--danger-lift) 65%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 48%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 48%, var(--text)); }
@@ -2235,14 +2235,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    the menus. Where nothing is behind, it looks as it does without.
    No shade lies over the page behind them as it does behind a sheet, so the bars are filled more; every word is AA over white, black and the loudest pictures:
    tests/client/v2-see-through.test.cjs. */
-:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-float: 58%; --see-blur: 22px; --see-float-blur: 16px; --see-colour: 1.3;
+:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-float: 58%; --see-blur: 22px; --see-float-blur: 12px; --see-colour: 1.3;
   /* What shines through is tamed first: dimmed by half behind a dark surface, brightened behind a light one. A white picture behind a dark window is a grey one then (a black one
-     behind a light window too), and the surface needs far less fill for the same readable words. The bars do without, except on True black: where nothing is under a bar it has to
+     behind a light window too), and the surface needs far less fill for the same readable words. Its blur is
+     light, so that lines of text behind it stay to be seen as shapes, never as letters. The bars do without, except on True black: where nothing is under a bar it has to
      look like the page, and only black stays the same when it is dimmed. */
   --see-tame: brightness(0.5); --bar-tame: brightness(1);
   /* A light that tells a state keeps its colour, also where the words around it are lifted. */
   --dot-ok: var(--success); --dot-warn: var(--warning); --dot-bad: var(--danger); }
-:root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-float-blur: 10px; --see-colour: 1.6; }
+:root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-float-blur: 6px; --see-colour: 1.6; }
 :root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; --see-float: 38%; }
 :root[data-theme="light"] { --see-tame: contrast(0.5) brightness(1.5); }
 :root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; --see-float: 62%; }
