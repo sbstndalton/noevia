@@ -16,7 +16,14 @@ fn tree(top: &Path) -> Tree {
         if m.is_dir() {
             todo.extend(std::fs::read_dir(&p).unwrap().map(|e| e.unwrap().path()));
         }
-        let facts = (m.uid(), m.gid(), m.mode(), m.ino(), m.size(), m.mtime_nsec());
+        let facts = (
+            m.uid(),
+            m.gid(),
+            m.mode(),
+            m.ino(),
+            m.size(),
+            m.mtime_nsec(),
+        );
         found.insert(p, facts);
     }
     found
@@ -60,7 +67,10 @@ fn homes_from_before(root: &Path) -> PathBuf {
 /// Whether `cli` of the account can read `file` (below `<homes>/<account>`).
 fn reads(homes: &Path, cli: Cli, file: &str) -> bool {
     let path = account_dir(homes, ACCOUNT).join(file);
-    as_account(Some(Owner::program(BASE, ACCOUNT, cli)), || std::fs::read(&path)).is_ok()
+    as_account(Some(Owner::program(BASE, ACCOUNT, cli)), || {
+        std::fs::read(&path)
+    })
+    .is_ok()
 }
 
 fn root_or_skip(test: &str) -> bool {
@@ -88,7 +98,11 @@ fn homes_go_to_their_programs_and_back_and_twice_is_once() {
         let home = cli_dir(&homes, ACCOUNT, name);
         for (path, facts) in own.iter().filter(|(p, _)| p.starts_with(&home)) {
             // The file with a name in both homes is given to neither.
-            let want = if path.ends_with("taken") { ACCOUNT } else { uid };
+            let want = if path.ends_with("taken") {
+                ACCOUNT
+            } else {
+                uid
+            };
             assert_eq!((facts.0, facts.1), (want, ACCOUNT), "{path:?}");
         }
         assert_eq!(own[&home].2 & 0o7777, 0o700);
@@ -103,7 +117,10 @@ fn homes_go_to_their_programs_and_back_and_twice_is_once() {
     for _ in 0..2 {
         assert!(share_all(&homes, BASE).unwrap());
         // Only the mode codex's home should have had all along is new.
-        at_first.get_mut(&cli_dir(&homes, ACCOUNT, "codex")).unwrap().2 = 0o40700;
+        at_first
+            .get_mut(&cli_dir(&homes, ACCOUNT, "codex"))
+            .unwrap()
+            .2 = 0o40700;
         assert_eq!(tree(&homes), at_first);
     }
 }
@@ -158,7 +175,11 @@ fn a_change_of_hands_stopped_anywhere_goes_on_or_back() {
                     assert!(reads(&homes, Cli::Codex, "codex/sign-in"));
                 } else {
                     assert!(share_all(&homes, BASE).unwrap());
-                    assert_eq!(owners(&tree(&homes)), owners(&before), "back from {stop_at}");
+                    assert_eq!(
+                        owners(&tree(&homes)),
+                        owners(&before),
+                        "back from {stop_at}"
+                    );
                 }
             }
             if finished {
@@ -194,7 +215,10 @@ fn what_is_somebody_elses_is_not_given_away() {
     assert!(!own_all(&homes, BASE).unwrap());
     let owner = |p: &str| std::fs::symlink_metadata(account.join(p)).unwrap().uid();
     assert_eq!((owner("claude"), owner("claude/sign-in")), (20002, ACCOUNT));
-    assert_eq!(owner("codex/sign-in"), Owner::program(BASE, ACCOUNT, Cli::Codex).uid);
+    assert_eq!(
+        owner("codex/sign-in"),
+        Owner::program(BASE, ACCOUNT, Cli::Codex).uid
+    );
     assert_eq!((owner("codex/a/b"), owner("codex/a/b/c")), (20002, ACCOUNT));
 }
 

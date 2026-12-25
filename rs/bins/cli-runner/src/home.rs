@@ -197,7 +197,10 @@ impl std::error::Error for NotOwn {}
 
 /// [`as_account`] for work in a home. A directory there that is still the runner's (one that stopped between
 /// making a directory and giving it away left it) is given to the program, and the work starts again.
-fn in_home<T: Send>(owner: Option<Owner>, work: impl Fn() -> io::Result<T> + Sync) -> io::Result<T> {
+fn in_home<T: Send>(
+    owner: Option<Owner>,
+    work: impl Fn() -> io::Result<T> + Sync,
+) -> io::Result<T> {
     loop {
         let error = match as_account(owner, &work) {
             Err(e) => e,
@@ -303,7 +306,13 @@ fn ensure_account(
         (me, 0o710)
     };
     if meta.st_uid != owner.as_raw() || meta.st_gid != account || meta.st_mode & 0o7777 != mode {
-        rustix::fs::chownat(homes, name, Some(me), Some(Gid::from_raw(account)), nofollow)?;
+        rustix::fs::chownat(
+            homes,
+            name,
+            Some(me),
+            Some(Gid::from_raw(account)),
+            nofollow,
+        )?;
         rustix::fs::chmodat(homes, name, Mode::from_raw_mode(mode), AtFlags::empty())?;
         rustix::fs::chownat(homes, name, Some(owner), None, nofollow)?;
     }
@@ -525,7 +534,9 @@ fn each_home(
             for cli in Cli::ALL {
                 match each(dir.as_fd(), id, cli) {
                     Ok(None) => {}
-                    Ok(Some(text)) => eprintln!("cli-runner: account {id} {}: {text}", cli.as_str()),
+                    Ok(Some(text)) => {
+                        eprintln!("cli-runner: account {id} {}: {text}", cli.as_str())
+                    }
                     Err(e) => {
                         all = false;
                         eprintln!("cli-runner: account {id} {}: FAILED: {e}", cli.as_str());
@@ -547,7 +558,8 @@ fn each_home(
 }
 
 fn said(counts: Counts, now: &str) -> Option<String> {
-    (counts.entries > 0).then(|| format!("{now} ({} entries, {} left)", counts.entries, counts.left))
+    (counts.entries > 0)
+        .then(|| format!("{now} ({} entries, {} left)", counts.entries, counts.left))
 }
 
 /// Gives every home that still has its account's id to its program's own. Done twice, the second time finds nothing to
@@ -651,12 +663,12 @@ fn show(base: u32, id: u32, cli: Cli, path: &Path) -> io::Result<Option<String>>
 /// Held by whoever works on the homes: a second runner, or a change of hands beside a running one, is refused.
 pub fn claim(homes: &Path) -> io::Result<OwnedFd> {
     let root = open_dir(CWD, homes)?;
-    rustix::fs::flock(&root, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(|e| {
-        match e {
+    rustix::fs::flock(&root, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+        |e| match e {
             Errno::WOULDBLOCK => io::Error::other("a runner is using the homes: stop it first"),
             e => e.into(),
-        }
-    })?;
+        },
+    )?;
     Ok(root)
 }
 
@@ -957,7 +969,11 @@ pub fn remove_account(homes: &Path, uid: u32, base: Option<u32>) -> io::Result<(
     // What else the account's programs left here while the directory was theirs.
     let shared = base.map(|base| Owner::shared(base, uid));
     for name in names(open_dir(root.as_fd(), uid.to_string().as_str())?.as_fd())? {
-        remove(account.as_fd(), &dir.join(std::ffi::OsStr::from_bytes(name.to_bytes())), shared)?;
+        remove(
+            account.as_fd(),
+            &dir.join(std::ffi::OsStr::from_bytes(name.to_bytes())),
+            shared,
+        )?;
     }
     std::fs::remove_dir(&dir)
 }

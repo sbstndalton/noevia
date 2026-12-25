@@ -1532,8 +1532,16 @@ fn a_privileged_runner_needs_no_right_over_other_users_files() {
     let account = t.path().join("homes/20001");
     for (dir, uid, mode) in [
         (account.clone(), 0, 0o710),
-        (account.join("claude"), program_uid(20001, Cli::Claude), 0o700),
-        (account.join("agy/.tmp"), program_uid(20001, Cli::Agy), 0o700),
+        (
+            account.join("claude"),
+            program_uid(20001, Cli::Claude),
+            0o700,
+        ),
+        (
+            account.join("agy/.tmp"),
+            program_uid(20001, Cli::Agy),
+            0o700,
+        ),
     ] {
         let meta = std::fs::metadata(&dir).unwrap();
         assert_eq!((meta.uid(), meta.gid()), (uid, 20001), "{dir:?}");
@@ -2426,12 +2434,12 @@ sleep 60
 /// same time: claude, agy and codex of account A, claude of account B.
 fn reached() -> &'static std::collections::BTreeMap<(String, String), Vec<String>> {
     use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
-    static REACHED: std::sync::OnceLock<
-        std::collections::BTreeMap<(String, String), Vec<String>>,
-    > = std::sync::OnceLock::new();
+    static REACHED: std::sync::OnceLock<std::collections::BTreeMap<(String, String), Vec<String>>> =
+        std::sync::OnceLock::new();
     REACHED.get_or_init(|| {
         let t = tempfile::tempdir().unwrap();
-        let open = |p: &Path| std::fs::set_permissions(p, PermissionsExt::from_mode(0o755)).unwrap();
+        let open =
+            |p: &Path| std::fs::set_permissions(p, PermissionsExt::from_mode(0o755)).unwrap();
         open(t.path());
         let bins = t.path().join("bins");
         std::fs::create_dir(&bins).unwrap();
@@ -2459,12 +2467,16 @@ fn reached() -> &'static std::collections::BTreeMap<(String, String), Vec<String
             let (a, _, raw) = r.call(&r.req(user, Op::Login, Some(cli)));
             assert!(a.ok, "{name}: {raw}");
             let home = t.path().join(format!("homes/{uid}/{}", cli.as_str()));
-            assert!(appears_within(&home.join("pid"), Duration::from_secs(10)), "{name}");
+            assert!(
+                appears_within(&home.join("pid"), Duration::from_secs(10)),
+                "{name}"
+            );
             let pid = std::fs::read_to_string(home.join("pid")).unwrap();
             // A made-up sign-in, the program's own as if it had written it.
             let own = std::fs::metadata(home.join("pid")).unwrap();
             std::fs::write(home.join("secret"), "made up").unwrap();
-            std::fs::set_permissions(home.join("secret"), PermissionsExt::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(home.join("secret"), PermissionsExt::from_mode(0o600))
+                .unwrap();
             chown(home.join("secret"), Some(own.uid()), Some(own.gid())).unwrap();
             live.push((name, pid.trim().to_owned(), home));
         }
@@ -2472,19 +2484,31 @@ fn reached() -> &'static std::collections::BTreeMap<(String, String), Vec<String
         for (me, _, home) in &live {
             // Itself first: that shows that each thing tried does work where it may.
             let mut go = String::new();
-            for (name, pid, home) in live.iter().filter(|l| l.0 == *me).chain(live.iter().filter(|l| l.0 != *me)) {
+            for (name, pid, home) in live
+                .iter()
+                .filter(|l| l.0 == *me)
+                .chain(live.iter().filter(|l| l.0 != *me))
+            {
                 let name = if name == me { "self" } else { name };
                 go.push_str(&format!("{name} {pid} {}\n", home.display()));
             }
             std::fs::write(home.join("go.new"), go).unwrap();
             open(&home.join("go.new"));
             std::fs::rename(home.join("go.new"), home.join("go")).unwrap();
-            assert!(appears_within(&home.join("got"), Duration::from_secs(20)), "{me}");
+            assert!(
+                appears_within(&home.join("got"), Duration::from_secs(20)),
+                "{me}"
+            );
             let got = std::fs::read_to_string(home.join("got")).unwrap();
             for (name, ..) in &live {
                 let name = if name == me { "self" } else { name };
-                let worked = got.lines().filter_map(|l| l.strip_prefix(name)?.strip_prefix(' '));
-                reached.insert(((*me).to_owned(), name.to_owned()), worked.map(str::to_owned).collect());
+                let worked = got
+                    .lines()
+                    .filter_map(|l| l.strip_prefix(name)?.strip_prefix(' '));
+                reached.insert(
+                    ((*me).to_owned(), name.to_owned()),
+                    worked.map(str::to_owned).collect(),
+                );
             }
         }
         println!("{reached:#?}");
@@ -2500,9 +2524,22 @@ fn reaches_none(me: &str, others: &[&str]) {
     }
     let to = |other: &str| &reached()[&(me.to_owned(), other.to_owned())];
     for what in [
-        "read", "list", "write", "hard-link", "soft-link", "environ", "maps", "memory", "descriptors", "signal",
+        "read",
+        "list",
+        "write",
+        "hard-link",
+        "soft-link",
+        "environ",
+        "maps",
+        "memory",
+        "descriptors",
+        "signal",
     ] {
-        assert!(to("self").iter().any(|w| w == what), "the probe is broken: {what} {:?}", to("self"));
+        assert!(
+            to("self").iter().any(|w| w == what),
+            "the probe is broken: {what} {:?}",
+            to("self")
+        );
     }
     for other in others {
         assert!(to(other).is_empty(), "{me} on {other}: {:?}", to(other));
@@ -2543,7 +2580,9 @@ fn no_live_program_reaches_another_account() {
 fn homes(root: &Path, what: &str) -> (Option<i32>, String) {
     let log = root.join("homes.log");
     let then = format!(r#"exec "$0" homes {what}"#);
-    let status = Runner::command_via(root, &log, &[], &then).status().unwrap();
+    let status = Runner::command_via(root, &log, &[], &then)
+        .status()
+        .unwrap();
     (status.code(), std::fs::read_to_string(&log).unwrap())
 }
 
@@ -2553,7 +2592,8 @@ fn homes(root: &Path, what: &str) -> (Option<i32>, String) {
 #[ignore = "needs root and the runner before: NOEVIA_TEST_RUNNER_BEFORE"]
 fn there_and_back_with_the_runner_before() {
     use std::os::unix::fs::PermissionsExt;
-    let before = std::env::var("NOEVIA_TEST_RUNNER_BEFORE").expect("the program of the runner before");
+    let before =
+        std::env::var("NOEVIA_TEST_RUNNER_BEFORE").expect("the program of the runner before");
     assert!(is_root());
     let before = [(PROGRAM, before.as_str())];
     let t = tempfile::tempdir().unwrap();
@@ -2562,27 +2602,45 @@ fn there_and_back_with_the_runner_before() {
         let (a, _, raw) = r.call(&r.req(user, Op::Refresh, Some(cli)));
         a.ok && raw.contains("\"signed_in\"")
     };
-    let everyone = [(A, 20001, Cli::Claude), (A, 20001, Cli::Codex), (B, 20002, Cli::Claude)];
+    let everyone = [
+        (A, 20001, Cli::Claude),
+        (A, 20001, Cli::Codex),
+        (B, 20002, Cli::Claude),
+    ];
     let r = Runner::start_with(t.path(), &before);
     sign_in(&r, A, Cli::Claude);
     codex_sign_in(&r, A, &t.path().join("homes/20001/codex"));
     sign_in(&r, B, Cli::Claude);
     let kept = || {
-        ["20001/claude/token.canary", "20001/codex/auth.canary", "20002/claude/token.canary"]
-            .map(|p| std::fs::read(t.path().join("homes").join(p)).unwrap())
+        [
+            "20001/claude/token.canary",
+            "20001/codex/auth.canary",
+            "20002/claude/token.canary",
+        ]
+        .map(|p| std::fs::read(t.path().join("homes").join(p)).unwrap())
     };
     let at_first = kept();
     let (code, said) = homes(t.path(), "show");
-    assert!(code == Some(0) && said.contains("account 20001 codex: shares its account's id"), "{said}");
+    assert!(
+        code == Some(0) && said.contains("account 20001 codex: shares its account's id"),
+        "{said}"
+    );
     r.stop();
     for round in 0..2 {
         // This one: it takes the homes over when it starts.
         let r = Runner::start(t.path());
         for (user, uid, cli) in everyone {
-            assert!(signed_in(&r, user, cli), "round {round}, here: {uid} {cli:?} {}", r.log_text());
+            assert!(
+                signed_in(&r, user, cli),
+                "round {round}, here: {uid} {cli:?} {}",
+                r.log_text()
+            );
         }
         let (code, said) = homes(t.path(), "show");
-        assert!(code == Some(0) && said.contains("account 20001 codex: has its own id"), "{said}");
+        assert!(
+            code == Some(0) && said.contains("account 20001 codex: has its own id"),
+            "{said}"
+        );
         // Not beside a running runner.
         let (code, said) = homes(t.path(), "shared");
         assert!(code == Some(2) && said.contains("stop it first"), "{said}");
@@ -2598,7 +2656,11 @@ fn there_and_back_with_the_runner_before() {
         assert_eq!(code, Some(0), "{said}");
         let r = Runner::start_with(t.path(), &before);
         for (user, uid, cli) in everyone {
-            assert!(signed_in(&r, user, cli), "round {round}, before: {uid} {cli:?} {}", r.log_text());
+            assert!(
+                signed_in(&r, user, cli),
+                "round {round}, before: {uid} {cli:?} {}",
+                r.log_text()
+            );
         }
         r.stop();
         assert_eq!(kept(), at_first);
@@ -2612,10 +2674,16 @@ fn a_second_runner_on_the_same_homes_refuses_to_start() {
     let r = Runner::start(t.path());
     let log = t.path().join("second.log");
     let run = t.path().join("run2");
-    let second = Runner::command(t.path(), &log, &[("CLI_RUNNER_RUN_DIR", run.to_str().unwrap())])
-        .status()
-        .unwrap();
+    let second = Runner::command(
+        t.path(),
+        &log,
+        &[("CLI_RUNNER_RUN_DIR", run.to_str().unwrap())],
+    )
+    .status()
+    .unwrap();
     assert_eq!(second.code(), Some(1));
-    assert!(std::fs::read_to_string(&log).unwrap().contains("stop it first"));
+    assert!(std::fs::read_to_string(&log)
+        .unwrap()
+        .contains("stop it first"));
     drop(r);
 }

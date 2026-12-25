@@ -442,7 +442,10 @@ mod tests {
             !super::peer_is_sidecar(Some(4243), claude.uid, &ep(true)),
             "another process"
         );
-        assert!(!super::peer_is_sidecar(None, claude.uid, &ep(true)), "no pid");
+        assert!(
+            !super::peer_is_sidecar(None, claude.uid, &ep(true)),
+            "no pid"
+        );
         assert!(
             !super::peer_is_sidecar(Some(-1), claude.uid, &ep(true)),
             "a bad pid"
