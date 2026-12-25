@@ -13,7 +13,7 @@
 //! - the egress proxy lets agy reach Google's hosts only.
 //!
 //! Its error text is never passed on (fixed sentences). When Google's service refuses, agy tries again for minutes without
-//! a word over the protocol, so its log goes to the runner ([`Refusals`]), which takes one thing from it: the HTTP status.
+//! a word over the protocol, so its log goes to the runner ([`Refusals`]), which takes two numbers from it: the tries and the HTTP status.
 
 use crate::codex_turn::{no_answer, pieces, Conversation, Step, MAX_ANSWER};
 use cli_runner_proto::models::Model;
@@ -103,16 +103,24 @@ pub fn args(home: &Path) -> Vec<OsString> {
     ]
 }
 
-/// The last HTTP status with which Google's service refused to answer in a turn, read from agy's log; 0 while there is none.
+/// How often agy asked Google's service in vain in a turn, and the last HTTP status it got, read from agy's log.
 #[derive(Clone, Default)]
-pub struct Refusals(Arc<AtomicU16>);
+pub struct Refusals(Arc<(AtomicU16, AtomicU16)>);
 
 impl Refusals {
+    /// The last status, if any try got one.
     pub fn last(&self) -> Option<u16> {
-        Some(self.0.load(Ordering::Relaxed)).filter(|s| *s != 0)
+        Some(self.0 .1.load(Ordering::Relaxed)).filter(|s| *s != 0)
     }
 
-    /// Reads agy's log until it ends. Nothing of it is kept or written anywhere but the status.
+    /// For the runner's log: `None` when no try failed.
+    pub fn summary(&self) -> Option<String> {
+        let tries = self.0 .0.load(Ordering::Relaxed);
+        let status = self.last().map_or("no status".to_owned(), |s| format!("HTTP {s}"));
+        (tries > 0).then(|| format!("tries in vain: {tries}, last {status}"))
+    }
+
+    /// Reads agy's log until it ends. Nothing of it is kept or written anywhere but these two numbers.
     fn listen(&self, log: impl io::Read) {
         let mut log = io::BufReader::new(log);
         let mut line = Vec::new();
@@ -122,8 +130,11 @@ impl Refusals {
             if !matches!(read, Ok(1..)) {
                 return;
             }
-            if let Some(status) = refusal(&String::from_utf8_lossy(&line)) {
-                self.0.store(status, Ordering::Relaxed);
+            if let Some(status) = failed_try(&String::from_utf8_lossy(&line)) {
+                self.0 .0.fetch_add(1, Ordering::Relaxed);
+                if let Some(status) = status {
+                    self.0 .1.store(status, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -132,14 +143,19 @@ impl Refusals {
 /// The longest piece of a log line looked at.
 const MAX_LOG_LINE: u64 = 16 * 1024;
 
-/// The status in the line the pinned agy logs for each try: `... attempt 2 failed (transport error (Unavailable, HTTP
-/// 503): ...), retrying in 4s`.
-fn refusal(line: &str) -> Option<u16> {
+/// A line the pinned agy logs for a try that failed, `... attempt 2 failed (transport error (Unavailable, HTTP 503):
+/// ...), retrying in 4s`: the first number in it that is an HTTP error, if there is one. The words around it differ with
+/// the way agy is signed in.
+fn failed_try(line: &str) -> Option<Option<u16>> {
     let (_, tried) = line.split_once(" attempt ")?;
-    let (number, why) = tried.split_once(" failed (transport error (")?;
-    let (_, status) = why.split_once(", HTTP ")?;
-    let status = status.get(..3)?.parse().ok()?;
-    (number.parse::<u32>().is_ok() && (400..600).contains(&status)).then_some(status)
+    let (number, why) = tried.split_once(" failed (")?;
+    number.parse::<u32>().ok()?;
+    let status = why
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() == 3)
+        .filter_map(|word| word.parse().ok())
+        .find(|status| (400..600).contains(status));
+    Some(status)
 }
 
 fn error(kind: &str, message: &str) -> Value {
@@ -909,43 +925,52 @@ mod tests {
             .contains("SECRET"));
     }
 
-    /// The lines the pinned agy wrote when a stand-in service refused it (reports: the caged run of Dec 25).
+    /// The lines the pinned agy wrote when a stand-in service refused it (the caged runs of Dec 25).
     #[test]
-    fn a_refusal_of_the_service_is_read_from_the_log_as_a_number_only() {
+    fn a_refusal_of_the_service_is_read_from_the_log_as_numbers_only() {
         let line = |n: &str, why: &str| {
-            format!("I1225 14:11:39.698832 237 machine_generate.go:598] Run: attempt {n} failed (transport error ({why}): SECRET: UNAVAILABLE (code 503): SECRET), retrying in 5.850376513s\n")
+            format!("I1225 14:11:39.698832 237 machine_generate.go:598] Run: attempt {n} failed ({why}), retrying in 5.850376513s\n")
         };
-        assert_eq!(refusal(&line("2", "Unavailable, HTTP 503")), Some(503));
-        assert_eq!(
-            refusal(&line("12", "ResourceExhausted, HTTP 429")),
-            Some(429)
+        let unavailable = line(
+            "1",
+            "transport error (Unavailable, HTTP 503): SECRET: UNAVAILABLE (code 503): SECRET",
         );
+        let limit = line(
+            "12",
+            "Error 429, Message: SECRET, Status: RESOURCE_EXHAUSTED",
+        );
+        let nothing = line("2", "context deadline exceeded after 60000 ms, x503y");
+        assert_eq!(failed_try(&unavailable), Some(Some(503)));
+        assert_eq!(failed_try(&limit), Some(Some(429)));
+        assert_eq!(failed_try(&nothing), Some(None));
         for other in [
-            line("2", "Unavailable, HTTP 200"),
-            line("2", "Unavailable, HTTP x"),
-            line("two", "Unavailable, HTTP 503"),
+            line("two", "HTTP 503"),
             "the person wrote: attempt 1, HTTP 503".to_owned(),
             String::new(),
         ] {
-            assert_eq!(refusal(&other), None, "{other}");
+            assert_eq!(failed_try(&other), None, "{other}");
         }
         let heard = |log: String| {
             let t = turn(None, None);
             t.refusals.listen(log.as_bytes());
-            assert!(!t.silent().to_string().contains("SECRET"));
-            (t.refusals().last(), t.silent()["kind"].clone())
+            let summary = t.refusals().summary();
+            assert!(!format!("{summary:?}{}", t.silent()).contains("SECRET"));
+            (summary, t.silent()["kind"].clone())
         };
+        let told = |s: &str| Some(s.to_owned());
         let long = "x".repeat(40_000);
         assert_eq!(heard(long.clone()), (None, json!("no_answer")));
-        let unavailable = line("1", "Unavailable, HTTP 503");
         assert_eq!(
-            heard(format!("{long}\n{unavailable}")),
-            (Some(503), json!("no_answer"))
+            heard(format!("{long}\n{unavailable}{nothing}")),
+            (told("tries in vain: 2, last HTTP 503"), json!("no_answer"))
         );
-        let limit = line("2", "ResourceExhausted, HTTP 429");
+        assert_eq!(
+            heard(nothing),
+            (told("tries in vain: 1, last no status"), json!("no_answer"))
+        );
         assert_eq!(
             heard(format!("{unavailable}{limit}")),
-            (Some(429), json!("usage_limit"))
+            (told("tries in vain: 2, last HTTP 429"), json!("usage_limit"))
         );
     }
 

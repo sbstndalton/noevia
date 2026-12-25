@@ -1684,8 +1684,8 @@ impl Inner {
             return None;
         };
         codex_turn::run(w, command, &mut turn, cancel).await;
-        if let Some(status) = turn.refusals().last() {
-            eprintln!("cli-runner: gemini's service refused to answer in a turn: HTTP {status}");
+        if let Some(tries) = turn.refusals().summary() {
+            eprintln!("cli-runner: a gemini turn ended after {tries}");
         }
         turn.take_models()
     }

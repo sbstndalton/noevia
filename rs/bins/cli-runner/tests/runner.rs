@@ -2273,7 +2273,7 @@ fn a_stopped_gemini_turn_leaves_the_models_its_session_named() {
     let names = a.providers.unwrap().remove(0).models;
     assert_eq!(names.map(|l| l.len()), Some(2), "{raw}");
     let log = r.log_text();
-    assert!(log.contains("refused to answer in a turn: HTTP 503"), "{log}");
+    assert!(log.contains("tries in vain: 1, last HTTP 503"), "{log}");
     assert!(!log.contains("its-words"), "{log}");
 }
 
