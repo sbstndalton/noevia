@@ -92,7 +92,9 @@ test('a moment is not enough: the end must stay in view', async () => {
 
 test('a page that moves itself (turned, following an answer, going back to its place): only standing still counts, and only what was drawn. The app\'s own time', async () => {
   await page(150, async (d, w) => {
-    // In view all the time, but somewhere else every 60 ms.
+    // In view all the time, but somewhere else every 60 ms, and the whole text with it.
+    d.q('[data-end]').parentElement.getBoundingClientRect = () => ({ left: 0, right: 300, width: 300, top: w.end - 200, bottom: w.end + 60, height: 260 });
+    await d.settle(120);
     await w.tell(true);
     for (let i = 0; i < 12; i += 1) { w.end = 300 + 20 * (i % 5); await d.settle(60); assert.notEqual(w.says(), 'seen', `after ${i} moves`); }
     await d.settle(400);

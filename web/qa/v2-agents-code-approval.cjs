@@ -59,7 +59,7 @@ const CASES = {
         }, phone);
         check(m.sideways <= 0 && m.out === 0 && m.small.length === 0, `${at} ${name}: nothing sticks out, and a finger has room (${JSON.stringify(m)})`);
       };
-      const end = async () => { await card.locator('[data-action-end]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(250); };
+      const end = async () => { await card.locator('[data-action-end]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(500); }; // it must stand still for 150 ms, and is looked at ten times a second
 
       await open('long');
       check((await card.locator('[data-line]').count()) === 160, `${at} long: all 160 lines are there`);
