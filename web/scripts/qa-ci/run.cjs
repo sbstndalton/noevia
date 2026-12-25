@@ -24,7 +24,7 @@
 //   QA_SHOTS_ROOT      screenshots root (default qa-shots-ci); passing scripts' folders are removed, so only failures stay
 //   QA_KEEP=1          keep the folders of passing scripts too
 //   QA_CLIENT_TESTS=1  run the client tests (npm run test:client) beside the scripts, as one more row
-//   QA_JOBS            scripts at once (default 4, fewer when cores or memory are short)   QA_SCRIPT_TIMEOUT_S  per script (default 240)   QA_DEADLINE_S  whole run (default 780)
+//   QA_JOBS            scripts at once (default 6, fewer when cores or memory are short)   QA_SCRIPT_TIMEOUT_S  per script (default 240)   QA_DEADLINE_S  whole run (default 780)
 'use strict';
 const fs = require('node:fs');
 const os = require('node:os');
@@ -35,9 +35,9 @@ const ROOT = path.resolve(process.env.QA_APP_ROOT || path.join(__dirname, '../..
 const QA = path.join(ROOT, 'qa');
 const SKIP_FILE = path.join(__dirname, 'skip.txt');
 const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
-// A script is a browser, a stub server and itself: about two cores while pages load, and up to 1.5 GB.
+// A script is a browser, a stub server and itself. On the build host 4 at once used 2.2 GB and 8 used 3.4 GB (Dec 25, 2026); up to three runs share the machine, so not more than 6 by itself.
 const memory = Math.min(process.constrainedMemory?.() || Infinity, process.availableMemory?.() || os.freemem());
-const ROOM = Math.max(1, Math.min(4, Math.floor(os.availableParallelism() / 2), Math.floor(memory / 1.5e9)));
+const ROOM = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2), Math.floor(memory / 1e9)));
 const JOBS = num(process.env.QA_JOBS, ROOM);
 const AGAIN = process.env.QA_AGAIN || 'once';
 const CLIENT = 'client tests';
@@ -94,10 +94,6 @@ if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST h
 const LONG = ['client tests', 'v2-logo-styles', 'v2-overlays-l47', 'v2-themes', 'v2-novie-tab', 'v2-genui-cards', 'v2-soft-fonts', 'v2-phone-send-tap', 'v2-soft-light', 'v2-settings-consolidation', 'v2-sign-ins-give'];
 const place = (n) => { const i = LONG.indexOf(n.replace(/\.cjs$/, '')); return i < 0 ? LONG.length : i; };
 toRun.sort((a, b) => place(a) - place(b));
-// These run one after the other when the rest is done, each for a reason:
-//   v2-mode-switch-l38-f1  reads the menu the moment it is there; with 8 at once it was red in one run of three
-const ALONE = new Set(['v2-mode-switch-l38-f1.cjs']);
-
 // The folder is emptied first, so it has to be one of ours (or empty): a wrong path must not cost anybody their files.
 const MARK = path.join(SHOTS_ROOT, '.qa-run');
 if (fs.existsSync(SHOTS_ROOT) && fs.readdirSync(SHOTS_ROOT).length && !fs.existsSync(MARK)) die(`${SHOTS_ROOT} holds something else; name an empty folder`);
@@ -177,7 +173,8 @@ async function runWithRetry(name) {
 (async () => {
   const began = Date.now();
   const results = new Map();
-  const work = (queue, jobs) => Promise.all(Array.from({ length: Math.min(jobs, queue.length, Math.max(1, os.cpus().length * 2)) }, async () => {
+  const queue = [...toRun];
+  await Promise.all(Array.from({ length: Math.min(JOBS, queue.length, Math.max(1, os.cpus().length * 2)) }, async () => {
     while (queue.length) {
       const name = queue.shift();
       if (Date.now() >= DEADLINE_MS) { results.set(name, { name, ok: false, reason: 'not run: the run deadline passed', seconds: 0, passed: 0, failed: 0, output: '' }); continue; }
@@ -188,8 +185,6 @@ async function runWithRetry(name) {
       console.log(`  done ${name}: ${r.ok ? 'pass' : 'FAIL'} (${r.seconds}s)`);
     }
   }));
-  await work(toRun.filter((n) => !ALONE.has(n)), JOBS);
-  await work(toRun.filter((n) => ALONE.has(n)), 1);
   if (AGAIN === 'alone') for (const r of [...results.values()].filter((x) => !x.ok)) {
     r.again = await runScript(r.name, 'log-alone.txt');
     console.log(`  again, alone ${r.name}: ${r.again.ok ? 'pass' : 'FAIL'} (${r.again.seconds}s)`);

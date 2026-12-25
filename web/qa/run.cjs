@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs browser scripts side by side and ends with one table: script, passed, failed, seconds.
 //   npm run build && node qa/run.cjs v2-smoke v2-glass ...      without names: every script that scripts/qa-ci/skip.txt doesn't name
-//   --jobs 6       so many at once (default 4, fewer when cores or memory are short)
+//   --jobs 4       so many at once (default 6, fewer when cores or memory are short)
 //   --client       the client tests beside them, as one more row
 //   --again        when all are done, the red ones once more with nothing beside them; both results are shown and the run stays red
 //   --out <dir>    pictures and logs, one folder per script, emptied first (default qa-out; give two runs in one checkout one each)

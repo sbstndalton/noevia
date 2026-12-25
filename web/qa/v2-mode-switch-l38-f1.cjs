@@ -75,6 +75,8 @@ async function widthsAndFlow(browser, base) {
   const { ctx, p } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   await p.goto(`${base}/ui-v2.html#/chat`);
   await p.locator('.slim-menu').waitFor({ state: 'visible', timeout: 15000 });
+  // The menu keeps an empty place until the server has said whether Agents is on: it is complete once that place is gone.
+  await p.locator('.slim-menu [data-waiting]').waitFor({ state: 'detached', timeout: 15000 }).catch(() => undefined);
   check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'code', 'diary', 'make', 'settings']), 'the menu is Agents, Chat, Code, Diary, Make, Settings');
   check(await p.locator('.slim-menu').count() === 1, 'one menu on the page');
   check(await p.locator('[role="tablist"][aria-label="Chat or Agent"]').count() === 0, 'no second Chat | Agent segment under the composer');
