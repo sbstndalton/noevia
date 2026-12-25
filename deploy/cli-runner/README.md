@@ -33,9 +33,9 @@ Account `n` has the id `20000 + n`; its claude runs as `30000 + n`, agy `40000 +
 same person's other programs, as it does between accounts. `/homes/<account>` is root's, 0710: the group passes through
 and lists nothing, and nobody else enters.
 
-Runners up to 27f15829 ran all of an account's programs as the account's id. A newer runner gives such homes to the new
-ids when it starts, before it answers anything. It opens no file, can be stopped anywhere, and does nothing the second
-time. A home it cannot give away stays closed to its program, and the log names it.
+Runners pinned at 39958147 or before ran all of an account's programs as the account's id. A newer runner gives such
+homes to the new ids when it starts, before it answers anything. It opens no file, can be stopped anywhere, and does
+nothing the second time. A home it cannot give away stays closed to its program, and the log names it.
 
 **Going back to such a runner takes one step more**, with the newer image and no runner running:
 
