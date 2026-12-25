@@ -40,7 +40,7 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
-import { askAtStart } from '../lib/ask-at-start';
+import { askAtStart, metByHim } from '../lib/ask-at-start';
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { useAgentStop } from '../shell/AgentStop';
@@ -799,7 +799,7 @@ export function EverythingFeed({
         </div>
       )}
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-6">
+      <div ref={scrollRef} onScroll={(e) => metByHim(e.currentTarget, metRef.current)} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-6">
         <div className="mx-auto flex w-full max-w-chat flex-col gap-5">
           {errorText && (
             <div data-agent-banner="" data-tone="error" role="alert" className="flex items-center gap-2.5 rounded-xl bg-danger/10 px-4 py-3 text-sm text-danger">
