@@ -133,4 +133,5 @@ export const ES_ES_FOLDERS: Record<FoldersKey, string> = {
   "folders.files.none": "No hay nada que se pueda descargar.",
   "folders.fileGone": "La tarea eliminó este archivo. Si pasas su trabajo a la carpeta, también se elimina allí.",
   "folders.take.readAll": "Lee primero todas las líneas cambiadas",
+  "folders.fileGoneToo": "La tarea eliminó este archivo. Ya tampoco está en la carpeta.",
 };

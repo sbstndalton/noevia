@@ -119,5 +119,6 @@ test('a file the task deleted is said to be, on the change itself: also an empty
   await done({ changes: { ...LINES, files: [gone, empty, says] } }, async (d) => {
     const told = d.qa('[data-changes] > section').map((x) => [x.querySelector('.code-head > span').textContent, !!x.querySelector('[data-file-gone]')]); assert.deepEqual(told, [['old.md', true], ['empty.md', true], ['says.md', false]]);
     assert.match(d.q('[data-file-gone]').textContent, /deletes it there too/); assert.doesNotMatch(d.q('[data-changes]').textContent, /No line changed/);
+    await d.click(d.take()); await d.settle(200); assert.equal(d.q('[data-file-gone]').textContent, 'The task deleted this file. It’s gone from the folder too.', 'taken in: said as it is now');
   });
 });

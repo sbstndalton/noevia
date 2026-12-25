@@ -133,4 +133,5 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.files.none": "Er is niets dat kan worden gedownload.",
   "folders.fileGone": "De taak heeft dit bestand verwijderd. Neem je het werk over in de map, dan verdwijnt het daar ook.",
   "folders.take.readAll": "Lees eerst alle gewijzigde regels",
+  "folders.fileGoneToo": "De taak heeft dit bestand verwijderd. Het is ook weg uit de map.",
 };

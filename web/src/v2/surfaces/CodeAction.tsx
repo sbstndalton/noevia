@@ -96,19 +96,19 @@ export function ChangesNote({ read, again }: { read: ChangesRead; again: () => v
 /** With more than this many lines in all, the files start closed. */
 const OPEN_LINES = 400;
 /** `waiting`: he is asked to accept them. Then every file stands open and cannot be folded away. */
-export function ChangedCode({ changes, waiting = false }: { changes: Extract<CodeChanges, { available: true }>; waiting?: boolean }) {
+export function ChangedCode({ changes, waiting = false, taken = false }: { changes: Extract<CodeChanges, { available: true }>; waiting?: boolean; /** The folder has this work. */ taken?: boolean }) {
   const t = useT();
   const files = changes.files.map((f) => ({ ...f, rows: patchRows(f.patch) }));
   const open = files.length === 1 || files.reduce((n, f) => n + f.rows.length, 0) <= OPEN_LINES;
   return (
     <section aria-label={t('projects.code.changes')} className="code-parts" data-changes="">
-      {files.map((f) => <ChangedFile key={f.path} path={f.path} rows={f.rows} gone={isDeletion(f.patch)} binary={f.binary} cut={f.truncated} open={open} waiting={waiting} />)}
+      {files.map((f) => <ChangedFile key={f.path} path={f.path} rows={f.rows} gone={!isDeletion(f.patch) ? '' : t(taken ? 'folders.fileGoneToo' : 'folders.fileGone')} binary={f.binary} cut={f.truncated} open={open} waiting={waiting} />)}
       {changes.truncated && <p>{t('projects.code.filesCut')}</p>}
     </section>
   );
 }
 
-function ChangedFile({ path, rows, gone, binary, cut, open, waiting }: { path: string; rows: ReturnType<typeof patchRows>; /** The task deleted it. */ gone: boolean; binary?: { before: number | null; after: number | null }; cut: boolean; open: boolean; waiting: boolean }) {
+function ChangedFile({ path, rows, gone, binary, cut, open, waiting }: { path: string; rows: ReturnType<typeof patchRows>; /** That the task deleted it, in words; else empty. */ gone: string; binary?: { before: number | null; after: number | null }; cut: boolean; open: boolean; waiting: boolean }) {
   const t = useT();
   const [unfolded, setShown] = useState(open);
   const shown = waiting || unfolded;
@@ -120,7 +120,7 @@ function ChangedFile({ path, rows, gone, binary, cut, open, waiting }: { path: s
   return (
     <section>
       {waiting ? head : <button type="button" className="code-file" aria-expanded={shown} onClick={() => setShown(!shown)}>{head}</button>}
-      {gone && <p data-file-gone="">{t('folders.fileGone')}</p>}
+      {gone && <p data-file-gone="">{gone}</p>}
       {shown && rows.length > 0 && <CodeLines label={t('projects.approval.changesTo', { path })} rows={rows} />}
       {shown && rows.length === 0 && !cut && !gone && <p className="code-quiet">{t('projects.code.noLines')}</p>}
       {shown && cut && <p>{t('projects.code.diffCut')}</p>}

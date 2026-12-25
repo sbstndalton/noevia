@@ -184,7 +184,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
   // A finished change: its end is the end of its lines, once they are there.
   const review = approval?.action === 'review_change';
   const lined = review && !!changes;
-  const block = approval && inCode ? <div ref={start}>{beginMark}<ActionCode approval={approval} />{endMark}</div> : changes ? <div>{(lined || takes) && beginMark}<ChangedCode changes={changes} waiting={review || !!takes} />{(lined || takes) && endMark}</div> : null;
+  const block = approval && inCode ? <div ref={start}>{beginMark}<ActionCode approval={approval} />{endMark}</div> : changes ? <div>{(lined || takes) && beginMark}<ChangedCode changes={changes} waiting={review || !!takes} taken={result?.state === 'taken' || task?.lifecycle === 'merged' || task?.result?.merged === true} />{(lined || takes) && endMark}</div> : null;
   const split = beside && !!block;
   const seen = useSeen(approval && (!review || lined) ? approval.id : takes, end, split, begin);
   /** To the lines he has not had before him. The buttons stand under them, so whoever comes from there begins at the beginning and reads down; further up, their end is next. */

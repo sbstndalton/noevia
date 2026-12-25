@@ -133,4 +133,5 @@ export const PT_BR_FOLDERS: Record<FoldersKey, string> = {
   "folders.files.none": "Não há nada que possa ser baixado.",
   "folders.fileGone": "A tarefa excluiu este arquivo. Levar o trabalho para a pasta também o exclui de lá.",
   "folders.take.readAll": "Leia primeiro todas as linhas alteradas",
+  "folders.fileGoneToo": "A tarefa excluiu este arquivo. Ele também saiu da pasta.",
 };

@@ -133,4 +133,5 @@ export const FR_FR_FOLDERS: Record<FoldersKey, string> = {
   "folders.files.none": "Rien ne peut en être téléchargé.",
   "folders.fileGone": "La tâche a supprimé ce fichier. Reprendre son travail dans le dossier l’y supprime aussi.",
   "folders.take.readAll": "Lisez d’abord toutes les lignes modifiées",
+  "folders.fileGoneToo": "La tâche a supprimé ce fichier. Il n’est plus dans le dossier non plus.",
 };

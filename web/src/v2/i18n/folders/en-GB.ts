@@ -132,5 +132,6 @@ export const EN_GB_FOLDERS = {
   "folders.files.none": "Nothing in it can be downloaded.",
   "folders.fileGone": "The task deleted this file. Taking its work into the folder deletes it there too.",
   "folders.take.readAll": "Read all the changed lines first",
+  "folders.fileGoneToo": "The task deleted this file. It’s gone from the folder too.",
 };
 export type FoldersKey = keyof typeof EN_GB_FOLDERS;

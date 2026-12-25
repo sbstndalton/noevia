@@ -133,4 +133,5 @@ export const NB_NO_FOLDERS: Record<FoldersKey, string> = {
   "folders.files.none": "Ingenting i den kan lastes ned.",
   "folders.fileGone": "Oppgaven slettet denne filen. Tas arbeidet inn i mappen, slettes den der også.",
   "folders.take.readAll": "Les først alle de endrede linjene",
+  "folders.fileGoneToo": "Oppgaven slettet denne filen. Den er borte fra mappen også.",
 };

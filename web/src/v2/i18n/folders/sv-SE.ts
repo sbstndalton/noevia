@@ -133,4 +133,5 @@ export const SV_SE_FOLDERS: Record<FoldersKey, string> = {
   "folders.files.none": "Inget i den kan laddas ner.",
   "folders.fileGone": "Uppgiften raderade den här filen. Tas arbetet in i mappen raderas den där också.",
   "folders.take.readAll": "Läs först alla ändrade rader",
+  "folders.fileGoneToo": "Uppgiften raderade den här filen. Den är borta ur mappen också.",
 };
