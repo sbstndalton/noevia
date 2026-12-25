@@ -28,7 +28,10 @@ test('on the page they are in his language, and so is why one cannot be used', a
   await withDom(server, { language: 'de-DE' }, async (d) => {
     const { FeatureRows } = await d.ssr('/src/v2/shell/FeatureRows.tsx');
     const { switchName } = await d.ssr('/src/v2/data/server-switches.ts');
-    await d.mount(d.React.createElement(FeatureRows, { place: 'Code', from: { list, failed: false, busy: '', problem: null, load() {}, toggle: async () => {} } }));
+    const { FEATURE_HOMES } = await d.ssr('/src/v2/lib/feature-places.ts');
+    const place = FEATURE_HOMES.codeMerge.place; // wherever that page is by then
+    for (const f of list) assert.equal(FEATURE_HOMES[f.name].place, place, `${f.name} is on the same page`);
+    await d.mount(d.React.createElement(FeatureRows, { place, from: { list, failed: false, busy: '', problem: null, load() {}, toggle: async () => {} } }));
     const name = (n) => d.q(`[data-feature-switch="${n}"]`)?.getAttribute('aria-label') ?? '';
     await d.waitFor(() => /zusammenführen/.test(name('codeMerge')), { what: 'the German name' });
     assert.match(name('executorGuard'), /Wächter/);
