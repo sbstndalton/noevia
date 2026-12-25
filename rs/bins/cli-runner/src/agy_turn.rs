@@ -916,7 +916,10 @@ mod tests {
             format!("I1225 14:11:39.698832 237 machine_generate.go:598] Run: attempt {n} failed (transport error ({why}): SECRET: UNAVAILABLE (code 503): SECRET), retrying in 5.850376513s\n")
         };
         assert_eq!(refusal(&line("2", "Unavailable, HTTP 503")), Some(503));
-        assert_eq!(refusal(&line("12", "ResourceExhausted, HTTP 429")), Some(429));
+        assert_eq!(
+            refusal(&line("12", "ResourceExhausted, HTTP 429")),
+            Some(429)
+        );
         for other in [
             line("2", "Unavailable, HTTP 200"),
             line("2", "Unavailable, HTTP x"),
@@ -927,7 +930,7 @@ mod tests {
             assert_eq!(refusal(&other), None, "{other}");
         }
         let heard = |log: String| {
-            let mut t = turn(None, None);
+            let t = turn(None, None);
             t.refusals.listen(log.as_bytes());
             assert!(!t.silent().to_string().contains("SECRET"));
             (t.refusals().last(), t.silent()["kind"].clone())
@@ -935,9 +938,15 @@ mod tests {
         let long = "x".repeat(40_000);
         assert_eq!(heard(long.clone()), (None, json!("no_answer")));
         let unavailable = line("1", "Unavailable, HTTP 503");
-        assert_eq!(heard(format!("{long}\n{unavailable}")), (Some(503), json!("no_answer")));
+        assert_eq!(
+            heard(format!("{long}\n{unavailable}")),
+            (Some(503), json!("no_answer"))
+        );
         let limit = line("2", "ResourceExhausted, HTTP 429");
-        assert_eq!(heard(format!("{unavailable}{limit}")), (Some(429), json!("usage_limit")));
+        assert_eq!(
+            heard(format!("{unavailable}{limit}")),
+            (Some(429), json!("usage_limit"))
+        );
     }
 
     /// agy opens its log as the account, by the pipe's name, although the runner made the pipe as root.
@@ -948,7 +957,10 @@ mod tests {
         let said = "echo ' attempt 1 failed (transport error (Unavailable, HTTP 503): x)' > /proc/self/fd/2";
         let mut t = turn(None, None).listening(Some(20001)).unwrap();
         let mut sh = std::process::Command::new("/bin/sh");
-        sh.args(["-c", said]).uid(20001).gid(20001).stderr(t.stderr());
+        sh.args(["-c", said])
+            .uid(20001)
+            .gid(20001)
+            .stderr(t.stderr());
         assert!(sh.status().unwrap().success());
         drop(sh);
         for _ in 0..100 {

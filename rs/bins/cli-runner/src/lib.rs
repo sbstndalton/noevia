@@ -1617,7 +1617,13 @@ impl Inner {
             let args = agy_turn::args(&dirs.cli_home);
             let command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
             let models = self
-                .agy_run(w, command, turn, self.cfg.privileged.then_some(uid), &guard.cancel)
+                .agy_run(
+                    w,
+                    command,
+                    turn,
+                    self.cfg.privileged.then_some(uid),
+                    &guard.cancel,
+                )
                 .await;
             // Still under the turn's guard: a sign-out waits for it, so this never outlives the sign-in.
             if let (Some(models), Some(mut k)) = (models, self.known(uid, cli)) {
