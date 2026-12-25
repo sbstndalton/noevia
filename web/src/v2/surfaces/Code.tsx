@@ -22,6 +22,7 @@ import { rememberStart, startAgain } from '../data/code-again';
 import { CODE_DRAFT } from '../data/code-draft';
 import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { actionLines, questionWords } from '../lib/question-model';
+import { useRunFoot } from '../lib/run-foot';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useShell } from '../shell/shell-context';
@@ -102,7 +103,7 @@ export function CodeSurface() {
     );
   }
   return (
-    <SurfaceLayout bare calm ownHeading title={title} actions={stop}>
+    <SurfaceLayout bare runs calm ownHeading title={title} actions={stop}>
       <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
         project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLastProject(id); goPath('code', 'new'); }} onStarted={(id) => { setLastProject(project.id); goPath('code', project.id, id); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
@@ -197,6 +198,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     follow(el, true);
   };
   useEffect(() => { place.current(); }, [task, read]);
+  const foot = useRunFoot(() => place.current()); // the box below grew: the same rule
   useEffect(() => {
     const el = scroller.current;
     if (!el?.firstElementChild || typeof ResizeObserver === 'undefined') return undefined;
@@ -213,10 +215,10 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     else if (put.current === null || Math.abs(el.scrollTop - put.current) > 1) follow(el, false);
   };
   return (
-    <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
+    <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-asks={approval ? '' : undefined} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
         {head}
-        <div ref={scroller} tabIndex={-1} className="code-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={scrolled}>
+        <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={scrolled}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}
             {missing === 'paused' && <PausedNotice />}
@@ -239,11 +241,11 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {state && !taskId && <MemberStart state={state} />}
           </div>
         </div>
-        <div className="code-bottom">
+        <div ref={foot} className="run-foot"><div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
           {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read, approval.arguments) : 'all'} onReadLines={again} onRead={() => (seen === 'above' ? showStart(begin.current, end.current) : showEnd(end.current, begin.current))} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
-        </div>
+        </div></div>
       </div>
       {split && <aside aria-label={t('projects.code.changes')} tabIndex={0} className="code-paper">{block}</aside>}
     </div>

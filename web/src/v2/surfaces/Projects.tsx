@@ -308,7 +308,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
         {loaded && !error && tab === 'yours' && live.length === 0 && archivedCount > 0 && !query && <p className="col-span-full py-6 text-center text-sm text-fg-subtle">{t('projects.lib.emptyAllArchived')}</p>}
         {loaded && !error && tab === 'archived' && archivedCount === 0 && <p className="col-span-full py-6 text-center text-sm text-fg-subtle">{t('projects.lib.emptyArchive')}</p>}
         {filtered.length === 0 && query && !error && (
-          <p className="col-span-full py-6 text-center text-sm text-fg-subtle">{t('projects.lib.noMatch', { query })}</p>
+          <p className="col-span-full py-6 text-center text-sm text-fg-subtle wrap-anywhere">{t('projects.lib.noMatch', { query })}</p>
         )}
       </div>
       <EditProjectDialog project={editing} onClose={() => setEditing(null)} />

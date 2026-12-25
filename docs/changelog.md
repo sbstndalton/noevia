@@ -8,6 +8,18 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+Settings, Appearance: True black and Transparency visibly work. With True black on, the page, bars, side list and menus are pure black, and cards keep the theme's tint; with it off, every dark theme has a dark colour of its own. It can't be switched in light mode, and says so. Only colours somebody picked are stored as theirs, so changing the accent alone no longer keeps the page black. Transparency is an extra on a solid page and off until it is chosen: bars, menus, windows and the message box let the page through, a little or more, without moving anything. While something asks for a yes, everything around it is solid. A browser that can't blur says so there (#4819).
+
+One chat open in two tabs, or on a phone and a computer: nothing written or answered is lost or stands twice, and each answer stands under its question (#4678). When two devices send the same text at the same moment, a reply the server keeps goes behind its own message (#4815).
+
+A long request that comes while somebody reads further up is met at its beginning once; whoever has gone to its end, by hand or with "Jump to latest", is not taken back any more, in Chat and in the feed of Agents. On Novie's page, too, Allow now waits for the beginning and the end of the request.
+
+Search says how many more results there are, what couldn't be searched, and when only the first part of a very long text was searched; "Nothing matches" no longer stands there when chats or files could not be read. Previews keep words that stand in inline code. Clearing the old ChatGPT default names the projects on Hybrid that answer at home afterwards. On a phone, a starter in focus on a new chat stays in view when the bottom bar comes back.
+
+Unsent Diary text is treated like chat drafts at sign-in and sign-out: an account that signs in keeps its own. The page keeps its feature switches while the server is still starting, instead of switching everything off for some seconds (#4797).
+
+A chat whose file tools touch the Diary folder counts as one that used the Diary, as with the Diary's own tools (#4670). The place decides, not the tool. The mark is set before the tool runs, and if it can't be set, the tool isn't run. Files in other folders set no mark.
+
 Every card that asks for a yes, in Chat, Agents, Code, the browser's task and on Novie's page, can be allowed only after its request was really in view: from its beginning to its end, and on Novie's page its end. A part that is opened, other words, a turned phone or a keyboard over it ask for it anew. A line says where it goes on, or that it begins further up, and leads there. A press counts only on a button that has stood still for half a second, so a card that appears under a thumb is not answered by accident. Decline is always within reach.
 
 Novie's page says what she is doing while she is elsewhere: beside her name that she is busy in T3, in another chat or with something of her own, and below it what is known of it and since when. It shows nothing it doesn't know, and nothing older than a few seconds. "It goes on below" under a long command now also works on a phone held sideways, and earlier messages that don't come no longer look like the beginning of the talk.

@@ -738,7 +738,6 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
     for host in [
         "accounts.google.com",
         "oauth2.googleapis.com",
-        "cloudcode-pa.googleapis.com",
         "daily-cloudcode-pa.googleapis.com",
         "antigravity.google",
     ] {
@@ -755,6 +754,7 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         "www.googleapis.com",
         // agy asks for it when Google's switches say so, and does without it.
         "aicode.googleapis.com",
+        "cloudcode-pa.googleapis.com",
         "x.daily-cloudcode-pa.googleapis.com",
         "evil-anthropic.com",
         "anthropic.com.evil.example",
