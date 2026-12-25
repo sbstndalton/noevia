@@ -139,6 +139,22 @@ test('other words under the same question, just as long: seen goes back to no, a
   });
 });
 
+test('every new word is noticed, wherever it stands: deep inside, in a closed fold, and with the length unchanged', async () => {
+  await page(0, async (d, w) => {
+    const text = d.q('[data-text]');
+    await d.act(async () => { text.innerHTML = '<span>one <b><i data-deep>two</i></b></span><details><summary>More</summary><p data-fold>three</p></details>'; await new Promise((r) => setTimeout(r, 20)); });
+    const other = async (at, words) => {
+      await w.tell(true); assert.equal(w.says(), 'seen'); await w.tell(false);
+      await d.act(async () => { d.q(at).textContent = words; await new Promise((r) => setTimeout(r, 20)); });
+      assert.notEqual(w.says(), 'seen', `${at}: ${words}`);
+    };
+    await other('[data-deep]', 'two and more');
+    await other('[data-deep]', 'two and less');
+    await other('[data-fold]', 'three, folded');
+    await other('[data-fold]', 'seven, folded');
+  });
+});
+
 test('never locked out: what fits is seen after the hold and never flashes "below"; his zoom hides nothing', async () => {
   await page(300, async (d, w) => {
     await w.tell(true);
