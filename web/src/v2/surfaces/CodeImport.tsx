@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { Button } from '../components/ui/button';
@@ -7,8 +7,11 @@ import {
   MAX_NAME, isRefusal, loadFolders, makeFolder, nameFrom, nameOk, previewImport, previewRefresh, refreshFolder, renameFolder, seenMissed, takeOut, useCodeFolders,
   type BringingIn, type Can, type CodeFolder, type GoesTo, type ImportPreview, type LeftOut, type RefreshPreview,
 } from '../data/code-import';
+import { keepFolder } from '../data/code-folder';
+import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
 import { codePaused } from '../lib/code-tab-model';
+import { goPath } from '../shell/routes';
 import '../i18n/common';
 import '../i18n/folders';
 import '../i18n/projects';
@@ -385,13 +388,14 @@ function FolderRow({ folder: f, can, on, held, onPick, onMore }: { folder: CodeF
 }
 
 /** On a project's page: "Work on this in Code". A project that is in Code already is chosen at once; else the sheet says first what would go in. Nothing where the server doesn't offer it.
- *  `onReady`: its folder is there; the caller chooses it for the next task and goes to Code. */
-export function WorkInCode({ project, onReady }: { project: Ref; onReady: (folder: Pick<CodeFolder, 'id' | 'name'>) => void }) {
+ *  Its folder is then the one the next task works in, on Code's page. */
+export function WorkInCode({ project }: { project: Ref }) {
   const t = useT();
+  const user = useContext(SessionContext)?.user.id ?? '';
   const [open, setOpen] = useState(false);
   const { offer } = useCodeFolders();
   const have = offer?.folders.find((f) => f.project?.id === project.id);
-  const ready = (f: Pick<CodeFolder, 'id' | 'name'>) => { setOpen(false); onReady(f); };
+  const ready = (f: Pick<CodeFolder, 'id'>) => { setOpen(false); keepFolder(user, f.id); goPath('code', 'new'); };
   const seen = useRef(open);
   seen.current = open;
   // Closed while it was being brought in: it is there the next time he presses, and nobody is taken to another page.
