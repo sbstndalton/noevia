@@ -107,6 +107,7 @@ impl State {
             .doc
             .last
             .checked_add(1)
+            .filter(|n| *n <= crate::home::ACCOUNTS)
             .ok_or_else(|| std::io::Error::other("no uid left"))?;
         let uid = self
             .base

@@ -1,30 +1,98 @@
-//! The per-account homes: `<homes>/<uid>/` and `<homes>/<uid>/{claude,agy,freebuff}`, each mode
-//! 0700 and owned by that account's uid, so the kernel refuses one account's CLI any access to
-//! another's files.
+//! The homes: `<homes>/<account>/{claude,agy,freebuff,codex}`. Each program of each account has a user id of its own
+//! ([`Owner`]) and its home is that id's alone (0700), so the kernel refuses it the files, the memory and the
+//! environment of every other program: another account's, and the same account's.
+//!
+//! `<homes>/<account>` is the runner's. Its group, the account's id, may pass through it and not list it (0710), so
+//! another account cannot even enter, and no program can put anything beside or in place of a home.
+//!
+//! Until step 3b all of an account's programs shared the account's id, which owned everything here. [`own_all`] gives
+//! such homes to the programs' ids and [`share_all`] gives them back, for the runner from before.
 //!
 //! This is the only file the credential guard (`tools/ci/no-cli-credential-access.sh`) allows near
 //! the CLIs' own files, and it only creates, chowns and removes directories: nothing here opens,
 //! reads, copies or lists a file's contents. Whole homes are removed with `remove_dir_all`, which
 //! does not follow symbolic links (a link an account's CLI planted is removed, never its target).
 //!
-//! An account's uid owns everything below `<homes>/<uid>`: it can rename a directory there and put a
-//! link in its place at any moment. So nothing below the account's home is reached by walking a
-//! path. Each step opens a directory without following a link and works relative to that handle
-//! (T2 #4063 M2).
+//! A program owns everything in its home: it can rename a directory there and put a link in its place
+//! at any moment. So nothing in a home is reached by walking a path. Each step opens a directory
+//! without following a link and works relative to that handle (T2 #4063 M2).
 //!
-//! The runner itself only makes, gives away and removes `<homes>/<uid>`. Everything below it is done
-//! with that account's own file rights ([`as_account`]), so the runner needs no right over other
-//! users' files (CAP_DAC_OVERRIDE), and a step that goes wrong can reach nothing the account could not.
+//! The runner itself only makes, gives away and removes the homes. Everything in one is done with that
+//! program's own file rights ([`as_account`]), so the runner needs no right over other users' files
+//! (CAP_DAC_OVERRIDE), and a step that goes wrong can reach nothing the program could not.
 
 use std::cell::Cell;
-use std::ffi::CStr;
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use rustix::fs::{AtFlags, FileType, Gid, Mode, OFlags, Uid, CWD};
+use cli_runner_proto::Cli;
+use rustix::fs::{AtFlags, FileType, Gid, Mode, OFlags, Stat, Uid, CWD};
 use rustix::io::Errno;
+
+/// The most accounts there can ever be (an id is never given out twice).
+pub const ACCOUNTS: u32 = 5_000;
+/// How far apart the ids of an account's programs are.
+const STRIDE: u32 = 10_000;
+/// The ids from `CLI_RUNNER_UID_BASE` on that are the runner's to give out.
+pub const IDS: u32 = 5 * STRIDE;
+
+/// Whom a home belongs to. Account `n` has the id `base + n`; its programs have `n` in a range of their own each. No
+/// process runs as the account's id any more: it is the programs' group, which lets them through `<homes>/<account>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub uid: u32,
+    pub account: u32,
+    base: u32,
+}
+
+impl Owner {
+    /// `cli` of `account`. The ranges are fixed: homes on disk carry them.
+    pub fn program(base: u32, account: u32, cli: Cli) -> Owner {
+        let range = match cli {
+            Cli::Claude => 1,
+            Cli::Agy => 2,
+            Cli::Freebuff => 3,
+            Cli::Codex => 4,
+        };
+        Owner {
+            uid: account + range * STRIDE,
+            account,
+            base,
+        }
+    }
+
+    /// The account itself, as before step 3b.
+    fn shared(base: u32, account: u32) -> Owner {
+        Owner {
+            uid: account,
+            account,
+            base,
+        }
+    }
+
+    /// Owns directories while a home changes hands, and never a file. Nothing runs as it, and a runner from before
+    /// refuses a home that belongs to it.
+    fn between(self) -> u32 {
+        self.base + STRIDE - 1
+    }
+
+    /// Whether `uid` may own something in this account's homes: the account, its programs, the id in between, and the
+    /// runner (a directory it made and did not get to give away).
+    fn is_accounts(self, uid: u32) -> bool {
+        uid == self.account
+            || uid == self.between()
+            || uid == rustix::process::getuid().as_raw()
+            || Cli::ALL
+                .iter()
+                .any(|c| Owner::program(self.base, self.account, *c).uid == uid)
+    }
+}
 
 /// `<homes>/<uid>`.
 pub fn account_dir(homes: &Path, uid: u32) -> PathBuf {
@@ -63,24 +131,41 @@ pub fn give_up_file_override() -> io::Result<()> {
     Ok(set_capabilities(None, sets)?)
 }
 
-/// Runs `work` with the file rights of the account `owner` and nothing more (`None`, the unprivileged test mode: as
+/// Runs `work` with the file rights of the program `owner` and nothing more (`None`, the unprivileged test mode: as
 /// this process). It runs on a thread of its own, which ends with it: only that thread's effective ids change, so no
 /// other work ever runs with them, and nothing has to be changed back. The thread's real and saved ids stay the
 /// runner's, so the account's processes cannot signal it.
 pub fn as_account<T: Send>(
-    owner: Option<u32>,
+    owner: Option<Owner>,
     work: impl FnOnce() -> io::Result<T> + Send,
 ) -> io::Result<T> {
-    let Some(uid) = owner else {
-        return work();
-    };
+    match owner {
+        Some(owner) => with_ids(owner.uid, owner.account, false, work),
+        None => work(),
+    }
+}
+
+/// [`as_account`] for any ids. `give`: with the right to give files away (CAP_CHOWN), which the runner has.
+fn with_ids<T: Send>(
+    uid: u32,
+    gid: u32,
+    give: bool,
+    work: impl FnOnce() -> io::Result<T> + Send,
+) -> io::Result<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("account-files".to_owned())
             .spawn_scoped(scope, move || {
                 rustix::thread::set_thread_groups(&[])?;
-                rustix::thread::set_thread_res_gid(None::<Gid>, Gid::from_raw(uid), None::<Gid>)?;
+                rustix::thread::set_thread_res_gid(None::<Gid>, Gid::from_raw(gid), None::<Gid>)?;
                 rustix::thread::set_thread_res_uid(None::<Uid>, Uid::from_raw(uid), None::<Uid>)?;
+                if give {
+                    // The change of id took every right out of use; this one comes back, for this thread.
+                    use rustix::thread::{capabilities, set_capabilities, CapabilitySet};
+                    let mut sets = capabilities(None)?;
+                    sets.effective |= CapabilitySet::CHOWN;
+                    set_capabilities(None, sets)?;
+                }
                 work()
             })?
             .join()
@@ -98,21 +183,21 @@ fn hold_dir(parent: BorrowedFd<'_>, name: impl rustix::path::Arg) -> io::Result<
     Ok(rustix::fs::openat(parent, name, HANDLE_ONLY, Mode::empty())?) // guard:handle-only
 }
 
-/// Work in a home met this directory, which is not the account's.
+/// Work in a home met this directory, which is not the program's.
 #[derive(Debug)]
 struct NotOwn(OwnedFd);
 
 impl std::fmt::Display for NotOwn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a directory in a home is not the account's")
+        f.write_str("a directory in a home is not the program's")
     }
 }
 
 impl std::error::Error for NotOwn {}
 
-/// [`as_account`] for work below `<homes>/<uid>`. A directory there that is still the runner's (one that stopped between
-/// making a directory and giving it away left it) is given to the account, and the work starts again.
-fn in_home<T: Send>(owner: Option<u32>, work: impl Fn() -> io::Result<T> + Sync) -> io::Result<T> {
+/// [`as_account`] for work in a home. A directory there that is still the runner's (one that stopped between
+/// making a directory and giving it away left it) is given to the program, and the work starts again.
+fn in_home<T: Send>(owner: Option<Owner>, work: impl Fn() -> io::Result<T> + Sync) -> io::Result<T> {
     loop {
         let error = match as_account(owner, &work) {
             Err(e) => e,
@@ -127,9 +212,12 @@ fn in_home<T: Send>(owner: Option<u32>, work: impl Fn() -> io::Result<T> + Sync)
                 "a directory in a home is somebody else's",
             ));
         };
-        let (uid, gid) = (Uid::from_raw(owner), Gid::from_raw(owner));
+        let (uid, gid) = (Uid::from_raw(owner.uid), Gid::from_raw(owner.account));
         rustix::fs::chownat(&dir, "", Some(uid), Some(gid), AtFlags::EMPTY_PATH)?;
-        eprintln!("cli-runner: a directory left in the home of uid {owner} was given to it");
+        eprintln!(
+            "cli-runner: a directory left in a home of uid {} was given to it",
+            owner.uid
+        );
     }
 }
 
@@ -184,35 +272,392 @@ fn ensure_at(
     Ok(dir)
 }
 
-/// Make `<homes>/<uid>` a real directory, 0700 and the account's own (`owner`; `None`: the runner's, in the test mode).
-/// `homes` is the runner's, so no account can change what the entry is between these steps. The mode is set while the
-/// runner owns the directory, then it is given to the account: this needs CAP_CHOWN, never CAP_FOWNER.
-fn ensure_account(homes: BorrowedFd<'_>, uid: u32, owner: Option<u32>) -> io::Result<()> {
-    let name = uid.to_string();
+/// Make `<homes>/<account>` a real directory of the runner's own that the account's group may pass through, and return a
+/// handle on it (`shared`: the account's own, 0700, as before step 3b; `owned` false: the unprivileged test mode).
+/// `homes` is the runner's, so nobody can change what the entry is between these steps. The mode is set while the
+/// runner owns the directory: this needs CAP_CHOWN, never CAP_FOWNER.
+fn ensure_account(
+    homes: BorrowedFd<'_>,
+    account: u32,
+    owned: bool,
+    shared: bool,
+) -> io::Result<OwnedFd> {
+    let name = account.to_string();
     let name = name.as_str();
-    let Some(owner) = owner else {
-        return ensure_at(homes, name, 0o700).map(drop);
-    };
+    if !owned {
+        return ensure_at(homes, name, 0o700);
+    }
     match rustix::fs::mkdirat(homes, name, Mode::RWXU) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(e) => return Err(e.into()),
     }
-    let meta = rustix::fs::statat(homes, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    let nofollow = AtFlags::SYMLINK_NOFOLLOW;
+    let meta = rustix::fs::statat(homes, name, nofollow)?;
     if FileType::from_raw_mode(meta.st_mode) != FileType::Directory {
         return Err(not_a_directory());
     }
-    if meta.st_uid == owner && meta.st_gid == owner && meta.st_mode & 0o7777 == 0o700 {
+    let me = rustix::process::geteuid();
+    let (owner, mode) = if shared {
+        (Uid::from_raw(account), 0o700)
+    } else {
+        (me, 0o710)
+    };
+    if meta.st_uid != owner.as_raw() || meta.st_gid != account || meta.st_mode & 0o7777 != mode {
+        rustix::fs::chownat(homes, name, Some(me), Some(Gid::from_raw(account)), nofollow)?;
+        rustix::fs::chmodat(homes, name, Mode::from_raw_mode(mode), AtFlags::empty())?;
+        rustix::fs::chownat(homes, name, Some(owner), None, nofollow)?;
+    }
+    hold_dir(homes, name)
+}
+
+/// What a change of hands did, or would meet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Files and directories in the home, itself included.
+    pub entries: u64,
+    /// Those left with the owner they have: somebody else's, and files with a second name outside this home.
+    pub left: u64,
+}
+
+/// Asked before every single change (tests stop a change of hands there).
+type Step<'a> = &'a mut (dyn FnMut() -> io::Result<()> + Send);
+
+/// One home changes hands at a time.
+static CHANGING: Mutex<()> = Mutex::new(());
+
+/// Gives the directory `name` of `<homes>/<account>` and all in it to `to`, or finds that it is theirs already or not there.
+///
+/// No file is opened and no link followed: the work goes from directory to directory, as an id that owns nothing but
+/// the directories it is working on and may give files away.
+/// - First every directory, from the top, becomes that id's ([`Owner::between`]): from here on no program gets in, and
+///   whoever finds the home like this starts over, so it can stop anywhere and go on in either direction.
+/// - Then every file is given to `to`, and every directory after all that is in it, the top one last. So a home whose
+///   top directory is somebody's is all theirs.
+///
+/// While they shared an id, a program could give another program's file a second name in its own home. Which of the two
+/// is the real one cannot be told, so such a file goes to neither: it stays the account's, which no program is.
+fn change_hands(
+    account: BorrowedFd<'_>,
+    name: &CStr,
+    to: Owner,
+    step: Step<'_>,
+) -> io::Result<Counts> {
+    let _one = CHANGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let meta = match rustix::fs::statat(account, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => return Ok(Counts::default()),
+        meta => meta?,
+    };
+    if FileType::from_raw_mode(meta.st_mode) != FileType::Directory {
+        return Err(not_a_directory());
+    }
+    if meta.st_uid == to.uid && meta.st_gid == to.account {
+        return Ok(Counts::default());
+    }
+    if !to.is_accounts(meta.st_uid) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "a directory in a home is somebody else's",
+        ));
+    }
+    with_ids(to.between(), to.account, true, || {
+        let gid = Gid::from_raw(to.account);
+        let mut give = |dir: BorrowedFd<'_>, name: &CStr, uid: u32| {
+            step()?;
+            let uid = Uid::from_raw(uid);
+            rustix::fs::chownat(dir, name, Some(uid), Some(gid), AtFlags::SYMLINK_NOFOLLOW)?;
+            Ok::<(), io::Error>(())
+        };
+        let mut counts = Counts::default();
+        // The names each file has outside this home, once all in it are counted.
+        let mut outside = BTreeMap::new();
+        walk(account, name, &mut |met| {
+            match met {
+                Met::Before(dir, name, meta) => {
+                    if !to.is_accounts(meta.st_uid) {
+                        return Ok(false);
+                    }
+                    if meta.st_uid != to.between() {
+                        give(dir, name, to.between())?;
+                    }
+                    // Its owner may have closed it to itself, or the top one opened it to others.
+                    let mode = Mode::from_raw_mode(meta.st_mode);
+                    let top = dir.as_raw_fd() == account.as_raw_fd();
+                    let want = if top {
+                        Mode::RWXU
+                    } else {
+                        mode | Mode::RUSR | Mode::XUSR
+                    };
+                    if want != mode {
+                        rustix::fs::chmodat(dir, name, want, AtFlags::empty())?;
+                    }
+                }
+                Met::File(_, _, meta) => {
+                    let names = outside
+                        .entry((meta.st_dev, meta.st_ino))
+                        .or_insert(meta.st_nlink);
+                    *names = names.saturating_sub(1);
+                }
+                Met::After(..) => {}
+            }
+            Ok(true)
+        })?;
+        walk(account, name, &mut |met| {
+            match met {
+                Met::Before(_, _, meta) => {
+                    counts.entries += 1;
+                    if meta.st_uid != to.between() {
+                        counts.left += 1;
+                        return Ok(false);
+                    }
+                }
+                Met::File(dir, name, meta) => {
+                    counts.entries += 1;
+                    let elsewhere = outside.get(&(meta.st_dev, meta.st_ino)) != Some(&0);
+                    if !to.is_accounts(meta.st_uid) || (elsewhere && to.uid != to.account) {
+                        counts.left += 1;
+                    } else if meta.st_uid != to.uid || meta.st_gid != to.account {
+                        give(dir, name, to.uid)?;
+                    }
+                }
+                Met::After(dir, name) => give(dir, name, to.uid)?,
+            }
+            Ok(true)
+        })?;
+        Ok(counts)
+    })
+}
+
+/// What a [`walk`] met, as a name in an open directory: a directory before and after all that is in it, or anything
+/// else.
+enum Met<'a> {
+    Before(BorrowedFd<'a>, &'a CStr, Stat),
+    File(BorrowedFd<'a>, &'a CStr, Stat),
+    After(BorrowedFd<'a>, &'a CStr),
+}
+
+/// Goes through the directory `name` of `parent` and all below it, however deep, with two directories open at a time.
+/// `Before` answers whether to go in. Nothing else may change the tree meanwhile.
+fn walk(
+    parent: BorrowedFd<'_>,
+    name: &CStr,
+    met: &mut dyn FnMut(Met<'_>) -> io::Result<bool>,
+) -> io::Result<()> {
+    let look = |dir: BorrowedFd<'_>, name: &CStr| {
+        rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)
+    };
+    if !met(Met::Before(parent, name, look(parent, name)?))? {
         return Ok(());
     }
-    let nofollow = AtFlags::SYMLINK_NOFOLLOW;
-    let me = rustix::process::geteuid();
-    if meta.st_uid != me.as_raw() {
-        rustix::fs::chownat(homes, name, Some(me), None, nofollow)?;
+    let mut dir = open_dir(parent, name)?;
+    // The way down to `dir`: each directory's name, and the names in it that are left to do.
+    let mut way = vec![(name.to_owned(), names(dir.as_fd())?)];
+    while let Some((_, left)) = way.last_mut() {
+        if let Some(name) = left.pop() {
+            let meta = look(dir.as_fd(), &name)?;
+            if FileType::from_raw_mode(meta.st_mode) != FileType::Directory {
+                met(Met::File(dir.as_fd(), &name, meta))?;
+            } else if met(Met::Before(dir.as_fd(), &name, meta))? {
+                dir = open_dir(dir.as_fd(), name.as_c_str())?;
+                way.push((name, names(dir.as_fd())?));
+            }
+        } else if let Some((name, _)) = way.pop() {
+            if way.is_empty() {
+                met(Met::After(parent, &name))?;
+            } else {
+                dir = open_dir(dir.as_fd(), c"..")?;
+                met(Met::After(dir.as_fd(), &name))?;
+            }
+        }
     }
-    rustix::fs::chmodat(homes, name, Mode::RWXU, AtFlags::empty())?;
-    let (uid, gid) = (Uid::from_raw(owner), Gid::from_raw(owner));
-    rustix::fs::chownat(homes, name, Some(uid), Some(gid), nofollow)?;
     Ok(())
+}
+
+/// The names in the open directory `dir`.
+fn names(dir: BorrowedFd<'_>) -> io::Result<Vec<CString>> {
+    let mut names = Vec::new();
+    let entries = rustix::fs::Dir::read_from(dir)?; // guard:names-only
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name != c"." && name != c".." {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn c_name(cli: Cli) -> &'static CStr {
+    match cli {
+        Cli::Claude => c"claude",
+        Cli::Agy => c"agy",
+        Cli::Freebuff => c"freebuff",
+        Cli::Codex => c"codex",
+    }
+}
+
+/// The accounts that have a directory in `homes`.
+fn accounts(homes: BorrowedFd<'_>, base: u32) -> io::Result<Vec<u32>> {
+    let mut found: Vec<u32> = names(homes)?
+        .iter()
+        .filter_map(|n| n.to_str().ok()?.parse().ok())
+        .filter(|n| (base..=base.saturating_add(ACCOUNTS)).contains(n))
+        .collect();
+    found.sort_unstable();
+    Ok(found)
+}
+
+/// Calls `each` for every home of every account there is, and says on stderr what came of it. Returns whether all of
+/// them went well: one that did not stays closed to its program, and the others go on.
+fn each_home(
+    homes: &Path,
+    base: u32,
+    mut account: impl FnMut(BorrowedFd<'_>, u32) -> io::Result<OwnedFd>,
+    mut each: impl FnMut(BorrowedFd<'_>, u32, Cli) -> io::Result<Option<String>>,
+    mut done: impl FnMut(BorrowedFd<'_>, u32) -> io::Result<()>,
+) -> io::Result<bool> {
+    let root = open_dir(CWD, homes)?;
+    let mut well = true;
+    for id in accounts(root.as_fd(), base)? {
+        let mut all = true;
+        let result = account(root.as_fd(), id).and_then(|dir| {
+            for cli in Cli::ALL {
+                match each(dir.as_fd(), id, cli) {
+                    Ok(None) => {}
+                    Ok(Some(text)) => eprintln!("cli-runner: account {id} {}: {text}", cli.as_str()),
+                    Err(e) => {
+                        all = false;
+                        eprintln!("cli-runner: account {id} {}: FAILED: {e}", cli.as_str());
+                    }
+                }
+            }
+            if all {
+                done(root.as_fd(), id)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            all = false;
+            eprintln!("cli-runner: account {id}: FAILED: {e}");
+        }
+        well &= all;
+    }
+    Ok(well)
+}
+
+fn said(counts: Counts, now: &str) -> Option<String> {
+    (counts.entries > 0).then(|| format!("{now} ({} entries, {} left)", counts.entries, counts.left))
+}
+
+/// Gives every home that still has its account's id to its program's own. Done twice, the second time finds nothing to
+/// do; stopped halfway, the next time goes on.
+pub fn own_all(homes: &Path, base: u32) -> io::Result<bool> {
+    each_home(
+        homes,
+        base,
+        |root, id| ensure_account(root, id, true, false),
+        |dir, id, cli| {
+            let to = Owner::program(base, id, cli);
+            let counts = change_hands(dir, c_name(cli), to, &mut || Ok(()))?;
+            Ok(said(counts, "now has its own id"))
+        },
+        |_, _| Ok(()),
+    )
+}
+
+/// The way back: every home is its account's again, as the runner from before step 3b expects.
+pub fn share_all(homes: &Path, base: u32) -> io::Result<bool> {
+    each_home(
+        homes,
+        base,
+        |root, id| ensure_account(root, id, true, false),
+        |dir, id, cli| {
+            let to = Owner::shared(base, id);
+            let counts = change_hands(dir, c_name(cli), to, &mut || Ok(()))?;
+            Ok(said(counts, "has its account's id again"))
+        },
+        |root, id| ensure_account(root, id, true, true).map(drop),
+    )
+}
+
+/// Says whose every home is, and changes nothing.
+pub fn show_all(homes: &Path, base: u32) -> io::Result<bool> {
+    each_home(
+        homes,
+        base,
+        |root, id| hold_dir(root, id.to_string().as_str()),
+        |_, id, cli| {
+            let path = cli_dir(homes, id, cli.as_str());
+            show(base, id, cli, &path)
+        },
+        |_, _| Ok(()),
+    )
+}
+
+fn show(base: u32, id: u32, cli: Cli, path: &Path) -> io::Result<Option<String>> {
+    let own = Owner::program(base, id, cli);
+    // `<homes>/<account>` lets in its owner (before) or its group (now): the account's own ids do for both.
+    let meta = match with_ids(id, id, false, || std::fs::symlink_metadata(path)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        meta => meta?,
+    };
+    let state = match meta.uid() {
+        _ if !meta.is_dir() => return Err(not_a_directory()),
+        uid if uid == own.uid => "has its own id",
+        uid if uid == id => "shares its account's id",
+        uid if own.is_accounts(uid) => return Ok(Some("stopped halfway".to_owned())),
+        _ => return Err(io::Error::other("is somebody else's")),
+    };
+    // Counted as its owner, who may have closed a directory to itself: then there is no count.
+    let counts = with_ids(meta.uid(), id, false, || {
+        let mut counts = Counts::default();
+        let mut outside = BTreeMap::new();
+        let Some(name) = path.file_name() else {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        };
+        let name = CString::new(name.as_encoded_bytes())?;
+        let parent = hold_dir(CWD, path.parent().unwrap_or(path))?;
+        walk(parent.as_fd(), &name, &mut |met| {
+            let (Met::Before(_, _, stat) | Met::File(_, _, stat)) = &met else {
+                return Ok(true);
+            };
+            counts.entries += 1;
+            if stat.st_uid != meta.uid() {
+                counts.left += 1;
+                return Ok(false);
+            }
+            if let Met::File(..) = met {
+                let names = outside
+                    .entry((stat.st_dev, stat.st_ino))
+                    .or_insert(stat.st_nlink);
+                *names = names.saturating_sub(1);
+            }
+            Ok(true)
+        })?;
+        let shared = outside.values().filter(|n| **n != 0).count();
+        counts.left += u64::try_from(shared).unwrap_or(u64::MAX);
+        Ok(counts)
+    });
+    Ok(Some(match counts {
+        Ok(c) => format!(
+            "{state} ({} entries, {} of them not only its own)",
+            c.entries, c.left
+        ),
+        Err(e) => format!("{state} (not counted: {})", e.kind()),
+    }))
+}
+
+/// Held by whoever works on the homes: a second runner, or a change of hands beside a running one, is refused.
+pub fn claim(homes: &Path) -> io::Result<OwnedFd> {
+    let root = open_dir(CWD, homes)?;
+    rustix::fs::flock(&root, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(|e| {
+        match e {
+            Errno::WOULDBLOCK => io::Error::other("a runner is using the homes: stop it first"),
+            e => e.into(),
+        }
+    })?;
+    Ok(root)
 }
 
 /// The homes root (`0711`: anyone may pass through to their own home, nobody may list it) and the
@@ -252,24 +697,30 @@ pub fn git_ancestor(path: &Path) -> io::Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// The account's home and one cli's directory in it (plus that directory's `.tmp`), all 0700 and
-/// owned by `uid` when the runner can chown (`owner` is `None` only in the unprivileged test mode).
+/// One cli's home of an account (plus its `.tmp`), 0700 and that program's own when the runner can chown (`owner` is
+/// `None` only in the unprivileged test mode). One that still is the account's is given to the program first.
 pub fn ensure_cli_home(
     homes: &Path,
     uid: u32,
     cli: &str,
-    owner: Option<u32>,
+    owner: Option<Owner>,
 ) -> io::Result<PathBuf> {
     open_cli_home(homes, uid, cli, owner)?;
     Ok(cli_dir(homes, uid, cli))
 }
 
 /// [`ensure_cli_home`], returning a handle on the cli directory's `.tmp`.
-fn open_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<u32>) -> io::Result<OwnedFd> {
+fn open_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<Owner>) -> io::Result<OwnedFd> {
     let root = open_dir(CWD, homes)?;
-    ensure_account(root.as_fd(), uid, owner)?;
+    let account = ensure_account(root.as_fd(), uid, owner.is_some(), false)?;
+    if let Some(owner) = owner {
+        match rustix::fs::mkdirat(&account, cli, Mode::RWXU) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+        change_hands(account.as_fd(), &CString::new(cli)?, owner, &mut || Ok(()))?;
+    }
     in_home(owner, || {
-        let account = open_dir(root.as_fd(), uid.to_string().as_str())?;
         let dir = ensure_at(account.as_fd(), cli, 0o700)?;
         ensure_at(dir.as_fd(), ".tmp", 0o700)
     })
@@ -277,7 +728,7 @@ fn open_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<u32>) -> io::R
 
 /// Whether the account has a `cli` home. One that cannot be looked at counts as there, so that a sign-out still tries to
 /// end the sign-in in it.
-pub fn has_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<u32>) -> bool {
+pub fn has_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<Owner>) -> bool {
     let dir = cli_dir(homes, uid, cli);
     as_account(owner, || match std::fs::symlink_metadata(&dir) {
         Ok(meta) => Ok(meta.is_dir()),
@@ -301,7 +752,7 @@ const CODEX_KEPT: [&str; 2] = ["auth.json", "installation_id"];
 /// its config (MCP servers it would start), `.env` and more from there and has no switch to ignore them, so only the
 /// sign-in carries over into a turn, or out of it. A link is removed, never followed. `dir` is `<homes>/<uid>/codex`:
 /// its parents are the runner's homes root and a name in it, neither of which an account can replace.
-pub fn sweep_codex_home(dir: &Path, owner: Option<u32>) -> io::Result<()> {
+pub fn sweep_codex_home(dir: &Path, owner: Option<Owner>) -> io::Result<()> {
     in_home(owner, || {
         let home = open_own_dir(CWD, dir)?;
         empty(home.as_fd(), &CODEX_KEPT, MAX_DEPTH, None)
@@ -317,7 +768,7 @@ const AGY_CACHE_KEPT: [&str; 2] = ["acp-auth-state.json", "onboarding.json"];
 
 /// Empties an agy home of everything but the sign-in, by name: nothing in it is opened. A link is removed, never
 /// followed; a link where a kept directory belongs fails the sweep. `dir` is `<homes>/<uid>/agy`.
-pub fn sweep_agy_home(dir: &Path, owner: Option<u32>) -> io::Result<()> {
+pub fn sweep_agy_home(dir: &Path, owner: Option<Owner>) -> io::Result<()> {
     in_home(owner, || {
         let home = open_own_dir(CWD, dir)?;
         empty(home.as_fd(), &[AGY_STORE], MAX_DEPTH, None)?;
@@ -446,7 +897,7 @@ pub struct TurnDirs {
 }
 
 /// The account's Codex home, swept, with an empty scratch and working directory.
-pub fn fresh_codex_home(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<TurnDirs> {
+pub fn fresh_codex_home(homes: &Path, uid: u32, owner: Option<Owner>) -> io::Result<TurnDirs> {
     let home = ensure_cli_home(homes, uid, "codex", owner)?;
     sweep_codex_home(&home, owner)?;
     turn_dirs(homes, uid, "codex", owner, home)
@@ -457,7 +908,7 @@ fn turn_dirs(
     homes: &Path,
     uid: u32,
     cli: &str,
-    owner: Option<u32>,
+    owner: Option<Owner>,
     home: PathBuf,
 ) -> io::Result<TurnDirs> {
     let tmp = open_cli_home(homes, uid, cli, owner)?;
@@ -471,32 +922,62 @@ fn turn_dirs(
 }
 
 /// The account's agy home, swept, with an empty scratch and working directory.
-pub fn fresh_agy_home(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<TurnDirs> {
+pub fn fresh_agy_home(homes: &Path, uid: u32, owner: Option<Owner>) -> io::Result<TurnDirs> {
     let home = ensure_cli_home(homes, uid, "agy", owner)?;
     sweep_agy_home(&home, owner)?;
     turn_dirs(homes, uid, "agy", owner, home)
 }
 
 /// Delete one cli's directory of an account, without reading it. Missing is done.
-pub fn remove_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<u32>) -> io::Result<()> {
+pub fn remove_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<Owner>) -> io::Result<()> {
     if entry(&account_dir(homes, uid))?.is_none() {
         return Ok(());
     }
-    ensure_account(open_dir(CWD, homes)?.as_fd(), uid, owner)?;
-    let dir = cli_dir(homes, uid, cli);
-    in_home(owner, || remove(&dir))
+    let root = open_dir(CWD, homes)?;
+    let account = ensure_account(root.as_fd(), uid, owner.is_some(), false)?;
+    remove(account.as_fd(), &cli_dir(homes, uid, cli), owner)
 }
 
-/// Delete an account's whole home (account deletion), without reading it. Missing is done.
-pub fn remove_account(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<()> {
+/// Delete an account's whole home (account deletion), without reading it. Missing is done. `base`: the first id, or
+/// `None` in the unprivileged test mode.
+pub fn remove_account(homes: &Path, uid: u32, base: Option<u32>) -> io::Result<()> {
     let dir = account_dir(homes, uid);
-    if entry(&dir)?.is_some_and(|kind| kind.is_dir()) {
-        ensure_account(open_dir(CWD, homes)?.as_fd(), uid, owner)?;
-        // What is in it goes with the account's rights; the empty directory itself is in the runner's own.
-        in_home(owner, || clear(open_dir(CWD, &dir)?.as_fd()))?;
-        return std::fs::remove_dir(&dir);
+    match entry(&dir)? {
+        None => return Ok(()),
+        Some(kind) if kind.is_dir() => {}
+        // A link or file where a directory should be: remove the entry itself, never its target.
+        Some(_) => return std::fs::remove_file(&dir),
     }
-    remove(&dir)
+    let root = open_dir(CWD, homes)?;
+    let account = ensure_account(root.as_fd(), uid, base.is_some(), false)?;
+    let program = |cli| base.map(|base| Owner::program(base, uid, cli));
+    for cli in Cli::ALL {
+        remove(account.as_fd(), &dir.join(cli.as_str()), program(cli))?;
+    }
+    // What else the account's programs left here while the directory was theirs.
+    let shared = base.map(|base| Owner::shared(base, uid));
+    for name in names(open_dir(root.as_fd(), uid.to_string().as_str())?.as_fd())? {
+        remove(account.as_fd(), &dir.join(std::ffi::OsStr::from_bytes(name.to_bytes())), shared)?;
+    }
+    std::fs::remove_dir(&dir)
+}
+
+/// Removes `path`, an entry of the open `<homes>/<account>`. What is in it goes with its owner's rights, the entry
+/// itself with the runner's.
+fn remove(account: BorrowedFd<'_>, path: &Path, owner: Option<Owner>) -> io::Result<()> {
+    match entry(path)? {
+        None => Ok(()),
+        Some(kind) if kind.is_dir() => {
+            if let (Some(owner), Some(name)) = (owner, path.file_name()) {
+                let name = CString::new(name.as_encoded_bytes())?;
+                change_hands(account, &name, owner, &mut || Ok(()))?;
+            }
+            in_home(owner, || clear(open_own_dir(CWD, path)?.as_fd()))?;
+            std::fs::remove_dir(path)
+        }
+        // A link or file where a directory should be: remove the entry itself, never its target.
+        Some(_) => std::fs::remove_file(path),
+    }
 }
 
 /// What is at `path` itself (never what a link there leads to), if anything is.
@@ -505,18 +986,6 @@ fn entry(path: &Path) -> io::Result<Option<std::fs::FileType>> {
         Ok(meta) => Ok(Some(meta.file_type())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
-    }
-}
-
-fn remove(path: &Path) -> io::Result<()> {
-    match entry(path)? {
-        None => Ok(()),
-        Some(kind) if kind.is_dir() => {
-            clear(open_own_dir(CWD, path)?.as_fd())?;
-            std::fs::remove_dir(path)
-        }
-        // A link or file where a directory should be: remove the entry itself, never its target.
-        Some(_) => std::fs::remove_file(path),
     }
 }
 

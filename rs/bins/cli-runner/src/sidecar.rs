@@ -1,8 +1,8 @@
 //! Slice 3a: owner-started Claude turns through the sidecar (deploy/cli-runner/sidecar, the Claude Agent SDK glue).
 //!
-//! - One sidecar process per account, started on that account's first turn under the account's own uid (the same
+//! - One sidecar process per account, started on that account's first turn under the uid of the account's claude (the same
 //!   `__exec` wrapper as every CLI: no new privileges, its own session and process group). It listens on a unix socket
-//!   in the account's claude home (0600, owned by the account); only this runner (root, as web's relay) talks to it.
+//!   in the account's claude home (0600, owned by that uid); only this runner (root, as web's relay) talks to it.
 //!   Web never sees the homes. That path is the account's to write (T2 #3966 H1): the runner never follows it blindly.
 //!   It is looked at with lstat (a symlink or anything but a socket is not the sidecar's), and after connecting the
 //!   peer must be the tracked sidecar process (SO_PEERCRED: its pid, and its uid when CLIs run under their own uids).
@@ -17,7 +17,7 @@
 //!   framing and closes), and relays only the event kinds the glue emits ([`relay_line`]).
 
 use crate::config::Config;
-use crate::home::as_account;
+use crate::home::{as_account, Owner};
 use cli_runner_proto::Cli;
 use std::collections::HashMap;
 use std::os::unix::fs::FileTypeExt;
@@ -51,21 +51,17 @@ pub struct Endpoint {
     pub uid: u32,
     /// The sidecar's pid (the `__exec` wrapper execs node, so it is the spawned child's).
     pub pid: u32,
-    /// Whether the peer's uid must be the account's (CLIs run under their own uids).
-    pub check_uid: bool,
+    /// The account's claude, whose uid the peer must have and whose file rights reach the socket ([`as_account`]).
+    /// `None`: CLIs don't run under their own uids.
+    pub owner: Option<Owner>,
 }
 
 impl Endpoint {
-    /// Whose file rights reach the socket ([`as_account`]).
-    fn owner(&self) -> Option<u32> {
-        self.check_uid.then_some(self.uid)
-    }
-
-    /// Connects with the account's own rights. Never waits: an account that does not accept gets an error at once.
+    /// Connects with its claude's own rights. Never waits: an account that does not accept gets an error at once.
     fn connect(&self) -> std::io::Result<UnixStream> {
         use rustix::net::{connect, socket_with, AddressFamily, SocketFlags, SocketType};
         let addr = rustix::net::SocketAddrUnix::new(&self.socket)?;
-        let socket = as_account(self.owner(), || {
+        let socket = as_account(self.owner, || {
             let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
             let socket = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
             connect(&socket, &addr)?;
@@ -76,14 +72,14 @@ impl Endpoint {
 }
 
 /// Whether `path` is itself a socket: lstat, so a symlink the account put there is never followed.
-fn is_socket(path: &Path, owner: Option<u32>) -> bool {
+fn is_socket(path: &Path, owner: Option<Owner>) -> bool {
     as_account(owner, || std::fs::symlink_metadata(path)).is_ok_and(|m| m.file_type().is_socket())
 }
 
 /// Whether the peer of a connection to `ep` is that account's sidecar.
 pub fn peer_is_sidecar(peer_pid: Option<i32>, peer_uid: u32, ep: &Endpoint) -> bool {
     peer_pid.and_then(|p| u32::try_from(p).ok()) == Some(ep.pid)
-        && (!ep.check_uid || peer_uid == ep.uid)
+        && ep.owner.is_none_or(|o| peer_uid == o.uid)
 }
 
 /// The sidecar's environment: a fixed list, nothing inherited.
@@ -156,8 +152,8 @@ fn command(cfg: &Config, uid: u32, home: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if cfg.privileged {
-        cmd.uid(uid).gid(uid);
+    if let Some(owner) = cfg.owner(uid, Cli::Claude) {
+        cmd.uid(owner.uid).gid(owner.account);
     }
     cmd
 }
@@ -165,7 +161,7 @@ fn command(cfg: &Config, uid: u32, home: &Path) -> Command {
 struct Proc {
     child: Child,
     socket: PathBuf,
-    check_uid: bool,
+    owner: Option<Owner>,
     last_used: Instant,
 }
 
@@ -184,7 +180,7 @@ impl Proc {
             socket: self.socket.clone(),
             uid,
             pid: self.child.id(),
-            check_uid: self.check_uid,
+            owner: self.owner,
         }
     }
 }
@@ -199,7 +195,7 @@ impl Sidecars {
     /// symlink or anything else the account put in its place).
     pub async fn ensure(&self, cfg: &Config, uid: u32, home: &Path) -> std::io::Result<Endpoint> {
         let socket = socket_path(home);
-        let owner = cfg.privileged.then_some(uid);
+        let owner = cfg.owner(uid, Cli::Claude);
         let started;
         {
             let mut procs = self
@@ -224,7 +220,7 @@ impl Sidecars {
                 Proc {
                     child,
                     socket: socket.clone(),
-                    check_uid: cfg.privileged,
+                    owner,
                     last_used: Instant::now(),
                 },
             );
@@ -280,8 +276,7 @@ impl Sidecars {
         let p = self.procs.lock().ok().and_then(|mut m| m.remove(&uid));
         if let Some(mut p) = p {
             p.end();
-            let owner = p.check_uid.then_some(uid);
-            let _ = as_account(owner, || std::fs::remove_file(&p.socket));
+            let _ = as_account(p.owner, || std::fs::remove_file(&p.socket));
         }
     }
 
@@ -325,7 +320,7 @@ pub async fn request(
     path: &str,
     body: &[u8],
 ) -> std::io::Result<(u16, BufReader<UnixStream>)> {
-    if !is_socket(&ep.socket, ep.owner()) {
+    if !is_socket(&ep.socket, ep.owner) {
         eprintln!(
             "cli-runner: refusing the sidecar socket of uid {}: it is not a socket (a symlink or something else)",
             ep.uid
@@ -435,25 +430,30 @@ pub fn relay_line(line: &[u8]) -> Option<serde_json::Value> {
 mod tests {
     #[test]
     fn only_the_tracked_sidecar_is_its_peer() {
-        let ep = |check_uid| super::Endpoint {
+        let claude = super::Owner::program(20000, 20001, super::Cli::Claude);
+        let ep = |own: bool| super::Endpoint {
             socket: "/homes/20001/claude/.sidecar.sock".into(),
             uid: 20001,
             pid: 4242,
-            check_uid,
+            owner: own.then_some(claude),
         };
-        assert!(super::peer_is_sidecar(Some(4242), 20001, &ep(true)));
+        assert!(super::peer_is_sidecar(Some(4242), claude.uid, &ep(true)));
         assert!(
-            !super::peer_is_sidecar(Some(4243), 20001, &ep(true)),
+            !super::peer_is_sidecar(Some(4243), claude.uid, &ep(true)),
             "another process"
         );
-        assert!(!super::peer_is_sidecar(None, 20001, &ep(true)), "no pid");
+        assert!(!super::peer_is_sidecar(None, claude.uid, &ep(true)), "no pid");
         assert!(
-            !super::peer_is_sidecar(Some(-1), 20001, &ep(true)),
+            !super::peer_is_sidecar(Some(-1), claude.uid, &ep(true)),
             "a bad pid"
         );
         assert!(
-            !super::peer_is_sidecar(Some(4242), 20002, &ep(true)),
-            "another account's uid"
+            !super::peer_is_sidecar(Some(4242), claude.uid + 1, &ep(true)),
+            "another account's claude"
+        );
+        assert!(
+            !super::peer_is_sidecar(Some(4242), 20001, &ep(true)),
+            "the account's own uid"
         );
         assert!(
             super::peer_is_sidecar(Some(4242), 1000, &ep(false)),

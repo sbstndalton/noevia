@@ -1,5 +1,46 @@
 //! `cli-runner`: see the library (`src/lib.rs`). `cli-runner __exec …` is the wrapper the runner
-//! starts each CLI through (spawn.rs); it is not for people.
+//! starts each CLI through (spawn.rs); it is not for people. `cli-runner homes show|own|shared` is: whose the homes
+//! are, and the change to each program's own id and back (home.rs), with no runner running.
+
+/// Exit 0: every home is as asked. 1: at least one is not, and is named. 2: not done at all.
+fn homes(cfg: &cli_runner::config::Config, args: &[std::ffi::OsString]) -> i32 {
+    use cli_runner::home;
+    let what = args.first().and_then(|a| a.to_str());
+    if args.len() != 1 || !matches!(what, Some("show" | "own" | "shared")) {
+        eprintln!("usage: cli-runner homes show|own|shared");
+        return 2;
+    }
+    if !cfg.privileged {
+        eprintln!("cli-runner: the homes change hands only as root");
+        return 2;
+    }
+    if let Some(marker) = &cfg.homes_marker {
+        if !cfg.homes.join(marker).is_file() {
+            eprintln!("cli-runner: the homes volume is not mounted (its marker is missing)");
+            return 2;
+        }
+    }
+    let done = if what == Some("show") {
+        // Looks only, so it may run beside a runner.
+        home::show_all(&cfg.homes, cfg.uid_base)
+    } else {
+        home::claim(&cfg.homes).and_then(|_claim| match what {
+            Some("own") => home::own_all(&cfg.homes, cfg.uid_base),
+            _ => home::share_all(&cfg.homes, cfg.uid_base),
+        })
+    };
+    match done {
+        Ok(true) => {
+            eprintln!("cli-runner: homes {}: ok", what.unwrap_or_default());
+            0
+        }
+        Ok(false) => 1,
+        Err(e) => {
+            eprintln!("cli-runner: {e}");
+            2
+        }
+    }
+}
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -46,13 +87,16 @@ fn main() {
         eprintln!("cli-runner: no_new_privs failed: {e}");
         std::process::exit(2);
     }
-    // Before any other thread starts, so that none has it: the runner does its work on an account's files with that
-    // account's own rights (home.rs) and needs none over everybody's.
+    // Before any other thread starts, so that none has it: the runner does its work on a program's files with that
+    // program's own rights (home.rs) and needs none over everybody's.
     if cfg.privileged {
         if let Err(e) = cli_runner::home::give_up_file_override() {
             eprintln!("cli-runner: could not give up CAP_DAC_OVERRIDE: {e}");
             std::process::exit(2);
         }
+    }
+    if args.first().is_some_and(|a| a == "homes") {
+        std::process::exit(homes(&cfg, args.get(1..).unwrap_or_default()));
     }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
