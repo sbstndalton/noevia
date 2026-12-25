@@ -60,24 +60,23 @@ const refusals = ({ name, app }) => ({
   503: `${name} cannot be reached from this server right now.`,
 });
 
-/** What the person reads for each of the runner's error events; any other kind reads as `failed`, never as it came. */
+/** What the person reads for the runner's error events; any other kind reads as `failed`, never as it came. */
 const STOPPED = {
   usage_limit: ({ name }) => `${name} has reached your plan's usage limit. Try again later.`,
   not_signed_in: ({ name }) => `${name} is signed out. Sign in again in Settings → Providers.`,
-  cancelled: ({ name }) => `${name} was cancelled.`,
   // The program gives no reason that may be shown: only what is certain.
   failed: ({ name }) => `${name} could not answer. Try again in a moment, or pick another model.`,
 };
 
-/** Every cause of a failed turn the log may name. Only these words are ever written: whatever else arrives reads "other". */
+/** Every cause of a failed turn the log may name. Only these words are ever written: whatever else arrives reads "unknown". */
 const LOGGED = new Set([
-  'failed', 'usage_limit', 'not_signed_in', 'cancelled', // the runner's error events
+  'failed', 'usage_limit', 'not_signed_in', // the runner's error events
   'too_long', 'interrupted', 'no_end', 'connection_lost', 'unreachable', 'not_configured', 'refused', // the way there
   'provider_disabled', 'chat_model_unavailable', 'diary_chat', // the front's codes
 ]);
 /** One line about a failed turn: the row, the cause and the HTTP status. Never the program's text, the prompt, the account or a key. */
 function logFailure(providerId, kind, status) {
-  console.warn(`[cli-turn] failed provider=${rowFor(providerId) ? providerId : 'other'} kind=${LOGGED.has(kind) ? kind : 'other'} status=${Number.isInteger(status) ? status : 0}`);
+  console.warn(`[cli-turn] failed provider=${rowFor(providerId) ? providerId : 'unknown'} kind=${LOGGED.has(kind) ? kind : 'unknown'} status=${Number.isInteger(status) ? status : 0}`);
 }
 
 /** The data payloads of an SSE byte stream, one JSON value each (comments and blank lines skipped). */

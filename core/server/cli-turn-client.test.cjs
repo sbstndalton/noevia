@@ -89,7 +89,7 @@ test('a non-streamed request gets one completion; an error event is an error', a
     frames = [{ t: 'turn', ev: { type: 'error', kind: 'cancelled' } }, { t: 'end' }];
     const e = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream: false }) });
     assert.equal(e.status, 502);
-    assert.match((await e.json()).error.message, /cancelled/);
+    assert.match((await e.json()).error.message, /^Claude could not answer\./, 'a kind without its own sentence');
     // The front ends a turn with a reason when it ran too long or the runner stopped: an error, never a silent end.
     for (const [error, words] of [['too_long', /ran too long/], ['interrupted', /interrupted/]]) {
       frames = [{ t: 'turn', ev: { type: 'text', text: 'Hel' } }, { t: 'end', error }];
@@ -364,7 +364,7 @@ test('nothing of the program, the question, the account or a key reaches the log
       const lines = await logged(async () => { shown = await (await cliTurn.fetchFor(`user-${SECRET}`, { env: store.env, prompt: `ask ${SECRET}`, cookie: `s=${SECRET}`, model: SECRET })(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream: true }) })).text(); });
       if (what !== 'its text and message') assert.ok(!shown.includes(SECRET), `${what}: not on the page either`);
       assert.equal(lines.length, 1, what);
-      assert.match(lines[0], /^\[cli-turn\] failed provider=claude-cli kind=(failed|other) status=\d+$/, what);
+      assert.match(lines[0], /^\[cli-turn\] failed provider=claude-cli kind=(failed|unknown) status=\d+$/, what);
       for (const no of [SECRET, TOKEN, 'user-', 'ask ']) assert.ok(!lines[0].includes(no), what);
     }
   } finally { store.server.close(); }
@@ -383,4 +383,16 @@ test('a turn the person stopped is no failure', async () => {
     });
     assert.deepEqual(lines, []);
   } finally { store.server.closeAllConnections(); store.server.close(); }
+});
+
+test('an error kind this server does not know shows the fixed sentence, never the kind', async () => {
+  const SECRET = 'sk-made-up-0123456789';
+  const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse([{ t: 'turn', ev: { type: 'error', kind: `odd ${SECRET}`, message: SECRET } }, { t: 'end' }])); });
+  try {
+    for (const stream of [true, false]) {
+      const shown = await (await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream }) })).text();
+      assert.ok(shown.includes('Claude could not answer. Try again in a moment, or pick another model.'), shown);
+      assert.ok(!shown.includes(SECRET) && !shown.includes('odd'), shown);
+    }
+  } finally { store.server.close(); }
 });
