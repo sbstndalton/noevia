@@ -22,7 +22,8 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
-import { go, goPath } from '../shell/routes';
+import { go, goPath, openTask } from '../shell/routes';
+import { taskPlace } from '../../shared/code/active-tasks';
 import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible, type SurfaceId } from '../lib/unfinished-model';
 import { useWorkspace } from '../data/workspace';
@@ -624,8 +625,8 @@ export function MakeSurface() {
                       <li key={task.id} data-make-sandbox-row={task.id} className="flex min-w-0 flex-wrap items-center gap-3 overflow-hidden rounded-lg bg-surface px-3.5 py-2.5 text-sm">
                         <Code2 className="size-4 shrink-0 text-brand" aria-hidden />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-medium text-fg">{task.title || task.projectName || t('shell.make.sandboxTitle')}</p>
-                          {task.projectName && <p className="truncate text-xs text-fg-muted">{task.projectName}</p>}
+                          <p className="truncate font-medium text-fg">{task.title || taskPlace(task) || t('shell.make.sandboxTitle')}</p>
+                          {taskPlace(task) && <p className="truncate text-xs text-fg-muted">{taskPlace(task)}</p>}
                         </div>
                         <Badge variant={task.status === 'waiting_approval' ? 'warning' : 'outline'}>
                           {task.status === 'waiting_approval'
@@ -634,10 +635,10 @@ export function MakeSurface() {
                               ? t('shell.make.sandboxRunning')
                               : t('shell.make.sandboxQueued')}
                         </Badge>
-                        {task.projectId && (
+                        {task.projectId !== '' && (
                           <button
                             type="button"
-                            onClick={() => goPath('projects', task.projectId)}
+                            onClick={() => (task.projectId === null ? openTask(task) : goPath('projects', task.projectId))}
                             className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-brand hover:bg-hover"
                           >
                             <span>{t('shell.make.openSandbox')}</span>
