@@ -97,7 +97,26 @@ test('the language gate opens too when the settings come between its first drawi
 
 test('main.tsx: the code comes ahead only where somebody was signed in, and not on /device', () => {
   assert.match(read('src', 'v2', 'main.tsx'), /if \(!devicePage\) requestAnimationFrame\(\(\) => window\.setTimeout\(fetchAppAhead\)\);/);
-  assert.match(read('src', 'v2', 'data', 'first-load.ts'), /if \(safeLocal\.get\(PREFERENCES_OWNER_KEY\)\) quiet\(import\('\.\.\/shell\/SignedIn'\)\);/);
+  assert.match(read('src', 'v2', 'data', 'first-load.ts'), /if \(!last\) return;\n  quiet\(import\('\.\.\/shell\/SignedIn'\)\);/);
+});
+
+test('the page he opens: its own files are asked for with the app, nobody else\'s, and none where nobody was signed in', async () => {
+  await withDom(server, { hash: '#/agents', handler: () => undefined }, async (d) => {
+    await fresh(d);
+    const { pageAhead, fetchPageAhead, fetchAppAhead, HOME_KEY } = await d.ssr('/src/v2/data/first-load.ts');
+    const { writePref } = await d.ssr('/src/v2/lib/persist.ts');
+    d.w.document.head.innerHTML = ['novie|/v2-assets/N.js', 'novie|/v2-assets/N.css', 'code|/v2-assets/C.js'].map((x) => x.split('|')).map(([p, f]) => `<link rel="code-of-page" data-page="${p}" href="${f}">`).join('');
+    const rels = () => d.qa('head link').map((l) => `${l.getAttribute('href')} ${l.rel}${l.getAttribute('as') ? ` ${l.getAttribute('as')}` : ''}`);
+    const none = rels();
+    fetchAppAhead();
+    assert.deepEqual(rels(), none, 'nobody was signed in');
+    assert.equal(pageAhead('#/agents', 'u1'), null, 'her page is not this account\'s start');
+    writePref(HOME_KEY + 'u1', 'novie');
+    for (const [hash, page] of [['', 'novie'], ['#/agents', 'novie'], ['#/agents/tasks', null], ['#/code', 'code'], ['#/code/t1', 'code'], ['#/codex', null], ['#/chat', null], ['#/diary', null]]) assert.equal(pageAhead(hash, 'u1'), page, hash);
+    assert.equal(pageAhead('#/agents', 'u2'), null, 'another account');
+    fetchPageAhead('novie');
+    assert.deepEqual(rels(), ['/v2-assets/N.js modulepreload', '/v2-assets/N.css preload style', '/v2-assets/C.js code-of-page']);
+  });
 });
 
 test('sameRow: a finished row is held back until something it reads changes; the newest one never is', async () => {
@@ -175,6 +194,9 @@ test('the build: the scripts that run before the first paint have a name of thei
         assert.ok(fs.existsSync(path.join(out, `${name}.js`)));
         assert.doesNotMatch(html, new RegExp(`src="/${name}\\.js`));
       }
+      const listed = [...html.matchAll(/<link rel="code-of-page" data-page="(\w+)" href="\/([^"]+)">/g)].map((x) => [x[1], x[2]]);
+      for (const [p, name] of [['novie', 'NovieChat'], ['code', 'Code']]) for (const kind of ['js', 'css']) assert.ok(listed.some(([at, f]) => at === p && f.startsWith(`v2-assets/${name}-`) && f.endsWith(`.${kind}`)), `${page}: ${name}.${kind}`);
+      for (const [, f] of listed) { assert.ok(fs.existsSync(path.join(out, f)), f); assert.doesNotMatch(f, /\/(SignedIn|v2)-/, 'not what the app brings itself'); }
       assert.ok(html.indexOf('v2-boot-') < html.indexOf('type="module"'), 'still before the app');
       assert.match(html, /<script defer src="\/v2-assets\/viewport-/, 'viewport.js still waits for the page');
     }
