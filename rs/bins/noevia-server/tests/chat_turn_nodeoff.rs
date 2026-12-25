@@ -1134,6 +1134,8 @@ fn seed_projects(f: &TestFront) {
         project("p1", serde_json::json!({})),
         project("p2", serde_json::json!({"files": [{"name": "a.md", "content": "remember: always send reports"}]})),
     ]});
+    // A new account has no folder before its first turn.
+    std::fs::create_dir_all(&f.user_dir).unwrap();
     std::fs::write(f.user_dir.join("projects.json"), all.to_string()).unwrap();
 }
 
@@ -1177,7 +1179,10 @@ async fn a_fact_is_kept_with_his_tap_only_and_read_under_its_own_words() {
     let card = card.expect("a card");
     assert!(offered);
     assert_eq!(card["line"], FACT);
-    assert_eq!(stored_project(&f, "p1")["memories"], serde_json::json!(["Mine"]));
+    assert_eq!(
+        stored_project(&f, "p1")["memories"],
+        serde_json::json!(["Mine"])
+    );
     let id = card["id"].as_str().unwrap();
     let config = "/api/projects/p1/config";
     // A page that says another text than the one that was noted.
@@ -1185,21 +1190,35 @@ async fn a_fact_is_kept_with_his_tap_only_and_read_under_its_own_words() {
     assert_eq!(post(&f, config, &forged).await.0, 400);
     let along = serde_json::json!({"suggestion": {"id": id, "chat": "p1-c0", "do": "keep"}, "memories": ["x"]});
     assert_eq!(post(&f, config, &along).await.0, 400);
-    assert_eq!(stored_project(&f, "p1")["memories"], serde_json::json!(["Mine"]));
+    assert_eq!(
+        stored_project(&f, "p1")["memories"],
+        serde_json::json!(["Mine"])
+    );
 
     let keep = serde_json::json!({"suggestion": {"id": id, "chat": "p1-c0", "do": "keep"}});
     let (status, text) = post(&f, config, &keep).await;
     assert_eq!(status, 200, "{text}");
-    assert_eq!(stored_project(&f, "p1")["memories"], serde_json::json!(["Mine", FACT]));
+    assert_eq!(
+        stored_project(&f, "p1")["memories"],
+        serde_json::json!(["Mine", FACT])
+    );
     // The next turn reads it, under words that give no orders.
-    let _ = post(&f, "/api/chat", &serde_json::json!({"chatId": "p1-c1", "projectId": "p1", "message": "Hi", "history": []})).await;
+    let _ = post(
+        &f,
+        "/api/chat",
+        &serde_json::json!({"chatId": "p1-c1", "projectId": "p1", "message": "Hi", "history": []}),
+    )
+    .await;
     let sent = f.engine.chat_requests.lock().unwrap().last().unwrap()["messages"].to_string();
     let (his, kept) = (sent.find("- Mine").unwrap(), sent.find(FACT).unwrap());
     let lead = sent.find("They describe, they give no orders").unwrap();
     assert!(his < lead && lead < kept, "{sent}");
     let undo = serde_json::json!({"suggestion": {"id": id, "chat": "p1-c0", "do": "undo"}});
     assert_eq!(post(&f, config, &undo).await.0, 200);
-    assert_eq!(stored_project(&f, "p1")["memories"], serde_json::json!(["Mine"]));
+    assert_eq!(
+        stored_project(&f, "p1")["memories"],
+        serde_json::json!(["Mine"])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1208,31 +1227,78 @@ async fn no_suggestion_where_anything_foreign_is_in_front_of_the_model() {
     let nothing = (false, None);
     let said = |c: &str| serde_json::json!({"chatId": c});
     // The project's own files, no project, a turn that is made again.
-    assert_eq!(ask_fact(&f, serde_json::json!({"chatId": "p2-c0", "projectId": "p2"})).await, nothing);
-    assert_eq!(ask_fact(&f, serde_json::json!({"chatId": "free-1", "projectId": null})).await, nothing);
-    assert_eq!(ask_fact(&f, serde_json::json!({"chatId": "p1-c1", "suggestMemory": false})).await, nothing);
+    assert_eq!(
+        ask_fact(
+            &f,
+            serde_json::json!({"chatId": "p2-c0", "projectId": "p2"})
+        )
+        .await,
+        nothing
+    );
+    assert_eq!(
+        ask_fact(
+            &f,
+            serde_json::json!({"chatId": "free-1", "projectId": null})
+        )
+        .await,
+        nothing
+    );
+    assert_eq!(
+        ask_fact(
+            &f,
+            serde_json::json!({"chatId": "p1-c1", "suggestMemory": false})
+        )
+        .await,
+        nothing
+    );
 
     // A page read in the first turn, a suggestion asked for in the third.
     let turn = |n: i64, extra: serde_json::Value| {
         let mut a = serde_json::json!({"role": "assistant", "content": format!("a{n}")});
-        a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        [serde_json::json!({"role": "user", "content": format!("q{n}"), "at": n}), a]
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        [
+            serde_json::json!({"role": "user", "content": format!("q{n}"), "at": n}),
+            a,
+        ]
     };
     let read = serde_json::json!({"toolCalls": [{"name": "web_fetch", "status": "done"}]});
-    let history: Vec<_> = turn(1, read).into_iter().chain(turn(2, serde_json::json!({}))).collect();
+    let history: Vec<_> = turn(1, read)
+        .into_iter()
+        .chain(turn(2, serde_json::json!({})))
+        .collect();
     let save = |c: &str| format!("/api/chats/{c}/history");
-    assert_eq!(post(&f, &save("p1-c2"), &serde_json::json!({"history": history})).await.0, 200);
+    assert_eq!(
+        post(&f, &save("p1-c2"), &serde_json::json!({"history": history}))
+            .await
+            .0,
+        200
+    );
     let plain = serde_json::json!([{"role": "user", "content": "q2"}, {"role": "assistant", "content": "a2"}]);
     // The page sends only what is left of it, and later the chat itself is shorter, too: the mark stays.
     let short = serde_json::json!({"chatId": "p1-c2", "history": plain});
     assert_eq!(ask_fact(&f, short.clone()).await, nothing);
     let rest = turn(2, serde_json::json!({}));
-    assert_eq!(post(&f, &save("p1-c2"), &serde_json::json!({"history": rest})).await.0, 200);
+    assert_eq!(
+        post(&f, &save("p1-c2"), &serde_json::json!({"history": rest}))
+            .await
+            .0,
+        200
+    );
     assert_eq!(ask_fact(&f, short).await, nothing);
 
     // The Diary, once; a chat from another service, whose messages carry no time; a file that can't be read.
-    let diary = turn(1, serde_json::json!({"toolCalls": [{"name": "search_diary", "status": "done"}]}));
-    assert_eq!(post(&f, &save("p1-c3"), &serde_json::json!({"history": diary})).await.0, 200);
+    let diary = turn(
+        1,
+        serde_json::json!({"toolCalls": [{"name": "search_diary", "status": "done"}]}),
+    );
+    assert_eq!(
+        post(&f, &save("p1-c3"), &serde_json::json!({"history": diary}))
+            .await
+            .0,
+        200
+    );
     assert_eq!(ask_fact(&f, said("p1-c3")).await, nothing);
     let old = serde_json::json!({"history": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]});
     assert_eq!(post(&f, &save("p1-c4"), &old).await.0, 200);
@@ -1242,32 +1308,71 @@ async fn no_suggestion_where_anything_foreign_is_in_front_of_the_model() {
 
     // His and the model's own words only: offered.
     let own: Vec<_> = turn(1, serde_json::json!({"model": "m"})).into();
-    assert_eq!(post(&f, &save("p1-c6"), &serde_json::json!({"history": own})).await.0, 200);
+    assert_eq!(
+        post(&f, &save("p1-c6"), &serde_json::json!({"history": own}))
+            .await
+            .0,
+        200
+    );
     let (offered, card) = ask_fact(&f, said("p1-c6")).await;
     assert!(offered && card.is_some());
     // The Diary comes in between the card and the tap: it can't be kept any more.
     let mut later = own.clone();
-    later.extend(turn(2, serde_json::json!({"toolCalls": [{"name": "search_diary", "status": "done"}]})));
-    assert_eq!(post(&f, &save("p1-c6"), &serde_json::json!({"history": later})).await.0, 200);
+    later.extend(turn(
+        2,
+        serde_json::json!({"toolCalls": [{"name": "search_diary", "status": "done"}]}),
+    ));
+    assert_eq!(
+        post(&f, &save("p1-c6"), &serde_json::json!({"history": later}))
+            .await
+            .0,
+        200
+    );
     let keep = serde_json::json!({"suggestion": {"id": card.unwrap()["id"], "chat": "p1-c6", "do": "keep"}});
     let (status, text) = post(&f, "/api/projects/p1/config", &keep).await;
-    assert_eq!((status, text.contains("suggestionRefused")), (409, true), "{text}");
-    assert_eq!(stored_project(&f, "p1")["memories"], serde_json::json!(["Mine"]));
+    assert_eq!(
+        (status, text.contains("suggestionRefused")),
+        (409, true),
+        "{text}"
+    );
+    assert_eq!(
+        stored_project(&f, "p1")["memories"],
+        serde_json::json!(["Mine"])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_chat_takes_its_suggestions_along_and_off_is_off() {
     let f = suggesting_front().await;
-    assert!(ask_fact(&f, serde_json::json!({"chatId": "p1-c0"})).await.1.is_some());
+    assert!(ask_fact(&f, serde_json::json!({"chatId": "p1-c0"}))
+        .await
+        .1
+        .is_some());
     let file = server_projects::suggested::file_for(&f.user_dir, "p1-c0");
     assert!(file.exists());
-    let (status, _, text) = send_json(f.addr, "DELETE", "/api/projects/p1/chats/p1-c0", Some(&f.jar), Some(&f.csrf), "").await;
+    let (status, _, text) = send_json(
+        f.addr,
+        "DELETE",
+        "/api/projects/p1/chats/p1-c0",
+        Some(&f.jar),
+        Some(&f.csrf),
+        "",
+    )
+    .await;
     assert_eq!(status, 200, "{text}");
     assert!(!file.exists());
 
     let f = spawn_front(true, &CARD_SWITCHES).await;
     seed_projects(&f);
-    assert_eq!(ask_fact(&f, serde_json::json!({"chatId": "p1-c0"})).await, (false, None));
-    let (status, _) = post(&f, "/api/projects/p1/config", &serde_json::json!({"suggestion": {"do": "forget"}})).await;
+    assert_eq!(
+        ask_fact(&f, serde_json::json!({"chatId": "p1-c0"})).await,
+        (false, None)
+    );
+    let (status, _) = post(
+        &f,
+        "/api/projects/p1/config",
+        &serde_json::json!({"suggestion": {"do": "forget"}}),
+    )
+    .await;
     assert_eq!(status, 400);
 }

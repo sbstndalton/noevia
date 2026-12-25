@@ -201,6 +201,11 @@ const INVENTORY: &[(&str, &str, EntryClass)] = &[
     ),
     (
         "chat-prepare/src/memory.rs",
+        "part_with",
+        EntryClass::PrePrLegacy,
+    ),
+    (
+        "chat-prepare/src/memory.rs",
         "read",
         EntryClass::PrePrLegacy,
     ),
@@ -869,6 +874,11 @@ const INVENTORY: &[(&str, &str, EntryClass)] = &[
         "chat-turn/src/native/mod.rs",
         "run_gated",
         EntryClass::FlagOnEnumerated,
+    ),
+    (
+        "chat-turn/src/native/mod.rs",
+        "suggest_fact_tool",
+        EntryClass::NonRequestScalarOrOutput,
     ),
     (
         "chat-turn/src/native/stream.rs",

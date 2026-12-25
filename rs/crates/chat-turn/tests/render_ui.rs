@@ -146,7 +146,12 @@ impl Host for ScriptHost {
     }
 
     /// Notes whatever it is asked to, unless the line says otherwise.
-    async fn note_suggestion(&self, project: &str, chat: &str, line: &str) -> Option<(String, String)> {
+    async fn note_suggestion(
+        &self,
+        project: &str,
+        chat: &str,
+        line: &str,
+    ) -> Option<(String, String)> {
         assert!(!project.is_empty() && !chat.is_empty());
         (!line.contains("password")).then(|| ("ms_1".to_owned(), line.trim().to_owned()))
     }
@@ -623,10 +628,18 @@ fn a_suggestion_comes_after_the_whole_reply_and_leaves_no_row() {
         Some("Cooks for four, one of them without fish.")
     );
     assert!(of(&events, "tool").is_empty() && of(&events, "tool_result").is_empty());
-    let last: Vec<_> = events.iter().rev().take(2).map(|e| e.get("type").as_str()).collect();
+    let last: Vec<_> = events
+        .iter()
+        .rev()
+        .take(2)
+        .map(|e| e.get("type").as_str())
+        .collect();
     assert_eq!(last, [Some("done"), Some("suggestion")]);
     let told = told(&host, 1);
-    assert!(told[0].contains("decides alone") && !told[0].contains("fish"), "{told:?}");
+    assert!(
+        told[0].contains("decides alone") && !told[0].contains("fish"),
+        "{told:?}"
+    );
 }
 
 #[test]
@@ -637,7 +650,12 @@ fn one_in_a_reply_and_none_that_cannot_be_noted() {
     let shown = of(&events, "suggestion");
     assert_eq!(shown.len(), 1);
     assert!(shown[0].get("line").as_str().unwrap().starts_with("Cooks"));
-    for args in [r#"{"fact":"my password is x"}"#, r#"{"fact":7}"#, "{}", "not json"] {
+    for args in [
+        r#"{"fact":"my password is x"}"#,
+        r#"{"fact":7}"#,
+        "{}",
+        "not json",
+    ] {
         let host = suggesting(true, vec![suggest(args), answer("Done.")]);
         assert!(of(&host.events(), "suggestion").is_empty(), "{args}");
         assert!(!told(&host, 1)[0].contains("password"), "{args}");
@@ -647,7 +665,12 @@ fn one_in_a_reply_and_none_that_cannot_be_noted() {
 /// Before the tool or after it: what a tool brings is foreign.
 #[test]
 fn a_reply_another_tool_had_a_part_in_suggests_nothing() {
-    let search = || vec![sse_tool_call("c9", "tavily_search", r#"{"query":"soup"}"#), done()];
+    let search = || {
+        vec![
+            sse_tool_call("c9", "tavily_search", r#"{"query":"soup"}"#),
+            done(),
+        ]
+    };
     for replies in [
         vec![search(), suggest(FACT), answer("Done.")],
         vec![suggest(FACT), search(), answer("Done.")],

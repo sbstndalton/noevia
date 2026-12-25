@@ -48,7 +48,10 @@ pub(crate) fn mark(user_dir: &Path, chat: &str) {
             .map(drop)
     };
     if let Err(e) = set() {
-        eprintln!("memory suggestions: a chat's mark could not be written ({})", e.kind());
+        eprintln!(
+            "memory suggestions: a chat's mark could not be written ({})",
+            e.kind()
+        );
     }
 }
 
@@ -134,7 +137,9 @@ pub(crate) fn may_offer(turn: &Turn<'_>) -> Offer {
     };
     if foreign_history
         || turn.code_tasks > 0
-        || !["files", "assets", "sourceFolders"].iter().all(|k| none(project.get(k)))
+        || !["files", "assets", "sourceFolders"]
+            .iter()
+            .all(|k| none(project.get(k)))
         || !none(turn.body.get("turnImageIds"))
     {
         return Offer::Foreign;
@@ -142,7 +147,11 @@ pub(crate) fn may_offer(turn: &Turn<'_>) -> Offer {
     // Only an ordinary new message says so: not one that is sent again, edited, or a "go on".
     let asked = turn.body.get("suggestMemory") == &JValue::Bool(true);
     let used = turn.memory.get("useProjectMemories").truthy();
-    if !asked || !used || turn.body.get("uiAnswer").truthy() || !turn.tools.iter().all(|t| ours(t, turn.boxes)) {
+    if !asked
+        || !used
+        || turn.body.get("uiAnswer").truthy()
+        || !turn.tools.iter().all(|t| ours(t, turn.boxes))
+    {
         return Offer::No;
     }
     Offer::Ask
@@ -156,10 +165,7 @@ fn ours(tool: &JValue, boxes: &[Toolbox]) -> bool {
     if name == "more_tools" {
         return false;
     }
-    !crate::chat_graph::is_diary_tool(name)
-        && boxes.iter().any(|b| {
-            b.is_in_app() && b.offers(name)
-        })
+    !crate::chat_graph::is_diary_tool(name) && boxes.iter().any(|b| b.is_in_app() && b.offers(name))
 }
 
 /// The offered tools with `suggest_project_fact` as the server's own: any other tool of that name is left out always.
@@ -176,7 +182,13 @@ mod tests {
     use super::*;
     use js_json::wtf16;
 
-    fn answer(body: &str, project: &str, memory: &str, tools: &str, code_tasks: usize) -> &'static str {
+    fn answer(
+        body: &str,
+        project: &str,
+        memory: &str,
+        tools: &str,
+        code_tasks: usize,
+    ) -> &'static str {
         let p = |t: &str| wtf16::parse(t).unwrap();
         let (body, project, memory) = (p(body), p(project), p(memory));
         let JValue::Arr(tools) = p(tools) else {
@@ -203,10 +215,34 @@ mod tests {
         const ON: &str = r#"{"useProjectMemories":true}"#;
         assert_eq!(answer(BODY, PROJECT, ON, "[]", 0), "ask");
         assert_eq!(answer(BODY, "null", ON, "[]", 0), "no");
-        assert_eq!(answer(BODY, PROJECT, r#"{"useProjectMemories":false}"#, "[]", 0), "no");
-        assert_eq!(answer(&BODY.replace("true", "\"true\""), PROJECT, ON, "[]", 0), "no");
-        assert_eq!(answer(&BODY.replace("\"suggestMemory\":true,", ""), PROJECT, ON, "[]", 0), "no");
-        assert_eq!(answer(BODY, PROJECT, ON, r#"[{"function":{"name":"web_search"}}]"#, 0), "no");
+        assert_eq!(
+            answer(BODY, PROJECT, r#"{"useProjectMemories":false}"#, "[]", 0),
+            "no"
+        );
+        assert_eq!(
+            answer(&BODY.replace("true", "\"true\""), PROJECT, ON, "[]", 0),
+            "no"
+        );
+        assert_eq!(
+            answer(
+                &BODY.replace("\"suggestMemory\":true,", ""),
+                PROJECT,
+                ON,
+                "[]",
+                0
+            ),
+            "no"
+        );
+        assert_eq!(
+            answer(
+                BODY,
+                PROJECT,
+                ON,
+                r#"[{"function":{"name":"web_search"}}]"#,
+                0
+            ),
+            "no"
+        );
         assert_eq!(answer(BODY, PROJECT, ON, "[]", 1), "foreign");
         for p in [
             r#"{"id":"p1","files":[{"name":"a.md"}]}"#,
@@ -217,9 +253,15 @@ mod tests {
             assert_eq!(answer(BODY, p, ON, "[]", 0), "foreign", "{p}");
         }
         for b in [
-            BODY.replace(r#""content":"b""#, r#""content":"b","sources":[{"name":"x"}]"#),
+            BODY.replace(
+                r#""content":"b""#,
+                r#""content":"b","sources":[{"name":"x"}]"#,
+            ),
             BODY.replace(r#""role":"assistant""#, r#""role":"tool""#),
-            BODY.replace(r#""message":"Hi""#, r#""message":"Hi","turnImageIds":["i"]"#),
+            BODY.replace(
+                r#""message":"Hi""#,
+                r#""message":"Hi","turnImageIds":["i"]"#,
+            ),
         ] {
             assert_eq!(answer(&b, PROJECT, ON, "[]", 0), "foreign", "{b}");
         }
@@ -227,7 +269,9 @@ mod tests {
 
     #[test]
     fn passwords_and_keys_are_known() {
-        assert!(secret("The key is ghp_1234567890abcdefghijklmnopqrstuvwxyzAB"));
+        assert!(secret(
+            "The key is ghp_1234567890abcdefghijklmnopqrstuvwxyzAB"
+        ));
         assert!(!secret("Cooks for four, one of them without fish."));
     }
 

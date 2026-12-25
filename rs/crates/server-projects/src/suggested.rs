@@ -399,10 +399,7 @@ fn one(
             // Everything is looked at again: hours can lie between the card and the tap.
             let line = item.line.as_deref().and_then(|l| clean(l, env.secret));
             let Some(line) = line.filter(|_| (env.fine)(chat)) else {
-                return Err(refused(
-                    "suggestionRefused",
-                    "This can't be kept any more.",
-                ));
+                return Err(refused("suggestionRefused", "This can't be kept any more."));
             };
             with_lists(ctx, dir, project, |stored, memories, suggested| {
                 if !lists(stored, chat) {
@@ -562,7 +559,10 @@ mod tests {
         let (status, said) = f.press("keep", "s1");
         assert_eq!(status, 200, "{said:?}");
         assert_eq!(lines_of(said.get("memories")), ["Mine", LINE]);
-        assert_eq!(f.memory(), (vec!["Mine".into(), LINE.into()], vec![LINE.into()]));
+        assert_eq!(
+            f.memory(),
+            (vec!["Mine".into(), LINE.into()], vec![LINE.into()])
+        );
         assert!(!f.noted().contains("fish"), "{}", f.noted());
         // Twice is once.
         assert_eq!(f.press("keep", "s1").0, 200);
@@ -570,7 +570,10 @@ mod tests {
         // And back.
         assert_eq!(f.press("undo", "s1").0, 200);
         assert_eq!(f.memory(), (vec!["Mine".into()], vec![]));
-        assert_eq!(f.press("keep", "s1").1.get("code").as_str(), Some("suggestionAnswered"));
+        assert_eq!(
+            f.press("keep", "s1").1.get("code").as_str(),
+            Some("suggestionAnswered")
+        );
         assert_eq!(f.note("s2", LINE), None, "taken back, so not again here");
     }
 
@@ -599,7 +602,10 @@ mod tests {
         assert!(f.noted().contains("fish"));
         assert_eq!(f.press("drop", "s1").0, 200);
         assert!(!f.noted().contains("fish"), "{}", f.noted());
-        assert_eq!(f.note("s2", "he cooks for four,  one of them without fish"), None);
+        assert_eq!(
+            f.note("s2", "he cooks for four,  one of them without fish"),
+            None
+        );
         assert_eq!(f.press("keep", "s1").0, 409);
         assert_eq!(f.memory().0, Vec::<String>::new());
     }
@@ -610,15 +616,28 @@ mod tests {
         f.note("s1", LINE).unwrap();
         let keep = r#"{"id":"s1","chat":"c1","do":"keep"}"#;
         let (status, said) = f.say("p1", keep, false);
-        assert_eq!((status, said.get("code").as_str()), (409, Some("suggestionRefused")));
+        assert_eq!(
+            (status, said.get("code").as_str()),
+            (409, Some("suggestionRefused"))
+        );
         // Another project's, another chat's, one that never was.
         assert_eq!(f.say("p2", keep, true).0, 409);
-        assert_eq!(f.say("p1", r#"{"id":"s1","chat":"c2","do":"keep"}"#, true).0, 409);
-        assert_eq!(f.press("keep", "s9").1.get("code").as_str(), Some("suggestionGone"));
+        assert_eq!(
+            f.say("p1", r#"{"id":"s1","chat":"c2","do":"keep"}"#, true)
+                .0,
+            409
+        );
+        assert_eq!(
+            f.press("keep", "s9").1.get("code").as_str(),
+            Some("suggestionGone")
+        );
         // The chat has moved out of the project.
         let moved = f.projects().replacen(r#"{"id":"c1"}"#, r#"{"id":"c9"}"#, 1);
         std::fs::write(f.dir().join("projects.json"), &moved).unwrap();
-        assert_eq!(f.press("keep", "s1").1.get("code").as_str(), Some("suggestionGone"));
+        assert_eq!(
+            f.press("keep", "s1").1.get("code").as_str(),
+            Some("suggestionGone")
+        );
         assert_eq!(f.projects(), moved);
     }
 
@@ -629,9 +648,14 @@ mod tests {
         assert_eq!(f.note("s1", LINE), None, "no room, no card");
         let f = Fixture::new(&format!("[{}]", full[..49].join(",")));
         f.note("s1", LINE).unwrap();
-        let theirs = f.projects().replacen("\"line 48\"", "\"line 48\",\"theirs\"", 1);
+        let theirs = f
+            .projects()
+            .replacen("\"line 48\"", "\"line 48\",\"theirs\"", 1);
         std::fs::write(f.dir().join("projects.json"), &theirs).unwrap();
-        assert_eq!(f.press("keep", "s1").1.get("code").as_str(), Some("memoryFull"));
+        assert_eq!(
+            f.press("keep", "s1").1.get("code").as_str(),
+            Some("memoryFull")
+        );
         assert_eq!(f.projects(), theirs);
         let room = theirs.replacen("\"line 0\",", "", 1);
         std::fs::write(f.dir().join("projects.json"), room).unwrap();
@@ -664,7 +688,10 @@ mod tests {
         }
         assert_eq!(f.memory().0.len(), 3);
         let (status, said) = f.say("p1", r#"{"do":"forget"}"#, true);
-        assert_eq!((status, lines_of(said.get("memories"))), (200, vec!["Mine".to_owned()]));
+        assert_eq!(
+            (status, lines_of(said.get("memories"))),
+            (200, vec!["Mine".to_owned()])
+        );
         assert_eq!(f.memory(), (vec!["Mine".into()], vec![]));
     }
 

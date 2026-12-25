@@ -113,18 +113,29 @@ mod tests {
             ("memories", list(&["Lives in Oslo"])),
             ("useProjectMemories", JValue::Bool(true)),
         ]);
-        let said = part_with(&account, &list(&["Cooks for four", "Likes tea"]), &list(&["Likes tea"])).unwrap();
+        let said = part_with(
+            &account,
+            &list(&["Cooks for four", "Likes tea"]),
+            &list(&["Likes tea"]),
+        )
+        .unwrap();
         assert_eq!(
             said,
             format!("{LEAD}\n- Lives in Oslo\n- Cooks for four\n\n{LEAD_SUGGESTED}\n- Likes tea")
         );
         // Without one, not a letter is different.
         let project = list(&["Cooks for four"]);
-        assert_eq!(part_with(&account, &project, &list(&[])), part(&account, &project));
+        assert_eq!(
+            part_with(&account, &project, &list(&[])),
+            part(&account, &project)
+        );
         let off = JValue::obj([
             ("memories", list(&[])),
             ("useProjectMemories", JValue::Bool(false)),
         ]);
-        assert_eq!(part_with(&off, &list(&["Likes tea"]), &list(&["Likes tea"])), None);
+        assert_eq!(
+            part_with(&off, &list(&["Likes tea"]), &list(&["Likes tea"])),
+            None
+        );
     }
 }

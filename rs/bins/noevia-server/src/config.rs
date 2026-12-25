@@ -1257,9 +1257,10 @@ impl Config {
         let per_chat_model = server_features::parse_env(get(PER_CHAT_MODEL).as_deref())
             .map_err(|e| format!("{PER_CHAT_MODEL}: {e}"))?
             .unwrap_or(false);
-        let memory_suggest = server_features::parse_env(get(crate::chat_suggest::SWITCH).as_deref())
-            .map_err(|e| format!("{}: {e}", crate::chat_suggest::SWITCH))?
-            .unwrap_or(false);
+        let memory_suggest =
+            server_features::parse_env(get(crate::chat_suggest::SWITCH).as_deref())
+                .map_err(|e| format!("{}: {e}", crate::chat_suggest::SWITCH))?
+                .unwrap_or(false);
         let ai_providers = server_features::parse_env(get(AI_PROVIDERS).as_deref())
             .map_err(|e| format!("{AI_PROVIDERS}: {e}"))?
             .unwrap_or(false);
