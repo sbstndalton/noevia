@@ -24,6 +24,8 @@ pub struct Route {
     pub node_executor: bool,
     /// The route's GET changes state (routes.toml `get_has_effects`): HEAD is not served as GET.
     pub get_has_effects: bool,
+    /// Source file under `src/` that dispatches this `owner = "rust"` route before `native_for`.
+    pub via: Option<&'static str>,
 }
 
 /// The deployment switches that are on in this process. Sign-in, the account, the front read
@@ -972,7 +974,10 @@ mod tests {
 
     #[test]
     fn every_rust_route_has_a_native_handler() {
-        for r in ROUTES.iter().filter(|r| r.owner == Owner::Rust) {
+        for r in ROUTES
+            .iter()
+            .filter(|r| r.owner == Owner::Rust && r.via.is_none())
+        {
             assert!(
                 native_for(r).is_some(),
                 "{} is owner = rust but not implemented",
@@ -980,6 +985,70 @@ mod tests {
             );
         }
         assert!(ROUTES.iter().any(|r| r.catch_all && r.owner == Owner::Rust));
+    }
+
+    fn via_dispatch_exists(route: &Route, via: &str) -> bool {
+        let filled = route.path.replace("{*}", "x").replace(['{', '}'], "");
+        let needle = match via {
+            "lib.rs" if crate::agents_routes::owns(&filled) => "agents_routes::owns",
+            "lib.rs" if filled == crate::chat_detach::RUNNING_PATH => "chat_detach::RUNNING_PATH",
+            "lib.rs" if filled == crate::chat_detach::STOP_PATH => "chat_detach::STOP_PATH",
+            "lib.rs" if crate::cli_provider_routes::owns(&filled) => "cli_provider_routes::owns",
+            "lib.rs" if crate::hermes_diary_bridge::owns(&filled) => "hermes_diary_bridge::owns",
+            "lib.rs" if crate::missions_routes::owns(&filled) => "missions_routes::owns",
+            "lib.rs" if filled.starts_with("/api/model-manager/") => {
+                "app.config.model_manager.answers"
+            }
+            "lib.rs"
+                if filled == crate::novie_screen::PATH || filled == crate::novie_hand::PATH =>
+            {
+                "novie_screen::knock"
+            }
+            "lib.rs"
+                if filled == crate::novie_tab::PREFIX
+                    || filled.starts_with(&format!("{}/", crate::novie_tab::PREFIX)) =>
+            {
+                "novie_tab::knock"
+            }
+            _ => return false,
+        };
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(via);
+        let Ok(text) = std::fs::read_to_string(src) else {
+            return false;
+        };
+        text.lines().any(|line| {
+            let code = line.split("//").next().unwrap_or("");
+            code.contains(needle)
+        })
+    }
+
+    #[test]
+    fn via_routes_have_real_dispatch_in_named_file() {
+        let mut count = 0;
+        for r in ROUTES.iter().filter(|r| r.via.is_some()) {
+            assert_eq!(r.owner, Owner::Rust, "{} has via but is not rust", r.path);
+            let via = r.via.unwrap();
+            assert!(
+                via_dispatch_exists(r, via),
+                "{} names via = {via:?}, but no matching dispatch exists there",
+                r.path
+            );
+            count += 1;
+        }
+        assert!(count > 0, "expected at least one via route");
+        let dead = Route {
+            path: "/api/does-not-exist",
+            owner: Owner::Rust,
+            methods: &[],
+            catch_all: false,
+            switch: None,
+            node_executor: false,
+            get_has_effects: false,
+            via: Some("lib.rs"),
+        };
+        assert!(!via_dispatch_exists(&dead, "lib.rs"));
     }
 
     /// sbstndalton/noevia#1932: every unswitched Rust-owned /api/ route is either an account route
@@ -990,6 +1059,7 @@ mod tests {
         for r in ROUTES.iter().filter(|r| {
             r.owner == Owner::Rust
                 && r.switch.is_none()
+                && r.via.is_none()
                 && !r.catch_all
                 && r.path.starts_with("/api/")
         }) {
@@ -1704,6 +1774,7 @@ mod tests {
             .filter(|r| {
                 (r.path.starts_with("/api/models") || r.path.starts_with("/api/model-manager"))
                     && r.owner == Owner::Rust
+                    && r.via.is_none()
             })
             .map(|r| (r.path, r.methods))
             .collect();

@@ -472,6 +472,33 @@ owner = "rust"
 methods = ["POST"]
 executor = "node"
 
+# noevia-rs#1034: answered natively in lib.rs by chat_detach.rs (no Node route).
+[[route]]
+path = "/api/chat/running"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+# noevia-rs#918: answered natively in lib.rs by chat_detach.rs (no Node route).
+[[route]]
+path = "/api/chat/stop"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+# Subscription sign-in (cli_provider_routes.rs, behind cliSignIn / NOEVIA_FEATURE_CLI_SIGN_IN;
+# turn routes also behind cliTurns / NOEVIA_FEATURE_CLI_TURNS). Dispatched in lib.rs before native_for.
+[[route]]
+path = "/api/cli-providers"
+owner = "rust"
+methods = ["GET", "HEAD"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/cli-providers/{*}"
+owner = "rust"
+via = "lib.rs"
+
 [[route]]
 path = "/api/chat-framing/preferences"
 owner = "rust"
@@ -612,6 +639,26 @@ methods = ["POST"]
 path = "/api/diary/on-this-day"
 owner = "rust"
 methods = ["GET"]
+
+# Hermes Diary bridge Surface A (hermes_diary_bridge.rs, behind NOEVIA_HERMES_DIARY_BRIDGE).
+# Dispatched in lib.rs before native_for.
+[[route]]
+path = "/api/diary/hermes-bridge/novie-switch"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/diary/hermes-bridge/status"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/diary/hermes-bridge/taint/clear"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
 
 [[route]]
 # The Diary local exchange (capability rust-diary-local-exchange): every method; a POST relays the
@@ -786,6 +833,26 @@ owner = "node"
 path = "/api/model-manager/models"
 owner = "rust"
 methods = ["GET"]
+
+# Track R11 (S9b): answered by Rust (model_manager_routes.rs, dispatched in lib.rs) when
+# NOEVIA_RUST_MODEL_MANAGER=rust; Node (core/server/routes/models.cjs) answers when that switch isn't "rust".
+[[route]]
+path = "/api/model-manager/card"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/model-manager/downloads"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/model-manager/downloads/{id}/cancel"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
 
 # The model role assignments (noevia-core routes/models.cjs), listed for the web client at
 # web.ref: the front answers the GET (bins/noevia-server model_assignments.rs); other methods get
@@ -1523,6 +1590,173 @@ owner = "node"
 [[route]]
 path = "/api/agents/audit"
 owner = "node"
+
+# Agents routes dispatched in lib.rs before native_for (agents_routes.rs, behind NOEVIA_AGENTS_FEED).
+[[route]]
+path = "/api/agents/approvals/{id}"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/briefing/schedule"
+owner = "rust"
+methods = ["GET", "PUT"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/browser/sessions"
+owner = "rust"
+methods = ["GET", "POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/browser/sessions/{id}"
+owner = "rust"
+methods = ["DELETE"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/browser/sessions/{id}/action"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/feed/messages"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/feed/proposals/{proposalId}/cancel"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/feed/proposals/{proposalId}/confirm"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/feed/reply"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/outputs"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/runs/{id}/outputs"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/runs/{id}/steer"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/runs/{runId}/attachments"
+owner = "rust"
+methods = ["GET", "POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/runs/{runId}/outputs/{name}"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/schedules"
+owner = "rust"
+methods = ["GET", "POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/schedules/parse"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/schedules/{id}"
+owner = "rust"
+methods = ["PUT", "DELETE"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/agents/schedules/{id}/{*}"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/channels"
+owner = "rust"
+methods = ["GET", "POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/channels/{id}"
+owner = "rust"
+methods = ["PATCH", "DELETE"]
+via = "lib.rs"
+
+# Agent missions (missions_routes.rs, behind NOEVIA_MISSIONS_KEEPER_URL / NOEVIA_MISSIONS_OWNER).
+# Dispatched in lib.rs before native_for.
+[[route]]
+path = "/api/missions/letters"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/missions/letters/{id}/reply"
+owner = "rust"
+methods = ["POST"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/missions/tools"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/missions/tools/{tool}"
+owner = "rust"
+via = "lib.rs"
+
+# Novie's computer screen and hand WebSockets (novie_screen.rs, novie_hand.rs, behind
+# NOEVIA_NOVIE_SCREEN_TARGET / hand settings). Dispatched in lib.rs before native_for.
+[[route]]
+path = "/api/novie-screen/hand"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+[[route]]
+path = "/api/novie-screen/live"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
+# Novie tab chat base prefix (novie_tab.rs, behind NOEVIA_NOVIE_TAB; /hear behind NOEVIA_NOVIE_HEAR).
+# Subpaths: GET /status, /history; POST /unlock, /stop, /approval, /hear, /send. Dispatched in lib.rs.
+[[route]]
+path = "/api/novie-tab"
+owner = "rust"
+via = "lib.rs"
 
 [[route]]
 path = "/api/admin/agents"

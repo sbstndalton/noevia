@@ -140,6 +140,32 @@ class RoutesCheck(unittest.TestCase):
         rows = [{"path": "/api/y{*?}", "owner": "node"}, {"path": "/api/y{*?}", "owner": "rust"}]
         self.assertEqual(len(routes_check.overlapping_rows(rows)), 1)
 
+    def test_optional_suffix_matches_base_or_below_on_both_sides(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "src").mkdir()
+        (d / "src" / "api.ts").write_text(
+            "apiFetch(`/api/agents/feed${q ? `?a=1` : ''}`);\n"
+            "apiFetch(`/api/diary/on-this-day${z ? `?tz=${z}` : ''}`);\n"
+            "getJson('/api/integrations/storage/files');\n"
+            "getJson(`/api/integrations/storage/files/${seg}`);\n"
+        )
+        (d / "routes.toml").write_text(
+            '[[route]]\npath = "/api/agents/feed"\nowner = "node"\n\n'
+            '[[route]]\npath = "/api/diary/on-this-day"\nowner = "rust"\nmethods = ["GET"]\n\n'
+            '[[route]]\npath = "/api/integrations/storage/files{*?}"\nowner = "rust"\nmethods = ["GET"]\n'
+        )
+        r = self.run_check(d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("no longer names it", r.stdout)
+
+    def test_optional_suffix_respects_segment_boundaries(self):
+        self.assertTrue(routes_check.matches_shape("/api/files{*?}", "/api/files"))
+        self.assertTrue(routes_check.matches_shape("/api/files{*?}", "/api/files/{}"))
+        self.assertTrue(routes_check.matches_shape("/api/files", "/api/files{*?}"))
+        self.assertFalse(routes_check.matches_shape("/api/files{*?}", "/api/files2"))
+        self.assertFalse(routes_check.matches_shape("/api/files{*?}", "/api/files2/a"))
+        self.assertFalse(routes_check.matches_shape("/api/day", "/api/day/extra"))
+
 
 if __name__ == "__main__":
     unittest.main()

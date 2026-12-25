@@ -33,6 +33,10 @@ struct Entry {
     /// GET there (sbstndalton/noevia-rs#854).
     #[serde(default)]
     get_has_effects: bool,
+    /// Source file under `bins/noevia-server/src/` that dispatches this `owner = "rust"` route
+    /// before `routes::native_for` (for example `"lib.rs"`).
+    #[serde(default)]
+    via: Option<String>,
 }
 
 /// The switches a route may name (bins/noevia-server src/routes.rs `Switches`).
@@ -108,9 +112,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             )
             .into());
         }
+        let via = match r.via.as_deref() {
+            None => "None".to_string(),
+            Some(v)
+                if !v.is_empty()
+                    && !v.starts_with('/')
+                    && !v.contains("..")
+                    && r.owner == "rust"
+                    && !r.catch_all =>
+            {
+                format!("Some({v:?})")
+            }
+            Some(other) => {
+                return Err(format!(
+                    "routes.toml {}: via {other:?} (relative file under src/, on a non-catch_all owner = \"rust\" route)",
+                    r.path
+                )
+                .into())
+            }
+        };
         writeln!(
             out,
-            "    Route {{ path: {:?}, owner: {owner}, methods: &{:?}, catch_all: {}, switch: {switch}, node_executor: {node_executor}, get_has_effects: {} }},",
+            "    Route {{ path: {:?}, owner: {owner}, methods: &{:?}, catch_all: {}, switch: {switch}, node_executor: {node_executor}, get_has_effects: {}, via: {via} }},",
             r.path, r.methods, r.catch_all, r.get_has_effects
         )?;
     }

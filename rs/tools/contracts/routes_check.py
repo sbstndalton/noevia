@@ -117,8 +117,29 @@ def client_paths(web):
 
 
 def shape(path):
-    """Compare paths with parameter names erased: /api/x/{id} == /api/x/{chatId}."""
+    """Compare paths with parameter names erased: /api/x/{id} == /api/x/{chatId}; trailing {*?} is kept."""
+    if path.endswith("{*?}"):
+        return ROUTE_PARAM.sub("{}", path[: -len("{*?}")]) + "{*?}"
     return ROUTE_PARAM.sub("{}", path)
+
+
+def base_of_optional(s):
+    """If `s` ends with '{*?}', return its base path without '{*?}'; else None."""
+    return s[: -len("{*?}")] if s.endswith("{*?}") else None
+
+
+def matches_shape(pattern, candidate):
+    """Whether `pattern` covers `candidate`, treating '{*?}' as 'the base or below' on both sides."""
+    if pattern == candidate:
+        return True
+    pb = base_of_optional(pattern)
+    cb = base_of_optional(candidate)
+    if pb is not None:
+        base = cb if cb is not None else candidate
+        return base == pb or base.startswith(pb + "/")
+    if cb is not None:
+        return pattern == cb
+    return False
 
 
 def overlapping_rows(routes):
@@ -171,8 +192,14 @@ def main():
     for a, b in clashes:
         print(f"::error::routes.toml names {a['path']} twice for overlapping methods "
               f"({a.get('methods', 'all')} as {a['owner']}; {b.get('methods', 'all')} as {b['owner']})")
-    missing = sorted(p for p in found if shape(p) not in listed)
-    stale = sorted(r["path"] for k, r in listed.items() if k not in {shape(p) for p in found} and r.get("client", True))
+    listed_shapes = list(listed)
+    found_shapes = {shape(p) for p in found}
+    missing = sorted(p for p in found if not any(matches_shape(k, shape(p)) for k in listed_shapes))
+    stale = sorted(
+        r["path"]
+        for k, r in listed.items()
+        if not any(matches_shape(k, fs) for fs in found_shapes) and r.get("client", True)
+    )
     for p in missing:
         print(f"::error::web client path {p} ({', '.join(sorted(found[p]))}) is missing from routes.toml")
     for p in stale:
