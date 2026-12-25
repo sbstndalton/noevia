@@ -1321,6 +1321,9 @@ struct InternalTurnBody {
 /// The chat's words when it stays here (chat-model-choice.cjs `PICK_DIARY_CHAT_TEXT`).
 const DIARY_CHAT: &str = "This chat has used your Diary, so it stays on this server. Nothing was sent. Start a new chat to use that model.";
 
+/// The chat could not be looked at in time (cli-turn-client.cjs says the same).
+const BUSY_CHAT: &str = "This chat could not be checked just now, so nothing was sent. Send it again in a moment.";
+
 /// Whether the chat ever used the Diary, from what is on disk, its archive included. What cannot be read counts as yes.
 async fn diary_chat(app: &App, user: &str, chat: &str) -> bool {
     match app.config.data_dir.as_deref() {
@@ -1362,7 +1365,12 @@ fn in_numbers(e: &Earlier) -> Value {
     from.sort_unstable();
     from.dedup();
     json!({
-        "state": match e.state { State::Ok => "ok", State::Alone => "alone", State::Diary => "diary" },
+        "state": match e.state {
+            State::Ok => "ok",
+            State::Alone => "alone",
+            State::Diary => "diary",
+            State::Busy => "busy",
+        },
         "sent": e.pairs.len(),
         "total": e.total,
         "tooOld": e.too_old,
@@ -1495,8 +1503,10 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     let mut along = None;
     if let (true, Some(chat)) = (app.config.sign_in_history, &b.chat_id) {
         let mut e = earlier(app, &b.user_id, chat, Some(&question)).await;
-        if e.state == State::Diary {
-            return coded(StatusCode::CONFLICT, DIARY_CHAT, "diary_chat");
+        match e.state {
+            State::Ok | State::Alone => {}
+            State::Diary => return coded(StatusCode::CONFLICT, DIARY_CHAT, "diary_chat"),
+            State::Busy => return coded(StatusCode::CONFLICT, BUSY_CHAT, "chat_busy"),
         }
         turn.prompt = with_earlier(&mut e, &question);
         along = HeaderValue::from_str(&in_numbers(&e).to_string()).ok();
@@ -2115,6 +2125,39 @@ mod tests {
             .path()
             .join(format!("users/{OWNER}/sign-in-receipts-c1.json"))
             .exists());
+    }
+
+    /// The reader is there for the whole answer and gone when the program says it has ended.
+    #[tokio::test]
+    async fn a_reader_who_left_before_the_end_leaves_no_receipt() {
+        for left in [true, false] {
+            let data = tempfile::tempdir().unwrap();
+            let r = listening(data.path());
+            let (mut runner, ours) = tokio::io::duplex(1 << 16);
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(8);
+            let relayed = tokio::spawn(async move {
+                let mut lines = tokio::io::BufReader::new(ours).lines();
+                relay(&mut lines, &tx, QUICK, Some(r)).await
+            });
+            for ev in [
+                json!({"type": "text", "text": "Hello"}),
+                json!({"type": "result", "ok": true}),
+            ] {
+                let line = format!("{}\n", json!({"t": "turn", "ev": ev}));
+                runner.write_all(line.as_bytes()).await.unwrap();
+                rx.recv().await.unwrap();
+            }
+            if left {
+                rx.close();
+            }
+            runner.write_all(b"{\"t\":\"end\"}\n").await.unwrap();
+            let how = relayed.await.unwrap();
+            assert_eq!(how, if left { Relayed::Gone } else { Relayed::Ended });
+            let file = data
+                .path()
+                .join(format!("users/{OWNER}/sign-in-receipts-c1.json"));
+            assert_eq!(file.exists(), !left, "left: {left}");
+        }
     }
 
     #[tokio::test]

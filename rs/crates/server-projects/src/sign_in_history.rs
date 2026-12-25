@@ -6,7 +6,7 @@
 //!   the messages that were just read). A caller can only name the chat.
 //! - A chat in no list of the account, a deleted one, or one whose newest question is not the message being sent has no
 //!   history: [`State::Alone`]. One that is a Diary chat, sits in a Diary project, or cannot be read: [`State::Diary`],
-//!   and the message must not go either.
+//!   and the message must not go either. The same while the lock is held by others for too long: [`State::Busy`].
 //! - One receipt per pair ([`Receipts::take`]); a pair without one stays here, whatever the page says about it.
 //! - The newest pairs that fit into [`MAX_BYTES`] go; none is cut and none is skipped to make room for an older one.
 
@@ -36,6 +36,9 @@ pub enum State {
     Alone,
     /// A Diary chat, or one that cannot be read: nothing goes.
     Diary,
+    /// Somebody else was writing in the account's chats for longer than a reader waits, so nothing was looked at: nothing
+    /// goes now, and it may in a moment.
+    Busy,
 }
 
 /// What goes along, and in numbers what does not. A pair is a question with its answer.
@@ -96,7 +99,12 @@ pub fn read(
         return Earlier::none(State::Alone);
     }
     locked(data_dir, user, chat, now, diary_project, diary_chat)
-        .unwrap_or_else(|_| Earlier::none(State::Diary))
+        .unwrap_or_else(|e| {
+            Earlier::none(match e {
+                StoreError::Busy => State::Busy,
+                _ => State::Diary,
+            })
+        })
 }
 
 fn locked(
@@ -406,6 +414,17 @@ mod tests {
         c.store();
         std::fs::write(c.dir().join("projects.json"), "[{").unwrap();
         assert_eq!(c.read(Some("Now")).state, State::Diary);
+    }
+
+    #[test]
+    fn a_chat_somebody_else_is_writing_is_busy_not_a_diary_chat() {
+        let mut c = Chat::new(None);
+        c.turn("claude", "One?", "1");
+        c.say("user", "Now");
+        let held = lock_user(&c.dir()).unwrap();
+        assert_eq!(c.read(Some("Now")), Earlier::none(State::Busy));
+        drop(held);
+        assert_eq!(c.read(Some("Now")).pairs.len(), 1);
     }
 
     #[test]
