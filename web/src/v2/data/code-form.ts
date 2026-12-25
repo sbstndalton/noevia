@@ -44,12 +44,14 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const online = state.network === true;
   const readPlan = choices.readPlan ?? true;
   const domains = choices.domains ?? '';
-  const capabilities = (choices.capabilities ?? state.defaultCapabilities ?? []).filter((a) => state.capabilities.includes(a));
   const folders = (useCodeFolders().offer?.folders ?? []).filter((x) => x.kind !== 'server' && !x.closed);
   const own = folders.find((x) => x.id === folder);
   // The one he used last, or the only one there is. Of several he never used, none is taken for him, and none of the server's in place of his own: that one may not be
   // read yet, or be gone.
   const repository = own || state.repositories.some((r) => r.id === folder) ? folder : state.repositories.length === 1 && !OWN.test(folder) ? state.repositories[0].id : '';
+  /** What reaches other machines is refused in a folder that stays on his (rs code_folder_routes `checked`). */
+  const barred = (a: CodeAction): boolean => !!own?.staysHome && (needsNetwork(a) || a === 'git_push');
+  const capabilities = (choices.capabilities ?? state.defaultCapabilities ?? []).filter((a) => state.capabilities.includes(a) && !barred(a));
   const blocker = useBlocker(projectId, state, code)(!!own);
   // A folder of his own has no Planner.
   const offered = offeredPreparations(state.promptPreparation).filter((m) => !own || m.id === 'direct');
@@ -81,7 +83,7 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
     /** The task is to be listed under another project: what he sees in the box goes along. */
     takeTo: (id: string) => writePref(keyOf(id), forOneTask(choices)),
     /** The folder in words, and whether it is one of his own. */
-    folderName: own?.name ?? repository, own: !!own,
+    folderName: own?.name ?? repository, own: !!own, barred,
     yes, allow,
     /** The task that has to end first. */
     blocker,

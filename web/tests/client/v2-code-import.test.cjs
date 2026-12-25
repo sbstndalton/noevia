@@ -27,7 +27,7 @@ async function sheet({ s = foldersServer(), role = 'admin', page = '', projects 
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     d.w.localStorage.removeItem('noevia.v2.codeFolder.u1');
     const { JOB } = await d.ssr('/src/v2/data/code-import.ts'); Object.assign(JOB, { everyMs: 20, silent: 3 });
-    const { useCodeImport, WorkInCode } = await d.ssr('/src/v2/surfaces/CodeImport.tsx');
+    const { useCodeImport, WorkInCode, SETTLE } = await d.ssr('/src/v2/surfaces/CodeImport.tsx'); SETTLE.ms = 5;
     const { ChoiceSheet } = await d.ssr('/src/v2/components/ChoiceSheet.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     const { lastFolder } = await d.ssr('/src/v2/data/code-folder.ts');
@@ -91,14 +91,14 @@ test('his projects stand first, those in Code before the others; the server’s 
 });
 
 test('before anything is brought in: how many files, how big, what stays out and why; protected files have no names, even if the server sent some', async () => {
-  const s = foldersServer({ preview: { garden: { leftOut: [{ reason: 'protected', count: 2, names: ['secret.md'] }, { reason: 'origin', count: 1, names: ['told.md'] }, { reason: 'too_large', count: 6, names: ['a.raw', 'b.raw', 'c.raw', 'd.raw', 'e.raw'] }, { reason: 'something new', count: 1, names: [] }] } } });
+  const s = foldersServer({ preview: { garden: { leftOut: [{ reason: 'protected', count: 2, names: ['secret.md'] }, { reason: 'origin', count: 1, names: ['told.md'] }, { reason: 'tool', count: 4, names: ['chat.md'] }, { reason: 'too_large', count: 6, names: ['a.raw', 'b.raw', 'c.raw', 'd.raw', 'e.raw'] }, { reason: 'something new', count: 1, names: [] }] } } });
   await sheet({ s }, async (d) => {
     await d.open(); await d.press('[data-project="garden"]');
     assert.equal(d.at(), 'project'); assert.equal(d.q('[data-host]'), null, 'one thing at a time');
-    assert.match(d.q('[data-comes-in]').textContent, /^42 files · 17\d(\.\d)?\s?k/i);
+    assert.match(d.q('[data-comes-in]').textContent, /^42 files come in · 17\d(\.\d)?\s?k/i);
     const out = d.q('[data-left-out]').textContent;
-    assert.match(out, /^10 files stay out/); assert.match(out, /Protected with your Diary and memory2/); assert.match(out, /Nobody can say where they come from1To be safe, they stay out\. If you know one and want it here, add it to the project again yourself, with “Add files” under Files\. That copy then counts as yours\./); assert.match(out, /Too big6a\.raw, b\.raw, c\.raw and 3 more/); assert.match(out, /Another reason1/);
-    assert.doesNotMatch(d.box().textContent, /secret|told\.md/);
+    assert.match(out, /^14 stay out/); assert.match(out, /Protected with your Diary and memory2/); assert.match(out, /Nobody can say where they come from1/); assert.match(out, /Written by a chat or a tool, not by you4/); assert.match(out, /Too big6a\.raw, b\.raw, c\.raw and 3 more/); assert.match(out, /Another reason1/);
+    assert.doesNotMatch(d.box().textContent, /secret|told\.md|chat\.md/);
     await d.press(d.button('Show names')); assert.match(d.q('[data-left-out]').textContent, /a\.raw, b\.raw, c\.raw, d\.raw, e\.raw and 1 more/);
     assert.equal(d.calls('POST', /folders$/).length, 0, 'looking brings nothing in');
     assert.ok(d.q('[data-goes="local"]')); assert.doesNotMatch(d.box().textContent, /outside/);
@@ -121,15 +121,17 @@ test('an assistant outside is named before his yes, and the yes is sent only wit
   await sheet({ s: foldersServer({ goesTo: CLOUD }) }, async (d) => {
     await d.open(); await d.press('[data-project="garden"]');
     assert.match(d.q('[data-goes="cloud"]').textContent, /Example Cloud runs outside your machines/);
-    assert.equal(d.q('[data-bring-in]').textContent, 'Yes, Example Cloud may read them');
-    assert.ok(d.q('[data-goes="cloud"]').compareDocumentPosition(d.q('[data-bring-in]')) & 4, 'it stands before the button');
-    await d.press('[data-bring-in]'); await d.settle(80);
+    assert.equal(d.q('[data-bring-in]'), null, 'a permission has the look of one'); assert.match(d.q('[data-foot] [data-question] p').textContent, /^Example Cloud would see the files in this folder\. Allow it/);
+    assert.deepEqual([...d.q('[data-foot]').querySelectorAll('button')].map((b) => b.textContent), ['Decline', 'Allow']);
+    assert.ok(d.q('[data-goes="cloud"]').compareDocumentPosition(d.q('[data-foot]')) & 4, 'it stands before the button');
+    await d.press('[data-answer="deny"]'); assert.equal(d.at(), 'list'); assert.equal(d.calls('POST', /folders$/).length, 0, 'a no brings nothing in');
+    await d.press('[data-project="garden"]'); await d.press('[data-answer="approve"]'); await d.settle(80);
     assert.equal(d.calls('POST', /folders$/)[0].body.cloudOk, true); assert.equal(d.chosen.length, 1);
   });
   // Neither a name nor a plain "local": it counts as outside, and says so.
   await sheet({ s: foldersServer({ goesTo: { kind: 'who knows', assistants: [] } }) }, async (d) => {
     await d.open(); await d.press('[data-project="garden"]');
-    assert.match(d.q('[data-goes="cloud"]').textContent, /The coding assistant runs outside/); assert.equal(d.q('[data-bring-in]').textContent, 'Yes, it may read them');
+    assert.match(d.q('[data-goes="cloud"]').textContent, /The coding assistant runs outside/); assert.match(d.q('[data-foot] [data-question] p').textContent, /^The coding assistant would see/);
   });
 });
 
@@ -141,7 +143,7 @@ test('the assistant became one outside while he looked: he is shown it, nothing 
     await d.press('[data-bring-in]'); await d.settle(80);
     assert.equal(s.folders.length, 0); assert.equal(d.at(), 'project'); d.says(/Something changed in the meantime/); d.says(/Example Cloud runs outside/);
     assert.equal(d.calls('POST', /folders$/).length, 1);
-    await d.press('[data-bring-in]'); await d.settle(80); assert.equal(d.calls('POST', /folders$/)[1].body.cloudOk, true); assert.equal(s.folders.length, 1);
+    await d.press('[data-answer="approve"]'); await d.settle(80); assert.equal(d.calls('POST', /folders$/)[1].body.cloudOk, true); assert.equal(s.folders.length, 1);
   });
 });
 
@@ -261,4 +263,63 @@ test('a project’s name becomes a folder’s; the same signs are refused as on 
   assert.equal(nameFrom('  Beds / 2026\u202e\n'), 'Beds 2026'); assert.equal(nameFrom('x'.repeat(90)).length, 80);
   for (const bad of ['', ' a', 'a/b', 'a\u0007', 'a\u200bb', 'a\ufeff', 'x'.repeat(81)]) assert.equal(nameOk(bad), false, JSON.stringify(bad));
   for (const good of ['a', 'Größe 1', '🌱'.repeat(80)]) assert.equal(nameOk(good), true, good);
+});
+
+const UNSURE = (n) => Array.from({ length: n }, (_, i) => ({ name: `notes-${i + 1}.md`, size: 1000 + i }));
+const ticks = (d) => d.qa('[data-mine]').map((l) => [l.dataset.mine, l.querySelector('input').checked]);
+const tick = async (d, name) => { await d.click(d.q(`[data-mine="${name}"] input`)); };
+test('files nobody knows the writer of: what a tick means stands before the first, none is ticked for him, there is no way to take all; each change is counted anew', async () => {
+  const s = foldersServer({ preview: { garden: { unsure: UNSURE(3) } } });
+  await sheet({ s }, async (d) => {
+    await d.open(); await d.press('[data-project="garden"]');
+    assert.deepEqual(ticks(d), [['notes-1.md', false], ['notes-2.md', false], ['notes-3.md', false]]);
+    const group = d.q('[data-unsure]'); assert.match(group.textContent, /stays on your own machines for good: no assistant outside, no internet\..*doesn’t know who wrote these files\. It may have been a chat that had read your Diary/);
+    assert.ok([...group.querySelectorAll('p')].at(-1).compareDocumentPosition(d.q('[data-mine]')) & 4, 'before the first tick'); assert.equal(group.querySelector('button, input[type="search"]'), null);
+    assert.equal(d.q('[data-stays-home]'), null); assert.doesNotMatch(group.textContent, /0000/, 'the fingerprint is not shown');
+    await tick(d, 'notes-1.md'); await tick(d, 'notes-3.md'); await d.settle(80);
+    assert.deepEqual(ticks(d).map((x) => x[1]), [true, false, true]); d.says(/44 files come in/); d.says(/Nobody can say where they come from1/); assert.ok(d.q('[data-stays-home]'));
+    await tick(d, 'notes-1.md'); await d.settle(80); d.says(/43 files come in/);
+    await d.press('[data-bring-in]'); await d.settle(100);
+    const [made] = d.calls('POST', /folders$/); assert.deepEqual(made.body.mine.map((m) => m.name), ['notes-3.md']); assert.equal(made.body.mine[0].fingerprint.length, 64); assert.equal(d.chosen.length, 1);
+    await d.open(); assert.ok(d.q('[data-own-folder] [data-home]'), 'the sign at its name');
+  });
+});
+test('nothing goes in without the last choice being counted: the button waits for it', async () => {
+  const s = foldersServer({ preview: { garden: { unsure: UNSURE(1) } } });
+  await sheet({ s }, async (d) => {
+    const { SETTLE } = await d.ssr('/src/v2/surfaces/CodeImport.tsx'); SETTLE.ms = 60;
+    await d.open(); await d.press('[data-project="garden"]'); await tick(d, 'notes-1.md');
+    assert.equal(d.q('[data-bring-in]').disabled, true); assert.deepEqual(ticks(d), [['notes-1.md', true]]); await d.settle(150); assert.equal(d.q('[data-bring-in]').disabled, false);
+  });
+});
+test('with an assistant outside a tick makes it impossible, and that is said; without it he can go on', async () => {
+  await sheet({ s: foldersServer({ goesTo: CLOUD, preview: { garden: { unsure: UNSURE(1) } } }) }, async (d) => {
+    await d.open(); await d.press('[data-project="garden"]'); assert.ok(d.q('[data-answer="approve"]'));
+    await tick(d, 'notes-1.md'); await d.settle(80); assert.equal(d.q('[data-foot]'), null); d.says(/Without the ticks it can come in/); assert.deepEqual(ticks(d), [['notes-1.md', true]]);
+    await tick(d, 'notes-1.md'); await d.settle(80); assert.ok(d.q('[data-answer="approve"]'));
+  });
+});
+test('nothing goes in without his word: he is still asked; many files have a search and the rest on request', async () => {
+  await sheet({ s: foldersServer({ preview: { garden: { allowed: false, code: 'empty', files: 0, bytes: 0, leftOut: [], unsure: UNSURE(30) } } }) }, async (d) => {
+    await d.open(); await d.press('[data-project="garden"]'); d.says(/Nothing comes in yet/); assert.equal(ticks(d).length, 12); assert.equal(d.q('[data-mine-all]').textContent, 'Show all 30');
+    await d.setValue(d.q('[data-unsure] input[type="search"]'), 'S-29'); assert.deepEqual(ticks(d), [['notes-29.md', false]]);
+    await d.setValue(d.q('[data-unsure] input[type="search"]'), 'nope'); d.says(/No file has this in its name/);
+    await d.setValue(d.q('[data-unsure] input[type="search"]'), ''); await d.press('[data-mine-all]'); assert.equal(ticks(d).length, 30);
+    await tick(d, 'notes-30.md'); await d.settle(80); d.says(/1 file comes in/); assert.ok(d.q('[data-bring-in]'));
+  });
+});
+test('an assistant outside is allowed only after the end of the words was in view, with the real times; Decline always works', async () => {
+  await sheet({ s: foldersServer({ goesTo: CLOUD }) }, async (d) => {
+    const { HOLD } = await d.ssr('/src/v2/components/use-seen.ts'); const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts');
+    const was = [HOLD.ms, ARM.ms, globalThis.IntersectionObserver]; HOLD.ms = 150; ARM.ms = 500; const seers = [];
+    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { seers.push([this, el]); this.cb([{ target: el, isIntersecting: false }]); } unobserve() {} disconnect() {} };
+    try {
+      await d.open(); await d.press('[data-project="garden"]'); await d.settle(700);
+      const allow = () => d.q('[data-answer="approve"]');
+      assert.equal(allow().disabled, true); assert.ok(d.q('[data-question-more]'), 'and it says that it goes on'); assert.equal(d.q('[data-answer="deny"]').disabled, false);
+      await d.act(async () => { for (const [o, el] of seers) if (el.hasAttribute('data-request-end')) o.cb([{ target: el, isIntersecting: true }]); }); await d.settle(400);
+      assert.equal(allow().disabled, false); await d.click(allow()); await d.settle(60); assert.equal(d.calls('POST', /folders$/).length, 0, 'a press in the moment it came to life counts for nothing');
+      await d.settle(600); await d.click(allow()); await d.settle(100); assert.equal(d.calls('POST', /folders$/)[0].body.cloudOk, true);
+    } finally { [HOLD.ms, ARM.ms, globalThis.IntersectionObserver] = was; }
+  });
 });

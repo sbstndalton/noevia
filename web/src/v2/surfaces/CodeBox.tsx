@@ -12,7 +12,7 @@ import '../i18n/folders';
 import '../i18n/projects';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { useT } from '../i18n';
-import { AssistantChoice, MayChoice } from './CodeChoices';
+import { AssistantChoice, MayChoice, type Listed } from './CodeChoices';
 
 /** Why no task starts, in one sentence, and the way to the switch. */
 export function PausedNotice() {
@@ -22,8 +22,8 @@ export function PausedNotice() {
 
 /** The message box: what to do, what it may do, Send. While a task works it can be written in, not sent. Over it stands only what is wrong. `folder`: the word for the folder,
  *  where the page does not already say it in its middle. */
-export function CodeBox({ state, form: f, busy, placeholder, note, folder, onNoFolder, onWriting }: {
-  state: CodeState; form: CodeForm; busy: string; placeholder: string; folder?: React.ReactNode;
+export function CodeBox({ state, form: f, busy, placeholder, note, folder, listed, onNoFolder, onWriting }: {
+  state: CodeState; form: CodeForm; busy: string; placeholder: string; folder?: React.ReactNode; listed?: Listed;
   /** A quiet line over the text: another task is at work. */
   note?: React.ReactNode;
   /** Send was meant, and no folder is chosen yet. */
@@ -67,7 +67,7 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, onNoF
           aria-label={t('projects.code.whatAria')} placeholder={placeholder} />
         <div className="comp-row">
           {folder}
-          <MayChoice state={state} form={f} />
+          <MayChoice state={state} form={f} listed={listed} />
           <AssistantChoice state={state} form={f} />
           <span className="sp" />
           <button type="submit" className="send" aria-label={busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')} title={t('projects.code.startTask')} aria-describedby={f.noHarnesses ? 'code-no-harness-note' : undefined} disabled={!f.ready && !f.needsFolder}><ArrowUp className="i" aria-hidden /></button>

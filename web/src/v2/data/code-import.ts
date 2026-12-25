@@ -17,6 +17,8 @@ export interface CodeFolder {
   running: boolean;
   /** Finished tasks whose work is not in the folder. */
   unaccepted: number;
+  /** It never leaves his machines: he took a file along of which nobody knows who wrote it. For good. */
+  staysHome: boolean;
   /** A file in it is protected now: it can't be worked in or read any more. */
   closed: boolean;
 }
@@ -24,7 +26,11 @@ export interface Can { import: boolean; empty: boolean; refresh: boolean; rename
 export interface LeftOut { reason: string; count: number; names: string[] }
 export interface GoesTo { kind: 'local' | 'cloud'; assistants: string[] }
 interface Shown { leftOut: LeftOut[]; goesTo: GoesTo; allowed: boolean; code: string | null; token: string }
-export interface ImportPreview extends Shown { name: string; files: number; bytes: number }
+/** A file as he was shown it: `fingerprint` stands for its content and goes back unchanged. */
+export interface Mine { name: string; fingerprint: string }
+/** A file without a record of who wrote it. `taken`: he said that it is his, and this preview counts it in. */
+export interface Unsure extends Mine { size: number; taken: boolean }
+export interface ImportPreview extends Shown { name: string; files: number; bytes: number; unsure: Unsure[]; staysHome: boolean }
 export interface RefreshPreview extends Shown { added: number; changed: number; removed: number; both: string[] }
 /** A refusal: the server's fixed code, never its words. `count` goes with `unaccepted`. */
 export interface Refusal { refused: string; count: number | null }
@@ -43,13 +49,15 @@ function folderOf(v: unknown): CodeFolder | null {
   const from = obj(f.project);
   return {
     id, name, kind, project: text(from.id) ? { id: text(from.id), name: text(from.name) } : null, files: count(f.files), bytes: count(f.bytes),
-    importedAt: count(f.importedAt) || null, newer: typeof f.newer === 'number' ? count(f.newer) : null, running: f.running === true, unaccepted: count(f.unaccepted), closed: !!f.closed,
+    importedAt: count(f.importedAt) || null, newer: typeof f.newer === 'number' ? count(f.newer) : null, running: f.running === true, unaccepted: count(f.unaccepted), closed: !!f.closed, staysHome: f.staysHome === true,
   };
 }
+/** Only counted, whatever a server sends along. */
+const NAMELESS = ['protected', 'origin', 'tool'];
 function shownOf(b: Json): Shown {
   const goes = obj(b.goesTo);
   return {
-    leftOut: list(b.leftOut).map(obj).map((l) => ({ reason: text(l.reason), count: count(l.count), names: l.reason === 'protected' || l.reason === 'origin' ? [] : texts(l.names) })).filter((l) => l.count > 0),
+    leftOut: list(b.leftOut).map(obj).map((l) => ({ reason: text(l.reason), count: count(l.count), names: NAMELESS.includes(text(l.reason)) ? [] : texts(l.names) })).filter((l) => l.count > 0),
     // Anything but a plain "local" counts as outside.
     goesTo: { kind: goes.kind === 'local' ? 'local' : 'cloud', assistants: texts(goes.assistants) },
     allowed: b.allowed === true && !!text(b.token), code: text(b.code) || null, token: text(b.token),
@@ -118,6 +126,10 @@ function loadOnce(): void {
 /** A folder of his own that a task can work in, by its id: it starts at another address than one of the server's. */
 export const ownFolder = (id: string): CodeFolder | undefined => kept.offer?.folders.find((f) => f.id === id && f.kind !== 'server' && !f.closed);
 
+/** What is known of the folders, without asking: for a page that only names one. */
+const NO_FOLDERS: CodeFolder[] = [];
+export const useKnownFolders = (): CodeFolder[] => useSyncExternalStore(subscribe, () => kept.offer?.folders ?? NO_FOLDERS, () => NO_FOLDERS);
+
 /** The folders, for an administrator, while Code is switched on. Read when a page that shows them opens. */
 export function useCodeFolders(): Pick<Kept, 'offer' | 'coming' | 'missed'> {
   const user = useContext(SessionContext)?.user;
@@ -131,9 +143,13 @@ export function useCodeFolders(): Pick<Kept, 'offer' | 'coming' | 'missed'> {
   return now.user === id ? now : NONE;
 }
 
-export async function previewImport(projectId: string): Promise<ImportPreview | Refusal> {
-  const r = await ask('/preview', 'POST', { projectId });
-  return r.ok ? { ...shownOf(r.body), name: text(r.body.name), files: count(r.body.files), bytes: count(r.body.bytes) } : r.refusal;
+/** How many files he can be asked about at most (code_folder_routes.rs). */
+const MAX_MINE = 1000;
+export async function previewImport(projectId: string, mine: readonly Mine[] = []): Promise<ImportPreview | Refusal> {
+  const r = await ask('/preview', 'POST', { projectId, ...(mine.length > 0 ? { mine } : {}) });
+  if (!r.ok) return r.refusal;
+  const unsure = list(r.body.unsure).map(obj).map((u) => ({ name: text(u.name), fingerprint: text(u.fingerprint), size: count(u.size), taken: u.taken === true })).filter((u) => u.name && u.fingerprint).slice(0, MAX_MINE);
+  return { ...shownOf(r.body), name: text(r.body.name), files: count(r.body.files), bytes: count(r.body.bytes), unsure, staysHome: r.body.staysHome === true };
 }
 export async function previewRefresh(id: string): Promise<RefreshPreview | Refusal> {
   const r = await ask(`/${encodeURIComponent(id)}/refresh/preview`, 'POST', {});
@@ -144,13 +160,13 @@ export async function previewRefresh(id: string): Promise<RefreshPreview | Refus
 export const JOB = { everyMs: 1000, silent: 10 };
 
 /** Makes a folder: from a project, or an empty one. It goes on when the sheet is closed; the store says that it does. */
-export async function makeFolder(from: { projectId: string; name: string; token: string; cloudOk: boolean } | { name: string }): Promise<CodeFolder | Refusal> {
+export async function makeFolder(from: { projectId: string; name: string; token: string; cloudOk: boolean; mine: readonly Mine[] } | { name: string }): Promise<CodeFolder | Refusal> {
   const { user } = kept;
   if (kept.coming) return refusal('busy');
   const projectId = 'projectId' in from ? from.projectId : '';
   set({ coming: { projectId, name: from.name, done: null, of: null }, missed: null });
   // `cloudOk` is his yes to an assistant outside: it is not sent where nobody asked him.
-  const body: Json = 'projectId' in from ? { projectId, name: from.name, token: from.token, ...(from.cloudOk ? { cloudOk: true } : {}) } : { name: from.name, empty: true };
+  const body: Json = 'projectId' in from ? { projectId, name: from.name, token: from.token, ...(from.cloudOk ? { cloudOk: true } : {}), ...(from.mine.length > 0 ? { mine: from.mine } : {}) } : { name: from.name, empty: true };
   const end = await follow(user, await ask('', 'POST', body));
   if (!still(user)) return refusal('gone');
   await loadFolders();

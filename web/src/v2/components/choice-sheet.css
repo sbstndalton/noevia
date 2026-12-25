@@ -21,3 +21,7 @@
 .choice-group > input { width: calc(100% - 2 * var(--sp-2)); margin: var(--sp-1) var(--sp-2) }
 [data-slot="drawer-content"] .choice-group > button { min-height: 48px; font-size: 16px }
 @media (hover: hover) and (pointer: fine) { .choice-group > button:enabled:hover { background: var(--hover) } }
+/* The sign of a folder that never leaves his machines, beside its name (components/StaysHome.tsx). */
+.stays-home { display: inline-flex; flex: none; vertical-align: -2px; margin-inline: var(--sp-1); color: var(--text-subtle) }
+.stays-home > svg { width: 14px; height: 14px }
+.ci-home > .stays-home { margin: 3px 0 0 }

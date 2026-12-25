@@ -2,6 +2,7 @@ import { useCallback, useContext, useMemo, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import type { CodeTaskRow } from '../../shared/code/api';
 import { needGroups, refreshCodeTasks, useCodeTasks, type Need } from '../data/code-tasks';
+import { FolderSign } from '../components/StaysHome';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { setLastProject } from '../data/code-last-project';
 import { folderOf, foldersHere, keepFolder } from '../data/code-folder';
@@ -85,7 +86,7 @@ export function CodeList({ surface, onNavigate, member = false }: { surface: Sur
             {rows.filter((x, i) => !cut || i < EARLIER || isOpen(x)).map((x) => (
               <button key={x.id} type="button" className="code-row" data-task-id={x.id} aria-current={isOpen(x) ? 'page' : undefined} onClick={() => { openTask(x); onNavigate?.(); }}>
                 <span className="code-mark-of" aria-hidden="true">{markOf(under(x)[1])}</span>
-                <span className="code-row-words"><span dir="auto">{x.title || t('projects.active.codeTask')}</span><span dir="auto">{place(x)}</span></span>
+                <span className="code-row-words"><span dir="auto">{x.title || t('projects.active.codeTask')}</span><span dir="auto">{place(x)}<FolderSign id={x.folder?.id} /></span></span>
                 <span className="code-row-end" data-stands={need}>{stands(x)}</span>
               </button>
             ))}

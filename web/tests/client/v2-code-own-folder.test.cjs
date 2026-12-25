@@ -25,7 +25,7 @@ async function code({ s = world(), c = codeServer(), hash = '#/code/new', folder
 
 test('a start goes to the folder’s own address, and the task has a page without a project', async () => {
   await code({}, async (d) => {
-    assert.equal(d.q('.code-where').textContent, 'Garden plan'); assert.equal(d.q('[data-start-under]'), null, 'it is listed under no project');
+    assert.equal(d.q('.code-where').textContent, 'Garden plan'); await d.open('may'); assert.equal(d.q('[data-under]'), null, 'it is listed under no project'); await d.shut('may');
     await d.write('Sort the beds'); await d.send();
     assert.deepEqual(d.s.starts, [{ folder: OWN, prompt: 'Sort the beds', capabilities: ['read_repository', 'edit_file'], domains: [], harness: 'pi' }]);
     assert.equal(d.c.starts.length, 0, 'nothing went to the project');
@@ -218,4 +218,16 @@ test('work that stays here is offered no yes, and an older server neither', asyn
   await code({ s: world({ assistant: { ...FIRST, allowed: false } }) }, async (d) => {
     assert.equal(d.question(), null); await d.write('x'); await d.send(); assert.equal(d.question(), null); assert.match(d.q('.code-problem').textContent, /stays on your own machines/);
   });
+});
+
+test('a folder that stays on his machines has its sign wherever it is named, and what would leave them cannot be allowed there', async () => {
+  const s = world(); s.folders[0].staysHome = true; s.tasks.push(mine({ status: 'completed', result: { tools: 1 } }));
+  const c = codeServer({ defaultCapabilities: ['read_repository', 'edit_file', 'git_push'] });
+  await code({ s, c }, async (d) => {
+    assert.ok(d.q('.code-where [data-home]')); await d.open('may');
+    for (const a of ['network', 'install_dependency', 'git_push']) { const b = d.q(`[data-may="${a}"]`); assert.equal(b.disabled, true, a); assert.match(b.textContent, /not in this folder/); }
+    await d.shut('may'); await d.write('x'); await d.send(); assert.deepEqual(s.starts[0].capabilities, ['read_repository', 'edit_file']);
+    await d.goTo('#/code/task/o1'); assert.ok(d.q('[data-code-folder] [data-home]'));
+  });
+  await code({ s: world() }, async (d) => assert.equal(d.q('[data-home]'), null));
 });

@@ -3,11 +3,13 @@ import { Check, ChevronDown, ChevronRight, Folder } from 'lucide-react';
 import { PLANNER_PREPARATION, type CodeAction, type CodeState } from '../../shared/code/api';
 import type { Project } from '../../shared/types';
 import { ChoiceSheet } from '../components/ChoiceSheet';
+import { FolderSign } from '../components/StaysHome';
 import { Input } from '../components/ui/input';
 import type { CodeForm } from '../data/code-form';
 import { actionName, harnessLabel, needsNetwork, prepWords, wayOut } from '../lib/code-tab-model';
 import { KNOWN_ACTIONS, actionLabel } from '../lib/task-model';
 import '../i18n/common';
+import '../i18n/folders';
 import '../i18n/projects';
 import { useT } from '../i18n';
 import { useCodeImport } from './CodeImport';
@@ -22,53 +24,45 @@ const Row = ({ name, on, held = false, onPick, ...rest }: { name: string; on: bo
   <button type="button" {...rest} aria-pressed={on} disabled={held} onClick={onPick}><span dir="auto">{name}</span>{on && <Check aria-hidden strokeWidth={1.75} />}</button>
 );
 
-/** What the task works in: a folder registered on this server, under its real name. Chat projects come here once the server can bring one in, above the folders. Under which
- *  project the task is listed is not where it works: one quiet line at the end, with a choice of its own. */
-export function FolderChoice({ state, form: f, project, projects, onProject, open, onOpen, big = false }: {
-  state: CodeState; form: CodeForm; project: Project; projects: Project[]; onProject: (id: string) => void; open: boolean; onOpen: (open: boolean) => void;
+/** What the task works in: one of his projects or own folders where the server can bring one in, or a folder registered on this server, under its real name. */
+export function FolderChoice({ state, form: f, open, onOpen, big = false }: {
+  state: CodeState; form: CodeForm; open: boolean; onOpen: (open: boolean) => void;
   /** Under the question in the middle of the page, not in the box. */
   big?: boolean;
 }) {
   const t = useT();
-  const [under, setUnder] = useState(false);
-  const show = (o: boolean) => { if (!o) setUnder(false); onOpen(o); };
-  const own = useCodeImport({ open, chosen: f.repository, held: f.held, onChoose: (x) => { f.chooseFolder(x.id); show(false); } });
+  const own = useCodeImport({ open, chosen: f.repository, held: f.held, onChoose: (x) => { f.chooseFolder(x.id); onOpen(false); } });
   if (state.repositories.length === 0 && !own.offered) return null;
-  const mine = own.nameOf(f.repository);
-  const now = own.busy || mine || f.repository || t('projects.code.start.choose');
-  const sheet = (
-    <ChoiceSheet title={own.title ?? t(under ? 'projects.code.start.whichProject' : 'projects.code.start.where')} open={open} onOpen={show} align={big ? 'center' : 'start'}
+  const now = own.busy || own.nameOf(f.repository) || f.repository || t('projects.code.start.choose');
+  return (
+    <ChoiceSheet title={own.title ?? t('projects.code.start.where')} open={open} onOpen={onOpen} align={big ? 'center' : 'start'}
       trigger={<button type="button" data-code-folder-choice="" data-empty={f.repository ? undefined : ''} className={big ? 'code-where' : 'code-word'} aria-label={`${t('projects.code.start.where')}: ${now}`}>
-        <Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{now}</span>{big ? <ChevronRight aria-hidden strokeWidth={1.75} /> : <ChevronDown aria-hidden strokeWidth={1.75} />}</button>}>
-      {!under && own.view}
-      {own.deep ? null : under ? (
-        <Group titled name={t('projects.code.start.whichProject')}>
-          {projects.map((p) => <Row key={p.id} data-listed-under={p.id} name={p.name} on={p.id === project.id} held={f.held} onPick={() => { if (p.id === project.id) { setUnder(false); return; } show(false); f.takeTo(p.id); onProject(p.id); }} />)}
+        <Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{now}</span>{!own.busy && <FolderSign id={f.repository} />}{big ? <ChevronRight aria-hidden strokeWidth={1.75} /> : <ChevronDown aria-hidden strokeWidth={1.75} />}</button>}>
+      {own.view}
+      {!own.deep && state.repositories.length > 0 && (
+        <Group name={t('projects.code.start.folders')}>
+          {state.repositories.map((r) => <Row key={r.id} data-folder={r.id} name={r.id} on={r.id === f.repository} held={f.held} onPick={() => { f.chooseFolder(r.id); onOpen(false); }} />)}
         </Group>
-      ) : (
-        <>
-          {state.repositories.length > 0 && <Group name={t('projects.code.start.folders')}>
-            {state.repositories.map((r) => <Row key={r.id} data-folder={r.id} name={r.id} on={r.id === f.repository} held={f.held} onPick={() => { f.chooseFolder(r.id); show(false); }} />)}
-          </Group>}
-          {projects.length > 1 && !mine && <button type="button" data-under="" className="choice-more" disabled={f.held} onClick={() => setUnder(true)}><span dir="auto">{t('projects.code.start.under', { project: project.name })}</span><ChevronRight aria-hidden strokeWidth={1.75} /></button>}
-        </>
       )}
     </ChoiceSheet>
   );
-  if (!big || projects.length < 2 || mine) return sheet;
-  // What the project shares goes along with the task, so the start names it.
-  return <>{sheet}<button type="button" data-start-under="" className="code-under" disabled={f.held} onClick={() => { setUnder(true); onOpen(true); }}><span dir="auto">{t('projects.code.start.under', { project: project.name })}</span></button></>;
 }
 
-/** What the task may do, said in a few words on its button; behind it each permission, the sites, and how the task is prepared where there is a choice. */
-export function MayChoice({ state, form: f }: { state: CodeState; form: CodeForm }) {
+/** Which project the next task is listed under. What that project shares into Code goes along with the task, so it can be seen and changed: in the task's own menu, at the end. */
+export interface Listed { project: Project; projects: Project[]; onProject: (id: string) => void }
+
+/** What the task may do, said in a few words on its button; behind it each permission, the sites, how the task is prepared where there is a choice, and which project it is listed under. */
+export function MayChoice({ state, form: f, listed }: { state: CodeState; form: CodeForm; listed?: Listed }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpened] = useState(false);
+  const [under, setUnder] = useState(false);
+  const setOpen = (o: boolean) => { if (!o) setUnder(false); setOpened(o); };
   const sent = f.capabilities.filter((a) => f.online || !needsNetwork(a));
   const reads = sent.length > 0 && sent.every((a) => a === 'read_repository');
   // The button also says that the next task has a way out, and where to.
   const out = f.network ? wayOut(f.sites) : '';
   const allowed = (a: CodeAction): string => {
+    if (f.barred(a)) return t('folders.mayNot');
     if (!f.online && needsNetwork(a)) return t(state.networkState === 'unavailable' ? 'projects.code.may.notNow' : 'projects.code.may.notHere');
     // The server lets a task reach the sites he names without asking, and no others (code-actions `decide`, the grant in code-harness `claim`). An installation
     // with a named site opens the same way, also with the network itself off.
@@ -80,11 +74,16 @@ export function MayChoice({ state, form: f }: { state: CodeState; form: CodeForm
     return t(a === 'read_repository' ? 'projects.code.may.yes' : 'projects.code.may.asks');
   };
   return (
-    <ChoiceSheet title={t('projects.code.mayDo')} open={open} onOpen={setOpen}
+    <ChoiceSheet title={t(under ? 'projects.code.start.whichProject' : 'projects.code.mayDo')} open={open} onOpen={setOpen}
       trigger={<button type="button" data-code-may="" data-out={out ? '' : undefined} className="code-word"><span>{t(reads ? 'projects.code.may.onlyReads' : 'projects.code.may.asksFirst')}{out && ` · ${out}`}</span><ChevronDown aria-hidden strokeWidth={1.75} /></button>}>
+      {under && listed ? (
+        <Group titled name={t('projects.code.start.whichProject')}>
+          {listed.projects.map((p) => <Row key={p.id} data-listed-under={p.id} name={p.name} on={p.id === listed.project.id} held={f.held} onPick={() => { if (p.id === listed.project.id) { setUnder(false); return; } setOpen(false); f.takeTo(p.id); listed.onProject(p.id); }} />)}
+        </Group>
+      ) : <>
       <Group titled name={t('projects.code.mayDo')}>
         {state.capabilities.map((a) => {
-          const off = !f.online && needsNetwork(a);
+          const off = (!f.online && needsNetwork(a)) || f.barred(a);
           return <button key={a} type="button" role="switch" data-may={a} aria-checked={!off && f.capabilities.includes(a)} disabled={off || f.held} onClick={() => f.toggle(a)}><span>{nameOf(a)}</span><span>{allowed(a)}</span></button>;
         })}
         {f.asksSites && <Input value={f.domains} disabled={f.held} onChange={(e) => f.choose({ domains: e.target.value })} placeholder="registry.npmjs.org, pypi.org" aria-label={t('projects.code.sites')} />}
@@ -95,6 +94,8 @@ export function MayChoice({ state, form: f }: { state: CodeState; form: CodeForm
           {f.preparation === PLANNER_PREPARATION && <button type="button" data-read-plan="" role="switch" aria-checked={f.readPlan} disabled={f.held} onClick={() => f.choose({ readPlan: !f.readPlan })}><span>{t('projects.code.readPlan')}</span><span>{t(f.readPlan ? 'projects.code.may.yes' : 'projects.code.may.no')}</span></button>}
         </Group>
       )}
+      {listed && listed.projects.length > 1 && !f.own && <button type="button" data-under="" className="choice-more" disabled={f.held} onClick={() => setUnder(true)}><span dir="auto">{t('projects.code.start.under', { project: listed.project.name })}</span><ChevronRight aria-hidden strokeWidth={1.75} /></button>}
+      </>}
     </ChoiceSheet>
   );
 }

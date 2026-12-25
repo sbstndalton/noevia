@@ -134,7 +134,7 @@ function ApprovalHomeRow({
 
   const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
-    <ApprovalCard as="li" data-agent-row="" data-agent-approval={item.id} open={state === 'open'}
+    <ApprovalCard as="li" data-agent-row="" data-agent-approval={item.id} asks={item.approval?.id ?? item.id} open={state === 'open'}
       title={<h3 data-agent-row-title="">{showDirectionControls(item.title)}</h3>}
       actions={state === 'open' ? (
         <>

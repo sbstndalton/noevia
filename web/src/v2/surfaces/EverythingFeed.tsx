@@ -208,7 +208,7 @@ function FeedApprovalCard({
 
   const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
-    <ApprovalCard as="article" data-feed-card="approval" data-feed-id={item.id} open={state === 'open'}
+    <ApprovalCard as="article" data-feed-card="approval" data-feed-id={item.id} asks={item.approval?.id ?? item.id} open={state === 'open'}
       title={<h3>{showDirectionControls(item.title)}</h3>}
       actions={<>
         {state === 'open' ? (

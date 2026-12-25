@@ -6,7 +6,7 @@ import type { Project } from '../../shared/types';
 import { Button } from '../components/ui/button';
 import { ActionCode, hasActionCode } from '../components/ActionCode';
 import { Question } from '../components/Question';
-import { useSeen } from '../components/use-seen';
+import { showEnd, useSeen } from '../components/use-seen';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
@@ -253,7 +253,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
           {alone && !state && code.missing === 'failed' && canAct && <p role="alert" className="code-quiet">{t('folders.boxFailed')} <Button size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => void code.load()}>{t('common.tryAgain')}</Button></p>}
-          {project && state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
+          {project && state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read, approval.arguments) : 'all'} onReadLines={again} onRead={() => showEnd(end.current)} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
           {(state || alone) && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -304,8 +304,8 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
             again={without === 'none' ? { label: t('common.tryAgain'), onAnswer: onReadLines } : undefined}
             more={words.standing ? { label: words.standing, onAnswer: answer('approve_all') } : undefined}
             approve={words.approve ? { label: words.approve, onAnswer: answer('approve') } : undefined} />
-        : <CodeBox state={state} form={form} busy={code.busy} onWriting={setWriting} onNoFolder={() => setChoosing(true)}
-            folder={<FolderChoice state={state} form={form} project={project} projects={projects} onProject={onProject} open={choosing} onOpen={setChoosing} />}
+        : <CodeBox state={state} form={form} busy={code.busy} onWriting={setWriting} onNoFolder={() => setChoosing(true)} listed={{ project, projects, onProject }}
+            folder={<FolderChoice state={state} form={form} open={choosing} onOpen={setChoosing} />}
             placeholder={t('projects.code.nextIn', { project: form.folderName || project.name })}
             note={later && words ? <p className="code-box-busy">{words.title} <button type="button" onClick={() => setWriting(false)}>{t('projects.code.answerNow')}</button></p>
               : form.blocker ? <AtWork live={form.blocker} here={form.blocker.id === task?.id} own={form.own} /> : undefined} />}
@@ -356,7 +356,7 @@ function StartPage({ project, projects, code, state, wide, onProject, onStarted 
           <div className="code-column">
             <div className="code-start">
               <h1>{t('projects.code.start.title')}</h1>
-              <FolderChoice big state={state} form={form} project={project} projects={projects} onProject={onProject} open={choosing} onOpen={setChoosing} />
+              <FolderChoice big state={state} form={form} open={choosing} onOpen={setChoosing} />
             </div>
             {rows.length > 0 && (
               <section aria-label={t('projects.code.tasksOf', { project: project.name })} className="code-older">
@@ -370,7 +370,7 @@ function StartPage({ project, projects, code, state, wide, onProject, onStarted 
         <div className="code-bottom">
           {code.error && <p role="alert" className="code-problem">{code.error}</p>}
           <div className="code-act">
-            <CodeBox state={state} form={form} busy={code.busy} onWriting={() => undefined} onNoFolder={() => setChoosing(true)} placeholder={t('projects.code.whatPlaceholder')}
+            <CodeBox state={state} form={form} busy={code.busy} onWriting={() => undefined} onNoFolder={() => setChoosing(true)} listed={{ project, projects, onProject }} placeholder={t('projects.code.whatPlaceholder')}
               note={<>{form.blocker && <AtWork live={form.blocker} here={false} own={form.own} />}
                 {form.older && <p className="code-box-old"><button type="button" data-older-draft="" onClick={form.older.take}><span dir="auto">{t('projects.code.olderDraft', { text: form.older.text })}</span></button></p>}</>} />
           </div>

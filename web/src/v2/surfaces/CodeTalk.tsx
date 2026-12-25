@@ -2,6 +2,7 @@ import { useContext, useState } from 'react';
 import { Folder } from 'lucide-react';
 import type { CodeTask } from '../../shared/code/api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
+import { FolderSign } from '../components/StaysHome';
 import { PipelineDetails, PipelineStrip, ReviewVerdict } from '../components/PipelineCards';
 import { folderOf, foldersHere } from '../data/code-folder';
 import { SessionContext } from '../data/session';
@@ -29,7 +30,7 @@ export function CodeTalk({ task, empty, unchanged = false }: { task: CodeTask; /
   const folder = folderOf(task, foldersHere(user));
   return (
     <>
-      {folder && <p data-code-folder="" className="code-quiet code-in"><Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{t('projects.code.worksIn', { folder })}</span></p>}
+      {folder && <p data-code-folder="" className="code-quiet code-in"><Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{t('projects.code.worksIn', { folder })}<FolderSign id={task.folder?.id} /></span></p>}
       {task.task?.trim() && <div className="code-said"><div dir="auto">{task.task}</div>{isMessageStart(task) && <p>{t('projects.code.messageStart')}</p>}</div>}
       <PipelineStrip task={task} />
       {output && (

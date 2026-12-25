@@ -21,8 +21,8 @@ const CLOUD = { kind: 'cloud', assistants: ['Example Cloud'] };
 const STATE = { repositories: [{ id: 'garden-app' }], capabilities: ['read_repository', 'edit_file'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }], promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }], sandboxed: true, network: false, networkState: 'unconfigured', tasks: [] };
 const world = () => foldersServer({
   projects: NAMES,
-  folders: [folder({ id: 'f_2', name: 'Recipes', project: { id: 'recipes', name: 'Recipe box' }, files: 18, bytes: 64000, newer: 3, unaccepted: 1 }), folder({ id: 'f_3', name: 'Notes tool', kind: 'empty', project: null, files: 0, bytes: 0, running: true }), { id: 'garden-app', name: 'garden-app', kind: 'server' }],
-  preview: { garden: { leftOut: [{ reason: 'protected', count: 2, names: [] }, { reason: 'too_large', count: 6, names: ['photos/bed.raw', 'photos/pond.raw', 'photos/shed.raw', 'photos/gate.raw', 'photos/path.raw', 'photos/tree.raw'] }, { reason: 'origin', count: 3, names: [] }, { reason: 'unreadable', count: 1, names: ['plans/2024.pdf'] }] }, bikes: { goesTo: CLOUD, files: 7, bytes: 21000, leftOut: [] }, trip: { allowed: false, code: 'local_only', leftOut: [], goesTo: CLOUD } },
+  folders: [folder({ id: 'f_2', name: 'Recipes', project: { id: 'recipes', name: 'Recipe box' }, files: 18, bytes: 64000, newer: 3, unaccepted: 1 }), folder({ id: 'f_3', name: 'Notes tool', kind: 'empty', project: null, files: 0, bytes: 0, running: true, staysHome: true }), { id: 'garden-app', name: 'garden-app', kind: 'server' }],
+  preview: { garden: { leftOut: [{ reason: 'protected', count: 2, names: [] }, { reason: 'too_large', count: 6, names: ['photos/bed.raw', 'photos/pond.raw', 'photos/shed.raw', 'photos/gate.raw', 'photos/path.raw', 'photos/tree.raw'] }, { reason: 'tool', count: 2, names: [] }, { reason: 'unreadable', count: 1, names: ['plans/2024.pdf'] }], unsure: ['beds.md', 'soil and compost, a file with a rather long name.md', 'watering.md'].map((name, i) => ({ name, size: 1830 * (i + 1) })) }, bikes: { goesTo: CLOUD, files: 7, bytes: 21000, leftOut: [] }, trip: { allowed: false, code: 'local_only', leftOut: [], goesTo: CLOUD } },
   newer: { f_2: { added: 2, changed: 1, removed: 1 } },
 });
 async function mock(p, s) {
@@ -68,6 +68,9 @@ const contrast = () => {
         await p.waitForTimeout(350); await shot(n);
         const m = await p.evaluate(() => { const e = document.querySelector('[data-choice-sheet]'); const r = (e.closest('[data-slot="popover-content"], [data-slot="drawer-content"]') ?? e).getBoundingClientRect(); /* a menu longer than the window scrolls in itself */ const small = [...e.querySelectorAll('button, input')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.textContent.slice(0, 20)); return { in: r.left >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1 && r.top >= 0, side: e.scrollWidth - e.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth, small }; });
         check(m.in && m.side <= 0 && m.page <= 0 && (!phone || m.small.length === 0), `${at} ${n}: whole, nothing sideways, big enough (${JSON.stringify(m)})`);
+        // What he does here stands whole in view, whatever is above it.
+        const foot = await p.evaluate(() => { const f = document.querySelector('[data-foot]'); if (!f) return null; const b = [...f.querySelectorAll('button')].map((x) => x.getBoundingClientRect()); const s = document.querySelector('.ci-scroll'); return { in: b.every((r) => r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth), scroll: s.clientHeight }; });
+        if (foot) check(foot.in && foot.scroll >= 60, `${at} ${n}: the button is in view, and the words above it can be read (${JSON.stringify(foot)})`);
         const weak = await p.evaluate(contrast); check(weak.length === 0, `${at} ${n}: every word is readable (${weak.join(' | ') || 'all 4.5 and more'})`);
       };
       const step = async (n, f) => { try { await f(); await look(n); } catch (e) { await shot(`${n}-stopped`); check(false, `${at} ${n}: ${e.message.split('\n')[0]}`); } };
@@ -76,6 +79,7 @@ const contrast = () => {
 
       await step('1-list', open);
       await step('2-project', async () => { await press('[data-project="garden"]'); await p.locator('[data-comes-in]').waitFor(); });
+      await step('2b-mine', async () => { await p.locator('[data-mine]').first().scrollIntoViewIfNeeded(); await p.locator('[data-mine] input').first().click(); await p.locator('[data-stays-home]').waitFor(); await p.locator('[data-mine]').first().evaluate((e) => e.scrollIntoView({ block: 'center' })); });
       await step('3-cloud', async () => { await press('[data-back]'); await press('[data-project="bikes"]'); await p.locator('[data-goes="cloud"]').waitFor(); });
       await step('4-stays', async () => { await press('[data-back]'); await press('[data-project="trip"]'); await p.locator('[data-refused]').waitFor(); });
       await step('5-folder', async () => { await press('[data-back]'); await press('[data-more="f_2"]'); await view('folder'); });
@@ -83,7 +87,7 @@ const contrast = () => {
       await step('7-rename', async () => { await press('[data-back]'); await press('[data-to="name"]'); await view('name'); });
       await step('8-out', async () => { await press('[data-back]'); await press('[data-to="out"]'); await p.locator('[data-lost]').waitFor(); });
       await step('9-empty', async () => { await press('[data-back]'); await press('[data-back]'); await press('[data-new-empty]'); await view('empty'); });
-      await step('10-coming', async () => { s.job = 3; s.counted = true; await press('[data-back]'); await press('[data-project="garden"]'); await press('[data-bring-in]'); await p.locator('[data-code-import="project"] [role="status"]').waitFor(); await p.waitForTimeout(1200); });
+      await step('10-coming', async () => { s.job = 3; s.counted = true; await press('[data-back]'); await press('[data-project="garden"]'); await p.locator('[data-bring-in]').waitFor(); await press('[data-bring-in]'); await p.locator('[data-code-import="project"] [role="status"]').waitFor(); await p.waitForTimeout(1200); });
       try { await p.locator('[data-choice-sheet]').waitFor({ state: 'detached', timeout: 9000 }); await p.waitForTimeout(500); await shot('11-chosen'); check((await p.locator('.code-where').textContent()) === 'Garden plan', `${at}: brought in, and the next task works there`); } catch (e) { check(false, `${at} 11-chosen: ${e.message.split('\n')[0]}`); }
       try {
         await go('#/projects/bikes', '[data-work-in-code]'); await p.waitForTimeout(300); await shot('12-page'); const b = await p.locator('[data-work-in-code]').boundingBox(); check(!phone || b.height >= 43.5, `${at}: the way from a project's page is big enough (${b.height})`);
@@ -115,7 +119,7 @@ const contrast = () => {
           await go('#/code/new', '.code-where'); await p.locator('.code-where').focus(); await p.keyboard.press('Enter'); await view('list');
           for (let i = 0; i < 12 && !(await p.evaluate(() => document.activeElement?.matches('[data-project="bikes"]'))); i++) await p.keyboard.press('Tab');
           const ring = await p.evaluate(() => getComputedStyle(document.activeElement).outlineStyle); check(ring === 'solid', `${at}: the focus is seen (${ring})`);
-          await p.keyboard.press('Enter'); await p.locator('[data-bring-in]').waitFor(); await p.waitForTimeout(100);
+          await p.keyboard.press('Enter'); await p.locator('[data-foot]').waitFor(); await p.waitForTimeout(100);
           check(await p.evaluate(() => !!document.activeElement?.closest('[data-code-import]')), `${at}: the focus stays in the sheet from view to view`);
           await p.keyboard.press('Tab'); await p.keyboard.press('Enter'); await view('list'); await p.keyboard.press('Escape'); await p.locator('[data-choice-sheet]').waitFor({ state: 'detached' });
           check(await p.evaluate(() => document.activeElement?.matches('.code-where')), `${at}: Escape closes it and gives the focus back`);

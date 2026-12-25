@@ -126,6 +126,7 @@ test('a finished change is accepted only with all of its lines on the page: not 
     ['an older server', undefined, ['Decline', 'Try again'], /could not be read/],
     ['nothing to compare', { available: false, code: 'gone' }, ['Decline', 'Try again'], /could not be read/],
     ['no files', { ...LINES, files: [] }, ['Decline', 'Try again'], /could not be read/],
+    ['the lines of another commit than the question names', { ...LINES, headSha: '3333333dddd' }, ['Decline', 'Try again'], /could not be read/],
     ['more files than are listed', { ...LINES, truncated: true }, ['Decline'], /Not all of the changed lines/],
     ['a file cut short', { ...LINES, files: [file, { ...file, path: 'b.js', truncated: true }] }, ['Decline'], /Not all of the changed lines/],
     ['nobody says whether it is cut', { ...LINES, truncated: undefined }, ['Decline'], /Not all of the changed lines/],
@@ -297,7 +298,7 @@ test('words put back in the box are listed under the task\'s own project, not th
   await openCode(server, { flags: FLAGS, projects: two, routes, task: 't1', seed: (d) => d.w.localStorage.setItem('noevia.v2.codeProject', '"p2"') }, async (d) => {
     await d.click(d.q('[data-again="box"] button')); await d.settle(150);
     assert.equal(d.q('textarea[aria-label="What the task should do"]').value, 'Short words');
-    assert.equal(d.q('[data-start-under]').textContent, 'Listed under: Kitchen');
+    await d.open('may'); assert.equal(d.q('[data-under]').textContent, 'Listed under: Kitchen');
   });
 });
 

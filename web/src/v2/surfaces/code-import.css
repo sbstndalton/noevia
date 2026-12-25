@@ -19,7 +19,6 @@
 .ci-text { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; padding: 0 var(--sp-2) var(--sp-2); font-size: 14px; line-height: 21px }
 .ci-text:empty { display: none }
 .ci-text p { margin: 0; overflow-wrap: anywhere }
-.ci-text > .ci-big { font-size: 17px; font-weight: 500 }
 .ci-text .ci-quiet, .ci-quiet { color: var(--text-muted) }
 .ci-failed { color: var(--danger-lift) }
 .ci-text ul { display: flex; flex-direction: column; gap: var(--sp-2); margin: 0; padding: 0; list-style: none }
@@ -31,8 +30,31 @@
 .ci-out > p { color: var(--text) }
 .ci-goes { display: flex; flex-direction: column; gap: var(--sp-2); padding-top: var(--sp-3); border-top: 1px solid var(--border) }
 .ci-goes > p + p { color: var(--text-muted) }
+/* Files he can say are his. */
+.ci-mine { display: flex; flex-direction: column; gap: var(--sp-1); padding-top: var(--sp-3); border-top: 1px solid var(--border) }
+.ci-mine > p { color: var(--text-muted) }
+.ci-mine > p:first-child { color: var(--text) }
+.ci-mine > p + p + p { color: var(--text-subtle); font-size: 13px; line-height: 19px }
+.ci-mine > label { display: flex; align-items: center; gap: var(--sp-3); min-height: 40px; cursor: pointer }
+.ci-mine > label > input { flex: none; width: 18px; height: 18px; accent-color: var(--accent) }
+.ci-mine > label > span { min-width: 0; overflow-wrap: anywhere }
+.ci-mine > label > span:first-of-type { flex: 1 }
+.ci-mine > label > span:last-child { flex: none; color: var(--text-subtle); font-size: 13px }
+.ci-mine > label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-md) }
+.ci-mine > button { align-self: start; min-height: 32px; color: var(--text-muted); font-size: 13px; text-decoration: underline; text-underline-offset: 3px }
+.ci-mine > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.ci-home { display: flex; align-items: flex-start; gap: var(--sp-2) }
 .ci-name { display: flex; flex-direction: column; gap: var(--sp-1); color: var(--text-muted) }
-.ci-text > .ci-yes { width: 100%; height: auto; min-height: 40px; padding-block: var(--sp-2); white-space: normal; overflow-wrap: anywhere }
+/* The words scroll, what he does stands under them. The sheet itself scrolls only where not even that fits. */
+[data-slot="popover-content"]:has(.ci-foot) { display: flex; flex-direction: column; overflow: hidden }
+:is(.choice-sheet, .code-import, .ci-text):has(> .code-import .ci-foot, > .ci-text > .ci-foot, > .ci-foot) { min-height: 0; flex: 0 1 auto }
+.ci-scroll { display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--sp-3); min-height: 96px; overflow: hidden auto; overscroll-behavior: contain; outline: 0 }
+.ci-scroll > * { flex: none }
+.ci-scroll > .ci-big { font-size: 17px; font-weight: 500 }
+.ci-end { display: block; height: 1px; margin-top: calc(-1 * var(--sp-3)) }
+.ci-foot { flex: none }
+.ci-foot > .nv-question { margin-inline: calc(-1 * var(--sp-2)) }
+.ci-foot > .ci-yes, .ci-text > .ci-yes { width: 100%; height: auto; min-height: 40px; padding-block: var(--sp-2); white-space: normal; overflow-wrap: anywhere }
 .ci-work { display: flex; align-items: center; gap: var(--sp-1); min-height: 32px; color: var(--text-muted); font-size: 14px; text-align: start; text-decoration: underline; text-underline-offset: 4px }
 .ci-work > svg { flex: none; width: 15px; height: 15px }
 :is(.ci-pick, .ci-more, .ci-head > button, .ci-text li > button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
@@ -45,9 +67,10 @@
 /* On a phone: a finger's height, and the title once, beside the way back. The sheet's own stays for a screen reader. */
 [data-slot="drawer-content"] .ci-pick { min-height: 48px; font-size: 16px }
 [data-slot="drawer-content"] .ci-more { width: 48px }
+[data-slot="drawer-content"] .ci-mine > label { min-height: 48px }
 [data-slot="drawer-content"] .ci-text { font-size: 15px; line-height: 22px }
 [data-slot="drawer-content"] .ci-head > button { width: 44px; height: 44px }
 [data-slot="drawer-content"] .ci-text input { height: 44px; font-size: 16px }
-[data-slot="drawer-content"] .ci-text > .ci-yes { min-height: 48px }
+[data-slot="drawer-content"] .ci-yes { min-height: 48px }
 [data-slot="drawer-content"]:has(.ci-head) > h2 { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%) }
-@media (pointer: coarse) { .ci-work, .ci-text li > button { min-height: 44px } }
+@media (pointer: coarse) { .ci-work, .ci-mine > button, .ci-text li > button { min-height: 44px } }

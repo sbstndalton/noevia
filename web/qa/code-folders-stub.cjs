@@ -4,7 +4,7 @@
 const DAY = 86400000;
 const CAN = { import: true, empty: true, refresh: true, rename: true, remove: true };
 const LOCAL = { kind: 'local', assistants: ['Coding assistant'] };
-const folder = (over) => ({ id: 'f_1', name: 'Garden plan', kind: 'import', project: { id: 'garden', name: 'Garden plan' }, files: 42, bytes: 183000, importedAt: Date.UTC(2026, 11, 20, 12), newer: null, running: false, unaccepted: 0, closed: null, ...over });
+const folder = (over) => ({ id: 'f_1', name: 'Garden plan', kind: 'import', project: { id: 'garden', name: 'Garden plan' }, files: 42, bytes: 183000, importedAt: Date.UTC(2026, 11, 20, 12), newer: null, running: false, unaccepted: 0, closed: null, staysHome: false, ...over });
 const LEFT = [{ reason: 'protected', count: 2, names: [] }, { reason: 'too_large', count: 1, names: ['photos/bed.raw'] }];
 
 function foldersServer(over = {}) {
@@ -21,17 +21,25 @@ function foldersServer(over = {}) {
   const jobs = new Map();
   const tokens = new Map();
   const token = (id) => { const t = `token-${id}-${++n}`; tokens.set(id, t); return t; };
-  const look = (id) => {
+  const listOf = (mine) => JSON.stringify((mine ?? []).map((m) => [m.name, m.fingerprint]));
+  const look = (id, mine = []) => {
     const p = { name: s.projects[id] ?? id, files: 42, bytes: 183000, leftOut: LEFT, goesTo: s.goesTo, allowed: true, code: null, ...s.preview[id] };
     if (s.folders.some((f) => f.project?.id === id)) Object.assign(p, { allowed: false, code: 'already_imported' });
+    // Files nobody knows the writer of: `unsure: [{ name, size }]` in the preview; what he said is his counts as going in, and nothing with it may leave.
+    p.unsure = (p.unsure ?? []).map((u) => ({ fingerprint: `${u.name.length}`.padStart(64, '0'), ...u })).map((u) => ({ ...u, taken: mine.some((m) => m.name === u.name && m.fingerprint === u.fingerprint) }));
+    const took = p.unsure.filter((u) => u.taken); const left = p.unsure.length - took.length;
+    p.staysHome = took.length > 0; p.files += took.length; p.bytes += took.reduce((n, u) => n + u.size, 0);
+    p.leftOut = [...p.leftOut.filter((l) => l.reason !== 'origin' || p.unsure.length === 0), ...(left > 0 ? [{ reason: 'origin', count: left, names: [] }] : [])];
+    if (p.code === 'empty' && took.length > 0) Object.assign(p, { allowed: true, code: null });
+    if (p.staysHome && p.goesTo.kind === 'cloud') Object.assign(p, { allowed: false, code: 'local_only' });
     // Here the server stops counting.
-    if (['empty', 'too_large', 'too_many'].includes(p.code)) Object.assign(p, { name: null, files: 0, bytes: 0, leftOut: [] });
-    return { projectId: id, ...p, token: p.allowed ? token(id) : null };
+    if (['empty', 'too_large', 'too_many'].includes(p.code) && p.unsure.length === 0) Object.assign(p, { name: null, files: 0, bytes: 0, leftOut: [] });
+    return { projectId: id, ...p, token: p.allowed ? `${token(id)}${mine.length ? ` ${listOf(mine)}` : ''}` : null };
   };
   const make = (body) => {
     if (s.folders.some((f) => f.name.toLowerCase() === body.name.toLowerCase())) return no(409, 'name_taken');
     const made = body.empty ? folder({ id: `f_${++n}`, name: body.name, kind: 'empty', project: null, files: 0, bytes: 0 })
-      : folder({ id: `f_${++n}`, name: body.name, project: { id: body.projectId, name: s.projects[body.projectId] ?? body.projectId }, files: look(body.projectId).files, bytes: look(body.projectId).bytes, importedAt: Date.now() });
+      : folder({ id: `f_${++n}`, name: body.name, project: { id: body.projectId, name: s.projects[body.projectId] ?? body.projectId }, files: look(body.projectId, body.mine).files, bytes: look(body.projectId, body.mine).bytes, importedAt: Date.now(), staysHome: !!body.mine?.length });
     if (!s.job) { s.folders.push(made); return { status: 201, body: { folder: made } }; }
     jobs.set('job-1', { left: s.job, made });
     return { status: 202, body: { job: 'job-1' } };
@@ -43,11 +51,11 @@ function foldersServer(over = {}) {
     if (s.off) return { status: 404, body: { error: 'Not found.' } };
     const rest = path.slice('/api/code/folders'.length);
     if (rest === '' && method === 'GET') return once('list') ?? { status: 200, body: { can: s.can, folders: s.folders } };
-    if (rest === '/preview') return once('preview') ?? { status: 200, body: look(body.projectId) };
+    if (rest === '/preview') return once('preview') ?? { status: 200, body: look(body.projectId, body.mine) };
     if (rest === '' && method === 'POST') {
       const r = once('make'); if (r) return r;
       if (body.empty) return make(body);
-      if (body.token !== tokens.get(body.projectId)) return no(409, 'preview_changed');
+      if (body.token !== `${tokens.get(body.projectId)}${body.mine?.length ? ` ${listOf(body.mine)}` : ''}`) return no(409, 'preview_changed');
       if ((s.preview[body.projectId]?.goesTo ?? s.goesTo).kind === 'cloud' && body.cloudOk !== true) return no(409, 'cloud_needs_yes');
       return make(body);
     }
