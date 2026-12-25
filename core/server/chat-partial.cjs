@@ -122,15 +122,16 @@ function partialFor(dir, chatId) {
 
 /**
  * Starts saving `record`'s partial every `everyMs` for the chat in `dir` (the request's own workspace).
+ * `deleted()`: whether the chat was deleted meanwhile (noevia#2977); then nothing is written any more.
  * Returns { finish() }, which stops the saves and clears the file; call it once the reply has ended.
  */
-function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS }) {
+function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS, deleted = () => false }) {
   const id = String(chatId);
   clearPartial(dir, id);
   active.add(id);
   let done = false;
   const save = () => {
-    if (done) return;
+    if (done || deleted()) return;
     const entry = record.partialEntry();
     if (entry) {
       try { writePartial(dir, id, entry); } catch (error) { console.warn('[chat] could not save the partial reply:', error?.message || error); }
@@ -147,7 +148,7 @@ function startPartialSaves({ dir, chatId, record, everyMs = PARTIAL_SAVE_MS }) {
       done = true;
       clearInterval(timer);
       active.delete(id);
-      if (keep) {
+      if (keep && !deleted()) {
         const outcome = writeUnmarked(fileFor(dir, id), JSON.stringify({ ...bounded(keep), interrupted: true }));
         if (outcome === 'unmarked') return;
       }
