@@ -385,6 +385,11 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.projectChatsOnly',
     'chat.model.freshShort',
     'chat.model.freshNote',
+    'chat.model.freshMore',
+    'chat.model.knowsShort',
+    'chat.model.knowsNote',
+    'chat.model.knowsMore',
+    'chat.model.accountsNever',
     'chat.model.scopeAria',
     'chat.model.scopeProjectDefault',
     'chat.model.subscriptions',
@@ -1438,7 +1443,13 @@ test('r2 MED #5-#10 + LOW #11-#12: disclosures, single Default badge on non-loca
     assert.ok(cliNote, 'CLI subscription note renders');
     assert.ok(!cliNote.className.includes('sr-only'), 'CLI subscription note is visible (not sr-only)');
     assert.equal(cliNote.textContent, 'Starts fresh with every message');
-    assert.match(d.q('[data-accounts-note]').textContent, /Earlier messages, files, project instructions and memories are not sent to them/);
+    const note = () => d.q('[data-accounts-note]');
+    assert.equal(note().textContent, 'Your accounts see only the message you type now.', 'one line, always in view');
+    assert.equal(note().getAttribute('aria-expanded'), 'false');
+    await d.click(note());
+    assert.equal(note().textContent, 'Your accounts see only the message you type now. Earlier messages, files, project instructions and memories are not sent to them. Each account uses its own plan.');
+    assert.equal(note().getAttribute('aria-expanded'), 'true');
+    assert.ok(d.q('[data-slot="popover-content"]'), 'and the menu stays open');
     assert.ok(!/truncate/.test(cliNote.className + d.q('[data-accounts-note]').className), 'said whole');
 
     // Every rail button has aria-label
@@ -1835,5 +1846,43 @@ test('on Auto the thinking level stays in the menu, on every size and in every k
   ]) await withDom(server, { hash: '#/chat', handler: world({ models, reasoning: { default: effort, effort, mode: 'real', admin: true } }).handler }, async (d) => {
     await openPicker(d, { mobile, choice });
     assert.ok(!d.q('[data-step-slider]'), `${mobile ? 'phone' : 'computer'}, ${effort}, ${JSON.stringify(choice)}`);
+  });
+});
+
+test('a project\'s default: a level with the keys and a press on a model right after it are both saved, in that order', async () => {
+  const project = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: 'low', createdAt: 1, updatedAt: 1 };
+  const w = world({ project });
+  let letGo;
+  const held = new Promise((r) => { letGo = r; });
+  const handler = async (p, method, body) => { const out = w.handler(p, method, body); if (method === 'POST' && body?.reasoningEffort) await held; return out; };
+  await withDom(server, { hash: '#/projects/p1', handler }, async (d) => {
+    await openPicker(d, { project, onChoose: null });
+    const slider = d.q('[data-step-slider]');
+    await d.act(async () => { slider.focus(); slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    const row = d.qa('[role="option"]').find((r) => r.textContent.includes('Synth-Plain-8B'));
+    await d.act(async () => { row.focus(); });
+    assert.equal(row.disabled, false, 'the level on its way locks no row');
+    await d.act(async () => { row.click(); });
+    assert.deepEqual(w.puts, [{ reasoningEffort: 'high' }], 'one after the other');
+    await d.act(async () => { letGo(); });
+    await d.waitFor(() => w.puts.length === 2, { what: 'the model' });
+    assert.deepEqual(w.puts[1], { routing: 'manual', model: 'Synth-Plain-8B' });
+  });
+});
+
+test('small things of the menu: a touch that is taken away leaves the level as it was, and Firefox\'s own words are no message', async () => {
+  const { plainError } = await server.ssrLoadModule('/src/v2/lib/errors.ts');
+  assert.equal(plainError(new TypeError('NetworkError when attempting to fetch resource.'), 'Plain.'), 'Plain.');
+  const w = world();
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+    const slider = d.q('[data-step-slider]');
+    const fire = (type, init) => d.act(async () => { slider.dispatchEvent(new d.w.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init })); });
+    await d.act(async () => { slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    assert.equal(levelNow(slider), 'high');
+    await fire('pointerdown'); await fire('pointercancel');
+    await d.settle(600);
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'low', 'what is set');
+    assert.deepEqual(w.puts, []);
   });
 });
