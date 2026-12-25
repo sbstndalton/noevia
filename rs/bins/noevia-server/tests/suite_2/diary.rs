@@ -1043,10 +1043,11 @@ async fn a_working_connector_is_never_locked_out_by_unknown_credentials_and_has_
 
 #[tokio::test]
 async fn moved_proxy_headers_survive_the_front_response_adapter() {
-    // Only the sidecar that never answers meets the short limit: on a busy machine a healthy answer can take
-    // longer than 100 ms too, and was then a 503 (noevia#4512).
+    // Only the slow sidecar meets the short limit: on a busy machine a healthy answer can take longer than
+    // 100 ms too, and was then a 503 (noevia#4512). The slow one does answer, after five seconds: a front that
+    // forgot its limit would pass that 200 on.
     for (upstream, expected, answers) in [(200, 200, true), (503, 503, true), (200, 503, false)] {
-        let delay = std::time::Duration::from_secs(if answers { 0 } else { 24 * 60 * 60 });
+        let delay = std::time::Duration::from_secs(if answers { 0 } else { 5 });
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path(), true);
         let base = fixed_sidecar_delay(upstream, r#"{"detail":"synthetic failure"}"#, delay).await;
