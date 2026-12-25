@@ -361,7 +361,7 @@ fn the_planner_preparation_answers_as_core_recorded_it() {
         let service_logs = logs.clone();
         let hold = (sc.get("holdClaim").as_bool() == Some(true)).then(|| Arc::new(Hold::default()));
         let service = Service::new(Options {
-        turn_times: None,
+            turn_times: None,
             repos: vec![Repo {
                 id: "qa-repo".into(),
                 path: "/qa/repos/qa-repo".into(),
@@ -721,7 +721,13 @@ fn a_planned_task_waits_for_its_answers_without_a_limit_and_without_a_lease() {
     )
     .unwrap();
     let started = service
-        .start(&dir, Some("qa-user"), &project, &|| Ok(Resolved::default()), &body)
+        .start(
+            &dir,
+            Some("qa-user"),
+            &project,
+            &|| Ok(Resolved::default()),
+            &body,
+        )
         .unwrap();
     let task = started.get("taskId").as_str().unwrap().to_string();
     for action in ["approve_plan", "review_change"] {
@@ -732,7 +738,11 @@ fn a_planned_task_waits_for_its_answers_without_a_limit_and_without_a_lease() {
             if card.get("action").as_str() == Some(action) {
                 break card;
             }
-            assert!(Instant::now() < deadline, "no {action}: {:?}", journal(&dir, &task));
+            assert!(
+                Instant::now() < deadline,
+                "no {action}: {:?}",
+                journal(&dir, &task)
+            );
             std::thread::sleep(Duration::from_millis(10));
         };
         std::thread::sleep(Duration::from_millis(400));

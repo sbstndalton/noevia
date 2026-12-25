@@ -984,7 +984,9 @@ impl Executor {
             let result = self.execute(task_id, handle, req, &req.prompt, guarded, cancel);
             let asleep = handle.asleep.lock().ok().and_then(|mut a| a.take());
             if let Some(asleep) = asleep.filter(|_| !cancel.is_cancelled()) {
-                return self.sleeping(handle, req, guarded, asleep).map(Gated::Waits);
+                return self
+                    .sleeping(handle, req, guarded, asleep)
+                    .map(Gated::Waits);
             }
             let result = result?;
             // A cancelled run is recorded as cancelled below; there is nothing to accept.
@@ -1018,7 +1020,10 @@ impl Executor {
         let caught = match outcome {
             Ok(Gated::Waits(row)) if !aborted => {
                 // From here the question waits in the journal: the run and all it held are gone.
-                self.deps.jobs.append(task_id, "approval.requested", row).err()
+                self.deps
+                    .jobs
+                    .append(task_id, "approval.requested", row)
+                    .err()
             }
             Ok(gated) => {
                 let result = match gated {

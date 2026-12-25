@@ -898,8 +898,7 @@ impl Rig {
         self.env
             .insert("PUBLIC_ORIGIN", format!("http://{}", self.addr));
         let env = &self.env;
-        self.app =
-            noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+        self.app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
         tokio::spawn(serve(
             listener,
             Arc::clone(&self.app),
@@ -1342,7 +1341,10 @@ async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
                 Some(decide),
             )
             .await;
-        assert_eq!((status, &late["error"]), (409, &answers[4]["body"]["error"]));
+        assert_eq!(
+            (status, &late["error"]),
+            (409, &answers[4]["body"]["error"])
+        );
         assert_eq!(late["code"], "ended");
         let (status, view) = r
             .call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None)
@@ -1709,10 +1711,13 @@ async fn a_question_in_the_middle_sleeps_over_a_restart_and_the_answer_goes_on()
         .await;
         // The agent's user is this one: a workspace of its own, as in a deployment.
         let me = std::fs::metadata(&r.data).unwrap();
-        r.env.insert("CODE_HARNESS_USER", format!("{}:{}", me.uid(), me.gid()));
+        r.env
+            .insert("CODE_HARNESS_USER", format!("{}:{}", me.uid(), me.gid()));
         r.restart().await;
         *r.agent.lock().unwrap() = Agent::Edit;
-        let (status, started) = r.start(json!({"repository": "qa-repo", "prompt": GREET})).await;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET}))
+            .await;
         assert_eq!(status, 202, "{started}");
         let task = started["taskId"].as_str().unwrap().to_string();
         let asleep = |v: &Value| v["approval"]["asleep"] == true;
@@ -1723,7 +1728,11 @@ async fn a_question_in_the_middle_sleeps_over_a_restart_and_the_answer_goes_on()
         assert_eq!(r.sandbox.lock().unwrap().prompts, 1);
 
         r.restart().await;
-        assert_eq!(r.view(OWNER, &task).await.1["approval"], card, "the same question");
+        assert_eq!(
+            r.view(OWNER, &task).await.1["approval"],
+            card,
+            "the same question"
+        );
         r.sandbox.lock().unwrap().answered = None;
         let path = r.code(&format!("/{task}/approve"));
         let yes = json!({"decision": "approve", "approvalId": card["id"]});

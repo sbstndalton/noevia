@@ -776,7 +776,10 @@ impl Service {
                 continue;
             };
             let open = !server_projects::task_journals::terminal(&job.status);
-            if let Some(parked) = job.parked.as_ref().filter(|p| open && p.kind() == PARKED_REVIEW)
+            if let Some(parked) = job
+                .parked
+                .as_ref()
+                .filter(|p| open && p.kind() == PARKED_REVIEW)
             {
                 if let Some(answer) = &parked.decision {
                     let _ = close(&store, &id, parked, answer);
@@ -1365,9 +1368,20 @@ impl Service {
         decision: &str,
         approval_id: &str,
     ) -> Result<JValue, Fail> {
-        self.decide_with(dir, None, project_id, task_id, decision, approval_id, &|_| {
-            Err(fail(503, "Code tasks are unavailable right now. Try again shortly."))
-        })
+        self.decide_with(
+            dir,
+            None,
+            project_id,
+            task_id,
+            decision,
+            approval_id,
+            &|_| {
+                Err(fail(
+                    503,
+                    "Code tasks are unavailable right now. Try again shortly.",
+                ))
+            },
+        )
     }
 
     /// The answer to a question that waits in the journal. `None`: this one does not.
@@ -1411,9 +1425,17 @@ impl Service {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         waits()?;
-        Some(self.wake(tenant, user_id, project_id, task_id, &job, parked, decision, resolve, &|| {
-            waits().is_some()
-        }))
+        Some(self.wake(
+            tenant,
+            user_id,
+            project_id,
+            task_id,
+            &job,
+            parked,
+            decision,
+            resolve,
+            &|| waits().is_some(),
+        ))
     }
 
     /// Goes on with a sleeping task: a new turn of the agent in the same workspace, told what was
@@ -1440,7 +1462,10 @@ impl Service {
         let note = parked.note();
         let list = |v: &JValue| -> Vec<String> {
             match v {
-                JValue::Arr(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                JValue::Arr(a) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect(),
                 _ => Vec::new(),
             }
         };
