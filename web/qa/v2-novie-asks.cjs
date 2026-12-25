@@ -96,7 +96,7 @@ const measure = () => {
         await p.getByRole('option').nth(1).click(); await p.locator('[data-ask-provider="gemini"] [data-ask-key]').waitFor(); await show('[data-ask-provider="gemini"] [data-ask-key]');
       });
       try {
-        await press(phone ? '[data-settings-back], [data-back], button[aria-label]:has(svg)' : '[data-novie-asks-back]'); await p.locator('[data-novie-asks]').waitFor({ state: 'detached', timeout: 5000 });
+        await press(phone ? '[data-settings-back]' : '[data-novie-asks-back]'); await p.locator('[data-novie-asks]').waitFor({ state: 'detached', timeout: 5000 });
         check(new URL(p.url()).hash === `#/settings/${group}`, `${tag}: Back leads to the accounts (${new URL(p.url()).hash})`);
       } catch (e) { await shot('4-back-stopped'); check(false, `${tag} back: ${e.message.split('\n')[0]}`); }
       s = inUse();
