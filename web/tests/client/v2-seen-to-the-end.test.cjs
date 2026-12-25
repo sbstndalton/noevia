@@ -182,7 +182,7 @@ test('"It goes on below" brings the end free of what lies over it for good, with
     const box = d.w.document.createElement('div'); box.style.overflowY = 'auto';
     const root = d.q('[data-end]').parentElement; root.parentElement.insertBefore(box, root); box.append(root);
     // 600 px of page, the text ends at 580 of it: without room it can't be scrolled at all. A notice lies over everything below 300.
-    let top = 0; const room = () => parseInt(box.style.paddingBottom, 10) || 0;
+    let top = 0; const room = () => (box.dataset.questionRoom === undefined ? 0 : parseInt(box.style.getPropertyValue('--question-room'), 10) || 0);
     Object.defineProperty(box, 'clientHeight', { value: 600 });
     Object.defineProperty(box, 'scrollTop', { get: () => top, set: (v) => { top = Math.max(0, Math.min(v, room())); w.end = 580 - top; } });
     box.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 300, width: 300 });
@@ -196,8 +196,33 @@ test('"It goes on below" brings the end free of what lies over it for good, with
     await d.settle(250);
     assert.equal(w.says(), 'seen');
     await w.draw('q2');
-    assert.equal(box.style.paddingBottom, '', 'the next question finds the page as it was');
+    assert.equal(room(), 0, 'the next question finds the page as it was');
   });
+});
+
+test('the answers may lie over the end themselves, in a row that stays at the bottom (Novie\'s page with the keyboard open): the end comes right above them, and they are never moved away', async () => {
+  for (const [high, row, fits] of [[169, 152, true], [113, 152, false]]) {
+    await page(0, async (d, w) => {
+      const { showEnd } = await d.ssr('/src/v2/components/use-seen.ts');
+      const box = d.w.document.createElement('div'); box.style.overflowY = 'auto';
+      const root = d.q('[data-end]').parentElement; root.parentElement.insertBefore(box, root); box.append(root);
+      let top = 0, padded = false; const given = [];
+      Object.defineProperty(box, 'clientHeight', { value: high });
+      Object.defineProperty(box, 'scrollTop', { get: () => top, set: (v) => { top = Math.max(0, v); w.end = 3000 - top; if (box.dataset.questionRoom !== undefined) given.push(top); if (/padding/.test(box.getAttribute('style'))) padded = true; } });
+      box.getBoundingClientRect = () => ({ top: 0, bottom: high, height: high, left: 0, right: 300, width: 300 });
+      d.q('[data-row]').getBoundingClientRect = () => ({ top: high - row, bottom: high, height: row, left: 0, right: 300, width: 300 });
+      d.w.HTMLElement.prototype.scrollIntoView = () => { box.scrollTop = 3000 - high / 2; };
+      w.end = 3000;
+      w.on = (x, y) => (y > high - row ? d.q('[data-row] button') : null);
+      await w.tell(true);
+      await d.act(async () => showEnd(d.q('[data-end]')));
+      await d.settle(250);
+      assert.equal(w.says(), fits ? 'seen' : 'below', `${high} px`);
+      assert.equal(padded, false, 'padding would lift the row out of sight');
+      assert.equal(box.dataset.questionRoom, undefined, 'no room is left behind that helps nothing');
+      if (fits) { assert.equal(w.end, high - row - 1, 'right above the row'); assert.equal(given.length, 0, 'and none was needed'); }
+    });
+  }
 });
 
 test('"seen" never sticks: a text that grew, a turned phone, the keyboard, or something that takes room ask for the end anew; scrolling up and more room don’t', async () => {

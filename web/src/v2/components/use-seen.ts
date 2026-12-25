@@ -21,62 +21,88 @@ function band(): { top: number; bottom: number } {
   return { top, bottom: top + (vv ? vv.height * (zoomed ? vv.scale : 1) : window.innerHeight) };
 }
 const after = (a: Node, b: Node): boolean => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-
-/** Whether the end stands in the part of the page he sees, and nothing is drawn over the last line. What is asked about comes before its end (and after its `start`):
- *  anything else that lies up here covers it. */
-export function endIsFree(end: HTMLElement, start?: HTMLElement | null): boolean {
-  const r = end.getBoundingClientRect(), see = band(), first = start?.getBoundingClientRect().bottom ?? -Infinity;
-  if (r.top < see.top - 1 || r.bottom > see.bottom + 1) return false;
-  const over = (x: number, y: number): boolean => {
-    const hit = y > see.top && y >= first ? document.elementFromPoint?.(x, y) : null;
-    return !!hit && !hit.contains(end) && (after(end, hit) || (!!start && !hit.contains(start) && after(hit, start)));
-  };
-  return !ACROSS.some((a) => UP.some((up) => over(r.left + r.width * a, r.top - up)));
-}
-/** The same for the beginning and the first line. */
-export function startIsFree(start: HTMLElement, end: HTMLElement): boolean {
-  const r = start.getBoundingClientRect(), see = band(), last = end.getBoundingClientRect().top;
-  if (r.top < see.top - 1 || r.bottom > see.bottom + 1) return false;
-  const over = (x: number, y: number): boolean => {
-    const hit = y < see.bottom && y <= last ? document.elementFromPoint?.(x, y) : null;
-    return !!hit && !hit.contains(start) && (after(hit, start) || (!hit.contains(end) && after(end, hit)));
-  };
-  return !ACROSS.some((a) => UP.some((down) => over(r.left + r.width * a, r.bottom + down)));
-}
-
-/** Where on the page a mark is tried, from the middle outwards. */
-const PLACES = [0.5, 0.35, 0.65, 0.2, 0.8];
-const roomGiven = new Map<HTMLElement, [string, string]>();
 function scrollerOf(el: HTMLElement): HTMLElement | null {
   for (let p = el.parentElement; p; p = p.parentElement) if (/(auto|scroll)/.test(getComputedStyle(p).overflowY)) return p;
   return null;
 }
 
-/** Brings a mark to where nothing lies over it. If a notice covers it wherever the page can be scrolled to, the page gets room for as long as the question waits, so that he
- *  is never kept from an answer. */
-function bring(mark: HTMLElement, free: () => boolean, side: 'paddingTop' | 'paddingBottom'): void {
+/** The two marks of a question: what is asked about stands between them. Without a beginning only the end counts. */
+interface Marks { start: HTMLElement | null; end: HTMLElement }
+/** What is drawn at this place and is no part of the question, if anything: it comes after the end or before the beginning, and still lies here. */
+function overIt({ start, end }: Marks, x: number, y: number): Element | null {
+  const hit = document.elementFromPoint?.(x, y);
+  if (!hit || hit.contains(end) || (start && hit.contains(start))) return null;
+  return after(end, hit) || (start && after(hit, start)) ? hit : null;
+}
+/** The places at which the last line is touched, or the first: only where the text is, and only inside what scrolls. */
+function touched(marks: Marks, last: boolean): [number, number][] {
+  const { start, end } = marks, r = (last ? end : start!).getBoundingClientRect(), see = band(), b = scrollerOf(end)?.getBoundingClientRect();
+  const from = Math.max(see.top, b?.top ?? -Infinity, start?.getBoundingClientRect().bottom ?? -Infinity), to = Math.min(see.bottom, b?.bottom ?? Infinity, end.getBoundingClientRect().top);
+  return ACROSS.flatMap((a) => UP.map((d): [number, number] => [r.left + r.width * a, last ? r.top - d : r.bottom + d])).filter(([, y]) => y > from && y <= to);
+}
+/** Whether one mark stands in the part of the page he sees, with most of the line next to it, and nothing is drawn over that. */
+function isFree(marks: Marks, last: boolean): boolean {
+  const { start, end } = marks, r = (last ? end : start!).getBoundingClientRect(), see = band();
+  if (r.top < see.top - 1 || r.bottom > see.bottom + 1) return false;
+  const b = scrollerOf(end)?.getBoundingClientRect();
+  if (b && (last ? r.top - b.top : b.bottom - r.bottom) < UP[1]) return false;
+  return !touched(marks, last).some(([x, y]) => overIt(marks, x, y));
+}
+export const endIsFree = (end: HTMLElement, start: HTMLElement | null = null): boolean => isFree({ start, end }, true);
+export const startIsFree = (start: HTMLElement, end: HTMLElement): boolean => isFree({ start, end }, false);
+/** What lies over the last line, or the first: where the whole of it begins and ends, not only the part that was touched. */
+function lidOver(marks: Marks, last: boolean): { top: number; bottom: number; below: boolean } | null {
+  for (const [x, y] of touched(marks, last)) {
+    let lid = overIt(marks, x, y);
+    while (lid?.parentElement && !lid.parentElement.contains(marks.end) && !(marks.start && lid.parentElement.contains(marks.start))) lid = lid.parentElement;
+    if (lid) { const r = lid.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, below: after(marks.end, lid) }; }
+  }
+  return null;
+}
+
+/** Where on the page a mark is tried, from the middle outwards. */
+const PLACES = [0.5, 0.35, 0.65, 0.2, 0.8];
+const roomGiven = new Set<HTMLElement>();
+
+/** Brings one mark to where nothing lies over it. What lies there may be the answers themselves, in a row that stays at the bottom: then the end comes right above them (the
+ *  beginning to the top of the page), and they stay where they are. If a notice covers it wherever the page can be scrolled to, the page gets room for as long as the question
+ *  waits. That is an empty block (tokens.css) and no padding: a row that stays at the bottom stands above the padding, and would go out of sight with "Decline" in it.
+ *  Where there is no place for the mark at all, nothing is moved for it: he can still decline, and allow once the keyboard is gone. */
+function bring(marks: Marks, last: boolean): void {
+  const mark = last ? marks.end : marks.start!;
   mark.scrollIntoView({ block: 'center' });
-  if (free()) return;
+  if (isFree(marks, last)) return;
   const box = scrollerOf(mark);
   if (!box) return;
-  const tried = () => PLACES.some((at) => {
-    const b = box.getBoundingClientRect();
-    box.scrollTop += mark.getBoundingClientRect().top - (b.top + b.height * at);
-    const r = mark.getBoundingClientRect();
-    return r.top >= b.top && r.bottom <= b.bottom && free();
-  });
+  const to = (y: number): boolean => {
+    const was = mark.getBoundingClientRect();
+    box.scrollTop += (last ? was.bottom : was.top) - y;
+    const b = box.getBoundingClientRect(), r = mark.getBoundingClientRect();
+    return r.top >= b.top && r.bottom <= b.bottom && isFree(marks, last);
+  };
+  const tried = () => PLACES.some((at) => { const b = box.getBoundingClientRect(); return to(b.top + b.height * at); });
+  const lid = lidOver(marks, last);
+  if (lid && to(last ? (lid.below ? lid.top : box.getBoundingClientRect().bottom) : (lid.below ? box.getBoundingClientRect().top : lid.bottom))) return;
   if (tried()) return;
-  if (!roomGiven.has(box)) roomGiven.set(box, [box.style.paddingTop, box.style.paddingBottom]);
   // More than is needed: the line that led here goes away afterwards, and the text must not slide back under the notice.
-  box.style[side] = `${Math.round(box.clientHeight * 1.2)}px`;
-  tried();
+  box.style.setProperty('--question-room', `${Math.round(box.clientHeight * 1.2)}px`);
+  box.dataset.questionRoom = last ? 'below' : 'above';
+  roomGiven.add(box);
+  if (tried()) return;
+  takeRoomBack();
+  mark.scrollIntoView({ block: 'center' });
 }
 /** "It goes on below". */
-export function showEnd(end: HTMLElement | null, start?: HTMLElement | null): void { if (end) bring(end, () => endIsFree(end, start), 'paddingBottom'); }
+export function showEnd(end: HTMLElement | null, start: HTMLElement | null = null): void { if (end) bring({ start, end }, true); }
 /** "It begins further up". */
-export function showStart(start: HTMLElement | null, end: HTMLElement | null): void { if (start && end) bring(start, () => startIsFree(start, end), 'paddingTop'); }
+export function showStart(start: HTMLElement | null, end: HTMLElement | null): void { if (start && end) bring({ start, end }, false); }
 function takeRoomBack(): void {
-  for (const [box, [top, bottom]] of roomGiven) { box.style.paddingTop = top; box.style.paddingBottom = bottom; }
+  for (const box of roomGiven) {
+    // What stood under the room above stays where he sees it.
+    const above = box.dataset.questionRoom === 'above' ? parseInt(box.style.getPropertyValue('--question-room'), 10) || 0 : 0, at = box.scrollTop;
+    box.style.removeProperty('--question-room'); delete box.dataset.questionRoom;
+    if (above) box.scrollTop = at - above;
+  }
   roomGiven.clear();
 }
 
