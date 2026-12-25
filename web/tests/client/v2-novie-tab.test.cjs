@@ -1824,7 +1824,7 @@ test('what she is doing is never old: not with a notice under his box, not when 
     const { m, tab, pass, says } = await on(d);
     m.she.send = () => refuse('too_large', 413);
     await d.act(async () => { tab.type('Hello'); await tab.send(); await tick(); });
-    const told = () => d.q('[data-novie-note]').textContent;
+    const told = () => d.q('[data-novie-note]')?.textContent ?? '';
     assert.match(told(), /too long/);
     m.she.doing = null;
     await pass(5);
@@ -1839,13 +1839,14 @@ test('what she is doing is never old: not with a notice under his box, not when 
   // A notice that has nothing to do with words in his box: it stands for a while, whatever is looked for in between, and not for ever.
   await withDom(server, {}, async (d) => {
     const { m, tab, pass } = await on(d);
-    Object.assign(m.she, { runs: ['r_1'], approval: card() });
-    await pass(5);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }); await tick(); });
     assert.equal(tab.snapshot().card?.request, 'a_1');
     m.she.answer['/approval answer'] = () => refuse('approval_over');
     await d.act(async () => { await tab.deny(); });
-    Object.assign(m.she, { runs: [], approval: null });
-    const told = () => [tab.snapshot().note?.code ?? null, d.q('[data-novie-note]').textContent !== ''];
+    await d.act(async () => { m.say({ event: 'reply', run: 'r_1', result: 'completed', text: 'Never mind.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(); });
+    assert.equal(tab.snapshot().live, null, 'her answer is over');
+    const told = () => [tab.snapshot().note?.code ?? null, !!d.q('[data-novie-note]')?.textContent];
     assert.deepEqual(told(), ['approval_over', true]);
     const looks = m.asked.length;
     await pass(100);
