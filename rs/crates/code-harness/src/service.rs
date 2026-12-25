@@ -59,7 +59,9 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+mod later;
 mod queue;
+pub use later::Declined;
 pub use queue::{Due, Ran, MAX_QUEUED};
 
 /// `APPROVAL_TIMEOUT_MS`: how long a question may hold an agent program. A task that can sleep does so
@@ -666,6 +668,7 @@ fn resume_note(card: &JValue, yes: bool) -> String {
 }
 
 struct Tenant {
+    dir: std::path::PathBuf,
     store: Arc<Store>,
     executor: Arc<Executor>,
     workspaces: Arc<Workspaces>,
@@ -917,6 +920,12 @@ impl Service {
             .unwrap_or_else(PoisonError::into_inner) = Some(hook);
     }
 
+    /// Whether somebody asks for what can go on ([`Service::on_change`]).
+    fn looked_after(&self) -> bool {
+        let hook = self.registry.changed.lock();
+        hook.unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
     fn changed(&self) {
         self.registry.tell();
     }
@@ -1060,7 +1069,8 @@ impl Service {
         for id in store.ids() {
             // The server ended while a sleeping task was taking its workspace up again: no program had
             // it yet, so it is given back and the question can still be answered.
-            let asleep = matches!(store.get(&id), Ok(Some(job)) if job.waits().is_some());
+            let asleep = matches!(store.get(&id), Ok(Some(job))
+                if job.waits().is_some() || job.resumes().is_some());
             let cut = |r: &JValue| r.get("status").as_str() == Some("interrupted");
             if asleep && workspaces.get(&id).is_ok_and(|r| cut(&r)) {
                 let _ = workspaces.release(&id, false);
@@ -1095,6 +1105,7 @@ impl Service {
             base_lang: o.base_lang.clone(),
         });
         let tenant = Arc::new(Tenant {
+            dir: dir.into(),
             store,
             executor,
             workspaces,
@@ -1751,6 +1762,7 @@ impl Service {
                     job.project_id.as_str() == Some(project_id)
                         && job.kind.as_str() == Some("code")
                         && job.waits().is_none()
+                        && job.resumes().is_none()
                         && !matches!(
                             job.status.as_str(),
                             Some("completed" | "failed" | "cancelled" | "interrupted")
@@ -1828,7 +1840,7 @@ impl Service {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         waits()?;
-        Some(self.wake(
+        let woken = self.wake(
             tenant,
             user_id,
             project_id,
@@ -1838,7 +1850,30 @@ impl Service {
             decision,
             resolve,
             &|| waits().is_some(),
-        ))
+        );
+        let e = match woken {
+            Err(e) => e,
+            done => return Some(done),
+        };
+        // A no needs neither the model engine nor a free project: it counts now, and the task goes on
+        // when it can. Not where nobody looks after that, nor where its work is missing.
+        let missing = e.result.get("code").as_str() == Some("work_missing");
+        if decision != "deny" || missing || !self.looked_after() {
+            return Some(Err(e));
+        }
+        let noted = tenant.executor.idle(task_id, || {
+            waits().map(|_| {
+                let mut row = decided_row(parked, decision);
+                if let JValue::Obj(items) = &mut row {
+                    items.push(("later".into(), JValue::Bool(true)));
+                }
+                // The mark first: without its row it means nothing, the other way round nobody would look.
+                self.mark_later(tenant, task_id)?;
+                let filed = tenant.store.append(task_id, "approval.decided", row);
+                filed.map(drop).map_err(refused)
+            })
+        });
+        Some(noted.flatten().unwrap_or(Err(e)))
     }
 
     /// Whether the open question holds all that a yes would allow ([`crate::whole::whole`]). One that is

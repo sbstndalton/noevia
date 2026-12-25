@@ -13,7 +13,7 @@ use crate::code_routes::{gate, Gate};
 use crate::egress::{CredentialScope, EgressContext};
 use crate::hermes_diary_bridge::LineageHeader;
 use crate::App;
-use code_harness::service::{Due, Ran, Service};
+use code_harness::service::{Declined, Due, Ran, Service};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,12 +50,20 @@ pub fn spawn(app: &Arc<App>) {
     });
 }
 
+/// What a look found.
+enum Next {
+    /// A message whose turn it is.
+    Message(Due),
+    /// A task that goes on without what its person declined.
+    Task(Declined),
+}
+
 /// Starts what is due in every account's queues.
 async fn look(app: &Arc<App>, data_dir: &Path) {
     let service = crate::code_routes::service(app);
     let (found, root) = (Arc::clone(&service), data_dir.join("users"));
     let due = tokio::task::spawn_blocking(move || {
-        let mut due: Vec<(String, String, Due)> = Vec::new();
+        let mut due: Vec<(String, String, Next)> = Vec::new();
         for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
             let dir = entry.path();
             // Only accounts that have a queue; the others' tasks are not even opened.
@@ -66,7 +74,9 @@ async fn look(app: &Arc<App>, data_dir: &Path) {
             else {
                 continue;
             };
-            for one in found.queue_next(path) {
+            let declined = found.declined(path).into_iter().map(Next::Task);
+            let messages = found.queue_next(path).into_iter().map(Next::Message);
+            for one in declined.chain(messages) {
                 due.push((user.clone(), path.to_owned(), one));
             }
         }
@@ -76,6 +86,10 @@ async fn look(app: &Arc<App>, data_dir: &Path) {
     .unwrap_or_default();
     for (user, dir, one) in due {
         let ran = run(app, &service, data_dir, &user, &dir, &one).await;
+        // A task that could not go on yet is found again at the next look.
+        let Next::Message(one) = one else {
+            continue;
+        };
         let (service, dir) = (Arc::clone(&service), dir);
         let _ = tokio::task::spawn_blocking(move || service.queue_answer(&dir, &one, ran)).await;
     }
@@ -91,7 +105,7 @@ async fn run(
     data_dir: &Path,
     user: &str,
     dir: &str,
-    due: &Due,
+    next: &Next,
 ) -> Ran {
     const AWAY: &str = "Code tasks are unavailable right now.";
     let role = {
@@ -112,11 +126,24 @@ async fn run(
         LineageHeader::Absent,
     );
     crate::egress::scope_context(context, async {
+        let project_id = match next {
+            Next::Message(due) => &due.project_id,
+            Next::Task(one) => &one.project_id,
+        };
         // The gate of a pressed Send, at this moment.
-        let record = match gate(app, data_dir, user, admin, &due.project_id).await {
+        let record = match gate(app, data_dir, user, admin, project_id).await {
             Ok(record) => record,
             Err(Gate::Locked) => return Ran::Locked,
             Err(Gate::Refused(e)) => return Ran::Refused(e),
+        };
+        let due = match next {
+            Next::Message(due) => due,
+            Next::Task(one) => {
+                let (service, dir, user) = (Arc::clone(service), dir.to_owned(), user.to_owned());
+                let went =
+                    crate::code_routes::resume(app, service, dir, user, record, one.clone()).await;
+                return went.map_or_else(Ran::Refused, |()| Ran::Started);
+            }
         };
         let started = crate::code_routes::start(
             app,

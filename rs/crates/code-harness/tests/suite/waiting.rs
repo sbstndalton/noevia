@@ -1223,3 +1223,69 @@ fn a_rewriting_turn_that_fails_offers_its_work_under_its_branch() {
     let result = job.result.get("branch").as_str();
     assert_eq!(result, Some(&*new), "the result");
 }
+
+/// He never waits to say no: while models are tuned, or another task works, it counts at once, also over
+/// a restart, and the task goes on without the action as soon as it can. A yes still waits.
+#[test]
+fn a_no_counts_while_the_task_cannot_go_on() {
+    let turns = vec![asks("npm test"), asks("npm run a"), vec![Act::Write("B.md")]];
+    let mut w = World::new(false, 250, turns);
+    let task = w.start(&w.server()).unwrap();
+    let card = id_of(&w.parked(&task));
+    w.hold = Duration::from_secs(60);
+    let looked_after = |w: &World| {
+        let server = w.server();
+        server.on_change(Arc::new(|| {}));
+        server
+    };
+    let server = looked_after(&w);
+    let other = w.start(&server).unwrap();
+    w.live_card(&server, &other);
+    let yes = w.answer(&server, &task, "approve", &card).unwrap_err();
+    assert_eq!(yes.status, Some(409), "a yes is for now");
+    assert!(w.job(&task).waits().is_some());
+    w.answer(&server, &task, "deny", &card).unwrap();
+    assert_eq!(w.status(&task), "queued");
+    let late = w.answer(&server, &task, "approve", &card).unwrap_err();
+    assert_eq!(late.status, Some(409), "his no stands");
+    let resolve = |_: Option<&str>| Ok(resolved());
+    let go = |server: &Service| -> Vec<Result<(), Fail>> {
+        let found = server.declined(&w.tenant);
+        let one = |one| server.resume(&w.tenant, Some("qa-user"), one, &resolve);
+        found.iter().map(one).collect()
+    };
+    assert!(go(&server)[0].is_err(), "the other one still works");
+    server.cancel(&w.tenant, PROJECT, &other).unwrap();
+    w.ended(&other);
+    until("the lease is back", || w.held() == 0);
+
+    let server = looked_after(&w);
+    assert_eq!(w.status(&task), "queued", "a restart leaves it");
+    w.gate.tuning.store(true, Ordering::SeqCst);
+    assert!(go(&server)[0].is_err(), "models are tuned");
+    w.gate.tuning.store(false, Ordering::SeqCst);
+    assert_eq!(go(&server), [Ok(())]);
+    assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+    assert!(go(&server).is_empty(), "once");
+    let seen = w.seen.lock().unwrap();
+    assert_eq!(seen.prompts.len(), 3);
+    assert!(seen.prompts[2].contains("The person declined it."));
+    drop(seen);
+    assert_eq!(w.count(&task, "approval.requested"), 1);
+}
+
+/// Stopped while it waits to go on: it ends, and nothing starts it later.
+#[test]
+fn a_declined_task_can_still_be_stopped() {
+    let w = World::new(false, 250, vec![asks("npm test")]);
+    let server = w.server();
+    server.on_change(Arc::new(|| {}));
+    let task = w.start(&server).unwrap();
+    let card = id_of(&w.parked(&task));
+    w.gate.tuning.store(true, Ordering::SeqCst);
+    w.answer(&server, &task, "deny", &card).unwrap();
+    assert_eq!(server.declined(&w.tenant).len(), 1);
+    server.cancel(&w.tenant, PROJECT, &task).unwrap();
+    assert_eq!(w.status(&task), "cancelled");
+    assert!(server.declined(&w.tenant).is_empty());
+}

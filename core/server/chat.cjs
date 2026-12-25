@@ -1273,9 +1273,9 @@ function createChatHandler({
       if (authn?.device || serviceTurn) {
         return json(res, 403, { error: `Your ${subscription} answers only messages you send yourself in the browser.` });
       }
-      // Each message starts fresh, so there is no history to compact (and a summary request never goes to the CLI, H2).
+      // Earlier messages go along as they are, if at all, so there is nothing to compact (and a summary request never goes to the CLI, H2).
       if (body.compactOnly === true) {
-        return json(res, 409, { error: `A chat on your ${subscription} starts fresh with each message, so there is nothing to compact.` });
+        return json(res, 409, { error: `A chat on your ${subscription} has nothing to compact.` });
       }
       // Diary hard hold: a subscription never sees a Diary chat, its extras or the Diary project, whatever else allows.
       if (diaryScope) {

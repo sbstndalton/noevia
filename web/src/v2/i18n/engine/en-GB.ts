@@ -978,6 +978,8 @@ export const EN_GB_ENGINE = {
   "ai.cli.old.choose": "Choose a model",
   "ai.cli.old.noNames": "The new sign-in does not name its models yet. Until it does, these projects get ChatGPT's standard model.",
   "ai.cli.old.moveLoses": "In these projects ChatGPT will then see only the message you type now, not what was said before, and not the project's files and instructions. The old connection sends the whole conversation.",
+  "ai.cli.old.moveLosesBefore": "In these projects ChatGPT then won't see what was said before, or the project's files and instructions. The old connection sends the whole conversation.",
+  "ai.cli.old.moveThen": "After the move, it can see earlier questions your accounts answered in the same chat.",
   "ai.cli.old.move.one": "Move {count} project to the new sign-in",
   "ai.cli.old.move.other": "Move {count} projects to the new sign-in",
   "ai.cli.old.newFirst": "Sign in above first, then they can move.",

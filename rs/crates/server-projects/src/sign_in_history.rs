@@ -5,8 +5,8 @@
 //!   the chat's lists, its stored messages, its receipts, and the caller's word on whether it is a Diary chat (asked with
 //!   the messages that were just read). A caller can only name the chat.
 //! - A chat in no list of the account, a deleted one, or one whose newest question is not the message being sent has no
-//!   history: [`State::Alone`]. One that is a Diary chat, sits in a Diary project, or cannot be read: [`State::Diary`],
-//!   and the message must not go either.
+//!   history: [`State::Alone`]. One that used the Diary or stands in its project: [`State::Diary`]. One that could not be
+//!   looked at as a whole: [`State::Unchecked`]. With the last two the message must not go either.
 //! - One receipt per pair ([`Receipts::take`]); a pair without one stays here, whatever the page says about it.
 //! - The newest pairs that fit into [`MAX_BYTES`] go; none is cut and none is skipped to make room for an older one.
 
@@ -34,8 +34,11 @@ pub enum State {
     Ok,
     /// Only the new message goes: this is not a chat of the account the server knows, or it is not at this message.
     Alone,
-    /// A Diary chat, or one that cannot be read: nothing goes.
+    /// A chat that used the Diary or stands in its project: nothing goes.
     Diary,
+    /// It could not be looked at as a whole (a file that cannot be read, or others writing in the account's chats for longer
+    /// than a reader waits), so nobody knows: nothing goes, and it is not called a Diary chat.
+    Unchecked,
 }
 
 /// What goes along, and in numbers what does not. A pair is a question with its answer.
@@ -90,13 +93,13 @@ pub fn read(
     chat: &str,
     now: Option<&str>,
     diary_project: &dyn Fn(&str) -> bool,
-    diary_chat: &dyn Fn(&JValue) -> bool,
+    diary_chat: &dyn Fn(&JValue) -> Option<bool>,
 ) -> Earlier {
     if chat.is_empty() || safe_chat_id(chat) != chat {
         return Earlier::none(State::Alone);
     }
     locked(data_dir, user, chat, now, diary_project, diary_chat)
-        .unwrap_or_else(|_| Earlier::none(State::Diary))
+        .unwrap_or_else(|_| Earlier::none(State::Unchecked))
 }
 
 fn locked(
@@ -105,7 +108,7 @@ fn locked(
     chat: &str,
     now: Option<&str>,
     diary_project: &dyn Fn(&str) -> bool,
-    diary_chat: &dyn Fn(&JValue) -> bool,
+    diary_chat: &dyn Fn(&JValue) -> Option<bool>,
 ) -> Result<Earlier, StoreError> {
     let dir = store::user_dir(data_dir, user)?;
     existing_dir(&dir)?;
@@ -118,12 +121,17 @@ fn locked(
         None => JValue::Undefined,
     };
     // Asked with what was just read, so no message goes along that this answer did not cover.
-    if diary_chat(&stored) {
-        return Ok(Earlier::none(State::Diary));
+    match diary_chat(&stored) {
+        Some(false) => {}
+        Some(true) => return Ok(Earlier::none(State::Diary)),
+        None => return Ok(Earlier::none(State::Unchecked)),
     }
     let (listed, projects) = homes(&dir, chat)?;
-    if projects.iter().any(|p| p.is_empty() || diary_project(p)) {
+    if projects.iter().any(|p| diary_project(p)) {
         return Ok(Earlier::none(State::Diary));
+    }
+    if projects.iter().any(String::is_empty) {
+        return Ok(Earlier::none(State::Unchecked));
     }
     if !listed || tombstoned(&dir, chat)? {
         return Ok(Earlier::none(State::Alone));
@@ -256,7 +264,7 @@ mod tests {
                 "c1",
                 now,
                 &|p| p == "diary",
-                &|_| false,
+                &|_| Some(false),
             )
         }
     }
@@ -358,7 +366,7 @@ mod tests {
         assert_eq!(c.read(Some("Something else")), Earlier::none(State::Alone));
         let other = |chat: &str| {
             read(c.root.path(), ANNA, chat, Some("Now"), &|_| false, &|_| {
-                false
+                Some(false)
             })
         };
         assert_eq!(other("c2"), Earlier::none(State::Alone));
@@ -378,7 +386,8 @@ mod tests {
     }
 
     #[test]
-    fn a_diary_project_a_diary_chat_and_an_unreadable_one_send_nothing() {
+    fn a_diary_project_a_diary_chat_and_an_unreadable_one_send_nothing_and_only_the_first_two_are_called_diary(
+    ) {
         let mut c = Chat::new(Some("diary"));
         c.turn("claude", "One?", "1");
         c.say("user", "Now");
@@ -396,16 +405,33 @@ mod tests {
         let seen = std::cell::RefCell::new(String::new());
         let e = read(c.root.path(), ANNA, "c1", Some("Now"), &|_| false, &|h| {
             *seen.borrow_mut() = js_json::wtf16::stringify(h).unwrap();
-            true
+            Some(true)
         });
         assert_eq!(e, Earlier::none(State::Diary));
         assert!(seen.borrow().contains("One?"));
 
         std::fs::write(history_file(&c.dir(), "c1"), "{\"history\":[").unwrap();
-        assert_eq!(c.read(Some("Now")), Earlier::none(State::Diary));
+        assert_eq!(c.read(Some("Now")), Earlier::none(State::Unchecked));
         c.store();
         std::fs::write(c.dir().join("projects.json"), "[{").unwrap();
-        assert_eq!(c.read(Some("Now")).state, State::Diary);
+        assert_eq!(c.read(Some("Now")).state, State::Unchecked);
+        // The mark or the archive could not be read.
+        std::fs::remove_file(c.dir().join("projects.json")).unwrap();
+        let e = read(c.root.path(), ANNA, "c1", Some("Now"), &|_| false, &|_| {
+            None
+        });
+        assert_eq!(e, Earlier::none(State::Unchecked));
+    }
+
+    #[test]
+    fn a_chat_somebody_else_is_writing_is_unchecked_not_a_diary_chat() {
+        let mut c = Chat::new(None);
+        c.turn("claude", "One?", "1");
+        c.say("user", "Now");
+        let held = lock_user(&c.dir()).unwrap();
+        assert_eq!(c.read(Some("Now")), Earlier::none(State::Unchecked));
+        drop(held);
+        assert_eq!(c.read(Some("Now")).pairs.len(), 1);
     }
 
     #[test]

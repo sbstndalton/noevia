@@ -73,7 +73,7 @@ const STOPPED = {
 const LOGGED = new Set([
   'failed', 'usage_limit', 'not_signed_in', 'no_answer', // the runner's error events
   'too_long', 'interrupted', 'no_end', 'connection_lost', 'unreachable', 'not_configured', 'refused', // the way there
-  'provider_disabled', 'chat_model_unavailable', 'diary_chat', // the front's codes
+  'provider_disabled', 'chat_model_unavailable', 'diary_chat', 'chat_unchecked', // the front's codes
 ]);
 /** One line about a failed turn: the row, the cause and the HTTP status. Never the program's text, the prompt, the account or a key. */
 function logFailure(providerId, kind, status) {
@@ -109,7 +109,8 @@ function earlierOf(header) {
   try { v = JSON.parse(String(header || '')); } catch { return null; }
   const n = (x) => Number.isSafeInteger(x) && x >= 0;
   if (!v || !['ok', 'alone'].includes(v.state) || ![v.sent, v.total, v.tooOld, v.unproven].every(n)) return null;
-  const from = Array.isArray(v.from) ? Object.values(ROWS).filter((r) => v.from.includes(r.cli)).map((r) => r.name) : [];
+  // An account this server has no name for is said as `other`, never left out.
+  const from = Array.isArray(v.from) ? [...new Set(v.from.map((c) => Object.values(ROWS).find((r) => r.cli === c)?.name ?? 'other'))] : [];
   return { state: v.state, sent: v.sent, total: v.total, tooOld: v.tooOld, unproven: v.unproven, from };
 }
 /** A model's name as the program gave it, when it is one a page can show; anything else is not known. */
@@ -204,6 +205,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, cha
       logFailure(providerId, code || 'refused', r.status);
       if (r.status === 409) {
         if (code === 'provider_disabled') return errorResponse(409, `${row.name} is turned off in Settings. Turn it on in Settings > Providers, or choose another provider in the model popup.`);
+        if (code === 'chat_unchecked') return errorResponse(409, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment.');
         if (code === 'diary_chat') return errorResponse(409, require('./chat-model-choice.cjs').PICK_DIARY_CHAT_TEXT);
         if (code === 'not_signed_in') return errorResponse(409, STOPPED.not_signed_in(row));
         if (code === 'chat_model_unavailable') return errorResponse(409, `${row.name} does not offer the model picked for this chat. Nothing was sent. Pick another model.`);

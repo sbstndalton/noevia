@@ -63,11 +63,69 @@ addjob() { # account-dir: one new (queued) Coding job
 }
 
 empty="$(mkroot empty)"
-check "no jobs directory anywhere is idle" 0 '^jobs_gate=idle accounts=1$' -- run "$empty"
+check "no jobs directory anywhere is idle" 0 '^jobs_gate=idle accounts=1 asleep=0$' -- run "$empty"
 
 active="$(mkroot active)"
 addjob "$active/users/$user" >/dev/null
-check "an active (queued) Coding job is busy" 2 '^jobs_gate=busy active=1$' -- run "$active"
+check "an active (queued) Coding job is busy" 2 '^jobs_gate=busy active=1 asleep=0$' -- run "$active"
+
+# #4711: a question may wait for days. Parked in the journal it holds nothing and a restart leaves it alone; one
+# whose program still runs is ended by a restart, so that one stays busy.
+# askjob <account-dir> <rows as JSON [[type, data], ...]> [minutes ago]
+askjob() {
+  node -e '
+    const { createJobs } = require(process.argv[1]);
+    const at = Date.now() - Number(process.argv[4] || 0) * 60000;
+    const store = createJobs({ dir: process.argv[2], kinds: ["code"], now: () => at });
+    const id = store.create({ kind: "code", projectId: "qa-synthetic-project", capabilities: [] });
+    store.append(id, "job.started", {});
+    for (const [type, data] of JSON.parse(process.argv[3])) store.append(id, type, data);
+  ' "$jobs" "$1" "$2" "${3:-0}"
+}
+question() { printf '["approval.requested",{"action":"%s","title":"QA"%s}]' "$1" "${2:-}"; }
+sleeping="$(question execute_command ',"asleep":true,"parked":{"id":"qa-card","kind":"asleep"}')"
+review="$(question review_change ',"parked":{"id":"qa-card","kind":"review"}')"
+yes='["approval.decided",{"decision":"approve","action":"review_change"}]'
+idle_case() { local r; r="$(mkroot "$1")"; askjob "$r/users/$user" "$3" "${4:-0}"; check "$2" 0 '^jobs_gate=idle accounts=1 asleep=1$' -- run "$r"; }
+busy_case() { local r; r="$(mkroot "$1")"; askjob "$r/users/$user" "$3" "${4:-0}"; check "$2" 2 '^jobs_gate=busy active=1 asleep=0$' -- run "$r"; }
+idle_case asleep "a question asleep for nine hours is idle (#4711)" "[$sleeping]" 540
+idle_case review "a finished change that waits for its answer is idle" "[$review]" 540
+idle_case answered "a finished change, answered and not ended yet, is idle" "[$review,$yes]"
+busy_case young "a question asked three minutes ago, its program still there, is busy" "[$(question execute_command)]" 3
+busy_case old-version "a question of a version that parks none is busy, however old" "[$(question review_change)]" 540
+busy_case unknown-kind "a parked question of an unknown kind is busy" "[$(question execute_command ',"parked":{"id":"qa-card","kind":"dreaming"}')]" 540
+busy_case unknown-parked "a parked note that is not one is busy" "[$(question execute_command ',"parked":true')]" 540
+busy_case no-id "a parked question without its id is busy" "[$(question execute_command ',"parked":{"kind":"asleep"}')]" 540
+busy_case woken "a sleeping question that was answered runs again: busy" "[$sleeping,[\"approval.decided\",{\"decision\":\"approve\",\"action\":\"execute_command\",\"id\":\"qa-card\"}]]"
+busy_case other-answer "an answer to another question is busy" "[$review,[\"approval.decided\",{\"decision\":\"deny\",\"action\":\"execute_command\"}]]"
+busy_case went-on "a task that went on after the answer is busy" "[$review,$yes,[\"progress\",{\"stage\":\"running\"}]]"
+busy_case running "a running task is busy" "[]" 540
+# #4764: a no is taken while the task cannot go on; it goes on by itself later, after a restart too.
+declined() { printf '["approval.decided",{"decision":"%s","action":"execute_command","id":"%s"%s}]' "$1" "$2" "$3"; }
+idle_case later "a task declined for later is idle (#4764)" "[$sleeping,$(declined deny qa-card ',"later":true')]" 540
+busy_case later-went-on "a declined task that has gone on is busy" "[$sleeping,$(declined deny qa-card ',"later":true'),$(declined deny qa-card '')]"
+busy_case later-unknown "a value of later the gate does not know is busy" "[$sleeping,$(declined deny qa-card ',"later":"soon"')]"
+busy_case later-yes "a yes is never for later: busy" "[$sleeping,$(declined approve qa-card ',"later":true')]"
+busy_case later-other "a no to another question is busy" "[$sleeping,$(declined deny qa-other ',"later":true')]"
+# What the last two rows must hold, each by itself.
+busy_case not-an-answer "a row that only looks like an answer is busy" "[$review,[\"job.started\",{\"decision\":\"approve\",\"action\":\"review_change\"}]]"
+busy_case no-decision "an answer without its decision is busy" "[$review,[\"approval.decided\",{\"action\":\"review_change\"}]]"
+busy_case no-action "a question and an answer that both name no action are busy" "[[\"approval.requested\",{\"parked\":{\"id\":\"qa-card\",\"kind\":\"review\"}}],[\"approval.decided\",{\"decision\":\"approve\"}]]"
+busy_case empty-id "a parked question with an empty id is busy" "[$(question execute_command ',"parked":{"id":"","kind":"asleep"}')]" 540
+torn="$(mkroot torn)"; askjob "$torn/users/$user" "[$review,$yes]"
+for f in "$torn/users/$user/jobs"/*.jsonl; do printf '{"job":"torn' >>"$f"; done
+check "a torn last line is busy" 2 '^jobs_gate=busy active=1 asleep=0$' -- run "$torn"
+
+both="$(mkroot both)"
+askjob "$both/users/$user" "[$sleeping]" 540; askjob "$both/users/$user" "[]"
+check "one asleep and one running is busy" 2 '^jobs_gate=busy active=1 asleep=1$' -- run "$both"
+
+# The words the gate knows are the words the code harness writes.
+for pair in 'executor.rs PARKED_ASLEEP asleep' 'review_gate.rs PARKED_REVIEW review'; do
+  read -r file const word <<<"$pair"
+  if grep -qF "const $const: &str = \"$word\";" "$repo/rs/crates/code-harness/src/$file"; then pass=$((pass + 1)); echo "ok   code-harness writes parked.kind $word"
+  else fail=$((fail + 1)); echo "FAIL code-harness/src/$file no longer has $const = $word: teach release-idle-jobs.cjs the new word"; fi
+done
 
 if [[ "$(id -u)" != 0 ]]; then
   unreadable="$(mkroot unreadable)"
