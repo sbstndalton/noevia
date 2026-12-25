@@ -39,7 +39,6 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.ctl.pauseBody": "Ingen nye agentkjøringer starter før du gjenopptar. Kjøringer som allerede pågår, avbrytes ikke.",
   "agents.feed.dismissFailed": "Kunne ikke avvise det.",
   "agents.code.readFailed": "Kunne ikke lese oppgaven.",
-  "agents.code.answered": "Den forespørselen er allerede besvart. Oppdaterer.",
   "agents.code.sendFailed": "Kunne ikke sende svaret ditt.",
   "agents.code.loading": "Laster forespørselen …",
   "agents.code.notWaiting": "Denne oppgaven venter ikke lenger på en forespørsel.",
