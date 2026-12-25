@@ -27,6 +27,7 @@ import { machineName } from '../lib/engine-machines';
 import { plainError } from '../lib/errors';
 import { cn } from '../lib/utils';
 import { CliProviderCards, ProviderMark, useCliProviders, useCliWords } from '../surfaces/CliProviders';
+import { NovieAsksRow } from '../surfaces/NovieAsksRow';
 import { LocalEngineCard } from './AccountsAiPane';
 import { AgentProvidersCard } from './AgentProvidersCard';
 import { PlanUsageCard, usePlanUsage } from './PlanUsage';
@@ -555,6 +556,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
           </div>
         </div>
       </div>
+      <NovieAsksRow at="providers" />
     </div>
   );
 }

@@ -191,6 +191,9 @@ export interface ResolvedSettingsRoute {
   redirected: boolean;
 }
 
+/** The page "Novie may ask bigger models": it belongs to the accounts and has its own address there (`accounts-ai#novie-asks` on a phone, `providers#novie-asks` on a wider screen). */
+export const NOVIE_ASKS = 'novie-asks';
+
 function sectionForGroup(groupId: SettingsGroupId, rawSection: string, isAdmin: boolean): string | null {
   const secSlug = rawSection.trim().toLowerCase();
   if (!secSlug) return null;
@@ -199,6 +202,7 @@ function sectionForGroup(groupId: SettingsGroupId, rawSection: string, isAdmin: 
     return entry.adminOnly && !isAdmin ? null : entry.section;
   }
   if (groupId === 'agents-automation' && secSlug === 'workspaces') return 'workspaces';
+  if (groupId === 'accounts-ai' && secSlug === NOVIE_ASKS) return NOVIE_ASKS;
   return null;
 }
 
@@ -224,6 +228,7 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
       redirected: false,
     };
   }
+  if (raw === 'providers' && frag === NOVIE_ASKS) return { groupId: 'accounts-ai', sectionId: NOVIE_ASKS, redirected: true };
   const legacy = SETTINGS_LEGACY_REDIRECTS[raw];
   if (legacy) {
     return {
@@ -271,6 +276,7 @@ export function resolveSettingsPage(slug: string, isAdmin: boolean, fragment = '
   const frag = (fragment || inline).trim().toLowerCase();
   // The Models page also takes a part of itself as the fragment (`#get`, `#live`, `#ai-who`), and it stays in the address.
   if (raw === 'engine' && ENGINE_PART.test(frag)) return { page: 'Engine', sectionId: null, canonical: null };
+  if (frag === NOVIE_ASKS && (raw === 'providers' || raw === 'accounts-ai')) return { page: 'Providers', sectionId: null, canonical: raw === 'providers' ? null : `#/settings/providers#${NOVIE_ASKS}` };
   const allowed = (p: SettingsPageName) => isAdmin || !ADMIN_SET.has(p);
   const find = (s: string): { page: SettingsPageName; sectionId: string | null } | null => {
     const inside = PAGE_SECTIONS[s];
