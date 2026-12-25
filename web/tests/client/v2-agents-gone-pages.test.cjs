@@ -24,8 +24,8 @@ test('every old address of a page that is gone is rewritten to Agents, and no ot
   });
 });
 
-/** The whole app, opened at `hash`. `flags`: the server's switches; `agents`: whether /api/agents answers for this account. */
-async function open(hash, { flags, agents }, fn) {
+/** The whole app, opened at `hash`. `flags`: the server's switches; `agents`: whether /api/agents answers for this account. `phone`: a narrow screen. */
+async function open(hash, { flags, agents, phone = false }, fn) {
   const soon = new Date(Date.now() + 300000).toISOString();
   const handler = (p) => {
     if (p === '/api/workspace') return { projects: [], freeChats: [] };
@@ -41,10 +41,7 @@ async function open(hash, { flags, agents }, fn) {
     return undefined;
   };
   await withDom(server, { role: 'admin', hash, handler }, async (d) => {
-    d.w.matchMedia = (q) => ({ matches: q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
-    // The wide page's panels measure themselves; jsdom has nothing for that.
-    d.w.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
-    globalThis.ResizeObserver ??= d.w.ResizeObserver;
+    d.w.matchMedia = (q) => ({ matches: q === '(prefers-reduced-motion: reduce)' || (phone && q === '(max-width: 767px)'), addEventListener() {}, removeEventListener() {} });
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const streams = await d.ssr('/src/v2/data/streaming-state.ts');
     streams.clearChatStreams();
@@ -79,8 +76,10 @@ test('where Agents is off, an old address says so and leads to Chat, and is not 
 });
 
 test('the menu has no row for the old pages, also when an older server still sends their switch', async () => {
-  await open('#/agents', { flags: { agents: true, nativeWorkflows: true }, agents: true }, async (d) => {
-    await d.waitFor(() => /Tasks/.test(d.text()) && d.q('[data-agent-stop]'), { what: 'the menu of Agents' });
-    assert.doesNotMatch(d.text(), /workflow|mission/i);
+  await open('#/agents', { flags: { agents: true, nativeWorkflows: true }, agents: true, phone: true }, async (d) => {
+    await d.waitFor(() => d.q('main [data-menu-button]'), { what: 'the menu button' });
+    await d.click(d.q('main [data-menu-button]'));
+    await d.waitFor(() => /Tasks/.test(d.q('[data-phone-menu] [data-rail-list]')?.textContent ?? ''), { what: 'the menu of Agents' });
+    assert.doesNotMatch(d.q('[data-phone-menu]').textContent, /workflow|mission/i);
   });
 });
