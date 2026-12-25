@@ -698,7 +698,7 @@ test('what she is up to is said in her door\u2019s one word or in her own, and "
   });
 });
 
-test('"Stop everything" in the menu: only an empty list means that all has stopped, what goes on is named, and what waits comes back', async () => {
+test('"Stop all of Novie\u2019s work" in the menu: only an empty list means that all has stopped, what goes on is named, and what waits comes back', async () => {
   await withDom(server, { handler: (p) => (p === '/api/agents/settings' ? { paused: false } : p === '/api/agents/stop' ? { cancelled: 1 } : p.startsWith('/api/agents') ? {} : undefined) }, async (d) => {
     const { useAgentStop } = await d.ssr('/src/v2/shell/AgentStop.tsx');
     const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
@@ -709,7 +709,7 @@ test('"Stop everything" in the menu: only an empty list means that all has stopp
     m.she.waiting = [];
     let tab;
     await d.act(async () => { ({ tab } = await three(await load(d), m)); });
-    assert.deepEqual([stop.shown, stop.names.stop], [true, 'Stop everything']);
+    assert.deepEqual([stop.shown, stop.names.stop], [true, 'Stop all of Novie\u2019s work']);
     const press = async (left) => {
       m.she.answer['/stop_all'] = typeof left === 'string' ? () => refuse(left, 503) : () => new Response(JSON.stringify({ runs: 3, left: left.map((where) => ({ where })) }), { status: 200 });
       await d.act(async () => { stop.askStop(); });
@@ -727,7 +727,7 @@ test('"Stop everything" in the menu: only an empty list means that all has stopp
     for (const n of [2, 3]) { await d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); }); }
     assert.deepEqual([waits(tab), tab.snapshot().draft], [[], 'Two\n\nThree'], 'in the order he wrote them');
     await d.act(async () => { tab.close(); });
-    assert.notEqual(stop.names.stop, 'Stop everything', 'and not offered where nobody knows of a door that can');
+    assert.notEqual(stop.names.stop, 'Stop all of Novie\u2019s work', 'and not offered where nobody knows of a door that can');
     // A long message of which only the beginning is here: he is told what it costs before he presses, and not otherwise.
     for (const cut of [false, true]) {
       const n = madeUp(), other = new (await load(d))('u1', n.deps);
