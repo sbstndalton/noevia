@@ -1,6 +1,7 @@
 // Pure grouping, status-ring classification and filtering for the collapsible right Tasks panel.
 // No DOM or i18n imports so unit tests can load it directly.
 import type { ActiveTask } from '../../shared/code/active-tasks';
+import { plainLines } from '../lib/plain-lines';
 import { actionName, engineWords, waitsForEngine } from '../lib/task-model';
 import type { AgentTask, TaskState } from '../data/agents-types';
 import type { AgentHomeFeedItem } from './AgentHome';
@@ -57,13 +58,11 @@ const RING_PRIORITY: Record<TaskRingKind, number> = {
 function buildExcerpt(item: AgentHomeFeedItem | undefined): TasksPanelExcerpt | undefined {
   if (!item || item.kind === 'approval') return undefined;
   if (item.kind === 'briefing') {
-    const lines = (item.points ?? []).map((p) => p.trim()).filter(Boolean).slice(0, 3);
+    const lines = (item.points ?? []).map((p) => plainLines(p).join(' ')).filter(Boolean).slice(0, 3);
     if (lines.length === 0) return undefined;
     return { kind: 'briefing', title: item.title, lines };
   }
-  const text = (item.body ?? '').trim();
-  if (!text) return undefined;
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3);
+  const lines = plainLines(item.body ?? '').slice(0, 3);
   if (lines.length === 0) return undefined;
   return { kind: item.kind, title: item.title, lines };
 }
