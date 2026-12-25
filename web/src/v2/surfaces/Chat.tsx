@@ -19,7 +19,7 @@ import { RouteFallbackNote } from '../components/RouteFallbackNote';
 import { pausedNoteText, toolScopeText } from '../../shared/chat-labels';
 import { replyWaitLine } from '../lib/queue-words';
 import { toolLabel } from '../../shared/tool-copy';
-import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
+import { END_THRESHOLD, keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT, useT as useSharedT } from '../../shared/i18n';
 import { replyFooterLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
@@ -36,6 +36,8 @@ import { useChatFrame } from '../data/chat-frame';
 import { useFeature } from '../data/features';
 import { chatDestinations } from '../../shared/chat-frame';
 import { useContextMeter } from '../data/context-meter';
+import { AccountBy, AccountFreshNote } from '../components/AccountReply';
+import { accountOfReply, answersElsewhere } from '../lib/account-reply';
 import { useChatAttachments, useFileDrop } from '../data/chat-attachments';
 import { pastedName } from '../lib/chat-attach';
 import { NoeviaMark } from '../components/NoeviaMark';
@@ -340,9 +342,10 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
   const [actionError, setActionError] = useState<string | null>(null);
   const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
   const web = live ? [] : webSources(m.toolCalls);
+  const account = accountOfReply(m);
   return (
     <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
-      {!isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
+      {account ? <AccountBy by={account} /> : !isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
       {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} ranOut={m.paused?.reason === 'unanswered' || m.paused?.reason === 'withdrawn'} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {!live && !m.error && m.paused && m.paused.reason !== 'stopped' && <PausedNote pause={m.paused} />}
@@ -418,6 +421,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
           <span>{t('chat.stoppedByYou')}</span>
         </p>
       )}
+      {account && last && !live && !m.error && <AccountFreshNote by={account} />}
       {!live && !m.error && <RouteFallbackNote reply={m} />}
       {m.routingDecision && !live && !m.error && <RouteWhy decision={m.routingDecision} noteShownBelow />}
       {m.routeTarget && !m.error && <RouteBadge target={m.routeTarget} />}
@@ -446,6 +450,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
         const fullInfo = replyFooterLine(m, {
           senderLabel: m.senderLabel ? senderLabelText(t, m.senderLabel) : '',
           contextLimit,
+          account: !!account,
         });
         return (
           <div data-reply-actions="" className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
@@ -454,7 +459,15 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
             {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
             {fullInfo && (
               <>
-                <span data-testid="turn-engine-metrics" className="ml-1 min-w-0 truncate text-xs text-fg-subtle max-md:hidden">{fullInfo}</span>
+                {/* One line, cut where the column ends; pressing it shows all of it. */}
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button type="button" data-reply-line title={fullInfo} className="ml-1 flex min-h-8 phone:min-h-touch min-w-0 items-center rounded-md px-1 text-left text-xs text-fg-subtle outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:hidden">
+                      <span data-testid="turn-engine-metrics" className="min-w-0 truncate max-md:hidden">{fullInfo}</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-auto max-w-md px-3 py-2 text-xs text-fg-muted">{fullInfo}</PopoverContent>
+                </Popover>
                 <Popover>
                   <PopoverTrigger asChild>
                     <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={t('chat.replyInfo')}>
@@ -672,7 +685,7 @@ function ChatScreen() {
     startFresh(id);
     go('chat');
   };
-  const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming);
+  const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming, answersElsewhere(messages, modelChoice.choice, project));
 
   const viewport = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
@@ -681,17 +694,23 @@ function ChatScreen() {
   // While set, no streamed chunk or resize pins the view to the end, and the position alone does not re-arm following.
   const away = useRef(false);
   const lastTop = useRef(0);
+  const lastHeight = useRef(0);
   const pin = () => {
     const el = viewport.current;
     if (!el || !stick.current || away.current) return;
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
+    lastHeight.current = el.clientHeight;
   };
   const leaveEnd = () => { away.current = true; stick.current = false; setAtEnd(false); };
   const onScroll = () => {
     const el = viewport.current;
     if (!el) return;
     const previousTop = lastTop.current;
+    // The page got another height (the memory line above the box comes late when a chat opens) before the event of our own jump to the end came: the end is elsewhere now, and
+    // the browser may have cut the place by a few pixels in between. He hasn't moved: a finger, the wheel or a key would have said so. So it goes on to the end.
+    if (stick.current && !away.current && el.clientHeight !== lastHeight.current && Math.abs(el.scrollTop - previousTop) < END_THRESHOLD) pin();
+    lastHeight.current = el.clientHeight;
     lastTop.current = el.scrollTop;
     const out = reconcileScroll(away.current, previousTop, el);
     away.current = out.away;

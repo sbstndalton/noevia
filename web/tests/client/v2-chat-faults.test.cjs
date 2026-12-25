@@ -38,6 +38,14 @@ test('Copy chat names the files of a message and says that an answer was stopped
   assert.equal(text, '**You**\n\nAttached files: soup.txt, plan.png\n\nWhat is in it?\n\n**Noevia**\n\nLeeks and\n\n*Stopped.*\n\n**You**\n\nGo on\n\n**Noevia**\n\n*Stopped before answering.*\n\n**Noevia**\n\nPotatoes.');
 });
 
+test('Copy chat calls a reply from a sign-in by its own name, as the page does', async () => {
+  await load('/src/v2/i18n/chat/index.ts');
+  const { transcriptCopy } = await load('/src/v2/lib/transcript-copy.ts');
+  const { t } = await load('/src/v2/i18n/index.ts');
+  const by = { kind: 'account', label: 'Synthetic account', provider: 'synthetic' };
+  assert.equal(transcriptCopy(t, [{ id: '1', role: 'assistant', content: 'Leeks.', answeredBy: by, senderLabel: 'smart' }]), '**Synthetic account**\n\nLeeks.');
+});
+
 test('a card in an answer is copied as its text, in its place: after the words, before "Stopped", and alone where there are no words', async () => {
   await load('/src/v2/i18n/chat/index.ts');
   const { answerCopy, transcriptCopy } = await load('/src/v2/lib/transcript-copy.ts');
