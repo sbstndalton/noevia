@@ -86,4 +86,7 @@ export const IT_IT_FOLDERS: Record<FoldersKey, string> = {
   "folders.start.busy": "Un’attività sta già lavorando in questa cartella. Non è stato avviato nulla.",
   "folders.start.gone": "Questa cartella non c’è più. Non è stato avviato nulla.",
   "folders.boxFailed": "Ora non si può scrivere la prossima attività.",
+  "folders.mayRead": "{service} vedrebbe i file di questa cartella. Consentirlo per questa cartella?",
+  "folders.mayReadUnnamed": "L’assistente di programmazione vedrebbe i file di questa cartella. Consentirlo per questa cartella?",
+  "folders.allow": "Consenti",
 };

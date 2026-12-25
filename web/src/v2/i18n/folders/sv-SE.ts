@@ -86,4 +86,7 @@ export const SV_SE_FOLDERS: Record<FoldersKey, string> = {
   "folders.start.busy": "En uppgift arbetar redan i den här mappen. Inget startades.",
   "folders.start.gone": "Den här mappen finns inte längre. Inget startades.",
   "folders.boxFailed": "Nästa uppgift kan inte skrivas just nu.",
+  "folders.mayRead": "{service} skulle se filerna i den här mappen. Tillåta det för den här mappen?",
+  "folders.mayReadUnnamed": "Kodassistenten skulle se filerna i den här mappen. Tillåta det för den här mappen?",
+  "folders.allow": "Tillåt",
 };

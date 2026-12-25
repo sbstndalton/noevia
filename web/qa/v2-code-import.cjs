@@ -106,7 +106,9 @@ const contrast = () => {
         const buttons = p.locator('[data-question] button'); await buttons.last().click(); await p.waitForTimeout(300); check(s.decisions.length === 1 && s.decisions[0].approvalId === 'q1', `${at}: his answer goes to this task (${JSON.stringify(s.decisions)})`);
         s.changes = { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'beds.md', patch: 'diff --git a/beds.md b/beds.md\n@@ -1,2 +1,2 @@\n-- Beans, May\n - Peas, March\n+- Beans, May', truncated: false }] };
         Object.assign(t1, { status: 'completed', result: { tools: 3 }, updatedAt: Date.now() }); await p.locator('[data-work-lies]').waitFor({ timeout: 8000 }); await p.waitForTimeout(300); await shot('24-done'); check((await side()) <= 0, `${at}: nothing sideways when it is done`);
-        s.refuse.start = { status: 409, body: { error: 'x', code: 'cloud_needs_yes' } }; await p.locator('[data-code-box] textarea').fill('And now the paths'); await p.locator('[data-code-box] button[type="submit"]').click(); await p.locator('.code-problem').waitFor(); await shot('25-refused');
+        s.assistant = { id: 'a'.repeat(64), name: 'Example Cloud' }; await p.locator('[data-code-box] textarea').fill('And now the paths'); await p.locator('[data-code-box] button[type="submit"]').click();
+        await p.locator('[data-question]').waitFor(); await p.waitForTimeout(900); await shot('25-other-assistant'); check((await side()) <= 0, `${at}: nothing sideways while it asks about the assistant`);
+        await p.locator('[data-answer="approve"]').click(); await p.waitForURL((u) => u.hash.startsWith('#/code/task/') && !u.hash.endsWith(t1.id), { timeout: 8000 }); check(s.agreed === s.assistant.id && s.starts.at(-1).prompt === 'And now the paths', `${at}: after his yes the start goes on with his words`);
       } catch (e) { await shot('20-stopped'); check(false, `${at} task: ${e.message.split('\n')[0]}`); }
       if (!phone) {
         try {

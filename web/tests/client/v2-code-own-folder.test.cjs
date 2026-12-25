@@ -168,3 +168,53 @@ test('a project’s page counts the tasks of its folder in Code too', async () =
     assert.equal(d.w.location.hash, '#/code/new'); assert.equal((await d.ssr('/src/v2/data/code-folder.ts')).lastFolder('u1'), OWN);
   });
 });
+
+const FIRST = { id: 'a'.repeat(64), name: 'Example Cloud' }; const OTHER = { id: 'b'.repeat(64), name: 'Other Cloud' };
+const yeses = (d) => d.s.calls.filter((c) => c.method === 'POST' && /assistant$/.test(c.path)).map((c) => c.body);
+const box = (d) => d.q('[data-code-box] textarea');
+
+test('another assistant outside: he is asked before he writes, with its name; a yes starts nothing by itself', async () => {
+  await code({ s: world({ assistant: FIRST }) }, async (d) => {
+    assert.match(d.question().title, /^Example Cloud would see the files in this folder\. Allow it for this folder\?$/); assert.match(d.question().detail, /Example Cloud runs outside your machines/);
+    assert.deepEqual(d.question().answers, ['Decline', 'Allow']); assert.equal(box(d), null, 'one thing at a time');
+    await d.click(d.button('Allow')); await d.settle(120);
+    assert.deepEqual(yeses(d), [{ assistant: FIRST.id, cloudOk: true }]); assert.equal(d.question(), null); assert.equal(d.s.starts.length, 0);
+    await d.write('Sort the beds'); await d.send(); assert.equal(d.s.starts.length, 1); assert.match(d.w.location.hash, /#\/code\/task\//);
+  });
+});
+
+test('with words in the box he is asked when he presses Start, and after the yes the start goes on with them', async () => {
+  const seed = (d) => { d.w.localStorage.setItem('noevia:chat-drafts-owner', 'u1'); d.w.localStorage.setItem('noevia:chat-drafts', JSON.stringify({ 'code-new': { text: 'Sort the beds', updatedAt: Date.now() } })); };
+  await code({ s: world({ assistant: FIRST }), seed }, async (d) => {
+    assert.equal(d.question(), null); assert.equal(box(d).value, 'Sort the beds');
+    await d.send(); assert.ok(d.question()); assert.equal(d.s.starts.length, 0, 'nothing starts before the yes');
+    await d.click(d.button('Allow')); await d.settle(200);
+    assert.deepEqual(d.s.starts.map((x) => x.prompt), ['Sort the beds']); assert.match(d.w.location.hash, /#\/code\/task\//);
+  });
+});
+
+test('a no starts nothing and loses no word; he is asked again only when he presses Start', async () => {
+  await code({ s: world({ assistant: FIRST }) }, async (d) => {
+    await d.click(d.button('Decline')); await d.settle(60); assert.equal(d.question(), null);
+    await d.write('Sort the beds'); await d.send(); assert.ok(d.question());
+    await d.click(d.button('Decline')); await d.settle(60);
+    assert.equal(box(d).value, 'Sort the beds'); assert.equal(d.s.starts.length + yeses(d).length, 0);
+  });
+});
+
+test('the assistant changes on the way: at the start he is asked then, and a yes to one is none to another', async () => {
+  await code({}, async (d) => {
+    await d.write('Sort the beds'); d.s.assistant = FIRST; await d.send(); await d.settle(100);
+    assert.match(d.question().title, /Example Cloud/); assert.equal(d.s.tasks.length, 0);
+    d.s.assistant = OTHER; await d.click(d.button('Allow')); await d.settle(150);
+    assert.equal(d.s.agreed, null); assert.equal(d.s.tasks.length, 0); assert.match(d.question().title, /Other Cloud/); assert.match(d.page(), /Something changed in the meantime/);
+    await d.click(d.button('Allow')); await d.settle(200);
+    assert.equal(d.s.agreed, OTHER.id); assert.deepEqual(d.s.tasks.map((x) => x.task), ['Sort the beds']);
+  });
+});
+
+test('work that stays here is offered no yes, and an older server neither', async () => {
+  await code({ s: world({ assistant: { ...FIRST, allowed: false } }) }, async (d) => {
+    assert.equal(d.question(), null); await d.write('x'); await d.send(); assert.equal(d.question(), null); assert.match(d.q('.code-problem').textContent, /stays on your own machines/);
+  });
+});

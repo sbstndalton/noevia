@@ -86,4 +86,7 @@ export const ES_ES_FOLDERS: Record<FoldersKey, string> = {
   "folders.start.busy": "Ya hay una tarea trabajando en esta carpeta. No se inició nada.",
   "folders.start.gone": "Esta carpeta ya no está. No se inició nada.",
   "folders.boxFailed": "Ahora mismo no se puede escribir la siguiente tarea.",
+  "folders.mayRead": "{service} vería los archivos de esta carpeta. ¿Permitirlo para esta carpeta?",
+  "folders.mayReadUnnamed": "El asistente de programación vería los archivos de esta carpeta. ¿Permitirlo para esta carpeta?",
+  "folders.allow": "Permitir",
 };

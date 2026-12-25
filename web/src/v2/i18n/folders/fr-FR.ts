@@ -86,4 +86,7 @@ export const FR_FR_FOLDERS: Record<FoldersKey, string> = {
   "folders.start.busy": "Une tâche travaille déjà dans ce dossier. Rien n’a été lancé.",
   "folders.start.gone": "Ce dossier n’existe plus. Rien n’a été lancé.",
   "folders.boxFailed": "La tâche suivante ne peut pas être rédigée pour le moment.",
+  "folders.mayRead": "{service} verrait les fichiers de ce dossier. L’autoriser pour ce dossier ?",
+  "folders.mayReadUnnamed": "L’assistant de programmation verrait les fichiers de ce dossier. L’autoriser pour ce dossier ?",
+  "folders.allow": "Autoriser",
 };

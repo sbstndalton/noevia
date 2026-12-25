@@ -86,4 +86,7 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.start.busy": "Er werkt al een taak in deze map. Er is niets gestart.",
   "folders.start.gone": "Deze map is er niet meer. Er is niets gestart.",
   "folders.boxFailed": "De volgende taak kan nu niet worden geschreven.",
+  "folders.mayRead": "{service} zou de bestanden in deze map zien. Toestaan voor deze map?",
+  "folders.mayReadUnnamed": "De codeassistent zou de bestanden in deze map zien. Toestaan voor deze map?",
+  "folders.allow": "Toestaan",
 };

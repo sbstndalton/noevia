@@ -1,12 +1,16 @@
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUp } from 'lucide-react';
 import type { CodeState } from '../../shared/code/api';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
+import { Question } from '../components/Question';
 import { Textarea } from '../components/ui/textarea';
 import type { CodeForm } from '../data/code-form';
 import { codePaused } from '../lib/code-tab-model';
 import { openSettingsPage } from '../shell/settings-nav';
 import '../i18n/common';
+import '../i18n/folders';
 import '../i18n/projects';
+import { showDirectionControls } from '../../shared/visible-controls';
 import { useT } from '../i18n';
 import { AssistantChoice, MayChoice } from './CodeChoices';
 
@@ -27,7 +31,17 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, onNoF
 }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
-  const send = () => { if (f.needsFolder) onNoFolder(); else void f.start(); };
+  const [inBox, setInBox] = useState(false);
+  const { asked } = f.yes;
+  // Before he writes, or once he presses Start; never in the middle of writing.
+  const asks = !!asked && (f.yes.wanted || (!f.yes.declined && !f.text.trim() && !inBox));
+  const place = useRef<HTMLDivElement>(null);
+  const had = useRef(false);
+  // The box and the question take each other's place: the focus that was in one goes to the other. Words that are there stay there.
+  useEffect(() => { if (had.current) place.current?.querySelector<HTMLElement>(asks ? '[data-question]' : 'textarea')?.focus({ preventScroll: true }); had.current = false; }, [asks]);
+  const hold = () => { had.current = !!place.current?.contains(document.activeElement); };
+  const send = () => { hold(); { if (f.needsFolder) onNoFolder(); else void f.start(); };
+  const named = asked?.name ? showDirectionControls(asked.name) : '';
   return (
     <>
       {f.paused && <PausedNotice />}
@@ -37,9 +51,17 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, onNoF
           <a href="#/settings/agent-providers" onClick={(e) => { e.preventDefault(); openSettingsPage('agent-providers'); }}>{t('projects.code.pausedOpen')}</a></p>
       )}
       {!state.sandboxed && <p className="code-box-note" data-warn="">{t('projects.code.noSandbox')}</p>}
-      <form className="composer forced-outline" data-code-box="" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      <p role="status" className="sr-only">{asks ? t('common.approvalNeeded') : ''}</p>
+      <div ref={place} className="contents">
+      {asks && asked ? (
+        <>
+          {f.yes.problem && <p role="alert" className="code-problem">{f.yes.problem}</p>}
+          <Question id={asked.assistant} title={named ? t('folders.mayRead', { service: named }) : t('folders.mayReadUnnamed')} detail={named ? t('folders.goesOut', { service: named }) : t('folders.goesOutUnnamed')} busy={f.yes.busy || !!busy}
+            decline={{ label: t('projects.approval.decline'), onAnswer: () => { hold(); f.yes.decline(); } }} approve={{ label: t('folders.allow'), onAnswer: () => { hold(); void f.allow(); } }} />
+        </>
+      ) : <form className="composer forced-outline" data-code-box="" onSubmit={(e) => { e.preventDefault(); send(); }}>
         {note}
-        <Textarea value={f.text} maxLength={8000} rows={1} disabled={f.noRepositories || busy === 'start'} onFocus={() => onWriting(true)} onBlur={() => onWriting(false)} onChange={(e) => f.setText(e.target.value)}
+        <Textarea value={f.text} maxLength={8000} rows={1} disabled={f.noRepositories || busy === 'start'} onFocus={() => { setInBox(true); onWriting(true); }} onBlur={() => { setInBox(false); onWriting(false); }} onChange={(e) => f.setText(e.target.value)}
           onKeyDown={(e) => { if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) === 'send') { e.preventDefault(); send(); } }}
           aria-label={t('projects.code.whatAria')} placeholder={placeholder} />
         <div className="comp-row">
@@ -49,7 +71,8 @@ export function CodeBox({ state, form: f, busy, placeholder, note, folder, onNoF
           <span className="sp" />
           <button type="submit" className="send" aria-label={busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')} title={t('projects.code.startTask')} aria-describedby={f.noHarnesses ? 'code-no-harness-note' : undefined} disabled={!f.ready && !f.needsFolder}><ArrowUp className="i" aria-hidden /></button>
         </div>
-      </form>
+      </form>}
+      </div>
     </>
   );
 }

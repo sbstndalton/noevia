@@ -192,6 +192,20 @@ export const renameFolder = (id: string, name: string) => change(`/${encodeURICo
 /** `unaccepted` is the number he was shown: the server refuses when it is another one by now. */
 export const takeOut = (id: string, unaccepted: number) => change(`/${encodeURIComponent(id)}?unaccepted=${unaccepted}`, 'DELETE');
 
+/** Which assistant outside a task in this folder would go to now, while he has not agreed to that one. Null: none, he has, the work may not leave at all, or the server
+ *  doesn't say; a start then answers for itself. `assistant` stands for name and address together, and goes back unchanged with his yes. */
+export async function assistantToAllow(id: string): Promise<{ assistant: string; name: string } | null> {
+  const r = await ask(`/${encodeURIComponent(id)}/assistant`);
+  if (!r.ok || r.body.agreed === true || r.body.allowed !== true) return null;
+  const assistant = text(r.body.assistant);
+  return assistant ? { assistant, name: texts(obj(r.body.goesTo).assistants).join(', ') } : null;
+}
+/** His yes to the one he was shown, for this folder alone. */
+export async function allowAssistant(id: string, assistant: string): Promise<Refusal | null> {
+  const r = await ask(`/${encodeURIComponent(id)}/assistant`, 'POST', { assistant, cloudOk: true });
+  return r.ok ? null : r.refusal;
+}
+
 /** What a folder's name may not hold: control and direction signs, signs without a width, and `/` (code_folder_routes.rs `name_ok`). */
 const ODD = /[\p{Cc}\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff/]/u;
 const ALL_ODD = new RegExp(ODD.source, 'gu');

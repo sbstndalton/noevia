@@ -86,4 +86,7 @@ export const PT_BR_FOLDERS: Record<FoldersKey, string> = {
   "folders.start.busy": "Já há uma tarefa trabalhando nesta pasta. Nada foi iniciado.",
   "folders.start.gone": "Esta pasta não existe mais. Nada foi iniciado.",
   "folders.boxFailed": "No momento não dá para escrever a próxima tarefa.",
+  "folders.mayRead": "{service} veria os arquivos desta pasta. Permitir para esta pasta?",
+  "folders.mayReadUnnamed": "O assistente de programação veria os arquivos desta pasta. Permitir para esta pasta?",
+  "folders.allow": "Permitir",
 };

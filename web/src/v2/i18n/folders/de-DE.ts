@@ -86,4 +86,7 @@ export const DE_DE_FOLDERS: Record<FoldersKey, string> = {
   "folders.start.busy": "In diesem Ordner läuft schon eine Aufgabe. Es wurde nichts gestartet.",
   "folders.start.gone": "Diesen Ordner gibt es nicht mehr. Es wurde nichts gestartet.",
   "folders.boxFailed": "Die nächste Aufgabe lässt sich gerade nicht schreiben.",
+  "folders.mayRead": "{service} würde die Dateien in diesem Ordner sehen. Für diesen Ordner erlauben?",
+  "folders.mayReadUnnamed": "Der Programmierassistent würde die Dateien in diesem Ordner sehen. Für diesen Ordner erlauben?",
+  "folders.allow": "Erlauben",
 };

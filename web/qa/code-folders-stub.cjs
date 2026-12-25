@@ -59,6 +59,15 @@ function foldersServer(over = {}) {
       if (!s.folders.includes(j.made)) s.folders.push(j.made);
       return { status: 200, body: { state: 'done', folder: j.made, code: null } };
     }
+    m = /^\/([^/]+)\/assistant$/.exec(rest);
+    if (m) {
+      if (!s.folders.some((f) => f.id === m[1])) return no(404, 'gone');
+      const a = s.assistant;
+      if (method === 'GET') return { status: 200, body: a ? { goesTo: { kind: 'cloud', assistants: [a.name] }, assistant: a.id, agreed: s.agreed === a.id, allowed: a.allowed !== false, code: a.allowed === false ? 'local_only' : null } : { goesTo: LOCAL, assistant: null, agreed: true, allowed: true, code: null } };
+      if (body.cloudOk !== true) return no(400, 'invalid');
+      if (!a || body.assistant !== a.id) return no(409, 'assistant_changed');
+      s.agreed = a.id; return { status: 200, body: { ok: true } };
+    }
     m = /^\/([^/]+)(\/refresh(\/preview)?)?$/.exec(rest);
     const at = m && s.folders.find((f) => f.id === decodeURIComponent(m[1]));
     if (!at) return no(404, 'gone');
@@ -82,7 +91,7 @@ function foldersServer(over = {}) {
     return { status: 405, body: { error: 'method not allowed' } };
   };
   /** The tasks in these folders (/api/code/tasks and /active): started, read, answered and stopped there. `rows`: those of projects, for the lists. */
-  Object.assign(s, { tasks: [], rows: [], changes: undefined, starts: [], decisions: [], cancels: [] });
+  Object.assign(s, { /** The assistant outside, `{ id, name, allowed }`, and the id he agreed to. */ assistant: over.assistant ?? null, agreed: over.agreed ?? null, tasks: [], rows: [], changes: undefined, starts: [], decisions: [], cancels: [] });
   const ended = (x) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(x.status);
   const named = (id) => { const f = s.folders.find((x) => x.id === id); return f ? { id: f.id, name: f.name } : null; };
   const rowOf = (x) => ({ id: x.id, projectId: null, projectName: null, folder: named(x.in), title: x.task, status: x.status, stage: x.stage ?? null, createdAt: x.createdAt, updatedAt: x.updatedAt, approvalAction: x.approval?.action ?? null });
@@ -98,6 +107,7 @@ function foldersServer(over = {}) {
     if (path === '/api/code/tasks') {
       s.starts.push(body);
       const r = once('start'); if (r) return r;
+      if (s.assistant && s.agreed !== s.assistant.id) return no(409, s.assistant.allowed === false ? 'local_only' : 'cloud_needs_yes');
       if (!named(body.folder)) return no(404, 'gone');
       if (s.tasks.some((x) => !ended(x) && x.in === body.folder)) return no(409, 'busy');
       const id = `t${++n}`;

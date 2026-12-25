@@ -86,4 +86,7 @@ export const NB_NO_FOLDERS: Record<FoldersKey, string> = {
   "folders.start.busy": "En oppgave arbeider allerede i denne mappen. Ingenting ble startet.",
   "folders.start.gone": "Denne mappen finnes ikke lenger. Ingenting ble startet.",
   "folders.boxFailed": "Den neste oppgaven kan ikke skrives akkurat nå.",
+  "folders.mayRead": "{service} ville se filene i denne mappen. Tillate det for denne mappen?",
+  "folders.mayReadUnnamed": "Kodeassistenten ville se filene i denne mappen. Tillate det for denne mappen?",
+  "folders.allow": "Tillat",
 };

@@ -10,6 +10,7 @@ import { keepFolder, lastFolder } from './code-folder';
 import { useCodeFolders } from './code-import';
 import { useBlocker } from './code-blocker';
 import type { CodeProject } from './code-project';
+import { useFolderYes } from './code-yes';
 import { SessionContext } from './session';
 
 /** What he chose for tasks in one project, kept on this device for his account. A choice he never made is absent and follows the server's default.
@@ -60,7 +61,8 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const held = code.busy === 'start';
   const could = !!draft.text.trim() && !!harness && !blocker && !code.busy;
   const ready = could && !!repository;
-  const start = async () => {
+  const yes = useFolderYes(own?.id ?? '', code.error);
+  const begin = async () => {
     if (!ready) return;
     const body: StartTask = {
       repository, prompt: draft.text, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: preparation,
@@ -68,13 +70,19 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
     };
     const id = await code.start(body);
     if (id) { rememberStart(user, id, body); draft.clear(); setChoices(forOneTask); onStarted(id, !!own); }
+    // The assistant became another one since it was looked at.
+    else if (own && await yes.look()) yes.want();
   };
+  const start = async () => { if (ready && yes.asked) yes.want(); else await begin(); };
+  /** The yes; after a Start he pressed the task begins, with the words that are in the box. */
+  const allow = async () => { const goesOn = yes.wanted; if (await yes.allow() && goesOn) await begin(); };
   return {
     text: draft.text, setText: draft.setText, older: old && { text: old.text.trim(), take: () => { takeDraft(user, old); draft.setText(old.text); } }, choose, repository, chooseFolder: (id: string) => { setFolder(id); keepFolder(user, id); },
     /** The task is to be listed under another project: what he sees in the box goes along. */
     takeTo: (id: string) => writePref(keyOf(id), forOneTask(choices)),
     /** The folder in words, and whether it is one of his own. */
     folderName: own?.name ?? repository, own: !!own,
+    yes, allow,
     /** The task that has to end first. */
     blocker,
     harness, preparation, readPlan, capabilities, domains, online, offered, held, ready, start,

@@ -85,5 +85,8 @@ export const EN_GB_FOLDERS = {
   "folders.start.busy": "A task is already working in this folder. Nothing was started.",
   "folders.start.gone": "This folder isn’t there any more. Nothing was started.",
   "folders.boxFailed": "The next task can’t be written right now.",
+  "folders.mayRead": "{service} would see the files in this folder. Allow it for this folder?",
+  "folders.mayReadUnnamed": "The coding assistant would see the files in this folder. Allow it for this folder?",
+  "folders.allow": "Allow",
 };
 export type FoldersKey = keyof typeof EN_GB_FOLDERS;
