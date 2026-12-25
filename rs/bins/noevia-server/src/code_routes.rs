@@ -1353,7 +1353,10 @@ pub async fn serve(
             let work =
                 tokio::task::spawn_blocking(move || service.cancel(&dir, &project_id, &task)).await;
             match work {
-                Ok(Ok(v)) => answer(StatusCode::OK, &v),
+                Ok(Ok(v)) => {
+                    let v = crate::plain_no::stopped(app, &user, v).await;
+                    answer(StatusCode::OK, &v)
+                }
                 Ok(Err(e)) => refused(&e),
                 Err(_) => Rejection::Unavailable.into_response(),
             }

@@ -225,6 +225,21 @@ impl Rig {
             .collect()
     }
 
+    /// A browser task of the owner's, as an earlier process left it, about a made-up address.
+    fn left(&self, id: &str, last: &str) {
+        let row = |seq: u8, kind: &str, data: Value| json!({"job": id, "seq": seq, "type": kind, "at": 1000 + i64::from(seq), "data": data});
+        let rows = [
+            row(1, "job.created", json!({"kind": "browser", "projectId": PROJECT, "capabilities": []})),
+            row(2, "checkpoint.created", json!({"task": "QA", "domains": ["qa-visited.example"]})),
+            row(3, "job.started", json!({})),
+            row(4, last, json!({})),
+        ];
+        let jobs = self.data.join("users").join(OWNER).join("jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let text: String = rows.iter().map(|r| format!("{r}\n")).collect();
+        std::fs::write(jobs.join(format!("{id}.jsonl")), text).unwrap();
+    }
+
     fn journals(&self) -> usize {
         std::fs::read_dir(self.data.join("users").join(OWNER).join("jobs")).map_or(0, |d| d.count())
     }
@@ -361,6 +376,27 @@ async fn set_beside_a_core_that_still_runs_browser_tasks_it_writes_nothing() {
 }
 
 /// Locked, only a plain "no" and the stop get as far as the task (`Task not found`); all else is today's 403.
+#[tokio::test]
+async fn a_stop_says_the_whole_task_and_while_locked_its_id_and_state_alone() {
+    const ENDED: &str = "0000000a-0000-4000-8000-00000000000a";
+    const OPEN: &str = "0000000b-0000-4000-8000-00000000000b";
+    let rig = rig(true, json!({"enabled": true, "owner": "front"})).await;
+    rig.left(ENDED, "job.completed");
+    rig.left(OPEN, "approval.requested");
+    let stop = |id: &str| Rig::browser(&format!("/{id}/cancel"));
+    let (status, v) = rig.call(OWNER, "POST", &stop(ENDED), None).await;
+    assert_eq!((status, &v["domains"]), (200, &json!(["qa-visited.example"])), "{v}");
+    let now = noevia_server::identity::now_ms();
+    rig.app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(&rig.data, OWNER, now, now + 86_400_000);
+    let got = rig.call(OWNER, "POST", &stop(ENDED), None).await;
+    assert_eq!(got, (200, json!({"id": ENDED, "status": "completed"})));
+    let (status, v) = rig.call(OWNER, "POST", &stop(OPEN), None).await;
+    assert_eq!((status, &v), (200, &json!({"id": OPEN, "status": v["status"]})));
+    assert!(v["status"].is_string(), "{v}");
+}
+
 #[tokio::test]
 async fn a_locked_account_may_say_no_and_stop_and_nothing_else() {
     let rig = rig(true, json!({"enabled": true, "owner": "front"})).await;

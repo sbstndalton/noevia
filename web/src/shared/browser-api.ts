@@ -40,4 +40,4 @@ export const startBrowserTask = (projectId: string, domains: string[]) => postAp
 /** Answers one named approval. A 409 means that card is gone: refresh and show what is waiting now. */
 export const decideBrowserTask = (projectId: string, id: string, approvalId: string, decision: 'approve' | 'approve_all' | 'deny') =>
   postApiJson(`${base(projectId)}/${id}/approve`, { decision, approvalId }).then(r => readApiJson<{ ok: true }>(r));
-export const cancelBrowserTask = (projectId: string, id: string) => postApiJson(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<BrowserTask>(r));
+export const cancelBrowserTask = (projectId: string, id: string) => postApiJson(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<Pick<BrowserTask, 'id' | 'status'> & Partial<BrowserTask>>(r));

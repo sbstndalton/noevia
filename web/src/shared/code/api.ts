@@ -163,8 +163,10 @@ export const fetchChanges = async (projectId: string, id: string): Promise<CodeC
 };
 export const startTask = (projectId: string, body: StartTask) => act(base(projectId), body).then(r => readApiJson<{ taskId: string; branch: string }>(r));
 export const fetchTask = (projectId: string, id: string) => apiFetch(`${base(projectId)}/${id}`).then(r => readApiJson<CodeTask | UnreadableTask>(r));
+/** What a stop answers: the task, or no more than its id and state while the account is locked. */
+export type StoppedTask = Pick<CodeTask, 'id' | 'status'> & Partial<CodeTask>;
 /** Both answers tell the header banner and the sidebar list at once (#2599), so they stop showing the task as waiting. */
-export const cancelTask = (projectId: string, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<CodeTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });
+export const cancelTask = (projectId: string, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<StoppedTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });
 /** Answers one named approval. A 409 means that card is gone: refresh and show what is waiting now. */
 export const decideTask = (projectId: string, id: string, approvalId: string, decision: 'approve' | 'approve_all' | 'deny') =>
   act(`${base(projectId)}/${id}/approve`, { decision, approvalId }).then(r => readApiJson<{ ok: true }>(r)).then(done => { announceCodeTaskAnswer({ taskId: id, answer: decision }); return done; });

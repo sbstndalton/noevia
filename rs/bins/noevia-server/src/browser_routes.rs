@@ -299,11 +299,18 @@ pub async fn serve(
     })
     .await;
     match work {
-        Ok(Some((status, body))) => reply::json_text(
-            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            wtf16::stringify(&body).unwrap_or_else(|| "null".into()),
-            true,
-        ),
+        Ok(Some((status, body))) => {
+            let body = if cancel && status == 200 {
+                crate::plain_no::stopped(app, &user, body).await
+            } else {
+                body
+            };
+            reply::json_text(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                wtf16::stringify(&body).unwrap_or_else(|| "null".into()),
+                true,
+            )
+        }
         Ok(None) => failed(),
         Err(_) => Rejection::Unavailable.into_response(),
     }

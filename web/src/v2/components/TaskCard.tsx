@@ -47,7 +47,12 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
   };
   const cancel = async () => {
     setBusy(true);
-    try { setTask(await cancelTask(ref.projectId, ref.taskId)); setError(''); }
+    try {
+      const stopped = await cancelTask(ref.projectId, ref.taskId);
+      // The answer can be the id and state alone: what the card shows of the task stays.
+      setTask((shown) => (shown && shown.status !== 'unreadable' ? { ...(shown as CodeTask), ...stopped } : shown));
+      setError('');
+    }
     catch { setError(cancelFailed()); }
     finally { setBusy(false); }
   };

@@ -11,6 +11,7 @@ use crate::hermes_diary_bridge::{
 use crate::{legacy_proxy, routes, App};
 use axum::body::Body;
 use axum::http::{Method, Response};
+use js_json::JValue;
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -156,6 +157,18 @@ pub async fn admit(
         }
     }
     Err(Box::new(diary_tainted_refused_response()))
+}
+
+/// The answer to a stop: the whole task as ever, but its id and state alone while the account is locked (or nobody can
+/// tell). Asked once the stop is done, so a lock that came on meanwhile counts.
+pub async fn stopped(app: &Arc<App>, user: &str, task: JValue) -> JValue {
+    if !diary_egress_tainted_for_ctx(app, user).await {
+        return task;
+    }
+    JValue::obj(["id", "status"].map(|k| match task.get(k) {
+        JValue::Undefined => (k, JValue::Null),
+        v => (k, v.clone()),
+    }))
 }
 
 #[cfg(test)]

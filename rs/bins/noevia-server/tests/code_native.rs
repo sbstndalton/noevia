@@ -1700,6 +1700,10 @@ async fn a_locked_account_may_say_no_to_a_card_and_stop_its_task_and_nothing_els
         let review = r.last(&task, "job.completed")["result"]["review"].clone();
         assert_eq!(review["accepted"], false, "{review}");
         r.quiet().await;
+        // A stop of one that ended long ago stops nothing, and says no more than that.
+        let stop = r.code(&format!("/{task}/cancel"));
+        let got = r.call(OWNER, "POST", &stop, None).await;
+        assert_eq!(got, (200, json!({"id": task, "status": "completed"})));
 
         // The stop, while a card waits.
         let r = rig(Opts {
@@ -1718,6 +1722,8 @@ async fn a_locked_account_may_say_no_to_a_card_and_stop_its_task_and_nothing_els
             .call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None)
             .await;
         assert_eq!(status, 200, "{v}");
+        assert_eq!(v, json!({"id": task, "status": v["status"]}), "its id and state alone");
+        assert!(v["status"].is_string(), "{v}");
         let deadline = Instant::now() + DEADLINE;
         while !r.journal(&task).iter().any(|j| j["type"] == "job.cancelled") {
             assert!(Instant::now() < deadline, "the task was not stopped");
