@@ -45,19 +45,23 @@ const THOUGHT_MAX = 120;
 
 /** What looks like a key whatever stands around it: a long run of letters and digits mixed, or a sign-in inside an address. */
 const KEY = /(?=[A-Za-z0-9+/_=]*\d)(?=[A-Za-z0-9+/_=]*[A-Za-z])[A-Za-z0-9+_=]{28,}|:\/\/[^/\s]+@|-----BEGIN|\b(?:sk|pk|gh[opsu]|xox[abp]|nv[as])[-_][A-Za-z0-9_-]{8,}/;
-const KEY_WORD = /pass(?:wd|word|phrase)?\b|secret|token|api[-_]?key|private[-_]?key|credential|authori[sz]ation|bearer|cookie/i;
+/** Words that stand beside one, in the app's languages. */
+const KEY_WORD = /pass(?:wd|word|phrase)?\b|passwor[dt]|passord|kennwort|zugangsdaten|contraseña|mot de passe|\bsenha\b|parola d['’]ordine|wachtwoord|lösenord|secret|token|api[-_]?key|private[-_]?key|credential|authori[sz]ation|bearer|cookie/i;
+
+/** The one question for every kind of detail: may a password or key be in it? */
+const maySecret = (text: string): boolean => KEY_WORD.test(text) || KEY.test(text);
 
 /** A command as a step may show it: null when it may hold a password or key (cutting pieces out would leave something behind sooner or
  *  later), and every folder shortened to the last name of its path. */
 export function plainCommand(command: string): string | null {
-  if (KEY_WORD.test(command) || KEY.test(command)) return null;
+  if (maySecret(command)) return null;
   return oneLine(command.replace(/(^|[\s"'=(:])(?:~|\.{1,2}|[A-Za-z]:)?(?:[\\/][^\s"'\\/]+)*[\\/]([^\s"'\\/]*)/g, (_all, before: string, last: string) => `${before}${last || '…'}`));
 }
 
 /** One line of plain text: no control, invisible or direction characters, cut between words. */
 export function oneLine(value: unknown, max = DETAIL_MAX): string | null {
   if (typeof value !== 'string') return null;
-  if (KEY.test(value)) return null;
+  if (maySecret(value)) return null;
   const text = value.slice(0, 4000).replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\s]+/gu, ' ').trim();
   if (!text) return null;
   const letters = [...text];
