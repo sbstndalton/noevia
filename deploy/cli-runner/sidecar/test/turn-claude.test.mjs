@@ -151,10 +151,10 @@ test("classify: sign-in problems and other failures get fixed sentences", () => 
   assert.equal(classify("Please run claude login").kind, "not_signed_in");
   assert.equal(classify("boom").kind, "failed");
   // A limit is said as a fact only where the program says it.
-  for (const said of ["Claude AI usage limit reached|1900000000", "You've hit your usage limit", "You've hit your weekly limit · resets 3pm", "5-hour limit reached"]) assert.equal(classify(said).kind, "usage_limit", said);
+  for (const said of ["Claude AI usage limit reached|1900000000", "You've hit your usage limit", "You've hit your weekly limit · resets 3pm", "5-hour limit reached", "You've reached your Fable limit for this week", "You're out of extra usage"]) assert.equal(classify(said).kind, "usage_limit", said);
   assert.deepEqual(classify("API Error: 429", { status: "rejected", resetsAt: 1900000000 }), { kind: "usage_limit", message: "The subscription's usage limit is reached. Pick another provider until it resets.", resetsAt: 1900000000 });
-  for (const said of ["429 too many requests", "rate_limit_error", "quota"]) assert.equal(classify(said, { status: "allowed" }).kind, "turned_down", said);
-  assert.equal(classify("529 overloaded_error").kind, "failed", "too busy is no limit of the plan");
+  for (const said of ["429 too many requests", "rate_limit_error", "API rate limit reached", "You have hit your rate limit", "quota"]) assert.equal(classify(said, { status: "allowed" }).kind, "turned_down", said);
+  for (const said of ["529 overloaded_error", "The request was rejected"]) assert.equal(classify(said).kind, "failed", said);
   assert.ok(!JSON.stringify(classify("429 SECRET")).includes("SECRET"));
 });
 

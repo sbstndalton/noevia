@@ -102,15 +102,16 @@ export function buildOptions({ cwd, home, tmp, proxy, noProxy, allowedTools, exe
 }
 
 // The plan's limit is said only where the program says so: these words, or its own report that the limit rejected the turn.
-const USAGE = /usage limit|hit your\b.{0,20}\blimit|\blimit reached/i;
-// Turned down for now; the limit may be the reason or not.
-const TURNED_DOWN = /rate.?limit|too many requests|\b429\b|quota|rejected/i;
+const USAGE = /usage limit|\b(hit|reached) your\b.{0,30}\blimit|\blimit reached|\bout of (extra usage|usage credits)/i;
+const RATE = /rate.?limit(ed)?/gi;
+// Turned down for now; the limit may be the reason or not. An overloaded provider and a refused request are neither: "failed".
+const TURNED_DOWN = /rate.?limit|too many requests|\b429\b|quota/i;
 const AUTH = /not (logged|signed) in|\blogin\b|\b401\b|unauthori[sz]ed|invalid.*(credential|token)|authentication/i;
 
 /** A fixed sentence for an error; the CLI's own text is looked at, never passed on. */
 export function classify(text, limit) {
   const t = String(text ?? "");
-  if (USAGE.test(t) || limit?.status === "rejected") {
+  if (USAGE.test(t.replace(RATE, "")) || limit?.status === "rejected") {
     return {
       kind: "usage_limit",
       message: "The subscription's usage limit is reached. Pick another provider until it resets.",
