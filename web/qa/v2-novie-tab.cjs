@@ -8,6 +8,7 @@
 // - her question while he reads further up
 // - without the switch nothing of it: no name, no request. No word of a chat in the browser's stores, no request elsewhere, no script of hers
 'use strict';
+const { steady } = require('./steady.cjs');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
@@ -148,7 +149,7 @@ async function walk(browser, size, scheme) {
     await fits('question');
     await shot('5-question');
     const before = (await door(base)).touches;
-    await page.locator('[data-novie-allow]').click();
+    await (await steady(page.locator('[data-novie-allow]'))).click();
     await answered(4);
     check((await door(base)).touches === before + 1, `${at}: allowed with a touch of its own`);
     check(/You allowed it, this once\./.test(await page.locator('.nt').innerText()) && /The folder is gone/.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: and it ran`);
@@ -171,7 +172,7 @@ async function walk(browser, size, scheme) {
     check(end.enabled && end.end <= end.foot + 2, `${at}: after its end was in view, it can`, end);
     await shot('7-long-end');
     const touches = (await door(base)).touches;
-    await page.locator('[data-novie-deny]').click();
+    await (await steady(page.locator('[data-novie-deny]'))).click();
     await answered(5);
     check((await door(base)).touches === touches && /You said no\. Nothing ran\./.test(await page.locator('.nt').innerText()), `${at}: "Deny" takes no touch`);
 
@@ -331,7 +332,7 @@ async function walk(browser, size, scheme) {
     if (size.phone || size.touch) await pill.tap(); else await pill.click();
     await pill.waitFor({ state: 'detached', timeout: 5000 });
     check(await ask.evaluate((c) => { const r = c.getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return r.top < v.bottom - 40 && r.bottom > v.top + 40; }), `${at}: one press and it is there`);
-    await page.locator('[data-novie-deny]').click();
+    await (await steady(page.locator('[data-novie-deny]'))).click();
     await answered(18);
 
     await door(base, { gone: true });

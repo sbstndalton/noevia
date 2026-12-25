@@ -392,7 +392,7 @@ function Ask({ card, state, tab, locked = false }: { card: Card; state: NovieSta
   const count = card.command.split('\n').length;
   const minutes = `${Math.floor(Math.ceil(left / 1000) / 60)}:${String(Math.ceil(left / 1000) % 60).padStart(2, '0')}`;
   return (
-    <ApprovalCard as="section" data-novie-ask={card.request} aria-label={t('novie.ask.label')} title={t('novie.ask.title')} className="nt-ask">
+    <ApprovalCard as="section" which={card.request} data-novie-ask={card.request} aria-label={t('novie.ask.label')} title={t('novie.ask.title')} className="nt-ask">
       {card.reason && <p className="nt-reason">{t('novie.ask.why')} <bdi>{showDirectionControls(card.reason)}</bdi></p>}
       {card.command && <pre aria-label={t('novie.ask.command')} tabIndex={0} className="nt-command">{command}</pre>}
       {!may && <p className="nt-reason">{t('novie.ask.unreadable')}</p>}

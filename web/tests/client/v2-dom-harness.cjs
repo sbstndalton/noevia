@@ -72,9 +72,11 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   const saved = {};
   const rafIds = new Set();
   const domNames = Object.getOwnPropertyNames(w).filter((k) => /^(HTML|SVG)\w*Element$|^(Element|Node|Event|MouseEvent|KeyboardEvent|MutationObserver|DocumentFragment|CustomEvent|FocusEvent|StorageEvent|HashChangeEvent|PointerEvent|File|FileReader|NodeFilter)$/.test(k));
-  const names = ['window', 'document', 'localStorage', 'sessionStorage', 'navigator', 'fetch', 'Headers', 'ResizeObserver', 'IS_REACT_ACT_ENVIRONMENT', 'getComputedStyle', 'CSS', 'requestAnimationFrame', 'cancelAnimationFrame', ...domNames];
+  const names = ['window', 'document', 'localStorage', 'sessionStorage', 'navigator', 'fetch', 'Headers', 'ResizeObserver', 'IntersectionObserver', 'IS_REACT_ACT_ENVIRONMENT', 'getComputedStyle', 'CSS', 'requestAnimationFrame', 'cancelAnimationFrame', ...domNames];
   for (const k of names) saved[k] = Object.getOwnPropertyDescriptor(global, k);
   Object.assign(global, { CSS: w.CSS || { escape: (v) => String(v).replace(/["\\]/g, '\\$&'), supports: () => true }, window: w, document: w.document, localStorage: w.localStorage, sessionStorage: w.sessionStorage, Headers: w.Headers, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: (f) => { const id = setTimeout(() => { rafIds.delete(id); f(performance.now()); }, 16); rafIds.add(id); return id; }, cancelAnimationFrame: (id) => { rafIds.delete(id); clearTimeout(id); } });
+  // jsdom has no layout. The end of a permission card is in view at once here; a test about that holds it back with an observer of its own. Everything else is out of view.
+  global.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.cb([{ target: el, isIntersecting: el.hasAttribute('data-request-end') }]); } unobserve() {} disconnect() {} };
   Object.defineProperty(global, 'navigator', { value: w.navigator, configurable: true, writable: true });
   for (const k of domNames) Object.defineProperty(global, k, { value: w[k], configurable: true, writable: true });
   const requests = [];
@@ -100,6 +102,8 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   (await ssr('/src/shared/harnesses-api.ts')).resetHarnessesProbe();
   // How long the end of a question must stay in view: no time at all here, v2-seen-to-the-end.test.cjs has the real one.
   (await ssr('/src/v2/components/use-seen.ts')).HOLD.ms = 0;
+  // The same for how long a button must stand still before a press counts: v2-half-second.test.cjs has the real one.
+  (await ssr('/src/v2/lib/answer-guard.ts')).ARM.ms = 0;
   const { SessionContext } = await ssr('/src/v2/data/session.tsx');
   const { ShellContext } = await ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };

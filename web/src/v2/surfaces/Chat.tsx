@@ -232,7 +232,7 @@ export function ToolCalls({ calls, ranOut = false, onDecide }: { calls: ToolCall
         if (c.status === 'pending' && c.approvalId && onDecide) {
           const id = c.approvalId;
           return (
-            <ApprovalCard key={`${c.name}-${i}`} as="li" title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
+            <ApprovalCard key={`${c.name}-${i}`} as="li" asks={id} title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
               actions={<>
                 <ApproveButton onClick={() => onDecide(id, 'approve')}>{t('chat.approval.approve')}</ApproveButton>
                 <DenyButton onClick={() => onDecide(id, 'deny')}>{t('chat.approval.deny')}</DenyButton>

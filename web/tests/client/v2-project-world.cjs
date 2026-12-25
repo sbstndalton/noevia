@@ -60,7 +60,7 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     seed(d);
     (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
     const { POLL } = await d.ssr('/src/v2/lib/poll.ts'); Object.assign(POLL, { baseMs: 25, fastMs: 20, maxMs: 60 });
-    const { ARM } = await d.ssr('/src/v2/components/Question.tsx'); ARM.ms = 0;
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts'); ARM.ms = 0;
     const { reveal, restore } = standInView(d, inView);
     const { CodeSurface } = await d.ssr('/src/v2/surfaces/Code.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');

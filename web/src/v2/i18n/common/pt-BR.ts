@@ -30,6 +30,7 @@ export const PT_BR_COMMON: Record<CommonKey, string> = {
   "common.approvalNeeded": "Precisa de aprovação",
   "common.restNotShown": "O restante não é mostrado.",
   "common.foldedFirst": "Parte do texto ainda não é mostrada. Mostre tudo primeiro.",
+  "common.goesOnBelow": "Continua abaixo",
   "common.showAll": "Mostrar tudo",
   "common.details": "Detalhes",
 };

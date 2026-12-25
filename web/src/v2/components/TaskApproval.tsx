@@ -72,7 +72,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
   const standing = hasStandingAnswer(approval);
   const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? whyNotAllowed(approval) : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
-    <ApprovalCard role="group" tabIndex={-1} aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
+    <ApprovalCard role="group" tabIndex={-1} which={id} aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
       open={!noChange} onOpened={() => setOpened((n) => n + 1)} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
       actions={!onDecide ? null : noChange
         ? <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button>
