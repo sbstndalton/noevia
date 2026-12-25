@@ -1,5 +1,5 @@
 'use strict';
-// What allows waits for the end of the request on every card that asks (Security, Dec 24, 2026): Chat's own cards, saving a page, the three cards of Agents and the
+// What allows waits for the beginning and the end of the request on every card that asks (Security, Dec 24, 2026): Chat's own cards, saving a page, the three cards of Agents and the
 // browser's task. The rule itself: v2-seen-to-the-end.test.cjs. Decline never waits, and "It goes on below" leads to the end by Tab and Enter.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -23,7 +23,7 @@ const card = (draw, fn) => withDom(server, { role: 'admin', handler: (rel) => (r
     await d.waitFor(() => d.q('[data-approval="open"]'), { what: 'the card (saving a page is loaded late)' });
     await d.settle(60);
     const b = (re) => [...d.q('[data-approval="open"]').querySelectorAll('button')].filter((x) => re.test(x.textContent));
-    await fn(d, { got, allow: () => b(/^(Approve|Allow)/), no: () => b(/^(Deny|Decline)/)[0], way: () => d.q('[data-question-more]'), look: (yes) => d.act(async () => { for (const o of [...watching]) o.cb([{ isIntersecting: yes, target: o.el }]); }) });
+    await fn(d, { got, allow: () => b(/^(Approve|Allow)/), no: () => b(/^(Deny|Decline)/)[0], way: () => d.q('[data-question-more]'), look: (yes, only = '*') => d.act(async () => { for (const o of [...watching]) if (o.el.matches(only)) o.cb([{ isIntersecting: yes, target: o.el }]); }) });
   } finally { globalThis.IntersectionObserver = before; }
 });
 
@@ -33,7 +33,7 @@ const CARDS = {
   'Chat, saving a page': [chat({ name: 'space_page_save', args: JSON.stringify({ spaceId: 's1', title: 'T', content: 'one' }), once: true }), 1],
 };
 for (const [name, [draw, many]] of Object.entries(CARDS)) {
-  test(`${name}: nothing allows before its end was in view, declining always works`, async () => {
+  test(`${name}: nothing allows before its beginning and its end were in view, declining always works`, async () => {
     await card(draw, async (d, w) => {
       assert.equal(w.allow().length, many);
       assert.ok(w.allow().every((x) => x.disabled), 'nobody has looked yet');
@@ -46,6 +46,12 @@ for (const [name, [draw, many]] of Object.entries(CARDS)) {
       w.way().focus(); await d.click(w.way());
       assert.equal(led, 1);
       assert.equal(d.w.document.activeElement, d.q('[data-approval="open"]'), 'the focus stays with the card');
+      await w.look(true, '[data-request-end]');
+      assert.ok(w.allow().every((x) => x.disabled), 'its end alone');
+      assert.equal(w.way().textContent, 'It begins further up');
+      let up = 0; d.w.HTMLElement.prototype.scrollIntoView = function () { if (this.hasAttribute('data-request-start')) up += 1; };
+      await d.click(w.way());
+      assert.equal(up, 1, 'and that leads to the beginning');
       await w.look(true);
       assert.ok(w.allow().every((x) => !x.disabled));
       assert.equal(w.way(), null);
@@ -75,6 +81,6 @@ test('every card that asks has the rule: it says which question it is, or is one
   }
   assert.deepEqual(own.sort(), ['NovieChat.tsx', 'TaskApproval.tsx']);
   assert.deepEqual(asks.sort(), ['AgentHome.tsx', 'Chat.tsx', 'EverythingFeed.tsx', 'PageSaveCard.tsx', 'ProjectBrowser.tsx', 'RunDetail.tsx']);
-  assert.match(fs.readFileSync(path.join(V2, 'components/TaskApproval.tsx'), 'utf8'), /useSeen\(/);
-  assert.match(fs.readFileSync(path.join(V2, 'surfaces/NovieChat.tsx'), 'utf8'), /disabled=\{!seen \|\|/);
+  assert.match(fs.readFileSync(path.join(V2, 'components/TaskApproval.tsx'), 'utf8'), /useSeen\([^\n]*, end, false, start\)/);
+  assert.match(fs.readFileSync(path.join(V2, 'surfaces/NovieChat.tsx'), 'utf8'), /disabled=\{says !== 'seen' \|\|/);
 });

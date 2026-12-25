@@ -141,6 +141,8 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
         await p.locator('[data-phone-tab="code"]').tap(); await p.locator('[data-phone-menu="code"] .code-row').first().waitFor({ state: 'visible' }); await p.waitForTimeout(500); await shot('menu');
       } else check((await p.locator('[data-rail-list="code"] .code-row').count()) === 6, `${at}: all six tasks are in the menu`);
       await go('#/code/recipes/r3', '[data-question]'); await shot('command'); await measure('a command');
+      /** Its beginning in view, for long enough; the line then leads to the end. */
+      const begin = async () => { await p.locator('[data-request-start]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(450); };
       await go('#/code/recipes/r4', '[data-question-more]'); await shot('long'); await measure('a long command');
       const allow = p.locator('[data-answer="approve"]');
       const top = await p.locator('[data-action-code] [data-line]').first().boundingBox();
@@ -162,11 +164,11 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       const approve = p.locator('[data-answer="approve"]');
       await go('#/code/recipes/r7', '[data-question]'); await shot('plan'); await measure('a plan');
       check((await p.locator('[data-plan-field]').count()) === 10, `${at}: all ten fields of the plan are there`);
-      if (await p.locator('[data-question-more]').count()) { check(await approve.isDisabled(), `${at}: a plan that goes on below cannot be approved yet`); await p.locator('[data-question-more]').click(); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 }); await shot('plan-end'); }
+      if (await p.locator('[data-question-more]').count()) { check(await approve.isDisabled(), `${at}: a plan that goes on below cannot be approved yet`); await begin(); await p.locator('[data-question-more]').click(); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 }); await shot('plan-end'); }
       check(await approve.isEnabled(), `${at}: with its end in view it can`);
       await go('#/code/recipes/r8', '[data-changes] [data-line]'); await shot('finished'); await measure('a long finished change');
       check((await p.locator('[data-changes] [data-line]').count()) === 402 && await approve.isDisabled(), `${at}: all 402 lines are open, and it cannot be accepted from the top`);
-      await p.locator('[data-question-more]').click(); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 });
+      await begin(); await p.locator('[data-question-more]').click(); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 });
       check(await approve.isEnabled() && await endAt(), `${at}: at the end of its lines it can`); await shot('finished-end');
       await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
       const lies = await p.locator('[data-work-lies]').boundingBox(); const act = await p.locator('[data-code-box]').boundingBox();
@@ -212,7 +214,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await go('#/code/99999999-9999-4999-8999-999999999999', '.code-note button'); await shot('nowhere');
       check(await p.locator('.code-note').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight && e.innerText.trim().length > 20; }), `${at}: an address that leads nowhere says so in view`);
       await go('#/code/g2', '[data-changes] .code-lines'); check((await p.evaluate(() => location.hash)) === '#/code/garden/g2', `${at}: a task's address without its project finds it`);
-      await go('#/chat/qa-c1', '[data-approval="open"]'); await p.locator('[data-approval="open"] button').first().scrollIntoViewIfNeeded(); await p.waitForTimeout(500); await shot('chat');
+      await go('#/chat/qa-c1', '[data-approval="open"]'); await begin(); await p.locator('[data-approval="open"] button').first().scrollIntoViewIfNeeded(); await p.waitForTimeout(500); await shot('chat');
       const card = await p.locator('[data-approval="open"]').evaluate((e) => { const b = e.getBoundingClientRect(); return { inside: [...e.querySelectorAll('*')].every((x) => { const c = x.getBoundingClientRect(); return !c.width || (c.left >= b.left - 1 && c.right <= b.right + 1); }), on: [...e.querySelectorAll('button')].filter((x) => !x.disabled).length }; });
       check(card.inside && card.on === 3, `${at}: in chat, a whole command in view has its three answers, and nothing sticks out (${JSON.stringify(card)})`);
       await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });

@@ -199,6 +199,17 @@ pub struct Turn {
     alive: bool,
 }
 
+/// codex's names (its `CodexErrorInfo`, 0.180.0) for a limit that lasts: the plan's usage, a spending limit, the budget. Whole
+/// names: `rateLimitExceeded` ends the same way and is over in seconds.
+const PLAN_LIMITS: [&str; 6] = [
+    "usageLimitExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
+    "sessionBudgetExceeded",
+];
+
 fn error(kind: &str, message: &str) -> Value {
     json!({"type": "error", "kind": kind, "message": message})
 }
@@ -300,8 +311,9 @@ impl Turn {
             .and_then(|o| o.values().next())
             .and_then(|v| v.get("httpStatusCode"))
             .and_then(Value::as_u64);
-        if name.ends_with("LimitExceeded") || name == "sessionBudgetExceeded" || status == Some(429)
-        {
+        // The plan's limit is said only where codex names it: by one of these codes, or by a used-up window it reported with
+        // the time that one starts anew. A bare 429 may have another reason.
+        if PLAN_LIMITS.contains(&name) || (status == Some(429) && self.resets_at.is_some()) {
             let mut ev = error(
                 "usage_limit",
                 "The subscription's usage limit is reached. Pick another provider until it resets.",
@@ -310,6 +322,8 @@ impl Turn {
                 o.insert("resetsAt".to_owned(), at.into());
             }
             ev
+        } else if name == "rateLimitExceeded" || status == Some(429) {
+            error("turned_down", "ChatGPT turned this message down for now.")
         } else if name == "unauthorized" || status == Some(401) {
             not_signed_in()
         } else {
@@ -785,6 +799,34 @@ mod tests {
                 .clone()
         };
         assert_eq!(ended(json!("usageLimitExceeded"))["kind"], "usage_limit");
+        assert_eq!(
+            ended(json!({"httpConnectionFailed": {"httpStatusCode": 429}}))["kind"],
+            "turned_down"
+        );
+        let windows = |used: u32| {
+            let mut t = turn();
+            t.on(&note(
+                "account/rateLimits/updated",
+                json!({"rateLimits": {"primary": {"usedPercent": used, "resetsAt": 1_900_000_000_i64}}}),
+            ));
+            let info = json!({"responseTooManyFailedAttempts": {"httpStatusCode": 429}});
+            t.on(&note(
+                "turn/completed",
+                json!({"turn": {"status": "failed", "error": {"codexErrorInfo": info}}}),
+            ))
+            .events[0]
+                .clone()
+        };
+        assert_eq!(windows(100)["kind"], "usage_limit");
+        assert_eq!(windows(100)["resetsAt"], 1_900_000_000_i64);
+        assert_eq!(windows(99)["kind"], "turned_down");
+        for name in PLAN_LIMITS {
+            assert_eq!(ended(json!(name))["kind"], "usage_limit", "{name}");
+        }
+        assert_eq!(ended(json!("rateLimitExceeded"))["kind"], "turned_down");
+        for name in ["serverOverloaded", "contextWindowExceeded"] {
+            assert_eq!(ended(json!(name))["kind"], "failed", "{name}");
+        }
         assert_eq!(ended(json!("unauthorized"))["kind"], "not_signed_in");
         assert_eq!(
             ended(json!({"httpConnectionFailed": {"httpStatusCode": 401}}))["kind"],
