@@ -2525,6 +2525,45 @@ async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
     assert_eq!(thread["params"]["model"], "gpt-6-sol", "{thread}");
 }
 
+/// noevia#4688: a pick that is refused before anything is sent takes nothing from the account's chat allowance, whether
+/// the model is a subscription's or this box's own; a turn that is relayed still does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_pick_does_not_use_up_a_message_of_the_allowance() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let (core, turns) = stand_in_core().await;
+    let settings = [
+        ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string()),
+        ("NOEVIA_LEGACY_UPSTREAM", core),
+        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_string()),
+        ("LLM_RATE_LIMIT", "2".to_string()),
+    ];
+    let on = front_env(&w, true, true, &settings).await;
+    signed_in_to_claude(on).await;
+    let ask = |source: &str, model: &str| {
+        serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "source": source, "model": model})
+            .to_string()
+    };
+    let unknown = ask("cli:claude-cli", "gpt-6-sol");
+    // This box's own model, in a project that cannot be told: it may be one that sends to the cloud.
+    let held = serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "projectId": 7,
+        "source": "local", "model": "not-here.gguf"})
+    .to_string();
+    for body in [&unknown, &held] {
+        for i in 0..4 {
+            let r = call(on, "POST", "/api/chat", MEMBER, body).await;
+            assert_ne!(r.status, 429, "refusal {i} used up the allowance: {body}");
+            assert!(matches!(r.status, 409 | 503), "{}: {}", r.status, r.body);
+        }
+    }
+    assert!(turns.lock().unwrap().is_empty(), "nothing was relayed");
+    let good = ask("cli:claude-cli", "opus");
+    for want in [200, 200, 429] {
+        let r = call(on, "POST", "/api/chat", MEMBER, &good).await;
+        assert_eq!(r.status, want, "{}", r.body);
+    }
+}
+
 /// A stand-in for core: lets every chat in at its gate and answers each relayed turn 200. The bodies of the turns.
 async fn stand_in_core() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
     const GATE: &str = "/internal/inference-admission/lease/";
@@ -2591,45 +2630,6 @@ async fn a_chat_with_a_model_the_subscription_lacks_is_refused_before_the_relay(
         assert_eq!(r.status, 200, "{model}: {}", r.body);
         let sent = turns.lock().unwrap().pop().unwrap();
         assert_eq!(sent["model"], model, "{sent}");
-    }
-}
-
-/// noevia#4688: a pick that is refused before anything is sent takes nothing from the account's chat allowance, whether
-/// the model is a subscription's or this box's own; a turn that is relayed still does.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refused_pick_does_not_use_up_a_message_of_the_allowance() {
-    let w = World::new();
-    let _runner = Shutdown(Some(w.pinned_runner().await));
-    let (core, turns) = stand_in_core().await;
-    let settings = [
-        ("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string()),
-        ("NOEVIA_LEGACY_UPSTREAM", core),
-        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_string()),
-        ("LLM_RATE_LIMIT", "2".to_string()),
-    ];
-    let on = front_env(&w, true, true, &settings).await;
-    signed_in_to_claude(on).await;
-    let ask = |source: &str, model: &str| {
-        serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "source": source, "model": model})
-            .to_string()
-    };
-    let unknown = ask("cli:claude-cli", "gpt-6-sol");
-    // This box's own model, in a project that cannot be told: it may be one that sends to the cloud.
-    let held = serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "projectId": 7,
-        "source": "local", "model": "not-here.gguf"})
-    .to_string();
-    for body in [&unknown, &held] {
-        for i in 0..4 {
-            let r = call(on, "POST", "/api/chat", MEMBER, body).await;
-            assert_ne!(r.status, 429, "refusal {i} used up the allowance: {body}");
-            assert!(matches!(r.status, 409 | 503), "{}: {}", r.status, r.body);
-        }
-    }
-    assert!(turns.lock().unwrap().is_empty(), "nothing was relayed");
-    let good = ask("cli:claude-cli", "opus");
-    for want in [200, 200, 429] {
-        let r = call(on, "POST", "/api/chat", MEMBER, &good).await;
-        assert_eq!(r.status, want, "{}", r.body);
     }
 }
 
