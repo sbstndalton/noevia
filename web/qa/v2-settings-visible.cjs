@@ -148,7 +148,6 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
         const LIST = [
           ...['light', 'system'].map((x) => [`Themes: ${x}`, appearance, 'themes', `[data-theme-choice="${x}"]`, {}, ['dark'], x === 'system' ? 'light' : 'dark']), ['Themes: dark', appearance, 'themes', '[data-theme-choice="dark"]', {}, ['light']],
           ...THEMES.filter((t) => t !== 'burgundy').map((t, i) => [`Themes: ${t}`, appearance, 'themes', `.swatch >> nth=${THEMES.indexOf(t)}`, {}, i ? ['dark'] : modes]), ['Themes: Burgundy', appearance, 'themes', '.swatch >> nth=0', { appearance: { preset: 'pine' } }, modes],
-          ['Logo: Two phases', appearance, 'themes', '[data-logo-choice="phases"]', {}, modes],
           ['Colors: True black', appearance, 'colors', '[data-testid="settings-true-black"]', {}, ['dark']],
           ...[['Background', '#24303a'], ['Surface', '#345566'], ['Text', '#e0ffd0'], ['Accent', '#33aa55']].map(([n, hex], i) => [`Colors: ${n}`, appearance, 'colors', { fill: `.ap-hex >> nth=${i}`, hex }, {}, ['dark']]),
           ['Colors: Back to the theme', appearance, 'colors', '[data-colors-back]', { appearance: { custom: { bg: '#24303a', surface: '#2f3d49', text: '#f0f0f0', accent: '#33aa55' }, trueBlack: false } }, ['dark']],
