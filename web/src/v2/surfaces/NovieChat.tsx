@@ -8,6 +8,7 @@ import { Textarea } from '../components/ui/textarea';
 import { useFeature } from '../data/features';
 import { Hearing, putIn, type HearDeps, type HearWhy } from '../data/hearing';
 import { SessionContext } from '../data/session';
+import { useEndSeen } from '../lib/end-seen';
 import { useHeldPlace } from '../lib/held-place';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
@@ -351,33 +352,13 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
   const t = useT();
   const end = useRef<HTMLSpanElement>(null);
   const foot = useRef<HTMLDivElement>(null);
-  const [seen, setSeen] = useState(false);
+  const { seen, open } = useEndSeen(JSON.stringify([card.run, card.request, card.generation, card.command, card.reason]), end, foot, scroller);
   const [left, setLeft] = useState(() => Math.max(0, state.cardEnds - Date.now()));
   const may = card.choices.includes('once');
   useEffect(() => {
     const timer = window.setInterval(() => setLeft(Math.max(0, state.cardEnds - Date.now())), 500);
     return () => window.clearInterval(timer);
   }, [state.cardEnds]);
-  useEffect(() => {
-    const mark = end.current, row = foot.current;
-    if (seen || !mark || !row || typeof IntersectionObserver === 'undefined') return undefined;
-    // What lies under the row of buttons is not in view yet. How high that row is changes with the phone: turned, with its keyboard, with a larger text.
-    let look: IntersectionObserver | null = null, under = -1;
-    const measure = () => {
-      const now = Math.ceil(row.getBoundingClientRect().height);
-      if (now === under) return;
-      under = now;
-      look?.disconnect();
-      // Measured once more at that very moment: nothing is allowed on an old measure.
-      look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting) && mark.getBoundingClientRect().bottom <= row.getBoundingClientRect().top + 2) setSeen(true); }, { root: scroller?.current ?? null, rootMargin: `0px 0px -${under}px 0px` });
-      look.observe(mark);
-    };
-    measure();
-    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { measure(); });
-    sizes?.observe(row, { box: 'border-box' });
-    if (scroller?.current) sizes?.observe(scroller.current);
-    return () => { sizes?.disconnect(); look?.disconnect(); };
-  }, [scroller, seen]);
   const over = left === 0;
   const command = showDirectionControls(card.command);
   const count = card.command.split('\n').length;
@@ -400,7 +381,7 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
           <button type="button" className="nt-more" data-novie-more="" onClick={toEnd}><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</button>
         )}
         <div className="nt-acts">
-          {may && !locked && <ApproveButton data-novie-allow="" disabled={!seen || over || state.cardBusy} title={seen ? undefined : t('novie.ask.readFirst')} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
+          {may && !locked && <ApproveButton data-novie-allow="" disabled={!open || over || state.cardBusy} title={seen ? undefined : t('novie.ask.readFirst')} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
           <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
