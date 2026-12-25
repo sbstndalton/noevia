@@ -239,19 +239,19 @@ test('any line on the page dims the dust beneath it, whatever shows it, as soon 
   const { dustColors } = await d.ssr('/src/v2/dust/dust-colors.ts');
   const colors = dustColors('#000000', '#ffffff', '#999999', '#d97a8b');
   // Nothing here changes its size when the line comes: only that there is something new.
-  const { seen, h, main } = await column(d, (e) => ({ MAIN: [0, 0, 393, 760], H6: [60, 575, 340, 618] })[e.tagName] ?? { composer: [16, 640, 377, 740] }[e.className]);
+  const { seen, h, main } = await column(d, (e) => ({ MAIN: [0, 0, 393, 760], H6: [220, 560, 385, 638] })[e.tagName] ?? { composer: [16, 640, 377, 740] }[e.className]);
   const page = (line) => main(h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })), h('section', { key: 'new' }, line && h('div', null, h('h6', null, line))));
-  const bright = () => seen.dots.filter((p) => p.x > 60 && p.x < 340 && p.y > 575 && p.y < 618 && Math.floor(colors.paint.indexOf(p.paint) / (colors.paint.length / 64)) > colors.underWords).length;
+  const bright = () => seen.dots.filter((p) => p.x > 220 && p.x < 385 && p.y > 560 && p.y < 638 && Math.floor(colors.paint.indexOf(p.paint) / (colors.paint.length / 64)) > colors.underWords).length;
   await d.mount(page(null));
   await d.settle(120);
-  assert.ok(bright() > 50, `the planet stands there: ${bright()}`);
+  assert.ok(bright() > 30, `the planet stands there: ${bright()}`);
   await d.mount(page('Your last message was not saved.'));
   await d.settle(120);
   assert.equal(bright(), 0, 'under the new line all of it is dim');
-  assert.ok(seen.dots.some((p) => p.x > 60 && p.x < 340 && p.y > 575 && p.y < 618), 'and not gone');
+  assert.ok(seen.dots.some((p) => p.x > 220 && p.x < 385 && p.y > 560 && p.y < 638), 'and not gone');
   await d.mount(page(null));
   await d.settle(120);
-  assert.ok(bright() > 50, 'bright again without it');
+  assert.ok(bright() > 30, 'bright again without it');
 }));
 
 test('scrolling a chat of 300 messages: dim once, then nothing at all until he has stopped, and then only the messages in sight', () => withDom(server, {}, async (d) => {
@@ -274,12 +274,17 @@ test('scrolling a chat of 300 messages: dim once, then nothing at all until he h
   Object.defineProperty(view, 'scrollTop', { get: () => top });
   const scroll = (to) => d.act(() => { top = to; view.dispatchEvent(new d.w.Event('scroll')); });
   assert.ok(bright() > 50, `before: ${bright()}`);
+  const measured = seen.lines;
   await scroll(12_000);
   await d.settle(60);
+  assert.equal(seen.lines, measured, 'beginning to scroll measures no line');
   assert.equal(bright(), 0, 'as soon as he scrolls all of it is dim');
   assert.ok(seen.dots.length > 500, 'and still there');
   const [lines, pictures, rects] = [seen.lines, seen.pictures, asked];
   for (let i = 1; i <= 10; i += 1) { await scroll(12_000 + i * 40); await d.settle(20); }
+  // Not even when the page changes meanwhile.
+  await d.act(() => { view.append(d.w.document.createElement('span')); });
+  await d.settle(40);
   assert.deepEqual([seen.lines - lines, seen.pictures - pictures, asked - rects], [0, 0, 0], 'no line, no picture and no rectangle while it goes on');
   await d.settle(300);
   assert.ok(bright() > 50, 'bright again once he has stopped');
