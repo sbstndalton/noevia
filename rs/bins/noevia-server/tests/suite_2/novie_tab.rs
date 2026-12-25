@@ -1481,7 +1481,9 @@ async fn her_status_says_what_she_is_doing_elsewhere() {
         json!({"kind": "elsewhere", "words": "Fixing the search", "done": null, "of": null, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"})
     );
     // The door of today has five fields.
-    door.set(json!({"doing": {"kind": "own", "words": null, "done": null, "of": null, "since": 7}}));
+    door.set(
+        json!({"doing": {"kind": "own", "words": null, "done": null, "of": null, "since": 7}}),
+    );
     assert_eq!(
         him.get("/status").await.json()["doing"],
         json!({"kind": "own", "words": null, "done": null, "of": null, "since": 7, "step": null, "where": null, "thread": null})
