@@ -26,6 +26,18 @@ const DETAIL_CODE = /^[a-z][a-z0-9-]{0,39}$/;
 const str = (v) => (typeof v === 'string' ? v : '');
 const count = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
+// #4713: the speed-up and context figures of a usage event, as the page works them out (reply-stats.ts); only what the engine
+// reported. A finished reply is read back from this record, so it keeps what it showed: these, its model and its time.
+function shownFigures(ev) {
+  const whole = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : undefined);
+  const drafted = whole(ev.drafted), accepted = whole(ev.accepted), used = whole(ev.contextUsed), size = whole(ev.contextSize);
+  return {
+    ...(drafted > 0 && accepted <= drafted ? { mtpRate: accepted / drafted } : {}),
+    ...(used !== undefined ? { contextUsed: used } : {}),
+    ...(size > 0 ? { contextSize: size } : {}),
+  };
+}
+
 // The largest array index (2^32 - 2): a larger integer key is an ordinary property of an Array.
 const MAX_ARRAY_INDEX = 4294967294;
 
@@ -66,7 +78,8 @@ function createTurnRecord({ now = Date.now } = {}) {
     if (!ev || typeof ev !== 'object') return;
     switch (ev.type) {
       case 'meta':
-        if (ev.route) { model = `Assistant · Auto (${ev.route})`; routingDecision = ev.routingDecision; }
+        if (ev.route) { model = str(ev.model) ? `Auto (${ev.route}) · ${ev.model}` : `Assistant · Auto (${ev.route})`; routingDecision = ev.routingDecision; }
+        else if (str(ev.model)) model = ev.model;
         // #778: where the reply went and why (codes only). #1421 follow-up: a check that could not
         // answer also carries its short cause, which the badge shows as "(cause)"; keep it here too,
         // or a saved interrupted turn loses the suffix that the live reply shows.
@@ -131,7 +144,7 @@ function createTurnRecord({ now = Date.now } = {}) {
       }
       case 'usage':
         stats = { promptTokens: count(ev.promptTokens), completionTokens: count(ev.completionTokens), totalTokens: count(ev.totalTokens),
-          tokensPerSecond: count(ev.tokensPerSecond), elapsedMs: Math.max(0, now() - startedAt) };
+          tokensPerSecond: count(ev.tokensPerSecond), elapsedMs: count(ev.elapsedMs) ?? Math.max(0, now() - startedAt), ...shownFigures(ev) };
         break;
       case 'error':
         if (ev.code === 'repetition_loop') {

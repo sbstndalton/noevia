@@ -974,6 +974,8 @@ export async function* streamChat(
   timeToFirstToken?: number | null;
   drafted?: number | null;
   accepted?: number | null;
+  /** 'usage': how long the turn has taken since its request arrived; the saved reply holds the same (#4713). */
+  elapsedMs?: number;
   /** 'error' on the Diary stream (#1422): a stable cause the screen words itself, `saved: false` when the
    *  server knows nothing was written, and `retryAfter` seconds for a storage throttle. */
   code?: string;

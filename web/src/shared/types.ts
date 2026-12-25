@@ -58,8 +58,8 @@ export interface Message {
   /** #1551: on the reply of the current turn: the context meter the server measured for it, and how many
    *  characters of its prose that measurement already counted. Kept in this session; never saved. */
   contextMeter?: { meter: ContextMeter; replyBytes: number };
-  /** C16: what the stream reported about speed beyond the token counts (seconds to the first word, how many of the model's speed-up guesses were right). This session only, except the
-   *  first word's time, which is saved as `stats.firstTokenSeconds` (noevia#4498). */
+  /** C16: what the stream reported about speed beyond the token counts (seconds to the first word, how many of the model's speed-up guesses were right). Saved
+   *  with the reply as figures of its `stats` (noevia#4498, #4713). */
   replyExtras?: { firstTokenSeconds: number | null; mtpRate: number | null; contextUsed?: number | null; contextSize?: number | null };
   content: string;
   /** Generative UI (render_ui), assistant turns: the card the reply carries. Its spec is untrusted and checked again before it is drawn. */
@@ -196,6 +196,10 @@ export interface MessageStats {
   elapsedMs?: number;
   /** Seconds until the first word (noevia#4498). Only on a saved reply: a live one has it in `replyExtras`. */
   firstTokenSeconds?: number;
+  /** The other figures of `replyExtras` on a saved reply (#4713). */
+  mtpRate?: number;
+  contextUsed?: number;
+  contextSize?: number;
 }
 
 export interface ToolCallView {

@@ -1109,7 +1109,10 @@ async fn drive_prepared(
         data_dir,
         tx,
         queued,
-        saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
+        saving: Mutex::new(Saving::new(TurnRecord::since(
+            p.started_at as i64,
+            crate::identity::now_ms,
+        ))),
         partial: PartialGate::default(),
         journal: OnceLock::new(),
         lease: Mutex::new(None),
@@ -2045,6 +2048,17 @@ impl FrontHost {
             && self.lease_token.lock().is_ok_and(|t| t.is_some())
     }
 
+    /// A `usage` event with how long the turn has taken (`elapsedMs`), so the page and the saved reply show one time
+    /// (noevia#4713). Any other event as it is.
+    fn with_time(&self, mut event: JValue) -> JValue {
+        if event.get("type").as_str() == Some("usage") {
+            if let (JValue::Obj(fields), Ok(mut s)) = (&mut event, self.saving.lock()) {
+                fields.push(("elapsedMs".to_owned(), s.record.elapsed_ms().into()));
+            }
+        }
+        event
+    }
+
     /// `left`: the client went away. A kept detached turn's error is not a failed reply either (its reply so far is
     /// kept, interrupted: chat-turn after.rs `Client::Detached`).
     fn observe(&self, event: &JValue, left: bool) {
@@ -2442,8 +2456,10 @@ impl Host for FrontHost {
     type Body = EngineBody;
 
     fn emit(&self, event: &JValue) {
-        let enriched =
-            enrich_usage_with_context_size(event, self.context_size.load(Ordering::Relaxed));
+        let enriched = self.with_time(enrich_usage_with_context_size(
+            event,
+            self.context_size.load(Ordering::Relaxed),
+        ));
         let event = &enriched;
         let left = self.left();
         // chat.cjs `send` journals every event, the client gone or not.
