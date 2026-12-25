@@ -356,6 +356,8 @@ async function runOn(p, opts) {
   { const note = confirm.locator('[data-genui-note]'); check(/^Answer the approval first\. Answering doesn't give the assistant permission/.test((await note.innerText()).trim()) && await note.getAttribute('role') === 'status', `${tag}: while the approval waits, the question says why it is locked`); }
   check(await confirm.getByRole('button', { name: 'Go ahead' }).isDisabled(), `${tag}: the card waits while its reply is open`);
   await shot(p, `genui-confirm-with-approval-${tag}`, confirm);
+  // On a phone the request may stand out of view: its beginning and its end before him, then it can be allowed.
+  for (const mark of ['[data-request-start]', '[data-request-end]']) { await p.locator(`[data-approval="open"] ${mark}`).last().evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(500); }
   await tap(await steady(p.getByRole('button', { name: 'Approve', exact: true }).last()));
   await confirm.locator('button:enabled', { hasText: 'Go ahead' }).waitFor({ timeout: 10000 });
   check((await confirm.innerText()).includes("Answering doesn't give the assistant permission to do anything."), `${tag}: the one line that says answering gives no permission`);

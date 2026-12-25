@@ -71,15 +71,16 @@ const roomGiven = new Set<HTMLElement>();
 function bring(marks: Marks, last: boolean): void {
   const mark = last ? marks.end : marks.start!;
   mark.scrollIntoView({ block: 'center' });
-  if (isFree(marks, last)) return;
   const box = scrollerOf(mark);
-  if (!box) return;
   const to = (y: number): boolean => {
+    if (!box) return false;
     const was = mark.getBoundingClientRect();
     box.scrollTop += (last ? was.bottom : was.top) - y;
     const b = box.getBoundingClientRect(), r = mark.getBoundingClientRect();
     return r.top >= b.top && r.bottom <= b.bottom && isFree(marks, last);
   };
+  // Read from its beginning on: that stands at the top, away from "Jump to latest", which comes only now.
+  if ((!last && box && to(box.getBoundingClientRect().top + 12)) || isFree(marks, last) || !box) return;
   const tried = () => PLACES.some((at) => { const b = box.getBoundingClientRect(); return to(b.top + b.height * at); });
   const lid = lidOver(marks, last);
   if (lid && to(last ? (lid.below ? lid.top : box.getBoundingClientRect().bottom) : (lid.below ? box.getBoundingClientRect().top : lid.bottom))) return;

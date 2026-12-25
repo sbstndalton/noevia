@@ -66,6 +66,23 @@ test('the beginning under a header, the keyboard or a button is not in view', as
   });
 });
 
+test('"It begins further up" brings the beginning right under what lies over it at the top, with nothing moved but the scrolling', async () => {
+  await page(async (d, w) => {
+    const box = d.w.document.createElement('div'); box.style.overflowY = 'auto';
+    const root = d.q('[data-text]').parentElement; root.parentElement.insertBefore(box, root); box.append(root);
+    Object.defineProperty(box, 'clientHeight', { value: 600 });
+    Object.defineProperty(box, 'scrollTop', { get: () => w.scrolled, set: (v) => { w.scrolled = v; } });
+    box.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 300, width: 300 });
+    d.q('header').getBoundingClientRect = () => ({ top: 0, bottom: 560, height: 560, left: 0, right: 300, width: 300 });
+    w.on = (x, y) => (y < 560 ? d.q('header b') : null);
+    d.w.HTMLElement.prototype.scrollIntoView = function () { w.scrolled += place(this) - 300; };
+    const place = (el) => el.getBoundingClientRect().top;
+    await d.act(async () => w.showStart(d.q('[data-mark="start"]'), d.q('[data-mark="end"]')));
+    assert.equal(place(d.q('[data-mark="start"]')), 560);
+    assert.equal(box.dataset.questionRoom, undefined);
+  });
+});
+
 test('other words or another shape: both go back to no', async () => {
   await page(async (d, w) => {
     await w.to(0); await w.to(1200); assert.equal(w.says(), 'seen');

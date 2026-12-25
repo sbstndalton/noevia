@@ -85,7 +85,7 @@ const ONCE = [
         // All of it is open now and its end is far below: nothing allows until that was in view, and then not for a press that came too early.
         const allow = p.locator('[data-approval="open"] button', { hasText: /^(Approve|Allow once)$/ }).first(), way = p.locator('[data-approval="open"] [data-question-more]');
         const endThere = () => p.evaluate(() => { const e = document.querySelector('[data-request-end]').getBoundingClientRect(); const hit = document.elementFromPoint(e.left + e.width / 2, e.top - 4); return e.bottom <= innerHeight + 1 && !!hit && !hit.closest('.dock, .composer'); });
-        await p.locator('[data-request-start]').evaluate((el) => el.scrollIntoView({ block: 'center' })); await p.waitForTimeout(500);
+        await p.locator('[data-request-start]').evaluate((el) => el.scrollIntoView({ block: 'start' })); await p.waitForTimeout(500);
         check(await allow.isDisabled() && await way.count() === 1, `${at} chat, long: opened, and its end is below: nothing allows, and a line says so`);
         await shot(p, `chat-goes-on-${at}`);
         await way.focus(); await p.keyboard.press('Enter');

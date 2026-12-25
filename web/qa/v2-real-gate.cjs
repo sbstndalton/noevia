@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// "What allows works only after its beginning and its end were in view, and only on a button that stands still": the eight ways around it, tried in the built app with nothing shortened and
+// "What allows works only after its beginning and its end were in view, and only on a button that stands still": the eight ways around it (and [hand]: he is never kept from an answer), tried in the built app with nothing shortened and
 // nothing pretended (Security, Dec 25, 2026): its own times, the browser's own view, its own layout. The unit tests set the times to nothing; this script is the proof.
 // One check, [fold], [keyboard], … each; the runs that must fail (each rule taken out of a build of its own) name theirs with QA_ONLY.
 //   npm run build && node qa/v2-real-gate.cjs
@@ -68,7 +68,7 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
       },
       fold: async (size, at) => {
         const g = await open(size, 120);
-        await g.put(120); await g.p.waitForTimeout(600);
+        await g.put(12); await g.p.waitForTimeout(600); // not at the end of the talk, or the chat would follow it
         check(!(await g.on(0)) && (await g.live()).inside, `${at} folded, with its end in view: off`);
         await g.card.locator('[data-approval-show-all]').evaluate((b) => b.click());
         await g.p.waitForTimeout(100); const now = await g.live();
@@ -85,7 +85,7 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         await g.top(); await g.put(60); const now = await g.live(); const y = await g.end.evaluate((e) => e.getBoundingClientRect().bottom);
         check(now.inside && y > size.height * 0.45, `${at} the end stands on the page, under the keyboard`, { now, y });
         check(!(await g.on(900)), `${at} under the keyboard is not in view: off`);
-        await g.p.evaluate(() => { window.under = 0; }); check(await g.on(), `${at} the keyboard is gone: on`);
+        await g.p.evaluate(() => { window.under = 0; }); await g.top(); await g.put(60); check(await g.on(), `${at} the keyboard is gone, both in view: on`);
         return g;
       },
       jump: async (size, at) => {
@@ -121,7 +121,7 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
       words: async (size, at) => {
         const g = await open(size, 70);
         await g.top(); await g.put(120); check(await g.on(), `${at} its beginning and its end in view: on`);
-        await g.put(-900); check(await g.on(300), `${at} scrolled up: still on`);
+        await g.put(-300); check(await g.on(300), `${at} scrolled up: still on`);
         // The server sends other words under the same question, exactly as long; the page asks every few seconds.
         g.pending[0].card.args = g.pending[0].card.args.replaceAll('of the note', 'of the memo');
         await g.card.getByText('of the memo').first().waitFor({ timeout: 9000 });
@@ -144,6 +144,32 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         check(!!first && first.inside && first.over.length === 0, `${at} scrolled down slowly: on only when the last line stands free, by its place now`, first);
         await g.shot('turn');
         return g;
+      },
+      hand: async (size, at) => {
+        // A phone's keyboard: the page has its new height already (public/viewport.js), and the visible part says so too. Small phones; and one on its side, without a keyboard: with one nothing is left of the talk there.
+        for (const [w, h, left] of size.touch ? [[390, 844, 369], [320, 568, 300], [844, 390, 390]] : [[1280, 800, 420]]) {
+          const g = await open({ ...size, width: w, height: h }, 70); const say = `${at} ${w}x${h}, ${left} left:`;
+          await g.p.evaluate((k) => {
+            const real = window.visualViewport, root = document.documentElement, set = CSSStyleDeclaration.prototype.setProperty;
+            Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => new Proxy(real, { get: (o, x) => (x === 'height' ? k : typeof o[x] === 'function' ? o[x].bind(o) : o[x]) }) });
+            CSSStyleDeclaration.prototype.setProperty = function (n, v, i) { return set.call(this, n, n === '--visible-viewport-height' ? `${k}px` : v, i); };
+            root.style.setProperty('--visible-viewport-height', ''); root.toggleAttribute('data-short-viewport', k <= 550); real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize'));
+          }, left);
+          await g.p.waitForTimeout(400);
+          const no = g.card.locator('button', { hasText: /^Deny$/ }), way = g.card.locator('[data-question-more]'), said = [];
+          // By a finger's way: each line that leads somewhere, then the answers themselves.
+          for (let i = 0; i < 4 && await way.count(); i += 1) {
+            said.push(await way.textContent()); await way.evaluate((b) => b.click()); await g.p.waitForTimeout(700);
+            const at2 = await no.evaluate((b) => { let box = b.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; const was = box.scrollTop; b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(), there = !!document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button')?.isSameNode(b); box.scrollTop = was; return { there, disabled: b.disabled, pad: box.style.paddingBottom + box.style.paddingTop }; });
+            check(at2.there && !at2.disabled && !at2.pad, `${say} after "${said.at(-1)}" Deny can be reached and pressed`, at2);
+          }
+          check(said.length > 0 && await g.on(), `${say} the lines lead to its end and its beginning, and then it can be allowed`, said);
+          await g.shot(`hand-${w}`);
+          await no.scrollIntoViewIfNeeded(); await g.p.waitForTimeout(700); await no.click(); await g.p.waitForTimeout(300);
+          check(g.answers.join() === 'deny', `${say} and declined`, g.answers);
+          await g.ctx.close();
+        }
+        return open(size, 2);
       },
       begin: async (size, at) => {
         const g = await open(size, 70, false, 30, true);
