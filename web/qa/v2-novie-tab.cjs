@@ -140,8 +140,7 @@ async function walk(browser, size, scheme) {
     const ask = page.locator('[data-novie-ask]');
     await ask.waitFor();
     await page.waitForTimeout(300);
-    // On a phone on its side the card starts at its top; a scroll shows the end.
-    if (size.height < 480) await page.locator('.nt-scroll').evaluate((el) => el.scrollBy(0, 160));
+    // Also on a phone on its side: nobody scrolls anything.
     await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 4000 }).catch(() => {});
     check(await page.locator('[data-novie-allow]').isEnabled(), `${at}: a short command can be allowed at once`);
     check(await ask.locator('pre').innerText() === 'rm -rf /tmp/made-up-folder', `${at}: the command as it is`);
@@ -528,7 +527,15 @@ async function turned(browser) {
     const row = () => page.evaluate(() => { const e = document.querySelector('[data-novie-end]').getBoundingClientRect(), f = document.querySelector('.nt-foot').getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return { on: !document.querySelector('[data-novie-allow]').disabled, more: !!document.querySelector('[data-novie-more]'), inView: e.bottom <= f.top + 2 && e.top >= v.top - 1 && e.bottom <= v.bottom + 1 && (document.querySelector('[data-request-start]')?.getBoundingClientRect().top ?? v.top) >= v.top - 1 }; });
     const settled = async (what, want) => { await page.waitForTimeout(1300); const now = await row(); check(now.on === now.inView && now.more === !now.inView && (want === undefined || now.on === want), `seen, then ${what}: as it stands there`, now); };
     const read = async () => { await all(); check(await allow.isEnabled(), 'seen: all of it read, it can be allowed'); };
-    const up = async () => { await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop += (el.scrollTop > 900 ? -900 : 700); }); await page.waitForTimeout(900); const now = await row(); check(now.on && !now.more && !now.inView, 'seen: he scrolls away, and that takes nothing back', now); };
+    const up = async () => { await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop += (el.scrollTop > 900 ? -900 : 700); }); await page.waitForTimeout(900); const now = await row(); check(now.on && !now.more && !now.inView, 'seen: he scrolls away, and that takes nothing back', now); await past(); };
+    /** Past all of it, so that the page says where her question is, and back to its end. */
+    const past = async () => {
+      const away = await page.locator('.nt-scroll').evaluate((el) => { const ask = el.querySelector('[data-novie-ask]').getBoundingClientRect(), v = el.getBoundingClientRect(); el.scrollTop += ask.top - v.bottom - 200; return el.scrollTop; });
+      await page.waitForTimeout(900);
+      const gone = { ...await row(), says: await page.locator('[data-novie-below="question"]').count() };
+      check(gone.on && !gone.more && (away === 0 || gone.says === 1), 'seen: past all of it, and that takes nothing back', { away, ...gone });
+      await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop += 900; }); await page.waitForTimeout(600);
+    };
     const letters = (px) => page.locator('[data-novie-ask] pre').evaluate((el, size) => { el.style.fontSize = size; }, px);
     await page.setViewportSize({ width: 390, height: 844 });
     await box.fill('#long please'); await page.locator('[data-novie-send]').tap();
@@ -557,17 +564,17 @@ async function turned(browser) {
     await page.locator('[data-novie-deny]').tap();
     // The keyboard is open when her long question comes. As on an iPhone it only takes room from what he sees, and the page hears of it through the visual viewport: a smaller
     // window would switch the low view on as well, and with the height alone the tab bar would stay. "It goes on below" is the page's own way to the answers, so they have to be
-    // there afterwards. Looked at where they stand: a press by the script scrolls to them first. The two smallest have no room for the end above the row: there he can decline.
+    // there afterwards. Looked at where they stand: a press by the script scrolls to them first.
     const keyboard = (px) => page.evaluate((left) => {
       const real = window.qaViewport ??= window.visualViewport, put = CSSStyleDeclaration.prototype.setProperty;
       window.qaLeft = left;
-      if (!window.qaPut) { window.qaPut = put; CSSStyleDeclaration.prototype.setProperty = function (n, v, p) { return put.call(this, n, n === '--visible-viewport-height' && window.qaLeft ? `${window.qaLeft}px` : v, p); }; }
+      if (!window.qaPut) { window.qaPut = put; CSSStyleDeclaration.prototype.setProperty = function (n, v, p) { return put.call(this, n, n === '--visible-viewport-height' && window.qaLeft ? `${window.qaLeft}px` : v, p); }; const mark = Element.prototype.toggleAttribute; /* the page's own script holds on to the real viewport, and would take the mark of a low one away again */ Element.prototype.toggleAttribute = function (n, on) { return mark.call(this, n, n === 'data-short-viewport' && window.qaLeft ? window.qaLeft <= 550 : on); }; }
       Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => (window.qaLeft ? new Proxy(real, { get: (o, x) => (x === 'height' ? window.qaLeft : typeof o[x] === 'function' ? o[x].bind(o) : o[x]) }) : real) });
       document.documentElement.style.setProperty('--visible-viewport-height', `${left || innerHeight}px`);
       document.documentElement.toggleAttribute('data-short-viewport', (left || innerHeight) <= 550);
       real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport'));
     }, px);
-    for (const [w, h, left, room] of [[390, 844, 369, true], [393, 852, 369, true], [430, 932, 430, true], [375, 667, 287, false], [320, 568, 300, false]]) {
+    for (const [w, h, left] of [[390, 844, 369], [393, 852, 369], [430, 932, 430], [375, 667, 287], [320, 568, 300]]) {
       const at = `${w}x${h}, the keyboard open, ${left} left`;
       await page.waitForFunction(() => !document.querySelector('[data-novie-live]') && !document.querySelector('[data-novie-ask]'), null, { timeout: 20000 });
       await page.setViewportSize({ width: w, height: h });
@@ -585,9 +592,11 @@ async function turned(browser) {
       await page.waitForTimeout(700);
       const once = await reach();
       check(once.shell === left && once.deny.there && once.deny.on, `${at}: one press, and "Deny" is still in reach`, once);
-      if (room) await all(); else await page.waitForTimeout(900);
+      // Its beginning too, one press at a time: "Deny" is there after each of them.
+      const denied = [];
+      for (let i = 0; i < 3 && await allow.isDisabled(); i += 1) { await page.locator('[data-novie-more]').evaluate((b) => b.click()); await page.waitForTimeout(700); denied.push((await reach()).deny.there); }
       const after = await reach();
-      check(after.shell === left && after.deny.there && after.deny.on && after.allow.on === room && (!room || after.allow.there), `${at}: after "It goes on below" ${room ? 'both can be pressed' : '"Deny" still is, and nothing is allowed unread'}`, after);
+      check(after.shell === left && denied.every(Boolean) && after.deny.there && after.deny.on && after.allow.on && after.allow.there, `${at}: read to both ends, both can be pressed, and "Deny" could be all the time`, { denied, ...after });
       if (w === 390 || w === 320) await page.screenshot({ path: path.join(OUT, `keyboard-${w}.png`) });
       await page.evaluate(() => document.activeElement?.blur());
       await keyboard(0);

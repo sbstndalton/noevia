@@ -1630,6 +1630,11 @@ test('the keyboard of a phone takes room, and no resize of the window says so: t
       await box.scrollTo(1000);
       const was = box.seen('Line 110');
       for (const px of [280, 600]) { await room(px); assert.equal(box.seen('Line 110'), was, `further up, room for ${px}`); }
+      // The message box goes away for her question, and he stands at its beginning, a little above the end: more room does not take him past it.
+      await room(400); await box.scrollTo(99999); await box.scrollTo(box.el.scrollTop - 90); await room(450);
+      const reads = box.seen('Line 147');
+      await room(470);
+      assert.equal(box.seen('Line 147') === reads, asks, asks ? 'her question stays where it stood' : 'at the end of the talk he stays at the end');
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });

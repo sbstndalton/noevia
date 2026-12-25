@@ -200,9 +200,10 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     edges.current = { top: from, bottom };
     if (!atEnd.current && was?.bottom === bottom && was.top !== from) el.scrollTop += from - was.top;
     // The keyboard of a phone, or a box that grows, takes room from the talk: Safari sends no resize of the window for it. Its end stays in view, her question's too.
-    const less = el.clientHeight !== room.current;
-    room.current = el.clientHeight;
-    if (atEnd.current && less) el.scrollTop = el.scrollHeight;
+    // More room (the message box goes away for her question) must not take him from the beginning of that to its end.
+    const had = room.current, has = el.clientHeight;
+    room.current = has;
+    if (atEnd.current && (asks.current ? has < had : has !== had)) el.scrollTop = el.scrollHeight;
     // What he opens or folds himself at the end moves nothing.
     else if (atEnd.current && performance.now() - touched.current < 1000) atEnd.current = stillBelow(el) < 48;
     else if (atEnd.current && !asks.current) el.scrollTop = el.scrollHeight;
