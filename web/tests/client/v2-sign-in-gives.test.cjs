@@ -169,6 +169,19 @@ test('ChatGPT stands once in the picker; the old connection only where this proj
   });
 });
 
+test('with earlier messages switched on, an account whose models the server does not know says so and looks quieter; not where it lists none at all, and not while the switch is off', async () => {
+  const models = [{ id: 'm1', name: 'M 1' }];
+  const oneUnknown = [account('claude', { models }), account('codex', { models }), account('agy', { models: null })];
+  for (const [accounts, on, want] of [[oneUnknown, true, ['gemini-cli']], [oneUnknown, false, []], [[account('claude'), account('codex'), account('agy')], true, []]]) {
+    await withDom(server, { hash: '#/chat', handler: world({ accounts, flags: on ? { signInHistory: true } : {} }) }, async (d) => {
+      await picker(d, { chatModel: { choice: null, onChoose() {} } });
+      const quiet = d.qa('[data-subscription-row]').filter((r) => r.querySelector('[data-models-unknown]'));
+      assert.deepEqual(quiet.map((r) => r.getAttribute('data-subscription-row')), want);
+      for (const r of quiet) { assert.match(r.textContent, /Its models aren’t known yet/); assert.equal(r.disabled, false, 'it can still be picked'); }
+    });
+  }
+});
+
 test('a failed request is a failed request, with Try again, on the card and in the picker', async () => {
   const st = { fail: true };
   await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
@@ -193,7 +206,8 @@ test('while nothing about the accounts could be read, the picker does not ask to
   await withDom(server, { hash: '#/chat', handler: world(st) }, async (d) => {
     await picker(d, { chatModel: { choice: null, onChoose() {} } });
     assert.ok(d.q('[data-accounts-failed]'));
-    assert.equal(d.q('[data-subscription-signin]'), null, 'nobody knows who is signed in');
+    // Counted, not compared: a failure would print the whole element and run out of memory before it is named.
+    assert.equal(d.qa('[data-subscription-signin]').length, 0, 'nobody knows who is signed in');
     st.fail = st.failAccounts = false;
     await d.click(d.q('[data-accounts-failed] button'));
     await d.waitFor(() => d.q('[data-subscription-signin]'), { what: 'the row for Gemini' });
@@ -238,7 +252,7 @@ test('old connection: names the projects, moves them on one press, each to the s
     // What moving takes away stands right above the button, before he presses.
     const loses = d.q('[data-old-loses]');
     assert.equal(loses.nextElementSibling, d.q('[data-old-move]'));
-    assert.match(loses.textContent, /only the message you type now, not what was said before, and not the project's files and instructions\. The old connection sends the whole conversation\./);
+    assert.equal(loses.textContent, "In these projects ChatGPT will then see only the message you type now, not what was said before, and not the project's files and instructions. The old connection sends the whole conversation.");
     assert.equal(d.q('[data-old-chatgpt] [class*="warning"]'), null, 'both ways work: nothing pushes');
     st.refuse = 'p2';
     await d.click(d.q('[data-old-move]'));
@@ -412,6 +426,15 @@ test('old connection: Remove looks once more first, a failed read says so, and w
   });
 });
 
+test('with earlier messages switched on, the words before a move also say what is seen after it', async () => {
+  const st = { flags: { signInHistory: true }, projects: [project('p1')], accounts: [account('codex')] };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    const loses = await d.waitFor(() => d.q('[data-old-loses]'), { what: 'the words above the button' });
+    assert.equal(loses.textContent, "In these projects ChatGPT then won't see what was said before, or the project's files and instructions. The old connection sends the whole conversation. After the move, it can see earlier questions your accounts answered in the same chat.");
+  });
+});
+
 test('what moving takes away is said in all nine languages, and no language says "still"', async () => {
   const seen = new Set();
   for (const [locale, still] of [['en-GB', /\bstill\b/], ['de-DE', /\bnoch\b/], ['es-ES', /\baún\b/], ['fr-FR', /\bencore\b/], ['it-IT', /\bancora\b/], ['nb-NO', /\bfortsatt\b/], ['nl-NL', /\bnog\b/], ['pt-BR', /\bainda\b/], ['sv-SE', /\bfortfarande\b/]]) {
@@ -421,4 +444,10 @@ test('what moving takes away is said in all nine languages, and no language says
     for (const k of ['projects.one', 'projects.other', 'both.one', 'both.other', 'defaultOnly']) assert.doesNotMatch(words[`ai.cli.old.${k}`], still, `${locale} ${k}`);
   }
   assert.equal(seen.size, 9);
+  const then = new Set();
+  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) then.add(Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v)['ai.cli.old.moveThen']);
+  assert.ok(then.size === 9 && !then.has(undefined));
+  const before = new Set();
+  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) before.add(Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v)['ai.cli.old.moveLosesBefore']);
+  assert.ok(before.size === 9 && !before.has(undefined));
 });
