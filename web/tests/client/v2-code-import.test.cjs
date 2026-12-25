@@ -275,9 +275,9 @@ test('files nobody knows the writer of: what a tick means stands before the firs
     assert.deepEqual(ticks(d), [['notes-1.md', false], ['notes-2.md', false], ['notes-3.md', false]]);
     const group = d.q('[data-unsure]'); assert.match(group.textContent, /stays on your own machines for good: no assistant outside, no internet\..*doesn’t know who wrote these files\. It may have been a chat that had read your Diary/);
     assert.ok([...group.querySelectorAll('p')].at(-1).compareDocumentPosition(d.q('[data-mine]')) & 4, 'before the first tick'); assert.equal(group.querySelector('button, input[type="search"]'), null);
-    assert.equal(d.q('[data-stays-home]'), null); assert.doesNotMatch(group.textContent, /0000/, 'the fingerprint is not shown');
+    assert.doesNotMatch(group.textContent, /0000/, 'the fingerprint is not shown');
     await tick(d, 'notes-1.md'); await tick(d, 'notes-3.md'); await d.settle(80);
-    assert.deepEqual(ticks(d).map((x) => x[1]), [true, false, true]); d.says(/44 files come in/); d.says(/Nobody can say where they come from1/); assert.ok(d.q('[data-stays-home]'));
+    assert.deepEqual(ticks(d).map((x) => x[1]), [true, false, true]); d.says(/44 files come in/); d.says(/Nobody can say where they come from1/);
     await tick(d, 'notes-1.md'); await d.settle(80); d.says(/43 files come in/);
     await d.press('[data-bring-in]'); await d.settle(100);
     const [made] = d.calls('POST', /folders$/); assert.deepEqual(made.body.mine.map((m) => m.name), ['notes-3.md']); assert.equal(made.body.mine[0].fingerprint.length, 64); assert.equal(d.chosen.length, 1);

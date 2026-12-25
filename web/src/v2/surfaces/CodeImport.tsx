@@ -209,7 +209,6 @@ function ProjectView({ project, have, coming, missed, onHave, onBring, onNo }: {
       {(shown.files > 0 || shown.allowed) && <p data-comes-in="" className="ci-big">{t.plural(shown.allowed ? 'folders.comeIn' : 'folders.files', shown.files)} · {formatSize(shown.bytes, t.locale)}</p>}
       <Out left={shown.leftOut} />
       <Unknown files={shown.unsure} ticked={ticked} held={!!coming} onTick={tick} />
-      {shown.staysHome && <p data-stays-home="" className="ci-home"><StaysHome />{t('folders.staysHome')}</p>}
       {shown.allowed ? (
         <>
           <Goes goes={shown.goesTo} />
