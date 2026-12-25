@@ -96,7 +96,7 @@ test('before anything is brought in: how many files, how big, what stays out and
     assert.equal(d.at(), 'project'); assert.equal(d.q('[data-host]'), null, 'one thing at a time');
     assert.match(d.q('[data-comes-in]').textContent, /^42 files · 17\d(\.\d)?\s?k/i);
     const out = d.q('[data-left-out]').textContent;
-    assert.match(out, /^10 files stay out/); assert.match(out, /Protected with your Diary and memory2/); assert.match(out, /Not certain where it came from1/); assert.match(out, /Too big6a\.raw, b\.raw, c\.raw and 3 more/); assert.match(out, /Another reason1/);
+    assert.match(out, /^10 files stay out/); assert.match(out, /Protected with your Diary and memory2/); assert.match(out, /Nobody can say where they come from1To be safe, they stay out\. If you know one and want it here, add it to the project again yourself, with “Add files” under Files\. That copy then counts as yours\./); assert.match(out, /Too big6a\.raw, b\.raw, c\.raw and 3 more/); assert.match(out, /Another reason1/);
     assert.doesNotMatch(d.box().textContent, /secret|told\.md/);
     await d.press(d.button('Show names')); assert.match(d.q('[data-left-out]').textContent, /a\.raw, b\.raw, c\.raw, d\.raw, e\.raw and 1 more/);
     assert.equal(d.calls('POST', /folders$/).length, 0, 'looking brings nothing in');

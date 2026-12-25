@@ -29,7 +29,7 @@ export const EN_GB_FOLDERS = {
   "folders.out.one": "1 file stays out",
   "folders.out.other": "{count} files stay out",
   "folders.why.protected": "Protected with your Diary and memory",
-  "folders.why.origin": "Not certain where it came from",
+  "folders.why.origin": "Nobody can say where they come from",
   "folders.why.link": "A link to somewhere else",
   "folders.why.git": "Belongs to git itself",
   "folders.why.too_large": "Too big",
@@ -88,5 +88,6 @@ export const EN_GB_FOLDERS = {
   "folders.mayRead": "{service} would see the files in this folder. Allow it for this folder?",
   "folders.mayReadUnnamed": "The coding assistant would see the files in this folder. Allow it for this folder?",
   "folders.allow": "Allow",
+  "folders.originHow": "To be safe, they stay out. If you know one and want it here, add it to the project again yourself, with “{button}” under Files. That copy then counts as yours.",
 };
 export type FoldersKey = keyof typeof EN_GB_FOLDERS;

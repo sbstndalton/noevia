@@ -30,7 +30,7 @@ export const DE_DE_FOLDERS: Record<FoldersKey, string> = {
   "folders.out.one": "1 Datei bleibt draußen",
   "folders.out.other": "{count} Dateien bleiben draußen",
   "folders.why.protected": "Mit Tagebuch und Erinnerungen geschützt",
-  "folders.why.origin": "Herkunft nicht sicher",
+  "folders.why.origin": "Niemand kann sagen, woher sie kommen",
   "folders.why.link": "Verweis auf etwas anderes",
   "folders.why.git": "Gehört zu git selbst",
   "folders.why.too_large": "Zu groß",
@@ -89,4 +89,5 @@ export const DE_DE_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayRead": "{service} würde die Dateien in diesem Ordner sehen. Für diesen Ordner erlauben?",
   "folders.mayReadUnnamed": "Der Programmierassistent würde die Dateien in diesem Ordner sehen. Für diesen Ordner erlauben?",
   "folders.allow": "Erlauben",
+  "folders.originHow": "Sicherheitshalber bleiben sie draußen. Kennst du eine und willst sie hier haben, füge sie dem Projekt selbst noch einmal hinzu, mit „{button}“ unter Dateien. Diese Kopie gilt dann als deine.",
 };

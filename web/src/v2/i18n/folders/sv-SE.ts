@@ -30,7 +30,7 @@ export const SV_SE_FOLDERS: Record<FoldersKey, string> = {
   "folders.out.one": "1 fil lämnas utanför",
   "folders.out.other": "{count} filer lämnas utanför",
   "folders.why.protected": "Skyddat med din dagbok och ditt minne",
-  "folders.why.origin": "Osäkert var det kommer ifrån",
+  "folders.why.origin": "Ingen kan säga var de kommer ifrån",
   "folders.why.link": "Länk till något annat",
   "folders.why.git": "Hör till git självt",
   "folders.why.too_large": "För stor",
@@ -89,4 +89,5 @@ export const SV_SE_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayRead": "{service} skulle se filerna i den här mappen. Tillåta det för den här mappen?",
   "folders.mayReadUnnamed": "Kodassistenten skulle se filerna i den här mappen. Tillåta det för den här mappen?",
   "folders.allow": "Tillåt",
+  "folders.originHow": "För säkerhets skull lämnas de utanför. Känner du till en och vill ha med den, lägg själv till den i projektet igen med ”{button}” under Filer. Den kopian räknas då som din.",
 };

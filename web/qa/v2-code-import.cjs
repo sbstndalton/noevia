@@ -22,7 +22,7 @@ const STATE = { repositories: [{ id: 'garden-app' }], capabilities: ['read_repos
 const world = () => foldersServer({
   projects: NAMES,
   folders: [folder({ id: 'f_2', name: 'Recipes', project: { id: 'recipes', name: 'Recipe box' }, files: 18, bytes: 64000, newer: 3, unaccepted: 1 }), folder({ id: 'f_3', name: 'Notes tool', kind: 'empty', project: null, files: 0, bytes: 0, running: true }), { id: 'garden-app', name: 'garden-app', kind: 'server' }],
-  preview: { garden: { leftOut: [{ reason: 'protected', count: 2, names: [] }, { reason: 'too_large', count: 6, names: ['photos/bed.raw', 'photos/pond.raw', 'photos/shed.raw', 'photos/gate.raw', 'photos/path.raw', 'photos/tree.raw'] }, { reason: 'unreadable', count: 1, names: ['plans/2024.pdf'] }] }, bikes: { goesTo: CLOUD, files: 7, bytes: 21000, leftOut: [] }, trip: { allowed: false, code: 'local_only', leftOut: [], goesTo: CLOUD } },
+  preview: { garden: { leftOut: [{ reason: 'protected', count: 2, names: [] }, { reason: 'too_large', count: 6, names: ['photos/bed.raw', 'photos/pond.raw', 'photos/shed.raw', 'photos/gate.raw', 'photos/path.raw', 'photos/tree.raw'] }, { reason: 'origin', count: 3, names: [] }, { reason: 'unreadable', count: 1, names: ['plans/2024.pdf'] }] }, bikes: { goesTo: CLOUD, files: 7, bytes: 21000, leftOut: [] }, trip: { allowed: false, code: 'local_only', leftOut: [], goesTo: CLOUD } },
   newer: { f_2: { added: 2, changed: 1, removed: 1 } },
 });
 async function mock(p, s) {

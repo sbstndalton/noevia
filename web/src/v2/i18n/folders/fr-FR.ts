@@ -30,7 +30,7 @@ export const FR_FR_FOLDERS: Record<FoldersKey, string> = {
   "folders.out.one": "1 fichier reste dehors",
   "folders.out.other": "{count} fichiers restent dehors",
   "folders.why.protected": "Protégé avec votre Journal et la mémoire",
-  "folders.why.origin": "Origine incertaine",
+  "folders.why.origin": "Personne ne peut dire d’où ils viennent",
   "folders.why.link": "Lien vers un autre endroit",
   "folders.why.git": "Appartient à git lui-même",
   "folders.why.too_large": "Trop gros",
@@ -89,4 +89,5 @@ export const FR_FR_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayRead": "{service} verrait les fichiers de ce dossier. L’autoriser pour ce dossier ?",
   "folders.mayReadUnnamed": "L’assistant de programmation verrait les fichiers de ce dossier. L’autoriser pour ce dossier ?",
   "folders.allow": "Autoriser",
+  "folders.originHow": "Par prudence, ils restent dehors. Si vous en connaissez un et le voulez ici, ajoutez-le de nouveau vous-même au projet avec « {button} », sous Fichiers. Cette copie compte alors comme la vôtre.",
 };

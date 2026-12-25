@@ -30,7 +30,7 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.out.one": "1 bestand blijft erbuiten",
   "folders.out.other": "{count} bestanden blijven erbuiten",
   "folders.why.protected": "Beschermd met je dagboek en geheugen",
-  "folders.why.origin": "Niet zeker waar het vandaan komt",
+  "folders.why.origin": "Niemand kan zeggen waar ze vandaan komen",
   "folders.why.link": "Verwijzing naar iets anders",
   "folders.why.git": "Hoort bij git zelf",
   "folders.why.too_large": "Te groot",
@@ -89,4 +89,5 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayRead": "{service} zou de bestanden in deze map zien. Toestaan voor deze map?",
   "folders.mayReadUnnamed": "De codeassistent zou de bestanden in deze map zien. Toestaan voor deze map?",
   "folders.allow": "Toestaan",
+  "folders.originHow": "Voor de zekerheid blijven ze erbuiten. Ken je er een en wil je die hier hebben, voeg die dan zelf opnieuw toe aan het project, met ‘{button}’ onder Bestanden. Die kopie geldt dan als van jou.",
 };

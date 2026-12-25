@@ -30,7 +30,7 @@ export const NB_NO_FOLDERS: Record<FoldersKey, string> = {
   "folders.out.one": "1 fil blir ikke med",
   "folders.out.other": "{count} filer blir ikke med",
   "folders.why.protected": "Beskyttet sammen med dagboken og minnet",
-  "folders.why.origin": "Usikkert hvor det kom fra",
+  "folders.why.origin": "Ingen kan si hvor de kommer fra",
   "folders.why.link": "Lenke til et annet sted",
   "folders.why.git": "Hører til git selv",
   "folders.why.too_large": "For stor",
@@ -89,4 +89,5 @@ export const NB_NO_FOLDERS: Record<FoldersKey, string> = {
   "folders.mayRead": "{service} ville se filene i denne mappen. Tillate det for denne mappen?",
   "folders.mayReadUnnamed": "Kodeassistenten ville se filene i denne mappen. Tillate det for denne mappen?",
   "folders.allow": "Tillat",
+  "folders.originHow": "For sikkerhets skyld blir de ikke med. Kjenner du en av dem og vil ha den her, legg den til i prosjektet på nytt selv, med «{button}» under Filer. Den kopien regnes da som din.",
 };

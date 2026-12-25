@@ -38,7 +38,7 @@ function words(t: Translate, code: string): string {
 const Failed = ({ children }: { children: ReactNode }) => <p role="alert" className="ci-failed">{children}</p>;
 
 /** A line with a number at its end, and under it the names where they may be told. */
-function Counted({ name, count, names = [] }: { name: string; count: number; names?: string[] }) {
+function Counted({ name, count, names = [], note }: { name: string; count: number; names?: string[]; note?: string }) {
   const t = useT();
   const [all, setAll] = useState(false);
   const shown = all ? names : names.slice(0, 3);
@@ -46,6 +46,7 @@ function Counted({ name, count, names = [] }: { name: string; count: number; nam
   return (
     <li>
       <span>{name}</span><span className="ci-count">{count}</span>
+      {note && <p>{note}</p>}
       {names.length > 0 && <p dir="auto">{shown.join(', ')}{rest > 0 && ` ${t('folders.namesMore', { count: rest })}`}</p>}
       {!all && names.length > 3 && <button type="button" onClick={() => setAll(true)}>{t('folders.showNames')}</button>}
     </li>
@@ -57,7 +58,7 @@ function Out({ left }: { left: LeftOut[] }) {
   return (
     <div data-left-out="" className="ci-out">
       <p>{t.plural('folders.out', left.reduce((n, l) => n + l.count, 0))}</p>
-      <ul>{left.map((l) => { const why = WHY.find((x) => x === l.reason) ?? 'unknown'; return <Counted key={l.reason} name={t(`folders.why.${why}`)} count={l.count} names={l.names} />; })}</ul>
+      <ul>{left.map((l) => { const why = WHY.find((x) => x === l.reason) ?? 'unknown'; return <Counted key={l.reason} name={t(`folders.why.${why}`)} count={l.count} names={l.names} note={why === 'origin' ? t('folders.originHow', { button: t('projects.files.add') }) : undefined} />; })}</ul>
     </div>
   );
 }
