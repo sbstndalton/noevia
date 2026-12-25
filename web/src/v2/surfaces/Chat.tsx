@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -99,12 +99,12 @@ export function greeting(t: Translate, name: string, been: boolean | null, awake
   return { hello: t('chat.greeting.hey', { name }), more: say(been, 'chat.greeting.back') };
 }
 
-function CopyButton({ text, label }: { text: string; label?: string }) {
+function CopyButton({ text, label }: { text: string | (() => string); label?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   return (
     <Button variant="ghost" size="icon-sm" aria-label={copied ? t('common.copied') : label ?? t('common.copy')} onClick={() => {
-      navigator.clipboard?.writeText(text).catch(() => {});
+      navigator.clipboard?.writeText(typeof text === 'string' ? text : text()).catch(() => {});
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     }}>
@@ -329,6 +329,8 @@ function ReplyProse({ text, live }: { text: string; live: boolean }) {
 }
 export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
+  // The tools' names and the note under a reply come from the shared texts: drawn again when those arrive.
+  useSharedT();
   const shell = useContext(ShellContext);
   const openSettings = shell?.openSettings;
   const isMobile = shell?.isMobile ?? true;
@@ -515,6 +517,19 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
     </div>
   );
 }
+
+/** What the rows of a chat read of it. `approvalsElsewhere` is only read for the newest reply, which is never held back. */
+export const ROW_READS = ['chatId', 'streaming', 'genUi', 'decideTool', 'decideRouting', 'rerunTask', 'retry', 'continueReply', 'regenerate', 'chooseAnswer', 'chooseVersion', 'editAndRerun', 'answerUi'] as const satisfies readonly (keyof ChatApi)[];
+type RowProps = Parameters<typeof AssistantMessage>[0];
+/** A long chat draws only what changed: each word of an answer is one row, not three hundred. The newest reply is always drawn again. */
+export function sameRow(a: Partial<RowProps>, b: Partial<RowProps>): boolean {
+  if (a.last || b.last) return false;
+  const names = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof RowProps>;
+  for (const name of names) if (name !== 'chat' && !Object.is(a[name], b[name])) return false;
+  return ROW_READS.every((name) => a.chat?.[name] === b.chat?.[name]);
+}
+const AssistantRow = memo(AssistantMessage, sameRow);
+const UserRow = memo(UserMessage, sameRow);
 
 /** The docked box grows (a long draft, attachments, the "engine is down" line). The page keeps its real height, so a starter reached with the keyboard scrolls clear of
  *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further. */
@@ -839,7 +854,7 @@ function ChatScreen() {
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
   const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : accountOfReply(m) ? accountReplyName(accountOfReply(m)!) : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
-  const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
+  const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
@@ -925,14 +940,14 @@ function ChatScreen() {
                   const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
                   return messages.map((m, i) => m.role === 'user' ? (
                     <div key={m.id} className="@container flex min-w-0 flex-col gap-3">
-                      <UserMessage m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
+                      <UserRow m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
                       {i === firstUserIndex && !firstReplyEmptyStop && framing && frame.drafts[chatId] && (
                         <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
                           onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
                       )}
                     </div>
                   ) : (
-                    <AssistantMessage key={m.id} m={m} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
+                    <AssistantRow key={m.id} m={m} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                 })()}
                 <WaitingApproval chat={chat} />

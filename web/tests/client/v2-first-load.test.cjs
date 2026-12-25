@@ -1,0 +1,182 @@
+'use strict';
+// The first screen asks for what it needs together, and a long chat draws only the row that changed. jsdom through Vite SSR, not a real browser;
+// the times on a slowed phone are measured by qa/first-load-time.cjs.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+const WEB = path.join(__dirname, '..', '..');
+const read = (...p) => fs.readFileSync(path.join(WEB, ...p), 'utf8');
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const PREFS = { notifications: {}, sendKey: 'enter', locale: 'system', tools: { personal: [], off: [] } };
+const user = { id: 'u1', username: 'someone', displayName: 'Someone', role: 'member', onboarded: true };
+const asked = (d, url) => d.requests.filter((r) => r.url === url).length;
+async function fresh(d) {
+  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  (await d.ssr('/src/shared/user-preferences.ts')).clearPreferences();
+}
+
+test('settings and switches are asked for once the session is known, before the app is there, and only once each', async () => {
+  const handler = (rel) => (rel === '/api/auth/session' ? { user } : rel === '/api/account/preferences' ? PREFS : rel === '/api/features' ? { flags: {} } : undefined);
+  await withDom(server, { handler }, async (d) => {
+    await fresh(d);
+    const { SessionGate } = await d.ssr('/src/v2/data/session.tsx');
+    const { fetchForAccount } = await d.ssr('/src/v2/data/first-load.ts');
+    const prefs = await d.ssr('/src/shared/user-preferences.ts');
+    const { fetchFeatureFlags } = await d.ssr('/src/shared/features/api.ts');
+    const h = d.React.createElement;
+    await d.mount(h(SessionGate, { onSignedIn: fetchForAccount, signIn: () => h('p', null, 'sign in') }, h('p', { id: 'app' }, 'app')));
+    await d.waitFor(() => d.q('#app') && prefs.preferencesLoaded(), { what: 'the app and its settings' });
+    assert.equal(asked(d, '/api/account/preferences'), 1);
+    assert.equal(asked(d, '/api/features'), 1);
+    await fetchFeatureFlags();
+    assert.equal(asked(d, '/api/features'), 1, 'the app gets the answer that is there');
+  });
+});
+
+test('somebody who is not signed in: nothing of an account is asked for', async () => {
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    await fresh(d);
+    const { SessionGate } = await d.ssr('/src/v2/data/session.tsx');
+    const { fetchForAccount } = await d.ssr('/src/v2/data/first-load.ts');
+    const h = d.React.createElement;
+    await d.mount(h(SessionGate, { onSignedIn: fetchForAccount, signIn: () => h('p', { id: 'out' }, 'sign in') }, h('p', null, 'app')));
+    await d.waitFor(() => d.q('#out'), { what: 'the sign-in page' });
+    assert.equal(asked(d, '/api/account/preferences') + asked(d, '/api/features'), 0);
+  });
+});
+
+test('the language gate opens at once when the settings are there, and does not ask again', async () => {
+  await withDom(server, { handler: (rel) => (rel === '/api/account/preferences' ? PREFS : undefined) }, async (d) => {
+    await fresh(d);
+    const prefs = await d.ssr('/src/shared/user-preferences.ts');
+    assert.equal(prefs.preferencesLoaded(), false);
+    await prefs.loadPreferences();
+    assert.equal(prefs.preferencesLoaded(), true);
+    const { SignedInApp } = await d.ssr('/src/v2/shell/SignedIn.tsx');
+    await d.mount(d.React.createElement(SignedInApp));
+    assert.ok(d.requests.some((r) => r.url === '/api/workspace'), 'the app is open');
+    assert.equal(asked(d, '/api/account/preferences'), 1);
+    prefs.clearPreferences();
+    assert.equal(prefs.preferencesLoaded(), false, 'another account starts by not knowing');
+  });
+});
+
+test('the language gate opens too when the settings come between its first drawing and its effect', async () => {
+  await withDom(server, { handler: (rel) => (rel === '/api/account/preferences' ? PREFS : undefined) }, async (d) => {
+    await fresh(d);
+    const prefs = await d.ssr('/src/shared/user-preferences.ts');
+    const { SignedInApp } = await d.ssr('/src/v2/shell/SignedIn.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const h = d.React.createElement;
+    let arrive; const real = globalThis.fetch;
+    globalThis.fetch = (url, init) => (String(url).endsWith('/api/account/preferences') ? new Promise((ok) => { arrive = () => ok(json(PREFS)); }) : real(url, init));
+    void prefs.loadPreferences();
+    globalThis.fetch = real;
+    // A sibling whose layout effect runs in between: the answer lands there. Without act(), so that React runs its effects in a later task, as in a browser.
+    let between = false;
+    function Between() { d.React.useLayoutEffect(() => { arrive(); setTimeout(() => { between = prefs.preferencesLoaded(); }); }, []); return null; }
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+    const host = d.w.document.body.appendChild(d.w.document.createElement('div'));
+    const root = require('react-dom/client').createRoot(host);
+    try {
+      root.render(h(SessionContext.Provider, { value: { user, signOut: async () => {}, setDiaryEnabled() {} } }, h(Between), h(SignedInApp)));
+      for (let i = 0; i < 100 && !d.requests.some((r) => r.url === '/api/workspace'); i++) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(between, 'the settings came at that moment');
+      assert.ok(d.requests.some((r) => r.url === '/api/workspace'), 'the app is open');
+    } finally { root.unmount(); await new Promise((r) => setTimeout(r, 20)); globalThis.IS_REACT_ACT_ENVIRONMENT = true; }
+  });
+});
+
+test('main.tsx: the code comes ahead only where somebody was signed in, and not on /device', () => {
+  assert.match(read('src', 'v2', 'main.tsx'), /if \(!devicePage\) requestAnimationFrame\(\(\) => window\.setTimeout\(fetchAppAhead\)\);/);
+  assert.match(read('src', 'v2', 'data', 'first-load.ts'), /if \(safeLocal\.get\(PREFERENCES_OWNER_KEY\)\) quiet\(import\('\.\.\/shell\/SignedIn'\)\);/);
+});
+
+test('sameRow: a finished row is held back until something it reads changes; the newest one never is', async () => {
+  const { sameRow, ROW_READS } = await server.ssrLoadModule('/src/v2/surfaces/Chat.tsx');
+  const chat = Object.fromEntries(ROW_READS.map((k) => [k, () => k]));
+  const m = { id: 'a', role: 'assistant', content: 'A' };
+  const row = { m, prev: undefined, last: false, arrive: false, chat, project: null, resetModel: undefined, contextLimit: 10 };
+  assert.equal(sameRow(row, { ...row, chat: { ...chat, messages: [], approvalsElsewhere: {} } }), true);
+  assert.equal(sameRow({ ...row, last: true }, { ...row, last: true }), false);
+  assert.equal(sameRow({ ...row, last: true }, row), false);
+  for (const [k, v] of [['m', { ...m }], ['prev', m], ['arrive', true], ['project', {}], ['resetModel', () => undefined], ['contextLimit', 11]]) assert.equal(sameRow(row, { ...row, [k]: v }), false, k);
+  for (const k of ROW_READS) assert.equal(sameRow(row, { ...row, chat: { ...chat, [k]: 'other' } }), false, `chat.${k}`);
+});
+
+test('ROW_READS names everything the rows read of the chat', async () => {
+  const { ROW_READS } = await server.ssrLoadModule('/src/v2/surfaces/Chat.tsx');
+  const src = read('src', 'v2', 'surfaces', 'Chat.tsx');
+  const body = (name) => { const at = src.search(new RegExp(`^(export )?function ${name}\\(`, 'm')); assert.ok(at >= 0, name); return src.slice(at, src.indexOf('\n}\n', at)); };
+  const rows = ['ReplyCard', 'AssistantMessage', 'UserMessage'].map(body).join('\n').replace(/'(?:[^'\\\n]|\\.)*'/g, "''");
+  const reads = new Set([...rows.matchAll(/\bchat\.([A-Za-z]+)/g)].map((x) => x[1]));
+  reads.delete('approvalsElsewhere'); // only for a reply that is still being written, the newest one
+  assert.match(rows, /const live = last && chat\.streaming;/);
+  assert.match(rows, /const atCard = !!m\.keptRunning && chat\.approvalsElsewhere/);
+  assert.deepEqual([...reads].filter((k) => !ROW_READS.includes(k)), []);
+});
+
+test('while an answer comes in, the finished rows are not drawn again', async () => {
+  const history = Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `Line ${i}` }));
+  let push; let end;
+  const h = (rel, method) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: 'c1', title: 'T', updatedAt: 1, createdAt: 1 }] };
+    if (rel === '/api/chats/c1/history') return method === 'GET' ? { history, revision: 'r1' } : { ok: true, revision: 'r2' };
+    if (rel === '/api/chat') return new Response(new ReadableStream({ start(c) { const e = new TextEncoder(); push = (x) => c.enqueue(e.encode(`data: ${JSON.stringify(x)}\n\n`)); end = () => c.close(); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
+    if (rel.includes('/context')) return json({ error: 'none' }, 404);
+    return undefined;
+  };
+  await withDom(server, { hash: '#/chat/c1', handler: h }, async (d) => {
+    (await d.ssr('/src/v2/data/chat-draft.ts')).resetDraftClaim();
+    await fresh(d);
+    const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
+    await d.waitFor(() => d.qa('.msg-a').length === 6, { what: 'the chat' });
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'More');
+    await d.click(d.q('button[aria-label="Send"]'));
+    await d.waitFor(() => push, { what: 'the request' });
+    push({ type: 'delta', text: 'One' });
+    await d.waitFor(() => d.q('[data-streaming=true]')?.textContent.includes('One'), { what: 'the first word' });
+    // A row that is drawn again makes new props objects for its elements; React keeps the last ones on the node.
+    const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))];
+    const old = d.qa('.msg-a, .msg-u').slice(0, 12); const before = old.map(props);
+    const live = d.q('[data-streaming=true]'); const liveBefore = props(live);
+    for (const text of [' two', ' three', ' four']) { push({ type: 'delta', text }); await d.settle(60); }
+    await d.waitFor(() => d.q('[data-streaming=true]')?.textContent.includes('four'), { what: 'the last word' });
+    assert.notEqual(props(live), liveBefore, 'the answer itself is drawn');
+    assert.deepEqual(old.map((el, i) => props(el) === before[i]), old.map(() => true));
+    push({ type: 'done', model: 'm' }); end();
+    await d.waitFor(() => !d.q('[data-streaming=true]'), { what: 'the end' });
+    assert.ok(d.qa('button').some((b) => b.getAttribute('aria-label')?.startsWith('Edit') && !b.disabled), 'and the rows know that it has ended');
+  });
+});
+
+test('the build: the scripts that run before the first paint have a name of their content, in both pages, and stay at their plain address', () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'first-load-'));
+  try {
+    const run = spawnSync(process.execPath, [path.join(WEB, 'scripts', 'build.cjs'), '--outDir', out], { encoding: 'utf8', env: { ...process.env, STAMP_VERSION: 'first-load-test' } });
+    assert.equal(run.status, 0, run.stderr);
+    for (const page of ['index.html', 'ui-v2.html']) {
+      const html = fs.readFileSync(path.join(out, page), 'utf8');
+      for (const name of ['v2-boot', 'layout-mode', 'viewport']) {
+        const at = new RegExp(`<script[^>]* src="/(v2-assets/${name}-[0-9a-f]{10}\\.js)"></script>`).exec(html);
+        assert.ok(at, `${page}: ${name}`);
+        assert.equal(fs.readFileSync(path.join(out, at[1]), 'utf8'), read('public', `${name}.js`));
+        assert.ok(fs.existsSync(path.join(out, `${name}.js`)));
+        assert.doesNotMatch(html, new RegExp(`src="/${name}\\.js`));
+      }
+      assert.ok(html.indexOf('v2-boot-') < html.indexOf('type="module"'), 'still before the app');
+      assert.match(html, /<script defer src="\/v2-assets\/viewport-/, 'viewport.js still waits for the page');
+    }
+  } finally { fs.rmSync(out, { recursive: true, force: true }); }
+});
