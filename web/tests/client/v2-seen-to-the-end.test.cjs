@@ -18,7 +18,7 @@ async function mount(d, hold = 0) {
   globalThis.IntersectionObserver = class { constructor(cb) { w.tell = (yes) => d.act(async () => cb([{ isIntersecting: yes }])); } observe() {} disconnect() {} };
   d.w.HTMLElement.prototype.getBoundingClientRect = function () { return this.dataset?.end === undefined ? { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 } : { left: 0, right: 300, width: 300, top: w.end, bottom: w.end + 1, height: 1 }; };
   d.w.document.elementFromPoint = (x, y) => (w.on ? w.on(x, y) : null) ?? d.q('[data-text]');
-  w.keyboard = (height) => Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: height ? { offsetTop: 0, height } : undefined });
+  w.keyboard = (height) => Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: height ? { offsetTop: 0, height, scale: 1, addEventListener() {}, removeEventListener() {} } : undefined });
   const E = d.React.createElement;
   const Page = ({ id }) => { const end = d.React.useRef(null); const seen = useSeen(id, end); return E('div', null, E('p', { 'data-text': '' }, 'text'), E('span', { ref: end, 'data-end': '' }), E('div', { 'data-row': '' }, E('button', null, 'Allow')), E('output', null, seen)); };
   w.draw = (id) => d.mount(E(Page, { id }));
@@ -97,12 +97,12 @@ test('never locked out: what fits is seen after the hold and never flashes "belo
     assert.equal(w.says(), 'seen');
   });
   await page(0, async (d, w) => {
-    Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: { offsetTop: 500, height: 256, scale: 3 } });
+    Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: { offsetTop: 500, height: 256, scale: 3, removeEventListener() {} } });
     await w.tell(true);
     assert.equal(w.says(), 'seen', 'zoomed in three times, with the end outside the enlarged part');
   });
   await page(0, async (d, w) => {
-    Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: { offsetTop: 0, height: 120, scale: 3 } });
+    Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: { offsetTop: 0, height: 120, scale: 3, removeEventListener() {} } });
     await w.tell(true);
     assert.equal(w.says(), 'below', 'zoomed in with the keyboard open: 360 px are left, the end is at 400');
   });
@@ -129,6 +129,38 @@ test('"It goes on below" brings the end free of what lies over it for good, with
     assert.equal(w.says(), 'seen');
     await w.draw('q2');
     assert.equal(box.style.paddingBottom, '', 'the next question finds the page as it was');
+  });
+});
+
+test('"seen" never sticks: a text that grew, a turned phone, the keyboard, or something that takes room ask for the end anew; scrolling up and more room don’t', async () => {
+  await page(0, async (d, w) => {
+    const text = d.q('[data-end]').parentElement;
+    // The text starts at 100 less what is scrolled; its end is `long` further down.
+    let scrolled = 0, long = 200, wide = 300, high = 500;
+    text.style.overflowY = 'auto';
+    Object.defineProperty(text, 'clientHeight', { configurable: true, get: () => high });
+    text.getBoundingClientRect = () => ({ top: 100 - scrolled, bottom: 100 - scrolled + long, left: 0, right: wide, width: wide, height: long });
+    const place = () => { w.end = 100 - scrolled + long; };
+    const again = async (why) => { assert.notEqual(w.says(), 'seen', why); await w.tell(true); assert.equal(w.says(), 'seen', `${why}: and seen again`); };
+    place(); await d.settle(250); await w.tell(true);
+    assert.equal(w.says(), 'seen');
+    scrolled = -900; place(); await w.tell(false); await d.settle(250);
+    assert.equal(w.says(), 'seen', 'he scrolled up again');
+    high = 560; await d.settle(250);
+    assert.equal(w.says(), 'seen', 'more room');
+    scrolled = 0; place();
+    long = 260; place(); await w.tell(false); await w.draw('q1');
+    await again('more text came');
+    await w.tell(false); high = 480; await d.settle(250);
+    await again('a line took room');
+    await w.tell(false); wide = 700; await d.settle(250);
+    await again('the text runs differently');
+    await w.tell(false); d.w.innerWidth = 844; await d.act(async () => d.w.dispatchEvent(new d.w.Event('resize')));
+    await again('turned, and told at once');
+    await w.tell(false); w.keyboard(420); await d.settle(250);
+    await again('the keyboard');
+    await w.draw('q2');
+    assert.equal(w.says(), 'unknown', 'another question');
   });
 });
 
