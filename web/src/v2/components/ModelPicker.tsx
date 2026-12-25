@@ -610,10 +610,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const roleOn = (r: { id: string; model: string }) => chosenRole === r.id && chosenLocalOrLegacy === r.model;
   const stopRole = roleList.find(roleOn)?.id ?? null;
 
-  // #4137: compact sign-in row under Auto when at least one of the three subscription accounts is not signed in.
+  // #4137: compact sign-in row under Auto when at least one of the three subscription accounts is not signed in. Not before their lists have been read.
   const unsignedIds = useMemo(
-    () => (includeCloud || aiPane ? unsignedSubscriptionIds({ providers, cliProviders }) : []),
-    [includeCloud, aiPane, providers, cliProviders],
+    () => (accounts === 'read' && (includeCloud || aiPane) ? unsignedSubscriptionIds({ providers, cliProviders }) : []),
+    [accounts, includeCloud, aiPane, providers, cliProviders],
   );
   const signInTitle = useMemo(() => {
     const names = unsignedIds.map((id) => cliName(id) ?? id);

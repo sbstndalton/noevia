@@ -1730,3 +1730,17 @@ test('a level that could not be saved: plain words, never the browser\'s own, an
     });
   }
 });
+
+test('"Sign in" is not offered while the accounts are still being read, only when they are there and one is missing', async () => {
+  const w = world();
+  let answer;
+  const lists = new Promise((r) => { answer = r; });
+  const handler = async (p, method, body) => { if (p === '/api/cli-providers' && method === 'GET') await lists; return w.handler(p, method, body); };
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await openPicker(d);
+    assert.ok(d.qa('[role="menuitemradio"]').length > 0, 'the menu is there');
+    assert.ok(!d.q('[data-subscription-signin]'), 'nobody knows yet whether he is signed in');
+    answer();
+    await d.waitFor(() => d.q('[data-subscription-signin]'), { what: 'the row, now that it is true' });
+  });
+});
