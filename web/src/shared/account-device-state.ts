@@ -55,6 +55,7 @@ const FEATURE_FLAGS_OWNER_KEY = 'noevia:feature-flags-owner';
 function claimFeatureFlags(userId: string): void {
   if (safeLocal.get(FEATURE_FLAGS_OWNER_KEY) === userId) return;
   safeLocal.remove(FEATURE_FLAGS_KEY);
+  safeLocal.remove(FEATURE_FLAGS_OWNER_KEY); // first: when the storage is full, no owner may stay rather than the one before
   safeLocal.set(FEATURE_FLAGS_OWNER_KEY, userId);
 }
 
