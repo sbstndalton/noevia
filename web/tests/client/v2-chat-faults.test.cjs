@@ -26,6 +26,25 @@ test('the names of the files a message was sent with are saved with it and come 
   assert.equal(back({ role: 'user', content: 'x', files: Array.from({ length: 300 }, (_, i) => `f${i}`) }).length, 100);
 });
 
+test('an edited message: the earlier version keeps the names of its files, in what is saved and when it is shown again after a reload', async () => {
+  const { branchesBeforeEdit, entriesFor, messageFromEntry, selectBranch } = await load('/src/shared/transcript-variants.ts');
+  const files = ['soup.txt', 'plan.png'];
+  const first = { id: 'u', role: 'user', content: 'What is in it?', files };
+  const tail = [{ id: 'a', role: 'assistant', content: 'Leeks.' }];
+  const edited = { ...first, content: 'What is in both?', ...branchesBeforeEdit(first, tail) };
+  let n = 0;
+  const reload = (messages) => JSON.parse(JSON.stringify(entriesFor(messages))).map((h) => messageFromEntry(h, `m${n++}`));
+  const saved = entriesFor([edited, { id: 'b', role: 'assistant', content: 'Potatoes.' }]);
+  assert.deepEqual(saved[0].branches.map((b) => b.files), [files, files], 'every version names them');
+  const back = reload(selectBranch(reload([edited, { id: 'b', role: 'assistant', content: 'Potatoes.' }]), 0, 0, () => `m${n++}`));
+  assert.deepEqual([back[0].content, back[0].files, back[1].content], ['What is in it?', files, 'Leeks.']);
+  // A version saved before had no names; the edit took the same files along.
+  const old = { ...edited, branches: edited.branches.map(({ files: _, ...b }) => b) };
+  assert.deepEqual(selectBranch([old, tail[0]], 0, 0, () => 'x')[0].files, files);
+  const none = { id: 'v', role: 'user', content: 'Hello' };
+  assert.ok(!('files' in branchesBeforeEdit(none, []).branches[0]), 'only where there are some');
+});
+
 // ── Copy chat ───────────────────────────────────────────────────────────────────────────────
 test('Copy chat names the files of a message and says that an answer was stopped', async () => {
   await load('/src/v2/i18n/chat/index.ts');
@@ -181,8 +200,8 @@ function filesWorld() {
     if (rel === '/api/health') return { ok: true, inferenceUp: true };
     let m = /^\/api\/chats\/([^/]+)\/context$/.exec(rel);
     if (m) { if (method === 'POST') w.stores[m[1]] ??= []; return { project: w.stores[m[1]] ? { id: `ctx-${m[1]}`, name: 'Chat files', files: w.gone ? [] : w.stores[m[1]].map((name) => ({ name: w.at(name) })) } : null }; }
-    if ((m = /^\/api\/projects\/ctx-([^/]+)\/files$/.exec(rel)) && method === 'DELETE') { w.deleted.push([m[1], (typeof body === 'string' ? JSON.parse(body) : body).path]); w.stores[m[1]] = []; return { ok: true }; }
-    if (rel === '/api/jobs/u') return { done: true, status: 200, body: { name: 'soup.txt', path: w.at('soup.txt'), bytes: 5 } };
+    if ((m = /^\/api\/projects\/ctx-([^/]+)\/files$/.exec(rel)) && method === 'DELETE') { if (w.keeps) return json({ error: 'kept', code: w.keeps }, 409); w.deleted.push([m[1], (typeof body === 'string' ? JSON.parse(body) : body).path]); w.stores[m[1]] = []; return { ok: true }; }
+    if (rel === '/api/jobs/u') return { done: true, status: 200, body: { name: w.last, path: w.at(w.last), bytes: 5 } };
     if (rel.endsWith('/history')) return method === 'GET' ? { history: [], revision: 'r' } : { ok: true, revision: 'r2' };
     if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
     if (rel.includes('/context-window')) return json({ error: 'none' }, 404);
@@ -196,7 +215,7 @@ async function onNewChat(w, fn, userId) {
     const prevXhr = global.XMLHttpRequest;
     global.XMLHttpRequest = class {
       constructor() { this.upload = {}; } open(_, url) { this.url = url; } setRequestHeader() {} getResponseHeader() { return null; }
-      send(raw) { const m = /\/projects\/ctx-([^/]+)\//.exec(this.url); w.stores[m[1]].push(JSON.parse(raw).name); this.status = 200; this.responseText = JSON.stringify({ poll: '/api/jobs/u' }); const end = () => this.onload?.(); if (w.hold) w.hold.push(end); else queueMicrotask(end); }
+      send(raw) { const m = /\/projects\/ctx-([^/]+)\//.exec(this.url); w.last = JSON.parse(raw).name; w.stores[m[1]].push(w.last); this.status = 200; this.responseText = JSON.stringify({ poll: '/api/jobs/u' }); const end = () => this.onload?.(); if (w.hold) w.hold.push(end); else queueMicrotask(end); }
     };
     d.w.XMLHttpRequest = global.XMLHttpRequest;
     const inner = global.fetch;
@@ -222,12 +241,12 @@ async function onNewChat(w, fn, userId) {
         await d.settle(300);
       };
       const files = () => d.qa('[aria-label="Files attached to your message"] li').length;
-      const attach = async () => {
+      const attach = async (name = 'soup.txt') => {
         const before = files();
         const input = d.q('input[type="file"]');
-        Object.defineProperty(input, 'files', { value: [new d.w.File(['hello'], 'soup.txt', { type: 'text/plain' })], configurable: true });
+        Object.defineProperty(input, 'files', { value: [new d.w.File(['hello'], name, { type: 'text/plain' })], configurable: true });
         await d.act(async () => { input.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
-        await d.waitFor(() => files() > before && chip(d).includes('soup'), { what: 'the file on the message' });
+        await d.waitFor(() => files() > before && chip(d).includes(name.split('.')[0]), { what: 'the file on the message' });
       };
       const goTo = async (hash) => { await d.act(async () => { d.w.location.hash = hash; }); await d.settle(300); };
       await reload(userId);
@@ -286,6 +305,21 @@ test('a file that came back after a reload can still be removed at the server on
     assert.deepEqual(w.deleted, [[id, w.at('soup.txt')]]);
     assert.equal(chip(d), '');
   });
+});
+
+test('the server keeps a file: one of a sent message leaves the message box, one it could not look up stays; each says why', async () => {
+  for (const [code, said, left] of [['fileInMessage', /belongs to a message you sent, so it stays/, ['plan.txt']], ['messagesUnreadable', /can't read this chat right now, so the file wasn't deleted/, ['soup.txt', 'plan.txt']]]) {
+    const w = filesWorld();
+    w.keeps = code;
+    await onNewChat(w, async (d) => {
+      await d.attach(); await d.attach('plan.txt');
+      await d.click(d.q('button[aria-label="Remove soup.txt"]')); await d.settle(200);
+      assert.match(d.text(), said);
+      const names = d.qa('[aria-label="Files attached to your message"] button').map((b) => b.getAttribute('aria-label').replace('Remove ', ''));
+      assert.deepEqual(names, left, code);
+      assert.equal(heldIds(d).length, code === 'fileInMessage' ? 0 : 1, 'a chat with a sent message is no new one');
+    });
+  }
 });
 
 // What another tab does: it takes the chat out of what the browser holds. A tab that is awake hears of it, one that is asleep does not.

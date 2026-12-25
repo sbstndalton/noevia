@@ -278,6 +278,8 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.attach.deleted": "Cette discussion a été supprimée.",
   "chat.attach.readingFile": "Lecture du fichier",
   "chat.attach.fileFailed": "Ce fichier n’a pas pu être joint. Réessayez.",
+  "chat.attach.inMessage": "Ce fichier appartient à un message que vous avez envoyé, il reste donc en place.",
+  "chat.attach.unreadable": "Noevia ne peut pas lire cette discussion pour le moment, le fichier n’a donc pas été supprimé.",
   "chat.skill.title": "Utiliser une compétence vérifiée pour le prochain message. Les compétences ne donnent aucune nouvelle autorisation à Noevia.",
   "chat.memory.title": "Mémoire de la discussion",
   "chat.memory.ariaPercent": "Mémoire de la discussion pleine à {percent}. Afficher les détails",

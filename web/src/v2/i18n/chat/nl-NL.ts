@@ -278,6 +278,8 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.attach.deleted": "Deze chat is verwijderd.",
   "chat.attach.readingFile": "Bestand lezen",
   "chat.attach.fileFailed": "Dit bestand kon niet worden toegevoegd. Probeer het opnieuw.",
+  "chat.attach.inMessage": "Dit bestand hoort bij een bericht dat je hebt verstuurd, dus het blijft.",
+  "chat.attach.unreadable": "Noevia kan deze chat nu niet lezen, dus het bestand is niet verwijderd.",
   "chat.skill.title": "Gebruik één gecontroleerde skill voor het volgende bericht. Skills geven Noevia geen nieuwe rechten.",
   "chat.memory.title": "Chatgeheugen",
   "chat.memory.ariaPercent": "Chatgeheugen {percent} vol. Details tonen",

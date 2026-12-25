@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
-import { heldChat, holdChat, lookForLetGo, onLetGoElsewhere } from '../../shared/new-chat-files';
+import { heldChat, holdChat, letGoOfChat, lookForLetGo, onLetGoElsewhere } from '../../shared/new-chat-files';
 import { apiFetch, deleteProjectFile, uploadProjectFile } from '../../shared/api';
 import { fileToBase64 } from '../../shared/sources';
 import { uploadTakenNames, uploadUnderFreeName } from '../../shared/project-files';
@@ -177,7 +177,13 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const ctx = latest.current.project ? null : contexts.current.get(forChat) ?? storage(homes.current.get(forChat));
     if (ctx) {
       try { await latest.current.api.deleteFile(ctx.id, item.path); }
-      catch (err) { patchSlot(forChat, (s) => ({ ...s, error: plainError(err, `${name} could not be removed. Try again.`) })); return; }
+      catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        // The server knows a sent message with it: this chat is no new one, and the file is not on the next message.
+        if (code === 'fileInMessage') { letGoOfChat(forChat); patchSlot(forChat, (s) => ({ ...s, items: withoutAttached(s.items, name), error: t('chat.attach.inMessage') })); return; }
+        if (code === 'messagesUnreadable') { patchSlot(forChat, (s) => ({ ...s, error: t('chat.attach.unreadable') })); return; }
+        patchSlot(forChat, (s) => ({ ...s, error: plainError(err, `${name} could not be removed. Try again.`) })); return;
+      }
       extraTaken.current.set(ctx.id, (extraTaken.current.get(ctx.id) ?? []).filter((n) => n.name !== name));
     }
     patchSlot(forChat, (s) => ({ ...s, items: withoutAttached(s.items, name), error: null }));

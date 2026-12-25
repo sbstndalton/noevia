@@ -350,7 +350,12 @@ export const deleteProjectFile = (id: string, path: string) =>
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path }),
-  }).then(async (r) => { if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error || 'could not delete'); });
+  }).then(async (r) => {
+    if (r.ok) return;
+    const said = (await r.json().catch(() => ({}))) as { error?: string; code?: string };
+    // `code`: why a chat's file was kept (`fileInMessage`, `messagesUnreadable`).
+    throw Object.assign(new Error(said.error || 'could not delete'), { code: said.code });
+  });
 
 /** Re-read every attached folder and refresh the project's sources from it. `storageRetry` is set only
  *  by the person's own "Refresh from storage" press (#1428/#1429, the Diary's storage-retry header
