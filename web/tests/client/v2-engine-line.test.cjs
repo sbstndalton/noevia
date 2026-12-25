@@ -91,6 +91,7 @@ test('the opened numbers: a row only where its number came', () => {
   assert.deepEqual(rows(view(st('reading', {}, 9))), {}, 'a time alone is no reason to open');
   assert.deepEqual(rows(view(read({ anew: 'no', why: 'slept', kept: null, total: 5 }))).why, undefined);
   assert.deepEqual(rows(view(st('loading', {}, 9))), {});
+  assert.deepEqual(rows(view(st('waiting', { wait: { position: 3, behind: 'chat', leftS: 62 } }, 9))), {}, 'the place is in the line itself, so not here once more');
 });
 
 const inLine = (position, etaS = null, state = 'queued') => ({ state, position, etaS });

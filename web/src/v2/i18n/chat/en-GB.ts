@@ -192,7 +192,6 @@ export const EN_GB_CHAT = {
   "chat.engine.do.retry": "Try again",
   "chat.engine.do.shorten": "Shorten it",
   "chat.engine.do.goOn": "Go on",
-  "chat.engine.row.place": "Place in line",
   "chat.engine.row.kept": "Kept from before",
   "chat.engine.row.toRead": "To read",
   "chat.engine.row.readSoFar": "Read so far",

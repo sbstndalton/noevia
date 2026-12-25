@@ -193,7 +193,6 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.engine.do.retry": "Prøv igjen",
   "chat.engine.do.shorten": "Gjør kortere",
   "chat.engine.do.goOn": "Fortsett",
-  "chat.engine.row.place": "Plass i køen",
   "chat.engine.row.kept": "Beholdt fra før",
   "chat.engine.row.toRead": "Å lese",
   "chat.engine.row.readSoFar": "Lest så langt",

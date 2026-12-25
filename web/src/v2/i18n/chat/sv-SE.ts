@@ -193,7 +193,6 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.engine.do.retry": "Försök igen",
   "chat.engine.do.shorten": "Gör kortare",
   "chat.engine.do.goOn": "Fortsätt",
-  "chat.engine.row.place": "Plats i kön",
   "chat.engine.row.kept": "Kvar sedan tidigare",
   "chat.engine.row.toRead": "Att läsa",
   "chat.engine.row.readSoFar": "Läst hittills",

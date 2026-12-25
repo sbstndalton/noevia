@@ -193,7 +193,6 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.engine.do.retry": "Opnieuw proberen",
   "chat.engine.do.shorten": "Korter maken",
   "chat.engine.do.goOn": "Verder",
-  "chat.engine.row.place": "Plaats in de rij",
   "chat.engine.row.kept": "Bewaard van eerder",
   "chat.engine.row.toRead": "Te lezen",
   "chat.engine.row.readSoFar": "Al gelezen",

@@ -193,7 +193,6 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.engine.do.retry": "Riprova",
   "chat.engine.do.shorten": "Accorcia",
   "chat.engine.do.goOn": "Continua",
-  "chat.engine.row.place": "Posto in fila",
   "chat.engine.row.kept": "Tenuto da prima",
   "chat.engine.row.toRead": "Da leggere",
   "chat.engine.row.readSoFar": "Letto finora",

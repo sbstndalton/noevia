@@ -175,14 +175,13 @@ export function engineEnd(view: EngineView | undefined, ctx: { failed: boolean; 
 
 // ── The opened numbers ──
 
-export type EngineNumber = { row: 'place' | 'kept' | 'toRead' | 'readSoFar' | 'written' | 'speed' | 'time' | 'why'; value: { kind: 'tokens' | 'perSecond' | 'percent' | 'seconds' | 'plain'; n: number } | { kind: 'nothing' } | { kind: 'why'; why: 'slept' | 'pushed_out' | 'no_match' } };
+export type EngineNumber = { row: 'kept' | 'toRead' | 'readSoFar' | 'written' | 'speed' | 'time' | 'why'; value: { kind: 'tokens' | 'perSecond' | 'percent' | 'seconds' | 'plain'; n: number } | { kind: 'nothing' } | { kind: 'why'; why: 'slept' | 'pushed_out' | 'no_match' } };
 
 /** Only rows whose number came. The time is the engine's own clock, both ends of it. */
 export function engineNumbers(view: EngineView): EngineNumber[] {
   const { status: s } = view;
   const rows: EngineNumber[] = [];
   const add = (row: EngineNumber['row'], kind: 'tokens' | 'perSecond' | 'percent' | 'seconds' | 'plain', n: number | null | undefined) => { if (n !== null && n !== undefined) rows.push({ row, value: { kind, n } }); };
-  if (s.state === 'waiting' && s.wait?.position) add('place', 'plain', s.wait.position);
   if (s.state === 'reading' && s.read) {
     const { kept, total, tokPerS, why, anew } = s.read;
     if (kept === 0) rows.push({ row: 'kept', value: { kind: 'nothing' } }); else add('kept', 'tokens', kept);
