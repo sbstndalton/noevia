@@ -387,8 +387,9 @@ mod tests {
                 return Err("not JSON".into());
             };
             let got: serde_json::Value = serde_json::from_str(&text)?;
-            let mut chats: Vec<&str> = got["chats"]
-                .as_array()
+            let mut chats: Vec<&str> = got
+                .get("chats")
+                .and_then(serde_json::Value::as_array)
                 .ok_or("no list")?
                 .iter()
                 .filter_map(serde_json::Value::as_str)

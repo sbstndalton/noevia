@@ -127,11 +127,17 @@ test('a clean chat is read once, and again after any change to its files', async
   assert.equal(await touched(), false);
   assert.equal(opened, 4);
   // Written over in place with the same length and its old date.
-  const was = fs.statSync(archive);
+  // (A date in whole seconds, which can be set back exactly: only the time of the change itself tells.)
+  const day = new Date('2026-01-02T03:04:05Z');
+  fs.utimesSync(archive, day, day);
+  await longAgo();
+  assert.equal(await touched(), false);
+  const was = fs.statSync(archive, { bigint: true });
   assert.equal('kiwix_search'.length, 'diary_search'.length);
   fs.writeFileSync(archive, word('diary_search') + word('tavily_search'));
-  fs.utimesSync(archive, was.atime, was.mtime);
-  assert.equal(fs.statSync(archive).size, was.size);
+  fs.utimesSync(archive, day, day);
+  const is = fs.statSync(archive, { bigint: true });
+  assert.deepEqual([is.ino, is.size, is.mtimeNs], [was.ino, was.size, was.mtimeNs]);
   assert.equal(await touched(), true, 'never the old answer');
   assert.equal(scope.diaryMarked(dir, 'c'), true);
 });

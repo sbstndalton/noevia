@@ -2575,15 +2575,16 @@ async fn a_refused_pick_does_not_use_up_a_message_of_the_allowance() {
             .to_string()
     };
     let unknown = ask("cli:claude-cli", "gpt-6-sol");
-    // This box's own model, in a project that cannot be told: it may be one that sends to the cloud.
-    let held = serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "projectId": 7,
+    // This box's own model, in a project nobody here can read: it may be one that sends to the cloud.
+    let deep = (0..110).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]));
+    let held = serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "projectId": deep,
         "source": "local", "model": "not-here.gguf"})
     .to_string();
     for body in [&unknown, &held] {
         for i in 0..4 {
             let r = call(on, "POST", "/api/chat", MEMBER, body).await;
             assert_ne!(r.status, 429, "refusal {i} used up the allowance: {body}");
-            assert!(matches!(r.status, 409 | 503), "{}: {}", r.status, r.body);
+            assert_eq!(r.status, 409, "{}", r.body);
         }
     }
     assert!(turns.lock().unwrap().is_empty(), "nothing was relayed");
