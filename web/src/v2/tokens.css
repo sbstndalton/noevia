@@ -2249,6 +2249,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* The theme's light behind the menus. A solid menu covers it. */
 .shell-row > .slim-menu ~ .second-menu, .phone-shell[data-menu-out], .shell-row { --light: radial-gradient(circle 24rem at 0 100%, var(--accent), transparent), radial-gradient(circle 18rem at 100% 0, color-mix(in oklab, var(--accent) 70%, transparent), transparent); }
 .phone-shell[data-menu-out] { background-image: var(--light); background-size: 18rem 100%; background-repeat: no-repeat; }
+/* With True black there is no light: black stays black where nothing is behind. What the page brings under a bar shows all the same. */
+:root[data-oled] .phone-shell[data-menu-out], :root[data-oled] .shell-row { --light: none; }
 .shell-row::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: calc(var(--slim-w) + var(--rail-w)); background-image: var(--light); }
 .shell-row:not([data-menu-open])::before { width: var(--slim-w); }
 .shell-row > main { position: relative; background: var(--bg); }
@@ -2267,6 +2269,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* The theme's light lies on the page under the bars, so there is something behind them on a short page too. Solid bars cover it, and it ends where they end. */
 .run::before { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none; background-repeat: no-repeat; background-position: 0 0, 0 100%; background-size: 100% var(--bar-top, 0px), 100% var(--bar-bottom, 0px);
   background-image: linear-gradient(90deg, var(--accent), transparent 80%), linear-gradient(270deg, var(--accent), transparent 80%); }
+:root[data-oled] .run::before { content: none; }
 .top + .run { --bar-top: var(--topbar-h); margin-top: calc(-1 * var(--bar-top)); }
 [data-shell="desktop"] .top + .run { --bar-top: calc(var(--topbar-h) + var(--sp-4)); }
 @media (max-height: 30rem) { [data-shell="desktop"] .top + .run { --bar-top: var(--topbar-h); } }
@@ -2282,7 +2285,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-everything-feed] > :first-child:not(.run-scroll), .nt { padding-top: var(--bar-top, 0px); }
 [data-everything-feed] > :first-child:not(.run-scroll) ~ .run-scroll, .nt > .run-scroll { --bar-top: 0px; }
 .nt:not(:has(> .run-foot)) { padding-bottom: var(--bar-bottom, 0px); }
-.run-stick { top: var(--bar-top, 0px); }
+.run-stick { top: 0; } /* what sticks in a scroller keeps clear of its padding by itself */
 .run-jump { bottom: calc(var(--bar-bottom, 0px) + var(--foot-h, 0px) + var(--sp-3)); }
 .run-foot { position: relative; z-index: var(--z-raise); flex: none; margin-block: calc(-1 * (var(--foot-h, 0px) + var(--bar-bottom, 0px))) var(--bar-bottom, 0px); }
 .run:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]), .run:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) [style*="--foot-h"] { --bar-top: 0px !important; --bar-bottom: 0px !important; --foot-h: 0px !important; }

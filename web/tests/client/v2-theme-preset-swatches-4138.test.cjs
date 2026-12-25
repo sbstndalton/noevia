@@ -32,7 +32,7 @@ function stubPresetStyles(d) {
     if (el && el.dataset && el.dataset.theme) {
       const mode = el.dataset.theme;
       const preset = el.dataset.preset || "burgundy";
-      const vars = rootVars({ mode, preset });
+      const vars = rootVars({ mode, preset, oled: el.dataset.black !== undefined });
       return {
         getPropertyValue: (prop) => vars[prop] || "",
         color: "rgb(200, 100, 50)",
@@ -229,7 +229,7 @@ test("AppearancePane populates all 4 Theme Studio swatches and hex inputs for ev
   });
 });
 
-test("editColor does not mutate appearance.trueBlack: reset/preset restores True Black and light-mode edits preserve it", async () => {
+test("an own background in dark switches True Black off where it can be seen; another theme keeps the switch as it is, and an edit in light never flips it", async () => {
   await withDom(server, { role: "admin", hash: "#/settings/appearance", handler: () => json({}, 404) }, async (d) => {
     const { SettingsPage } = await d.ssr("/src/v2/shell/SettingsPage.tsx");
     const { useTheme } = await d.ssr("/src/v2/shell/theme.ts");
@@ -248,7 +248,11 @@ test("editColor does not mutate appearance.trueBlack: reset/preset restores True
       const bgHex = () => d.w.document.querySelectorAll("input[aria-label$=\"hex value\"]")[0];
       await d.setValue(bgHex(), "#182030");
       await d.settle(40);
-      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "true", "editing bg must not flip appearance.trueBlack");
+      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "false", "the own background would not be seen under it");
+      assert.equal(d.w.document.documentElement.dataset.oled, undefined);
+      await d.click(trueBlackSwitch());
+      await d.settle(40);
+      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "true", "and it can be switched on again");
 
       // Pick another preset -> True Black stays on
       const presetBtns = [...d.w.document.querySelectorAll("button.swatch")];
@@ -263,7 +267,8 @@ test("editColor does not mutate appearance.trueBlack: reset/preset restores True
       assert.equal(d.w.document.documentElement.dataset.oled, undefined);
       await d.setValue(bgHex(), "#f2efe9");
       await d.settle(40);
-      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "true", "editing in light mode must never flip trueBlack");
+      assert.equal(trueBlackSwitch().getAttribute("aria-checked"), "false", "light has no True Black, and says so");
+      assert.equal(JSON.parse(d.w.localStorage.getItem("noevia.v2.appearance")).trueBlack, true, "editing in light mode must never flip trueBlack");
 
       // Switch back to Dark mode -> True Black is restored
       await d.click(d.q("[data-theme-choice=\"dark\"]"));

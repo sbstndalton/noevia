@@ -41,6 +41,10 @@ test('bars, menus, foot and message box: every word is AA over a white page (dar
   assert.ok(least < 5.5, `no more solid than it takes (${least.toFixed(2)})`);
 });
 
+test('with True black there is no light behind bars and menus: black stays black where nothing is', () => {
+  assert.match(css, /:root\[data-oled\] \.run::before \{ content: none; \}/); assert.match(css, /:root\[data-oled\] \.phone-shell\[data-menu-out\], :root\[data-oled\] \.shell-row \{ --light: none; \}/);
+});
+
 const lightness = (c) => { const l = c.rgb.map((v) => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return Math.cbrt(0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]); };
 test('True black: page and menus are #000 and cards keep the theme\'s tint; without it every theme has a dark of its own, well away from black', () => {
   for (const preset of PRESETS) {

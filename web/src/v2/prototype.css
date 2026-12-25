@@ -129,7 +129,7 @@
 [data-home-docked] .suggest button { scroll-margin-block-end: calc(var(--home-box-h, 8rem) + var(--sp-1)) }
 /* Last on screen and stuck to the bottom of the scroller, though it comes before the starters in the page: moving it with styles alone is what lets a turned
    phone keep the very same box. */
-[data-home-docked] .home-box { order: 1; position: sticky; bottom: var(--bar-bottom, 0px); margin-inline: calc(var(--gutter) * -1); padding: var(--sp-2) var(--gutter); background: var(--bg) }
+[data-home-docked] .home-box { order: 1; position: sticky; bottom: 0; margin-inline: calc(var(--gutter) * -1); padding: var(--sp-2) var(--gutter); background: var(--bg) }
 /* A long draft grows until the box fills the space there is (keyboard up, a short screen) and then scrolls inside, so Send never leaves the screen. Whatever
    else is in the box (attachments, "engine is down") is measured, not guessed (Chat.tsx, homeBoxHeight); --sp-4 is the padding above the greeting. */
 [data-home-docked] { container-type: size }

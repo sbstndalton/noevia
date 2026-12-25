@@ -80,6 +80,7 @@ export const EN_GB_SETTINGS = {
   "settings.words.motion": "animations moving",
   "settings.glass.own": "Off with your own colours",
   "settings.glass.ownNote": "With these colours words on glass would be hard to read, so it is solid.",
+  "settings.glass.blackNote": "With True black, bars and menus stay black. You see it where something is behind: the page under the bars as you scroll, and behind sheets.",
   "settings.preset.short.burgundy": "Burgundy",
   "settings.preset.short.cobalt": "Cobalt",
   "settings.preset.short.terracotta": "Terracotta",

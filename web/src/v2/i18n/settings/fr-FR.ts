@@ -81,6 +81,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.words.motion": "animation animations mouvement",
   "settings.glass.own": "Non avec vos propres couleurs",
   "settings.glass.ownNote": "Avec ces couleurs, on lirait mal sur le verre : il est opaque.",
+  "settings.glass.blackNote": "Avec le noir pur, les barres et les menus restent noirs. L’effet se voit là où il y a quelque chose derrière : la page sous les barres quand on défile, et derrière les fenêtres.",
   "settings.preset.short.burgundy": "Bordeaux",
   "settings.preset.short.cobalt": "Cobalt",
   "settings.preset.short.terracotta": "Terracotta",

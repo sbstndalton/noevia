@@ -16,7 +16,7 @@ test('#3565: the empty-state message box is docked under the scrolling greeting,
   const home = chat.slice(chat.indexOf('data-home-docked=""'), chat.indexOf("<h1 className=\"sr-only\">"));
   assert.equal(home.match(/<Composer /g).length, 1, 'one message box for every width: a turned phone keeps its focus, caret and open sheet');
   assert.doesNotMatch(home, /isMobile (?:&&|\?)[^\n]*<Composer|!isMobile/, 'and nothing builds it again for a phone');
-  assert.match(css, /\[data-home-docked\] \.home-box \{ order: 1; position: sticky; bottom: var\(--bar-bottom, 0px\);/, 'the styles dock it');
+  assert.match(css, /\[data-home-docked\] \.home-box \{ order: 1; position: sticky; bottom: 0;/, 'the styles dock it');
   assert.doesNotMatch(css + chat, /textarea:focus\)?\]?[^\n]*(display: none|hidden)/, 'no layout change hangs on the box having focus');
   assert.match(chat, /return <div className=\{className\} data-wake=/, 'Greet puts those classes on its own block');
 });

@@ -81,6 +81,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.words.motion": "Animation Animationen Bewegung bewegen",
   "settings.glass.own": "Aus bei deinen eigenen Farben",
   "settings.glass.ownNote": "Mit diesen Farben wären Wörter auf Glas schwer zu lesen, darum ist es deckend.",
+  "settings.glass.blackNote": "Mit echtem Schwarz bleiben Leisten und Menüs schwarz. Du siehst es, wo etwas dahinter liegt: die Seite unter den Leisten beim Scrollen und hinter Fenstern.",
   "settings.preset.short.burgundy": "Bordeaux",
   "settings.preset.short.cobalt": "Kobalt",
   "settings.preset.short.terracotta": "Terrakotta",

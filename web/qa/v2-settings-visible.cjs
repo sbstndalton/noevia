@@ -23,6 +23,8 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
     const px = async (s) => { const i = new Image(); i.src = `data:image/png;base64,${s}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); return g.getImageData(0, Math.floor(i.height * f), i.width, Math.max(1, Math.floor(i.height * (t - f)))).data; };
     const [p, q] = [await px(x), await px(y)]; if (p.length !== q.length) return 100; let n = 0; for (let k = 0; k < p.length; k += 4) if (Math.abs(p[k] - q[k]) + Math.abs(p[k + 1] - q[k + 1]) + Math.abs(p[k + 2] - q[k + 2]) > 9) n++; return Math.round(n / (p.length / 4) * 1000) / 10;
   }, [a.toString('base64'), b.toString('base64'), from, to]);
+  /** The share of pixels, in percent, that are pure black in a band. */
+  const share = (a, f, t) => ruler.evaluate(async ([x, y, z]) => { const i = new Image(); i.src = `data:image/png;base64,${x}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); const p = g.getImageData(0, Math.floor(i.height * y), i.width, Math.floor(i.height * (z - y))).data; let n = 0; for (let k = 0; k < p.length; k += 4) if (p[k] + p[k + 1] + p[k + 2] <= 3) n++; return Math.round(n / (p.length / 4) * 1000) / 10; }, [a.toString('base64'), f, t]);
   const context = async (browser, phone, mode, store = {}) => {
     const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, colorScheme: mode, reducedMotion: 'reduce', ...(phone ? { ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: true }), hasTouch: true } : {}) });
     await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
@@ -49,23 +51,26 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
       const browser = engine === 'chromium' ? chromium : await require(process.env.QA_OTHER_MODULE || process.env.PLAYWRIGHT_MODULE || 'playwright')[engine].launch(process.env.QA_OTHER_LIBS ? { env: { ...process.env, LD_LIBRARY_PATH: process.env.QA_OTHER_LIBS } } : {});
       if (PARTS.includes('measure')) for (const mode of (process.env.QA_MODES || 'dark light').split(' ')) for (const theme of THEMES) {
         const got = {}; const pic = {};
-        for (const [name, look1] of [...(mode === 'dark' ? [['black', { trueBlack: true, glass: 'off' }]] : []), ['off', { trueBlack: false, glass: 'off' }], ['little', { trueBlack: false, glass: 'little' }], ['more', { trueBlack: false, glass: 'more' }]]) {
+        for (const [name, look1] of [...(mode === 'dark' ? [['black', { trueBlack: true, glass: 'off' }], ['black-little', { trueBlack: true, glass: 'little' }], ['black-more', { trueBlack: true, glass: 'more' }]] : []), ['off', { trueBlack: false, glass: 'off' }], ['little', { trueBlack: false, glass: 'little' }], ['more', { trueBlack: false, glass: 'more' }]]) {
           const ctx = await context(browser, true, mode, { appearance: { preset: theme, ...look1 } }); const p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${engine} ${theme}: page error ${e.message}`));
           for (const [page, hash] of PAGES) { await stand(p, hash); got[`${name} ${page}`] = await look(p); pic[`${name} ${page}`] = await p.screenshot(); }
+          await stand(p, '#/settings/appearance', false); pic[`${name} rest`] = await p.screenshot(); // a page that has nothing under the bottom bar
           await p.goto(`${BASE}/ui-v2.html#/chat/qa-c1`); await p.locator('main [data-menu-button]').first().tap(); await p.waitForTimeout(500);
           got[`${name} menu`] = await p.evaluate(() => getComputedStyle(document.querySelector('.phone-menu')).backgroundColor); pic[`${name} menu`] = await p.screenshot(); await ctx.close();
         }
         const at = `${engine} ${mode} ${theme}`;
-        for (const [page] of PAGES) {
-          const [o, l, m] = ['off', 'little', 'more'].map((n) => got[`${n} ${page}`]); const parts = ['top', 'bar', ...(page === 'chat' ? ['foot', 'box'] : [])];
+        for (const [page] of PAGES) for (const set of mode === 'dark' ? ['', 'black'] : ['']) {
+          const names = set ? ['black', 'black-little', 'black-more'] : ['off', 'little', 'more']; const at = `${engine} ${mode} ${theme}${set ? ' on True black' : ''}`;
+          const [o, l, m] = names.map((n) => got[`${n} ${page}`]); const parts = ['top', 'bar', ...(page === 'chat' ? ['foot', 'box'] : [])];
           for (const w of parts) check(o[w] && !clear(o[w].bg) && o[w].blur === 'none' && clear(l[w]?.bg) && clear(m[w]?.bg) && l[w].bg !== m[w].bg, `${at} ${page}: ${w} is solid, a little and more see-through (${o[w]?.bg}, ${l[w]?.bg}, ${m[w]?.bg})`);
           check(['top', 'bar', 'foot', 'box'].every((w) => o[w]?.at === l[w]?.at && o[w]?.at === m[w]?.at), `${at} ${page}: nothing moves`);
           // The top bar and the bottom bar are the bands of the picture the choice is about.
-          const bands = [[0, 0.055], [0.935, 1]]; const [ol, om, lm] = [['off', 'little'], ['off', 'more'], ['little', 'more']].map(([a, b]) => Promise.all(bands.map(([f, t]) => differs(pic[`${a} ${page}`], pic[`${b} ${page}`], f, t))));
+          const bands = [[0, 0.055], [0.935, 1]]; const [ol, om, lm] = [[0, 1], [0, 2], [1, 2]].map(([a, b]) => [names[a], names[b]]).map(([a, b]) => Promise.all(bands.map(([f, t]) => differs(pic[`${a} ${page}`], pic[`${b} ${page}`], f, t))));
           const [d1, d2, d3] = [await ol, await om, await lm]; check([d1, d2, d3].every((d) => Math.max(...d) >= 2), `${at} ${page}: the choices differ on the bars (off/little ${d1}%, off/more ${d2}%, little/more ${d3}%)`);
-          if (mode === 'dark') { const b = got[`black ${page}`]; check(black(b.page) && black(b.top.bg) && black(b.bar.bg), `${at} ${page}: True black, page and bars (${b.page}, ${b.top.bg}, ${b.bar.bg})`); const d = await differs(pic[`black ${page}`], pic[`off ${page}`]); check(d > 50, `${at} ${page}: True black off is another picture (${d}%)`); }
+          if (mode === 'dark' && !set) { const b = got[`black ${page}`]; check(black(b.page) && black(b.top.bg) && black(b.bar.bg), `${at} ${page}: True black, page and bars (${b.page}, ${b.top.bg}, ${b.bar.bg})`); const d = await differs(pic[`black ${page}`], pic[`off ${page}`]); check(d > 50, `${at} ${page}: True black off is another picture (${d}%)`); }
         }
         if (mode === 'dark') check(black(got['black menu']) && !black(got['off menu']), `${at}: the menu is black, and the theme's own without (${got['black menu']}, ${got['off menu']})`);
+        if (mode === 'dark') for (const k of ['black-little', 'black-more']) check((await share(pic[`${k} menu`], 0.86, 1)) > 60 && (await share(pic[`${k} rest`], 0.935, 1)) > 80, `${at}: ${k}, black stays black where nothing is behind`);
         const [a, b] = [await differs(pic['off menu'], pic['little menu']), await differs(pic['off menu'], pic['more menu'])]; check(a >= 2 && b >= a, `${at}: the menu shows the choice (${a}%, ${b}%)`);
         if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
       }

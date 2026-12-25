@@ -210,6 +210,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
     ),
     transparency: (
       <>
+        {glass !== 'off' && !(lessGlass || tooSlow || ownSolid) && appearance.trueBlack && noBlack === null && <p role="status" data-glass-black="" className="text-sm text-fg-muted">{t('settings.glass.blackNote')}</p>}
         {(lessGlass || tooSlow || ownSolid) && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(lessGlass ? 'settings.glass.deviceNote' : tooSlow ? 'settings.glass.slowNote' : 'settings.glass.ownNote')}</p>}
         <div role="radiogroup" aria-label={TITLE.transparency} className="ap-three">
           {TRANSPARENCIES.map((k) => (
