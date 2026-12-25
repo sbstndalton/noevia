@@ -304,6 +304,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "specialistRuns",
                 r,
             );
+            let r = crate::chat_model::with_flag_named(
+                app.config.cli_sign_in && app.config.cli_turns && app.config.sign_in_history,
+                &request.method,
+                &request.path,
+                "signInHistory",
+                r,
+            );
             let r = crate::chat_model::set_flag(
                 &request.method,
                 &request.path,
