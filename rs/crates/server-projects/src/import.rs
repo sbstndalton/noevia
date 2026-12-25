@@ -15,7 +15,7 @@
 //! (matched by name, case-insensitively, or created through [`crate::lifecycle::create`]);
 //! transcripts are published only where none is ([`crate::transcript::Base::Absent`], origin
 //! `import`), a taken id gets a new one; lists are merged as `mergeChats` merges them; a chat the
-//! list cap dropped is `capped` and its transcript taken back (origin `remove`) only while it is
+//! list cap (gone since noevia#4710) dropped is `capped` and its transcript taken back (origin `remove`) only while it is
 //! still what this import published. Imports of one account run one at a time.
 //!
 //! sbstndalton/noevia#2196: `imported-chats.json` in the user's directory (`{version, chats}`, written
@@ -1224,6 +1224,71 @@ mod tests {
         let stored = std::fs::read_to_string(user_dir(full.path()).join(FREE_CHATS_FILE)).unwrap();
         let stored = wtf16::parse(&stored).unwrap();
         assert_eq!(items(&stored).len(), 1001);
+    }
+
+    /// An import cut short before noevia#4710 can still hold chats that the full list had no place for (`capped` in its
+    /// journal). Finishing it says so and takes back exactly their files, the archive too. No list drops a chat now, so
+    /// this journal is the only way there.
+    #[test]
+    fn an_interrupted_import_whose_list_was_full_is_taken_back_whole() {
+        let root = workspace();
+        let dir = user_dir(root.path());
+        let messages: Vec<String> = (0..5002)
+            .map(|i| format!(r#"{{"role":"user","content":"m{i}"}}"#))
+            .collect();
+        let body = export(&format!(
+            r#"{{"id":"c-full","title":"No place","updatedAt":1,"history":[{}]}},{{"id":"c-in","title":"In","updatedAt":2,"history":[{{"role":"user","content":"hi"}}]}}"#,
+            messages.join(",")
+        ));
+        std::fs::create_dir(dir.join(format!("{LEDGER}.tmp"))).unwrap();
+        assert_eq!(run(root.path(), &body).0, 503);
+        std::fs::remove_dir(dir.join(format!("{LEDGER}.tmp"))).unwrap();
+        // As the older version left it: the chat not in the list, and named in the journal.
+        std::fs::write(
+            dir.join(FREE_CHATS_FILE),
+            r#"[{"id":"c-in","title":"In","updatedAt":2}]"#,
+        )
+        .unwrap();
+        let journal = std::fs::read_dir(dir.join(ROOT))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("manifest.json");
+        let mut record = read_json(&journal).unwrap().unwrap();
+        let full = JValue::obj([
+            ("id", JValue::from("c-full")),
+            ("title", JValue::from("No place")),
+        ]);
+        set_key(&mut record, "capped", JValue::Arr(vec![full]));
+        atomic_json(&journal, &record).unwrap();
+        let files = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| n.starts_with("history-"))
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            files(),
+            [
+                "history-c-full.archive.jsonl",
+                "history-c-full.json",
+                "history-c-in.json"
+            ]
+        );
+        let (status, text) = run(root.path(), &body);
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains(r#""imported":1"#), "{text}");
+        assert!(
+            text.contains(r#"{"title":"No place","reason":"conversation list is full"}"#),
+            "{text}"
+        );
+        assert_eq!(files(), ["history-c-in.json"]);
+        assert_eq!(std::fs::read_dir(dir.join(ROOT)).unwrap().count(), 0);
     }
 
     #[test]
