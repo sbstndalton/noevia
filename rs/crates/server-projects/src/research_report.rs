@@ -75,7 +75,7 @@ pub fn storage_account(
     ])
 }
 
-fn target_key(
+pub(crate) fn target_key(
     user: &str,
     project: &str,
     name: &str,
