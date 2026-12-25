@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ElementType, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ElementType, type ReactNode, type RefObject } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -6,7 +6,7 @@ import '../i18n/common';
 import { useT } from '../i18n';
 import { Button } from './ui/button';
 import { useArmed } from './use-armed';
-import { showEnd, useSeen } from './use-seen';
+import { showEnd, showStart, useSeen } from './use-seen';
 
 // The one look for "the app is asking you before it acts": amber edge, amber shield, the full action, then Approve and Deny. Only the app draws
 // it. A card written by the model (src/v2/genui) must never import this file or use `nv-approval`, and the colours are fixed in tokens.css so a
@@ -30,6 +30,8 @@ type CardProps = {
   asks?: string;
   /** The id of the question for a card with a rule of its own, so that the next question's buttons are new ones (use-armed.ts). */
   which?: string;
+  /** The same card's own mark of where the question begins, for its own useSeen. */
+  start?: RefObject<HTMLSpanElement | null>;
   /** Who asks, why, what it touches. */
   children?: ReactNode;
   /** The buttons, in one order everywhere: Approve, Deny, then the wider permission. */
@@ -41,7 +43,7 @@ type CardProps = {
   className?: string;
 } & Omit<ComponentProps<'div'>, 'title' | 'children'>;
 
-export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', which = asks, children, actions, onOpened, note, className, ...rest }: CardProps) {
+export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', which = asks, start, children, actions, onOpened, note, className, ...rest }: CardProps) {
   const t = useT();
   const [folded, setFolded] = useState(0);
   /** How many folded parts he opened: each makes the card longer, and its end another one. */
@@ -50,13 +52,15 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
   opened.current = onOpened;
   const count = useCallback((by: 1 | -1) => { setFolded((n) => n + by); if (by < 0) { setTimes((n) => n + 1); opened.current?.(); } }, []);
   const end = useRef<HTMLSpanElement>(null);
+  const own = useRef<HTMLSpanElement>(null);
   const way = useId();
   const reads = !!asks && open && !!actions;
-  const seen = useSeen(reads && folded === 0 ? `${asks} ${times}` : '', end);
-  const goesOn = reads && folded === 0 && seen === 'below';
+  const seen = useSeen(reads && folded === 0 ? `${asks} ${times}` : '', end, false, own);
+  const goesOn = reads && folded === 0 && (seen === 'below' || seen === 'above');
   return (
     <Asked.Provider value={which}><Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>
-    <Tag {...rest} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)}>
+    <Tag {...rest} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)} data-asks={open && which ? which : undefined}>
+      {(reads || start) && <span ref={start ?? own} data-request-start="" aria-hidden="true" className="-mb-3 block h-px" />}
       <div className="flex min-w-0 flex-col gap-2">
         {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
         <div className="min-w-0 break-words text-base leading-snug text-fg">{title}</div>
@@ -64,7 +68,7 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
       {children}
       {reads && <span ref={end} data-request-end="" aria-hidden="true" className="-mt-3 block h-px" />}
       {/* The way there goes away once the end was seen: the focus stays with the card, not nowhere. */}
-      {goesOn && <Button type="button" size="sm" variant="ghost" id={way} data-question-more="" className={cn(TOUCH, 'self-start')} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[data-approval]')?.focus({ preventScroll: true }); showEnd(end.current); }}>{t('common.goesOnBelow')}</Button>}
+      {goesOn && <Button type="button" size="sm" variant="ghost" id={way} data-question-more="" className={cn(TOUCH, 'self-start')} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[data-approval]')?.focus({ preventScroll: true }); if (seen === 'above') showStart(own.current, end.current); else showEnd(end.current, own.current); }}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</Button>}
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       {open && folded > 0 && <p data-approval-folded="" className="text-xs text-fg-muted">{t('common.foldedFirst')}</p>}
       {note && <p className="text-xs text-fg-muted">{note}</p>}

@@ -32,12 +32,12 @@ async function openProject(server, { role = 'admin', flags = {}, tab = '', proje
     return fn({ ...d, world, press, tabs, openTab, button, dialogButton });
   });
 }
-/** jsdom has no layout: everything observed is in view at once, unless the test holds it back (`inView` false, then `reveal()`).
+/** jsdom has no layout: everything observed is in view at once, unless the test holds its end back (`inView` false, then `reveal()`).
  *  No act() of its own in the timer: one that nobody awaits overlaps the test's, and from then on React draws nothing. */
 function standInView(d, inView = true) {
   const watching = new Set();
   const before = globalThis.IntersectionObserver;
-  globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); setTimeout(() => { if (watching.has(this)) this.cb([{ isIntersecting: inView, target: el }]); }, 0); } unobserve() {} disconnect() { watching.delete(this); } };
+  globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); setTimeout(() => { if (watching.has(this)) this.cb([{ isIntersecting: inView || el.hasAttribute('data-request-start'), target: el }]); }, 0); } unobserve() {} disconnect() { watching.delete(this); } };
   const reveal = () => d.act(async () => { for (const o of [...watching]) if (o.el.hasAttribute('data-action-end')) o.cb([{ isIntersecting: true, target: o.el }]); });
   return { reveal, restore: () => { globalThis.IntersectionObserver = before; } };
 }

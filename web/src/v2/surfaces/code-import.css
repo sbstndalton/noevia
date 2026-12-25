@@ -53,6 +53,7 @@
 .ci-scroll { display: flex; flex: 0 1 auto; flex-direction: column; gap: var(--sp-3); min-height: 96px; overflow: hidden auto; overscroll-behavior: contain; outline: 0 }
 .ci-scroll > * { flex: none }
 .ci-scroll > .ci-big { font-size: 17px; font-weight: 500 }
+.ci-start { display: block; height: 1px; margin-bottom: calc(-1 * var(--sp-3)) }
 .ci-end { display: block; height: 1px; margin-top: calc(-1 * var(--sp-3)) }
 .ci-foot { flex: none }
 .ci-foot > .nv-question { margin-inline: calc(-1 * var(--sp-2)) }

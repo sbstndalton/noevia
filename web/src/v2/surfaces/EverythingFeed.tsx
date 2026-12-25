@@ -41,6 +41,7 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
+import { askAtStart } from '../lib/ask-at-start';
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { useAgentStop } from '../shell/AgentStop';
@@ -478,6 +479,8 @@ export function EverythingFeed({
   const liveCode = useActiveTasks();
   const fileInput = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const heightRef = useRef(0);
+  const metRef = useRef(new Set<string>());
   const prevLenRef = useRef(0);
   const effortName = useId();
   const scopeKey = activeChannel ? `channel:${activeChannel.id}` : '__everything__';
@@ -626,8 +629,11 @@ export function EverythingFeed({
   useEffect(() => {
     const el = scrollRef.current;
     if (el && timeline.length > prevLenRef.current) {
-      el.scrollTop = el.scrollHeight;
+      // While a question waits, something new doesn't take him away from where he reads; what he sent himself does.
+      const reads = prevLenRef.current > 0 && timeline[timeline.length - 1]?.kind !== 'user' && !!el.querySelector('[data-asks]') && heightRef.current - el.scrollTop - el.clientHeight > 80;
+      if (!reads && !askAtStart(el, metRef.current)) el.scrollTop = el.scrollHeight;
     }
+    heightRef.current = el?.scrollHeight ?? 0;
     prevLenRef.current = timeline.length;
   }, [timeline.length, scopeKey]);
   const tasksSummary = useMemo(

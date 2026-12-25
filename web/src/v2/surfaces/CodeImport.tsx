@@ -3,7 +3,7 @@ import { Check, ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { Question } from '../components/Question';
 import { StaysHome } from '../components/StaysHome';
-import { showEnd, useSeen } from '../components/use-seen';
+import { showEnd, showStart, useSeen } from '../components/use-seen';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -79,19 +79,20 @@ function Goes({ goes }: { goes: GoesTo }) {
   );
 }
 /** What fills the sheet, and what he does with it. The words scroll; the button stands under them, always in view. With an assistant outside it is a permission like any
- *  other (Question.tsx): amber, Decline on the left, and no Allow until the end of the words was before him. `question` names exactly what is shown. */
+ *  other (Question.tsx): amber, Decline on the left, and no Allow until the words were before him, their beginning and their end. `question` names exactly what is shown. */
 function Decide({ goes, question, label, busy, onYes, onNo, children }: { goes: GoesTo | null; question: string; label: string; busy: boolean; onYes: () => void; onNo: () => void; children: ReactNode }) {
   const t = useT();
+  const start = useRef<HTMLSpanElement>(null);
   const end = useRef<HTMLSpanElement>(null);
   const out = goes?.kind === 'cloud';
-  const seen = useSeen(out ? question : '', end);
+  const seen = useSeen(out ? question : '', end, false, start);
   const named = goes && service(goes) ? showDirectionControls(service(goes)) : '';
   return (
     <div className="ci-text">
-      <div className="ci-scroll" tabIndex={-1}>{children}<span ref={end} data-request-end="" aria-hidden="true" className="ci-end" /></div>
+      <div className="ci-scroll" tabIndex={-1}><span ref={start} data-request-start="" aria-hidden="true" className="ci-start" />{children}<span ref={end} data-request-end="" aria-hidden="true" className="ci-end" /></div>
       {goes && <div data-foot="" className="ci-foot">
         {out
-          ? <Question id={question} title={named ? t('folders.mayRead', { service: named }) : t('folders.mayReadUnnamed')} busy={busy} unread={seen === 'seen' ? undefined : { label: seen === 'below' ? t('common.goesOnBelow') : '', onRead: () => showEnd(end.current) }}
+          ? <Question id={question} title={named ? t('folders.mayRead', { service: named }) : t('folders.mayReadUnnamed')} busy={busy} unread={seen === 'seen' ? undefined : { label: seen === 'below' ? t('common.goesOnBelow') : seen === 'above' ? t('common.beginsAbove') : '', onRead: () => (seen === 'above' ? showStart(start.current, end.current) : showEnd(end.current, start.current)) }}
               decline={{ label: t('projects.approval.decline'), onAnswer: onNo }} approve={{ label: t('folders.allow'), onAnswer: onYes }} />
           : <Button data-bring-in="" className="ci-yes" disabled={busy} onClick={onYes}>{busy ? t('folders.bringing') : label}</Button>}
       </div>}

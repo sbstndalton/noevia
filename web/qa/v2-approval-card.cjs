@@ -85,7 +85,7 @@ const ONCE = [
         // All of it is open now and its end is far below: nothing allows until that was in view, and then not for a press that came too early.
         const allow = p.locator('[data-approval="open"] button', { hasText: /^(Approve|Allow once)$/ }).first(), way = p.locator('[data-approval="open"] [data-question-more]');
         const endThere = () => p.evaluate(() => { const e = document.querySelector('[data-request-end]').getBoundingClientRect(); const hit = document.elementFromPoint(e.left + e.width / 2, e.top - 4); return e.bottom <= innerHeight + 1 && !!hit && !hit.closest('.dock, .composer'); });
-        await p.locator('[data-approval-call]').evaluate((el) => el.scrollIntoView({ block: 'start' })); await p.waitForTimeout(400);
+        await p.locator('[data-request-start]').evaluate((el) => el.scrollIntoView({ block: 'center' })); await p.waitForTimeout(500);
         check(await allow.isDisabled() && await way.count() === 1, `${at} chat, long: opened, and its end is below: nothing allows, and a line says so`);
         await shot(p, `chat-goes-on-${at}`);
         await way.focus(); await p.keyboard.press('Enter');
@@ -97,9 +97,9 @@ const ONCE = [
         await p.locator('[data-approval-call]').evaluate((el) => el.scrollIntoView({ block: 'start' })); await p.waitForTimeout(400);
         check(await allow.isEnabled(), `${at} chat, long: scrolling up again takes nothing back`);
         await p.setViewportSize({ width: h, height: w }); await p.waitForTimeout(500);
-        check(await allow.isDisabled(), `${at} chat, long: turned, the end is asked for anew`);
+        check(await allow.isDisabled(), `${at} chat, long: turned, both are asked for anew`);
         await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(500);
-        await way.focus(); await p.keyboard.press('Enter'); await p.waitForTimeout(500);
+        for (let i = 0; i < 4 && await way.count(); i += 1) { await way.focus(); await p.keyboard.press('Enter'); await p.waitForTimeout(500); } // to its end, and to its beginning
         await steady(allow); await (phone ? allow.tap() : allow.click()); await p.waitForTimeout(200);
         check(answers.length === sent + 1 && answers[sent].decision === 'approve', `${at} chat, long: after it stood still one press is one answer`);
         await p.goto(`${BASE}/ui-v2.html#/agents`);
