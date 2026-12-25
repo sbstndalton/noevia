@@ -99,7 +99,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
       {noChange && <p className="text-fg-muted">{t(empty ? 'projects.code.neverBegan' : 'projects.approval.noChange')}</p>}
       {!noChange && <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />}
       {onDecide && permission && allow && <AnswerScope standing={standing} />}
-      {onDecide && allow && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="h-auto min-h-8 phone:min-h-touch max-w-full shrink self-start whitespace-normal py-1.5 text-start pointer-coarse:min-h-touch" id={goesOn} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[data-approval]')?.focus({ preventScroll: true }); showEnd(end.current); }}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}
+      {onDecide && allow && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="h-auto min-h-8 phone:min-h-touch max-w-full shrink self-start whitespace-normal py-1.5 text-start pointer-coarse:min-h-touch" id={goesOn} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[role="group"]')?.focus({ preventScroll: true }); showEnd(end.current); }}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}
     </ApprovalCard>
   );
 }
