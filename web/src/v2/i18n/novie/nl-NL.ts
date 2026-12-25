@@ -119,6 +119,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.waits.long": "Dit lange bericht wacht nog. Novie leest het hierna.",
   "novie.waits.stopAnyway": "Toch stoppen, de rest van de tekst is dan weg",
   "novie.send.now": "Nu tegen Novie zeggen",
+  "novie.send.nowShort": "Nu zeggen",
+  "novie.send.laterShort": "Daarna sturen",
   "novie.send.long": "Dit is te lang om nu aan Novie te vertellen. Ze kan het lezen als ze klaar is.",
   "novie.told.step": "Novie leest dit bij de volgende stap.",
   "novie.told.thought": "Novie zit midden in één lange gedachte. Dit wacht tot de volgende stap of het einde.",
