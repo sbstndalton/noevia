@@ -124,6 +124,7 @@ pub mod store;
 pub mod store_api;
 pub mod sync;
 mod task_authority;
+pub mod task_failure;
 pub mod task_journals;
 pub mod task_store;
 pub mod text_write;
