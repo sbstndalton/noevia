@@ -487,7 +487,7 @@ function VirtualChatRows({
 }
 
 function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: boolean }) {
-  const { chats: rows, projects, loaded, error, unread, refresh, patchChat, deleteChat, moveChat } = useWorkspace();
+  const { chats: rows, projects, loaded, error, again, patchChat, deleteChat, moveChat } = useWorkspace();
   const t = useT();
   const surface = useSurface();
   const openId = useSubroute();
@@ -749,7 +749,7 @@ function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: 
       ) : rest.map(row)}
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
-      {error && unread && <Button size="sm" variant="ghost" data-chats-again="" className="self-start" onClick={() => void refresh()}>{t('common.tryAgain')}</Button>}
+      {error && again && <Button size="sm" variant="ghost" data-chats-again="" className="self-start" onClick={again}>{t('common.tryAgain')}</Button>}
       {visible.length === 0 && !error && (
         <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t('rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}

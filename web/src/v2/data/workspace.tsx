@@ -22,8 +22,8 @@ export type ChatRow = ChatMeta & { projectId: string | null };
 interface WorkspaceState {
   loaded: boolean;
   error: string | null;
-  /** The lists could not be read the last time: `error` says so, and asking again (`refresh`) may help. */
-  unread: boolean;
+  /** What Try again beside `error` does: reads the lists that could not be read, or saves the change that did not save. Null when trying again is no help. */
+  again: (() => void) | null;
   projects: Project[];
   /** Every chat the person can open: free chats and each project's chats, newest first. */
   chats: ChatRow[];
@@ -51,19 +51,25 @@ export function useWorkspace(): WorkspaceState {
   return ctx;
 }
 
+/** One change to one chat: which fields, and how to save it again. */
+interface Change { id: string; fields: string[]; save: () => Promise<void> }
+
 const listKey = (projectId: string | null) => (projectId === null ? 'free' : `project:${projectId}`);
 
 /** Only a sentence written for a person goes on the screen, never the request that failed. */
 const changeFailed = (e: unknown) => [t('shell.workspace.changeFailed'), plainError(e, '')].filter(Boolean).join(' ');
 /** 413 (noevia-rs#941): the chat's transcript is over the size cap, so the server will not move it. Trying again will not help. */
-const moveFailed = (e: unknown) => ((e as { status?: unknown } | null)?.status === 413 ? t('shell.workspace.moveTooLong') : changeFailed(e));
+const tooLong = (e: unknown) => (e as { status?: unknown } | null)?.status === 413;
+const moveFailed = (e: unknown) => (tooLong(e) ? t('shell.workspace.moveTooLong') : changeFailed(e));
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [freeChats, setFreeChats] = useState<ChatMeta[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [unread, setUnread] = useState(false);
+  const [again, setAgain] = useState<(() => void) | null>(null);
+  /** The change `again` would save. */
+  const unsaved = useRef<Change | null>(null);
   const projectsRef = useRef(projects);
   const freeRef = useRef(freeChats);
   projectsRef.current = projects;
@@ -91,12 +97,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       freeRef.current = ws.freeChats ?? [];
       setProjects(projectsRef.current);
       setFreeChats(freeRef.current);
-      setUnread(false);
+      unsaved.current = null;
+      setAgain(null);
       setError(null);
       listsReady.current = true;
       settleReady(true);
     } catch (e) {
-      if (mine === request.current) { setError(plainError(e, t('shell.workspace.loadFailed'))); setUnread(true); settleReady(false); }
+      if (mine === request.current) { setError(plainError(e, t('shell.workspace.loadFailed'))); unsaved.current = null; setAgain(() => () => void refresh()); settleReady(false); }
     } finally {
       if (mine === request.current) setLoaded(true);
     }
@@ -126,10 +133,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (saved.length !== next.length) await refresh();
   };
 
-  const run = (projectId: string | null, task: () => Promise<void>, describe: (e: unknown) => string = changeFailed) =>
-    enqueueKeyed(queue.current, listKey(projectId), async () => {
-      try { await task(); } catch (e) { setError(describe(e)); throw e; }
+  /** The same thing was changed anew: the earlier change must not come back by Try again. */
+  const outdate = (change?: Change) => {
+    const old = unsaved.current;
+    if (!change || old?.id !== change.id || !old.fields.some((f) => change.fields.includes(f))) return;
+    unsaved.current = null; setAgain(null); setError(null);
+  };
+
+  const run = (projectId: string | null, task: () => Promise<void>, describe: (e: unknown) => string = changeFailed, change?: Change) => {
+    outdate(change);
+    return enqueueKeyed(queue.current, listKey(projectId), async () => {
+      try { await task(); } catch (e) {
+        const retry = change && !tooLong(e) ? change : null;
+        unsaved.current = retry;
+        setError(describe(e));
+        setAgain(retry ? () => () => void retry.save().catch(() => undefined) : listsReady.current ? null : () => () => void refresh());
+        throw e;
+      }
+      outdate(change);
     });
+  };
 
   // Waits for the first read that succeeds (ours or a newer one that supersedes it); a failed read refuses the write.
   const readyLists = async () => {
@@ -140,13 +163,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!listsReady.current) throw new Error(t('shell.workspace.listsNotLoaded'));
   };
 
-  const patchChat = useCallback((chat: ChatRow, patch: Partial<ChatMeta>) => run(chat.projectId, async () => {
+  const patchChat = useCallback((chat: ChatRow, patch: Partial<ChatMeta>): Promise<void> => run(chat.projectId, async () => {
     await readyLists();
     const list = listOf(chat.projectId);
     if (!list?.some((c) => c.id === chat.id)) return;
     const saved = typeof patch.title === 'string' ? { ...patch, title: patch.title.slice(0, 120) } : patch;
     await writeList(chat.projectId, list.map((c) => (c.id === chat.id ? { ...c, ...saved } : c)), chat.id);
-  }), []);
+  }, changeFailed, { id: chat.id, fields: Object.keys(patch), save: () => patchChat(findChat(chat.id) ?? chat, patch) }), []);
 
   const upsertChat = useCallback((projectId: string | null, chatId: string, make: (existing: ChatMeta | undefined) => ChatMeta) => run(projectId, async () => {
     await readyLists();
@@ -166,14 +189,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         projectsRef.current = projectsRef.current.map((p) => (p.id === chat.projectId ? { ...p, chats: (p.chats || []).filter((c) => c.id !== chat.id) } : p));
         setProjects(projectsRef.current);
       }
+      if (unsaved.current) outdate({ ...unsaved.current, id: chat.id }); // nothing left to save
     });
   }, []);
 
   // Nothing moves on screen until the server agrees, so a refused move leaves the chat where it was.
-  const moveChat = useCallback((chat: ChatRow, projectId: string | null) => run(chat.projectId, async () => {
+  const moveChat = useCallback((chat: ChatRow, projectId: string | null): Promise<void> => run(chat.projectId, async () => {
     await moveChatToProject(chat.id, projectId);
     await refresh();
-  }, moveFailed), [refresh]);
+  }, moveFailed, { id: chat.id, fields: ['projectId'], save: () => moveChat(findChat(chat.id) ?? chat, projectId) }), [refresh]);
 
   const acceptFrame = useCallback((chat: { id: string; projectId: string | null }, frame: ChatFrame, targetProjectId: string | null) => enqueueKeyed(queue.current, listKey(chat.projectId), async () => {
     await moveChatToProject(chat.id, targetProjectId, frame);
@@ -198,8 +222,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return null;
   }, []);
 
-  const value = useMemo(() => ({ loaded, error, unread, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame }),
-    [loaded, error, unread, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame]);
+  const value = useMemo(() => ({ loaded, error, again, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame }),
+    [loaded, error, again, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame]);
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }
 

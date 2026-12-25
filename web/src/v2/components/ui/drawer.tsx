@@ -28,16 +28,9 @@ function takeFocus(e: Event, own?: (e: Event) => void) {
   (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
 }
 
-/** Closed, the sheet gives the focus back to what opened it, unless he has gone on to something else by then. */
-function movedOn(e: Event, own?: (e: Event) => void) {
-  own?.(e);
-  const at = document.activeElement;
-  if (at && at !== document.body && !(e.target instanceof Node && e.target.contains(at))) e.preventDefault();
-}
-
 function DrawerContent({ className, children, onOpenAutoFocus, onCloseAutoFocus, ...props }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
   // Some sheets are opened by code, without a trigger the focus could go back to by itself.
-  const focus = useFocusReturn((e) => takeFocus(e, onOpenAutoFocus), (e) => movedOn(e, onCloseAutoFocus));
+  const focus = useFocusReturn((e) => takeFocus(e, onOpenAutoFocus), onCloseAutoFocus);
   return (
     <DrawerPrimitive.Portal>
       <DrawerPrimitive.Overlay data-slot="drawer-overlay" className="nv-overlay nv-glass-scrim fixed inset-0 z-overlay" />

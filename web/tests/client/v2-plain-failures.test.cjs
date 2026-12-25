@@ -35,14 +35,33 @@ test('the chats could not be read: a sentence with Try again, which reads them',
     await d.click(d.q('[data-chats-again]'));
     await d.waitFor(() => d.q('[data-chat-row="c1"]'), { what: 'the chats' });
     assert.equal(list().querySelector('[role="alert"]'), null);
-    // A change that does not save says so, again without the request, and offers no reading again: that would not save it.
-    const write = global.fetch;
-    global.fetch = async (input, init = {}) => ((init.method || 'GET') === 'POST' ? json({}, 502) : write(input, init));
-    await d.act(async () => { await ws.patchChat(ws.chats[0], { title: 'Other' }).catch(() => undefined); });
+    // A change that does not save says so, again without the request; its Try again saves that change, it does not read the list.
+    const server502 = global.fetch;
+    const asked = [];
+    let refuse = true;
+    global.fetch = async (input, init = {}) => {
+      const method = init.method || 'GET';
+      asked.push(`${method} ${String(input).replace(/^https?:\/\/[^/]+/, '')}`);
+      return method === 'GET' ? server502(input, init) : refuse ? json({}, 502) : json({ ok: true });
+    };
+    const rename = (title) => d.act(async () => { await ws.patchChat(ws.chats[0], { title }).catch(() => undefined); });
+    await rename('Other');
     await d.waitFor(() => list().querySelector('[role="alert"]'), { what: 'the second sentence' });
     assert.match(list().textContent, /Change did not save\./);
     assert.doesNotMatch(list().textContent, RAW);
+    refuse = false;
+    asked.length = 0;
+    await d.click(d.q('[data-chats-again]'));
+    await d.waitFor(() => ws.chats[0].title === 'Other' && !list().querySelector('[role="alert"]'), { timeout: 4000, what: 'the change saved' });
+    assert.ok(asked.length > 0 && asked.every((r) => !r.startsWith('GET /api/workspace')), asked.join());
+    // Changed anew since: the older change must not come back.
+    refuse = true;
+    await rename('Old idea');
+    refuse = false;
+    await rename('New idea');
     assert.equal(d.q('[data-chats-again]'), null);
+    assert.equal(list().querySelector('[role="alert"]'), null);
+    assert.equal(ws.chats[0].title, 'New idea');
   });
 });
 

@@ -85,36 +85,66 @@ test('"Delete old chats automatically?": Keep my chats and Escape give the focus
   });
 });
 
-test('signing out one device: said where its row was, with the focus on it; a failure too', async () => {
+/** The list of devices on its own: `ends` is what the server does with a sign-out, `reads` what it answers when the list is read again. */
+async function devices(d, { ends, reads }) {
+  const { SignedInDevices } = await d.ssr('/src/v2/shell/SignedInDevices.tsx');
+  const E = d.React.createElement;
+  const all = [{ id: 's0', current: true, userAgent: '', lastSeenAt: Date.now() }, ...[1, 2, 3, 4].map((i) => ({ id: `s${i}`, userAgent: '', lastSeenAt: Date.now() - i * 1000 }))];
+  const asked = [];
+  function Page() {
+    const [sessions, setSessions] = d.React.useState(all);
+    return E(SignedInDevices, { sessions, onSignOut() {}, onEnd: async (id) => { asked.push(id); await ends(id); }, reload: async () => { const left = await reads(sessions, asked); setSessions(left); return left; } });
+  }
+  await d.mount(E(Page));
+  const rows = () => d.qa('[data-device-row="other"]');
+  return { asked, rows, out: (row) => [...row.querySelectorAll('button')].at(-1), note: () => d.q('[data-device-ended]') };
+}
+const without = (list, asked) => list.filter((s) => !asked.includes(s.id));
+
+test('signing out one device: "signed out" only once the server said yes and the row is gone, where the row was, with the focus on it', async () => {
   await withDom(server, { hash: '#/settings/account' }, async (d) => {
-    const { SignedInDevices } = await d.ssr('/src/v2/shell/SignedInDevices.tsx');
-    const React = d.React;
-    const E = React.createElement;
-    const all = [{ id: 's0', current: true, userAgent: '', lastSeenAt: Date.now() }, ...[1, 2, 3, 4].map((i) => ({ id: `s${i}`, userAgent: '', lastSeenAt: Date.now() - i * 1000 }))];
-    let fail = false;
-    function Page() {
-      const [sessions, setSessions] = React.useState(all);
-      return E('div', null, E(SignedInDevices, { sessions, onSignOut() {}, reload: async () => sessions, onEnd: async (id) => { if (fail) return 'That did not work.'; setTimeout(() => React.act(() => setSessions((s) => s.filter((x) => x.id !== id))), 20); return null; } }));
-    }
-    await d.mount(E(Page));
-    const rows = () => d.qa('[data-device-row="other"]');
-    const out = (row) => [...row.querySelectorAll('button')].at(-1);
-    assert.equal(rows().length, 4);
-    const after = rows()[2];
-    await press(d, out(rows()[1]));
-    await d.waitFor(() => rows().length === 3, { what: 'the row to go' });
+    let answer; let list;
+    const p = await devices(d, { ends: () => new Promise((r) => { answer = r; }), reads: (s, asked) => new Promise((r) => { list = () => r(without(s, asked)); }) });
+    const after = p.rows()[2];
+    await press(d, p.out(p.rows()[1]));
+    assert.equal(p.note(), null, 'nothing is claimed while the server has not answered');
+    await press(d, p.out(p.rows()[1]));
+    await press(d, p.out(p.rows()[2]));
+    assert.deepEqual(p.asked, ['s2'], 'a second press does nothing while the first one runs');
+    await d.act(async () => { answer(); });
     await d.settle(20);
-    const note = d.q('[data-device-ended]');
-    assert.match(note.textContent, /Signed out that device/);
-    assert.ok(note.nextElementSibling === after, 'it stands where the row was');
-    on(d, note);
-    fail = true;
-    await press(d, out(rows()[2]));
-    assert.match(d.q('[data-device-ended] [role="alert"]').textContent, /did not work/);
-    assert.equal(d.qa('[data-device-ended]').length, 1, 'the earlier word is gone');
-    assert.equal(rows().length, 3);
-    assert.equal(nowhere(d), false);
+    assert.equal(p.note(), null, 'nor while the row still stands there');
+    await press(d, p.out(p.rows()[1]));
+    assert.deepEqual(p.asked, ['s2']);
+    await d.act(async () => { list(); });
+    await d.waitFor(() => p.note(), { timeout: 3000, what: 'the word' });
+    assert.equal(p.rows().length, 3);
+    assert.match(p.note().textContent, /Signed out that device/);
+    assert.ok(p.note().nextElementSibling === after, 'it stands where the row was');
+    on(d, p.note());
   });
+});
+
+test('signing out one device that did not go, went without a yes, or can\'t be checked: each is said as it is', async () => {
+  const no = async () => { throw new Error('not found'); };
+  for (const [what, world, words, left] of [
+    ['a yes, but it is still in the list', { ends: async () => {}, reads: (s) => s }, /could not be signed out\. It is still signed in/, 4],
+    ['a no', { ends: no, reads: (s) => s }, /could not be signed out\. It is still signed in/, 4],
+    ['a no, because it had gone already', { ends: no, reads: without }, /is no longer signed in/, 3],
+    ['a yes, but the list can\'t be read again', { ends: async () => {}, reads: no }, /could not be loaded again, so it is not certain that this device/, 4],
+  ]) {
+    await withDom(server, { hash: '#/settings/account' }, async (d) => {
+      const p = await devices(d, world);
+      await press(d, p.out(p.rows()[1]));
+      await d.waitFor(() => p.note(), { timeout: 3000, what });
+      assert.match(p.note().textContent, words, what);
+      assert.doesNotMatch(p.note().textContent, /Signed out that device/, what);
+      assert.equal(p.rows().length, left, what);
+      assert.equal(nowhere(d), false, what);
+      await press(d, p.out(p.rows()[0]));
+      assert.equal(p.asked.length, 2, `${what}: it can be tried again`);
+    });
+  }
 });
 
 test('a coding agent the server does not run is said to be that, in every language, never "not installed"', async () => {
