@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+No chat drops out of its list any more. Until now a list kept only its newest 1,000 chats, and the older ones disappeared without a word although their files stayed. They come back once, imported ones too, with their old date and as "local only". If "Delete old chats" is on, the time counts from the day they came back, so none is deleted before it can be seen. Not brought back: chats made before October 5, 2026, and accounts with 5,000 or more recorded deletions, because it is not certain there that nobody deleted them (#4710).
+
 The card for the work of a failed Code task says why in the same plain sentence as the task itself, with the same `failure: {"id", "detail"}`; raw text of a broken connection, a path or an address is not on it, and is sent to no reviewer model. A project's chat that is told about recent Code tasks gets a plain sentence too (#4701).
 
 A Code task whose last model call failed no longer loses its review (#4687). With the Planner review on, a task that had saved changes on its branch before it failed still shows them for acceptance. The task is still called failed, with the same sentence, and the card says that it did not finish. A failed task without changes, a stopped one, and one the rules ended are not reviewed. Accepting merges nothing by itself.
