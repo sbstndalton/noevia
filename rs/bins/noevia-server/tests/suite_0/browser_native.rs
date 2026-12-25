@@ -229,8 +229,16 @@ impl Rig {
     fn left(&self, id: &str, last: &str) {
         let row = |seq: u8, kind: &str, data: Value| json!({"job": id, "seq": seq, "type": kind, "at": 1000 + i64::from(seq), "data": data});
         let rows = [
-            row(1, "job.created", json!({"kind": "browser", "projectId": PROJECT, "capabilities": []})),
-            row(2, "checkpoint.created", json!({"task": "QA", "domains": ["qa-visited.example"]})),
+            row(
+                1,
+                "job.created",
+                json!({"kind": "browser", "projectId": PROJECT, "capabilities": []}),
+            ),
+            row(
+                2,
+                "checkpoint.created",
+                json!({"task": "QA", "domains": ["qa-visited.example"]}),
+            ),
             row(3, "job.started", json!({})),
             row(4, last, json!({})),
         ];
@@ -385,7 +393,11 @@ async fn a_stop_says_the_whole_task_and_while_locked_its_id_and_state_alone() {
     rig.left(OPEN, "approval.requested");
     let stop = |id: &str| Rig::browser(&format!("/{id}/cancel"));
     let (status, v) = rig.call(OWNER, "POST", &stop(ENDED), None).await;
-    assert_eq!((status, &v["domains"]), (200, &json!(["qa-visited.example"])), "{v}");
+    assert_eq!(
+        (status, &v["domains"]),
+        (200, &json!(["qa-visited.example"])),
+        "{v}"
+    );
     let now = noevia_server::identity::now_ms();
     rig.app
         .hermes_diary_bridge
@@ -393,7 +405,10 @@ async fn a_stop_says_the_whole_task_and_while_locked_its_id_and_state_alone() {
     let got = rig.call(OWNER, "POST", &stop(ENDED), None).await;
     assert_eq!(got, (200, json!({"id": ENDED, "status": "completed"})));
     let (status, v) = rig.call(OWNER, "POST", &stop(OPEN), None).await;
-    assert_eq!((status, &v), (200, &json!({"id": OPEN, "status": v["status"]})));
+    assert_eq!(
+        (status, &v),
+        (200, &json!({"id": OPEN, "status": v["status"]}))
+    );
     assert!(v["status"].is_string(), "{v}");
 }
 
