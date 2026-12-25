@@ -13,7 +13,12 @@ const LOOK = 100;
 const ACROSS = [0.05, 0.25, 0.5, 0.75, 0.95];
 const UP = [2, 12, 22];
 
-/** Whether the end stands in the part of the page he sees, and nothing that comes after it is drawn over the last line. */
+/** What is drawn at this place and comes after the end, if anything. What is asked about comes before its end; what follows it and still lies up here covers it. */
+function overIt(end: HTMLElement, x: number, y: number): Element | null {
+  const hit = document.elementFromPoint?.(x, y);
+  return hit && !hit.contains(end) && end.compareDocumentPosition(hit) & Node.DOCUMENT_POSITION_FOLLOWING ? hit : null;
+}
+/** Whether the end stands in the part of the page he sees, with most of the last line, and nothing is drawn over that. */
 export function endIsFree(end: HTMLElement): boolean {
   const r = end.getBoundingClientRect();
   const vv = window.visualViewport;
@@ -22,44 +27,59 @@ export function endIsFree(end: HTMLElement): boolean {
   const top = vv && !zoomed ? vv.offsetTop : 0;
   const bottom = top + (vv ? vv.height * (zoomed ? vv.scale : 1) : window.innerHeight);
   if (r.top < top - 1 || r.bottom > bottom + 1) return false;
-  const over = (x: number, y: number): boolean => {
-    const hit = y > top ? document.elementFromPoint?.(x, y) : null;
-    // What is asked about comes before its end; what follows it and still lies up here covers it.
-    return !!hit && !hit.contains(end) && !!(end.compareDocumentPosition(hit) & Node.DOCUMENT_POSITION_FOLLOWING);
-  };
+  const box = scrollerOf(end);
+  if (box && r.top - box.getBoundingClientRect().top < UP[1]) return false;
+  const over = (x: number, y: number): boolean => y > top && !!overIt(end, x, y);
   return !ACROSS.some((a) => UP.some((up) => over(r.left + r.width * a, r.top - up)));
+}
+/** Where that begins which lies over the last line: the whole of it, not only the part that was touched. */
+function lidOver(end: HTMLElement): number | null {
+  const r = end.getBoundingClientRect(), tops: number[] = [];
+  for (const a of ACROSS) for (const up of UP) {
+    let lid = overIt(end, r.left + r.width * a, r.top - up);
+    while (lid?.parentElement && !lid.parentElement.contains(end)) lid = lid.parentElement;
+    if (lid) tops.push(lid.getBoundingClientRect().top);
+  }
+  return tops.length ? Math.min(...tops) : null;
 }
 
 /** Where on the page the end is tried, from the middle outwards. */
 const PLACES = [0.5, 0.35, 0.65, 0.2, 0.8];
-const roomGiven = new Map<HTMLElement, string>();
+const roomGiven = new Set<HTMLElement>();
 function scrollerOf(el: HTMLElement): HTMLElement | null {
   for (let p = el.parentElement; p; p = p.parentElement) if (/(auto|scroll)/.test(getComputedStyle(p).overflowY)) return p;
   return null;
 }
 
-/** "It goes on below": brings the end to where nothing lies over it. If a notice covers it wherever the page can be scrolled to, the page gets room below for as long as
- *  the question waits, so that he is never kept from an answer. */
+/** "It goes on below": brings the end to where nothing lies over it. What lies there may be the answers themselves, in a row that stays at the bottom: then the end comes
+ *  right above them, and they stay where they are. If a notice covers it wherever the page can be scrolled to, the page gets room below for as long as the question waits. That
+ *  is an empty block after everything (tokens.css) and no padding: a row that stays at the bottom stands above the padding, and would go out of sight with "Decline" in it.
+ *  Where there is no place for the end at all, nothing is moved for it: he can still decline, and allow once the keyboard is gone. */
 export function showEnd(end: HTMLElement | null): void {
   if (!end) return;
   end.scrollIntoView({ block: 'center' });
   if (endIsFree(end)) return;
   const box = scrollerOf(end);
   if (!box) return;
-  const tried = () => PLACES.some((at) => {
-    const b = box.getBoundingClientRect();
-    box.scrollTop += end.getBoundingClientRect().top - (b.top + b.height * at);
-    const r = end.getBoundingClientRect();
+  const to = (y: number): boolean => {
+    box.scrollTop += end.getBoundingClientRect().bottom - y;
+    const b = box.getBoundingClientRect(), r = end.getBoundingClientRect();
     return r.top >= b.top && r.bottom <= b.bottom && endIsFree(end);
-  });
+  };
+  const tried = () => PLACES.some((at) => { const b = box.getBoundingClientRect(); return to(b.top + b.height * at); });
+  const lid = lidOver(end);
+  if (lid !== null && to(lid)) return;
   if (tried()) return;
-  if (!roomGiven.has(box)) roomGiven.set(box, box.style.paddingBottom);
   // More than is needed: the line that led here goes away afterwards, and the text must not slide back under the notice.
-  box.style.paddingBottom = `${Math.round(box.clientHeight * 1.2)}px`;
-  tried();
+  box.style.setProperty('--question-room', `${Math.round(box.clientHeight * 1.2)}px`);
+  box.dataset.questionRoom = '';
+  roomGiven.add(box);
+  if (tried()) return;
+  takeRoomBack();
+  end.scrollIntoView({ block: 'center' });
 }
 function takeRoomBack(): void {
-  for (const [box, was] of roomGiven) box.style.paddingBottom = was;
+  for (const box of roomGiven) { box.style.removeProperty('--question-room'); delete box.dataset.questionRoom; }
   roomGiven.clear();
 }
 
