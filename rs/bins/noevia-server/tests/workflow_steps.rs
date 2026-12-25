@@ -46,7 +46,7 @@ fn after(code: &str, before: &str) -> BTreeSet<String> {
         .map(|(i, _)| {
             let rest = &code[i + before.len()..];
             let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-            let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+            let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
             format!("{before}{}", if end == 0 { &rest[..1] } else { &rest[..end] })
         })
         .collect()
