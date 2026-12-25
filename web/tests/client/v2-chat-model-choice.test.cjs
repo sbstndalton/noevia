@@ -3,6 +3,7 @@
 // With the feature off a free chat's list is read-only, as before, and no request carries a model. With it on the list is live: Auto first, then the installed
 // chat models; a pick is saved on the chat (`routing`, `model`), sent with every message, and read back after a reload. A project chat is left as it was.
 // jsdom through Vite SSR with a fetch stub (not a real browser: layout, focus rings and the sheet's drag are checked in Chrome on the QA stub).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -25,7 +26,7 @@ function world({ flag = true, free = [], withProject = false } = {}) {
   w.handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: withProject ? [w.project] : [], freeChats: w.free };
     if (rel === '/api/features') return { flags: flag === 'absent' ? {} : { perChatModel: flag } };
-    if (rel === '/api/freechats' && method === 'POST') { w.free = body.chats; w.freeSaves.push(body.chats); return { ok: true }; }
+    if (rel === '/api/freechats' && method === 'POST') { w.free = mergeSaved(w.free, body.chats); w.freeSaves.push(body.chats); return { ok: true }; }
     if (rel === '/api/projects/p1/config' && method === 'POST') { w.configSaves.push(body); w.project = { ...w.project, ...body }; return { ok: true }; }
     let m;
     if ((m = /^\/api\/chats\/([^/]+)\/history$/.exec(rel))) {
