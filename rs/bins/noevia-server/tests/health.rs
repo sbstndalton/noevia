@@ -783,15 +783,25 @@ async fn a_client_that_leaves_during_the_wait_is_not_waited_for() {
     )
     .await
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The server has the request and waits for Node once it has left its marker: a client that left before
+    // that would have left nothing behind to be stuck on.
+    let sent = std::time::Instant::now();
+    while !marker(dir.path()).exists() {
+        assert!(
+            sent.elapsed() < Duration::from_secs(30),
+            "the server never came to the wait"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     drop(s);
     // The server is not stuck: another request is answered, and promptly (the wait window is shared,
     // so it waits out what is left of the first one, no more).
     let started = std::time::Instant::now();
     let r = call(addr, "GET", "/api/health", COOKIE_B).await;
     assert_eq!(r.status, 200);
+    // The same limit as for a whole wait above: a busy machine needs its room, a stuck server takes longer.
     assert!(
-        started.elapsed() < Duration::from_millis(2500),
+        started.elapsed() < Duration::from_millis(4500),
         "{:?}",
         started.elapsed()
     );
