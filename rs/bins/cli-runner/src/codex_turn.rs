@@ -300,8 +300,8 @@ impl Turn {
             .and_then(|o| o.values().next())
             .and_then(|v| v.get("httpStatusCode"))
             .and_then(Value::as_u64);
-        if name.ends_with("LimitExceeded") || name == "sessionBudgetExceeded" || status == Some(429)
-        {
+        // The plan's limit is said only where codex names it; a bare 429 may have another reason.
+        if name.ends_with("LimitExceeded") || name == "sessionBudgetExceeded" {
             let mut ev = error(
                 "usage_limit",
                 "The subscription's usage limit is reached. Pick another provider until it resets.",
@@ -310,6 +310,8 @@ impl Turn {
                 o.insert("resetsAt".to_owned(), at.into());
             }
             ev
+        } else if status == Some(429) {
+            error("turned_down", "ChatGPT turned this message down for now.")
         } else if name == "unauthorized" || status == Some(401) {
             not_signed_in()
         } else {
@@ -785,6 +787,10 @@ mod tests {
                 .clone()
         };
         assert_eq!(ended(json!("usageLimitExceeded"))["kind"], "usage_limit");
+        assert_eq!(
+            ended(json!({"httpConnectionFailed": {"httpStatusCode": 429}}))["kind"],
+            "turned_down"
+        );
         assert_eq!(ended(json!("unauthorized"))["kind"], "not_signed_in");
         assert_eq!(
             ended(json!({"httpConnectionFailed": {"httpStatusCode": 401}}))["kind"],

@@ -150,7 +150,12 @@ test("a turn without a sign of the model ends with our own sentence, and the CLI
 test("classify: sign-in problems and other failures get fixed sentences", () => {
   assert.equal(classify("Please run claude login").kind, "not_signed_in");
   assert.equal(classify("boom").kind, "failed");
-  assert.equal(classify("429 too many requests").kind, "usage_limit");
+  // A limit is said as a fact only where the program says it.
+  for (const said of ["Claude AI usage limit reached|1900000000", "You've hit your usage limit", "You've hit your weekly limit · resets 3pm", "5-hour limit reached"]) assert.equal(classify(said).kind, "usage_limit", said);
+  assert.deepEqual(classify("API Error: 429", { status: "rejected", resetsAt: 1900000000 }), { kind: "usage_limit", message: "The subscription's usage limit is reached. Pick another provider until it resets.", resetsAt: 1900000000 });
+  for (const said of ["429 too many requests", "rate_limit_error", "quota"]) assert.equal(classify(said, { status: "allowed" }).kind, "turned_down", said);
+  assert.equal(classify("529 overloaded_error").kind, "failed", "too busy is no limit of the plan");
+  assert.ok(!JSON.stringify(classify("429 SECRET")).includes("SECRET"));
 });
 
 test("the MCP config file is accepted only inside the account's tmp, private, and a regular file", () => {

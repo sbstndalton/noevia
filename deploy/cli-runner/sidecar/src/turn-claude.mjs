@@ -101,7 +101,10 @@ export function buildOptions({ cwd, home, tmp, proxy, noProxy, allowedTools, exe
   return options;
 }
 
-const USAGE = /usage limit|rate.?limit|too many requests|\b429\b|quota|overloaded_error|rejected/i;
+// The plan's limit is said only where the program says so: these words, or its own report that the limit rejected the turn.
+const USAGE = /usage limit|hit your\b.{0,20}\blimit|\blimit reached/i;
+// Turned down for now; the limit may be the reason or not.
+const TURNED_DOWN = /rate.?limit|too many requests|\b429\b|quota|rejected/i;
 const AUTH = /not (logged|signed) in|\blogin\b|\b401\b|unauthori[sz]ed|invalid.*(credential|token)|authentication/i;
 
 /** A fixed sentence for an error; the CLI's own text is looked at, never passed on. */
@@ -114,6 +117,7 @@ export function classify(text, limit) {
       ...(limit?.resetsAt ? { resetsAt: limit.resetsAt } : {}),
     };
   }
+  if (TURNED_DOWN.test(t)) return { kind: "turned_down", message: "Claude turned this message down for now." };
   if (AUTH.test(t)) return { kind: "not_signed_in", message: "Claude is not signed in. Sign in again from Settings." };
   return { kind: "failed", message: "The Claude turn failed." };
 }
