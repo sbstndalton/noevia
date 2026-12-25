@@ -314,7 +314,7 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "rail.hers.longWaits": "Uma mensagem longa ainda está esperando, e a Novie lê em seguida. Na conversa você também pode pará-la.",
   "rail.hers.longGoes": "Uma mensagem longa também está esperando. Se for parada, sobra só o começo, e o resto do texto se perde.",
   "shell.notLoaded": "Não foi possível carregar esta página. O Noevia tenta de novo sozinho.",
-  "rail.hers.days": "Dias anteriores",
+  "rail.hers.talks": "Conversas anteriores",
   "rail.hers.allDays": "Mostrar todos os {count}",
   "rail.hers.olderDays": "Os ainda mais antigos estão mais acima na conversa.",
   "rail.hers.stopEverything": "Parar tudo",

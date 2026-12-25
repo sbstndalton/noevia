@@ -322,7 +322,7 @@ async function walk(browser, size, scheme) {
     await door(base, { history: [...(await door(base)).history.map((h, i) => ({ ...h, at: i < 4 ? new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 19) + 'Z' : h.at }))] });
     await page.reload();
     await answered(16);
-    const days = page.locator('[data-her-days] .nav-i');
+    const days = page.locator('[data-her-talks] .nav-i');
     const menu = async () => { if (size.phone) { await page.locator('[data-phone-tab="agent"]').tap(); await days.first().waitFor({ timeout: 8000 }); } };
     if (!size.touch) { // the tablet keeps its menu folded; the talk is the same
       await menu();
