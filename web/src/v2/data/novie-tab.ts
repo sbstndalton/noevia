@@ -423,11 +423,12 @@ export class NovieTab {
     let mark = '';
     for (let n = 0; n < AGAIN; n += 1) {
       const { messages, older } = await this.ask<HistoryPage>('GET', `/history?limit=100${mark && `&before=${encodeURIComponent(mark)}`}`);
+      if (mark && !messages.length) throw new Refused('no_older');
       const rows = messages.map(said), at = indexOf(rows, first);
       if (at > 0 || (at === 0 && !older)) return { more: rows.slice(0, at), older };
       if (!older) return null;
       // The earliest one stands first on this page: what he wants begins right before it.
-      if (at === 0) { const next = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`); return { more: next.messages.map(said), older: next.older }; }
+      if (at === 0) { const next = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`); if (!next.messages.length) throw new Refused('no_older'); return { more: next.messages.map(said), older: next.older }; }
       mark = older;
     }
     return null;
