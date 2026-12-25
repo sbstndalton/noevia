@@ -81,6 +81,7 @@ async function twoTabs(fn) {
       cache: await load('/src/shared/request-cache.ts'),
       prefs: await load('/src/shared/user-preferences.ts'),
       flags: await load('/src/shared/features/useFeatureFlags.ts'),
+      features: await load('/src/shared/features/api.ts'),
       // Run code "inside" a tab: the module under test reads window/document at call time.
       in(run) { globalThis.window = env.window; globalThis.document = env.document; return run(); },
     };
@@ -276,6 +277,61 @@ test('a refused flag read keeps the last flags and is retried once the other tab
     assert.equal(timers.length, 0, 'gives up after ten tries');
   } finally { globalThis.setTimeout = real; globalThis.clearTimeout = realClear; }
 }));
+
+// #4585. The two halves of #4587 (jay23606): what the page knows stays while the server doesn't know its switches yet, and it asks again.
+async function flagReads(tab, answers, fn) {
+  const timers = [], real = globalThis.setTimeout, realClear = globalThis.clearTimeout, realFetch = globalThis.fetch;
+  globalThis.setTimeout = (run, ms) => { timers.push({ run, ms }); return timers.length; };
+  globalThis.clearTimeout = () => undefined;
+  let asked = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url !== '/api/features') return realFetch(input, init);
+    const [status, body] = answers[Math.min(asked, answers.length - 1)];
+    asked += 1;
+    return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  };
+  const settle = () => new Promise((resolve) => real(resolve, 5));
+  const applied = [];
+  try {
+    const stop = tab.in(() => tab.flags.startFlagReads(() => tab.features.fetchFeatureFlags(), (flags, failed = false) => applied.push([flags, failed])));
+    await settle();
+    await fn({ applied, timers, asked: () => asked, again: async () => { timers.shift().run(); await settle(); }, changed: async () => { tab.in(() => tab.env.window.dispatchEvent(new Event('noevia:features-changed'))); await settle(); } });
+    stop();
+  } finally { globalThis.setTimeout = real; globalThis.clearTimeout = realClear; globalThis.fetch = realFetch; }
+}
+const NOT_KNOWN = [503, { error: 'Feature runtime context is unavailable.', code: 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE' }];
+
+test('#4585: a server that does not know its switches yet turns nothing off, and is asked again until it does', () => twoTabs(({ tabs }) =>
+  flagReads(tabs.a, [[200, { flags: { previews: true } }], NOT_KNOWN, NOT_KNOWN, [200, { flags: { previews: true, toolGate: true } }], [200, { flags: {} }]], async (page) => {
+    assert.deepEqual(page.applied, [[{ previews: true }, false]]);
+    await page.changed();
+    assert.equal(page.asked(), 2);
+    assert.equal(page.applied.length, 1, 'the switches stay as they were');
+    assert.deepEqual(page.timers.map((t) => t.ms), [3000], 'and it asks again');
+    await page.again();
+    assert.equal(page.applied.length, 1);
+    await page.again();
+    assert.deepEqual(page.applied.at(-1), [{ previews: true, toolGate: true }, false], 'the answer counts at once');
+    assert.equal(page.timers.length, 0);
+    await page.changed();
+    assert.deepEqual(page.applied.at(-1), [{}, false], 'a real "off" is off');
+  })));
+
+test('#4585: a page opened right after a start knows nothing until the server does; one that never does counts as no answer', () => twoTabs(({ tabs }) =>
+  flagReads(tabs.a, [NOT_KNOWN], async (page) => {
+    for (const ms of [3000, 6000, 12000, 24000]) { assert.deepEqual(page.applied, []); assert.equal(page.timers[0].ms, ms); await page.again(); }
+    assert.deepEqual(page.applied, [[{}, true]], 'then everything is off, and marked as not the server\'s word');
+    assert.equal(page.timers.length, 1, 'and it goes on asking');
+  })));
+
+test('#4585: any other failure still turns everything off at once and is asked again', () => twoTabs(({ tabs }) =>
+  flagReads(tabs.a, [[200, { flags: { previews: true } }], [503, { error: 'busy' }], [200, { flags: { previews: true } }]], async (page) => {
+    await page.changed();
+    assert.deepEqual(page.applied.at(-1), [{}, true]);
+    await page.again();
+    assert.deepEqual(page.applied.at(-1), [{ previews: true }, false]);
+  })));
 
 test('a refusal says which it is: a change reloads, a sign-in in progress does not', () => twoTabs(async ({ tabs }) => {
   const { a, b } = tabs;

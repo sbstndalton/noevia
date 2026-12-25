@@ -13,6 +13,10 @@ const RETRY_MS = 3000;
 const RETRIES = 10;
 // A read that failed is asked again, less and less often.
 const AGAIN_MAX_MS = 60_000;
+// #4585: for about 20 seconds after a start the server doesn't know its switches yet and says so with this code. That is not "off", so
+// what this page knows stays through the first tries (0, 3, 9 and 21 seconds); after them it counts as a read that got no answer.
+const NOT_KNOWN_YET = 'FEATURE_RUNTIME_CONTEXT_UNAVAILABLE';
+const NOT_KNOWN_TRIES = 4;
 
 /** No answer at all, or one that says nothing about the flags (a 5xx, too many, a time-out). A 4xx is an answer: this account has none. */
 const noAnswer = (error: unknown): boolean => { const status = (error as { status?: unknown } | null)?.status; return typeof status !== 'number' || status >= 500 || status === 429 || status === 408; };
@@ -35,13 +39,13 @@ export function startFlagReads(read: () => Promise<FeatureFlags>, apply: (flags:
     // #1643: another tab is signing in and nothing was sent. That says nothing about the flags, so the
     // last ones stay (switching everything off until a remount is wrong if that sign-in is refused), and
     // the read is repeated until the sign-in has settled. A changed account reloads the page instead.
-    const refused = error as { name?: string; reason?: string } | null;
+    const refused = error as { name?: string; reason?: string; code?: string } | null;
     if (refused?.name === 'AccountChangedError') {
       if (refused.reason === 'signing-in' && attempts++ < RETRIES) { clearTimeout(retry); retry = setTimeout(load, RETRY_MS); }
       return;
     }
     if (!noAnswer(error)) { apply({}); return; }
-    apply({}, true);
+    if (refused?.code !== NOT_KNOWN_YET || failures >= NOT_KNOWN_TRIES) apply({}, true);
     clearTimeout(retry);
     retry = setTimeout(load, Math.min(RETRY_MS * 2 ** failures++, AGAIN_MAX_MS));
     (retry as { unref?: () => void }).unref?.();
