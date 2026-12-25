@@ -239,7 +239,7 @@ export class NovieTab {
     const now = deps.now();
     this.told = keptHints(userId, now).map(({ id, text, since, run }) => ({ id, text, line: aTalk(id, text, since, since).line, since, run, nth: (written += 1), how: 'asking', stream: null, missed: 0, kept: true }));
     const draft = unsent ? null : keptDraft(userId, now);
-    if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; this.writeDown(); }
+    if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; this.keepWords(); }
     if (draft) {
       this.state = { ...START, draft: draft.text };
       this.written = JSON.stringify([draft.text, draft.sent?.id]);
@@ -260,12 +260,12 @@ export class NovieTab {
   private set(next: Partial<NovieState>): void {
     if (this.closed) return;
     this.state = { ...this.state, ...next };
-    this.writeDown();
+    this.keepWords();
     this.tell();
     for (const fn of [...this.listeners]) fn();
   }
   /** What he has typed and she doesn't have outlives a reload. What waits with her, her door has; a hint is kept by itself. */
-  private writeDown(): void {
+  private keepWords(): void {
     const [first, ...more] = this.going().filter((t) => !t.run && !t.taking), back = this.unknown?.back ? this.unknown : null;
     const text = joined([...(first ? [first, ...more].map((t) => t.text) : []), this.state.draft]), id = first?.id ?? back?.id;
     const now = JSON.stringify([text, id]);
