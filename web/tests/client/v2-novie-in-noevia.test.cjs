@@ -1,0 +1,256 @@
+'use strict';
+// Settings > Devices: "Novie can work in Noevia" (/api/novie-door, /api/novie-door/last). jsdom through Vite SSR with a made-up server that
+// answers in exactly the agreed shapes (docs/novie-door-into-noevia.md, "The switch") and records every request. Synthetic data only.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const PAGE = '/api/novie-door', LAST = `${PAGE}/last`;
+const NOW = Math.floor(Date.now() / 1000);
+const TOKEN = { id: 'd'.repeat(32), label: 'novie-door', lastUsedAt: NOW };
+const LAMP = { id: 'proj-lamp', name: 'Lighthouse' };
+const row = (over = {}) => ({ at: NOW, kind: 'projects', project: null, diary: false, result: 'ok', times: 1, ...over });
+
+function world(over = {}) {
+  const st = { on: false, changedAt: null, token: TOKEN, diary: false, ...over };
+  const ctl = { get: 200, last: 200, entries: [], post: null };
+  const down = (status) => (status === 'lost' ? Promise.reject(new TypeError('fetch failed')) : json({ error: status === 404 ? 'Not found' : 'unavailable' }, status));
+  const handler = (rel, method, body) => {
+    if (rel === LAST) return ctl.last === 200 ? { entries: ctl.entries } : down(ctl.last);
+    if (rel !== PAGE) return undefined;
+    if (method === 'GET') return ctl.get === 200 ? { ...st } : down(ctl.get);
+    if (ctl.post) return ctl.post(body);
+    st.on = body.on; st.changedAt = NOW;
+    return { ...st };
+  };
+  return { st, ctl, handler, down };
+}
+const run = (w, fn, opts = {}) => withDom(server, { role: 'admin', handler: w.handler, ...opts }, fn);
+const mount = async (d) => { const m = await d.ssr('/src/v2/surfaces/NovieInNoevia.tsx'); await d.mount(d.React.createElement(m.NovieInNoevia)); await d.settle(); await d.settle(); };
+const root = (d) => d.q('#root');
+const sw = (d) => d.q('[role="switch"]');
+const checked = (d) => sw(d).getAttribute('aria-checked');
+const note = (d) => d.q('[role="status"]').textContent;
+const asked = (d) => d.requests.filter((r) => r.url.startsWith(PAGE));
+const posts = (d) => asked(d).filter((r) => r.method === 'POST').map((r) => [r.url, r.body]);
+const click = async (d, el) => { await d.click(el); await d.settle(); await d.settle(); };
+/** Lets the page look again, as it does when he comes back to it. */
+const lookAgain = async (d) => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(); await d.settle(); };
+
+// ── who sees it ──
+
+test('without the server\'s yes there is nothing: not for a member (who does not even ask), another account, a server without it or one that is down', async () => {
+  await run(world(), async (d) => { await mount(d); assert.equal(root(d).innerHTML, ''); assert.deepEqual(asked(d), []); }, { role: 'member' });
+  for (const status of [404, 403, 405, 500, 502, 'lost']) {
+    const w = world(); w.ctl.get = status;
+    await run(w, async (d) => {
+      await mount(d);
+      assert.equal(root(d).innerHTML, '', String(status));
+      assert.deepEqual(asked(d).map((r) => r.url), [PAGE], 'and her list is not asked for');
+    });
+  }
+  // A 503 that is not the door's own word says nothing about the door.
+  await run({ handler: (rel) => (rel === PAGE ? json({ error: 'starting' }, 503) : undefined) }, async (d) => { await mount(d); assert.equal(root(d).innerHTML, ''); });
+});
+
+test('after a 404 it does not go on asking', async () => {
+  const w = world(); w.ctl.get = 404;
+  await run(w, async (d) => { await mount(d); await lookAgain(d); assert.equal(asked(d).length, 1); });
+});
+
+test('it is on the Devices page, and that page has no trace of it without the server\'s yes', async () => {
+  for (const there of [true, false]) {
+    const w = world(); if (!there) w.ctl.get = 404;
+    await run(w, async (d) => {
+      const { DevicesPane } = await d.ssr('/src/v2/shell/DevicesPane.tsx');
+      await d.mount(d.React.createElement(DevicesPane)); await d.settle(); await d.settle();
+      assert.equal(d.qa('[data-novie-door]').length, there ? 1 : 0);
+      assert.equal(/Novie/.test(d.text()), there);
+    });
+  }
+});
+
+// ── the switch ──
+
+test('it says what she can do, and only that; on is one tap with exactly the agreed body', async () => {
+  const w = world();
+  await run(w, async (d) => {
+    await mount(d);
+    assert.equal(checked(d), 'false');
+    assert.equal(sw(d).getAttribute('aria-label'), 'Novie can work in Noevia');
+    assert.equal(d.q(`[id="${sw(d).getAttribute('aria-describedby')}"]`).textContent, 'For now this only lets her read: your projects with their chats and documents, your code tasks, and what waits for your answer.');
+    assert.equal(d.q('[data-novie-door-since]'), null, 'never moved: no date');
+    await click(d, sw(d));
+    assert.deepEqual(posts(d), [[PAGE, { on: true }]]);
+    assert.equal(checked(d), 'true');
+    assert.match(d.q('[data-novie-door-since]').textContent, /^On since /);
+  });
+});
+
+test('off is shown only when the server has cut: until its answer the switch stays on and says that it is being turned off', async () => {
+  const w = world({ on: true, changedAt: NOW - 60 });
+  let answer;
+  w.ctl.post = () => new Promise((resolve) => { answer = () => { w.st.on = false; w.st.changedAt = NOW; resolve({ ...w.st }); }; });
+  await run(w, async (d) => {
+    await mount(d);
+    await click(d, sw(d));
+    assert.deepEqual(posts(d), [[PAGE, { on: false }]]);
+    assert.equal(checked(d), 'true'); assert.equal(sw(d).disabled, true);
+    assert.equal(note(d), 'Turning it off…');
+    await lookAgain(d);
+    assert.equal(note(d), 'Turning it off…', 'a look meanwhile changes nothing');
+    await d.act(async () => { answer(); }); await d.settle(); await d.settle();
+    assert.equal(checked(d), 'false');
+    assert.equal(note(d), 'It’s off. Everything she had open through this is closed.');
+    assert.equal(d.w.document.activeElement, sw(d), 'the keyboard is back on the switch');
+  });
+});
+
+test('a look that started before the tap and answers after it does not turn the picture back', async () => {
+  const w = world({ on: true });
+  await run(w, async (d) => {
+    await mount(d);
+    let late; const get = w.handler; let first = true;
+    w.slow = new Promise((resolve) => { late = () => resolve(json({ ...w.st, on: true })); });
+    w.handler = (rel, method, body) => (rel === PAGE && method === 'GET' && first ? (first = false, w.slow) : get(rel, method, body));
+    await lookAgain(d);
+    await click(d, sw(d));
+    assert.equal(checked(d), 'false');
+    await d.act(async () => { late(); }); await d.settle();
+    assert.equal(checked(d), 'false');
+  }, { handler: (...a) => w.handler(...a) });
+});
+
+test('off that could not be saved: it is off, and the page says what that means until saving worked', async () => {
+  const w = world({ on: true });
+  w.ctl.post = () => { w.st.on = false; return w.down(503); };
+  await run(w, async (d) => {
+    await mount(d); await click(d, sw(d));
+    assert.equal(checked(d), 'false');
+    assert.match(note(d), /^It’s off now, but .* After a restart it could be on again\.$/);
+    await lookAgain(d);
+    assert.match(note(d), /After a restart/, 'the next look does not hide it');
+    w.ctl.post = null;
+    await click(d, d.byText('button', 'Save again'));
+    assert.deepEqual(posts(d), [[PAGE, { on: false }], [PAGE, { on: false }]]);
+    assert.match(note(d), /^It’s off\. Everything/); assert.equal(d.byText('button', 'Save again'), undefined);
+  });
+});
+
+test('off that did not work is never shown as off; neither is an answer that never came', async () => {
+  const still = world({ on: true }); still.ctl.post = () => still.down(500);
+  await run(still, async (d) => { await mount(d); await click(d, sw(d)); assert.equal(checked(d), 'true'); assert.match(note(d), /still on\. Try again/); });
+  const lost = world({ on: true });
+  lost.ctl.post = () => { lost.ctl.get = 'lost'; return lost.down('lost'); };
+  await run(lost, async (d) => {
+    await mount(d); await click(d, sw(d));
+    assert.equal(checked(d), 'true'); assert.match(note(d), /isn’t clear whether this is on or off/);
+    lost.ctl.get = 200; await lookAgain(d);
+    assert.equal(note(d), '', 'known again');
+  });
+});
+
+test('on that did not work stays off and says so', async () => {
+  const w = world(); w.ctl.post = () => w.down(503);
+  await run(w, async (d) => { await mount(d); await click(d, sw(d)); assert.equal(checked(d), 'false'); assert.match(note(d), /still off\. Try again/); });
+});
+
+test('the server can\'t tell: no switch position is guessed, and it can still be turned off', async () => {
+  const w = world({ on: true }); w.ctl.get = 503;
+  await run(w, async (d) => {
+    await mount(d);
+    assert.equal(sw(d), null); assert.match(d.text(), /can’t say right now whether this is on/);
+    w.ctl.get = 200;
+    await click(d, d.byText('button', 'Turn it off'));
+    assert.deepEqual(posts(d), [[PAGE, { on: false }]]);
+    assert.equal(checked(d), 'false'); assert.match(note(d), /^It’s off\./);
+  });
+});
+
+test('moved on another device: the next look shows it, and an old sentence goes; a failed look says that this is the last known state', async () => {
+  const w = world({ on: true });
+  await run(w, async (d) => {
+    await mount(d); await click(d, sw(d)); assert.match(note(d), /^It’s off/);
+    w.st.on = true; await lookAgain(d);
+    assert.equal(checked(d), 'true'); assert.equal(note(d), '');
+    w.ctl.get = 502; await lookAgain(d);
+    assert.equal(checked(d), 'true'); assert.match(d.q('[data-novie-door-since]').textContent, /how it was at the last look/);
+    w.ctl.get = 404; await lookAgain(d);
+    assert.equal(root(d).innerHTML, '', 'taken away on the server: gone here');
+  });
+});
+
+test('without a key of hers it says that she can\'t come in', async () => {
+  await run(world({ on: true, token: null }), async (d) => { await mount(d); assert.equal(checked(d), 'true'); assert.match(d.q('[data-novie-door-key]').textContent, /no key for this yet, so she can’t come in/); });
+  await run(world({ on: true }), async (d) => { await mount(d); assert.equal(d.q('[data-novie-door-key]'), null); });
+});
+
+// ── what she did last ──
+
+const rows = (d) => d.qa('li').map((li) => [...li.children].slice(0, 1).flatMap((c) => [...c.children].map((s) => s.textContent)).join(' | '));
+
+test('the list: kind, project, how often, how it went; nothing else', async () => {
+  const w = world({ on: true });
+  w.ctl.entries = [
+    row({ kind: 'chat', project: LAMP, diary: true, times: 3 }),
+    row({ kind: 'document', project: { id: 'gone', name: null } }),
+    row({ kind: 'project', result: 'missing' }),
+    row({ kind: 'chat', project: LAMP, diary: true, result: 'diary_off' }),
+    row({ kind: 'new_kind', result: 'new_word', at: NOW - 40 * 86400 }),
+  ];
+  await run(w, async (d) => {
+    await mount(d);
+    assert.deepEqual(rows(d), [
+      'Chat that used your Diary | Lighthouse · 3 times',
+      'Document | Deleted project',
+      'What’s in a project | not found',
+      'Chat that used your Diary | Lighthouse · not read, she may not use your Diary',
+      'Something else | not known how it went',
+    ]);
+    assert.equal(d.qa('time')[0].getAttribute('datetime'), new Date(NOW * 1000).toISOString(), 'the server\'s seconds');
+    assert.doesNotMatch(d.text(), /proj-lamp|gone|new_kind|new_word|dddd/, 'no ids and no raw words');
+  });
+});
+
+test('every agreed kind and result has its own words, in every language', async () => {
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    const m = await d.ssr('/src/v2/data/novie-in-noevia.ts');
+    assert.deepEqual([...m.DOOR_KINDS], ['projects', 'project', 'goal', 'instructions', 'memory', 'document', 'chat', 'code', 'code_task', 'waiting', 'other']);
+    assert.deepEqual([...m.DOOR_RESULTS], ['ok', 'missing', 'diary_off', 'off', 'slow']);
+    for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+      const words = (await d.ssr(`/src/v2/i18n/door/${loc}.ts`))[`${loc.replace('-', '_').toUpperCase()}_DOOR`];
+      const kinds = m.DOOR_KINDS.map((k) => words[`door.kind.${k}`]);
+      assert.equal(new Set(kinds).size, kinds.length, loc); assert.ok(kinds.every(Boolean), loc);
+      for (const r of [...m.DOOR_RESULTS.filter((x) => x !== 'ok'), 'unclear']) assert.ok(words[`door.result.${r}`], `${loc} ${r}`);
+    }
+  });
+});
+
+test('five at first, the rest on a tap; an empty list says so; a failed one is not an empty one', async () => {
+  const w = world({ on: true }); w.ctl.entries = Array.from({ length: 12 }, (_, i) => row({ at: NOW - i * 700 }));
+  await run(w, async (d) => {
+    await mount(d);
+    assert.equal(d.qa('li').length, 5);
+    await click(d, d.byText('button', 'Show more')); assert.equal(d.qa('li').length, 12);
+    await click(d, d.byText('button', 'Show less')); assert.equal(d.qa('li').length, 5);
+    w.ctl.last = 503; await lookAgain(d);
+    assert.equal(d.qa('li').length, 5); assert.match(d.q('[data-novie-door-list-failed]').textContent, /Newer things may be missing/);
+  });
+  await run(world(), async (d) => { await mount(d); assert.match(d.text(), /Nothing yet\./); });
+  const bad = world(); bad.ctl.last = 503;
+  await run(bad, async (d) => { await mount(d); assert.match(d.text(), /couldn’t be loaded/); assert.doesNotMatch(d.text(), /Nothing yet/); assert.equal(checked(d), 'false', 'the switch works without the list'); });
+});
+
+test('a damaged answer is an error, never "off" and never an empty list', async () => {
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    const m = await d.ssr('/src/v2/data/novie-in-noevia.ts');
+    for (const bad of [null, {}, [], { on: 'false' }, { on: 0 }]) assert.throws(() => m.parseDoor(bad), JSON.stringify(bad));
+    for (const bad of [null, {}, [], { entries: {} }]) assert.throws(() => m.parseDoorEntries(bad), JSON.stringify(bad));
+    assert.deepEqual(m.parseDoor({ on: true, changedAt: null, token: null, diary: true }), { on: true, changedAt: null, hasKey: false });
+    assert.deepEqual(m.parseDoorEntries({ entries: [null, { kind: 'chat' }] }), [], 'a row without a time is left out');
+  });
+});
