@@ -4564,45 +4564,14 @@ async fn connected_boxes(app: &App, authn: &Identity) -> Vec<String> {
     }
 }
 
-/// Exact port of `core/server/code-tasks.cjs` `plainFailure` (noevia#4701): keeps only a plain
-/// sentence for the chat model (which may be in the cloud); replaces anything else with a generic
-/// sentence so paths, addresses, and error codes never leave the server.
-fn plain_failure(error: &JValue) -> JValue {
-    const UNKNOWN_FAILURE: &str = "Something went wrong on the server, so the task stopped.";
-    if error.is_nullish() {
-        return JValue::Null;
-    }
-    let text = js_json::to_js_string(error).unwrap_or_default();
-    let words: Vec<&str> = text
-        .split(chat_prepare::js::is_js_space)
-        .filter(|w| !w.is_empty())
-        .collect();
-    let is_code = |word: &str| {
-        let w = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-        (w.len() >= 5 && w.bytes().all(|b| b.is_ascii_uppercase()))
-            || w.contains(':')
-            || w.matches('.').count() > 1
-    };
-    let plain = js_json::js_len(&text) <= 160
-        && text.starts_with(|c: char| c.is_ascii_uppercase())
-        && text.ends_with(['.', '!', '?'])
-        && words.len() >= 3
-        && !text.contains(['/', '\\', '`', '\n', '{', '<', '='])
-        && !text.contains("Error:")
-        && !words.iter().any(|w| is_code(w));
-    if plain {
-        JValue::Str(text)
-    } else {
-        JValue::Str(UNKNOWN_FAILURE.to_owned())
-    }
-}
-
 /// Reads recent Code tasks for a project that has `sharedContext` enabled.
 ///
 /// Mirrors `core/server/code-tasks.cjs` `list(workspace, project)` (read-only over job journals,
-/// never recovering or writing): scoped strictly to `(data_dir, user, project.id)`, empty for any
-/// Diary project (`retrieval::diary_project`, fail-closed on parse error), and empty (never an
-/// error) when the journal list cannot be read.
+/// never recovering or writing): scoped strictly to `(data_dir, user, project.id)`, keeps only
+/// `checkpoint.task` (else `null`, matching core), cleans `error` on every status via
+/// `server_projects::task_failure::plain_failure`, is empty for any Diary project
+/// (`retrieval::diary_project`, fail-closed on parse error), and is empty (never an error) when
+/// the journal list cannot be read.
 pub(crate) async fn load_project_code_tasks(
     data_dir: &Path,
     user: &str,
@@ -4631,8 +4600,17 @@ pub(crate) async fn load_project_code_tasks(
             .map(|job| {
                 let mut view = server_projects::task_journals::code_view(job, &JValue::Null);
                 let error = view.get("error").clone();
+                let task = match job.checkpoint.get("task") {
+                    t if t.truthy() => t.clone(),
+                    _ => JValue::Null,
+                };
                 if let JValue::Obj(items) = &mut view {
-                    wtf16::set(items, "error", plain_failure(&error));
+                    wtf16::set(items, "task", task);
+                    wtf16::set(
+                        items,
+                        "error",
+                        server_projects::task_failure::plain_failure(&error),
+                    );
                 }
                 view
             })
@@ -5953,30 +5931,93 @@ mod project_code_tasks_tests {
 
     #[test]
     fn plain_failure_matches_core_rule() {
+        use server_projects::task_failure::plain_failure;
         const UNKNOWN: &str = "Something went wrong on the server, so the task stopped.";
-        assert_eq!(plain_failure(&JValue::Null), JValue::Null);
-        assert_eq!(plain_failure(&JValue::Undefined), JValue::Null);
-        let plain = "The tests did not pass after three rounds.";
-        assert_eq!(plain_failure(&JValue::from(plain)), JValue::from(plain));
-        for raw in [
-            "",
-            "failed",
-            "Two words.",
-            "lowercase start here.",
-            "Missing period at end",
-            "Fatal error at /srv/secret/path.",
-            "Could not open ENOENT file here.",
-            "Server at 192.0.2.1:8080 failed.",
-            "TypeError: Cannot read properties of null.",
-        ] {
+        let cases: &[JValue] = &[
+            JValue::Null,
+            JValue::Undefined,
+            JValue::from("The tests did not pass after three rounds."),
+            JValue::from("Model stopped early!"),
+            JValue::from("Did the check pass?"),
+            JValue::from(""),
+            JValue::from("failed"),
+            JValue::from("Two words."),
+            JValue::from("lowercase start here."),
+            JValue::from("Missing period at end"),
+            JValue::from("Fatal error at /srv/secret/path."),
+            JValue::from("Fatal error at C:\\secret\\path."),
+            JValue::from("Could not open ENOENT file here."),
+            JValue::from("Could not run `whoami` on host."),
+            JValue::from("Server at 192.0.2.1:8080 failed."),
+            JValue::from("Config key a.b.c was missing."),
+            JValue::from("TypeError: Cannot read properties of null."),
+            JValue::from("First line ok.\nSecond line not ok."),
+            JValue::from("Brace {value} not allowed here."),
+            JValue::from("Angle <tag> not allowed here."),
+            JValue::from("Assign a=b not allowed here."),
+            JValue::from("AAAA four words ok."),
+            JValue::from("AAAAA five words bad."),
+            JValue::from(format!("{} end.", "A".repeat(160)).as_str()),
+            JValue::from(format!("The {} end.", "a".repeat(151)).as_str()),
+        ];
+        // Direct unit expectations on the shared function.
+        assert_eq!(plain_failure(&cases[0]), JValue::Null);
+        assert_eq!(plain_failure(&cases[1]), JValue::Null);
+        assert_eq!(plain_failure(&cases[2]), cases[2]);
+        assert_eq!(plain_failure(&cases[10]), JValue::from(UNKNOWN));
+        assert_eq!(plain_failure(&cases[12]), JValue::from(UNKNOWN));
+        assert_eq!(plain_failure(&cases[21]), JValue::from(UNKNOWN));
+
+        // Compare every case against core/server/code-tasks.cjs plainFailure (via view()).
+        let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/server");
+        let payload = JValue::Arr(
+            cases
+                .iter()
+                .map(|c| {
+                    if matches!(c, JValue::Undefined) {
+                        JValue::from("__UNDEFINED__")
+                    } else {
+                        c.clone()
+                    }
+                })
+                .collect(),
+        );
+        let script = r#"
+          const path = require('node:path');
+          const { view } = require(path.join(process.argv[1], 'code-tasks.cjs'));
+          const items = JSON.parse(process.argv[2]);
+          const out = items.map((x) => {
+            const err = x === '__UNDEFINED__' ? undefined : x;
+            return view({ id: 'qa', status: 'failed', error: err }).error;
+          });
+          process.stdout.write(JSON.stringify(out));
+        "#;
+        let out = Command::new("node")
+            .args([
+                "-e",
+                script,
+                core_dir.to_str().unwrap(),
+                &wtf16::stringify(&payload).unwrap(),
+            ])
+            .output()
+            .expect("node must run core plainFailure parity check");
+        assert!(
+            out.status.success(),
+            "node failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let JValue::Arr(core_out) = wtf16::parse(&String::from_utf8(out.stdout).unwrap()).unwrap()
+        else {
+            panic!("expected JSON array from core plainFailure");
+        };
+        assert_eq!(core_out.len(), cases.len());
+        for (input, core_val) in cases.iter().zip(core_out.iter()) {
+            let rust_val = plain_failure(input);
             assert_eq!(
-                plain_failure(&JValue::from(raw)),
-                JValue::from(UNKNOWN),
-                "raw={raw}"
+                &rust_val, core_val,
+                "plain_failure drift for input={input:?}: rust={rust_val:?} core={core_val:?}"
             );
         }
-        let long = format!("{} end.", "A".repeat(160));
-        assert_eq!(plain_failure(&JValue::from(long.as_str())), JValue::from(UNKNOWN));
     }
 
     #[tokio::test]
@@ -6011,10 +6052,58 @@ mod project_code_tasks_tests {
         let _t6 = write_job(&user_dir, "code", PROJ_A, base + 60.0, Some("Task six"), Some("b6"), ("job.completed", None));
         let _t7 = write_job(&user_dir, "code", PROJ_A, base + 70.0, Some("Task seven"), Some("b7"), ("job.completed", None));
         let _no_task = write_job(&user_dir, "code", PROJ_A, base + 80.0, None, Some("b8"), ("job.completed", None));
+        let request_only_id = {
+            let clock = Arc::new(std::sync::Mutex::new(base + 85.0));
+            let c = Arc::clone(&clock);
+            let store = Store::with(
+                &user_dir,
+                StoreOptions {
+                    kinds: Some(vec!["code".to_owned()]),
+                    durable: false,
+                    retain_ms: 365.0 * 86_400_000.0,
+                    max_jobs: 50,
+                },
+                Box::new(move || {
+                    let mut g = c.lock().unwrap();
+                    let v = *g;
+                    *g += 1.0;
+                    v
+                }),
+                Box::new(server_projects::source_jobs::new_id),
+            );
+            let id = store
+                .create(NewJob {
+                    kind: "code",
+                    project_id: Some(PROJ_A),
+                    parent_id: None,
+                    capabilities: &[],
+                })
+                .unwrap();
+            store
+                .append(
+                    &id,
+                    "job.started",
+                    JValue::obj([("request", JValue::from("Request-only fallback text"))]),
+                )
+                .unwrap();
+            store
+                .append(&id, "job.failed", JValue::obj([("error", JValue::from("The task stopped early."))]))
+                .unwrap();
+            id
+        };
         let _other_proj = write_job(&user_dir, "code", PROJ_B, base + 90.0, Some("Wrong project"), Some("bx"), ("job.completed", None));
 
         let project = shared_project(PROJ_A);
         let native_tasks = load_project_code_tasks(&data_dir, USER_A, &project).await;
+        let req_only = native_tasks
+            .iter()
+            .find(|t| t.get("id").as_str() == Some(request_only_id.as_str()))
+            .expect("request-only task must still be listed");
+        assert_eq!(
+            req_only.get("task"),
+            &JValue::Null,
+            "must match core: checkpoint.task only, never request fallback"
+        );
         let native_block = chat_prepare::shared::for_chat(&project, &native_tasks)
             .unwrap()
             .expect("native for_chat must produce a block");
@@ -6050,6 +6139,7 @@ mod project_code_tasks_tests {
         assert_eq!(native_block, core_block, "native and core forChat blocks differ");
         assert!(!native_block.contains("/srv/private/file"));
         assert!(!native_block.contains("Wrong project"));
+        assert!(!native_block.contains("Request-only fallback text"));
         assert!(!native_block.contains("Task one"), "oldest task beyond MAX_TASKS=6 must be excluded");
 
         // Compare through chat_prepare::shadow::compare_with as well (same path as chat_prepare_shadow.rs).
