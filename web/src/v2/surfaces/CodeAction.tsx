@@ -112,7 +112,8 @@ function ChangedFile({ path, rows, gone, binary, cut, open, waiting }: { path: s
   const t = useT();
   const [unfolded, setShown] = useState(open);
   const shown = waiting || unfolded;
-  const head = <CodeHead name={path}><LineCount rows={rows} /></CodeHead>;
+  // Without a line added or removed there is nothing to count: "+0 −0" would read as if nothing had changed.
+  const head = <CodeHead name={path}>{rows.some((r) => r.kind === 'add' || r.kind === 'del') && <LineCount rows={rows} />}</CodeHead>;
   const size = (n: number | null) => formatSize(n ?? 0, t.locale);
   const sizes = !binary ? '' : binary.before === null ? t('folders.binary.new', { size: size(binary.after) }) : binary.after === null ? t('folders.binary.gone', { size: size(binary.before) }) : t('folders.binary.changed', { before: size(binary.before), after: size(binary.after) });
   // No line to read: its name, its sizes, and that this is all there is to see here.

@@ -82,7 +82,8 @@ test('a file that is no text: its name and sizes, and that this is all there is 
   const pieces = [{ ...PNG, binary: { before: 1200, after: 1340 } }];
   await done({ changes: WITH, over: { pieces, step: 1000 } }, async (d) => {
     await d.settle(150); assert.match(d.q('[data-must-see="p.png"]').textContent, /^p\.png ?Changed: 1\.2 ?kB before, 1\.3 ?kB now\. It is no text, so only its name and size are shown here\./i);
-    assert.equal(d.take().disabled, false); await d.click(d.take()); await d.settle(100); assert.equal(d.s.taken.length, 1);
+    assert.equal(d.take().disabled, false); await d.click(d.take()); await d.settle(200); assert.equal(d.s.taken.length, 1);
+    assert.doesNotMatch(d.q('[data-changes]').textContent, /\+0/, 'also once it is taken in: nothing is counted where there are no lines');
   });
   // The end was in view, the picture above it not.
   await done({ changes: WITH, inView: false, over: { pieces, step: 1000 } }, async (d) => {
