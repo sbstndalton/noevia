@@ -141,6 +141,20 @@ test('a long question is met at its beginning, once; what fits, and what is out 
   });
 });
 
+test('whoever stood at the end when a question came still counts as there: the room for the bars and the box goes away with it, and is no reading further up', async () => {
+  await withDom(server, {}, async (d) => {
+    const { belowHim, talkHeight } = await d.ssr('/src/v2/lib/ask-at-start.ts');
+    const box = d.w.document.createElement('div'); d.w.document.body.append(box); let room = 220; const talk = { high: 2000 };
+    Object.defineProperty(box, 'clientHeight', { get: () => 580 + room }); Object.defineProperty(box, 'scrollHeight', { get: () => talk.high + room });
+    box.style.padding = '60px 0 160px';
+    const was = talkHeight(box); assert.equal(was, 2000);
+    for (const [up, below] of [[0, 0], [400, 400]]) {
+      room = 220; box.style.padding = '60px 0 160px'; talk.high = 2000; box.scrollTop = box.scrollHeight - box.clientHeight - up; assert.equal(belowHim(box, was), below);
+      room = 0; box.style.padding = '0px'; talk.high = 2600; assert.equal(belowHim(box, was), below, `${up} px further up, with the question`);
+    }
+  });
+});
+
 test('Code: what is asked about has its beginning before its words and its end after them, and the beginning counts there too', async () => {
   const long = Array.from({ length: 161 }, (_, i) => `echo ${i}`).join('\n');
   for (const approval of [{ ...APPROVAL, command: long, arguments: null }, { ...APPROVAL, command: 'npm test', arguments: null }]) {

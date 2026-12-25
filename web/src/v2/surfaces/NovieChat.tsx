@@ -1,7 +1,7 @@
 // Noevia's start page where it is Novie's (`#/agents`): the talk with her, and nothing before it. Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, KeyRound, Mic, Square, X } from 'lucide-react';
+import { Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, KeyRound, Mic, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { showEnd, showStart, useSeen } from '../components/use-seen';
 import { Button } from '../components/ui/button';
@@ -10,6 +10,7 @@ import { useFeature } from '../data/features';
 import { Hearing, putIn, type HearDeps, type HearWhy } from '../data/hearing';
 import { SessionContext } from '../data/session';
 import { useHeldPlace } from '../lib/held-place';
+import { useRunFoot } from '../lib/run-foot';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
 import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
@@ -55,7 +56,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
-    <SurfaceLayout bare ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
+    <SurfaceLayout bare runs ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
       <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
         {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
         {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
@@ -127,6 +128,9 @@ function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
 const stillBelow = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight;
 
 function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: string }) {
+  // What waits for her: on a low view one line in the box stands for the list, and he opens it from there.
+  const listId = useId(), [opened, setListOpen] = useState(false), waitingFor = state.waiting.length + state.more, listOpen = opened && waitingFor > 0;
+  useEffect(() => { if (!waitingFor) setListOpen(false); }, [waitingFor]);
   const t = useT();
   const scroll = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
@@ -222,6 +226,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     watch.observe(el); watch.observe(el.firstElementChild);
     return () => watch.disconnect();
   }, [stay]);
+  const foot = useRunFoot(stay); // the talk runs on beneath the box: a box that grows covers more of it
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
@@ -239,7 +244,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
 
   return (
     <>
-      <div ref={scroll} className="nt-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); remember(); }}>
+      <div ref={scroll} className="nt-scroll run-scroll" tabIndex={-1} onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={(e) => { const el = e.currentTarget; atEnd.current = stillBelow(el) < 48; lookBelow(); remember(); }}>
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
@@ -263,11 +268,13 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {card && <Ask key={card.request} card={card} state={state} tab={tab} />}
         </div>
       </div>
+      <div ref={foot} className="run-foot nt-foot-run">
       <div ref={way} className="nt-below">
         {below && <button type="button" data-novie-below={below} onClick={goBelow}><ArrowDown aria-hidden className="size-4" /> {t(below === 'question' ? 'novie.newQuestion' : 'novie.new')}</button>}
       </div>
-      <Queue state={state} tab={tab} />
-      <Box state={state} tab={tab} />
+      <Queue state={state} tab={tab} id={listId} open={listOpen} />
+      <Box state={state} tab={tab} waits={waitingFor > 0 ? { count: waitingFor, list: listId, open: listOpen, toggle: () => setListOpen(!listOpen) } : undefined} />
+      </div>
     </>
   );
 }
@@ -298,12 +305,12 @@ function Doing({ state }: { state: NovieState }) {
 }
 
 /** What waits for her, above the box: in its order, with what becomes of it after Stop, and each can be changed or taken back. */
-function Queue({ state, tab }: { state: NovieState; tab: NovieTab }) {
+function Queue({ state, tab, id, open }: { state: NovieState; tab: NovieTab; id: string; /** On a low view it is only there when he has opened it from the box, or to say what became of one. */ open: boolean }) {
   const t = useT();
   const { waiting, more, tookBack } = state;
   if (!waiting.length && !more && !tookBack) return null;
   return (
-    <section className="nt-queue" data-novie-queue="" aria-label={t('novie.waits.label')}>
+    <section id={id} className="nt-queue" data-novie-queue="" data-open={open || tookBack ? '' : undefined} aria-label={t('novie.waits.label')}>
       {(waiting.length > 0 || more > 0) && <p className="nt-over" data-novie-after-stop="">{t('novie.waits.head')}</p>}
       {more > 0 && <p className="nt-over" data-novie-more-wait="">{t.plural('novie.waits.more', more)}</p>}
       {waiting.length > 0 && <ol>{waiting.map((w, i) => <Waits key={w.id} it={w} first={i === 0 && !more} tab={tab} />)}</ol>}
@@ -441,7 +448,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, d
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. Otherwise, while it is empty, the button is the microphone. */
-export function Box({ state, tab, deps }: { state: NovieState; tab: NovieTab; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
+export function Box({ state, tab, waits: list, deps }: { state: NovieState; tab: NovieTab; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; toggle: () => void }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note } = state;
@@ -495,6 +502,11 @@ export function Box({ state, tab, deps }: { state: NovieState; tab: NovieTab; /*
             void tab.send();
           }}
         />
+        {list && (
+          <button type="button" className="nt-waits" data-novie-waits-line="" aria-expanded={list.open} aria-controls={list.list} onClick={list.toggle}>
+            {t.plural('novie.waits.short', list.count)} {list.open ? <ChevronDown aria-hidden className="size-4" /> : <ChevronUp aria-hidden className="size-4" />}
+          </button>
+        )}
         <div className="comp-row">
           {/* One group: what she may do and how long she thinks get their places before it (feat/novie-choices). */}
           <div className="nt-acts">

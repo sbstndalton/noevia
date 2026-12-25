@@ -364,6 +364,7 @@ test('opened after he sent them: the page says how many wait, not which, and nev
     Object.assign(m.she, { runs: ['r_1', 'r_2', 'r_3'], novie: 'answering', messages: [line('m_1', 'him', 'One')] });
     const { tab } = await page(d, m);
     assert.match(d.q('[data-novie-more-wait]').textContent, /^2 more of your messages wait for her\.$/);
+    assert.equal(d.q('[data-novie-waits-line]').textContent.trim(), '2 messages wait', 'the line for a low view counts them too');
     // An asking that began before this message left can't know of it.
     const slow = held(() => status({ runs: ['r_1', 'r_2'], novie: 'answering' }));
     m.she.answer['/status'] = slow.answer;
@@ -918,6 +919,39 @@ test('found again after a reload: the next message is refused, and her answer, h
       assert.deepEqual(m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run), ['r_1'], `${what}: Stop reaches the one he sees`);
       tab.close();
     }
+  });
+});
+
+test('on a low view one line in the box stands for what waits: it says how many, opens the list and closes it, and goes with the last one', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), line = () => d.q('[data-novie-waits-line]'), list = () => d.q('[data-novie-queue]');
+    const write = async (text) => { await d.act(async () => { tab.type(text); void tab.send(); await tick(); }); };
+    await write('One');
+    await d.act(async () => { m.on(1).say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }); await tick(); });
+    assert.equal(line(), null, 'she is at it, and nothing waits');
+    await write('Two');
+    assert.deepEqual([line().textContent.trim(), line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['1 message waits', 'false', false]);
+    assert.equal(line().getAttribute('aria-controls'), list().id);
+    assert.ok(line().closest('.composer'), 'in the box, beside his words');
+    await write('Three');
+    assert.equal(line().textContent.trim(), '2 messages wait');
+    await d.click(line());
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['true', true]);
+    assert.equal(d.qa('[data-novie-waits]').length, 2);
+    await d.click(line());
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['false', false]);
+    // He takes one back from the open list. What became of it is said, also when he has closed the list or nothing waits any more.
+    // They leave the page one by one: the third only when she has the second.
+    for (const n of [2, 3]) await d.act(async () => { m.on(n).say({ event: 'accepted', run: `r_${n}` }); await tick(); });
+    await d.click(line());
+    for (const n of [2, 3]) { await d.click(d.q('[data-novie-take-back]')); await d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); }); }
+    assert.deepEqual([line(), d.qa('[data-novie-waits]').length], [null, 0]);
+    assert.match(d.q('[data-novie-took-back]').textContent, /Taken back/);
+    assert.ok(list().hasAttribute('data-open'), 'and it is in view');
+    // The next one that waits is one line again, not an open list.
+    await write('Four');
+    assert.equal(line().getAttribute('aria-expanded'), 'false');
+    tab.close();
   });
 });
 
