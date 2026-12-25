@@ -109,6 +109,9 @@ struct MockEngine {
     tickets: Mutex<Vec<(String, String)>>,
     /// Every address asked for, query and all.
     addresses: Mutex<Vec<String>>,
+    /// While set to [`MODELS`] or [`ANSWER`], that waits, and the turn that asked for it with it; `held` counts those.
+    hold: tokio::sync::watch::Sender<Option<&'static str>>,
+    held: std::sync::atomic::AtomicUsize,
 }
 
 /// Thinks, says a word, ends: each only when the test allows it, the answer's first byte included.
@@ -151,6 +154,21 @@ async fn piece_by_piece(allowed: Arc<tokio::sync::Semaphore>) -> Response<UpBody
         .unwrap()
 }
 
+/// The engine's model list, asked for while a turn is prepared.
+const MODELS: &str = "models";
+/// A streamed reply, its request already in `chat_requests`.
+const ANSWER: &str = "answer";
+
+impl MockEngine {
+    async fn wait(&self, what: &'static str) {
+        let mut hold = self.hold.subscribe();
+        if *hold.borrow() == Some(what) {
+            self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = hold.wait_for(|h| *h != Some(what)).await;
+        }
+    }
+}
+
 async fn mock_engine() -> Arc<MockEngine> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let eng = Arc::new(MockEngine {
@@ -162,6 +180,8 @@ async fn mock_engine() -> Arc<MockEngine> {
         feed_lines: Mutex::default(),
         tickets: Mutex::default(),
         addresses: Mutex::default(),
+        hold: tokio::sync::watch::Sender::new(None),
+        held: std::sync::atomic::AtomicUsize::new(0),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -206,6 +226,7 @@ async fn mock_engine() -> Arc<MockEngine> {
                             ));
                         }
                         if path == "/models" || path == "/v1/models" {
+                            e.wait(MODELS).await;
                             let body = serde_json::json!({
                                 "object": "list",
                                 "data": [
@@ -245,6 +266,7 @@ async fn mock_engine() -> Arc<MockEngine> {
                                     .to_string(),
                                 ));
                             }
+                            e.wait(ANSWER).await;
                             // A model that shows a card when asked for one and offered the tool.
                             let last = v["messages"].as_array().and_then(|m| m.last());
                             let asked = last.is_some_and(|m| {
@@ -1051,24 +1073,28 @@ async fn a_card_is_shown_saved_and_answered_once() {
     assert!(body.contains("uiAnswerUsed"), "{body}");
 }
 
-/// Sends a card answer and drops the connection `after` that, without reading a byte. `named`: as the web app sends it, a
-/// turn the server goes on with; otherwise leaving ends the turn.
-async fn answer_and_leave(
-    f: &TestFront,
+/// Sends a card answer without reading a byte of what comes back. `named`: as the web app sends it, a turn the server goes
+/// on with; otherwise leaving ends the turn.
+async fn send_answer(f: &TestFront, body: &serde_json::Value, named: Option<&str>) -> TcpStream {
+    send_unread((f.addr, f.jar.clone(), f.csrf.clone()), body, named).await
+}
+
+/// Sends a message as [`send_answer`] and drops the connection `after` that.
+async fn send_and_leave(
+    who: (SocketAddr, String, String),
     body: &serde_json::Value,
     named: Option<&str>,
     after: std::time::Duration,
 ) {
-    let who = (f.addr, f.jar.clone(), f.csrf.clone());
-    send_and_leave(who, body, named, after).await;
+    let _open = send_unread(who, body, named).await;
+    tokio::time::sleep(after).await;
 }
 
-async fn send_and_leave(
+async fn send_unread(
     (addr, jar, csrf): (SocketAddr, String, String),
     body: &serde_json::Value,
     named: Option<&str>,
-    after: std::time::Duration,
-) {
+) -> TcpStream {
     let body = body.to_string();
     let detach = named.map_or_else(String::new, |turn| {
         format!("x-noevia-detach: 1\r\nx-noevia-turn: {turn}\r\n")
@@ -1080,15 +1106,31 @@ async fn send_and_leave(
     );
     s.write_all(head.as_bytes()).await.unwrap();
     s.write_all(body.as_bytes()).await.unwrap();
-    tokio::time::sleep(after).await;
-    drop(s);
+    s
+}
+
+/// When the client of [`a_card_never_stays_claimed_when_the_client_leaves_right_after_answering`] leaves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Leaves {
+    /// The server has the turn and prepares it: the card is taken, the model not asked.
+    Preparing,
+    /// The model is asked, and has not answered.
+    Asked,
+    /// So many milliseconds after sending, wherever the server is by then: perhaps it has not read the request.
+    After(u64),
 }
 
 /// noevia#4458, noevia#4459: the client is gone right after it sent its answer, at any moment. A turn the server goes on
 /// with keeps the answer and the reply. A turn that ended with its client either never asked the model, and the card can be
 /// answered again, or did, and then the answer is in the chat. No card stays closed with nothing to show for it.
+///
+/// noevia#4609: a client that leaves by the clock may be gone before a busy server has read its request, and then there is
+/// no turn to keep. So which of these it must be is asked only of clients that left at a known point: the engine keeps the
+/// turn there until the server has closed their connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering() {
+    use std::sync::atomic::Ordering::SeqCst;
+    use Leaves::{After, Asked, Preparing};
     let mut switches = CARD_SWITCHES.to_vec();
     switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some("true")));
     let f = spawn_front(true, &switches).await;
@@ -1098,11 +1140,29 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
         let now = server_projects::transcript::read(&f.data, &user, chat).unwrap();
         serde_json::from_str(&js_json::wtf16::stringify(&now.history).unwrap()).unwrap()
     };
+    // Whether the turn is one the server goes on with, when its client leaves, and whether the answer must then be kept
+    // (`None`: that depends on how far the server was). Few: the account may ask 30 times a minute, and a refused answer
+    // counts.
+    let clients = [
+        (true, Preparing, Some(true)),
+        (true, Asked, Some(true)),
+        (false, Preparing, Some(false)),
+        (false, Asked, Some(true)),
+        (true, After(0), None),
+        (true, After(4), None),
+        (true, After(8), None),
+        (false, After(0), None),
+        (false, After(2), None),
+        (false, After(4), None),
+        (false, After(6), None),
+        (false, After(8), None),
+    ];
     let (mut kept, mut again) = (0, 0);
-    for step in 0..10_u32 {
-        let named = step % 2 == 0;
+    let mut asked_with = Vec::new();
+    for (step, (named, leaves, must_keep)) in clients.into_iter().enumerate() {
         let chat = format!("6f0c1a52-3d0e-4c57-9a55-0b1f6f2a98{step:02}");
-        let ui_id = format!("ui_gone{step}");
+        // Ends in a letter, so that no card's id is the start of another's.
+        let ui_id = format!("ui_gone{step}x");
         let history = serde_json::json!({"history": [
             {"role": "user", "content": CARD_ASK},
             {"role": "assistant", "content": "Pick one.", "ui": {"v": 1, "uiId": ui_id, "spec": spec, "fallback": "x"}}]});
@@ -1111,58 +1171,90 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
         let answer = serde_json::json!({"chatId": chat, "message": "Coffee", "history": [],
             "uiAnswer": {"uiId": ui_id, "nodeId": "drink", "event": "choice", "value": {"selected": ["b"]}}});
         let turn = format!("qa-gone-{step}");
-        let after = std::time::Duration::from_millis(u64::from(step / 2) * 2);
-        answer_and_leave(&f, &answer, named.then_some(turn.as_str()), after).await;
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let whole = |now: &[serde_json::Value]| {
-            now.len() == 4
-                && now[2]["uiAnswer"]["uiId"] == ui_id.as_str()
-                && now[2]["content"] == "Coffee"
-                && now[3]["content"] == "Hello Node-free."
+        let who = format!("named {named}, leaves {leaves:?}");
+        let limit = std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + limit;
+        let in_time = |what: &str| {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{who}: {what}, and the chat holds {:?}",
+                saved(&chat)
+            );
         };
-        if named {
-            let patience = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            while !whole(&saved(&chat)) && std::time::Instant::now() < patience {
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+        let held = f.engine.held.load(SeqCst);
+        f.engine.hold.send_replace(match leaves {
+            Preparing => Some(MODELS),
+            Asked => Some(ANSWER),
+            After(_) => None,
+        });
+        let mut s = send_answer(&f, &answer, named.then_some(turn.as_str())).await;
+        if let After(ms) = leaves {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            drop(s);
+        } else {
+            let ask = serde_json::json!({"chatId": chat, "turn": turn});
+            loop {
+                let mut there = f.engine.held.load(SeqCst) > held;
+                if leaves == Asked {
+                    let sent = f.engine.chat_requests.lock().unwrap();
+                    there = there && sent.iter().any(|v| v.to_string().contains(&ui_id));
+                } else if there && named {
+                    // The server's own word that it has this turn, whoever else asked for the model list.
+                    let (_, body) = post(&f, "/api/chat/running", &ask).await;
+                    there = body.contains(r#""running":true"#);
+                }
+                if there {
+                    break;
+                }
+                in_time("the server never got that far");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-            if whole(&saved(&chat)) {
-                kept += 1;
-                continue;
-            }
-            // Gone before the server had read the request: there was no turn, so nothing is saved and the card is open.
-            assert_eq!(saved(&chat).len(), 2, "after {after:?}: half a turn");
+            // The client goes, and the server closes its side: it has seen that.
+            s.shutdown().await.unwrap();
+            let mut rest = Vec::new();
+            let closed = tokio::time::timeout(limit, s.read_to_end(&mut rest)).await;
+            assert!(closed.is_ok(), "{who}: the server did not see that");
+            f.engine.hold.send_replace(None);
         }
-        // Ended with its client: the turn needs a moment to notice.
+
+        // Seldom, and ever more so: each try counts as asking the model.
+        let mut pause = std::time::Duration::from_millis(400);
         loop {
-            // Seldom: the account may ask the model 30 times a minute.
-            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-            if saved(&chat).len() > 2 {
-                assert_eq!(saved(&chat)[2]["uiAnswer"]["uiId"], ui_id.as_str());
+            tokio::time::sleep(pause).await;
+            pause *= 2;
+            let now = saved(&chat);
+            if now.len() > 2 {
+                assert_eq!(now[2]["uiAnswer"]["uiId"], ui_id.as_str());
+                assert_eq!(now[2]["content"], "Coffee");
+                // A turn the server goes on with has its reply in a moment; one that ended with its client may have none.
+                if named && !(now.len() == 4 && now[3]["content"] == "Hello Node-free.") {
+                    in_time("half a turn");
+                    continue;
+                }
+                assert_ne!(must_keep, Some(false), "{who}: kept, but never asked");
                 kept += 1;
                 break;
             }
+            // Nothing saved: there was no turn, or it ended with its client, and the card is open. Or it is still at it.
             let (status, body) = post(&f, "/api/chat", &answer).await;
             if status == 200 {
+                assert_ne!(must_keep, Some(true), "{who}: the turn was lost");
                 again += 1;
                 break;
             }
-            assert!(
-                status == 409 && std::time::Instant::now() < deadline,
-                "after {after:?}: {status} {body}, and the chat holds {:?}",
-                saved(&chat)
-            );
+            assert_eq!(status, 409, "{who}: {body}");
+            in_time("the card stays claimed");
+        }
+        if must_keep == Some(true) {
+            asked_with.push(ui_id);
         }
     }
     println!("saved {kept}, open again {again}");
-    assert!(
-        kept >= 2,
-        "only {kept} of 5 turns that outlive their client were kept"
-    );
     // noevia#4458: every claim the model was asked with is on disk, by its ids only.
     let claims = std::fs::read_to_string(f.user_dir.join("card-answers.json")).unwrap();
     assert!(
-        claims.contains("ui_gone") && !claims.contains("Coffee"),
+        asked_with.iter().all(|id| claims.contains(id)) && !claims.contains("Coffee"),
         "{claims}"
     );
 }
