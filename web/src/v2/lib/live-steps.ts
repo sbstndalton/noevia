@@ -260,6 +260,9 @@ export function createStepLog(now: () => number = Date.now) {
 /** Once a reply is over, so is each of its steps. */
 export const endSteps = (marks: StepMark[] | undefined, now = Date.now()): StepMark[] | undefined => marks?.map((m) => (m.until === undefined ? { ...m, until: now } : m));
 
+/** The server's own rule for a result that is an error (chat.cjs): several refusals come as a plain result with no flag. Only whether, never the text. */
+const isErrorResult = (call: Pick<ToolCallView, 'result'>): boolean => typeof call.result === 'string' && /^ERROR\b/.test(call.result);
+
 /** How a call ended that did not do what it is named after. Nobody declined a card that ran out of time. */
 function callEnd(call: ToolCallView, live: boolean, ranOut: boolean): StepEnd | undefined {
   switch (call.status) {
@@ -267,7 +270,7 @@ function callEnd(call: ToolCallView, live: boolean, ranOut: boolean): StepEnd | 
     case 'error': return 'failed';
     case 'stopped': return 'unfinished';
     case 'running': case 'pending': return live ? undefined : 'unfinished';
-    default: return undefined;
+    default: return isErrorResult(call) ? 'failed' : undefined;
   }
 }
 
@@ -284,7 +287,7 @@ function callStep(id: string, call: ToolCallView, { live, ranOut = false, label 
     ...(ended ? { ended } : {}),
     ...(diary ? { diary: diaryWord(call, live, ended) } : {}),
     detail: kind === 'asking' ? null : toolDetail(kind, call, label),
-    state: running ? (live ? 'open' : 'stopped') : call.status === 'error' ? 'failed' : call.status === 'stopped' || call.status === 'denied' ? 'stopped' : 'done',
+    state: running ? (live ? 'open' : 'stopped') : ended === 'failed' ? 'failed' : call.status === 'stopped' || call.status === 'denied' ? 'stopped' : 'done',
     since: mark?.since ?? null, until: mark?.until ?? null,
   };
 }
