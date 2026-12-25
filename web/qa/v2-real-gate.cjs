@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// "What allows works only after its end was in view, and only on a button that stands still": the six ways around it, tried in the built app with nothing shortened and
+// "What allows works only after its end was in view, and only on a button that stands still": the seven ways around it, tried in the built app with nothing shortened and
 // nothing pretended (Security, Dec 25, 2026): its own times, the browser's own view, its own layout. The unit tests set the times to nothing; this script is the proof.
 // One check, [fold], [keyboard], … each; the runs that must fail (each rule taken out of a build of its own) name theirs with QA_ONLY.
 //   npm run build && node qa/v2-real-gate.cjs
@@ -41,7 +41,7 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
       await p.goto(`${base}/ui-v2.html#/chat/qa-c1`);
       const card = p.locator('[data-approval="open"]').first(); await card.waitFor({ timeout: 20000 });
       const g = {
-        p, ctx, card, answers, allow: card.locator('button', { hasText: /^Approve$/ }), end: card.locator('[data-request-end]'),
+        p, ctx, card, answers, pending, allow: card.locator('button', { hasText: /^Approve$/ }), end: card.locator('[data-request-end]'),
         /** Puts the end `up` px above the lower edge of the talk. The wheel says first that he left the end, or the chat would follow it. */
         put: async (up) => { await g.end.evaluate((e, u) => { let box = e.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; box.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true })); box.scrollTop += e.getBoundingClientRect().bottom - (box.getBoundingClientRect().bottom - u); }, up); await p.waitForTimeout(60); },
         /** A chat opens at its end, so its question has been seen: away from there, and the page a little shorter, asks anew. */
@@ -111,6 +111,18 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         }
         check(wrong.length === 0, `${at} there at load, a long talk above it, turned both ways: never on with its end out of view`, wrong);
         await g.shot('still');
+        return g;
+      },
+      words: async (size, at) => {
+        const g = await open(size, 70);
+        await g.put(120); check(await g.on(), `${at} its end in view: on`);
+        await g.put(-900); check(await g.on(300), `${at} scrolled up: still on`);
+        // The server sends other words under the same question, exactly as long; the page asks every few seconds.
+        g.pending[0].card.args = g.pending[0].card.args.replaceAll('of the note', 'of the memo');
+        await g.card.getByText('of the memo').first().waitFor({ timeout: 9000 });
+        check(!(await g.on()) && !(await g.card.innerText()).includes('of the note'), `${at} other words under the same question: they are shown, and off until read`);
+        await g.shot('words');
+        await g.put(120); check(await g.on(), `${at} their end in view: on`);
         return g;
       },
       turn: async (size, at) => {
