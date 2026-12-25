@@ -574,3 +574,71 @@ async fn a_task_in_a_repository_of_the_operator_needs_no_project() {
     })
     .await;
 }
+
+/// Another assistant outside the house: the folder isn't dead for him, his yes is for one alone, and it ends when another
+/// one is seen there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_yes_is_for_this_folder_and_this_assistant_alone() {
+    within(async {
+        let r = rig(opts(&[ON, MODES, AWAY])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, garden(), &json!({}));
+        r.mode(OWNER, "hybrid");
+        let id = r.bring_in(true).await;
+        let (status, v) = r.make(json!({"name": "Notes tool", "empty": true})).await;
+        assert_eq!(status, 201, "{v}");
+        let second = v["folder"]["id"].as_str().unwrap().to_owned();
+        let at = |id: &str| format!("/api/code/folders/{id}/assistant");
+        let yes = |to: &Value| Some(json!({"assistant": to, "cloudOk": true}));
+        let code = |(status, v): (u16, Value)| (status, v["code"].as_str().unwrap_or("").to_owned());
+        let machine = |on: bool| {
+            let db = Connection::open(server_store::db_path(&r.data)).unwrap();
+            if on {
+                db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('inference:machines',?1)", [r#"{"version":1,"machines":[{"id":"qa-m","name":"QA other","address":"http://qa-other.invalid"}],"assignments":{"chatCode":{"machine":"qa-m","port":8080,"model":"qa-code"}}}"#]).unwrap();
+            } else {
+                db.execute("DELETE FROM settings WHERE key='inference:machines'", []).unwrap();
+            }
+        };
+        let (status, first) = r.call(OWNER, "GET", &at(&id), None).await;
+        assert_eq!((status, &first["goesTo"]["kind"], &first["agreed"], &first["allowed"]), (200, &json!("cloud"), &json!(true), &json!(true)), "{first}");
+        // The yes at the import was for that folder alone.
+        let (_, v) = r.call(OWNER, "GET", &at(&second), None).await;
+        assert_eq!((&v["assistant"], &v["agreed"]), (&first["assistant"], &json!(false)));
+        assert_eq!(code(r.begin(OWNER, &second).await), (409, "cloud_needs_yes".into()));
+
+        // Another one: another name for it, and the old yes is over.
+        machine(true);
+        let (_, other) = r.call(OWNER, "GET", &at(&id), None).await;
+        assert_eq!((&other["agreed"], &other["goesTo"]["assistants"]), (&json!(false), &json!(["QA other"])), "{other}");
+        assert_ne!(other["assistant"], first["assistant"]);
+        // A yes to what was shown before is none to this one.
+        assert_eq!(code(r.call(OWNER, "POST", &at(&id), yes(&first["assistant"])).await), (409, "assistant_changed".into()));
+        machine(false);
+        assert_eq!(code(r.begin(OWNER, &id).await), (409, "cloud_needs_yes".into()), "the first is back, his yes is not");
+
+        // Only his own word, whole, and for one who may.
+        for bad in [json!({}), json!({"assistant": first["assistant"]}), json!({"assistant": first["assistant"], "cloudOk": "yes"}), json!({"cloudOk": true})] {
+            assert_eq!(code(r.call(OWNER, "POST", &at(&id), Some(bad)).await), (400, "invalid".into()));
+        }
+        assert_eq!(r.call(OTHER, "POST", &at(&id), yes(&first["assistant"])).await.0, 404);
+        assert_eq!(r.call(MEMBER, "POST", &at(&id), yes(&first["assistant"])).await.0, 403);
+        let (status, _) = r.call_guarded(OWNER, "POST", &at(&id), yes(&first["assistant"]), "").await;
+        assert_eq!(status, 403, "without the page's own token");
+        r.mode(OWNER, "local");
+        assert_eq!(code(r.call(OWNER, "POST", &at(&id), yes(&first["assistant"])).await), (409, "local_only".into()));
+        r.mode(OWNER, "hybrid");
+        r.diary_at(OWNER, "Work");
+        assert_eq!(code(r.call(OWNER, "POST", &at(&id), yes(&first["assistant"])).await), (409, "protected".into()));
+        r.diary_at(OWNER, "Life/Journal");
+        assert_eq!(code(r.begin(OWNER, &id).await), (409, "cloud_needs_yes".into()), "none of these counted");
+
+        let got = r.call(OWNER, "POST", &at(&id), yes(&first["assistant"])).await;
+        assert_eq!(got, (200, json!({"ok": true})));
+        let (status, v) = r.begin(OWNER, &id).await;
+        assert_eq!(status, 202, "{v}");
+        r.task_until(v["taskId"].as_str().unwrap(), |v| v["status"] == "completed").await;
+        assert_eq!(code(r.begin(OWNER, &second).await), (409, "cloud_needs_yes".into()), "the other folder still waits for one");
+        r.quiet().await;
+    })
+    .await;
+}
