@@ -145,6 +145,9 @@ pub struct Reader<'a> {
     pub diary: &'a Diary,
     /// Whether this chat used the Diary; yes when that can't be told.
     pub used_diary: &'a dyn Fn(&str) -> bool,
+    /// The same for messages just read, asked after reading them: a call that came in between counts. `None`: can't
+    /// be told.
+    pub used_diary_in: &'a dyn Fn(&str, &JValue) -> Option<bool>,
 }
 
 /// An id as an address and an answer carry it.
@@ -380,18 +383,24 @@ impl Reader<'_> {
             .into_iter()
             .find(|(id, _)| *id == chat)
             .ok_or(No::Missing)?;
-        let diary = self.diary_chat(id);
-        if diary && !diary_on {
+        // Known already: its messages aren't even read.
+        let known = self.diary_chat(id);
+        if known && !diary_on {
             return Err(No::DiaryOff);
         }
-        self.chat(id, meta, diary)
+        let got = self.chat(id, meta, known)?;
+        if got.diary && !diary_on {
+            return Err(No::DiaryOff);
+        }
+        Ok(got)
     }
 
-    fn chat(&self, id: &str, meta: &JValue, diary: bool) -> Result<Got, No> {
+    fn chat(&self, id: &str, meta: &JValue, known: bool) -> Result<Got, No> {
         let now = transcript::read(self.data_dir, self.user, id).map_err(|e| match e {
             TranscriptError::InvalidChat => No::Missing,
             _ => No::Unavailable,
         })?;
+        let diary = known || (self.used_diary_in)(id, &now.history) != Some(false);
         let his = if self.imported(id)? {
             By::Foreign
         } else {
@@ -481,7 +490,10 @@ impl Reader<'_> {
         };
         let project = job.project_id.as_str().unwrap_or("").to_owned();
         self.project(&project)?;
-        let mut pieces = vec![task(id, &job).text(str_of(&job.checkpoint, "task"))];
+        // The whole request where it was kept; older tasks have only its beginning.
+        let words = job.request.as_str().filter(|r| !r.is_empty());
+        let words = words.unwrap_or_else(|| str_of(&job.checkpoint, "task"));
+        let mut pieces = vec![task(id, &job).text(words)];
         let said = match &job.assistant_output {
             JValue::Str(s) => s.as_str(),
             other => str_of(other, "text"),
@@ -509,4 +521,38 @@ fn task(id: &str, job: &Job) -> Piece {
         .title(&first)
         .at(&job.updated_at)
         .state(job.status.as_str().unwrap_or("unknown"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const USER: &str = "11111111-2222-4333-8444-555555555555";
+
+    /// A Diary tool runs between the first look at a chat and the reading of it.
+    #[test]
+    fn a_diary_call_that_comes_while_a_chat_is_read_still_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("users").join(USER);
+        std::fs::create_dir_all(&dir).unwrap();
+        let projects = r#"{"projects":[{"id":"p","name":"P","chats":[{"id":"c-1","title":"T"}]}]}"#;
+        std::fs::write(dir.join("projects.json"), projects).unwrap();
+        let history = r#"{"history":[{"role":"assistant","content":"words"}]}"#;
+        std::fs::write(dir.join("history-c-1.json"), history).unwrap();
+        for (after, diary) in [(Some(false), false), (Some(true), true), (None, true)] {
+            let reader = Reader {
+                data_dir: root.path(),
+                user: USER,
+                diary: &Diary::Unknown,
+                used_diary: &|_| false,
+                used_diary_in: &|_, _| after,
+            };
+            let shut = reader.item("p", "chat:c-1", false);
+            assert_eq!(shut.is_err(), diary, "{after:?}");
+            assert!(!diary || shut == Err(No::DiaryOff));
+            let open = reader.item("p", "chat:c-1", true).unwrap();
+            assert_eq!((open.diary, open.pieces.len()), (diary, 2));
+        }
+    }
 }

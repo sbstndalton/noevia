@@ -22,6 +22,8 @@ can be Diary text. Reading such a chat counts as a Diary read: before its text l
 the Diary's log the same kind of line, as when she reads a day. If either fails, nothing leaves. A chat with nothing stored to
 look at counts as one that used the Diary.
 
+Of a very long chat she reads what its transcript holds, not the oldest messages that moved to its archive.
+
 Known limit: a document, a memory line or a code task into which somebody copied Diary text by hand isn't marked anywhere, so it
 is read like any other.
 
@@ -78,15 +80,18 @@ a minute without a good key or signature.
 
 In the signed-in browser of the one account, as an administrator; for everybody else the addresses don't exist.
 
-- `GET /api/novie-door`: `{"on", "changedAt", "token": {"id", "label", "lastUsedAt"} or null, "diary"}`
-- `POST /api/novie-door` with `{"on": true}` or `{"on": false}`: the same, as it is afterwards
+- `GET /api/novie-door`: `{"on", "saved", "changedAt", "token": {"id", "label", "lastUsedAt"} or null, "diary"}`. `saved` is
+  false after an "off" that couldn't be stored: it holds, but only until the server starts again. `changedAt` is null then.
+- `POST /api/novie-door` with `{"on": true}` or `{"on": false}`: the same, as it is afterwards. After an "off"
+  also `connections`: `closed` (every connection is gone) or `closing` (told to end, one wasn't through after 2 seconds)
 - `GET /api/novie-door/last`: what she did last
 
 Off ends every open connection and refuses the next request. It holds until the next "on" or restart even if it can't be
-stored; the answer is then 503.
+stored; the answer is then 503 with `connections`, and `saved` stays false until an "off" is stored.
 
 **The log** (`novie-door-log.jsonl` in the account's folder) has the time, one word for what it was, the project's id, whether
-it was a chat that used the Diary, and one word for how it went. No title, no text, no id of a chat. It keeps the newest 500.
+it was a chat that used the Diary, and one word for how it went: `ok`, `missing`, `diary_off`, `off`,
+`slow`, or `unavailable` (something of Noevia's own didn't work, so she got nothing). No title, no text, no id of a chat. It keeps the newest 500.
 If it can't be written, nothing is answered.
 
 ## Setting it up

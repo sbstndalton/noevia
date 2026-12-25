@@ -4,13 +4,21 @@ import type { CodeAction, CodeChanges, CodeState, CodeTask, NetworkActivity, Pre
 import { plainError } from './errors';
 import { actionName, engineWords, neverBegan, waitsForEngine } from './task-model';
 export { actionName };
-import { formatSpan } from './pipeline-model';
+import { formatSpan, isPipelineCard } from './pipeline-model';
 import '../i18n/projects';
 import { t, tPlural } from '../i18n';
 import { formatCount } from '../i18n/format';
 
 export const ACTIVE_CODE = new Set<CodeTask['status']>(['queued', 'running', 'waiting_approval']);
 export const isActiveCode = (task: { status: string }): boolean => ACTIVE_CODE.has(task.status as CodeTask['status']);
+/** Whether the next task has to wait for this one. A finished change that waits for his answer holds nothing: its run is over (noevia#4711). A question in the middle of a task
+ *  keeps its program for some minutes, and only the server knows when that has ended (`holds`). A planned task holds until it ends: its state lives in the server's memory. */
+export function holdsNext(task: CodeTask): boolean {
+  if (!isActiveCode(task)) return false;
+  if (task.status !== 'waiting_approval') return true;
+  if (typeof task.holds === 'boolean') return task.holds;
+  return !(task.approval?.action === 'review_change' && !task.pipeline && !isPipelineCard(task.approval));
+}
 
 
 /** A pipeline task stopped by one of its own checks is "Blocked"; a finished task whose change nobody accepted must not read as plainly finished. */
@@ -64,10 +72,11 @@ export function metaLine(meta: NonNullable<CodeTask['meta']>): string {
     meta.commands ? `${tPlural('projects.code.commands', meta.commands)}${meta.failedCommands ? t('projects.code.failedCommands', { count: meta.failedCommands }) : ''}` : '',
   ].filter(Boolean).join(' · ');
 }
-export function reviewDecision(task: CodeTask): string {
+/** What he said to the reviewer's question. Without a change there was nothing to say yes to, whatever an old record holds. */
+export function reviewDecision(task: CodeTask, unchanged = false): string {
   const d = task.result?.review;
   if (!d || !task.review || neverBegan(task)) return '';
-  return d.accepted ? t('projects.code.accepted') : task.review.code === 'no_change' ? t('projects.code.noChange') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
+  return unchanged || task.review.code === 'no_change' ? t('projects.code.noChange') : d.accepted ? t('projects.code.accepted') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
 }
 
 // ── Starting a task ──────────────────────────────────────────────────────────────────────────

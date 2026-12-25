@@ -1187,6 +1187,7 @@ async fn off_ends_a_connection_held_open_and_the_next_request() {
 
     let off = door.set(false).await;
     assert_eq!(off.json()["on"], false);
+    assert_eq!(off.json()["connections"], "closed", "{}", off.body);
     for (what, line) in [
         ("used", &mut used),
         ("idle", &mut idle),
@@ -1208,16 +1209,39 @@ async fn off_ends_a_connection_held_open_and_the_next_request() {
 async fn off_holds_even_when_it_can_not_be_stored() {
     let d = tempfile::tempdir().unwrap();
     let door = open(d.path()).await;
+    let on = door.his("GET", PAGE, "").await.json();
+    assert_eq!((&on["on"], &on["saved"], on.get("connections")), (&json!(true), &json!(true), None));
+    let mut held = door.line().await.unwrap();
     let home = account(d.path(), OWNER_A);
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let shut = |mode: u32| {
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    shut(0o500);
     let writable = std::fs::write(home.join("probe"), "").is_ok();
+    if writable {
+        eprintln!("as root every folder can be written: nothing tried here");
+        return shut(0o700);
+    }
     let r = door.set(false).await;
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    // As root every folder can be written, and then it is simply stored.
-    assert_eq!(r.status, if writable { 200 } else { 503 }, "{}", r.body);
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert_eq!(r.json(), json!({"error": "unavailable", "connections": "closed"}));
+    let mut rest = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(3), held.read_to_end(&mut rest)).await;
+    assert!(end.is_ok() && rest.is_empty());
+    // After a reload the page still knows: off, and not saved; since when isn't stored either.
+    for _ in 0..2 {
+        let v = door.his("GET", PAGE, "").await.json();
+        assert_eq!((&v["on"], &v["saved"], &v["changedAt"]), (&json!(false), &json!(false), &Value::Null), "{v}");
+    }
+    shut(0o700);
     assert_eq!(door.no(&get_("/projects")).await, no(403, "off"));
-    assert_eq!(door.his("GET", PAGE, "").await.json()["on"], false);
-    door.set(true).await;
+    assert_eq!(door.his("GET", PAGE, "").await.json()["saved"], false, "writable again isn't saved");
+    // Off once more, now it is.
+    let r = door.set(false).await.json();
+    assert_eq!((&r["on"], &r["saved"]), (&json!(false), &json!(true)));
+    assert!(r["changedAt"].is_i64());
+    let r = door.set(true).await.json();
+    assert_eq!((&r["on"], &r["saved"], r.get("connections")), (&json!(true), &json!(true), None));
     assert_eq!(door.get("/projects").await.status, 200);
 }
 
@@ -1368,6 +1392,19 @@ async fn the_log_says_when_what_and_where_and_no_word_of_it() {
     std::fs::remove_file(&log).unwrap();
     std::fs::create_dir(&log).unwrap();
     assert_eq!(door.no(&get_("/projects")).await, no(503, "unavailable"));
+}
+
+#[tokio::test]
+async fn what_could_not_be_read_is_in_the_log_as_unavailable() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let file = account(d.path(), OWNER_A).join("projects.json");
+    let good = std::fs::read(&file).unwrap();
+    std::fs::write(&file, r#"{"projects":[null]}"#).unwrap();
+    assert_eq!(door.no(&get_("/projects")).await, no(503, "unavailable"));
+    std::fs::write(&file, good).unwrap();
+    let last = door.last().await;
+    assert_eq!((&last[0]["kind"], &last[0]["result"]), (&json!("projects"), &json!("unavailable")));
 }
 
 #[tokio::test]

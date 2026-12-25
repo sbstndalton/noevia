@@ -7,7 +7,7 @@ import { ListChecks, Settings } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
-import { useKeyboardOpen } from '../lib/use-keyboard-open';
+import { useKeyboardOpen, useLittleRoom } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { ToastViewport } from '../components/ui/toast';
@@ -23,7 +23,7 @@ import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHa
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
-import { AgentsOff, AgentsUnreachable, CodeRouteOff, CodeUnreachable, WorkflowsRouteOff } from '../surfaces/AgentsOff';
+import { AgentsOff, AgentsUnreachable, CodeRouteOff, CodeUnreachable } from '../surfaces/AgentsOff';
 import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
@@ -59,7 +59,6 @@ const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'Ass
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
-const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const WaitingLine = lazyNamed(() => import('../components/WaitingLine'), 'WaitingLine');
@@ -111,14 +110,6 @@ function AgentsRoute() {
   return settled ? <AgentsOff /> : null;
 }
 
-/** #/workflows: Noevia's own workflows where the server offers them (it says so only to administrators), else why not. */
-export function WorkflowsRoute() {
-  const { flags, settled } = useFeatureFlagState();
-  // Not from the cached paint: the page asks for the workflows as soon as it mounts.
-  if (!settled) return null;
-  return flags.nativeWorkflows === true ? <NativeWorkflowsPage /> : <WorkflowsRouteOff />;
-}
-
 /** #/code: the tab where this person has Code, else one plain panel that says why not. Nothing before the server has answered. */
 function CodeRoute() {
   const access = useCodeAccess();
@@ -138,7 +129,6 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRoute />;
-    case 'workflows': return <WorkflowsRoute />;
     case 'waiting': return <WaitingSurface />;
     default: return <ChatSurface />;
   }
@@ -184,7 +174,7 @@ function Shell() {
   const routeSurface = useSurface();
   const urlSurface = startMode.landing ? 'agents' : routeSurface;
   // Agents is the one surface a link may open with nothing behind it: it says so (AgentsRoute) instead of falling back to Chat.
-  const surface = urlSurface === 'agents' || urlSurface === 'code' || urlSurface === 'workflows' ? urlSurface : resolveSurface(urlSurface, facts);
+  const surface = urlSurface === 'agents' || urlSurface === 'code' ? urlSurface : resolveSurface(urlSurface, facts);
   // While an app is open in the shell nothing in Noevia's own navigation is the current page.
   const navSurface = activeApp ? null : surface;
   const modeIntent = useModeIntent();
@@ -244,13 +234,14 @@ function Shell() {
   const onSettings = overlaid;
   const onSettingsList = useSubroute() === '';
   const under = parseHash(beneath).surface;
-  const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' || under === 'workflows' ? under : resolveSurface(under, facts);
+  const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' ? under : resolveSurface(under, facts);
   // Her page, before it is open: no menu beside it.
   const { at: herAt } = useHer();
   const pageSub = useSubroute();
   const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
+  const littleRoom = useLittleRoom();
   const modsState = useMods();
   const themeState = useTheme(modsState.activeThemeOverrides);
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
@@ -490,7 +481,7 @@ function Shell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
+        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
           {phoneMenuOn && (
             <PhoneMenu
               panel={phoneMenu.panel}

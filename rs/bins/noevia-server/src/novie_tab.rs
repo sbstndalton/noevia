@@ -340,8 +340,8 @@ fn pass_of(creds: &Creds, him: &Him) -> Option<Pass> {
     Pass::try_from(pass.to_owned()).ok()
 }
 
-/// Sets the cookie on the two addresses that need it, or takes it away (`None`). Never on `/api`: no other route,
-/// and nothing the app passes requests on to, gets to see it.
+/// Sets the cookie on the two addresses that need it, or takes it away (`None`: only when he locks or signs out).
+/// Never on `/api`: no other route, and nothing the app passes requests on to, gets to see it.
 fn put_cookie(res: &mut Response<Body>, value: Option<(&Him, &Pass, i64)>) {
     let (value, age) = match value {
         Some((him, pass, age)) => (format!("{}.{}", him.seal, pass.secret()), age),
@@ -465,7 +465,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
     let (parts, body) = req.into_parts();
     let route = parts.uri.path().strip_prefix(PREFIX).unwrap_or_default();
     let since = Instant::now();
-    let (what, mut answer) = match (parts.method.as_str(), route) {
+    let (what, answer) = match (parts.method.as_str(), route) {
         ("GET", "/status") => ("status", status(&settings, pass).await),
         ("GET", "/history") => (
             "history",
@@ -496,16 +496,12 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         Err(why) => why.word(),
     };
     note(what, how, since);
-    // Her door no longer knows this unlock, so the browser need not keep it.
-    let locked = matches!(&answer, Err(Refusal::Door { code, .. }) if *code == Code::Locked);
-    let mut res = match answer.as_mut() {
-        Ok(res) => std::mem::take(res),
-        Err(why) => refuse(why),
-    };
-    if locked {
-        put_cookie(&mut res, None);
+    // An unlock her door no longer knows stays in the browser: it opens nothing. Taking it away here could take
+    // the new one of another tab, unlocked while this answer was under way (noevia#4689).
+    match answer {
+        Ok(res) => res,
+        Err(why) => refuse(&why),
     }
-    res
 }
 
 /// The kind of request, one word for how it went, how long it took. The types leave no room for more.
@@ -607,7 +603,6 @@ async fn challenge(app: &Arc<App>, event: Event, pressed: Purpose) -> Reply {
 
 async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     let _place = place(&settings.shorts).await?;
-    let had = pass.is_some();
     let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let Event::State {
         unlocked,
@@ -616,6 +611,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         wakes,
         runs,
         waiting,
+        doing,
         steer,
         added,
         approval,
@@ -624,14 +620,10 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         return Err(Refusal::Odd);
     };
     if !unlocked {
-        let mut res = reply::json(StatusCode::OK, &json!({"unlocked": false}), true);
-        if had {
-            put_cookie(&mut res, None);
-        }
-        return Ok(res);
+        return ok(json!({"unlocked": false}));
     }
     ok(
-        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting,
+        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
             "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "approval": approval}),
     )
 }

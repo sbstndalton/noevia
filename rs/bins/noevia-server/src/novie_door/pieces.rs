@@ -84,11 +84,15 @@ async fn with_reader<T: Send + 'static>(
         let data_dir: PathBuf = app.config.data_dir.clone().ok_or(No::Unavailable)?;
         let diary = project_routes::diary_folder(&app, &user).ok_or(No::Unavailable)?;
         let used = |chat: &str| crate::chat_graph::used_diary(&data_dir, &user, chat);
+        let used_in = |chat: &str, history: &JValue| {
+            crate::chat_graph::used_diary_in(&data_dir, &user, chat, history)
+        };
         f(&Reader {
             data_dir: &data_dir,
             user: &user,
             diary: &diary,
             used_diary: &used,
+            used_diary_in: &used_in,
         })
     })
     .await

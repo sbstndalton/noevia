@@ -738,7 +738,7 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
     for host in [
         "accounts.google.com",
         "oauth2.googleapis.com",
-        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
         "antigravity.google",
     ] {
         assert!(egress::host_allowed(host, &agy.domains), "{host}");
@@ -752,6 +752,10 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         "storage.googleapis.com",
         // Not needed to sign agy in (release-gate row R-AGY-HOSTS): a change must be deliberate.
         "www.googleapis.com",
+        // agy asks for it when Google's switches say so, and does without it.
+        "aicode.googleapis.com",
+        "cloudcode-pa.googleapis.com",
+        "x.daily-cloudcode-pa.googleapis.com",
         "evil-anthropic.com",
         "anthropic.com.evil.example",
         "localhost",
@@ -2247,6 +2251,34 @@ fn a_gemini_turn_whose_tool_gets_through_is_stopped() {
         let _cleanup = KillOnDrop(vec![pid]);
         assert!(gone_within(pid, Duration::from_secs(5)), "agy still runs");
     }
+}
+
+/// The names a session gave are kept when the turn that opened it never answered and was stopped, and the runner's log
+/// says with which number Google's service refused, and nothing else of what agy wrote.
+#[test]
+fn a_stopped_gemini_turn_leaves_the_models_its_session_named() {
+    let t = tempfile::tempdir().unwrap();
+    let r = std::sync::Arc::new(codex_runner(t.path()));
+    let account = t.path().join("homes/20001");
+    agy_sign_in(&r, A);
+    let r2 = std::sync::Arc::clone(&r);
+    let hanging = std::thread::spawn(move || turn(&r2, A, Cli::Agy, prompt("say-nothing-please")));
+    assert!(appears_within(
+        &account.join("agy.refused"),
+        Duration::from_secs(10)
+    ));
+    let (a, _, raw) = r.call(&r.req(A, Op::TurnCancel, Some(Cli::Agy)));
+    assert!(a.ok, "{raw}");
+    let (a, evs, ended) = hanging.join().unwrap();
+    assert!(a.ok && ended, "{a:?}");
+    assert_eq!(evs.len(), 1, "only the start: {evs:?}");
+    let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Agy)));
+    assert!(a.ok, "{raw}");
+    let names = a.providers.unwrap().remove(0).models;
+    assert_eq!(names.map(|l| l.len()), Some(2), "{raw}");
+    let log = r.log_text();
+    assert!(log.contains("tries in vain: 1, last HTTP 503"), "{log}");
+    assert!(!log.contains("its-words"), "{log}");
 }
 
 /// Signing out stops a running Gemini turn before the home goes.

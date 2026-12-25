@@ -42,7 +42,7 @@ use server_auth::service::{self, Scope, ServiceTokenDenied};
 use server_auth::{Credential, Creds, Role};
 use server_projects::door_files::{self, Row};
 use server_projects::door_read::No;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +79,8 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 /// A connection with nothing to say ends after this.
 const QUIET: Duration = Duration::from_secs(15);
 const LONGEST_CONNECTION: Duration = Duration::from_secs(600);
+/// How long the answer to "off" waits for the last connection.
+const CLOSING: Duration = Duration::from_secs(2);
 /// Nothing here takes a body. One this long is read, so that a changed one is a wrong signature.
 const BODY: usize = 64 * 1024;
 
@@ -94,6 +96,71 @@ struct Live {
     /// The last refusal of `off` or `slow` in the log: one row a minute is enough of those.
     refused: Mutex<Option<Instant>>,
     connections: Arc<Semaphore>,
+    /// The connections there are, by number, and the next number.
+    open: Mutex<(BTreeSet<u64>, u64)>,
+}
+
+/// One connection, from before its first byte until its socket is closed.
+struct Open {
+    live: Arc<Live>,
+    number: u64,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if let Ok(mut open) = self.live.open.lock() {
+            open.0.remove(&self.number);
+        }
+    }
+}
+
+impl Live {
+    fn new() -> Live {
+        Live {
+            cut: watch::channel(0).0,
+            shut: AtomicBool::new(false),
+            files: Mutex::new(()),
+            asked: Mutex::default(),
+            bad: Mutex::default(),
+            refused: Mutex::default(),
+            connections: Arc::new(Semaphore::new(CONNECTIONS)),
+            open: Mutex::default(),
+        }
+    }
+
+    /// For a new connection: the sign to end, then its number. In this order: what has a number hears the sign.
+    fn join(self: &Arc<Self>) -> Option<(watch::Receiver<u64>, Open)> {
+        let cut = self.cut.subscribe();
+        let mut open = self.open.lock().ok()?;
+        let number = open.1;
+        open.1 += 1;
+        open.0.insert(number);
+        let live = Arc::clone(self);
+        Some((cut, Open { live, number }))
+    }
+
+    /// Tells every connection to end. The first number that isn't meant: those that come from here on.
+    fn end_all(&self) -> Option<u64> {
+        let until = self.open.lock().ok().map(|open| open.1);
+        self.cut.send_modify(|n| *n = n.wrapping_add(1));
+        until
+    }
+
+    /// Whether the ones told to end are really gone, after [`CLOSING`] at the latest.
+    async fn all_gone(&self, until: Option<u64>) -> bool {
+        let Some(until) = until else { return false };
+        let gone = || {
+            self.open
+                .lock()
+                .is_ok_and(|open| open.0.first().is_none_or(|n| *n >= until))
+        };
+        let wait = async {
+            while !gone() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(CLOSING, wait).await.is_ok()
+    }
 }
 
 /// Everything the operator set.
@@ -149,15 +216,7 @@ impl Settings {
             client,
             tls: tls(&cert, &key)?,
             her_key,
-            live: Arc::new(Live {
-                cut: watch::channel(0).0,
-                shut: AtomicBool::new(false),
-                files: Mutex::new(()),
-                asked: Mutex::default(),
-                bad: Mutex::default(),
-                refused: Mutex::default(),
-                connections: Arc::new(Semaphore::new(CONNECTIONS)),
-            }),
+            live: Arc::new(Live::new()),
         }))
     }
 
@@ -280,11 +339,14 @@ pub async fn run(app: Arc<App>, listener: TcpListener, mut stop: watch::Receiver
         let Ok(place) = Arc::clone(&settings.live.connections).try_acquire_owned() else {
             continue;
         };
-        let (app, settings, mut stop) = (Arc::clone(&app), settings.clone(), stop.clone());
         // Before the first byte is read: an "off" from here on ends this connection.
-        let mut cut = settings.live.cut.subscribe();
+        let Some((mut cut, open)) = settings.live.join() else {
+            continue;
+        };
+        let (app, settings, mut stop) = (Arc::clone(&app), settings.clone(), stop.clone());
         tokio::spawn(async move {
-            let _place = place;
+            // Let go after the socket, which ends with the choice below.
+            let (_place, _open) = (place, open);
             tokio::select! {
                 _ = cut.changed() => {}
                 _ = stop.changed() => {}
@@ -673,6 +735,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
         return reply::error(StatusCode::NOT_FOUND, "Not found", true);
     };
     let unavailable = || reply::error(StatusCode::SERVICE_UNAVAILABLE, "unavailable", true);
+    // Only the answer to an "off" says it.
+    let mut connections = None;
     let (parts, body) = req.into_parts();
     match (parts.method.as_str(), parts.uri.path()) {
         ("GET", PAGE) => {}
@@ -685,8 +749,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
                     true,
                 );
             };
-            if !set(app, &settings, on).await {
-                return unavailable();
+            let (stored, closed) = set(app, &settings, on).await;
+            connections = closed.map(|yes| if yes { "closed" } else { "closing" });
+            if !stored {
+                let mut body = json!({"error": "unavailable"});
+                say(&mut body, connections);
+                return reply::json(StatusCode::SERVICE_UNAVAILABLE, &body, true);
             }
         }
         ("GET", PAGE_LAST) => {
@@ -698,18 +766,28 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
         _ => return reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true),
     }
     match state(app, &settings).await {
-        Some(body) => reply::json(StatusCode::OK, &body, true),
+        Some(mut body) => {
+            say(&mut body, connections);
+            reply::json(StatusCode::OK, &body, true)
+        }
         None => unavailable(),
     }
 }
 
-/// Off holds at once and in any case; on only once it is stored.
-async fn set(app: &Arc<App>, settings: &Settings, on: bool) -> bool {
-    let live = &settings.live;
-    if !on {
-        live.shut.store(true, Ordering::SeqCst);
-        live.cut.send_modify(|n| *n = n.wrapping_add(1));
+fn say(body: &mut Value, connections: Option<&str>) {
+    if let (Some(word), Some(o)) = (connections, body.as_object_mut()) {
+        o.insert("connections".into(), json!(word));
     }
+}
+
+/// Off holds at once and in any case; on only once it is stored. Whether it is stored, and after an "off" whether the
+/// connections are gone.
+async fn set(app: &Arc<App>, settings: &Settings, on: bool) -> (bool, Option<bool>) {
+    let live = &settings.live;
+    let told = (!on).then(|| {
+        live.shut.store(true, Ordering::SeqCst);
+        live.end_all()
+    });
     let stored = with_files(app, settings, move |dir| {
         // A page that only says again what is so changes no date.
         if door_files::switch(dir).0 == on {
@@ -722,19 +800,26 @@ async fn set(app: &Arc<App>, settings: &Settings, on: bool) -> bool {
     if on && stored {
         live.shut.store(false, Ordering::SeqCst);
     }
-    stored
+    let closed = match told {
+        Some(until) => Some(live.all_gone(until).await),
+        None => None,
+    };
+    (stored, closed)
 }
 
 async fn state(app: &Arc<App>, settings: &Settings) -> Option<Value> {
-    let (_, changed) = with_files(app, settings, |dir| Some(door_files::switch(dir))).await?;
-    let on = is_on(app, settings).await;
+    let (stored, changed) = with_files(app, settings, |dir| Some(door_files::switch(dir))).await?;
+    let shut = settings.live.shut.load(Ordering::SeqCst);
+    // He turned it off and the file still says on: off holds only until the next start, and since when isn't stored.
+    let saved = !(shut && stored);
+    let (on, changed) = (stored && !shut, changed.filter(|_| saved));
     let (layer, account) = (Arc::clone(app), settings.account.clone());
     let token = tokio::task::spawn_blocking(move || her_token(&layer, &account))
         .await
         .ok()
         .flatten()?;
     let diary = bridge::chats_open(app, &settings.account).await;
-    Some(json!({"on": on, "changedAt": changed, "token": token, "diary": diary}))
+    Some(json!({"on": on, "saved": saved, "changedAt": changed, "token": token, "diary": diary}))
 }
 
 /// Her live token for this door, without the token itself. `None`: it can't be told.

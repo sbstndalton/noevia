@@ -317,6 +317,8 @@ services:
       # NOEVIA_NOVIE_DOOR_CERT_FILE: /run/novie-reads/server.pem
       # NOEVIA_NOVIE_DOOR_KEY_FILE: /run/novie-reads/server.key
       # NOEVIA_NOVIE_DOOR_HER_KEY_FILE: /run/novie-reads/her-key.pem
+      # What a running answer is doing, for a page that comes back to it (default OFF; live_state.rs):
+      # NOEVIA_LIVE_STATUS: "1"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}
