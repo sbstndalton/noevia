@@ -92,12 +92,16 @@ function progress(pct: number, leftS: number | null): Said[] {
 const LONG_S = 60;
 const VERY_LONG_S = 150;
 
+/** Just arrived, or its turn came this moment: the gate gives place 0 and nothing before it. That is no waiting. */
+const inNoLine = (s: EngineStatus): boolean => s.state === 'waiting' && s.wait?.position === 0 && s.wait.behind === null;
+
 /** What is said while the answer has no words yet; null when there is nothing to say. `firstMessage`: the chat had none before. */
 export function engineSays(view: EngineView, ctx: { firstMessage: boolean }): EngineSaid | null {
   const { status: s, leftS, pct } = view;
   const out = (code: string, first: Said, rest: Said[] = []): EngineSaid => ({ code, first: view.again ? say('again') : first, rest: view.again ? rest.filter((x) => x.text !== 'slower') : rest });
   const slower = s.slowed ? [say('slower')] : [];
   if (s.state === 'loading' || (s.state === 'waiting' && s.wait?.behind === 'model')) return out('waking', say('waking'), aboutTime(leftS));
+  if (inNoLine(s)) return null;
   if (s.state === 'waiting') {
     switch (s.wait?.behind) {
       case 'chat': return out('wait-chat', say('waitChat'), aboutTime(leftS));
@@ -129,7 +133,7 @@ export function engineSays(view: EngineView, ctx: { firstMessage: boolean }): En
 }
 
 /** Whether the engine's state goes before the answer's own steps: nothing else can happen then. */
-export const engineFirst = (view: EngineView | undefined): boolean => !!view && [...BEFORE_WORDS, 'shortening'].includes(view.status.state) && !(view.status.state === 'reading' && !view.status.read);
+export const engineFirst = (view: EngineView | undefined): boolean => !!view && [...BEFORE_WORDS, 'shortening'].includes(view.status.state) && !(view.status.state === 'reading' && !view.status.read) && !inNoLine(view.status);
 
 /** What is said about how it ended. `saved`: his message is known to be saved. `canShorten`: shortening can help here and was not tried yet. */
 export function engineEnd(view: EngineView | undefined, ctx: { failed: boolean; saved: boolean; canShorten: boolean }): EngineSaid | null {

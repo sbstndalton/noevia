@@ -24,6 +24,9 @@ test('waiting: behind what, and a time only when one came', () => {
   assert.equal(text(view(wait('hold', 500))), 'Someone is working on the engine. Your message waits here.');
   assert.equal(text(view(wait('room'))), 'Another chat needs the room. I’ll start yours as soon as I can.');
   for (const v of [wait('new_kind'), st('waiting'), wait(null)]) assert.equal(text(view(v)), 'Waiting for my turn.');
+  // The gate's word for a request that has just arrived: place 0, nothing before it. It is in no line, so nothing is said about one.
+  const arrived = view(st('waiting', { wait: { position: 0, behind: null, leftS: null } }));
+  assert.equal(text(arrived), null); assert.equal(m.engineFirst(arrived), false);
   assert.equal(text(view(wait('model', 31))), 'Just waking up. About half a minute.');
   assert.equal(text(view(st('loading'))), 'Just waking up.');
 });
