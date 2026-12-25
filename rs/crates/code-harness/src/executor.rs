@@ -371,6 +371,16 @@ struct Handle {
 }
 
 impl Handle {
+    /// The branch the task's work is on: the released record's, which may be another than the one that
+    /// was claimed.
+    fn branch(&self) -> JValue {
+        let released = self.released.lock().ok().and_then(|r| r.clone());
+        released
+            .map(|r| r.get("branch").clone())
+            .filter(|b| b.as_str().is_some())
+            .unwrap_or_else(|| self.workspace.get("branch").clone())
+    }
+
     /// Whether the workspace came back cleanly with a commit on the task's branch that was not there before.
     fn has_new_commit(&self) -> bool {
         let released = self.released.lock().ok().and_then(|r| r.clone());
@@ -851,6 +861,11 @@ impl Executor {
             );
             coded("work_missing", BRANCH_NOT_TAKEN)
         })?;
+        // Its branch holds the work from before the sleep; a turn may rewrite that.
+        if let Err(e) = self.deps.workspaces.may_save_beside(task_id) {
+            self.release(&handle, None);
+            return Err(Fail::new(e.status, e.message));
+        }
         let entered = match &req.inference {
             Some(gate) => Some(gate()),
             None => self.deps.inference.as_ref().map(|enter| enter()),
@@ -1183,9 +1198,13 @@ impl Executor {
         mut e: Fail,
     ) -> Result<Gated, Fail> {
         let made = handle.turn_failed.lock().ok().and_then(|mut m| m.take());
-        let (Some(reviewer), Some(made)) = (&req.review, made) else {
+        let (Some(reviewer), Some(mut made)) = (&req.review, made) else {
             return Err(e);
         };
+        // The branch the work is on by now, which may be a new one beside the claimed one.
+        if let JValue::Obj(items) = &mut made {
+            wtf16::set(items, "branch", handle.branch());
+        }
         let confirmed = handle.cleanup_confirmed.lock().map(|c| *c).unwrap_or(false);
         if cancel.is_cancelled() || !confirmed || !handle.has_new_commit() {
             return Err(e);
@@ -1261,7 +1280,7 @@ impl Executor {
             prompt: &req.prompt,
             tenant_id: req.tenant_id.as_deref(),
             capabilities: &req.capabilities,
-            branch: handle.workspace.get("branch").clone(),
+            branch: handle.branch(),
             base_sha: nullish(handle.workspace.get("baseSha")),
             head_sha: nullish(released.get("headSha")),
             engine_key,
@@ -1645,6 +1664,10 @@ impl Executor {
         }
         let released = self.release(handle, Some(()));
         let mut outcome = outcome;
+        let branch = handle.branch();
+        if let Ok(JValue::Obj(items)) = &mut outcome {
+            wtf16::set(items, "branch", branch.clone());
+        }
         if let (Ok(JValue::Obj(items)), Some(_)) = (&mut outcome, handle.grant.as_ref()) {
             let network = handle
                 .network
@@ -1653,22 +1676,24 @@ impl Executor {
                 .unwrap_or(JValue::Undefined);
             wtf16::set(items, "network", network);
         }
-        if let Some(identity) = &scope {
-            let corrected = JValue::obj([
-                ("branch", branch.clone()),
-                ("task", s(&title)),
-                ("identityHash", identity.get("identityHash").clone()),
-                ("identity", identity.get("identity").clone()),
-                ("meta", meta_seen.clone()),
-                ("baseSha", base_sha.clone()),
-                (
-                    "headSha",
-                    match released.get("headSha") {
-                        JValue::Undefined => JValue::Null,
-                        v => v.clone(),
-                    },
-                ),
-            ]);
+        // Also after a stop, a failure or a sleep, where the work is on another branch than the claimed one:
+        // the row must name the branch it is on.
+        let moved = branch != *workspace.get("branch");
+        if scope.is_some() || moved {
+            let mut corrected = vec![("branch", branch.clone()), ("task", s(&title))];
+            if let Some(identity) = &scope {
+                corrected.extend([
+                    ("identityHash", identity.get("identityHash").clone()),
+                    ("identity", identity.get("identity").clone()),
+                    ("meta", meta_seen.clone()),
+                ]);
+            }
+            let head = match released.get("headSha") {
+                JValue::Undefined => JValue::Null,
+                v => v.clone(),
+            };
+            corrected.extend([("baseSha", base_sha.clone()), ("headSha", head)]);
+            let corrected = JValue::obj(corrected);
             if let Err(e) = self.checkpoint(task_id, corrected) {
                 self.log(
                     task_id,
