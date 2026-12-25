@@ -1622,22 +1622,24 @@ impl Executor {
                 .unwrap_or(JValue::Undefined);
             wtf16::set(items, "network", network);
         }
-        if let Some(identity) = &scope {
-            let corrected = JValue::obj([
-                ("branch", branch.clone()),
-                ("task", s(&title)),
-                ("identityHash", identity.get("identityHash").clone()),
-                ("identity", identity.get("identity").clone()),
-                ("meta", meta_seen.clone()),
-                ("baseSha", base_sha.clone()),
-                (
-                    "headSha",
-                    match released.get("headSha") {
-                        JValue::Undefined => JValue::Null,
-                        v => v.clone(),
-                    },
-                ),
-            ]);
+        // Also after a stop, a failure or a sleep, where the work is on another branch than the claimed one:
+        // the row must name the branch it is on.
+        let moved = branch != *workspace.get("branch");
+        if scope.is_some() || moved {
+            let mut corrected = vec![("branch", branch.clone()), ("task", s(&title))];
+            if let Some(identity) = &scope {
+                corrected.extend([
+                    ("identityHash", identity.get("identityHash").clone()),
+                    ("identity", identity.get("identity").clone()),
+                    ("meta", meta_seen.clone()),
+                ]);
+            }
+            let head = match released.get("headSha") {
+                JValue::Undefined => JValue::Null,
+                v => v.clone(),
+            };
+            corrected.extend([("baseSha", base_sha.clone()), ("headSha", head)]);
+            let corrected = JValue::obj(corrected);
             if let Err(e) = self.checkpoint(task_id, corrected) {
                 self.log(
                     task_id,

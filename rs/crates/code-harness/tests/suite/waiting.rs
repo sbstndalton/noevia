@@ -984,6 +984,41 @@ fn a_task_that_slept_and_rewrote_its_commits_is_saved_beside() {
     );
 }
 
+/// The same, where the turn after the sleep does not come to its end: he stops it, or it asks again and
+/// sleeps again. The row names the branch the work is on.
+#[test]
+fn a_rewriting_turn_that_does_not_end_still_names_its_branch() {
+    for stopped in [true, false] {
+        let after = vec![Act::Write("B.md"), Act::Amend, Act::Ask("npm run a")];
+        let mut w = World::new(false, 250, vec![asks("npm test"), after]);
+        let task = w.start(&w.server()).unwrap();
+        let card = id_of(&w.parked(&task));
+        if stopped {
+            // The second question holds its program until he stops it.
+            w.hold = Duration::from_secs(60);
+        }
+        let server = w.server();
+        w.answer(&server, &task, "deny", &card).unwrap();
+        if stopped {
+            w.live_card(&server, &task);
+            server.cancel(&w.tenant, PROJECT, &task).unwrap();
+            assert_eq!(w.ended(&task).status.as_str(), Some("cancelled"));
+        } else {
+            until("it sleeps again", || {
+                let job = w.job(&task);
+                job.waits().is_some_and(|p| p.id() != card)
+            });
+        }
+        let new = format!("noevia/task-{task}-2");
+        let files = git(&w.repo(), &["ls-tree", "--name-only", &new]);
+        assert!(files.contains("B.md"), "{files}");
+        let row = w.job(&task).checkpoint;
+        assert_eq!(row.get("branch").as_str(), Some(&*new), "stopped: {stopped}");
+        let tip = git(&w.repo(), &["rev-parse", &new]);
+        assert_eq!(row.get("headSha").as_str(), Some(&*tip));
+    }
+}
+
 /// He never waits to say no: while models are tuned, or another task works, it counts at once, also over
 /// a restart, and the task goes on without the action as soon as it can. A yes still waits.
 #[test]

@@ -1984,6 +1984,11 @@ impl Workspaces {
     /// that takes up a branch with work on it, whose host reads the branch from the released record.
     pub fn may_save_beside(&self, task_id: &str) -> Result<(), Error> {
         let _held = self.guard();
+        self.beside_next(task_id)
+    }
+
+    /// [`Workspaces::may_save_beside`] for a caller that holds the lock.
+    pub(crate) fn beside_next(&self, task_id: &str) -> Result<(), Error> {
         if let Some(record) = self.read(task_id)? {
             self.write(with(&record, vec![("beside", JValue::Bool(true))]))?;
         }
