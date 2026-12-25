@@ -1680,3 +1680,34 @@ test('2-1: another model keeps the thinking level he set for the chat, and back 
     assert.equal(d.q('[data-effort-kept]').textContent, 'This model has no thinking levels of its own. Yours stays: High.');
   });
 });
+
+test('2-4: a project chat without a choice of its own ticks the row the project answers with', async () => {
+  const project = (more) => ({ id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1, ...more });
+  const ticked = async (proj, choice) => {
+    let names;
+    await withDom(server, { hash: '#/chat/pc1', handler: world({ project: proj }).handler }, async (d) => {
+      await openPicker(d, { project: proj, choice, onChoose: () => {}, onClear: () => {} });
+      assert.equal(d.q('[data-scope="chat"]')?.getAttribute('aria-checked') ?? 'true', 'true');
+      names = d.qa('[role="menuitemradio"][aria-checked="true"]').map((r) => r.querySelector('span span').textContent.trim());
+    });
+    return names;
+  };
+  assert.deepEqual(await ticked(project(), null), ['Auto']);
+  assert.deepEqual(await ticked(project({ routing: 'manual', model: 'Synth-Plain-8B' }), null), ['Synth-Plain-8B']);
+  assert.deepEqual(await ticked(project({ routing: 'manual', model: 'Synth-Plain-8B' }), { routing: 'auto' }), ['Auto'], 'its own choice counts before the project');
+});
+
+test('2-5: every word of the search counts by itself, in any order', async () => {
+  const { everyWord } = await server.ssrLoadModule('/src/v2/lib/model-tiers.ts');
+  for (const [q, want] of [['qwen4 unbound', true], ['unbound qwen4', true], ['  QWEN4   35b ', true], ['qwen4 bound3', false], ['', true]]) assert.equal(everyWord('Qwen4-35B-A3B-Unbound-v1.4', q), want, q);
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    await openPicker(d);
+    await d.setValue(d.q('[data-slot="popover-content"] input[type="search"]'), '35b synth');
+    await d.settle(100);
+    const names = d.qa('[data-slot="popover-content"] [role="menuitemradio"]').map((r) => r.textContent);
+    assert.ok(names.some((n) => n.includes('Synth-Think-35B')) && names.every((n) => !n.includes('Synth-Plain-8B')), names.join(' | '));
+    await d.setValue(d.q('[data-slot="popover-content"] input[type="search"]'), 'think alpha');
+    await d.settle(100);
+    assert.ok(d.qa('[data-slot="popover-content"] [role="menuitemradio"]').some((n) => n.textContent.includes('alpha-think')), 'outside models too');
+  });
+});

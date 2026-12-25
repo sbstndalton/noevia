@@ -108,7 +108,11 @@ export function groupModels(models: readonly InstalledModel[]): TierGroup[] {
 }
 
 /** Whether a row matches what was typed in the picker's search box (case-insensitive, over the id and its tidy name). */
+/** Every word of the search counts by itself, in any order: "qwen4 unbound" finds "Qwen4-35B-Unbound". */
+export function everyWord(text: string, query: string): boolean {
+  const hay = text.toLowerCase();
+  return query.trim().toLowerCase().split(/\s+/).every((word) => hay.includes(word));
+}
 export function matchesQuery(model: InstalledModel, tidyName: string, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  return !q || model.name.toLowerCase().includes(q) || tidyName.toLowerCase().includes(q);
+  return everyWord(`${model.name} ${tidyName}`, query);
 }

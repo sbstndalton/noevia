@@ -565,7 +565,7 @@ function ChatScreen() {
   // #223: the model chosen for this chat. A free chat holds one; so does a project chat the project is known for (not before the lists are read, and not a
   // chat started from a project page before its first message: it has no row, so no project here yet).
   const projectLocal = useProjectIsLocal(project);
-  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal)));
+  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal)), sub ? null : { key: draftKey, userId: user.id });
   const chat = useChat(chatId, row, !!sub && !started, chatHome, modelChoice.choice);
   const chatModelProp = modelChoice.enabled ? { choice: modelChoice.choice, onChoose: modelChoice.choose, onClear: modelChoice.clear } : undefined;
   // C17: chat organising (suggested project and tags) is the server's switch; off means no request of its own.

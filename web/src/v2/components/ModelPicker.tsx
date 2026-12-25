@@ -22,7 +22,7 @@ import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
 import { CODEX_CLI, PICK_WORDS, activeProviderId, cliName, cliProgram, contextChoiceOffered, isKnownCliRowId, programModelName, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, withLevelOf, type ChatModelChoice } from '../lib/chat-model-choice';
-import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
+import { everyWord, groupModels, tierModel } from '../lib/model-tiers';
 import {
   buildRailProviders,
   clampEffort,
@@ -589,21 +589,23 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
   // Unified filtered flat list — single source of truth for rendering AND Alt+1..Alt+9 shortcuts.
   const q = query.trim().toLowerCase();
-  const chosenLocalOrLegacy = effectiveScope === 'chat'
+  // A project chat without a choice of its own answers as the project says, so that row is ticked.
+  const followsProject = effectiveScope === 'chat' && !!project && !activeChoice;
+  const chosenLocalOrLegacy = effectiveScope === 'chat' && !followsProject
     ? (activeChoice?.routing === 'manual' && !activeChoice.source ? activeChoice.model : null)
     : (project && projectSource === 'local' && project.routing === 'manual' ? project.model ?? null : null);
   const chosenRole = effectiveScope === 'chat' && activeChoice?.routing === 'manual' && !activeChoice.source ? activeChoice.role ?? null : null;
-  const checkedAuto = effectiveScope === 'chat'
-    ? (activeChoice ? activeChoice.routing === 'auto' : !project)
+  const checkedAuto = effectiveScope === 'chat' && !followsProject
+    ? (activeChoice ? activeChoice.routing === 'auto' : true)
     : (projectSource === 'local' && projectAuto);
 
   const showAuto = (railFilter === 'all' || railFilter === 'local')
-    && (!q || t('chat.model.auto').toLowerCase().includes(q) || t('chat.model.autoHint').toLowerCase().includes(q));
+    && everyWord(`${t('chat.model.auto')} ${t('chat.model.autoHint')}`, q);
 
   const roleList = useMemo(() => {
     if (effectiveScope !== 'chat' || !perChat) return [];
     if (railFilter !== 'all' && railFilter !== 'local') return [];
-    return roleRows(roles?.roles ?? null, models).filter((r) => !q || `${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`.toLowerCase().includes(q));
+    return roleRows(roles?.roles ?? null, models).filter((r) => everyWord(`${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`, q));
   }, [effectiveScope, perChat, railFilter, roles, models, q, t, labelFor]);
   const roleOn = (r: { id: string; model: string }) => chosenRole === r.id && chosenLocalOrLegacy === r.model;
   const stopRole = roleList.find(roleOn)?.id ?? null;
@@ -634,20 +636,19 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   }, [unsignedIds, signInTitle, t]);
   const showSignInRow = unsignedIds.length > 0
     && (railFilter === 'all' || (!!q && railFilter !== 'favorites'))
-    && (!q || signInHaystack.includes(q));
+    && everyWord(signInHaystack, q);
 
   const localProviderHaystack = `${engineHost ?? ''} ${t('chat.model.railLocal')}`.toLowerCase();
   const localVisible = useMemo(() => {
     if (!models) return [];
     if (railFilter !== 'all' && railFilter !== 'local' && railFilter !== 'favorites') return [];
-    const providerHit = !!q && localProviderHaystack.includes(q);
     return groupModels(models).flatMap((g) => g.rows.map((r) => r.model)).filter((m) => {
       if (railFilter === 'favorites' && !favorites.includes(m.name)) return false;
       const tiered = tierModel(m);
       if (tiered.tier === 'system' && !q && chosenLocalOrLegacy !== m.name) return false;
-      return providerHit || matchesQuery(m, labelFor(m.name), query);
+      return everyWord(`${m.name} ${labelFor(m.name)} ${localProviderHaystack}`, q);
     });
-  }, [models, railFilter, favorites, q, chosenLocalOrLegacy, labelFor, query, localProviderHaystack]);
+  }, [models, railFilter, favorites, q, chosenLocalOrLegacy, labelFor, localProviderHaystack]);
 
   const cloudFiltered = useMemo(() => {
     if (railFilter === 'local') return [];
@@ -657,8 +658,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         ...g,
         models: g.models.filter((m) => {
           if (railFilter === 'favorites' && !favorites.includes(m.id)) return false;
-          const hay = `${m.name} ${m.wireModel} ${g.label} ${g.providerId} ${cliName(g.providerId) ?? ''}`.toLowerCase();
-          return !q || hay.includes(q);
+          const hay = `${m.name} ${m.wireModel} ${g.label} ${g.providerId} ${cliName(g.providerId) ?? ''}`;
+          return everyWord(hay, q);
         }),
       }))
       .filter((g) => g.models.length > 0);
@@ -671,14 +672,14 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (railFilter === 'favorites') return [];
     return unavailable.filter((u) => {
       if (railFilter !== 'all' && u.providerId !== railFilter) return false;
-      const hay = `${u.name} ${u.providerLabel} ${u.providerId} ${cliName(u.providerId) ?? ''} ${u.reason}`.toLowerCase();
-      return !q || hay.includes(q);
+      const hay = `${u.name} ${u.providerLabel} ${u.providerId} ${cliName(u.providerId) ?? ''} ${u.reason}`;
+      return everyWord(hay, q);
     });
   }, [unavailable, railFilter, q]);
 
   const otherMachinesVisible = useMemo(() => {
     if (!q) return otherMachines;
-    return otherMachines.filter((m) => `${m.model} ${modelDisplayName(m.model)} ${m.machine.name} ${PICK_WORDS.machine}`.toLowerCase().includes(q));
+    return otherMachines.filter((m) => everyWord(`${m.model} ${modelDisplayName(m.model)} ${m.machine.name} ${PICK_WORDS.machine}`, q));
   }, [otherMachines, q]);
 
   const accountSearchMatches = useMemo(() => {
@@ -690,7 +691,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       if (inCloud.has(p.id) || inUnavail.has(p.id)) return false;
       const hasChatSrc = !!(p.chatSource || providerStatus.find((st) => st.id === p.id)?.chatSource);
       if (effectiveScope !== 'project' && !hasChatSrc) return false;
-      return `${p.label} ${p.id} chatgpt`.toLowerCase().includes(q);
+      return everyWord(`${p.label} ${p.id} chatgpt`, q);
     });
   }, [q, railFilter, includeCloud, cloudFiltered, unavailableVisible, providers, providerStatus, effectiveScope]);
 
@@ -757,7 +758,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   };
 
   const isCloudEntryChecked = (group: CloudGroup, entry: CloudModelEntry): boolean => {
-    if (effectiveScope === 'chat') return choiceMatchesCloudEntry(activeChoice, entry);
+    if (effectiveScope === 'chat' && !followsProject) return choiceMatchesCloudEntry(activeChoice, entry);
     if (!project) return false;
     if (group.subscription) return isProjectAccountModel(project, group, entry);
     return project.provider === group.providerId && project.routing === 'manual' && project.model === entry.wireModel;
