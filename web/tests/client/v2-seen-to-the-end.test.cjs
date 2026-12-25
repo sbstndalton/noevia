@@ -90,6 +90,38 @@ test('a moment is not enough: the end must stay in view', async () => {
   assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/components/use-seen.ts'), 'utf8'), /HOLD = \{ ms: 150 \}/);
 });
 
+test('a page that moves itself (turned, following an answer, going back to its place): only standing still counts, and only what was drawn. The app\'s own time', async () => {
+  await page(150, async (d, w) => {
+    // In view all the time, but somewhere else every 60 ms.
+    await w.tell(true);
+    for (let i = 0; i < 12; i += 1) { w.end = 300 + 20 * (i % 5); await d.settle(60); assert.notEqual(w.says(), 'seen', `after ${i} moves`); }
+    await d.settle(400);
+    assert.equal(w.says(), 'seen', 'it stands still');
+  });
+  await page(150, async (d, w) => {
+    // There and back again between two looks: only the scroll says so.
+    await w.tell(true);
+    for (let i = 0; i < 12; i += 1) { await d.act(async () => d.q('[data-end]').parentElement.dispatchEvent(new d.w.Event('scroll'))); await d.settle(60); assert.notEqual(w.says(), 'seen', `after ${i} scrolls`); }
+    await d.settle(400);
+    assert.equal(w.says(), 'seen');
+  });
+  // Turned with a long talk above: the end is in view for the reckoning, no frame is drawn, and then the page goes back to its place.
+  const frames = []; const real = globalThis.requestAnimationFrame;
+  try {
+    await page(150, async (d, w) => {
+      globalThis.requestAnimationFrame = (f) => { frames.push(f); return frames.length; };
+      await w.tell(true);
+      await d.settle(500);
+      assert.notEqual(w.says(), 'seen', 'half a second without a frame');
+      w.end = 1400; await w.tell(false); await d.settle(250);
+      assert.equal(w.says(), 'below', '1000 px further down');
+      w.end = 400; await w.tell(true);
+      for (let i = 0; i < 4; i += 1) { const now = frames.splice(0); await d.act(async () => { for (const f of now) f(0); }); await d.settle(120); }
+      assert.equal(w.says(), 'seen', 'drawn, and standing still');
+    });
+  } finally { globalThis.requestAnimationFrame = real; }
+});
+
 test('never locked out: what fits is seen after the hold and never flashes "below"; his zoom hides nothing', async () => {
   await page(300, async (d, w) => {
     await w.tell(true);
