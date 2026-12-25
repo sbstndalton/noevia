@@ -113,6 +113,15 @@ const contrast = () => {
         s.changes = { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'beds.md', patch: 'diff --git a/beds.md b/beds.md\n@@ -1,2 +1,2 @@\n-- Beans, May\n - Peas, March\n+- Beans, May', truncated: false }] };
         Object.assign(t1, { status: 'completed', result: { tools: 3 }, lies: { state: 'apart', canTake: true, code: null, head: 'b' }, updatedAt: Date.now() }); await p.locator('[data-work-lies]').waitFor({ timeout: 8000 }); await p.waitForTimeout(300); await shot('24-done'); check((await side()) <= 0, `${at}: nothing sideways when it is done`);
         await p.waitForTimeout(900); await p.locator('[data-result-take]').click(); await p.waitForTimeout(400); await shot('24b-taken'); check(s.taken.length === 1 && s.taken[0].head === 'b', `${at}: the version he saw is taken into the folder (${JSON.stringify(s.taken)})`);
+        // One that was stopped half way, with a picture among its files: the button wakes only once the picture's place was in view.
+        const png = 'diff --git a/plan.png b/plan.png\nBinary files a/plan.png and b/plan.png differ';
+        s.pieces = [{ path: 'plan.png', patch: png, binary: { before: 48200, after: 51900 } }]; s.step = 1000; s.about = { files: 2, bytes: 52114 };
+        s.changes = { ...s.changes, files: [{ path: 'plan.png', patch: png, truncated: false }, ...s.changes.files] };
+        s.tasks.push({ ...t1, id: 'half', status: 'cancelled', result: null, lies: { state: 'apart', canTake: true, code: null, head: 'b' } });
+        await go('#/code/task/half', '[data-result-unfinished]'); await p.locator('[data-must-see]').waitFor(); await p.waitForTimeout(900); await shot('26-half'); check((await side()) <= 0, `${at}: nothing sideways with a file without lines`);
+        if (await p.locator('[data-result-files-unseen]').count()) await press('[data-result-files-unseen]'); else await p.locator('[data-must-see]').scrollIntoViewIfNeeded();
+        await p.waitForTimeout(700); check(await p.locator('[data-result-take]').isEnabled(), `${at}: awake once the end and the picture's place were in view`); await shot('27-no-lines');
+        await go(`#/code/task/${t1.id}`, '[data-code-box] textarea');
         s.assistant = { id: 'a'.repeat(64), name: 'Example Cloud' }; await p.locator('[data-code-box] textarea').fill('And now the paths'); await p.locator('[data-code-box] button[type="submit"]').click();
         await p.locator('[data-question]').waitFor(); await p.waitForTimeout(900); await shot('25-other-assistant'); check((await side()) <= 0, `${at}: nothing sideways while it asks about the assistant`);
         await p.locator('[data-answer="approve"]').click(); await p.waitForURL((u) => u.hash.startsWith('#/code/task/') && !u.hash.endsWith(t1.id), { timeout: 8000 }); check(s.agreed === s.assistant.id && s.starts.at(-1).prompt === 'And now the paths', `${at}: after his yes the start goes on with his words`);
