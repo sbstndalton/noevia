@@ -39,7 +39,7 @@ pub(crate) const MAX_ANSWER: usize = 1024 * 1024;
 const PIECE: usize = 8 * 1024;
 
 /// Features of the pinned build that offer a tool, run a program, or reach something other than the model.
-const DISABLED: [&str; 25] = [
+const DISABLED: [&str; 27] = [
     "shell_tool",
     "unified_exec",
     "shell_snapshot",
@@ -65,6 +65,10 @@ const DISABLED: [&str; 25] = [
     "in_app_local_automation",
     "daemon_auto_start",
     "daemon_updates",
+    // On by default since 0.180.0: feature switches fetched from OpenAI's servers (they could turn on what is off here,
+    // and a signed-out codex asks ab.chatgpt.com for them), and reading other agents' memory files.
+    "statsig_gates",
+    "external_agent_memory_import",
 ];
 
 /// Settings on top of `CODEX_FLAGS` (which every codex command gets).
@@ -133,6 +137,22 @@ pub trait Conversation {
     /// While it waits for something that must be quick: how long that may take, and the event if it takes longer.
     fn hurry(&self) -> Option<(Duration, Value)> {
         None
+    }
+}
+
+/// Lent to [`run`], so that what the turn learned can be read afterwards.
+impl<T: Conversation> Conversation for &mut T {
+    fn hello(&self) -> Value {
+        (**self).hello()
+    }
+    fn on(&mut self, m: &Value) -> Step {
+        (**self).on(m)
+    }
+    fn failed(&self) -> Value {
+        (**self).failed()
+    }
+    fn hurry(&self) -> Option<(Duration, Value)> {
+        (**self).hurry()
     }
 }
 

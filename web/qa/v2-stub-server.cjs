@@ -836,6 +836,70 @@ function streamReply(res, text, opts = {}) {
   for (const [at, ev] of steps) setTimeout(() => send(ev), at);
   setTimeout(() => { if (!res.destroyed) streamReplyNow(res, text, { ...opts, headersSent: true }); }, hold);
 }
+// The engine's state in the chat's own stream (made up; the shape of the gate's status). "QA engine <case>": see the cases below.
+const engineState = { shortened: false };
+function streamEngineStates(res, which) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  const t0 = Date.now();
+  const st = (state, more = {}, agoS = 0) => ({ type: 'engine', v: 1, call: 1, at: t0 + agoS * 1000, since: t0, state, final: false, wait: null, read: null, write: null, slowedBy: null, end: null, ...more });
+  const read = (done, leftS, more = {}, agoS = 0) => st('reading', { read: { total: 180960, kept: 0, done, pct: Math.round(done / 1809.6), tokPerS: 512, leftS, anew: 'all', why: 'slept', ...more } }, agoS);
+  const end = (why, retry = true) => [st('failed', { final: true, end: { why, retry } }), { type: 'error', text: 'The model stopped.' }];
+  const words = [st('writing', { write: { tokens: 3, tokPerS: 40, thinking: false } }), { type: 'delta', text: 'Every two weeks, and only when the top feels dry.' }, st('done', { final: true, end: { why: 'finished', retry: false } }), { type: 'done', model: 'Synthetic-27B' }];
+  const cases = {
+    long: [st('waiting', { wait: { position: 1, behind: 'chat', leftS: 62 } }), 3600, st('loading', { wait: { position: null, behind: 'model', leftS: 31 } }), 1500, read(2000, 350), 1800, read(83000, 185, {}, 185), 1800, read(90500, 260, {}, 200), 700, st('writing', { write: { tokens: 40, tokPerS: 38, thinking: true } }), 1300, ...words],
+    room: [st('waiting', { wait: { position: 1, behind: 'room', leftS: null } }), 4000, ...words],
+    // The feed ends in the middle: from then on only `queue` names the place.
+    place: [{ type: 'queue', state: 'queued', position: 3, etaS: 62 }, st('waiting', { wait: { position: 3, behind: 'chat', leftS: 62 } }), 3600, { type: 'queue', state: 'queued', position: 2, etaS: 62 }, 1500, ...words],
+    hold: [st('waiting', { wait: { position: 1, behind: 'hold', leftS: null } }), 4000, ...words],
+    odd: [st('polishing_the_moon'), 4000, ...words],
+    slow: [st('writing', { slowedBy: { kind: 'reading' }, write: { tokens: 4, tokPerS: 9, thinking: true } }), 4000, ...words],
+    again: [st('between', { end: { why: 'made_room', retry: true } }), st('reading', { call: 2, read: { total: 9000, kept: 8000, done: 8100, pct: 10, tokPerS: 500, leftS: 20, anew: 'no', why: null } }), 4000, ...words],
+    quick: [read(9000, 1, { total: 9000, anew: 'no', kept: 8000, why: null }), 300, ...words],
+    restarted: [st('reading'), 200, ...end('engine_restarted')], error: end('engine_error'), full: end('queue_full'), held: end('held'), noretry: end('engine_error', false),
+    toolong: engineState.shortened ? words : end('too_long', false),
+    length: [{ type: 'delta', text: 'A very long answer.' }, st('done', { final: true, end: { why: 'length', retry: false } }), { type: 'done', model: 'Synthetic-27B' }],
+  };
+  (async () => {
+    send0({ type: 'meta', model: 'Synthetic-27B' });
+    for (const e of cases[which] ?? words) { if (res.destroyed) return; if (typeof e === 'number') await new Promise((r) => setTimeout(r, e)); else send0(e); }
+    res.end();
+  })();
+  function send0(e) { if (!res.destroyed) res.write(`data: ${JSON.stringify(e)}\n\n`); }
+}
+function streamSteps(res, which) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  const events = [{ type: 'meta', model: 'Synthetic-27B' }];
+  let calls = 0;
+  const wait = (ms) => events.push(ms);
+  const think = (text) => events.push({ type: 'reasoning', text });
+  const tool = (name, args, ms, result = 'Synthetic result.') => { const index = calls++; events.push({ type: 'tool', index, name, args: JSON.stringify(args) }, ms, { type: 'tool_result', index, name, text: result }); };
+  if (which === 'diary') {
+    tool('project_search', { query: 'harbour October' }, 900);
+    tool('diary_read_month', { month: '2026-10' }, 1200, 'Found 3 at the harbour.');
+    think('The harbour was in October. '); wait(300);
+    events.push({ type: 'delta', text: 'That was on the ninth.' });
+  } else if (which === 'many') {
+    for (let i = 1; i <= 21; i += 1) tool(i % 2 ? 'tavily_search' : 'project_read_file', i % 2 ? { query: `sauna, opening hours ${i}` } : { path: `Trips/prices-${i}.md` }, 60);
+    tool('project_create_file', { path: 'Trips/a second list.md' }, 1500);
+    events.push({ type: 'delta', text: 'Both days are planned.' });
+  } else {
+    think('Okay, the user wants a weekend plan. '); wait(900); think('Two days at the lake, and no car. '); wait(1100);
+    tool('tavily_search', { query: 'trains to the lake' }, 1100);
+    tool('project_read_file', { path: 'Trips/2026/timetable, winter hours.md' }, 1100);
+    tool('execute_command', { command: 'python3 /srv/app/private/route.py' }, 1300);
+    think('\n\nIs there still time for the sauna before the train back on Sunday afternoon? '); wait(900);
+    tool('project_create_file', { path: 'Trips/a list for both days.md' }, 900);
+    events.push({ type: 'delta', text: 'Take the 8:12 on Saturday, it goes straight there. Once around the lake before lunch, sauna at three. Sunday is for sleeping in, back at 4:40.' });
+  }
+  events.push({ type: 'usage', promptTokens: 10, completionTokens: 20, totalTokens: 30, tokensPerSecond: 40 }, { type: 'done', model: 'Synthetic-27B' });
+  (async () => {
+    for (const e of events) {
+      if (res.destroyed) return;
+      if (typeof e === 'number') await new Promise((r) => setTimeout(r, e)); else res.write(`data: ${JSON.stringify(e)}\n\n`);
+    }
+    res.end();
+  })();
+}
 function streamReplyNow(res, text, opts = {}) {
   const kept = opts.detach?.kept === true;
   if (!opts.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...(kept ? { 'x-noevia-detached': '1' } : {}) });
@@ -873,8 +937,8 @@ function streamReplyNow(res, text, opts = {}) {
     if (pub) {
       send({ type: 'tool', index: 1, name: 'wikipedia_search', args: '{"q":"Node.js"}' });
       send({ type: 'tool_result', index: 1, name: 'wikipedia_search', public: true, text: 'Node.js is a JavaScript runtime (https://en.wikipedia.org/wiki/Node.js). Release notes: https://nodejs.org/en/blog/release/v26.0.0-with-a-long-path-segment-that-must-wrap-on-a-phone.' });
-      send({ type: 'tool', index: 2, name: 'diary_read_month', args: '{"month":"2026-11"}' });
-      send({ type: 'tool_result', index: 2, name: 'diary_read_month', text: 'QA entries: http://nas.local/diary/2026-11' });
+      send({ type: 'tool', index: 2, name: 'nc_notes_get_note', args: '{"id":"2026-11"}' });
+      send({ type: 'tool_result', index: 2, name: 'nc_notes_get_note', text: 'QA entries: http://nas.example.test/notes/2026-11' });
     }
   }
   if (opts.web343) {
@@ -1012,6 +1076,14 @@ async function streamEngine(res, b) {
 const CLI_RUNNER = process.env.QA_CLI_RUNNER === '1';
 const CLI_REPLAY_BYTES = 64 * 1024;
 const cliOff = new Set(); // `${user}:${cli}` switched off (S4a): the sign-in stays, chats stop using it
+// POST /api/qa-sign-ins (with QA_CLI_RUNNER=1): made-up accounts for the "what it gives" pictures. { accounts: { claude: {state, email, models, uses} }, rows: ['claude-cli', …] listed in
+// /api/providers, chatSource: false leaves the per-chat mark out, old: true adds the old ChatGPT connection, harness: a signed-in coding assistant, failProviders: true answers 500 }.
+let signIns = null;
+const SIGN_IN_LABEL = { 'claude-cli': 'Claude (your subscription)', 'codex-cli': 'ChatGPT via Codex (your subscription)', 'gemini-cli': 'Gemini (your subscription)' };
+const signInRows = () => [
+  ...(signIns.old ? [{ id: 'qa-old-gpt', label: 'ChatGPT', kind: 'chatgpt-oauth', connection: 'connected', external: true, shared: false, ...(signIns.chatSource === false ? {} : { chatSource: 'provider:qa-old-gpt' }) }] : []),
+  ...(signIns.rows || []).map((id) => ({ id, label: SIGN_IN_LABEL[id], kind: id, external: true, shared: false, connection: 'connected', interactiveOnly: true, ...(signIns.chatSource === false ? {} : { chatSource: `cli:${id}` }) })),
+];
 const cliState = { busy: Number(process.env.QA_CLI_BUSY || 0), timeoutMs: Number(process.env.QA_CLI_TIMEOUT_MS || 600000), byUser: new Map(), logins: new Map(), streams: new Set() };
 const CLI_INFO = {
   claude: { title: 'Claude (your subscription)', via: 'Claude Code', version: '2.1.40' },
@@ -1034,7 +1106,7 @@ function cliProvider(user, cli) {
   const row = cliRows(user)[cli];
   const info = CLI_INFO[cli];
   const live = [...cliState.logins.values()].find((l) => l.user === user && l.cli === cli && !l.exit);
-  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', enabled: !cliOff.has(`${user}:${cli}`), loginId: live ? live.id : null };
+  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', enabled: !cliOff.has(`${user}:${cli}`), loginId: live ? live.id : null, ...(signIns?.accounts?.[cli] || {}) };
 }
 /** The next event id of a login: every event, including a re-sent `url` and a replay, takes the next number. */
 const cliNextId = (login) => ++login.seq;
@@ -1110,6 +1182,7 @@ function cliRoute(req, res, p, url, b, user, json) {
     json({ ok: true });
     return true;
   }
+  if (p === '/api/qa-sign-ins' && req.method === 'POST') { signIns = b; json({ ok: true }); return true; }
   if (!p.startsWith('/api/cli-providers')) return false;
   if (!CLI_RUNNER) { json({ error: 'not found' }, 404); return true; }
   const parts = p.split('/').slice(3); // [cli?, action?, loginId?, sub?]
@@ -1208,7 +1281,7 @@ const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((
 // QA_NOVIE_SCREEN=live|4001|4002|4004 serves her computer's screen as the front does (novie-screen-stub.cjs); POST /api/qa-novie-screen {mode, hand} changes it. QA_NOVIE_HAND=0: watching only.
 const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 // QA_NOVIE_TAB=1 makes the Agents tab a chat with a made-up Novie (novie-tab-stub.cjs); POST /api/qa-novie-tab {set:{...}} changes her, and its answer holds the made-up passkey.
-const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]));
+const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]), process.env.QA_NOVIE_HEAR === '1');
 const qaWorkflows = {
   mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
   nextExec: 100,
@@ -1345,9 +1418,10 @@ http.createServer(async (req, res) => {
     let file = path.join(DIST, p === '/' || p === '/index.html' ? 'ui-v2.html' : p);
     if (!path.extname(p) && (!fs.existsSync(file) || fs.statSync(file).isDirectory())) file = path.join(DIST, 'ui-v2.html');
     if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', ...(file.endsWith('.html') ? novieTab.page() : {}) });
     return fs.createReadStream(file).pipe(res);
   }
+  if (novieTab.hear(req, res, p)) return undefined;
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
   // "Describe a change": the words in the request pick the answer (busy, model, nothing, broken, unreadable, slow, paper for a light look; anything else is a deep-sea look).
@@ -1522,7 +1596,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/freechats') { const before = new Map(state.freeChats.map((c) => [c.id, c])); state.freeChats = (b.chats || []).map((c) => keepModelChoice(c, before.get(c.id))); return json({ ok: true }); }
   let m;
   if ((m = /^\/api\/projects\/([^/]+)\/chats$/.exec(p))) { const pr = state.projects.find((x) => x.id === m[1]); if (pr) { const before = new Map((pr.chats || []).map((c) => [c.id, c])); pr.chats = (b.chats || []).map((c) => keepModelChoice(c, before.get(c.id))); } return json({ ok: true }); }
-  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); if (pr) { Object.assign(pr, b); if (typeof b.name === 'string' && b.name.trim()) pr.name = b.name.trim().slice(0, 120); if (Array.isArray(b.sourceFolders)) pr.sourceFolders = b.sourceFolders.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 10); if (b.model === null) delete pr.model; } return json({ ok: true }); }
+  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); let said = [200, { ok: true }]; if (pr) { said = require('./project-was.cjs').configure(pr, b); if (said[0] !== 200) return json(said[1], said[0]); if (typeof b.name === 'string' && b.name.trim()) pr.name = b.name.trim().slice(0, 120); if (Array.isArray(b.sourceFolders)) pr.sourceFolders = b.sourceFolders.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 10); if (b.model === null) delete pr.model; } return json(said[1]); }
   // Project files (v2 Projects): upload runs as a job the page polls; a name already stored is refused as classic's server does; synthetic only.
   if ((m = /^\/api\/projects\/([^/]+)\/upload$/.exec(p)) && req.method === 'POST') {
     const pr = state.projects.find((x) => x.id === m[1]) || Object.values(state.contexts).find((x) => x.id === m[1]);
@@ -1744,10 +1818,13 @@ http.createServer(async (req, res) => {
     state.chatCalls += 1;
     state.lastChat = b;
     // #223: a request that names a model (`routing` 'manual') is answered by that model, and the reply text says which two fields arrived, so a test can read them.
+    // As the server (noevia#4663): a model the account's program does not list is refused before anything is sent to it.
+    const pickedRow = signIns && typeof b.source === 'string' && b.source.startsWith('cli:') ? b.source.slice(4) : '';
+    if (pickedRow && b.model !== pickedRow && !(signIns.accounts?.[pickedRow === 'gemini-cli' ? 'agy' : pickedRow.replace(/-cli$/, '')]?.models || []).some((x) => x.id === b.model)) return json({ error: 'The model chosen for this chat is not available.', code: 'chat_model_unavailable' }, 409);
     const choiceNote = PER_CHAT_MODEL && (b.routing !== undefined || b.model !== undefined) ? ` [routing=${b.routing ?? '-'} model=${b.model ?? '-'}${b.role !== undefined ? ` role=${b.role}` : ''}]` : '';
     const choiceModel = PER_CHAT_MODEL && b.routing === 'manual' && typeof b.model === 'string' ? b.model : undefined;
     // C15 Compact: the chat's memory reads lower afterwards.
-    if (b.compactOnly) { state.ctxUsed = 3000; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
+    if (b.compactOnly) { state.ctxUsed = 3000; engineState.shortened = true; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(`data: ${JSON.stringify({ type: 'status', text: 'Compacting' })}\n\n`); await new Promise((r) => setTimeout(r, 500)); res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`); return res.end(); }
     // C27 Task: start a synthetic code task that waits for permission.
     if (b.mode === 'cowork') { // the server's code-task mode value (rename pending server-side)
       const pr = state.projects.find((x) => x.id === b.projectId);
@@ -1797,6 +1874,9 @@ http.createServer(async (req, res) => {
     }
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
+    // A53: "QA steps" streams made-up steps with times between them, "QA steps diary" one with the Diary, "QA steps many" twenty-two quick ones.
+    if (msg.startsWith('QA engine')) return streamEngineStates(res, msg.slice('QA engine'.length).trim());
+    if (msg.startsWith('QA steps')) return streamSteps(res, msg.slice('QA steps'.length).trim());
     if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webMode === 'off' ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webMode === 'off' ? 'off' : 'on' });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
@@ -2456,7 +2536,7 @@ http.createServer(async (req, res) => {
       if (b.default) state.reasoningDefault = b.default;
       if (b.maxEffort) state.reasoningMax = b.maxEffort;
     }
-    return json({ default: state.reasoningDefault, maxEffort: state.reasoningMax, effort: state.reasoningDefault, mode: 'real', admin: USER.role === 'admin' });
+    return json({ default: state.reasoningDefault, maxEffort: state.reasoningMax, effort: state.reasoningDefault, mode: state.reasoningDefault === 'default' ? 'off' : 'real', admin: USER.role === 'admin' }); // "off" at Auto, as the server says it (server-reasoning-settings, mode_for)
   }
   if (p === '/api/routing-default') { if (req.method === 'PUT') state.routingDefault = b.routing; return json({ routing: state.routingDefault, updated: 0 }); }
   if (p === '/api/sampling-settings') { if (req.method === 'PUT') state.sampling = b.enabled; return json({ enabled: state.sampling, admin: true }); }
@@ -2503,7 +2583,8 @@ http.createServer(async (req, res) => {
     if (b.moveToMachine) { state.models = state.models.filter((x) => x.name !== b.moveToMachine.model); (state.rolesMoved = state.rolesMoved || []).push(b.moveToMachine); }
     return json({ ok: true });
   }
-  if (p === '/api/routing-mode') return json({ enabled: true, mode: 'local', storedMode: 'local', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], admin: true });
+  if (p === '/api/routing-mode' && req.method === 'PUT' && signIns) { signIns.cloudDefault = b.cloud?.providerId || ''; signIns.routingMode = b.mode; }
+  if (p === '/api/routing-mode') return json({ ...(signIns?.cloudDefault ? { cloud: { providerId: signIns.cloudDefault, fast: '', smart: '', code: '' } } : {}), enabled: true, mode: signIns?.routingMode || 'local', storedMode: signIns?.routingMode || 'local', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], admin: true });
   if (p === '/api/chat-framing/preferences') return json({ autoAccept: false, keepReasoningTraces: true });
   if (p === '/api/chat-framing/suggest' && req.method === 'POST') return process.env.QA_FRAMING === '1' ? json({ frame: { projectId: 'proj-qa1', kind: 'question', tags: ['homelab', 'shares'], links: ['qa-c1'], confirmed: false, source: 'suggested' } }) : json({ frame: null });
   if ((m = /^\/api\/chats\/([^/]+)\/context-window$/.exec(p))) return json({ meter: { historyCount: 2, model: 'Synthetic-27B', limit: 10000, limitSource: 'Configured backend context', used: state.ctxUsed, reserve: 1000, safety: 500, threshold: 8000, parts: [{ name: 'Messages & summary', tokens: Math.max(0, state.ctxUsed - 1100) }, { name: 'Instructions, memory & sources', tokens: 900 }, { name: 'Tools', tokens: 200 }], compactedAt: null, covered: 0, updatedAt: Date.now() } });
@@ -2554,7 +2635,7 @@ http.createServer(async (req, res) => {
   }
   if (p === '/api/integrations/storage') return json(state.storage);
   // UI PR4 harness registry and Always / Ask / Never profile (QA_HARNESSES=1; plan 2026-12-03-9slot-autorouter §3.1 and §3.3).
-  if (HARNESSES_ON && p === '/api/code/harnesses' && req.method === 'GET') return json({ harnesses: QA_HARNESSES });
+  if (HARNESSES_ON && p === '/api/code/harnesses' && req.method === 'GET') return json({ harnesses: signIns ? signIns.harnesses || [] : QA_HARNESSES });
   if (HARNESSES_ON && p === '/api/code/policy') {
     // As the server answers with nothing saved (#4089): reading in the project is allowed, everything else asks.
     state.policy = state.policy || Object.fromEntries(POLICY_CATS.map((c) => [c, c === 'read_workspace' ? 'always' : 'ask']));
@@ -2642,6 +2723,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/providers/chatgpt/device' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 502); state.chatgpt.polls = 0; return json({ loginId: 'qa-login-1', userCode: 'QA-CHATGPT-1234', verificationUrl: 'https://auth.openai.com/codex/device', interval: 1, expiresAt: Date.now() + 600000 }); }
   if (p === '/api/providers/chatgpt/device/poll' && req.method === 'POST') { if (++state.chatgpt.polls < 3) return json({ state: 'pending', interval: 1 }); state.chatgpt = { state: 'connected', account: { email: 'qa.tester@example.com', plan: 'Plus' }, polls: 0 }; return json({ state: 'connected' }); }
   if (p === '/api/providers/chatgpt/device/cancel' && req.method === 'POST') return json({ ok: true });
+  if (p === '/api/providers/chatgpt' && req.method === 'DELETE' && signIns) { signIns.old = false; return json({ ok: true }); }
   if (p === '/api/providers/chatgpt' && req.method === 'DELETE') { state.chatgpt = { state: 'disconnected', polls: 0 }; return json({ ok: true }); }
   if (p === '/api/providers/chatgpt') return json({ state: state.chatgpt.state, account: state.chatgpt.account });
   if ((m = /^\/api\/providers\/([^/]+)$/.exec(p)) && req.method === 'DELETE') { state.providers = state.providers.filter((x) => x.id !== m[1]); return json({ ok: true }); }
@@ -2656,7 +2738,8 @@ http.createServer(async (req, res) => {
   // rs#946: a member gets no address and no masked key on the default and the shared rows (web#315).
   const providerView = (r) => (USER.role === 'admin' || !(r.isDefault || r.shared) ? r : (({ baseUrl, apiKeyMasked, ...rest }) => rest)(r));
   // Like the server: a signed-in subscription adds its own row, so a project can be answered by it.
-  if (p === '/api/providers') return json({ providers: [...(process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers), ...(CLI_RUNNER && cliRows(USER.username).claude.state === 'signed_in' ? [{ id: 'claude-cli', label: 'Claude', baseUrl: '', kind: 'claude-cli' }] : [])].map(providerView) });
+  if (p === '/api/providers' && signIns?.failProviders) return json({ error: 'boom' }, 500);
+  if (p === '/api/providers') return json({ providers: signIns ? [...state.providers, ...signInRows()].map(providerView) : [...(process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers), ...(CLI_RUNNER && cliRows(USER.username).claude.state === 'signed_in' ? [{ id: 'claude-cli', label: 'Claude', baseUrl: '', kind: 'claude-cli' }] : [])].map(providerView) });
   // QA_FLOWS=1: Noevia's own workflows, enough to list, add and see them.
   if (process.env.QA_FLOWS === '1' && p === '/api/flows/runs') return json({ runs: [] });
   if (process.env.QA_FLOWS === '1' && p === '/api/flows' && req.method === 'GET') return json({ flows: state.flows || [] });

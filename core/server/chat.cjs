@@ -29,14 +29,14 @@ const SUMMARY_REPLY_CAP = 4 * 1024 * 1024;
 const FALLBACK_REPLY_CAP = 16 * 1024 * 1024;
 const FALLBACK_REPORTED = Symbol('fallback failure already reported');
 // The text shown for a provider reply that failed: a mapped message, never the raw body (#918).
-// The ChatGPT adapter marks messages written for people (reconnect, usage limit); those show as they are.
-async function providerFailureText(response, chatgptProvider, partial = false) {
+// The ChatGPT adapter and the sign-ins (cli-turn-client.cjs) mark messages written for people (reconnect, usage limit); those show as they are.
+async function providerFailureText(response, writtenForPeople, partial = false) {
   const context = require('./chat-context.cjs');
   const detail = (await readCappedText(response, PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text;
   let msg = context.providerError(detail, Number.isInteger(response?.status) ? response.status : undefined, { partial });
   // noevia#2115: the inference gate's refusals are written for people (queue full, engine switching, ...).
   if (response.headers?.get?.('x-noevia-gate-refusal')) { try { const e = JSON.parse(detail).error; if (e?.type === 'gate_error' && e.message) msg = String(e.message).slice(0, 300); } catch { /* keep the mapped text */ } }
-  if (chatgptProvider && response.headers?.get?.('x-noevia-provider-message') === '1') { try { msg = String(JSON.parse(detail).error.message).slice(0, 300) || msg; } catch { /* keep the generic text */ } }
+  if (writtenForPeople && response.headers?.get?.('x-noevia-provider-message') === '1') { try { msg = String(JSON.parse(detail).error.message).slice(0, 300) || msg; } catch { /* keep the generic text */ } }
   return msg;
 }
 // ── The chat loop ─────────────────────────────────────────────────────────
@@ -1287,7 +1287,8 @@ function createChatHandler({
       }
       // H2: only the text the person typed, bound here before anything is built (RAG, attached files, tool notes,
       // summaries): the wire chat.cjs sends to the shim is never the prompt.
-      providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '' });
+      providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), model: pick ? chatChoice.model : routeTarget?.row ? null : project?.model || null, chatId, prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '',
+        onModel: (name) => send({ type: 'answered_by', answeredBy: cliTurn.answeredBy(provider, name) }) });
     }
 
     // #1816/#1840: whether a creative turn moves to the Creative role. On this machine: only when it costs no model swap.
@@ -1735,7 +1736,7 @@ function createChatHandler({
     // report, the turn answers as Manual and the engine's own load error shows (no 'was X, now X' note).
     const chatFallbacks = chatGone && model !== chatGone.was ? [modelChoice.goneNote(chatGone.was, model, chatGone.why)] : undefined;
     if (chatFallbacks && routingDecision) routingDecision = { ...routingDecision, fallbacks: chatFallbacks };
-    send({ type: 'meta', model, chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
+    send({ type: 'meta', model, answeredBy: cliTurn.answeredBy(provider) || undefined, chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
       routing: routeTarget ? { route: routeTarget.route, reason: routeTarget.reason, ...(routeTarget.detail ? { detail: routeTarget.detail } : {}) } : undefined,
       routingDecision: routingDecision || undefined, skill: pinnedSkill?.record, contextProfile: contextProfile || undefined,
       sampling: sampling.source === 'none' ? undefined : { preset: sampling.presetId || undefined, source: sampling.source, values: sampling.params } });
@@ -2388,7 +2389,8 @@ function createChatHandler({
       prepared=await context.prepare({dir:chatWorkspace.dir,id:contextId,messages:wire,tools:activeTools,limit,limitSource,model,force:body.compactOnly===true,
         onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),summarize:summarizeContext,assertActive:assertWorkspaceActive,
         unansweredNote:ABANDONED_TURN_NOTE});
-      send({type:'context',...prepared.meter});
+      // The figures are the home model's: they say nothing about an account's program.
+      if(!cliTurn.isCliTurnProvider(provider))send({type:'context',...prepared.meter});
     } catch(error) {
       // noevia#2115: a gate refusal (queue full or timed out, engine down) says whether trying again may help.
       const gate=error?.name==='GateError';
@@ -2687,7 +2689,7 @@ function createChatHandler({
       }
       if (!upstream.ok || !upstream.body) {
         const rawErr = (await readCappedText(upstream.clone(), PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text;
-        const errText = await providerFailureText(upstream, chatgptProvider);
+        const errText = await providerFailureText(upstream, chatgptProvider || cliTurn.isCliTurnProvider(provider));
         const isCtxOverflow = errText === context.CONTEXT_FULL_TEXT || /exceed[\s\S]*context|kv cache is full|cache[- ]full/i.test(rawErr);
         if (overflowResumes < MAX_OVERFLOW_RESUMES && isCtxOverflow) {
           const policy = context.compactionPolicy(limit);
@@ -2737,7 +2739,7 @@ function createChatHandler({
             try {
               const evt = JSON.parse(payload);
               if(evt.choices?.[0]?.finish_reason==='length')send({type:'warning',text:'The model reached its thinking/answer token budget. This reply may be incomplete; try Low thinking or a narrower question.'});
-              if(evt.error){const text=chatgptProvider&&evt.error?.source==='chatgpt'&&typeof evt.error.message==='string'?evt.error.message.slice(0,300):context.providerError(evt.error,undefined,{partial:shownText});send({type:'error',text});eventWire?.stop();res.end();return;}
+              if(evt.error){const text=((chatgptProvider&&evt.error?.source==='chatgpt')||(cliTurn.isCliTurnProvider(provider)&&evt.error?.source==='account'))&&typeof evt.error.message==='string'?evt.error.message.slice(0,300):context.providerError(evt.error,undefined,{partial:shownText});send({type:'error',text});eventWire?.stop();res.end();return;}
               const delta = evt.choices?.[0]?.delta || {};
               const meaningfulToolFragment = Array.isArray(delta.tool_calls) && delta.tool_calls.some(tc => tc?.id || tc?.function?.name || tc?.function?.arguments);
               // Detect output before handling usage: a compact provider may put
@@ -2848,7 +2850,7 @@ function createChatHandler({
             method:'POST',headers:upstreamHeaders,signal:AbortSignal.any([chatSignal.signal,AbortSignal.timeout(300000)]),redirect:'error',
           }, {model,max_tokens:prepared.maxTokens,messages:runtimeIdentity.syncCapabilityInMessages(roundMessages, fallbackTools.outgoingTools),stream:false,...sampling.params,...thinkingOffFields,...fallbackTools.fields}, provider, model, effort, send, roundThinkingCap());
           // Status first (#918): a 5xx HTML page is a provider failure, not a JSON parse error.
-          if (!response.ok) { send({ type: 'error', text: await providerFailureText(response, chatgptProvider, shownText) }); throw FALLBACK_REPORTED; }
+          if (!response.ok) { send({ type: 'error', text: await providerFailureText(response, chatgptProvider || cliTurn.isCliTurnProvider(provider), shownText) }); throw FALLBACK_REPORTED; }
           const full = {ok:true,status:response.status,body:await readCappedJson(response,FALLBACK_REPLY_CAP)};
           const msg = full.body?.choices?.[0]?.message;
           if (msg?.reasoning_content || msg?.content || (Array.isArray(msg?.tool_calls) && msg.tool_calls.length)) markFirstOutput();

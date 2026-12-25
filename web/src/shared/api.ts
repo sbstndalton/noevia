@@ -68,7 +68,7 @@ export class AccountChangedError extends Error {
 export async function readApiJson<T>(response: Response): Promise<T> {
   let body: unknown = null;
   try { body = await response.json(); } catch { /* empty */ }
-  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status, ...(typeof (body as { code?: unknown } | null)?.code === 'string' ? { code: (body as { code: string }).code } : {}) });
   return body as T;
 }
 
@@ -533,6 +533,24 @@ export function saveProjectConfig(
 ): Promise<{ ok: true }> {
   return postJson(`/api/projects/${encodeURIComponent(projectId)}/config`, patch);
 }
+
+/** What a save that asks to be compared comes to: `saved` with what is kept, or, when somebody else's change would be written over, nothing saved and `now`. */
+export type Compared<T> = { saved: true; kept: T } | { saved: false; now: T };
+
+/** Saves one text or list of a project unless it changed since `was`, what the writing started from. The server compares and saves in one go, so nothing fits in
+ *  between. */
+async function saveCompared<T>(projectId: string, field: 'instructions' | 'memories', next: T, was: T): Promise<Compared<T>> {
+  const res = await postApiJson(`/api/projects/${encodeURIComponent(projectId)}/config`, { [field]: next, was: { [field]: was } });
+  if (res.status === 409) {
+    const body = await res.clone().json().catch(() => null) as { changed?: unknown; now?: unknown } | null;
+    if (body?.changed === field && typeof body.now === typeof was) return { saved: false, now: body.now as T };
+  }
+  const answer = await readApiJson<Record<string, unknown> | null>(res);
+  return { saved: true, kept: (answer?.[field] as T | undefined) ?? next };
+}
+export const saveInstructions = (projectId: string, text: string, was: string) => saveCompared(projectId, 'instructions', text, was);
+/** Lines that only came or went in other places are put together by the server: `kept` can hold more, or fewer, than were sent. */
+export const saveMemories = (projectId: string, lines: string[], was: string[]) => saveCompared(projectId, 'memories', lines, was);
 
 /** Decide a pending write tool call. 'approve_all' also stops asking for the
  *  rest of this chat; there is deliberately no global "never ask". */
@@ -1076,11 +1094,11 @@ export async function stopChatTurn(chatId: string, turn?: string): Promise<{ sto
 }
 
 /** noevia-rs#1034: whether the server is still preparing or running that turn. Without `turn` (web#364), any turn of the chat. */
-export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean }> {
+export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean; /** The engine's state for that turn, as the server has it; absent on an older one. */ engine?: unknown }> {
   const res = await apiFetch('/api/chat/running', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, ...(turn ? { turn } : {}) }) });
   if (!res.ok) throw new Error(await describeFailure(res, 'Check failed'));
-  const body = await res.json() as { running?: unknown };
-  return { running: body.running === true };
+  const body = await res.json() as { running?: unknown; engine?: unknown };
+  return { running: body.running === true, ...(body.engine ? { engine: body.engine } : {}) };
 }
 
 /** #237: the tools this account could use this turn, with permission state. Cached server-side ~30s. */
