@@ -12,10 +12,12 @@ const { spawn } = require("node:child_process");
 /**
  * `builtin`: the app offers a built-in tool on every turn. `card`: a turn with nothing but the card asks too.
  * `never`: no turn asks. `onlyWeb`: only the web question asks. `privateCard`, `privateAsks`: a chat that its id makes private is
- * drawn a card, or asks the filter. `answers`: whether the filter answers the nth request.
+ * drawn a card, or asks the filter. `noWeb`: the web tools are gone from the web question. `casualTool`: the filter leaves the web
+ * tools on a casual turn, and one is used. `others(n)`: how often somebody else asks during the nth turn. `restart(n)`: the filter
+ * starts anew during it. `answers`: whether the filter answers the nth request.
  */
-async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, privateCard = false, privateAsks = false, answers = () => true, ms = 9 }) {
-  const st = { classify_reqs: 40, classify_ok: 40, classify_err: 0, latencies_ms: [], s1_ms: [] };
+async function stand({ builtin = false, card = false, never = false, onlyWeb = false, diary = false, privateCard = false, privateAsks = false, noWeb = false, casualTool = false, others = () => 0, restart = () => false, answers = () => true, ms = 9 }) {
+  const st = { started_at: 1, classify_reqs: 40, classify_ok: 40, classify_err: 0, latencies_ms: [], s1_ms: [] };
   const turns = [];
   const server = http.createServer(async (req, res) => {
     let text = "";
@@ -29,15 +31,18 @@ async function stand({ builtin = false, card = false, never = false, onlyWeb = f
     const priv = body.chatId.startsWith("diary-");
     const asks = priv ? privateAsks : !never && (!offline || diary) && (!onlyWeb || web) && (tools.length > 0 || card);
     turns.push({ message: body.message, webMode: body.webMode, asks, priv });
+    if (restart(turns.length)) Object.assign(st, { started_at: st.started_at + 1, classify_reqs: 0, classify_ok: 0, classify_err: 0, latencies_ms: [], s1_ms: [] });
+    for (let n = others(turns.length); n > 0; n--) { st.classify_reqs += 1; st.classify_ok += 1; st.latencies_ms.push(ms); st.s1_ms.push(8); }
     if (asks) {
-      const ok = answers(++st.classify_reqs - 40);
+      st.classify_reqs += 1;
+      const ok = answers(turns.filter((t) => t.asks).length);
       st[ok ? "classify_ok" : "classify_err"] += 1;
       if (ok) { st.latencies_ms.push(ms); st.s1_ms.push(8); }
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
     const send = (v) => res.write(`data: ${JSON.stringify(v)}\n\n`);
     send({ type: "tools_scope", text: tools.includes("tavily_search") ? "Web search" : "" });
-    if (web) send({ type: "tool_result", name: "tavily_search", text: "synthetic" });
+    if ((web && !noWeb) || (casualTool && !web && !offline && !priv && tools.includes("tavily_search"))) send({ type: "tool_result", name: "tavily_search", text: "synthetic" });
     if (/checklist card/.test(body.message) && (!priv || privateCard)) send({ type: "ui", uiId: "ui_x", v: 1 });
     send({ type: "delta", text: "Synthetic answer." });
     send({ type: "done" });
@@ -107,6 +112,52 @@ test("a casual question that got no answer is still red, and still tried again b
   }
 });
 
+test("web tools gone from a turn that needs them are red", async () => {
+  for (const app of [{ card: true }, { builtin: true }, {}]) {
+    const { code, log } = await verify({ ...app, noWeb: true });
+    assert.equal(code, 1, log);
+    assert.ok(log.includes("FAIL: live-web turn kept/used web tools") && !functional(log), log);
+  }
+});
+
+test("narrowed cleanly is read from the turn that had tools on offer", async () => {
+  const { code, log, turns } = await verify({ casualTool: true });
+  assert.equal(code, 1, log);
+  assert.ok(log.includes("FAIL: casual turn narrowed cleanly with zero tool/web calls (toolCount=1)") && !functional(log), log);
+  assert.deepEqual(turns.map((t) => t.webMode), ["auto", "auto", "on"]);
+});
+
+test("somebody else's question during a private turn is measured once more; twice in a row is red", async () => {
+  // The turns: 1 web, 2 casual, 3 private by its words, 4 private by its chat id (one later after a repeat).
+  for (const n of [3, 4]) {
+    const once = await verify({ card: true, others: (t) => (t === n ? 1 : 0) });
+    assert.equal(once.code, 0, once.log);
+    assert.ok(functional(once.log) && once.log.includes("measured once more"), once.log);
+    assert.equal(once.turns.length, 12);
+    const twice = await verify({ card: true, others: (t) => (t === n || t === n + 1 ? 1 : 0) });
+    assert.equal(twice.code, 1, twice.log);
+    assert.ok(/FAIL: (Diary\/private|private chat) turn made ZERO NPU calls \(classify_reqs delta=1\)/.test(twice.log) && !functional(twice.log), twice.log);
+  }
+});
+
+test("a card in a private chat is red at once, whatever else happened", async () => {
+  const { code, log, turns } = await verify({ card: true, privateCard: true, others: (t) => (t === 4 ? 1 : 0) });
+  assert.equal(code, 1);
+  assert.ok(log.includes("FAIL: private chat turn got no card"), log);
+  assert.equal(turns.filter((t) => t.priv).length, 1);
+});
+
+test("a filter that starts anew during a turn is measured once more; twice in a row is red", async () => {
+  for (const n of [1, 2, 3, 4]) {
+    const once = await verify({ card: true, restart: (t) => t === n });
+    assert.equal(once.code, 0, once.log);
+    assert.ok(functional(once.log) && once.log.includes("restarted meanwhile"), once.log);
+    const twice = await verify({ card: true, restart: (t) => t === n || t === n + 1 });
+    assert.equal(twice.code, 1, twice.log);
+    assert.ok(!functional(twice.log), twice.log);
+  }
+});
+
 test("a private turn that asks is red", async () => {
   const { code, log } = await verify({ card: true, diary: true });
   assert.equal(code, 1);
@@ -122,7 +173,7 @@ test("a private chat that is drawn a card, or that asks the filter, is red, and 
       const { code, log, turns } = await verify({ ...app, ...fault });
       assert.equal(code, 1, log);
       assert.ok(log.includes(line) && !functional(log), log);
-      assert.equal(turns.filter((t) => t.priv).length, 1);
+      assert.equal(turns.filter((t) => t.priv).length, fault.privateAsks ? 2 : 1, "asking is measured once more, a card is not");
     }
   }
 });
