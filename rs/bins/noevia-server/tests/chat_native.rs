@@ -908,7 +908,26 @@ fn tool_bridge(sc: &mut Script, op: &str, sent: &JValue) -> Option<JValue> {
             .push(format!("an unrecorded {op}: {}", js::stringify(sent)));
         return None;
     }
-    let next = sc.bridge.remove(0);
+    // The front runs reads of one round side by side, so they may arrive in any order (noevia#4772): the recorded
+    // answer is the one to this call, not the one to whichever came first. Only past other such reads: a call that
+    // has its place in the turn still has to come in its place.
+    let at = sc
+        .bridge
+        .iter()
+        .take_while(|b| {
+            b.get("op").as_str() == Some("execute")
+                && b.get("name")
+                    .as_str()
+                    .is_some_and(chat_turn::parallel::is_parallel_safe_tool)
+        })
+        .position(|b| {
+            op == "execute"
+                && ["name", "args"]
+                    .iter()
+                    .all(|k| js::stringify(b.get(k)) == js::stringify(sent.get(k)))
+        })
+        .unwrap_or(0);
+    let next = sc.bridge.remove(at);
     if next.get("op").as_str() != Some(op) {
         sc.errors.push(format!(
             "{op} asked where Node asked {}",
@@ -946,6 +965,18 @@ fn tool_bridge(sc: &mut Script, op: &str, sent: &JValue) -> Option<JValue> {
         }
     }
     Some(next)
+}
+
+/// The tools that ran, with each run of reads the front may make side by side in one fixed order: which of them
+/// core saw first says nothing (noevia#4772). Every other call keeps its place.
+fn in_any_order_reads(ran: &[String]) -> Vec<String> {
+    let mut out = ran.to_vec();
+    out.chunk_by_mut(|a, b| {
+        chat_turn::parallel::is_parallel_safe_tool(a)
+            && chat_turn::parallel::is_parallel_safe_tool(b)
+    })
+    .for_each(<[String]>::sort);
+    out
 }
 
 /// A body whose first frame waits for `wait` (noevia-rs#1034).
@@ -1372,8 +1403,8 @@ async fn core_service(
                     next.get("fenced") == &JValue::Bool(true)
                 ));
             }
-            sc.executions
-                .push(next.get("name").as_str().unwrap_or("").to_string());
+            let name = next.get("name").as_str().unwrap_or("").to_string();
+            sc.executions.push(name);
             if let Some(message) = next.get("threw").as_str() {
                 return Ok(json(500, &js::obj([("error", js::s(message))])));
             }
@@ -2772,6 +2803,18 @@ async fn run_case(
                 ));
             }
         }
+        // These answer the card after the client has left, so the front has to have noticed that: it gives the model
+        // lease back at that moment. An answer in between is one given while the page is still there, and the page's
+        // leaving then ends the turn before its call (noevia#4772). (A detached turn's variants wait below.)
+        if decision.starts_with("leave") && !decision.starts_with("leave_detached") {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while !model_lease_released(&script.lock().unwrap()) {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("client gone at the card: the lease is still held".into());
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
         if decision == "leave_approve" {
             return approved_after_leaving(&f, &script, &decided, chat_id.as_deref()).await;
         }
@@ -3231,7 +3274,7 @@ async fn run_case(
         })
         .cloned()
         .collect();
-    if ran != want {
+    if in_any_order_reads(&ran) != in_any_order_reads(&want) {
         return Err(format!(
             "tools run: front {:?} node {want:?}",
             sc.executions
