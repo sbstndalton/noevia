@@ -63,6 +63,7 @@ function makePasskey() {
 const COMMAND = 'rm -rf /tmp/made-up-folder';
 /** Looks finished at the top; what matters is at its end. */
 const LONG = `echo "tidy up"${'\n'.repeat(160)}rm -rf /tmp/made-up-folder/photos`;
+const NOTES = ['Let me look into the folder first.', 'Nothing in there but two old lists. I look at the one from **March** and then at the pictures beside it, one after the other.', 'Found it, one more look.'];
 const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=secret) and [a link](javascript:window.__bad=1)\n\n**Bold** and `code`.';
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
@@ -71,8 +72,9 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   let refused = 0;
   /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
-   *  and can't be told anything in the middle of an answer. */
-  const lacks = (what) => door.older === true || (door.older === 'waiting' && what === 'steer') || (door.older === 'days' && what !== 'steps' && what !== 'days');
+   *  and can't be told anything in the middle of an answer, 'steer' one that can and doesn't mark her notes. */
+  const HAS = { days: ['steps', 'days'], waiting: ['steps', 'days', 'waiting'], steer: ['steps', 'days', 'waiting', 'steer'] };
+  const lacks = (what) => door.older === true || (!!door.older && !HAS[door.older].includes(what));
   const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
@@ -160,6 +162,17 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (has('tool')) { say('aside', { text: 'Let me look that up.' }); await uses('memory', 'memory', 'Remembering', null); }
     if (has('thinks')) await wait(stepMs * 25); // one long thought, and then the steps
     if (has('steps')) for (let i = 0; i < 6 && !run.stopped; i += 1) await uses('search_files', 'searching', 'Searching', `folder ${i + 1}`);
+    // Small notes about her work: first as words of her answer, then once more on their own right before the step.
+    if (has('notes')) for (const note of NOTES) {
+      if (!(await words(`${note}\n\n`))) break;
+      if (lacks('notes')) say('aside', { text: note }); else {
+        run.said = run.said.slice(0, -note.length - 2);
+        say('aside', { text: note, was_text: true });
+        door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: note, cut: false, pictures: 0, note: true });
+      }
+      await uses('search_files', 'searching', 'Searching', null);
+      if (run.stopped) break;
+    }
     if (has('tillstop')) await uses('terminal', 'terminal', 'Running a program', null, 20000); // until he stops it
     if (has('search')) await uses('search_files', 'searching', 'Searching', his.slice(0, 60)); // his own words: they may pass, and stay nowhere
     if (has('badstep')) { say('step', { step: 'no id!', kind: 7, title: MARKER }); say('step', { step: id('s'), kind: 'juggling', title: 'Juggling \u202e\nwith three balls', detail: 'x'.repeat(5000), since: Date.now(), state: 'started', output: MARKER }); say('step', { state: 'done' }); }
@@ -219,7 +232,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const end = body.before ? pages.get(body.before) : door.history.length, start = Math.max(0, end - body.limit);
       let older = null;
       if (start > 0) { older = id('m'); pages.set(older, start); }
-      return [...door.history.slice(start, end).map((m) => ({ event: 'message', ...m })), { event: 'page', older }];
+      return [...door.history.slice(start, end).map(({ note, ...m }) => ({ event: 'message', ...m, ...(note && !lacks('notes') ? { note } : {}) })), { event: 'page', older }];
     },
     status(body) {
       const at = until(body);

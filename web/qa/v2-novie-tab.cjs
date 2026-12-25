@@ -343,6 +343,29 @@ async function walk(browser, size, scheme) {
     await door(base, { gone: false });
     await page.locator('[data-novie-retry]').click();
     await answered(18);
+    // Her notes about her work: one line while she works, folded under the answer, and the same after a reload.
+    await door(base, { older: null });
+    await say('#notes please');
+    await page.locator('[data-novie-now]').waitFor({ timeout: 8000 });
+    await fits('a note');
+    check(!/\*\*/.test(await page.locator('[data-novie-now]').innerText()), `${at}: a note in the line is plain words`);
+    await shot('27-note');
+    await page.locator('[data-novie-live] [data-novie-notes="2"]').waitFor({ timeout: 8000 });
+    check(await page.locator('[data-novie-live] .nt-doing').count() === 0 || await page.locator('[data-novie-live] [data-novie-now]').count() === 0, `${at}: her newest note is the only line of what she is doing`);
+    await page.locator('[data-novie-said] [data-novie-notes="3"]').waitFor({ timeout: 15000 });
+    const answer = page.locator('[data-novie-said]').last();
+    const live = await answer.innerText();
+    check(/All good here\./.test(live) && /Novie\u2019s notes, 3$/.test(live.trim()) && !/two old lists/.test(live), `${at}: the answer stands alone, her notes are folded under it`, live);
+    const notes = answer.locator('[data-novie-notes] > button');
+    if (size.phone || size.touch) await notes.tap(); else await notes.click();
+    check(await answer.locator('li').count() === 3 && /two old lists/.test(await answer.locator('li').nth(1).innerText()), `${at}: opened they stand in their order`);
+    if (size.phone) check((await notes.boundingBox()).height >= 44, `${at}: her notes open with a finger`);
+    await fits('notes, opened');
+    await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await shot('28-notes');
+    await page.reload();
+    await page.locator('[data-novie-said] [data-novie-notes="3"]').waitFor({ timeout: 15000 });
+    check(await page.locator('[data-novie-said]').last().innerText() === live, `${at}: after a reload it looks the same`);
     await door(base, { approvalMs: 2500 });
     await say('#command and I do nothing');
     await page.getByText('The 5 minutes are over. Nothing ran.').waitFor({ timeout: 9000 });
@@ -362,7 +385,127 @@ async function walk(browser, size, scheme) {
       await shot('13-signed-in-again');
     }
     check(wrong.length === 0, `${at}: no error, no request elsewhere, no word in the console`, wrong.slice(0, 4));
-  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
+  } catch (e) {
+    const page = ctx.pages()[0], stood = String(e.stack).split('\n').find((l) => l.includes('v2-novie-tab.cjs')) ?? '';
+    const there = await page?.evaluate(() => ({ box: document.querySelector('[data-novie-box]')?.value, note: document.querySelector('[data-novie-note]')?.textContent, end: document.querySelector('.nt-col')?.innerText.slice(-200) })).catch(() => null);
+    check(false, `${at}: ${String(e).split('\n')[0]}`, { stood: stood.trim(), there, heard: (await door(base).catch(() => null))?.heard?.slice(-5).map((h) => [h.do, h.text]) });
+    await page?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {});
+  } finally { await ctx.close(); child.kill(); }
+}
+
+/** He turns the phone while a long question is open: the row of buttons gets another height. "Allow once" comes on only with the end above it, and it does come on. */
+async function turned(browser) {
+  const { child, base } = await stub(true);
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark', isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // this script presses the button
+    const page = await ctx.newPage();
+    await page.goto(`${base}/#/agents`);
+    await signIn(page);
+    await page.goto(`${base}/#/agents`);
+    await page.locator('[data-novie-unlock]').waitFor({ timeout: 20000 });
+    await passkey(ctx, page, base);
+    await page.locator('[data-novie-unlock]').click();
+    const box = page.locator('[data-novie-box]'), allow = page.locator('[data-novie-allow]');
+    await box.waitFor({ timeout: 15000 });
+    let n = 0;
+    for (const [w, h] of [[390, 844], [375, 667], [320, 568]]) for (const [from, to, how] of [[[w, h], [h, w], 'press'], [[w, h], [h, w], 'hand'], [[h, w], [w, h], 'press'], [[h, w], [w, h], 'hand']]) {
+      const at = `turned, ${from.join('x')} to ${to.join('x')}, ${how === 'press' ? 'with "It goes on below"' : 'by hand'}`;
+      await page.setViewportSize({ width: w, height: h });
+      await box.fill('#long please'); await page.locator('[data-novie-send]').tap();
+      await page.locator('[data-novie-ask]').waitFor({ timeout: 10000 });
+      await page.setViewportSize({ width: from[0], height: from[1] });
+      await page.waitForTimeout(300);
+      const off = await allow.isDisabled();
+      await page.setViewportSize({ width: to[0], height: to[1] });
+      await page.waitForTimeout(300);
+      check(off && await allow.isDisabled(), `${at}: not before it is read`);
+      if (how === 'press') {
+        await page.locator('[data-novie-more]').tap();
+        await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 3000 }).catch(() => {});
+        const now = await page.evaluate(() => ({ on: !document.querySelector('[data-novie-allow]').disabled, end: document.querySelector('[data-novie-end]').getBoundingClientRect().bottom, row: document.querySelector('.nt-foot').getBoundingClientRect().top }));
+        check(now.on && now.end <= now.row + 2, `${at}: it can be allowed, and the end is above the buttons`, now);
+      } else {
+        // Slowly, a few pixels at a time: where the end stood in the last moment before it came on.
+        const seen = await page.evaluate(async () => {
+          const el = document.querySelector('.nt-scroll'), of = (s) => document.querySelector(s).getBoundingClientRect(), rest = () => new Promise((r) => { setTimeout(r, 260); });
+          const under = () => of('[data-novie-end]').bottom - of('.nt-foot').top;
+          el.scrollTop += under() - 100; await rest();
+          let last = under();
+          for (let i = 0; i < 120; i += 1) {
+            if (!document.querySelector('[data-novie-more]')) return { on: true, last };
+            last = under();
+            const was = el.scrollTop; el.scrollTop += 8; await rest();
+            if (el.scrollTop === was) { await rest(); return { on: !document.querySelector('[data-novie-more]'), last }; }
+          }
+          return { on: false, last };
+        });
+        await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 2000 }).catch(() => {});
+        check(seen.on && seen.last <= 11 && await allow.isEnabled(), `${at}: it comes on with the end above the buttons, not before`, seen);
+      }
+      if (h === 844) await page.screenshot({ path: path.join(OUT, `turned-${to.join('x')}-${how}.png`) });
+      await page.locator('[data-novie-deny]').tap();
+      n += 1;
+      await page.setViewportSize({ width: w, height: h });
+      await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
+    }
+    // Seen is what stands there now. Read to the end, then something changes: the end has to be in view again.
+    const row = () => page.evaluate(() => { const e = document.querySelector('[data-novie-end]').getBoundingClientRect(), f = document.querySelector('.nt-foot').getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return { on: !document.querySelector('[data-novie-allow]').disabled, more: !!document.querySelector('[data-novie-more]'), inView: e.bottom <= f.top + 2 && e.top >= v.top - 1 && e.bottom <= v.bottom + 1 }; });
+    const settled = async (what, want) => { await page.waitForTimeout(1300); const now = await row(); check(now.on === now.inView && now.more === !now.inView && (want === undefined || now.on === want), `seen, then ${what}: as it stands there`, now); };
+    const read = async () => { if (await page.locator('[data-novie-more]').count()) await page.locator('[data-novie-more]').tap(); await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 3000 }).catch(() => {}); check(await allow.isEnabled(), 'seen: read to the end, it can be allowed'); };
+    const up = async () => { await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop -= 900; }); await page.waitForTimeout(900); const now = await row(); check(now.on && !now.more && !now.inView, 'seen: he scrolls up, and that takes nothing back', now); };
+    const letters = (px) => page.locator('[data-novie-ask] pre').evaluate((el, size) => { el.style.fontSize = size; }, px);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await box.fill('#long please'); await page.locator('[data-novie-send]').tap();
+    await page.locator('[data-novie-ask]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(300);
+    await read(); await up();
+    await page.setViewportSize({ width: 844, height: 390 }); await settled('turned with its end out of view', false);
+    await read(); await up();
+    await letters('22px'); await settled('larger letters', false);
+    await read();
+    await page.setViewportSize({ width: 844, height: 300 }); await settled('the keyboard');
+    await page.setViewportSize({ width: 390, height: 844 }); await letters('');
+    await page.locator('[data-novie-deny]').tap(); n += 1;
+    await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
+    // One that fits: he scrolls nothing. It goes off for half a second and never says that it goes on.
+    await box.fill('#command please'); await page.locator('[data-novie-send]').tap();
+    await page.locator('[data-novie-ask]').waitFor({ timeout: 10000 });
+    await settled('nothing', true);
+    await page.evaluate(() => { const was = []; window.qaSeen = was; const button = document.querySelector('[data-novie-allow]'); new MutationObserver(() => { was.push([button.disabled ? 'off' : 'on', Math.round(performance.now())]); }).observe(button, { attributes: true, attributeFilter: ['disabled'] }); new MutationObserver(() => { if (document.querySelector('[data-novie-more]')) was.push(['more', 0]); }).observe(document.querySelector('.nt-foot'), { childList: true, subtree: true }); });
+    for (const [what, change] of [['the keyboard', () => page.setViewportSize({ width: 390, height: 600 })], ['the keyboard gone', () => page.setViewportSize({ width: 390, height: 844 })], ['a wider phone', () => page.setViewportSize({ width: 430, height: 932 })], ['larger letters', () => letters('18px')]]) {
+      await page.evaluate(() => { window.qaSeen.length = 0; });
+      await change(); await settled(`${what}, and it fits`, true);
+      const was = await page.evaluate(() => window.qaSeen);
+      check(was.every(([x]) => x !== 'more') && was.at(-1)?.[0] === 'on' && was.at(-1)[1] - was.at(-2)[1] >= 600, `seen, then ${what}, and it fits: off until it has stood still, no flicker`, was);
+    }
+    await page.locator('[data-novie-deny]').tap();
+    // The question is there when the page loads, with a longer talk above it, and he turns the phone and scrolls nothing. The talk gets shorter by more than the question
+    // is long, so its end lies in view until the page has gone back to what he was reading: a moment that nobody sees.
+    const words = 'she reads what stands here and goes on with it '.repeat(14);
+    for (const [from, to] of [[[390, 844], [844, 390]], [[320, 568], [568, 320]], [[844, 390], [390, 844]]]) {
+      const at = `there when the page loads, ${from.join('x')} to ${to.join('x')}, nothing scrolled`;
+      await page.waitForFunction(() => !document.querySelector('[data-novie-live]') && !document.querySelector('[data-novie-ask]'), null, { timeout: 20000 });
+      await door(base, { history: Array.from({ length: 40 }, (_, i) => ({ message: `m_${from[0]}_${i}`, at: new Date(Date.now() - (90 - i) * 60000).toISOString(), who: i % 2 ? 'novie' : 'him', text: words, cut: false, pictures: 0 })) });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await box.fill('#long please'); await page.locator('[data-novie-send]').tap();
+      await page.locator('[data-novie-ask]').waitFor({ timeout: 10000 });
+      await page.setViewportSize({ width: from[0], height: from[1] });
+      await page.reload();
+      await page.locator('[data-novie-ask]').waitFor({ timeout: 15000 });
+      await page.waitForTimeout(700);
+      const before = await row();
+      await page.setViewportSize({ width: to[0], height: to[1] });
+      const on = await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 1500 }).then(() => true, () => false);
+      check(!before.on && !on && (await row()).more, `${at}: it stays off`, { before, now: await row() });
+      await page.locator('[data-novie-more]').tap({ timeout: 2000 }).catch(() => {});
+      await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 3000 }).catch(() => {});
+      const read = await row();
+      check(read.on && read.inView, `${at}: read to the end it comes on`, read);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('[data-novie-deny]').tap();
+    }
+  } catch (e) { check(false, `turned: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, 'turned-broken.png') }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
 }
 
 /** The buttons of the box in the longest words, on narrow phones: a second line is fine, a cut word is not. */
@@ -436,7 +579,9 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
-    await Promise.all([off(browser), narrow(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    // QA_ONLY=turned: only what "Allow once" does when the phone is turned, also against an older page.
+    if (process.env.QA_ONLY === 'turned') await turned(browser);
+    else await Promise.all([off(browser), narrow(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

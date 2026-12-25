@@ -1473,6 +1473,37 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
 
 /// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
 /// same with a door that says none of it.
+/// Her notes about her work carry a mark in the answer and in the history, and with an older door there is none.
+#[tokio::test]
+async fn her_notes_are_marked_and_an_older_door_marks_nothing() {
+    let (_data, door, him) = tab().await;
+    let answer = him.say("#notes please").await;
+    let notes: Vec<&Value> = answer.iter().filter(|e| e["event"] == "aside").collect();
+    assert_eq!(notes.len(), 3);
+    assert!(notes.iter().all(|n| n["was_text"] == json!(true)));
+    let reply = answer.iter().find(|e| e["event"] == "reply").unwrap();
+    assert!(reply["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("All good here."));
+    let rows = him.get("/history").await.json()["messages"].clone();
+    let rows = rows.as_array().unwrap();
+    let marks: Vec<&Value> = rows.iter().map(|r| &r["note"]).collect();
+    let (yes, no) = (&json!(true), &Value::Null);
+    assert_eq!(marks, [no, yes, yes, yes, no]);
+    assert_eq!(rows[1]["text"], notes[0]["text"]);
+
+    door.set(json!({"older": "steer"}));
+    let answer = him.say("#notes please").await;
+    for event in &answer {
+        assert!(event.get("was_text").is_none(), "{event}");
+    }
+    let rows = him.get("/history").await.json()["messages"].clone();
+    for row in rows.as_array().unwrap() {
+        assert!(row.get("note").is_none(), "{row}");
+    }
+}
+
 #[tokio::test]
 async fn an_older_door_and_a_newer_one_both_work() {
     let (_data, door, him) = tab().await;

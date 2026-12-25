@@ -18,6 +18,8 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.hello.titleNoName": "Hallo.",
   "novie.hello.body": "Hier sprichst du mit Novie. Bisher wurde noch nichts gesagt.",
   "novie.older": "Frühere Nachrichten zeigen",
+  "novie.begins": "Hier beginnt dieser Chat.",
+  "novie.why.noOlder": "Die früheren Nachrichten sind nicht angekommen. Versuch es später noch einmal.",
   "novie.sending": "Wird gesendet…",
   "novie.thinking": "Sie hat deine Nachricht.",
   "novie.uses": "Nutzt: {name}",
@@ -122,6 +124,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.told.thought": "Novie ist mitten in einem langen Gedanken. Das wartet bis zum nächsten Schritt oder bis zum Ende.",
   "novie.told.read": "Novie hat das gelesen.",
   "novie.told.next": "Novie hat das für deine nächste Nachricht.",
+  "novie.notes": "Novies Notizen, {n}",
   "novie.told.asking": "Die Verbindung ist abgebrochen. Es wird geprüft, ob Novie das hat.",
   "novie.why.notRead": "Novie wurde gestoppt, bevor sie das gelesen hat.",
 };

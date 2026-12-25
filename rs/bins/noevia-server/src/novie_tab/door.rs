@@ -440,6 +440,9 @@ pub enum Event {
     },
     Aside {
         text: String,
+        /// These very words came as `text` before: a note about her work, not a part of her answer.
+        #[serde(default, deserialize_with = "if_good")]
+        was_text: Option<bool>,
     },
     Tool {
         name: String,
@@ -489,6 +492,9 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// A note about her work, not an answer. Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        note: Option<bool>,
     },
     Page {
         older: Option<Id>,
@@ -533,7 +539,11 @@ impl Event {
             Event::Queued { run } => json!({"event": "queued", "run": run}),
             Event::Asleep { until } => json!({"event": "asleep", "until": until}),
             Event::Text { add } => json!({"event": "text", "add": add}),
-            Event::Aside { text } => json!({"event": "aside", "text": text}),
+            Event::Aside {
+                text,
+                was_text: Some(true),
+            } => json!({"event": "aside", "text": text, "was_text": true}),
+            Event::Aside { text, .. } => json!({"event": "aside", "text": text}),
             Event::Tool { name, state } => json!({"event": "tool", "name": name, "state": state}),
             Event::Step {
                 step,

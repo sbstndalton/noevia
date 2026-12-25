@@ -18,6 +18,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.hello.titleNoName": "Hallo.",
   "novie.hello.body": "Dit is je gesprek met Novie. Er is nog niets gezegd.",
   "novie.older": "Eerdere berichten tonen",
+  "novie.begins": "Deze chat begint hier.",
+  "novie.why.noOlder": "De eerdere berichten zijn niet binnengekomen. Probeer het later opnieuw.",
   "novie.sending": "Versturen…",
   "novie.thinking": "Ze heeft je bericht.",
   "novie.uses": "Gebruikt: {name}",
@@ -122,6 +124,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.told.thought": "Novie zit midden in één lange gedachte. Dit wacht tot de volgende stap of het einde.",
   "novie.told.read": "Novie heeft dit gelezen.",
   "novie.told.next": "Novie heeft dit voor je volgende bericht.",
+  "novie.notes": "Notities van Novie, {n}",
   "novie.told.asking": "De verbinding viel weg. Er wordt nagegaan of Novie dit heeft.",
   "novie.why.notRead": "Novie werd gestopt voordat ze dit las.",
 };

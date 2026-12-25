@@ -17,6 +17,8 @@ export const EN_GB_NOVIE = {
   "novie.hello.titleNoName": "Hello.",
   "novie.hello.body": "This is your talk with Novie. Nothing has been said here yet.",
   "novie.older": "Show earlier messages",
+  "novie.begins": "This chat begins here.",
+  "novie.why.noOlder": "The earlier messages didn’t come. Try again later.",
   "novie.sending": "Sending…",
   "novie.thinking": "She has your message.",
   "novie.uses": "Using: {name}",
@@ -121,6 +123,7 @@ export const EN_GB_NOVIE = {
   "novie.told.thought": "Novie is in the middle of one long thought. This waits until the next step or the end.",
   "novie.told.read": "Novie has read this.",
   "novie.told.next": "Novie has this for your next message.",
+  "novie.notes": "Novie’s notes, {n}",
   "novie.told.asking": "The line broke. Finding out whether Novie has this.",
   "novie.why.notRead": "Novie was stopped before she read this.",
 };

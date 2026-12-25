@@ -766,6 +766,177 @@ test('told, then a reload, a lock, or two presses: nothing is lost and nothing g
   });
 });
 
+const note = (id, text, more = {}) => ({ ...line(id, 'novie', text), note: true, ...more });
+const aside = (text) => [{ event: 'text', add: `${text}\n\n` }, { event: 'aside', text, was_text: true }];
+/** The talk with her notes: "novie Found it. [a | b]". */
+const noted = (tab) => tab.snapshot().lines.map((l) => `${l.who} ${l.text}${l.notes ? ` [${l.notes.join(' | ')}]` : ''}`.replace('  ', ' '));
+
+test('her notes about her work come out of the answer by the mark alone, and only from the very end of it', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    const live = (tab) => { const { text, notes, aside: other } = tab.snapshot().live; return [text, notes, other]; };
+    let { m, tab } = await busy(NovieTab);
+    m.on(1).say({ event: 'text', add: 'Let me look.\n\n' }); await tick();
+    assert.deepEqual(live(tab), ['Hm. Let me look.\n\n', [], '']);
+    m.on(1).say({ event: 'aside', text: 'Let me look.', was_text: true }); await tick();
+    assert.deepEqual(live(tab), ['Hm. ', ['Let me look.'], ''], 'exactly these words, and what stood before stays');
+    // The same words once more are her answer as long as nothing marks them.
+    m.on(1).say({ event: 'text', add: 'Let me look.' }); await tick();
+    assert.deepEqual(live(tab), ['Hm. Let me look.', ['Let me look.'], '']);
+    // Not at the end: nothing is cut out of the middle.
+    m.on(1).say({ event: 'text', add: ' And there.' }, { event: 'aside', text: 'Let me look.', was_text: true }); await tick();
+    assert.deepEqual(live(tab), ['Hm. Let me look. And there.', ['Let me look.', 'Let me look.'], '']);
+    // Other marks are none.
+    for (const was_text of [undefined, false, 'true', 1]) {
+      m.on(1).say({ event: 'aside', text: 'And there.', was_text }); await tick();
+      assert.deepEqual(live(tab), ['Hm. Let me look. And there.', ['Let me look.', 'Let me look.'], 'And there.'], String(was_text));
+    }
+    await whole(m.on(1), 'r_1', 'Found it.');
+    assert.deepEqual(noted(tab), ['him One', 'novie Found it. [Let me look. | Let me look.]']);
+    tab.close();
+
+    // A door that marks nothing: as it was.
+    ({ m, tab } = await busy(NovieTab));
+    m.on(1).say({ event: 'text', add: 'Let me look.\n\n' }, { event: 'aside', text: 'Let me look.' }); await tick();
+    assert.deepEqual(live(tab), ['Hm. Let me look.\n\n', [], 'Let me look.']);
+    await whole(m.on(1), 'r_1', 'Hm. Let me look.\n\nFound it.');
+    assert.deepEqual(noted(tab), ['him One', 'novie Hm. Let me look.\n\nFound it.']);
+    m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'novie', 'Let me look.'), line('m_3', 'novie', 'Found it.')];
+    await tab.open(); await tick();
+    assert.deepEqual(noted(tab), ['him One', 'novie Let me look.', 'novie Found it.'], 'and nothing is guessed from the words');
+    tab.close();
+  });
+});
+
+test('after a reload her notes stand where they stood: under the answer, before a hint of his, alone after a Stop, over the edge of a page', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    const again = async (m) => { const tab = new NovieTab('u1', m.deps); await tab.open(); await tick(20); const seen = noted(tab); tab.close(); return seen; };
+    const end = (m, result, text) => { m.on(1).say({ event: 'reply', run: 'r_1', result, code: null, text, cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); };
+
+    let { m, tab } = await busy(NovieTab);
+    m.on(1).say(...aside('First.'), ...aside('Second.')); end(m, 'completed', 'Found it.'); await tick(20);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.'), note('m_3', 'Second.'), line('m_4', 'novie', 'Found it.')];
+    assert.deepEqual([noted(tab), await again(m)], [['him One', 'novie Found it. [First. | Second.]'], ['him One', 'novie Found it. [First. | Second.]']]);
+    tab.close();
+
+    // A hint in between.
+    ({ m, tab } = await busy(NovieTab));
+    tab.type('Look left'); void tab.tellNow(); await tick();
+    m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); m.on(1).say(...aside('First.')); await tick();
+    m.on(2).say({ event: 'read' }, { event: 'end' }); m.on(2).cut(); await tick();
+    m.on(1).say(...aside('Second.')); await tick();
+    end(m, 'completed', 'Found it.'); await tick(20);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.'), line('m_3', 'him', 'Look left'), note('m_4', 'Second.'), line('m_5', 'novie', 'Found it.')];
+    const HINT = ['him One', 'novie [First.]', 'him Look left', 'novie Found it. [Second.]'];
+    assert.deepEqual([noted(tab), await again(m)], [HINT, HINT]);
+    tab.close();
+
+    // Stopped without an answer, and his next message has an answer of its own.
+    ({ m, tab } = await busy(NovieTab));
+    m.on(1).say(...aside('First.')); end(m, 'stopped', ''); await tick(20);
+    assert.deepEqual(noted(tab), ['him One', 'novie [First.]']);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.'), line('m_3', 'him', 'Two'), line('m_4', 'novie', 'Here.')];
+    assert.deepEqual(await again(m), ['him One', 'novie [First.]', 'him Two', 'novie Here.'], 'never under the answer to something else');
+    tab.close();
+
+    // The page of the history ends between a note and its answer; a note the door had to shorten says so.
+    m = madeUp();
+    m.she.older = 'm_9';
+    m.she.messages = [note('m_3', 'Second.'), line('m_4', 'novie', 'Found it.')];
+    tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    m.she.older = null; m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First', { cut: true })];
+    await tab.loadOlder();
+    assert.deepEqual(noted(tab), ['him One', 'novie Found it. [First\u2026 | Second.]']);
+    // Only hers can be notes.
+    m.she.messages = [{ ...line('m_1', 'him', 'One'), note: true }, note('m_2', 'x', { note: 'yes' })];
+    await tab.open();
+    assert.deepEqual(noted(tab), ['him One', 'novie x']);
+    tab.close();
+  });
+});
+
+test('found again in the middle of her work: her notes so far are there once, and an answer that failed keeps them', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    // The line breaks after two notes; the history has one of them so far.
+    let { m, tab } = await busy(NovieTab);
+    m.on(1).say(...aside('First.'), ...aside('Second.')); await tick();
+    Object.assign(m.she, { runs: ['r_1'], novie: 'answering', messages: [line('m_1', 'him', 'One'), note('m_2', 'First.')] });
+    m.on(1).cut(); await tick(30);
+    assert.deepEqual([noted(tab), tab.snapshot().live.notes], [['him One'], ['First.', 'Second.']]);
+    m.she.messages.push(note('m_3', 'Second.'), note('m_4', 'Third.'));
+    await tab.open(); await tick(20);
+    assert.deepEqual([noted(tab), tab.snapshot().live.notes], [['him One'], ['First.', 'Second.', 'Third.']]);
+    Object.assign(m.she, { runs: [], novie: 'awake' }); m.she.messages.push(line('m_5', 'novie', 'Found it.'));
+    await tab.open(); await tick(20);
+    assert.deepEqual([noted(tab), tab.snapshot().live], [['him One', 'novie Found it. [First. | Second. | Third.]'], null]);
+    tab.close();
+    // A page that was opened only now.
+    m = madeUp();
+    Object.assign(m.she, { runs: ['r_1'], novie: 'answering', messages: [line('m_1', 'him', 'One'), note('m_2', 'First.')] });
+    tab = new NovieTab('u1', m.deps);
+    for (let i = 0; i < 2; i += 1) { await tab.open(); await tick(20); assert.deepEqual([noted(tab), tab.snapshot().live.notes], [['him One'], ['First.']]); }
+    tab.close();
+    // Failed on the way: the reason and the notes, once each; two she keeps are not answered by a note.
+    ({ m, tab } = await busy(NovieTab));
+    m.on(1).say(...aside('First.'), { event: 'reply', run: 'r_1', result: 'failed', code: 'model', text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); await tick(20);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.')];
+    await tab.open(); await tick(20);
+    const last = tab.snapshot().lines.at(-1);
+    assert.deepEqual([noted(tab), last.why], [['him One', 'novie [First.]'], 'model']);
+    tab.close();
+    ({ m, tab } = await busy(NovieTab));
+    m.on(1).say({ event: 'reply', run: 'r_1', result: 'failed', code: 'kept', text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); await tick(20);
+    m.she.messages = [line('m_1', 'him', 'One'), note('m_2', 'First.')];
+    await tab.open(); await tick(20);
+    assert.deepEqual([noted(tab), tab.snapshot().lines.at(-1).why], [['him One', 'novie [First.]'], 'back'], 'a note is not the answer he waits for');
+    m.she.messages.push(line('m_3', 'novie', 'Here.'));
+    await tab.open(); await tick(20);
+    assert.deepEqual(noted(tab), ['him One', 'novie Here. [First.]']);
+    tab.close();
+  });
+});
+
+test('while she works her newest note is the one line; opened they stand in their order; the answer stands alone with the notes folded under it', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const { tab } = await page(d, m);
+    const act = (...events) => d.act(async () => { m.on(1).say(...events); await tick(); });
+    const button = () => d.q('[data-novie-notes] > button');
+    const all = () => d.qa('[data-novie-notes] li').map((li) => li.textContent.trim());
+    await d.setValue(d.q('[data-novie-box]'), 'One'); await d.click(d.q('[data-novie-send]'));
+    await act({ event: 'accepted', run: 'r_1' });
+    assert.equal(d.q('[data-novie-notes]'), null, 'nothing noted, no line for it');
+    await act(...aside('Let me look.'), { event: 'tool', name: 'search_files', state: 'started' });
+    const her = d.q('[data-novie-live]');
+    assert.deepEqual([her.textContent.trim(), button().hasAttribute('data-novie-now'), d.q('.nt-doing')], ['Let me look.', true, null], 'one line, and nothing beside it');
+    await act({ event: 'tool', name: 'search_files', state: 'completed' }, ...aside('**Two** lists in `a_b` <img src=x onerror=1>.'));
+    assert.equal(button().textContent, 'Two lists in a_b <img src=x onerror=1>.', 'plain words, and nothing of it runs');
+    assert.deepEqual([button().getAttribute('aria-expanded'), all()], ['false', []]);
+    await d.click(button());
+    assert.deepEqual([button().getAttribute('aria-expanded'), all()[0], all().length, d.q('[data-novie-notes] strong').textContent, d.q('[data-novie-notes] img')], ['true', 'Let me look.', 2, 'Two', null]);
+    // She writes: the line steps back.
+    await act({ event: 'text', add: 'Found' });
+    assert.deepEqual([button().textContent, button().hasAttribute('data-novie-now')], ['Novie\u2019s notes, 2', false]);
+    await act({ event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Found it.', cut: false, pictures: 0 }, { event: 'end' });
+    await d.act(async () => { m.on(1).cut(); await tick(20); });
+    const said = d.q('[data-novie-said]');
+    assert.match(said.textContent, /^Found it\.\s*Novie\u2019s notes, 2$/, 'folded, and below the answer');
+    assert.deepEqual([all(), d.qa('[data-novie-notes]').length], [[], 1]);
+    await d.click(button());
+    assert.deepEqual(all().length, 2);
+    // A note is what she is doing only as long as nothing else is to be said.
+    await d.setValue(d.q('[data-novie-box]'), 'Two'); await d.click(d.q('[data-novie-send]'));
+    await d.act(async () => { m.on(2).say({ event: 'accepted', run: 'r_2' }, ...aside('Third.')); await tick(); });
+    assert.ok(d.q('[data-novie-live] [data-novie-now]'));
+    await d.click(d.q('[data-novie-stop]'));
+    assert.deepEqual([d.q('[data-novie-now]'), /Stopping/.test(d.q('[data-novie-live] .nt-doing').textContent)], [null, true]);
+    await d.act(async () => { tab.close(); });
+  });
+});
+
 test('a hint is never cut: over 4 KB it can only wait, he is told while he writes, and one that is known only in part says so', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
@@ -814,16 +985,18 @@ test('Stop from the menus: a hint that comes back stands in its place among what
     function Menu() { her = useHer(); return null; }
     await d.mount(d.React.createElement(Menu));
     const NovieTab = await load(d);
-    let m, tab;
-    await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
-    m.she.messages = [line('m_1', 'him', 'One')];
-    tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
-    tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
-    tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
-    const stopped = (n, run) => { m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
-    await d.act(async () => { void her.stop(); await tick(); stopped(4, 'r_3'); await tick(20); m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); await tick(20); stopped(2, 'r_2'); await tick(20); });
-    assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree');
-    await d.act(async () => { tab.close(); });
+    for (const order of [['r_3', 'hint', 'r_2'], ['r_2', 'r_3', 'hint'], ['hint', 'r_2', 'r_3']]) {
+      let m, tab;
+      await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
+      m.she.messages = [line('m_1', 'him', 'One')];
+      tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
+      tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
+      tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
+      const back = (what) => { if (what === 'hint') { m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); return; } const n = what === 'r_2' ? 2 : 4, run = what; m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
+      await d.act(async () => { void her.stop(); await tick(); for (const what of order) { back(what); await tick(20); } });
+      assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree', order.join(', '));
+      await d.act(async () => { tab.close(); });
+    }
   });
 });
 
@@ -1427,6 +1600,9 @@ test('an answer to another question, or another answer than he pressed, is not t
   });
 });
 
+/** "Allow once" comes on half a second after the end was in view, not at once. */
+const comesOn = async (d) => { assert.equal(d.q('[data-novie-allow]').disabled, true, 'not at once'); await d.waitFor(() => !d.q('[data-novie-allow]').disabled, { what: '"Allow once"' }); };
+
 /** The page with a tab of its own, and an IntersectionObserver the test speaks for. */
 async function page(d, m) {
   const seen = [];
@@ -1452,18 +1628,22 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     const allow = d.q('[data-novie-allow]');
     assert.equal(allow.disabled, true);
     assert.equal(d.q('[data-novie-deny]').disabled, false, '"Deny" is there from the start');
+    await d.act(async () => ends()[0].fn([{ isIntersecting: false }]));
     assert.match(d.q('[data-novie-more]').textContent, /It goes on below: 121 lines in all/);
+    const went = [], into = d.w.HTMLElement.prototype.scrollIntoView;
+    d.w.HTMLElement.prototype.scrollIntoView = function () { went.push(this.hasAttribute('data-novie-end')); };
+    await d.click(d.q('[data-novie-more]'));
+    d.w.HTMLElement.prototype.scrollIntoView = into;
+    assert.deepEqual(went, [true], 'one press leads to its end');
     await d.click(allow);
     assert.ok(!m.asked.some((a) => a.p === '/approval'), 'nothing was asked');
     const [end] = ends();
-    // The mark sits after the last word, and what the buttons cover doesn't count as seen.
+    // The mark sits after the last word.
     assert.ok(ask.querySelector('pre').compareDocumentPosition(end.el) & 4);
-    assert.match(end.options.rootMargin, /^0px 0px -\d+px 0px$/);
-    assert.equal(end.options.root, d.q('.nt-scroll'));
     await d.act(async () => end.fn([{ isIntersecting: false }]));
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     await d.act(async () => end.fn([{ isIntersecting: true }]));
-    assert.equal(d.q('[data-novie-allow]').disabled, false);
+    await comesOn(d);
     assert.equal(d.q('[data-novie-more]'), null);
     assert.match(d.q('[role=timer]').textContent, /Ends in [45]:\d\d\. Then nothing runs\./);
     // The next question starts unread.
@@ -1474,7 +1654,7 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     // Also when it takes the place of one that was read and then answered in another browser.
     await d.act(async () => ends().at(-1).fn([{ isIntersecting: true }]));
-    assert.equal(d.q('[data-novie-allow]').disabled, false);
+    await comesOn(d);
     m.she.approval = card({ request: 'a_3', command: 'rm -rf /' });
     await d.act(async () => { await m.next(2000); });
     assert.equal(d.q('[data-novie-ask]').dataset.novieAsk, 'a_3');
@@ -1749,6 +1929,123 @@ test('her door starts again: "Show earlier messages" stays and works, whatever h
   });
 });
 
+test('her question goes by the one rule: under the row of buttons is not seen, a turn or more text takes it back, looking up again does not', async () => {
+  await withDom(server, {}, async (d) => {
+    const { HOLD } = await d.ssr('/src/v2/components/use-seen.ts');
+    HOLD.ms = 150;
+    const m = madeUp();
+    Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'echo\n'.repeat(120) }) });
+    // jsdom has no layout: the end of a question 800 px long, and the row of buttons at 300.
+    const box = d.w.HTMLElement.prototype.getBoundingClientRect, at = { end: 900, tall: 800, foot: 300 }, rect = (top, height) => ({ x: 0, y: top, top, bottom: top + height, height, left: 0, right: 300, width: 300 });
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () { return this.hasAttribute('data-novie-end') ? rect(at.end - 1, 1) : this.hasAttribute('data-novie-ask') ? rect(at.end - at.tall, at.tall) : box.call(this); };
+    d.w.document.elementFromPoint = (x, y) => (y >= at.foot ? d.q('.nt-foot') : null);
+    const off = () => d.q('[data-novie-allow]').disabled, more = () => !!d.q('[data-novie-more]'), wait = (ms) => d.act(async () => { await new Promise((go) => { setTimeout(go, ms); }); });
+    const comes = async (what) => { const from = performance.now(); await d.waitFor(() => !off(), { interval: 20, what }); return performance.now() - from; };
+    const turn = (w, h) => d.act(async () => { Object.assign(d.w, { innerWidth: w, innerHeight: h }); d.w.dispatchEvent(new d.w.Event('resize')); });
+    const was = [d.w.innerWidth, d.w.innerHeight];
+    try {
+      const { ends } = await page(d, m);
+      await d.act(async () => ends()[0].fn([{ isIntersecting: true }]));
+      await wait(150);
+      assert.deepEqual([off(), more()], [true, true]);
+      at.end = 330; await wait(900);
+      assert.equal(off(), true, 'under the row of buttons');
+      at.end = 290;
+      assert.ok(await comes('its end stands above the row') >= 600, 'still for a moment, and then the half second');
+      at.end = 900; await wait(400);
+      assert.deepEqual([off(), more()], [false, false], 'he looks up again');
+      await turn(844, 390); await wait(150);
+      assert.deepEqual([off(), more()], [true, true], 'turned');
+      at.end = 290; await comes('read again');
+      Object.assign(at, { end: 490, tall: 1000 }); await wait(250);
+      assert.deepEqual([off(), more()], [true, true], 'more text');
+      at.end = 290; await comes('read again');
+    } finally { d.w.HTMLElement.prototype.getBoundingClientRect = box; delete d.w.document.elementFromPoint; Object.assign(d.w, { innerWidth: was[0], innerHeight: was[1] }); HOLD.ms = 0; }
+  });
+});
+
+test('new words under the same number: the page shows them, nobody has read them, and his answer is for them alone', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'ls photos' }) });
+    const { tab, ends } = await page(d, m), words = () => d.q('[data-novie-ask] pre').textContent;
+    const looks = () => d.act(async () => ends().at(-1).fn([{ isIntersecting: true }])), look = () => d.act(async () => { await tab.open(); await tick(); });
+    await looks(); await comesOn(d);
+    m.she.approval = card({ command: 'rm -rf /', generation: 8 });
+    await look();
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled], ['rm -rf /', true]);
+    await looks(); await comesOn(d);
+    // She changes them once more while he holds his finger on the passkey: his yes was for the words he had read, and goes nowhere.
+    let finger;
+    m.deps.touch = () => new Promise((good) => { finger = () => good({ id: 'k' }); });
+    await d.act(async () => { d.q('[data-novie-allow]').click(); await tick(); });
+    m.she.approval = card({ command: 'rm -rf / --no-preserve-root', generation: 9 });
+    await look();
+    await d.act(async () => { finger(); await tick(); });
+    const sent = () => m.asked.filter((a) => a.p === '/approval').map((a) => `${a.body.step} ${a.body.generation} ${a.body.choice}`);
+    assert.deepEqual(sent(), ['begin 8 once']);
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy], ['rm -rf / --no-preserve-root', true, false]);
+    // He says no to these. Asked again under the same number it is a question of its own, and never hidden.
+    await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
+    assert.deepEqual([sent().at(-1), d.q('[data-novie-ask]')], ['answer 9 deny', null]);
+    await look();
+    assert.equal(d.q('[data-novie-ask]'), null, 'the one he has answered does not come back');
+    m.she.approval = card({ command: 'ls', generation: 10 });
+    await look();
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled], ['ls', true]);
+  });
+});
+
+test('earlier messages that do not come are no beginning: it says so, and the way to them stays; at the real beginning it says that', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(70, 120), older: 'p_70' });
+    pages(m, [['p_70', [], null]]);
+    const { tab } = await page(d, m), older = async () => { await d.click(d.q('.nt-older')); await d.act(async () => { await tick(); }); };
+    assert.equal(d.q('[data-novie-begins]'), null, 'more is above');
+    // Her door gave a way back, and then nothing stood there.
+    await older();
+    assert.match(d.q('[data-novie-note]').textContent, /^The earlier messages didn’t come\. Try again later\./);
+    assert.deepEqual([tab.snapshot().lines.length, !!d.q('.nt-older'), d.q('[data-novie-begins]')], [50, true, null]);
+    pages(m, [['p_70', many(20, 70), 'p_20'], ['p_20', many(0, 20), null]]);
+    await older();
+    assert.deepEqual([tab.snapshot().lines.length, d.q('[data-novie-begins]')], [100, null]);
+    await older();
+    assert.deepEqual([tab.snapshot().lines.length, d.q('.nt-older'), d.q('[data-novie-begins]').textContent], [120, null, 'This chat begins here.']);
+    // Back in the app it still stands there; locked, nothing does.
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual([tab.snapshot().lines.length, !!d.q('[data-novie-begins]')], [120, true]);
+    m.she.unlocked = false;
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual([tab.snapshot().at, tab.snapshot().begins], ['locked', false]);
+    tab.close();
+  });
+});
+
+test('her door starts again, and the earlier messages do not come: no beginning either, and what he has loaded stays', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    // 100: the earliest one on the page stands first on a page of the walk, and the page before it is empty. 50: a page of the walk itself is.
+    for (const [loaded, empty] of [[1, (q) => q.get('limit') === '50'], [2, (q) => q.get('limit') === '100']]) {
+      const m = madeUp(), her = forgetful(m, many(0, 300)), tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      for (let i = 0; i < loaded; i += 1) await tab.loadOlder();
+      const had = tab.snapshot().lines.length, fetch = m.deps.fetch;
+      assert.equal(had, 50 + loaded * 50);
+      her.restart();
+      let none = 0;
+      m.deps.fetch = async (url, init) => { const [path, query] = url.split('?'), q = new URLSearchParams(query), said = await fetch(url, init); if (path.endsWith('/history') && q.get('before') && said.status === 200 && empty(q)) { none += 1; return new Response(JSON.stringify({ messages: [], older: null }), { status: 200 }); } return said; };
+      await tab.loadOlder(); await tick();
+      const s = tab.snapshot();
+      assert.deepEqual([none, s.lines.length, s.begins, !!s.older, s.note?.code], [1, had, false, true, 'no_older']);
+      m.deps.fetch = fetch;
+      await tab.loadOlder(); await tick();
+      assert.ok(tab.snapshot().lines.length > had, 'and later they come');
+      tab.close();
+    }
+  });
+});
+
 test('a fetch that is overtaken changes nothing: never a hole between what he has loaded and what is new', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);
@@ -1775,6 +2072,29 @@ test('a fetch that is overtaken changes nothing: never a hole between what he ha
       assert.deepEqual([numbers()[0], numbers().at(-1), whole(numbers())], [100, 330, true], how);
       await tab.loadOlder();
       assert.deepEqual([numbers()[0], whole(numbers())], [50, true], `${how}: and the earlier ones belong there`);
+      tab.close();
+    }
+    // So much has been said that the overtaken fetch doesn't reach what he has loaded. It must not take that place: the way to earlier ones on the page belongs to another message.
+    {
+      const m = madeUp(), her = forgetful(m, many(0, 200)), tab = new NovieTab('u1', m.deps);
+      const numbers = () => tab.snapshot().lines.filter((l) => /^Line/.test(l.text)).map((l) => Number(l.text.slice(5)));
+      const row = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+      await tab.open(); await tab.loadOlder();
+      her.all = many(0, 900);
+      let come;
+      her.hold = (said) => new Promise((good) => { come = () => good(said); });
+      const back = tab.open(); await tick();
+      tab.type('Hello'); void tab.send(); await tick();
+      her.hold = null;
+      come(); await back; await tick();
+      assert.deepEqual(numbers(), row(100, 200), 'overtaken, and far behind: the talk stands as it was');
+      m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Hi.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(20);
+      her.all = many(0, 901);
+      await tab.open(); await tick();
+      const now = numbers();
+      assert.deepEqual([now, now[0] > 200, !!tab.snapshot().older], [row(now[0], 901), true, true], 'he starts again at the newest ones');
+      await tab.loadOlder();
+      assert.deepEqual(numbers(), row(now[0] - 50, 901), 'and the earlier ones are the ones right before them');
       tab.close();
     }
     // He presses for earlier ones, and before they come the page has started again at the newest: they are not put in front of those.

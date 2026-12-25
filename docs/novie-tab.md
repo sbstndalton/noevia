@@ -110,6 +110,18 @@ A hint has at most 4 KB, because `added` tells other devices no more than that: 
 says so while he writes, and it can wait as a message. One that something else has sent and that is known only in part says so.
 `steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
 
+## Her notes about her work
+
+Between the steps of a longer task she writes small notes ("Let me look into the folder first."). They come as `text` like
+her answer, and right before the step once more as `aside` with `"was_text":true`. The page takes exactly these words off
+the end of what she has said (is the end something else, nothing is taken) and shows the newest note as the one line of what
+she is doing. Opened, the line shows all of them in their order. When the answer is there it stands alone, with "Novie's
+notes, 7" folded under it. In `history` a note has `"note":true`, and the page puts it in the same place. A note she wrote
+before she read a hint of his stands before that hint; after a Stop without an answer the notes stand alone.
+
+Only these two marks decide, never the words. A door without them sends everything as it did: an `aside` is a line above her
+words, and her notes are a part of her answer.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:
