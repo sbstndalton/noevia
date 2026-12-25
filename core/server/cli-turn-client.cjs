@@ -131,9 +131,11 @@ function chunk(id, model, delta, finish, usage) {
  * (a retry, a tool round, a summary) is refused, so it can never start another turn.
  * `model` is the model the chat picked; the row's own id, or none, is the program's own default and is not sent. The
  * front refuses a model the account does not have (409 chat_model_unavailable).
+ * `chatId` is the chat the message belongs to: the front looks there itself for any use of the Diary and refuses (409
+ * diary_chat). It is never passed on to the program.
  * `onModel` hears the model the program itself says it runs ("opus" may answer as claude-opus-5-5), before any text.
  */
-function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, prompt, cookie = '', onModel = null, env = process.env, fetchImpl = fetch } = {}) {
+function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, chatId = null, prompt, cookie = '', onModel = null, env = process.env, fetchImpl = fetch } = {}) {
   const row = rowFor(providerId);
   if (!row) throw new Error('not a subscription row');
   const REFUSALS = refusals(row);
@@ -158,7 +160,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, pro
         method: 'POST', redirect: 'error', signal: init.signal,
         headers: { 'content-type': 'application/json', 'x-noevia-store-token': token, ...(typeof cookie === 'string' && cookie ? { cookie } : {}) },
         // The front takes "claude" when no program is named, so only the others name one.
-        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }), ...(typeof picked === 'string' && picked && picked !== providerId ? { model: picked } : {}) }),
+        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }), ...(typeof picked === 'string' && picked && picked !== providerId ? { model: picked } : {}), ...(typeof chatId === 'string' && chatId ? { chatId } : {}) }),
       });
     } catch (e) {
       if (init.signal?.aborted) throw e;
@@ -171,6 +173,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, pro
         let code = '';
         try { code = String((await readCappedJson(r, 16 * 1024))?.code || ''); } catch { /* an empty, oversized, or odd body is the old 409 */ }
         if (code === 'provider_disabled') return errorResponse(409, `${row.name} is turned off in Settings. Turn it on in Settings > Providers, or choose another provider in the model popup.`);
+        if (code === 'diary_chat') return errorResponse(409, require('./chat-model-choice.cjs').PICK_DIARY_CHAT_TEXT);
         if (code === 'not_signed_in') return errorResponse(409, STOPPED.not_signed_in(row));
         if (code === 'chat_model_unavailable') return errorResponse(409, `${row.name} does not offer the model picked for this chat. Nothing was sent. Pick another model.`);
       }
