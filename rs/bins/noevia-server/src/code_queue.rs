@@ -4,17 +4,16 @@
 //! ends (a tune, another task, the Diary lock).
 //!
 //! A queued message is the word of the person who was signed in when it was written, and of nobody
-//! else: only a browser session can queue one. It runs without that session, so everything it needs is
-//! read again when it runs: the account is there, not disabled and still an administrator, Code is on,
-//! the project is theirs, the Diary lock (a whole-account lock stops it as it would stop them at the
-//! page), their settings, the network it named. No yes is carried over.
+//! else: only a browser session can queue one. It runs without that session, so it passes the gate of a
+//! pressed Send when it runs ([`gate`]), whatever held when it was written: the account is there, not
+//! disabled and still an administrator, Code is on, the project is theirs, and no Diary lock holds the
+//! account. Their settings and the network it named are read then too. No yes is carried over.
 
+use crate::code_routes::{gate, Gate};
 use crate::egress::{CredentialScope, EgressContext};
 use crate::hermes_diary_bridge::LineageHeader;
-use crate::task_routes::{self, Facts};
 use crate::App;
 use code_harness::service::{Due, Ran, Service};
-use js_json::JValue;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,16 +98,13 @@ async fn run(
         let (app, user) = (Arc::clone(app), user.to_owned());
         tokio::task::spawn_blocking(move || crate::text_write_op::account_role(&app, &user)).await
     };
-    match role {
-        Ok(Ok(Some(server_auth::Role::Admin))) => {}
-        Ok(Ok(_)) => return no(403, "Only an administrator can start tasks."),
+    let admin = match role {
+        // An account that is gone or disabled has none.
+        Ok(Ok(role)) => role == Some(server_auth::Role::Admin),
         Ok(Err(())) | Err(_) => return no(503, AWAY),
-    }
-    match task_routes::code_flag(app, user, true).await {
-        Some(Facts::Front) => {}
-        Some(Facts::Off) => return no(409, "Code mode is not enabled on this server."),
-        _ => return no(503, AWAY),
-    }
+    };
+    // The scope of the browser session it was written in (Security's decision, Dec 25): the lock on the
+    // whole account holds it, one key's lock does not, for it uses no key.
     let context = EgressContext::for_source_with_scope(
         Arc::clone(&app.egress_source),
         Some(user.to_owned()),
@@ -116,30 +112,11 @@ async fn run(
         LineageHeader::Absent,
     );
     crate::egress::scope_context(context, async {
-        // Asked again at every look while it lasts, so without an audit line each time. The start's own
-        // checks still stand behind it.
-        let locked = app.hermes_diary_bridge.is_request_tainted_async(
-            app.config.data_dir.clone(),
-            user.to_owned(),
-            CredentialScope::BrowserSession,
-            LineageHeader::Absent,
-        );
-        if locked.await {
-            return Ran::Locked;
-        }
-        let record = {
-            let (data_dir, user, id) =
-                (data_dir.to_owned(), user.to_owned(), due.project_id.clone());
-            let switch = app.config.rust_projects;
-            tokio::task::spawn_blocking(move || {
-                task_routes::project_record(&data_dir, &user, switch, &id)
-            })
-            .await
-        };
-        let record: JValue = match record {
-            Ok(Ok(Some(record))) if !task_routes::no_code_for(&due.project_id) => record,
-            Ok(Ok(_)) => return no(409, "This project is no longer there."),
-            Ok(Err(())) | Err(_) => return no(503, AWAY),
+        // The gate of a pressed Send, at this moment.
+        let record = match gate(app, data_dir, user, admin, &due.project_id).await {
+            Ok(record) => record,
+            Err(Gate::Locked) => return Ran::Locked,
+            Err(Gate::Refused(e)) => return Ran::Refused(e),
         };
         let started = crate::code_routes::start(
             app,
