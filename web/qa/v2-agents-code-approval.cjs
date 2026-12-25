@@ -60,7 +60,7 @@ const CASES = {
         check(m.sideways <= 0 && m.out === 0 && m.small.length === 0, `${at} ${name}: nothing sticks out, and a finger has room (${JSON.stringify(m)})`);
       };
       /** Its beginning, then its end, each for long enough. */
-      const end = async () => { for (const mark of ['[data-request-start]', '[data-action-end]']) { await card.locator(mark).evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(450); } };
+      const end = async () => { for (const mark of ['[data-request-start]', '[data-action-end]']) { await card.locator(mark).evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(500); } };
 
       await open('long');
       check((await card.locator('[data-line]').count()) === 160, `${at} long: all 160 lines are there`);
