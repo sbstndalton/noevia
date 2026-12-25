@@ -1324,6 +1324,7 @@ impl Service {
             ("files", change.get("files").clone()),
             ("path", change.get("path").clone()),
             ("patch", s(rest.get(..end).unwrap_or(""))),
+            ("binary", change.get("binary").clone()),
             ("next", next),
         ]))
     }

@@ -328,6 +328,10 @@ enum Agent {
     RelayCrash,
     /// Asks to change two files in one call (noevia#4607), then ends its turn once answered.
     Edit,
+    /// [`Agent::Commit`] with a picture beside it, then a file it doesn't commit, then asks as [`Agent::Ask`].
+    WorkThenAsk,
+    /// The same, but leaves its tree's git settings in a state nobody may read them in.
+    SpoilThenAsk,
 }
 
 #[derive(Default)]
@@ -429,6 +433,22 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                                 Agent::RelayCrash => {
                                     use_the_engine(&tree, &state).await;
                                     break;
+                                }
+                                Agent::WorkThenAsk | Agent::SpoilThenAsk => {
+                                    let t = PathBuf::from(&tree);
+                                    tokio::task::spawn_blocking(move || {
+                                        std::fs::write(t.join("src/qa.js"), "console.log('QA half');\n").unwrap();
+                                        std::fs::write(t.join("bed.png"), b"\x89PNG\0qa").unwrap();
+                                        git(&t, &["add", "src/qa.js", "bed.png"]);
+                                        git(&t, &["commit", "-qm", "QA half"]);
+                                        std::fs::write(t.join("later.md"), "not committed\n").unwrap();
+                                        if mode == Agent::SpoilThenAsk {
+                                            git(&t, &["config", "filter.qa.clean", "cat"]);
+                                        }
+                                    })
+                                    .await
+                                    .unwrap();
+                                    ask.clone()
                                 }
                                 Agent::Commit | Agent::Relay => {
                                     if mode == Agent::Relay {

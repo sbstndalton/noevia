@@ -985,6 +985,65 @@ async fn a_folder_that_moved_on_is_busy_or_is_closed_takes_nothing() {
     .await;
 }
 
+/// A task he stopped may have done work worth keeping: the same rules, none of them looser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_of_a_stopped_task_is_taken_as_shown_or_not_at_all() {
+    within(async {
+        let r = rig(opts(&[ON])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, garden(), &json!({}));
+        let id = r.bring_in(false).await;
+        let stopped = |agent: Agent| {
+            let (r, id) = (&r, &id);
+            async move {
+                *r.agent.lock().unwrap() = agent;
+                let (_, v) = r.begin(OWNER, id).await;
+                let task = v["taskId"].as_str().unwrap().to_owned();
+                r.task_until(&task, |v| v["approval"].is_object()).await;
+                r.call(OWNER, "POST", &format!("/api/code/tasks/{task}/cancel"), Some(json!({}))).await;
+                r.quiet().await;
+                (r.task_until(&task, |v| v["status"] == "cancelled").await, format!("/api/code/tasks/{task}"), task)
+            }
+        };
+        // Its copy could not be put away cleanly: nothing of it is used, whatever commit is named.
+        let began = r.main(&id);
+        let (v, at, spoilt) = stopped(Agent::SpoilThenAsk).await;
+        assert_eq!((&v["outcome"]["state"], &v["outcome"]["canTake"], &v["outcome"]["code"]), (&json!("unknown"), &json!(false), &json!("not_released")), "{v}");
+        for head in [v["headSha"].clone(), json!(began), json!("0".repeat(40))] {
+            let (status, no) = r.take(OWNER, &spoilt, &head).await;
+            assert_eq!(status, if head.is_null() { 400 } else { 409 }, "{no}");
+            assert!(head.is_null() || no["code"] == "not_released", "{no}");
+        }
+        assert_eq!(r.call(OWNER, "GET", &format!("{at}/files"), None).await.1["code"], "not_released");
+        assert_eq!(r.main(&id), began);
+
+        // Put away cleanly, with what it had not committed: that is part of what is shown.
+        let (v, at, task) = stopped(Agent::WorkThenAsk).await;
+        let head = v["outcome"]["head"].clone();
+        assert_eq!((&v["outcome"]["state"], &v["outcome"]["canTake"]), (&json!("apart"), &json!(true)), "{v}");
+        let (_, change) = r.call(OWNER, "GET", &format!("{at}/changes"), None).await;
+        assert_eq!(change["headSha"], head);
+        let names: Vec<&str> = change["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert_eq!(names, ["bed.png", "later.md", "src/qa.js"]);
+        // A picture has no lines: its name and its sizes are said, here and before the download.
+        let sha = head.as_str().unwrap();
+        let (_, picture) = r.call(OWNER, "GET", &format!("{at}/changes/{sha}/0/0"), None).await;
+        assert_eq!((&picture["path"], &picture["binary"]), (&json!("bed.png"), &json!({"before": null, "after": 7})), "{picture}");
+        let (_, text) = r.call(OWNER, "GET", &format!("{at}/changes/{sha}/1/0"), None).await;
+        assert_eq!(text["binary"], Value::Null);
+        let (_, about) = r.call(OWNER, "GET", &format!("{at}/files/about"), None).await;
+        assert_eq!(about["binary"], json!({"count": 1, "files": [{"name": "bed.png", "size": 7}]}), "{about}");
+        let files = unzipped(&r.bytes(OWNER, &format!("{at}/files")).await.2);
+        assert_eq!(files[0], ("bed.png".to_owned(), b"\x89PNG\0qa".to_vec()));
+
+        assert_eq!(r.take(OWNER, &task, &json!(began)).await.0, 409, "not the commit he was shown");
+        assert_eq!(r.main(&id), began);
+        assert_eq!(r.take(OWNER, &task, &head).await.0, 200);
+        assert_eq!(json!(r.main(&id)), head);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_download_holds_the_plain_files_and_says_what_it_leaves_out() {
     within(async {

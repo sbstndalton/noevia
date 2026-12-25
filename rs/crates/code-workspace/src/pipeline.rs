@@ -176,7 +176,8 @@ impl Workspaces {
     }
 
     /// One file of [`Workspaces::change`], whole however long the change is, up to [`CHANGE_MAX_BUFFER`]: `{ files, path,
-    /// patch }`, `files` being how many there are. `head`: the commit the reader has before them.
+    /// patch, binary }`, `files` being how many there are. `binary`: null, or `{ before, after }`, the sizes of a file that has
+    /// no lines to show (null where it isn't there). `head`: the commit the reader has before them.
     pub fn change_file(&self, task_id: &str, head: &str, file: usize) -> Result<JValue, Error> {
         let _held = self.guard();
         let record = self
@@ -226,10 +227,24 @@ impl Workspaces {
         if !patch.starts_with("diff --git ") {
             return Err(coded("unreadable", "The change could not be read."));
         }
+        // A line of a text always has a sign before it.
+        let binary = if patch.lines().any(|l| l.starts_with("Binary files ")) {
+            let size = |commit: &str| {
+                let of = format!("{commit}:{path}");
+                self.source_git(&repo, &["cat-file", "-s", &of], RunOptions::default())
+                    .ok()
+                    .and_then(|n| n.parse::<f64>().ok())
+                    .map_or(JValue::Null, JValue::Num)
+            };
+            JValue::obj([("before", size(&base)), ("after", size(head))])
+        } else {
+            JValue::Null
+        };
         Ok(JValue::obj([
             ("files", JValue::Num(names.len() as f64)),
             ("path", s(path)),
             ("patch", s(patch.strip_suffix('\n').unwrap_or(&patch))),
+            ("binary", binary),
         ]))
     }
 

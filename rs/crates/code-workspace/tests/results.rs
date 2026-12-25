@@ -92,6 +92,15 @@ fn what_changed_and_what_is_gone_is_told_by_name() {
     assert_eq!(paths(&changed.files), ["b", "link", "\u{e9} d"]);
     assert_eq!(changed.files[1].kind, Kind::Link);
     assert_eq!(changed.gone, ["c"]);
+    assert!(changed.binary.is_empty());
+    let head = commit(&repo, &[
+        (blob(&repo, "100644", b"1"), "a"),
+        (blob(&repo, "100644", b"text, and now \0 not"), "b"),
+        (blob(&repo, "100644", b"-\t-\tb"), "c"),
+        (blob(&repo, "100644", b"\x89PNG\0"), "p.png"),
+    ]);
+    let changed = f.objects(ID).unwrap().changed(&base, &head).unwrap();
+    assert_eq!(changed.binary.into_iter().collect::<Vec<_>>(), ["b", "p.png"]);
 }
 
 #[test]

@@ -32,6 +32,8 @@ pub struct Object {
 pub struct Changed {
     pub files: Vec<Object>,
     pub gone: Vec<String>,
+    /// Those of `files` that have no lines to show.
+    pub binary: std::collections::BTreeSet<String>,
 }
 
 fn other(why: &str) -> io::Error {
@@ -126,6 +128,13 @@ impl Objects {
                 changed.gone.push(path);
             } else {
                 there.insert(path);
+            }
+        }
+        // `<added>\t<deleted>\t<path>`, both `-` for what isn't text.
+        let count = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", base, head, "--"];
+        for line in self.run(&count, None, LISTING)?.split(|b| *b == 0) {
+            if let Some(path) = line.strip_prefix(b"-\t-\t") {
+                changed.binary.insert(String::from_utf8_lossy(path).into_owned());
             }
         }
         changed.files = self.list(head)?;

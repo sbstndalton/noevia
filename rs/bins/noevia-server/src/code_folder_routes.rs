@@ -1539,6 +1539,8 @@ struct Out {
     files: Vec<(String, Object)>,
     left: Vec<(&'static str, String)>,
     gone: Vec<String>,
+    /// Files whose change can't be read as lines, with their sizes: all the person gets to see of them.
+    binary: Vec<(String, u64)>,
     /// The folder's name, for the ZIP's.
     name: String,
 }
@@ -1593,6 +1595,27 @@ impl Out {
                     ("names", some(&gone)),
                 ]),
             ),
+            (
+                "binary",
+                JValue::obj([
+                    ("count", JValue::Num(self.binary.len() as f64)),
+                    (
+                        "files",
+                        JValue::Arr(
+                            self.binary
+                                .iter()
+                                .take(NAMES)
+                                .map(|(name, size)| {
+                                    JValue::obj([
+                                        ("name", JValue::from(name.as_str())),
+                                        ("size", JValue::Num(*size as f64)),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                ]),
+            ),
             ("head", JValue::from(self.head.as_str())),
             ("allowed", JValue::Bool(no.is_none())),
             ("code", no.map_or(JValue::Null, |n| JValue::from(n.1))),
@@ -1616,14 +1639,14 @@ impl Out {
 
 /// Looks at what is asked for, with the same checks as reading it. Blocking.
 fn held(me: &Mine, held: &Held) -> Result<Out, No> {
-    let (objects, head, all, gone, name) = match held {
+    let (objects, head, all, gone, binary, name) = match held {
         Held::Folder(id) => {
             let facts = me.open(id)?;
             let objects = me.folders().objects(id).map_err(|_| GONE)?;
             let head = objects.tip(folders::MAIN).map_err(|_| FAILED)?;
             let all = objects.list(&head).map_err(|_| FAILED)?;
             let name = facts.get("name").as_str().unwrap_or("").to_owned();
-            (objects, head, all, Vec::new(), name)
+            (objects, head, all, Vec::new(), Vec::new(), name)
         }
         Held::Task(task) => {
             let (project, job) = owner(me, task, false)?;
@@ -1639,7 +1662,13 @@ fn held(me: &Mine, held: &Held) -> Result<Out, No> {
             let changed = objects.changed(&base, &head).map_err(|_| FAILED)?;
             let folder = folder_of(&names(&me.dir), &project).unwrap_or(JValue::Null);
             let name = folder.get("name").as_str().unwrap_or("").to_owned();
-            (objects, head, changed.files, changed.gone, name)
+            let binary = changed
+                .files
+                .iter()
+                .filter(|o| changed.binary.contains(&o.path))
+                .map(|o| (o.path.clone(), o.size))
+                .collect();
+            (objects, head, changed.files, changed.gone, binary, name)
         }
     };
     let (mut files, mut left) = (Vec::new(), Vec::new());
@@ -1664,6 +1693,7 @@ fn held(me: &Mine, held: &Held) -> Result<Out, No> {
         files,
         left,
         gone,
+        binary,
         name,
     })
 }
