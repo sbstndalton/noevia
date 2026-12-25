@@ -1,5 +1,5 @@
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
-import {AlertCircle, ArrowRight, Bot, Check, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
+import {AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
@@ -277,9 +277,12 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   /** null until the accounts' lists have been asked for and answered. */
   const [accounts, setAccounts] = useState<'read' | 'failed' | null>(null);
   const [accountsTry, setAccountsTry] = useState(0);
+  const [noteOpen, setNoteOpen] = useState(false);
   const [roles, setRoles] = useState<Awaited<ReturnType<typeof fetchAutoRoles>> | null>(null);
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** A project's level on its way. It locks no row: he may press a model meanwhile, and that is saved after it. */
+  const levelSave = useRef<Promise<unknown> | null>(null);
   const aiPane = useAiAvailable();
   const aiSettled = useAiProbeSettled();
   const signInsOn = useFeature('cliSignIn').on;
@@ -344,6 +347,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (!project || busy) return;
     setError(''); setBusy(true);
     try {
+      await levelSave.current;
       await saveProjectConfig(project.id, patch);
       await refresh();
       if (close) onDone();
@@ -400,13 +404,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       }
       if (project) {
         if (busy) return;
-        setBusy(true);
-        try {
-          await saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value });
-          await refresh();
-        } finally {
-          setBusy(false);
-        }
+        const saving = saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value }).then(() => refresh());
+        levelSave.current = saving.catch(() => undefined);
+        await saving;
         invalidateReasoningSettings();
         setEffort((cur) => (cur ? { ...cur, value } : { value, maxEffort: 'high', mode: 'real', admin: true }));
         return;
@@ -613,8 +613,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const roleList = useMemo(() => {
     if (effectiveScope !== 'chat' || !perChat) return [];
     if (railFilter !== 'all' && railFilter !== 'local') return [];
-    return roleRows(roles?.roles ?? null, models).filter((r) => everyWord(`${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`, q));
-  }, [effectiveScope, perChat, railFilter, roles, models, q, t, labelFor]);
+    const held = roleRows(roles?.roles ?? null, models);
+    // One model for every job: the rows would only say its name again. Fast stays, the server lets it answer without thinking; and the job he chose stays in sight.
+    const oneForAll = new Set(held.map((r) => r.model)).size === 1;
+    return held.filter((r) => !oneForAll || r.id === 'fast' || r.id === chosenRole).filter((r) => everyWord(`${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`, q));
+  }, [effectiveScope, perChat, railFilter, roles, models, q, t, labelFor, chosenRole]);
   const roleOn = (r: { id: string; model: string }) => chosenRole === r.id && chosenLocalOrLegacy === r.model;
   const stopRole = roleList.find(roleOn)?.id ?? null;
 
@@ -1072,7 +1075,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           tabIndex={useMenuRoles ? (stop === m.id || firstFallbackId === m.id ? 0 : -1) : undefined}
           disabled={readOnlyFree || busy}
           onClick={() => selectCloud(g, m)}
-          title={g.subscription ? `${name} — ${t('chat.model.freshNote')}` : `${name} — ${g.label}`}
+          title={g.subscription ? `${name} — ${t('chat.model.freshNote')} ${t('chat.model.freshMore')}` : `${name} — ${g.label}`}
           className={rowBtn}
         >
           {!hideRowIconOnMobile && <ProviderMark icon={icon} label={markLabel} compact />}
@@ -1211,8 +1214,16 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
         {subCloudList.length > 0 && (
           <div role="group" aria-label={t('chat.model.subscriptions')} data-model-subscriptions className="flex flex-col gap-0.5 pt-0.5">
-            {/* What he has to know before he picks one: whole, never cut. */}
-            <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{t('chat.model.freshNote')}</p>
+            {/* What he has to know before he picks one: the first sentence always in view and never cut, the rest one press away. */}
+            {useMenuRoles ? (
+              <button
+                type="button" role="menuitem" tabIndex={-1} data-accounts-note="" aria-expanded={noteOpen} onClick={() => setNoteOpen(!noteOpen)}
+                className={cn('flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring', isMobile && 'min-h-11 items-center')}
+              >
+                <span className="min-w-0 flex-1">{t('chat.model.freshNote')}{noteOpen && <> {t('chat.model.freshMore')}</>}</span>
+                <ChevronDown aria-hidden className={cn('size-4 shrink-0 transition-transform duration-instant', noteOpen && 'rotate-180')} />
+              </button>
+            ) : <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{t('chat.model.freshNote')} {t('chat.model.freshMore')}</p>}
             {subCloudList.map((g) => {
               const first = g.models.findIndex((m) => m.wireModel !== g.providerId);
               return g.models.map((m, i) => (
@@ -1292,7 +1303,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         <AccountModels
           key={focusedProvider.id}
           project={project}
-          selectedModel={effectiveScope === 'chat' ? (activeChoice?.routing === 'manual' ? activeChoice.model : null) : (project?.model ?? null)}
+          selectedModel={effectiveScope === 'chat' && !followsProject ? (activeChoice?.routing === 'manual' ? activeChoice.model : null) : (project?.model ?? null)}
           busy={busy}
           onPick={(m) => {
             if (effectiveScope === 'chat' && chatModel && focusedChatSource) {

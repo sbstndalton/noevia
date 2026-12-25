@@ -169,11 +169,11 @@ async function runViewport(browser, opts) {
   await shot(p, `${tag}-stopped-reply`);
 
   // Check Reasoning + Why this model?
-  const reasoningTrigger = p.getByRole('button', { name: 'Reasoning' });
+  const reasoningTrigger = p.locator('[data-steps-toggle]').last();
   const whyTrigger = p.getByRole('button', { name: 'Why this model?' });
   await whyTrigger.scrollIntoViewIfNeeded();
   await p.waitForTimeout(200);
-  check(await reasoningTrigger.isVisible(), `${tag}: Reasoning trigger visible`);
+  check(await reasoningTrigger.isVisible(), `${tag}: the steps line is visible`);
   check(await whyTrigger.isVisible(), `${tag}: Why this model? trigger visible`);
   await whyTrigger.click();
   await p.waitForTimeout(200);

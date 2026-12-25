@@ -223,6 +223,9 @@ async function run(browser, { width, height, scheme }) {
       const note = n.locator('[data-accounts-note]');
       await note.waitFor({ timeout: 8000 });
       await n.waitForTimeout(500);
+      check(locale === 'de-DE' ? /nur die Nachricht/.test(await note.innerText()) : /only the message/.test(await note.innerText()), `${w} ${locale}: what they see is in view without a press`);
+      if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-narrow-${w}-${locale}-short.png`) });
+      await note.tap(); await n.waitForTimeout(250);
       check(locale === 'de-DE' ? /Frühere Nachrichten/.test(await note.innerText()) : /Earlier messages/.test(await note.innerText()), `${w} ${locale}: the sentence is there in its language`);
       const cut = await n.locator('[data-model-subscriptions]').evaluate((box) => [...box.querySelectorAll('p, span')].filter((e) => e.getClientRects().length && getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 40)));
       const wide = await n.locator('[data-model-subscriptions]').evaluate((box) => { const right = box.getBoundingClientRect().right + 1; return [...box.querySelectorAll('p, span, button')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > right).map((e) => e.textContent.slice(0, 40)); });
