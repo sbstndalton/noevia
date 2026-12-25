@@ -13,6 +13,7 @@
 //! Nothing here reads, stores or forwards a CLI credential: the runner only starts the programs and
 //! reads their own status output.
 
+pub mod look;
 pub mod models;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

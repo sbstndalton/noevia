@@ -719,6 +719,10 @@ setup ct1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_TURNS 1 -
 check "CLI turns: switch.sh refuses turns while sign-in is off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_CLI_TURNS>NOEVIA_FEATURE_CLI_SIGN_IN" <<<"$out"'
 setup ct2; printf 'NOEVIA_FEATURE_CLI_SIGN_IN=1\n' >>"$A/config/.env"; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_TURNS 1 -
 check "CLI turns: switch.sh may plan turns when sign-in is on (DRY, nothing committed)" '[ $rc = 0 ] && grep -qF "NOEVIA_FEATURE_CLI_TURNS=1" <<<"$out"'
+# The runner's updater, step 1: its rows once, and never on without sign-in (the list it adds to is not served then).
+check "CLI look: NOEVIA_FEATURE_CLI_UPDATE_LOOK has its ^1\$ front row and its config.rs code row once" '[ "$(grep -cxF "NOEVIA_FEATURE_CLI_UPDATE_LOOK ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_FEATURE_CLI_UPDATE_LOOK " "$kit/switch-code.txt")" = 1 ]'
+setup cl1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_UPDATE_LOOK 1 -
+check "CLI look: switch.sh refuses it while sign-in is off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_CLI_UPDATE_LOOK>NOEVIA_FEATURE_CLI_SIGN_IN" <<<"$out"'
 for k in NOEVIA_RUST_BROWSER; do
   check "held: $k is a row in held-switches.txt (until its reviewer clears it)" 'grep -qx "'$k'" "$kit/held-switches.txt"'
   setup e2h; run env DRY=1 bash "$K/switch.sh" "$k" 1 -

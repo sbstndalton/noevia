@@ -1,0 +1,35 @@
+[package]
+name = "cli-fetch"
+version = "0.1.0"
+description = "Looks at the makers' own version files for newer versions of the official CLIs and checks their signatures. Downloads no program, unpacks nothing, runs nothing"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "cli-fetch"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+cli-runner-proto = { path = "../../crates/cli-runner-proto" }
+der = { version = "0.7", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+ring = "0.17"
+rustls-pki-types = "1"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "net"] }

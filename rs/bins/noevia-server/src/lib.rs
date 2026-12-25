@@ -76,6 +76,7 @@ pub mod chat_wire;
 pub mod chatgpt_oauth_routes;
 #[cfg(feature = "rust-chatgpt-status")]
 pub mod chatgpt_status_routes;
+pub mod cli_program;
 pub mod cli_provider_routes;
 pub mod cli_wipe_pending;
 pub mod code_egress;

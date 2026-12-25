@@ -36,6 +36,10 @@ pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
 /// The `cliTurns` flag (sign-in slice 3b, see [`Config::cli_turns`]): owner-started turns through the account's own
 /// signed-in CLI. An operator switch only, default off; it needs `cliSignIn` too.
 pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
+/// The runner's updater, step 1 (see [`Config::cli_look`]). An operator switch only, default off.
+pub const CLI_UPDATE_LOOK: &str = "NOEVIA_FEATURE_CLI_UPDATE_LOOK";
+/// The file `cli-fetch` writes (default `/run/noevia-cli-look/look.json`, compose.cli-fetch.yaml).
+pub const CLI_LOOK_FILE: &str = "NOEVIA_CLI_LOOK_FILE";
 /// Owner-explicit read-only Hermes Diary bridge (default OFF, held in release-kit).
 pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
 /// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
@@ -210,6 +214,9 @@ pub struct Config {
     /// `NOEVIA_FEATURE_CLI_TURNS` (the `cliTurns` flag, default off): `POST /api/cli-providers/claude/turn` and
     /// `…/turn/cancel`; off (or `cliSignIn` off), both are 404 after the session gate.
     pub cli_turns: bool,
+    /// `NOEVIA_FEATURE_CLI_UPDATE_LOOK` (default off): the file `cli-fetch` writes, from which each row of
+    /// `GET /api/cli-providers` gets its `program` (cli_program.rs). `None`: off, and no row has one.
+    pub cli_look: Option<PathBuf>,
     /// `NOEVIA_HERMES_DIARY_BRIDGE` (default off, held): owner-explicit local-only read-only
     /// Hermes Diary bridge (`hermes_diary_bridge.rs`, `docs/spec-hermes-diary-bridge.md`).
     pub hermes_diary_bridge: Option<crate::hermes_diary_bridge::BridgeConfig>,
@@ -1298,6 +1305,13 @@ impl Config {
         let cli_turns = server_features::parse_env(get(CLI_TURNS).as_deref())
             .map_err(|e| format!("{CLI_TURNS}: {e}"))?
             .unwrap_or(false);
+        let cli_look = server_features::parse_env(get(CLI_UPDATE_LOOK).as_deref())
+            .map_err(|e| format!("{CLI_UPDATE_LOOK}: {e}"))?
+            .unwrap_or(false)
+            .then(|| {
+                let set = get(CLI_LOOK_FILE).filter(|v| !v.trim().is_empty());
+                PathBuf::from(set.unwrap_or_else(|| "/run/noevia-cli-look/look.json".to_owned()))
+            });
         let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
         let diary_persistent_grant = match get(DIARY_PERSISTENT_GRANT).as_deref() {
             None | Some("") | Some("0") => false,
@@ -1465,6 +1479,7 @@ impl Config {
             cli_sign_in,
             native_workflows,
             cli_turns,
+            cli_look,
             hermes_diary_bridge,
             diary_persistent_grant,
             diary_taint_scope,

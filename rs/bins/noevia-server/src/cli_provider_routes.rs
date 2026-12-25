@@ -13,6 +13,8 @@
 //! - The list also says what each sign-in is good for (A57): `uses: {chat, code}`, each `{ok, reason}`, and `models`,
 //!   the names the program takes (`null`: not known, never a guess). `chat.ok` is the rule that lists the account's row
 //!   ([`no_chat`]), and a chat's picked model must be one of `models` ([`picked_model`]).
+//! - With `NOEVIA_FEATURE_CLI_UPDATE_LOOK` each entry of the list has a `program`: the version that runs and what the
+//!   makers offer (cli_program.rs). Its `lookedAt` is never `checkedAt`, which is about the sign-in.
 //! - Members and administrators alike reach only their own sign-in. There is no account parameter.
 //! - The email is masked here (`server_chatgpt_status::mask_email`) before it leaves the server.
 //! - Error bodies never carry tokens, home paths, CLI stderr or a sign-in URL.
@@ -723,12 +725,21 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             match mine {
                 Ok(c) if c.answer.ok => {
                     let off = switches(app, &user);
+                    let look = crate::cli_program::Look::read(app).await;
+                    let admin = id.user.role == server_auth::Role::Admin;
                     let list: Vec<Value> = c
                         .answer
                         .providers
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|f| account_row(app, &off, &as_installed(f, &installed)))
+                        .map(|f| {
+                            let f = as_installed(f, &installed);
+                            let mut row = account_row(app, &off, &f);
+                            if let (Some(look), Some(o)) = (&look, row.as_object_mut()) {
+                                o.insert("program".to_owned(), look.program(&f, admin, now));
+                            }
+                            row
+                        })
                         .collect();
                     ok_json(StatusCode::OK, json!({ "providers": list }))
                 }
