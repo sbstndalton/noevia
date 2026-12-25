@@ -124,6 +124,8 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Myk",
   "settings.motion.title": "Reduser bevegelse",
   "settings.motion.hint": "Følger systeminnstillingen din til du slår det på",
+  "settings.dust.title": "Bevegelig bakgrunn",
+  "settings.dust.hint": "Av: den står stille",
   "settings.oled.title": "Helt svart (OLED)",
   "settings.reset.title": "Tilbakestille grensesnittet til standard?",
   "settings.reset.body": "Dette setter tema, logo, egne farger, skrifter, glød, hjørneradius og det modulære oppsettet (rekkefølge i sidefeltet, skjulte deler, arbeidsområdemoduler, tetthet og inspektør) tilbake til Noevias standardverdier på denne enheten. Chattene, prosjektene og Dagboken din røres ikke.",

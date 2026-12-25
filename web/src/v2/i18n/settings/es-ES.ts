@@ -124,6 +124,8 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.radius.soft": "Suave",
   "settings.motion.title": "Reducir movimiento",
   "settings.motion.hint": "Sigue el ajuste de tu sistema hasta que lo actives",
+  "settings.dust.title": "Fondo en movimiento",
+  "settings.dust.hint": "Desactivado, se queda quieto",
   "settings.oled.title": "Negro puro (OLED)",
   "settings.reset.title": "¿Restablecer la interfaz?",
   "settings.reset.body": "Esto devuelve el tema, el logo, los colores personalizados, las fuentes, el resplandor, el radio de las esquinas y el diseño modular (orden de la barra lateral, secciones ocultas, módulos del espacio de trabajo, densidad e inspector) a los valores originales de Noevia en este dispositivo. Tus chats, proyectos y Diario no se tocan.",

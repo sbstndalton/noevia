@@ -1,0 +1,8 @@
+/* The dust behind the page (dust/DustLayer.tsx). Under everything in its column (the layer's place: tokens.css), and never in the way of a finger. A layer of its own for
+   the browser too: what scrolls above it doesn't make it be painted again. */
+.dust { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; will-change: transform }
+.dust:not([data-on]) { visibility: hidden }
+/* The planet goes down behind the writing box itself, not at an edge nobody sees. Nothing scrolls under this part of the page. */
+main:has(> .dust[data-on]) .dock { background: transparent }
+/* Colours the person chose for the whole system are for reading: nothing behind the words then. */
+@media (forced-colors: active) { .dust { display: none } }
