@@ -2553,10 +2553,7 @@ async fn serve(
     // Shared Code context tasks (if project enables sharedContext).
     let code_tasks: Vec<JValue> = if let Some(p) = &project {
         if chat_prepare::shared::read(p).0 {
-            match load_project_code_tasks(app, &user_dir, p).await {
-                Some(tasks) => tasks,
-                None => return Outcome::Defer("shared-context"),
-            }
+            load_project_code_tasks(&data_dir, &authn.user.id, p).await
         } else {
             Vec::new()
         }
@@ -4568,28 +4565,59 @@ async fn connected_boxes(app: &App, authn: &Identity) -> Vec<String> {
 }
 
 /// Reads recent Code tasks for a project that has `sharedContext` enabled.
+///
+/// Mirrors `core/server/code-tasks.cjs` `list(workspace, project)` (read-only over job journals,
+/// never recovering or writing): scoped strictly to `(data_dir, user, project.id)`, keeps only
+/// `checkpoint.task` (else `null`, matching core), cleans `error` on every status via
+/// `server_projects::task_failure::plain_failure`, is empty for any Diary project
+/// (`retrieval::diary_project`, fail-closed on parse error), and is empty (never an error) when
+/// the journal list cannot be read.
 pub(crate) async fn load_project_code_tasks(
-    app: &Arc<App>,
-    user_dir: &Path,
+    data_dir: &Path,
+    user: &str,
     project: &JValue,
-) -> Option<Vec<JValue>> {
-    let project_id = project.get("id").as_str()?.to_owned();
-    let svc = crate::code_routes::service(app);
-    let dir = user_dir.to_str()?.to_owned();
-    let facts = tokio::task::spawn_blocking(move || svc.facts(&dir).ok())
-        .await
-        .ok()
-        .flatten()?;
-    let JValue::Arr(tasks) = facts.get("tasks") else {
-        return Some(Vec::new());
+) -> Vec<JValue> {
+    if retrieval::diary_project(project.get("id")).unwrap_or(true) {
+        return Vec::new();
+    }
+    let Some(project_id) = project.get("id").as_str().filter(|s| !s.is_empty()) else {
+        return Vec::new();
     };
-    Some(
-        tasks
-            .iter()
-            .filter(|t| t.get("projectId").as_str() == Some(project_id.as_str()))
-            .cloned()
-            .collect(),
-    )
+    let project_id = project_id.to_owned();
+    let data_dir = data_dir.to_path_buf();
+    let user = user.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let Ok(jobs) = server_projects::task_journals::list(
+            &data_dir,
+            &user,
+            server_projects::task_journals::Surface::Code,
+            Some(&project_id),
+            false,
+        ) else {
+            return Vec::new();
+        };
+        jobs.iter()
+            .map(|job| {
+                let mut view = server_projects::task_journals::code_view(job, &JValue::Null);
+                let error = view.get("error").clone();
+                let task = match job.checkpoint.get("task") {
+                    t if t.truthy() => t.clone(),
+                    _ => JValue::Null,
+                };
+                if let JValue::Obj(items) = &mut view {
+                    wtf16::set(items, "task", task);
+                    wtf16::set(
+                        items,
+                        "error",
+                        server_projects::task_failure::plain_failure(&error),
+                    );
+                }
+                view
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Whether the request's explicit `role` is one in `roles_off` and the model the chat runs on is the one that role
@@ -5567,4 +5595,756 @@ fn remember_or_recall_ctx(model: &str, observed: Option<u64>) -> Option<u64> {
         return Some(v);
     }
     map.get(model).copied()
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+mod project_code_tasks_tests {
+    use super::*;
+    use code_harness::executor::Engine;
+    use code_harness::service::{default_harnesses, Options, Project, Repo, Resolved, Service};
+    use server_projects::task_store::{NewJob, Options as StoreOptions, Store};
+    use std::process::Command;
+
+    const USER_A: &str = "11111111-1111-1111-1111-111111111111";
+    const USER_B: &str = "22222222-2222-2222-2222-222222222222";
+    const PROJ_A: &str = "qa-project-a";
+    const PROJ_B: &str = "qa-project-b";
+
+    fn init_git_repo(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "QA")
+                .env("GIT_AUTHOR_EMAIL", "qa@example.invalid")
+                .env("GIT_COMMITTER_NAME", "QA")
+                .env("GIT_COMMITTER_EMAIL", "qa@example.invalid")
+                .output()
+                .expect("git command must run");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-b", "main", "--quiet"]);
+        std::fs::write(dir.join("README.md"), "qa\n").unwrap();
+        run(&["add", "README.md"]);
+        run(&["commit", "-m", "init", "--quiet"]);
+    }
+
+    fn test_service(repo_path: &Path) -> Arc<Service> {
+        Service::new(Options {
+            turn_times: None,
+            repos: vec![Repo {
+                id: "qa-repo".into(),
+                path: repo_path.display().to_string(),
+            }],
+            harnesses: default_harnesses(None, Some("0.0.0-qa")),
+            sandboxed: false,
+            transport: Some(code_acp::Transport::Spawn {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "exit 0".into()],
+            }),
+            tree_root: None,
+            harness_user: None,
+            egress: None,
+            engine: Arc::new(Engine::default),
+            inference: None,
+            guard: Arc::new(|| false),
+            log: Arc::new(|_| {}),
+            now: Arc::new(server_projects::task_store::date_now),
+            timeout: Duration::from_secs(1),
+            base_path: std::env::var("PATH").ok(),
+            base_lang: None,
+            new_id: Arc::new(server_projects::source_jobs::new_id),
+            epoch: server_projects::source_jobs::new_id(),
+            pipeline: None,
+        })
+    }
+
+    async fn start_service_task(
+        svc: Arc<Service>,
+        data_dir: &Path,
+        user: &str,
+        project_id: &str,
+        prompt: &str,
+    ) -> String {
+        let user_dir = server_projects::store::user_dir(data_dir, user).unwrap();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        let td = user_dir.display().to_string();
+        let pid = project_id.to_owned();
+        let body = JValue::obj([
+            ("repository", JValue::from("qa-repo")),
+            ("prompt", JValue::from(prompt)),
+        ]);
+        let uid = user.to_owned();
+        let started = tokio::task::spawn_blocking(move || {
+            let record = JValue::obj([("id", JValue::from(pid.as_str()))]);
+            let project = Project {
+                id: &pid,
+                record: &record,
+            };
+            let resolve = || Ok(Resolved::default());
+            svc.start(&td, Some(&uid), &project, &resolve, &body)
+                .expect("service.start must succeed")
+        })
+        .await
+        .unwrap();
+        let task_id = started.get("taskId").as_str().unwrap().to_owned();
+        let journal = user_dir.join("jobs").join(format!("{task_id}.jsonl"));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let raw = std::fs::read_to_string(&journal).unwrap_or_default();
+            let done = raw.lines().filter_map(|l| wtf16::parse(l).ok()).any(|e| {
+                matches!(
+                    e.get("type").as_str(),
+                    Some("job.completed" | "job.failed" | "job.cancelled" | "job.interrupted")
+                )
+            });
+            if done {
+                return task_id;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "service task {task_id} did not reach terminal state; journal={raw}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    fn shared_project(id: &str) -> JValue {
+        JValue::obj([
+            ("id", JValue::from(id)),
+            ("name", JValue::from("QA")),
+            ("model", JValue::from("qa-model")),
+            ("sharedContext", JValue::obj([("chat", JValue::Bool(true))])),
+        ])
+    }
+
+    fn write_job(
+        user_dir: &Path,
+        kind: &str,
+        project_id: &str,
+        at: f64,
+        task: Option<&str>,
+        branch: Option<&str>,
+        terminal: (&str, Option<&str>),
+    ) -> String {
+        let clock = Arc::new(std::sync::Mutex::new(at));
+        let c = Arc::clone(&clock);
+        let store = Store::with(
+            user_dir,
+            StoreOptions {
+                kinds: Some(vec![kind.to_owned()]),
+                durable: false,
+                retain_ms: 365.0 * 86_400_000.0,
+                max_jobs: 50,
+            },
+            Box::new(move || {
+                let mut g = c.lock().unwrap();
+                let v = *g;
+                *g += 1.0;
+                v
+            }),
+            Box::new(server_projects::source_jobs::new_id),
+        );
+        let id = store
+            .create(NewJob {
+                kind,
+                project_id: Some(project_id),
+                parent_id: None,
+                capabilities: &[],
+            })
+            .unwrap();
+        let mut cp = Vec::new();
+        if let Some(t) = task {
+            cp.push(("task", JValue::from(t)));
+        }
+        if let Some(b) = branch {
+            cp.push(("branch", JValue::from(b)));
+        }
+        if !cp.is_empty() {
+            store
+                .append(&id, "checkpoint.created", JValue::obj(cp))
+                .unwrap();
+        }
+        let end_data = match terminal.1 {
+            Some(err) => JValue::obj([("error", JValue::from(err))]),
+            None => JValue::Obj(Vec::new()),
+        };
+        store.append(&id, terminal.0, end_data).unwrap();
+        id
+    }
+
+    /// Red on main (where `svc.facts` has no `tasks` key) and green after: a real task written
+    /// by `code_harness::service::Service` is loaded and included in `shared::for_chat`.
+    #[tokio::test]
+    async fn service_written_task_is_loaded_and_reaches_shared_for_chat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_git_repo(&repo);
+        let data_dir = tmp.path().join("data");
+        let svc = test_service(&repo);
+        let prompt = "Check the parser boundary handling";
+        let task_id = start_service_task(svc, &data_dir, USER_A, PROJ_A, prompt).await;
+        let project = shared_project(PROJ_A);
+
+        let tasks = load_project_code_tasks(&data_dir, USER_A, &project).await;
+        assert_eq!(tasks.len(), 1, "expected the real service-written task");
+        assert_eq!(tasks[0].get("id").as_str(), Some(task_id.as_str()));
+        assert_eq!(tasks[0].get("task").as_str(), Some(prompt));
+        assert!(
+            tasks[0]
+                .get("branch")
+                .as_str()
+                .is_some_and(|b| !b.is_empty()),
+            "real service task must carry its branch: {:?}",
+            tasks[0]
+        );
+
+        let block = chat_prepare::shared::for_chat(&project, &tasks)
+            .unwrap()
+            .expect("shared::for_chat must emit the recent Code tasks block");
+        assert!(block.contains(prompt), "block missing prompt: {block}");
+        assert!(
+            block.contains(tasks[0].get("branch").as_str().unwrap()),
+            "block missing branch: {block}"
+        );
+    }
+
+    #[tokio::test]
+    async fn other_project_and_other_account_never_appear() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_git_repo(&repo);
+        let data_dir = tmp.path().join("data");
+        let svc = test_service(&repo);
+
+        let own =
+            start_service_task(Arc::clone(&svc), &data_dir, USER_A, PROJ_A, "QA own task").await;
+        let _other_proj =
+            start_service_task(Arc::clone(&svc), &data_dir, USER_A, PROJ_B, "QA other proj").await;
+        let _other_user =
+            start_service_task(Arc::clone(&svc), &data_dir, USER_B, PROJ_A, "QA other user").await;
+        let user_a_dir = server_projects::store::user_dir(&data_dir, USER_A).unwrap();
+        let _browser = write_job(
+            &user_a_dir,
+            "browser",
+            PROJ_A,
+            1_700_000_000_000.0,
+            Some("QA browser job"),
+            None,
+            ("job.completed", None),
+        );
+
+        let tasks = load_project_code_tasks(&data_dir, USER_A, &shared_project(PROJ_A)).await;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].get("id").as_str(), Some(own.as_str()));
+
+        let traversal = format!("../{USER_B}");
+        assert!(
+            load_project_code_tasks(&data_dir, &traversal, &shared_project(PROJ_A))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn diary_project_and_diary_space_get_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_git_repo(&repo);
+        let data_dir = tmp.path().join("data");
+        let svc = test_service(&repo);
+
+        for pid in [
+            retrieval::DIARY_EXTRAS_PROJECT,
+            "cowork-chat-context-diary-123",
+            "cowork-chat-context-diary_abc",
+        ] {
+            let _ = start_service_task(Arc::clone(&svc), &data_dir, USER_A, pid, "QA private task")
+                .await;
+            let tasks = load_project_code_tasks(&data_dir, USER_A, &shared_project(pid)).await;
+            assert!(tasks.is_empty(), "Diary project {pid} must get no tasks");
+        }
+        assert!(crate::chat_graph::is_diary_space("diary"));
+        assert!(crate::chat_graph::is_diary_space("diary-private"));
+        assert!(!crate::chat_graph::is_diary_space("free"));
+    }
+
+    #[tokio::test]
+    async fn unreadable_list_returns_empty_never_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let project = shared_project(PROJ_A);
+
+        // Absent jobs directory.
+        assert!(load_project_code_tasks(&data_dir, USER_A, &project)
+            .await
+            .is_empty());
+        // Invalid user id.
+        assert!(load_project_code_tasks(&data_dir, "not-a-uuid", &project)
+            .await
+            .is_empty());
+        // Missing / non-string project id.
+        assert!(load_project_code_tasks(
+            &data_dir,
+            USER_A,
+            &JValue::obj([("name", JValue::from("QA"))])
+        )
+        .await
+        .is_empty());
+        // `jobs` replaced by a regular file.
+        let user_a_dir = server_projects::store::user_dir(&data_dir, USER_A).unwrap();
+        std::fs::create_dir_all(&user_a_dir).unwrap();
+        let jobs_path = user_a_dir.join("jobs");
+        std::fs::write(&jobs_path, "not a directory").unwrap();
+        assert!(load_project_code_tasks(&data_dir, USER_A, &project)
+            .await
+            .is_empty());
+        std::fs::remove_file(&jobs_path).unwrap();
+
+        // Corrupt journal alongside a valid task: valid task survives, stub has task=null.
+        let valid_id = write_job(
+            &user_a_dir,
+            "code",
+            PROJ_A,
+            1_700_000_000_000.0,
+            Some("QA healthy task"),
+            Some("qa/healthy"),
+            ("job.completed", None),
+        );
+        let corrupt_id = "99999999-9999-9999-9999-999999999999";
+        std::fs::write(
+            user_a_dir.join("jobs").join(format!("{corrupt_id}.jsonl")),
+            "{broken\n",
+        )
+        .unwrap();
+        let tasks = load_project_code_tasks(&data_dir, USER_A, &project).await;
+        assert!(tasks
+            .iter()
+            .any(|t| t.get("id").as_str() == Some(valid_id.as_str())));
+        let block = chat_prepare::shared::for_chat(&project, &tasks)
+            .unwrap()
+            .unwrap();
+        assert!(block.contains("QA healthy task"));
+        assert!(!block.contains("unreadable"));
+    }
+
+    #[test]
+    fn plain_failure_matches_core_rule() {
+        use server_projects::task_failure::plain_failure;
+        const UNKNOWN: &str = "Something went wrong on the server, so the task stopped.";
+        let cases: &[JValue] = &[
+            JValue::Null,
+            JValue::Undefined,
+            JValue::from("The tests did not pass after three rounds."),
+            JValue::from("Model stopped early!"),
+            JValue::from("Did the check pass?"),
+            JValue::from(""),
+            JValue::from("failed"),
+            JValue::from("Two words."),
+            JValue::from("lowercase start here."),
+            JValue::from("Missing period at end"),
+            JValue::from("Fatal error at /srv/secret/path."),
+            JValue::from("Fatal error at C:\\secret\\path."),
+            JValue::from("Could not open ENOENT file here."),
+            JValue::from("Could not run `whoami` on host."),
+            JValue::from("Server at 192.0.2.1:8080 failed."),
+            JValue::from("Config key a.b.c was missing."),
+            JValue::from("TypeError: Cannot read properties of null."),
+            JValue::from("First line ok.\nSecond line not ok."),
+            JValue::from("Brace {value} not allowed here."),
+            JValue::from("Angle <tag> not allowed here."),
+            JValue::from("Assign a=b not allowed here."),
+            JValue::from("AAAA four words ok."),
+            JValue::from("AAAAA five words bad."),
+            JValue::from(format!("{} end.", "A".repeat(160)).as_str()),
+            JValue::from(format!("The {} end.", "a".repeat(151)).as_str()),
+        ];
+        // Direct unit expectations on the shared function.
+        assert_eq!(plain_failure(&cases[0]), JValue::Null);
+        assert_eq!(plain_failure(&cases[1]), JValue::Null);
+        assert_eq!(plain_failure(&cases[2]), cases[2]);
+        assert_eq!(plain_failure(&cases[10]), JValue::from(UNKNOWN));
+        assert_eq!(plain_failure(&cases[12]), JValue::from(UNKNOWN));
+        assert_eq!(plain_failure(&cases[23]), JValue::from(UNKNOWN));
+
+        // Compare every case against core/server/code-tasks.cjs plainFailure (via view()).
+        let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/server");
+        let payload = JValue::Arr(
+            cases
+                .iter()
+                .map(|c| {
+                    if matches!(c, JValue::Undefined) {
+                        JValue::from("__UNDEFINED__")
+                    } else {
+                        c.clone()
+                    }
+                })
+                .collect(),
+        );
+        let script = r#"
+          const path = require('node:path');
+          const { view } = require(path.join(process.argv[1], 'code-tasks.cjs'));
+          const items = JSON.parse(process.argv[2]);
+          const out = items.map((x) => {
+            const err = x === '__UNDEFINED__' ? undefined : x;
+            return view({ id: 'qa', status: 'failed', error: err }).error;
+          });
+          process.stdout.write(JSON.stringify(out));
+        "#;
+        let out = Command::new("node")
+            .args([
+                "-e",
+                script,
+                core_dir.to_str().unwrap(),
+                &wtf16::stringify(&payload).unwrap(),
+            ])
+            .output()
+            .expect("node must run core plainFailure parity check");
+        assert!(
+            out.status.success(),
+            "node failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let JValue::Arr(core_out) = wtf16::parse(&String::from_utf8(out.stdout).unwrap()).unwrap()
+        else {
+            panic!("expected JSON array from core plainFailure");
+        };
+        assert_eq!(core_out.len(), cases.len());
+        for (input, core_val) in cases.iter().zip(core_out.iter()) {
+            let rust_val = plain_failure(input);
+            assert_eq!(
+                &rust_val, core_val,
+                "plain_failure drift for input={input:?}: rust={rust_val:?} core={core_val:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn matches_core_code_tasks_for_chat_and_shadow_compare() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let user_dir = server_projects::store::user_dir(&data_dir, USER_A).unwrap();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        let long_task = format!("Fix   whitespace\n\tand {}", "x".repeat(200));
+        let base = 1_700_000_000_000.0;
+        let _t1 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 10.0,
+            Some("Task one"),
+            Some("b1"),
+            ("job.completed", None),
+        );
+        let _t2 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 20.0,
+            Some("Task two"),
+            None,
+            ("job.cancelled", None),
+        );
+        let _t3 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 30.0,
+            Some("Task three"),
+            Some("b3"),
+            (
+                "job.failed",
+                Some("The tests did not pass after three rounds."),
+            ),
+        );
+        let _t4 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 40.0,
+            Some("Task four"),
+            Some("b4"),
+            ("job.interrupted", Some("crash reading /srv/private/file")),
+        );
+        let _t5 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 50.0,
+            Some(&long_task),
+            Some("b5"),
+            ("job.completed", None),
+        );
+        let _t6 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 60.0,
+            Some("Task six"),
+            Some("b6"),
+            ("job.completed", None),
+        );
+        let _t7 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 70.0,
+            Some("Task seven"),
+            Some("b7"),
+            ("job.completed", None),
+        );
+        let _no_task = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 80.0,
+            None,
+            Some("b8"),
+            ("job.completed", None),
+        );
+        let request_only_id = {
+            let clock = Arc::new(std::sync::Mutex::new(base + 85.0));
+            let c = Arc::clone(&clock);
+            let store = Store::with(
+                &user_dir,
+                StoreOptions {
+                    kinds: Some(vec!["code".to_owned()]),
+                    durable: false,
+                    retain_ms: 365.0 * 86_400_000.0,
+                    max_jobs: 50,
+                },
+                Box::new(move || {
+                    let mut g = c.lock().unwrap();
+                    let v = *g;
+                    *g += 1.0;
+                    v
+                }),
+                Box::new(server_projects::source_jobs::new_id),
+            );
+            let id = store
+                .create(NewJob {
+                    kind: "code",
+                    project_id: Some(PROJ_A),
+                    parent_id: None,
+                    capabilities: &[],
+                })
+                .unwrap();
+            store
+                .append(
+                    &id,
+                    "job.started",
+                    JValue::obj([("request", JValue::from("Request-only fallback text"))]),
+                )
+                .unwrap();
+            store
+                .append(
+                    &id,
+                    "job.failed",
+                    JValue::obj([("error", JValue::from("The task stopped early."))]),
+                )
+                .unwrap();
+            id
+        };
+        let _other_proj = write_job(
+            &user_dir,
+            "code",
+            PROJ_B,
+            base + 90.0,
+            Some("Wrong project"),
+            Some("bx"),
+            ("job.completed", None),
+        );
+
+        let project = shared_project(PROJ_A);
+        let native_tasks = load_project_code_tasks(&data_dir, USER_A, &project).await;
+        let req_only = native_tasks
+            .iter()
+            .find(|t| t.get("id").as_str() == Some(request_only_id.as_str()))
+            .expect("request-only task must still be listed");
+        assert_eq!(
+            req_only.get("task"),
+            &JValue::Null,
+            "must match core: checkpoint.task only, never request fallback"
+        );
+        let native_block = chat_prepare::shared::for_chat(&project, &native_tasks)
+            .unwrap()
+            .expect("native for_chat must produce a block");
+
+        let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core/server");
+        let script = r#"
+          const path = require('node:path');
+          const core = process.argv[1];
+          const userDir = process.argv[2];
+          const project = JSON.parse(process.argv[3]);
+          const { createCodeTasks } = require(path.join(core, 'code-tasks.cjs'));
+          const { forChat } = require(path.join(core, 'shared-context.cjs'));
+          const tasks = createCodeTasks({ repos: '' }).list({ dir: userDir }, project);
+          process.stdout.write(JSON.stringify({ tasks, block: forChat(project, tasks) }));
+        "#;
+        let out = Command::new("node")
+            .args([
+                "-e",
+                script,
+                core_dir.to_str().unwrap(),
+                user_dir.to_str().unwrap(),
+                &wtf16::stringify(&project).unwrap(),
+            ])
+            .output()
+            .expect("node must run core code-tasks parity check");
+        assert!(
+            out.status.success(),
+            "node failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let core_json = wtf16::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
+        let core_block = core_json.get("block").as_str().unwrap();
+        assert_eq!(
+            native_block, core_block,
+            "native and core forChat blocks differ"
+        );
+        assert!(!native_block.contains("/srv/private/file"));
+        assert!(!native_block.contains("Wrong project"));
+        assert!(!native_block.contains("Request-only fallback text"));
+        assert!(
+            !native_block.contains("Task one"),
+            "oldest task beyond MAX_TASKS=6 must be excluded"
+        );
+
+        // Compare through chat_prepare::shadow::compare_with as well (same path as chat_prepare_shadow.rs).
+        let body = JValue::obj([
+            ("projectId", JValue::from(PROJ_A)),
+            ("message", JValue::from("What did the last task do?")),
+            ("model", JValue::from("qa-model")),
+            ("routing", JValue::from("manual")),
+        ]);
+        let time_zone = "UTC";
+        let now_ms = 1_700_000_100_000.0;
+        let time_part = chat_prepare::time::part(now_ms as i64, time_zone, true).unwrap();
+        let sys_content = format!(
+            "{time_part}\n\nYou are working inside the user's project \"QA\".\n\n{core_block}"
+        );
+        let frame = JValue::obj([
+            ("startedAt", JValue::Num(now_ms)),
+            ("auto", JValue::Bool(false)),
+            ("model", JValue::from("qa-model")),
+            ("effort", JValue::Null),
+            ("thinkingOff", JValue::Bool(false)),
+            ("sampling", JValue::Null),
+            (
+                "chat",
+                JValue::obj([
+                    ("id", JValue::Null),
+                    ("contextId", JValue::Null),
+                    ("key", JValue::Null),
+                    ("grantScope", JValue::from(format!("project:{PROJ_A}"))),
+                    (
+                        "grantHolder",
+                        JValue::obj([
+                            ("kind", JValue::from("project")),
+                            ("id", JValue::from(PROJ_A)),
+                        ]),
+                    ),
+                    ("recentWrites", JValue::Arr(Vec::new())),
+                    (
+                        "title",
+                        JValue::obj([
+                            ("chatId", JValue::from("")),
+                            ("listId", JValue::from(PROJ_A)),
+                            ("firstMessage", JValue::from("What did the last task do?")),
+                            ("firstReply", JValue::Bool(false)),
+                            ("enabled", JValue::Bool(true)),
+                        ]),
+                    ),
+                ]),
+            ),
+            (
+                "turn",
+                JValue::obj([
+                    ("message", JValue::from("What did the last task do?")),
+                    ("spaceId", JValue::Null),
+                    ("projectId", JValue::from(PROJ_A)),
+                    ("declineEndsReply", JValue::Bool(true)),
+                    ("record", JValue::Bool(false)),
+                    ("streamIdleMs", JValue::Num(STREAM_IDLE_MS)),
+                    ("compactOnly", JValue::Bool(false)),
+                    (
+                        "sources",
+                        JValue::obj([
+                            ("reply", JValue::Arr(Vec::new())),
+                            ("injected", JValue::Arr(Vec::new())),
+                        ]),
+                    ),
+                ]),
+            ),
+            (
+                "skills",
+                JValue::obj([
+                    ("loaded", JValue::Arr(Vec::new())),
+                    ("enabled", JValue::Arr(Vec::new())),
+                    ("revokedInHistory", JValue::Arr(Vec::new())),
+                    ("imageWarning", JValue::from("")),
+                    ("coverageWarning", JValue::from("")),
+                ]),
+            ),
+            (
+                "messages",
+                JValue::Arr(vec![
+                    JValue::obj([
+                        ("role", JValue::from("system")),
+                        ("content", JValue::from(sys_content)),
+                    ]),
+                    JValue::obj([
+                        ("role", JValue::from("user")),
+                        ("content", JValue::from("What did the last task do?")),
+                    ]),
+                ]),
+            ),
+        ]);
+        let verdict = chat_prepare::shadow::compare_with(
+            &chat_prepare::shadow::ShadowTurn {
+                body: &body,
+                frame: &frame,
+                instructions: None,
+                memory: None,
+                free_chats: None,
+                project: Some(&project),
+                roles: None,
+                last_loaded: None,
+                time_zone,
+                chat_framing: Some(false),
+                history_cap: HISTORY_CAP,
+                titles: true,
+                workspace: true,
+                settings: Some(chat_prepare::shadow::Settings {
+                    effort_default: &JValue::Undefined,
+                    sampling_presets: &JValue::Undefined,
+                }),
+                catalogue: None,
+            },
+            &chat_prepare::shadow::ShadowExtras {
+                code_tasks: Some(&native_tasks),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            verdict,
+            chat_prepare::shadow::Verdict::Match,
+            "{}",
+            verdict.line()
+        );
+    }
 }
