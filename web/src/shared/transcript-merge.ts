@@ -1,4 +1,4 @@
-import type { HistoryEntry, TurnBranch } from './types';
+import type { HistoryEntry, ReplyVariant, TurnBranch } from './types';
 
 const same = (a: HistoryEntry, b: HistoryEntry) => a.role === b.role && a.content === b.content;
 
@@ -96,6 +96,60 @@ export function fromServerStart(theirs: HistoryEntry[], ours: HistoryEntry[]): H
   return start > 0 ? ours.slice(start) : ours;
 }
 
+/** A saved reply as one stored answer of its turn (the same fields as answerOf in transcript-variants.ts). */
+function answerFrom(e: HistoryEntry): ReplyVariant {
+  const v = {
+    content: e.content, reasoning: e.reasoning, reasoningMs: e.reasoningMs, toolCalls: e.toolCalls, stats: e.stats, warning: e.warning, senderLabel: e.model,
+    routingDecision: e.routingDecision, routeFallbacks: e.routeFallbacks, sources: e.sources, stopped: e.stopped, ui: e.ui,
+  };
+  return Object.fromEntries(Object.entries(v).filter(([, value]) => value !== undefined)) as unknown as ReplyVariant;
+}
+
+/** #4639: the turn `user` once the merge shows `shown` and leaves out `dropped`, the other copy's reply to it. A turn that keeps
+ *  answers or versions keeps that reply as an answer too: the server appends a regenerated reply without storing it as one.
+ *  Not a failed or empty reply, nor the server's cut-off copy of the reply that is shown (#1784). */
+function withDropped(user: HistoryEntry, shown: HistoryEntry, dropped: HistoryEntry): HistoryEntry {
+  if (user.role !== 'user' || (user.answers === undefined && user.branches === undefined)) return user;
+  if (dropped.failure || !dropped.content.trim() || dropped.content === shown.content) return user;
+  if (serverKept(dropped) && (shown.content.startsWith(dropped.content) || dropped.content.startsWith(shown.content))) return user;
+  const answers = user.answers ?? [answerFrom(shown)];
+  if (answers.some((v) => v.content === dropped.content)) return user;
+  return { ...user, answers: [...answers, answerFrom(dropped)], answer: user.answer ?? 0 };
+}
+
+/** #4639: each turn's `answer` names the answer shown under it. The next save writes the shown answer into that place, so a
+ *  pointer the other copy left at another answer would have that one overwritten. A shown answer that is not stored yet gets a
+ *  free place. The list itself when every pointer is right. */
+function pointedAtShown(list: HistoryEntry[]): HistoryEntry[] {
+  let changed = false;
+  const out = list.map((user, i) => {
+    const shown = list[i + 1];
+    if (user.role !== 'user' || !user.answers || shown?.role !== 'assistant') return user;
+    const slot = user.answer ?? 0;
+    if (user.answers[slot]?.content === shown.content) return user;
+    const stored = user.answers.findIndex((v) => v.content === shown.content);
+    const answer = stored >= 0 ? stored : Math.max(slot, user.answers.length);
+    if (answer === slot) return user;
+    changed = true;
+    return { ...user, answer };
+  });
+  return changed ? out : list;
+}
+
+/** Of two copies' replies to the same turn, the one that is shown. */
+function shownReply(theirs: HistoryEntry, ours: HistoryEntry): HistoryEntry {
+  // #1784: the server keeps a reply whose client went away as `interrupted` (core #679). When this tab
+  // settled the same reply itself, by the person's Stop or by finishing cleanly, its own copy is the answer:
+  // the server's copy can hold text the engine produced after Stop that was never shown, and would replace
+  // the quiet Stopped note with the interrupted one. A copy cut short by a dropped connection (an error, or
+  // only the record of saved changes) is not settled: the longer copy still wins.
+  // #2116: a reply that failed is only the record of the failure and any text it had streamed in. When exactly one copy
+  // failed, the other one is the answer, however long the failed copy's partial text is.
+  if (!!theirs.failure !== !!ours.failure) return theirs.failure ? ours : theirs;
+  if (serverKept(theirs) && settledHere(ours)) return ours;
+  return theirs.content.length > ours.content.length ? theirs : ours;
+}
+
 /** Merge the server's copy of a transcript with ours after a concurrent save. The shared start is
  *  kept once; if one copy extends the other it wins; otherwise the other device's later turns come
  *  first, then ours, so no user turn either device wrote is lost.
@@ -105,8 +159,12 @@ export function fromServerStart(theirs: HistoryEntry[], ours: HistoryEntry[]): H
  *  (the other device's turns end in an answer and ours start with one), only one answer is kept:
  *  if the other device wrote nothing but that answer, the longer of the two (ours on a tie, as the
  *  newer); if it went on to further turns, its answer stays and ours, which answered an earlier
- *  question than the one now above it, is dropped. */
+ *  question than the one now above it, is dropped. A turn that keeps its answers keeps that one too (withDropped). */
 export function mergeTranscripts(theirs: HistoryEntry[], ours: HistoryEntry[]): HistoryEntry[] {
+  return pointedAtShown(mergeCopies(theirs, ours));
+}
+
+function mergeCopies(theirs: HistoryEntry[], ours: HistoryEntry[]): HistoryEntry[] {
   let shared = 0;
   while (shared < theirs.length && shared < ours.length && same(theirs[shared], ours[shared])) shared++;
   if (shared === theirs.length) return shareVariants(ours, theirs, shared);
@@ -115,20 +173,10 @@ export function mergeTranscripts(theirs: HistoryEntry[], ours: HistoryEntry[]): 
   const mine = ours.slice(shared);
   const start = shareVariants(theirs.slice(0, shared), ours, shared);
   if (tail[tail.length - 1].role === 'assistant' && mine[0].role === 'assistant') {
-    if (tail.length === 1) {
-      // #1784: the server keeps a reply whose client went away as `interrupted` (core #679). When this tab
-      // settled the same reply itself, by the person's Stop or by finishing cleanly, its own copy is the answer:
-      // the server's copy can hold text the engine produced after Stop that was never shown, and would replace
-      // the quiet Stopped note with the interrupted one. A copy cut short by a dropped connection (an error, or
-      // only the record of saved changes) is not settled: the longer copy still wins.
-      // #2116: a reply that failed is only the record of the failure and any text it had streamed in. When exactly one copy
-      // failed, the other one is the answer, however long the failed copy's partial text is.
-      const keep = !!tail[0].failure !== !!mine[0].failure ? (tail[0].failure ? mine[0] : tail[0])
-        : serverKept(tail[0]) && settledHere(mine[0]) ? mine[0]
-        : tail[0].content.length > mine[0].content.length ? tail[0] : mine[0];
-      return [...start, keep, ...mine.slice(1)];
-    }
-    return [...start, ...tail, ...mine.slice(1)];
+    const shown = tail.length === 1 ? shownReply(tail[0], mine[0]) : tail[0];
+    const turn = start[shared - 1];
+    const before = turn && shown.role === 'assistant' ? [...start.slice(0, -1), withDropped(turn, shown, shown === mine[0] ? tail[0] : mine[0])] : start;
+    return [...before, shown, ...tail.slice(1), ...mine.slice(1)];
   }
   return [...start, ...tail, ...mine];
 }

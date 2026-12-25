@@ -85,3 +85,28 @@ test('#4581: a turn edited elsewhere to a text this tab holds later is no archiv
   assert.equal(texts(aligned(stored,dated(ours,1))).join(' '),kept,'aligned, by the time each message was sent');
  }
 });
+const va=(...t)=>t.map(content=>({content}));
+const plain=(x)=>JSON.parse(JSON.stringify(x));
+test('#4639: the pointer of a merged turn names the answer that is shown, and no answer is dropped',()=>{
+ const long='a long old answer';
+ const cases=[
+  ['the other device regenerated a shorter one',[{...u('q'),answers:va(long,'new'),answer:1},a('new')],[u('q'),a(long),u('next')],[long,'new'],long],
+  ['a reply the server appended',[{...u('q'),answers:va(long),answer:1},a('new')],[u('q'),a(long),u('next')],[long,'new'],long],
+  ['this tab regenerated, the other one went on',[u('q'),a(long),u('e'),a('re')],[{...u('q'),answers:va(long),answer:1},a('new'),u('next')],[long,'new'],long],
+  ['this tab asked for a new answer that has not come yet',[u('q'),a(long)],[{...u('q'),answers:va(long),answer:1}],[long],long],
+  ['a re-run with the same text',[{...u('q'),branches:[{content:'q',tail:[a(long)]},{content:'q',tail:[a('new')]}],branch:1},a('new')],[u('q'),a(long),u('next')],[long,'new'],long],
+  ['two devices regenerated',[{...u('q'),answers:va(long,'laptop'),answer:1},a('laptop')],[{...u('q'),answers:va(long,'phone one'),answer:1},a('phone one')],[long,'laptop','phone one'],'phone one'],
+ ];
+ for(const [what,theirs,ours,answers,shown] of cases){
+  const out=plain(m.mergeTranscripts(theirs,ours));
+  assert.deepEqual(out[0].answers.map(x=>x.content).sort(),[...answers].sort(),what);
+  assert.equal(out[1].content,shown,what);assert.equal(out[0].answers[out[0].answer].content,shown,what);
+ }
+});
+test('#4639: a failed, empty or cut-off copy of the shown reply is no answer of its own',()=>{
+ const q={...u('q'),answers:va('old'),answer:1};
+ for(const left of [{...a('par'),failure:'Lost.'},a(''),{...a('partial answer and more'),interrupted:true}]){
+  const out=plain(m.mergeTranscripts([q,left],[q,{...a('partial answer'),stopped:true}]));
+  assert.equal(out[1].content,'partial answer');assert.deepEqual(out[0].answers.map(x=>x.content),['old']);assert.equal(out[0].answer,1);
+ }
+});
