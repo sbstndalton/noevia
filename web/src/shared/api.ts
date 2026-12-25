@@ -68,7 +68,7 @@ export class AccountChangedError extends Error {
 export async function readApiJson<T>(response: Response): Promise<T> {
   let body: unknown = null;
   try { body = await response.json(); } catch { /* empty */ }
-  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status, ...(typeof (body as { code?: unknown } | null)?.code === 'string' ? { code: (body as { code: string }).code } : {}) });
   return body as T;
 }
 
@@ -187,7 +187,8 @@ export const deleteUser = (id: string, username: string): Promise<DeleteUserResu
   if (!r.ok) throw new Error(result.error || `Delete failed: ${r.status}`);
   return result as DeleteUserResult;
 });
-export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean }
+export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean; /** #4540: places that were the Diary folder before, as private as it; `name` is empty for the top of the storage, `all`: it closes everything there. */ formerFolders?: FormerFolder[] }
+export interface FormerFolder { id: string; name: string; all: boolean }
 export const fetchStorage = () => getJson<StorageConnection>('/api/integrations/storage');
 export interface StorageBrowseEntry { name: string; path: string; isDir: boolean; size: number | null; ext: string }
 /** Browse folders/files in the account's connected storage (GET /api/integrations/storage/files[/<path>]). */
@@ -213,6 +214,8 @@ export const testStorage = (body: Partial<StorageConnection> & { secret?: string
 /** #2768: the WebDAV address of the account's own space, as the storage server's own list names it, asked with the typed login (or the
  *  saved password, under Test's rule). Nothing is saved. `storageSpaceNotOffered`: this server names none. */
 export const findStorageSpace = (body: Partial<StorageConnection> & { secret?: string; useSavedSecret?: boolean }) => postJson<{ webDavUrl: string }>('/api/integrations/storage/space', body);
+/** #4540: that former Diary folder is an ordinary one from now on. Answers the connection. */
+export const releaseFormerFolder = (id: string) => postJson<StorageConnection>('/api/integrations/storage/former-folder', { id });
 /** #1427: a Nextcloud sign-in failure keeps the server's `code` (nextcloudUnreachable, nextcloudNotFound,
  *  nextcloudThrottled, nextcloudHttpsRequired, nextcloudFlowExpired, storageLoginRejected) plus
  *  `reason` and `retryAfter`, so the screen can say what actually happened. */
@@ -1093,11 +1096,11 @@ export async function stopChatTurn(chatId: string, turn?: string): Promise<{ sto
 }
 
 /** noevia-rs#1034: whether the server is still preparing or running that turn. Without `turn` (web#364), any turn of the chat. */
-export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean }> {
+export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean; /** The engine's state for that turn, as the server has it; absent on an older one. */ engine?: unknown }> {
   const res = await apiFetch('/api/chat/running', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, ...(turn ? { turn } : {}) }) });
   if (!res.ok) throw new Error(await describeFailure(res, 'Check failed'));
-  const body = await res.json() as { running?: unknown };
-  return { running: body.running === true };
+  const body = await res.json() as { running?: unknown; engine?: unknown };
+  return { running: body.running === true, ...(body.engine ? { engine: body.engine } : {}) };
 }
 
 /** #237: the tools this account could use this turn, with permission state. Cached server-side ~30s. */

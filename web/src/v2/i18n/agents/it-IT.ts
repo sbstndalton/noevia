@@ -39,7 +39,6 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.ctl.pauseBody": "Nessuna nuova esecuzione parte finché non riprendi. Quelle già in corso non vengono annullate.",
   "agents.feed.dismissFailed": "Impossibile ignorarlo.",
   "agents.code.readFailed": "Impossibile leggere l’attività.",
-  "agents.code.answered": "Quella richiesta ha già una risposta. Aggiornamento in corso.",
   "agents.code.sendFailed": "Impossibile inviare la tua risposta.",
   "agents.code.loading": "Caricamento della richiesta…",
   "agents.code.notWaiting": "Questa attività non è più in attesa di una richiesta.",

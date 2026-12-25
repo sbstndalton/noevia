@@ -667,8 +667,13 @@ fn strip_web_tools(p: &mut Prepared) {
 }
 
 /// Clear all offered tools, routes, widen set, and gate prefetch when `enable_tools == false`.
+///
+/// The card tool stays (noevia#4719): it draws in the answer itself and reads, runs and sends nothing, and "no tools
+/// needed" is just what a request for a checklist looks like to the classifier.
 fn clear_all_tools(p: &mut Prepared) {
-    p.tools.clear();
+    let card = p.genui;
+    p.tools
+        .retain(|t| card && extract_tool_name(t) == Some(chat_turn::native::RENDER_UI));
     p.routes.clear();
     p.widen = None;
     p.gate_tool = None;
@@ -1204,6 +1209,40 @@ mod tests {
         }
         assert_eq!(p_web.tools, before_web.tools);
         assert_eq!(p_web.routes, before_web.routes);
+    }
+
+    /// noevia#4719: "no tools needed" takes the tools, never the card.
+    #[tokio::test]
+    async fn a_message_that_needs_no_tools_keeps_the_card() {
+        for (genui, offered, left) in [
+            (true, &["render_ui"][..], &["render_ui"][..]),
+            (
+                true,
+                &["tavily_search", "read_file", "render_ui"],
+                &["render_ui"],
+            ),
+            // Not this server's card: a tool of that name goes with the others.
+            (false, &["read_file", "render_ui"], &[]),
+        ] {
+            let (url, calls) = spawn_mock(MockMode::Json(
+                r#"{"category":"chat","category_p":0.95,"flags":{"needs_tools":0.05,"needs_vision":0.0}}"#
+                    .to_string(),
+            ))
+            .await;
+            let mut p = sample_prepared(
+                "draw a checklist diagram card with tick boxes: passport, water, snacks",
+                offered,
+                None,
+            );
+            p.genui = genui;
+            let frame = JValue::Obj(Default::default());
+            let out = apply_with_allowlist(true, &url, &[], None, &frame, &mut p).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(matches!(out, NpuToolGateOutcome::Applied { .. }), "{out:?}");
+            let names: Vec<_> = p.tools.iter().filter_map(extract_tool_name).collect();
+            assert_eq!(names, left);
+            assert!(p.routes.is_empty());
+        }
     }
 
     #[tokio::test]

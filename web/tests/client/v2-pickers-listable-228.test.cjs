@@ -139,14 +139,14 @@ test('the per-chat list (flag on) hides the same rows, and a chat holding a hidd
     await chatScreen(d);
     await d.click(chip(d)); await d.settle(250);
     const items = d.qa('[data-slot="popover-content"] [role="menuitemradio"]').map((r) => r.querySelector('span span').textContent.trim());
-    assert.deepEqual(items, ['Auto', 'Fast', 'Smart', ...LISTED]);
+    assert.deepEqual(items, ['Auto', 'Fast', ...LISTED], 'one model for every job: only Fast stays above the models');
   });
   await withDom(server, { hash: '#/chat/c2', handler: w.handler }, async (d) => {
     await chatScreen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Both-False');
     await d.click(chip(d)); await d.settle(250);
     const items = d.qa('[data-slot="popover-content"] [role="menuitemradio"]');
-    assert.deepEqual(items.map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false', 'false', 'false', 'false', 'false'], 'nothing marked; Auto can be chosen again');
+    assert.deepEqual(items.map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false', 'false', 'false', 'false'], 'nothing marked; Auto can be chosen again');
   });
 });
 
