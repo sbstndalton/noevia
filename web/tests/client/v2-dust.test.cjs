@@ -174,11 +174,11 @@ test('it is told numbers only: anything else becomes 0', async () => {
 
 test('no way from the drawing to what is said: no words read, no chat, no request, no storage', () => {
   const files = fs.readdirSync(DIR).filter((f) => /\.tsx?$/.test(f));
-  assert.deepEqual(files.sort(), ['DustLayer.tsx', 'dust-colors.ts', 'dust-engine.ts', 'dust-facts.ts', 'dust-world.ts', 'veil.ts', 'words.ts']);
+  assert.deepEqual(files.sort(), ['DustLayer.tsx', 'dust-colors.ts', 'dust-engine.ts', 'dust-facts.ts', 'dust-world.ts', 'scrolling.ts', 'words.ts']);
   for (const f of files) {
     const src = code(f);
-    for (const no of [/textContent|innerText|innerHTML|outerHTML|nodeValue|\.value\b|\.title\b|getSelection|TreeWalker/, /fetch\(|WebSocket|XMLHttp|safeLocal|safeSession|localStorage|toDataURL|toBlob|getImageData/, /setInterval|setTimeout/]) assert.doesNotMatch(src, no, f);
-    for (const [, from] of src.matchAll(/from '([^']+)'/g)) assert.match(from, /^(react|\.\/dust-(facts|world|engine|colors)|\.\/(veil|words)|\.\.\/lib\/motion|\.\.\/shell\/theme)$/, f);
+    for (const no of [/textContent|innerText|innerHTML|outerHTML|nodeValue|\.value\b|\.title\b|getSelection|TreeWalker/, /fetch\(|WebSocket|XMLHttp|safeLocal|safeSession|localStorage|toDataURL|toBlob|getImageData/, /setInterval/, ...(f === 'scrolling.ts' ? [] : [/setTimeout/])]) assert.doesNotMatch(src, no, f);
+    for (const [, from] of src.matchAll(/from '([^']+)'/g)) assert.match(from, /^(react|\.\/dust-(facts|world|engine|colors)|\.\/(scrolling|words)|\.\.\/lib\/motion|\.\.\/shell\/theme)$/, f);
   }
   const chat = fs.readFileSync(path.join(DIR, '..', 'surfaces', 'Chat.tsx'), 'utf8');
   assert.deepEqual(chat.match(/tellDust\(.*?\)/g), ['tellDust({ messages: said, waiting: waits })']);
@@ -237,7 +237,7 @@ async function column(d, rects) {
 
 test('any line on the page dims the dust beneath it, whatever shows it, as soon as it comes, and until it goes', () => withDom(server, {}, async (d) => {
   const { dustColors } = await d.ssr('/src/v2/dust/dust-colors.ts');
-  const colors = dustColors('#000', '#fff', '#999', '#d97a8b');
+  const colors = dustColors('#000000', '#ffffff', '#999999', '#d97a8b');
   // Nothing here changes its size when the line comes: only that there is something new.
   const { seen, h, main } = await column(d, (e) => ({ MAIN: [0, 0, 393, 760], H6: [60, 575, 340, 618] })[e.tagName] ?? { composer: [16, 640, 377, 740] }[e.className]);
   const page = (line) => main(h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' })), h('section', { key: 'new' }, line && h('div', null, h('h6', null, line))));
@@ -254,7 +254,9 @@ test('any line on the page dims the dust beneath it, whatever shows it, as soon 
   assert.ok(bright() > 50, 'bright again without it');
 }));
 
-test('scrolling a chat of 300 messages looks once for a picture, at the messages in sight, and measures no line twice', () => withDom(server, {}, async (d) => {
+test('scrolling a chat of 300 messages: dim once, then nothing at all until he has stopped, and then only the messages in sight', () => withDom(server, {}, async (d) => {
+  const { dustColors } = await d.ssr('/src/v2/dust/dust-colors.ts');
+  const colors = dustColors('#000000', '#ffffff', '#999999', '#d97a8b');
   let top = 0, asked = 0;
   const { seen, h, main } = await column(d, (e) => {
     asked += 1;
@@ -263,22 +265,30 @@ test('scrolling a chat of 300 messages looks once for a picture, at the messages
     if (e.className === 'view') return [0, 56, 393, 620];
     if (e.className === 'thread') return [0, 56 - top, 393, 56 - top + 30_000];
     const i = Number(e.dataset?.i ?? NaN);
-    return Number.isNaN(i) ? undefined : [16, 56 + i * 100 - top, 377, 146 + i * 100 - top];
+    return Number.isNaN(i) ? undefined : [16, 56 + i * 100 - top, 200, 90 + i * 100 - top];
   });
   await d.mount(main(h('div', { key: 'v', className: 'view' }, h('div', { className: 'thread' }, Array.from({ length: 300 }, (_, i) => h('p', { key: i, 'data-i': i }, 'Ferns.')))), h('div', { key: 'dock', className: 'dock' }, h('div', { className: 'composer' }))));
   await d.settle(120);
-  Object.defineProperty(d.q('.view'), 'clientHeight', { value: 560 });
-  Object.defineProperty(d.q('main'), 'clientHeight', { value: 760 });
-  const scroll = async (to) => { await d.act(() => { top = to; for (let n = 0; n < 5; n += 1) d.q('.view').dispatchEvent(new d.w.Event('scroll')); }); await d.settle(120); };
+  const view = d.q('.view'), bright = () => seen.dots.filter((p) => Math.floor(colors.paint.indexOf(p.paint) / (colors.paint.length / 64)) > colors.underWords).length;
+  for (const [k, v] of Object.entries({ clientHeight: 564, scrollHeight: 30_000 })) Object.defineProperty(view, k, { value: v });
+  Object.defineProperty(view, 'scrollTop', { get: () => top });
+  const scroll = (to) => d.act(() => { top = to; view.dispatchEvent(new d.w.Event('scroll')); });
+  assert.ok(bright() > 50, `before: ${bright()}`);
   await scroll(12_000);
-  let [lines, pictures, rects] = [seen.lines, seen.pictures, asked];
-  await scroll(12_010);
-  assert.equal(seen.lines, lines, 'the same messages in sight: no line is measured again');
-  assert.equal(seen.pictures, pictures + 1, 'five times told, one picture');
+  await d.settle(60);
+  assert.equal(bright(), 0, 'as soon as he scrolls all of it is dim');
+  assert.ok(seen.dots.length > 500, 'and still there');
+  const [lines, pictures, rects] = [seen.lines, seen.pictures, asked];
+  for (let i = 1; i <= 10; i += 1) { await scroll(12_000 + i * 40); await d.settle(20); }
+  assert.deepEqual([seen.lines - lines, seen.pictures - pictures, asked - rects], [0, 0, 0], 'no line, no picture and no rectangle while it goes on');
+  await d.settle(300);
+  assert.ok(bright() > 50, 'bright again once he has stopped');
+  assert.ok(seen.lines - lines >= 5 && seen.lines - lines <= 9, `the messages in sight, once: ${seen.lines - lines}`);
   assert.ok(asked - rects < 60, `not the whole chat is gone through: ${asked - rects} rectangles`);
-  [lines] = [seen.lines];
-  await scroll(12_110);
-  assert.ok(seen.lines - lines >= 1 && seen.lines - lines <= 2, `only the message that came into sight: ${seen.lines - lines}`);
+  // Kept at its end while an answer grows: that is not him, and it stays bright.
+  await scroll(30_000 - 564);
+  await d.settle(60);
+  assert.ok(bright() > 50, 'at the end nothing goes dim');
 }));
 
 test('looked at before the writing box is there, it finds its place once it is', () => withDom(server, {}, async (d) => {

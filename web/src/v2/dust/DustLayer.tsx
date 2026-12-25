@@ -6,7 +6,8 @@ import { readDustColors, type Colors } from './dust-colors';
 import { createDust, type Dust, type DustInput } from './dust-engine';
 import { useDustFacts } from './dust-facts';
 import type { Page } from './dust-world';
-import { wordsOf } from './words';
+import { createScrolling } from './scrolling';
+import { wordsIn } from './words';
 import './dust.css';
 
 const EVERY_MS = 30; // no more often than there is a new picture
@@ -49,15 +50,12 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
     let watched: Element[] = [];
     let left: Page | null = null;
     let frame = 0, last = 0;
-    const words = wordsOf(main);
-    const soon = () => { if (!frame) frame = window.requestAnimationFrame((at) => { frame = 0; if (at - last < EVERY_MS) { soon(); return; } last = at; look.current?.(); }); };
-    const again = () => { words.forget(); soon(); };
-    // Scrolling moves whole messages, and what they are made of isn't measured again. Something small that scrolls moves what is in it.
-    const scrolled = (e: Event) => { if (e.target instanceof Element && e.target.clientHeight > main.clientHeight / 2) soon(); else again(); };
+    const again = () => { if (!frame && !scrolling.now()) frame = window.requestAnimationFrame((at) => { frame = 0; if (at - last < EVERY_MS) { again(); return; } last = at; look.current?.(); }); };
+    const scrolling = createScrolling(() => look.current?.(), again);
     // A line that comes, goes or grows says so by itself, whatever line it is. That it changed is all that is asked.
     const changes = new MutationObserver(again);
     let hears = false;
-    const watchWords = () => { const here = known.current.here; if (here === hears) return; hears = here; words.forget(); if (here) changes.observe(main, { childList: true, characterData: true, subtree: true }); else changes.disconnect(); };
+    const watchWords = () => { const here = known.current.here; if (here === hears) return; hears = here; if (here) changes.observe(main, { childList: true, characterData: true, subtree: true }); else changes.disconnect(); };
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again);
     const page = (): Page => {
       const all = main.getBoundingClientRect(), k = known.current;
@@ -72,7 +70,7 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       const whole = (v: number) => Math.round(Math.min(all.height, Math.max(0, v)));
       return {
         width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.getBoundingClientRect().bottom - all.top : 0), foot: whole(at ? foot : top), floor: whole(at ? at.bottom - all.top : all.height),
-        words: k.here ? words.find([bar, box, el]) : [],
+        words: !k.here ? [] : scrolling.now() && left ? left.words : wordsIn(main, [bar, box, el]),
       };
     };
     look.current = () => {
@@ -83,18 +81,18 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       // While it leaves it stays where it was: the next page's bar and box have nothing to do with it.
       const seen = k.here || !left ? now : { ...left, width: now.width, height: now.height };
       if (k.here) left = now;
-      const next: DustInput = { ...k, page: seen, colors };
-      const said = JSON.stringify([k, seen, colors.key]);
+      const next: DustInput = { ...k, scrolling: scrolling.now(), page: seen, colors };
+      const said = JSON.stringify([k, next.scrolling, seen, colors.key]);
       if (said === told) return;
       told = said;
       dust.set(next);
     };
     look.current();
     // It doesn't bubble, so it is heard on the way down.
-    main.addEventListener('scroll', scrolled, { capture: true, passive: true });
+    main.addEventListener('scroll', scrolling.heard, { capture: true, passive: true });
     const theme = new MutationObserver(() => { const next = readDustColors(); if (next?.key === colors?.key) return; colors = next; again(); });
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
-    return () => { look.current = null; dust.stop(); sizes?.disconnect(); changes.disconnect(); if (frame) window.cancelAnimationFrame(frame); theme.disconnect(); main.removeEventListener('scroll', scrolled, { capture: true }); };
+    return () => { look.current = null; scrolling.stop(); dust.stop(); sizes?.disconnect(); changes.disconnect(); if (frame) window.cancelAnimationFrame(frame); theme.disconnect(); main.removeEventListener('scroll', scrolling.heard, { capture: true }); };
   }, []);
   useEffect(() => { known.current = { here, ...facts, still }; look.current?.(); }, [here, facts, still]);
 
