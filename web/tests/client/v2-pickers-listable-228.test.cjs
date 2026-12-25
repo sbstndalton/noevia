@@ -3,6 +3,7 @@
 // `chatCapable` and `servable`: only an exact `false` hides a row; absent (older server) or not a boolean hides nothing. A model that is currently
 // chosen but hidden stays visible as the current choice the way a stored model that is no longer installed does (the chip names it, no row is marked).
 // The project picker's Auto sends model:null so a stale model is not left behind. jsdom through Vite SSR with a fetch stub (not a real browser).
+const { mergeSaved } = require('./chat-list-stub.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -30,7 +31,7 @@ function world({ project = {}, free = [], models = MODELS } = {}) {
   w.handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [w.project], freeChats: w.free };
     if (rel === '/api/features') return { flags: { perChatModel: true } };
-    if (rel === '/api/freechats' && method === 'POST') { w.free = body.chats; return { ok: true }; }
+    if (rel === '/api/freechats' && method === 'POST') { w.free = mergeSaved(w.free, body.chats); return { ok: true }; }
     if (rel === '/api/projects/p1/config' && method === 'POST') { w.saves.push(body); w.project = { ...w.project, ...body }; if (body.model === null) delete w.project.model; return { ok: true }; }
     if (rel === '/api/models/installed') return w.models;
     if (rel === '/api/providers' && method === 'GET') return { providers: [{ id: 'default', label: 'Local inference', baseUrl: 'http://engine/v1', isDefault: true, managed: true }] };

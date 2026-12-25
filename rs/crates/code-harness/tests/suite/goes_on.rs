@@ -630,3 +630,28 @@ fn a_chain_with_a_wrong_link_goes_nowhere() {
         assert_eq!(shown.result.get("code").as_str(), Some("chain_broken"));
     }
 }
+
+/// A run that failed after it saved work asks about that work (noevia#4687). Nothing goes on past the
+/// question; his yes leaves the task failed, and the next message goes on with what was saved.
+#[test]
+fn after_a_failed_run_his_answer_comes_first_and_the_work_goes_on() {
+    let mut fails = adds_b();
+    fails.push(Act::Fail("QA: the model did not answer."));
+    let more = vec![Act::Write("C.md"), Act::Commit];
+    let w = World::new(true, 60_000, vec![fails, more]);
+    let server = w.server();
+    let made = send(&w, &server, PROJECT, "QA: tidy the notes.", "").unwrap();
+    let one = task_of(&made);
+    let card = id_of(&w.parked(&one));
+    assert_eq!(code(next(&w, &server, &one, "")), "question");
+    w.answer(&server, &one, "approve", &card).unwrap();
+    let job = w.ended(&one);
+    assert_eq!(job.status.as_str(), Some("failed"));
+    assert_eq!(job.request.as_str(), Some("QA: tidy the notes."));
+    let two = task_of(&next(&w, &server, &one, "").unwrap());
+    w.parked(&two);
+    let files = git(&w.repo(), &["ls-tree", "--name-only", &branch(&one)]);
+    assert!(files.contains("B.md") && files.contains("C.md"), "{files}");
+    let seen = w.seen.lock().unwrap();
+    assert!(seen.prompts[1].contains("The person accepted what it had saved."));
+}
