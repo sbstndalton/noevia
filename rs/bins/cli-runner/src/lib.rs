@@ -1616,8 +1616,7 @@ impl Inner {
         } else if cli == Cli::Agy {
             let args = agy_turn::args(&dirs.cli_home);
             let command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
-            self.agy_run(w, command, turn, uid, &guard.cancel)
-                .await;
+            self.agy_run(w, command, turn, uid, &guard.cancel).await;
         } else {
             let args: Vec<OsString> = codex_turn::args(&dirs.scratch)
                 .into_iter()

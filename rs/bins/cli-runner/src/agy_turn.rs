@@ -36,7 +36,8 @@ const REFUSED: &str = "tool call denied by pre-tool hook: text only";
 
 /// Refused calls before the turn is given up (the model keeps trying).
 const MAX_REFUSED: u32 = 8;
-/// How long agy may take to a first sign while its log tells of no refusal: a model that thinks for long may send none.
+/// How long agy may take to a first sign while its log tells of no refusal. It passes a thought on as it comes, but when
+/// the service sends none, nothing comes before the answer (seen with the pinned build, at a high level).
 const LONG_THOUGHT: Duration = Duration::from_secs(180);
 /// How long the end of agy's log is waited for once agy is gone.
 const LOG_END: Duration = Duration::from_secs(1);
@@ -998,7 +999,7 @@ mod tests {
         // Numbers that are no status of the answer.
         for why in [
             "transport error (Unavailable): dial tcp 192.0.2.1:443: 429",
-            "transport error (Unavailable, HTTP 443): Error 429, x",
+            "transport error (Unavailable, HTTP 4290): Error 429, x",
             "Get \"https://example.com:443/\": Error 429, x",
             "Error 1429, Message: 503",
         ] {
