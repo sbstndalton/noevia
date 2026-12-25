@@ -874,7 +874,8 @@ mod tests {
         let answer = format!(
             r#"{{"role":"user","content":"q","answers":[{{"content":"x"}},{{"content":"y","branches":[{{"tail":[{named}]}}]}}]}}"#
         );
-        let branch = r#"{"role":"user","branches":[{"content":"v","files":["a.txt","b.txt"],"tail":[]}]}"#;
+        let branch =
+            r#"{"role":"user","branches":[{"content":"v","files":["a.txt","b.txt"],"tail":[]}]}"#;
         let tail = format!(
             r#"{{"role":"user","branches":[{{"content":"v","tail":[{{"role":"assistant"}},{named}]}}]}}"#
         );
@@ -882,7 +883,11 @@ mod tests {
             ("a message", "history-c1.json", history(named)),
             ("another answer", "history-c1.json", history(&answer)),
             ("a version", "history-c1.json", history(branch)),
-            ("the chat after a version", "history-c1.json", history(&tail)),
+            (
+                "the chat after a version",
+                "history-c1.json",
+                history(&tail),
+            ),
             (
                 "the archive",
                 "history-c1.archive.jsonl",
@@ -954,7 +959,8 @@ mod tests {
     #[test]
     fn a_torn_line_of_the_archive_keeps_no_file_and_hides_none() {
         let a = Account::new();
-        let torn = b"{\"role\":\"user\",\"content\":\"\xc3\n{\"role\":\"user\",\"files\":[\"a.txt\"]}\n";
+        let torn =
+            b"{\"role\":\"user\",\"content\":\"\xc3\n{\"role\":\"user\",\"files\":[\"a.txt\"]}\n";
         a.put("history-c1.archive.jsonl", torn);
         assert_eq!(a.delete(CHAT, "b.txt"), (200, String::new()));
         assert_eq!(a.delete(CHAT, STORED), (409, "fileInMessage".into()));
