@@ -91,6 +91,8 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   (await ssr('/src/shared/account-session.ts')).releaseTabAccount();
   // Whether this server has the coding-agent list is module state too (#4009): each test starts by not knowing.
   (await ssr('/src/shared/harnesses-api.ts')).resetHarnessesProbe();
+  // How long the end of a question must stay in view: no time at all here, v2-seen-to-the-end.test.cjs has the real one.
+  (await ssr('/src/v2/components/use-seen.ts')).HOLD.ms = 0;
   const { SessionContext } = await ssr('/src/v2/data/session.tsx');
   const { ShellContext } = await ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
