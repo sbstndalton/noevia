@@ -366,7 +366,7 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
   const t = useT();
   const end = useRef<HTMLSpanElement>(null);
   const foot = useRef<HTMLDivElement>(null);
-  const { seen, open } = useEndSeen(JSON.stringify([card.run, card.request, card.generation, card.command, card.reason]), end, foot, scroller);
+  const { below, open, allows } = useEndSeen(JSON.stringify([card.run, card.request, card.generation, card.command, card.reason]), end, foot, scroller);
   const [left, setLeft] = useState(() => Math.max(0, state.cardEnds - Date.now()));
   const may = card.choices.includes('once');
   useEffect(() => {
@@ -391,11 +391,11 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
       {!may && <p className="nt-reason">{t('novie.ask.unreadable')}</p>}
       <span ref={end} data-novie-end="" aria-hidden className="nt-end" />
       <div ref={foot} className="nt-foot">
-        {may && !seen && (
+        {may && below && (
           <button type="button" className="nt-more" data-novie-more="" onClick={toEnd}><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</button>
         )}
         <div className="nt-acts">
-          {may && !locked && <ApproveButton data-novie-allow="" disabled={!open || over || state.cardBusy} title={seen ? undefined : t('novie.ask.readFirst')} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
+          {may && !locked && <ApproveButton data-novie-allow="" disabled={!open || over || state.cardBusy} title={below ? t('novie.ask.readFirst') : undefined} onClick={() => { if (allows()) void tab.allow(); }}>{t('novie.ask.allow')}</ApproveButton>}
           <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
           <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
         </div>
