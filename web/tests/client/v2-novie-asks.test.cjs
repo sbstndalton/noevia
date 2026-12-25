@@ -27,9 +27,8 @@ const handlerOf = (s) => (rel, method, body) => {
 };
 const PAGE = '#/settings/providers#novie-asks';
 /** The whole Settings page at an address, so that the row, the address and the way back are the real ones. */
-async function settings(s, { hash = PAGE, role = 'admin', language, until = '[data-novie-asks]', phone = false } = {}, fn) {
+async function settings(s, { hash = PAGE, role = 'admin', language, until = '[data-novie-asks]' } = {}, fn) {
   await withDom(server, { role, hash, language, handler: handlerOf(s) }, async (d) => {
-    if (phone) { d.w.matchMedia = (q) => ({ matches: /max-width/.test(q), media: q, addEventListener() {}, removeEventListener() {} }); global.matchMedia = d.w.matchMedia; Object.defineProperty(d.w, 'innerWidth', { value: 393, configurable: true }); }
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
