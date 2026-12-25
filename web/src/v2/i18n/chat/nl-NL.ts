@@ -158,6 +158,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.engine.waitRoom": "Een andere chat heeft de plek nodig.",
   "chat.engine.waitRoomSoon": "Ik begin aan die van jou zodra ik kan.",
   "chat.engine.waitTurn": "Ik wacht op mijn beurt.",
+  "chat.engine.place": "Ik ben nummer {n} in de rij.",
   "chat.engine.waking": "Ik word net wakker.",
   "chat.engine.catchUp": "Ik lees onze chat even bij.",
   "chat.engine.slept": "Ik sliep, dus ik lees onze hele chat opnieuw.",

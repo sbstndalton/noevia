@@ -158,6 +158,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.engine.waitRoom": "En annen chat trenger plassen.",
   "chat.engine.waitRoomSoon": "Jeg starter på din så snart jeg kan.",
   "chat.engine.waitTurn": "Jeg venter på tur.",
+  "chat.engine.place": "Jeg er nummer {n} i køen.",
   "chat.engine.waking": "Jeg våkner nå.",
   "chat.engine.catchUp": "Jeg leser meg opp på chatten vår.",
   "chat.engine.slept": "Jeg sov, så jeg leser hele chatten vår på nytt.",

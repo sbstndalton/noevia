@@ -848,6 +848,8 @@ function streamEngineStates(res, which) {
   const cases = {
     long: [st('waiting', { wait: { position: 1, behind: 'chat', leftS: 62 } }), 3600, st('loading', { wait: { position: null, behind: 'model', leftS: 31 } }), 1500, read(2000, 350), 1800, read(83000, 185, {}, 185), 1800, read(90500, 260, {}, 200), 700, st('writing', { write: { tokens: 40, tokPerS: 38, thinking: true } }), 1300, ...words],
     room: [st('waiting', { wait: { position: 1, behind: 'room', leftS: null } }), 4000, ...words],
+    // The feed ends in the middle: from then on only `queue` names the place.
+    place: [{ type: 'queue', state: 'queued', position: 3, etaS: 62 }, st('waiting', { wait: { position: 3, behind: 'chat', leftS: 62 } }), 3600, { type: 'queue', state: 'queued', position: 2, etaS: 62 }, 1500, ...words],
     hold: [st('waiting', { wait: { position: 1, behind: 'hold', leftS: null } }), 4000, ...words],
     odd: [st('polishing_the_moon'), 4000, ...words],
     slow: [st('writing', { slowedBy: { kind: 'reading' }, write: { tokens: 4, tokPerS: 9, thinking: true } }), 4000, ...words],

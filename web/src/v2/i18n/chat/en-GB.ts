@@ -157,6 +157,7 @@ export const EN_GB_CHAT = {
   "chat.engine.waitRoom": "Another chat needs the room.",
   "chat.engine.waitRoomSoon": "I’ll start yours as soon as I can.",
   "chat.engine.waitTurn": "Waiting for my turn.",
+  "chat.engine.place": "I’m number {n} in line.",
   "chat.engine.waking": "Just waking up.",
   "chat.engine.catchUp": "Catching up on our chat.",
   "chat.engine.slept": "I was asleep, so I’m reading our whole chat again.",

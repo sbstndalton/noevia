@@ -89,6 +89,13 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
       check(await end.locator('button').count() === (name === 'noretry' ? 0 : 1), `${tag}: ${name}: "${(await end.innerText()).replace(/\s+/g, ' ')}"`);
       await shot(`6-${name}`);
     }
+    await send('QA engine place');
+    await p.waitForFunction(() => /number 3 in line/.test(document.querySelector('[data-engine-line]')?.textContent ?? ''), null, { timeout: 6000 });
+    check(await p.locator('[data-engine-line], [data-queue], [data-wait]').count() === 1, `${tag}: the place, in one line: "${await words()}"`);
+    await shot('9-place');
+    await p.waitForFunction(() => /number 2 in line/.test(document.querySelector('[data-engine-line]')?.textContent ?? ''), null, { timeout: 6000 });
+    check(await p.locator('[data-engine-line], [data-queue], [data-wait]').count() === 1, `${tag}: the feed has ended, the place goes on: "${await words()}"`);
+    await answered();
     await send('QA engine length'); await p.locator('[data-engine-end="length"]').waitFor({ timeout: 6000 }); await shot('6-length');
     await send('QA engine toolong');
     const shorten = p.locator('[data-engine-end="too-long"] button').last();

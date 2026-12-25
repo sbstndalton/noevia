@@ -36,7 +36,7 @@ import { loopDepthRequest } from '../../shared/loop-adapter';
 import { clientTimeFields } from '../../shared/turn-time';
 import { loopDepthForTurn } from './loop-depth';
 import { createStepLog, endSteps } from '../lib/live-steps';
-import { endedEngine, nextEngine } from '../lib/engine-line';
+import { endedEngine, nextEngine, withQueue } from '../lib/engine-line';
 import { rememberServerCopy } from './server-copy';
 import { markChatStreaming, registerChatStreamClearer, resetStreamingState } from './streaming-state';
 import type { ChatRow } from './workspace';
@@ -650,8 +650,8 @@ export async function startChatStream(opts: {
       if (ev.type === 'meta' && ev.brain === 'off') patchEntryReply(entry, replyId, { warning: t('chat.cloud.brainOff') });
       if (ev.type === 'meta' && ev.answeredBy !== undefined) { const by = parseAnsweredBy(ev.answeredBy); if (by) patchEntryReply(entry, replyId, { answeredBy: by }); }
       if (ev.type === 'status' && ev.text) patchEntryReply(entry, replyId, { processingStatus: ev.text, processingStatusId: typeof ev.id === 'string' ? ev.id : undefined, processingStatusDetail: statusDetail(ev.detail), ...(endsQueue(ev.id) ? { queue: undefined } : {}), ...(log.status(ev.id) ? stepped() : {}) });
-      else if (ev.type === 'engine') patchEntryReply(entry, replyId, (m) => ({ ...m, engine: nextEngine(m.engine, ev, run.kept) }));
-      else if (ev.type === 'queue') { const queue = parseQueueEvent(ev); if (queue || isPrefill(ev)) patchEntryReply(entry, replyId, { queue: queue ?? undefined }); }
+      else if (ev.type === 'engine') patchEntryReply(entry, replyId, (m) => ({ ...m, engine: nextEngine(m.engine, ev, run.kept), queue: undefined }));
+      else if (ev.type === 'queue') { const queue = parseQueueEvent(ev); if (queue || isPrefill(ev)) patchEntryReply(entry, replyId, (m) => (m.engine ? { ...m, engine: withQueue(m.engine, queue), queue: undefined } : { ...m, queue: queue ?? undefined })); }
       else if (ev.type === 'meta' && ev.model) {
         // #3505: roles whose saved model is gone answered with another model; read defensively (an older server sends none).
         const fallbacks = fallbacksFromMeta(ev);

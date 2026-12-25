@@ -50,13 +50,31 @@ export function nextEngine(prev: EngineView | undefined, raw: unknown, keeps: bo
   };
 }
 
+/** A `queue` event beside or after `engine` events. The server sends both for a wait it reads itself, and only `queue`'s kind of news when the engine's
+ *  own feed has ended: whichever came last holds, in the one state the line is drawn from, so a place is never lost and never said twice.
+ *  `queue` null: the turn has left the line (`prefill`). Without any engine state before it there is nothing to carry on: undefined, and the plain
+ *  line for the place stays. */
+export function withQueue(view: EngineView | undefined, queue: { state: 'queued' | 'swapping'; position: number; etaS: number | null } | null, now = Date.now()): EngineView | undefined {
+  if (!view) return undefined;
+  const { state, wait } = view.status;
+  const lined = state === 'waiting' || state === 'loading';
+  if (!queue) return lined ? nextEngine(view, { state: 'working', since: now, at: now }, view.keeps) : view;
+  const to = queue.state === 'swapping' ? 'loading' : 'waiting';
+  const same = state === to;
+  // What the engine said about the same wait stays true with a new place; nothing of any other state does.
+  return nextEngine(view, {
+    state: to, call: view.status.call, at: now, since: same ? view.status.since : now,
+    wait: { position: queue.position, behind: to === 'loading' ? 'model' : same ? wait?.behind ?? null : null, leftS: queue.etaS },
+  }, view.keeps);
+}
+
 const SAID_ENDS = ['engine_restarted', 'engine_error', 'too_long', 'queue_full', 'held', 'length'];
 /** What is left of it once the reply is over: how it ended, when that is something to say. */
 export const endedEngine = (view: EngineView | undefined): EngineView | undefined => (view && SAID_ENDS.includes(view.status.end?.why ?? '') ? view : undefined);
 
 // ── Words ──
 
-type EngineText = 'waitChat' | 'waitBackground' | 'waitHold' | 'waitHere' | 'waitRoom' | 'waitRoomSoon' | 'waitTurn' | 'waking' | 'catchUp' | 'slept' | 'madeRoom' | 'firstRead' | 'readAgain'
+type EngineText = 'waitChat' | 'waitBackground' | 'waitHold' | 'waitHere' | 'waitRoom' | 'waitRoomSoon' | 'waitTurn' | 'place' | 'waking' | 'catchUp' | 'slept' | 'madeRoom' | 'firstRead' | 'readAgain'
   | 'thinking' | 'tool' | 'shortening' | 'allStays' | 'again' | 'working' | 'slower' | 'keepOpen' | 'moment' | 'halfMinute' | 'minute' | 'minutes' | 'pct' | 'pctAlmost' | 'pctMinute' | 'pctMinutes'
   | 'restarted' | 'broke' | 'tooLong' | 'queueFull' | 'tryLater' | 'stillHere' | 'shortenHint' | 'length';
 /** A sentence: its key in the catalogue (`chat.engine.<text>`) and its numbers. */
@@ -103,12 +121,14 @@ export function engineSays(view: EngineView, ctx: { firstMessage: boolean }): En
   if (s.state === 'loading' || (s.state === 'waiting' && s.wait?.behind === 'model')) return out('waking', say('waking'), aboutTime(leftS));
   if (inNoLine(s)) return null;
   if (s.state === 'waiting') {
+    // Next in line needs no number.
+    const place = s.wait?.position && s.wait.position > 1 ? [say('place', { n: s.wait.position })] : [];
     switch (s.wait?.behind) {
-      case 'chat': return out('wait-chat', say('waitChat'), aboutTime(leftS));
-      case 'background': return out('wait-background', say('waitBackground'), aboutTime(leftS));
+      case 'chat': return out('wait-chat', say('waitChat'), [...place, ...aboutTime(leftS)]);
+      case 'background': return out('wait-background', say('waitBackground'), [...place, ...aboutTime(leftS)]);
       case 'hold': return out('wait-hold', say('waitHold'), [say('waitHere')]);
       case 'room': return out('wait-room', say('waitRoom'), [say('waitRoomSoon')]);
-      default: return out('wait', say('waitTurn'), aboutTime(leftS));
+      default: return out('wait', say('waitTurn'), [...place, ...aboutTime(leftS)]);
     }
   }
   // The server knows that the model reads, and nothing about how much: then that is all that is said.

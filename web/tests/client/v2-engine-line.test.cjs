@@ -93,6 +93,37 @@ test('the opened numbers: a row only where its number came', () => {
   assert.deepEqual(rows(view(st('loading', {}, 9))), {});
 });
 
+const inLine = (position, etaS = null, state = 'queued') => ({ state, position, etaS });
+const own = (position, leftS = null) => st('waiting', { wait: { position, behind: null, leftS } });
+
+test('the place in line from either event: with both, with one, and when the engine’s feed ends in the middle', () => {
+  // Further back than next: the place is said. Next in line needs no number.
+  assert.equal(text(view(st('waiting', { wait: { position: 3, behind: 'chat', leftS: 62 } }))), 'Another chat is first. I’m number 3 in line. About a minute.');
+  assert.equal(text(view(own(2))), 'Waiting for my turn. I’m number 2 in line.');
+  assert.equal(text(view(own(1))), 'Waiting for my turn.');
+  // Both for the same wait, in either order: the same words, once.
+  const both = 'Waiting for my turn. I’m number 3 in line. About a minute.';
+  assert.equal(text(m.withQueue(view(own(3, 62)), inLine(3, 62), T0)), both);
+  assert.equal(text(m.nextEngine(m.withQueue(view(own(3, 62)), inLine(3, 62), T0), own(3, 62), false)), both);
+  // The feed ends after "number 3"; from then on only `queue` comes: the place goes on, and what was known about this wait stays.
+  let v = view(st('waiting', { wait: { position: 3, behind: 'chat', leftS: 200 } }));
+  const said = m.engineSays(v, { firstMessage: false }).code;
+  v = m.withQueue(v, inLine(2, 100), T0 + 5000);
+  assert.equal(text(v), 'Another chat is first. I’m number 2 in line. About 2 minutes.');
+  assert.equal(m.engineSays(v, { firstMessage: false }).code, said, 'the same wait is not announced again');
+  v = m.withQueue(v, inLine(1, 30, 'swapping'), T0 + 6000);
+  assert.equal(text(v), 'Just waking up. About half a minute.');
+  v = m.withQueue(v, null, T0 + 7000);
+  assert.equal(text(v), 'Working on it.', 'out of the line: no place, and nothing claimed about what it does');
+  // A later call has to wait again, with only `queue`: nothing of the state before it is carried over.
+  v = m.withQueue(view(read({ why: 'slept' })), inLine(4, null), T0 + 9000);
+  assert.equal(text(v), 'Waiting for my turn. I’m number 4 in line.');
+  assert.equal(m.withQueue(view(read()), null).status.state, 'reading', 'leaving a line it was not in changes nothing');
+  assert.equal(m.withQueue(undefined, inLine(2)), undefined, 'without engine events the plain line for the place stays');
+  // The feed comes back, or was there first: the engine’s own word takes over again.
+  assert.equal(text(m.nextEngine(m.withQueue(view(own(3)), inLine(2), T0), read({ why: 'slept' }), false)), text(view(read({ why: 'slept' }))));
+});
+
 test('how it ended: what happened, one button where it can help, and "still here" only when it is saved', () => {
   const end = (why, ctx = {}, retry = true) => { const s = m.engineEnd(m.endedEngine(view(st('failed', { end: { why, retry } }))), { failed: true, saved: true, canShorten: false, ...ctx }); return s && [[s.first, ...s.rest].map(fill).join(' '), s.action ?? null]; };
   assert.deepEqual(end('engine_restarted'), ['The engine restarted in the middle. Your message is still here.', 'retry']);
@@ -187,6 +218,40 @@ test('nothing for two seconds, then one line in place of every other wait; it go
     w.push(st('done', { final: true, end: { why: 'finished' } }), { type: 'done', model: 'm' }); w.close();
     await d.settle(200);
     assert.equal(d.q('[data-engine-end]'), null);
+  });
+});
+
+test('the place in line in the chat: only `queue`, both, and the feed ending in the middle; always one line', async () => {
+  const queue = (position, etaS = 62, state = 'queued') => ({ type: 'queue', state, position, etaS });
+  const lines = (d) => d.qa('[data-engine-line], [data-queue], [data-wait]').length;
+  // Today's server: only `queue`.
+  const one = world({ saved: turns(2) });
+  await withDom(server, { hash: one.hash, handler: one.handler }, async (d) => {
+    await mount(d); await send(d);
+    one.push(queue(3));
+    await d.waitFor(() => /2 chats are in line before yours/.test(d.q('[data-queue]')?.textContent ?? ''), { what: 'the plain line' });
+    assert.equal(line(d), null); assert.equal(lines(d), 1);
+  });
+  // Both, `queue` first, as a server does that reads the place itself; then the feed ends and only `queue` goes on.
+  const w = world({ saved: turns(2) });
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
+    await mount(d); await send(d);
+    w.push(queue(3), own(3, 62));
+    await d.waitFor(() => /number 3 in line/.test(line(d)?.textContent ?? ''), { timeout: 4000, what: 'the engine line with the place' });
+    assert.equal(lines(d), 1, 'one line, not two');
+    w.push(queue(3));
+    await d.settle(100); assert.equal(lines(d), 1);
+    w.push(st('waiting', { wait: { position: 3, behind: 'chat', leftS: 62 } }));
+    await d.waitFor(() => /Another chat is first/.test(line(d)?.textContent ?? ''));
+    const heard = line(d).querySelector('[data-engine-said]').textContent;
+    w.push(queue(2));
+    await d.waitFor(() => /number 2 in line/.test(line(d)?.textContent ?? ''), { what: 'the place from `queue` after the feed' });
+    assert.equal(lines(d), 1);
+    assert.equal(line(d).querySelector('[data-engine-said]').textContent, heard, 'a screen reader does not hear the same wait again');
+    w.push({ type: 'queue', state: 'prefill', position: 0 });
+    await d.waitFor(() => !/in line/.test(line(d)?.textContent ?? ''), { what: 'the place gone with the line' });
+    w.push({ type: 'delta', text: 'Every two weeks.' });
+    await d.waitFor(() => d.text().includes('Every two weeks.') && lines(d) === 0, { what: 'the answer alone' });
   });
 });
 

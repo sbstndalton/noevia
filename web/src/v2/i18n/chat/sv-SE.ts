@@ -158,6 +158,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.engine.waitRoom": "En annan chatt behöver platsen.",
   "chat.engine.waitRoomSoon": "Jag börjar med din så snart jag kan.",
   "chat.engine.waitTurn": "Jag väntar på min tur.",
+  "chat.engine.place": "Jag är nummer {n} i kön.",
   "chat.engine.waking": "Jag vaknar just nu.",
   "chat.engine.catchUp": "Jag läser i kapp vår chatt.",
   "chat.engine.slept": "Jag sov, så jag läser hela vår chatt igen.",

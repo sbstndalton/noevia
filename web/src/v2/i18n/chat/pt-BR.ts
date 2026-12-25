@@ -158,6 +158,7 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.engine.waitRoom": "Outro chat precisa do lugar.",
   "chat.engine.waitRoomSoon": "Começo o seu assim que puder.",
   "chat.engine.waitTurn": "Esperando a minha vez.",
+  "chat.engine.place": "Sou o número {n} na fila.",
   "chat.engine.waking": "Estou acordando.",
   "chat.engine.catchUp": "Colocando nosso chat em dia.",
   "chat.engine.slept": "Eu estava dormindo, então estou relendo nosso chat inteiro.",
