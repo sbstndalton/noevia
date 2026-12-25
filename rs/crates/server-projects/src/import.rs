@@ -1174,10 +1174,10 @@ mod tests {
 
     const CHAT: &str = r#"{"title":"T","history":[{"role":"user","content":"hi"}]"#;
 
-    /// noevia#4507: a long chat comes in whole, its older messages in the archive; one the full list has no place for
-    /// leaves neither file.
+    /// noevia#4507: a long chat comes in whole, its older messages in the archive; a long list has a place for it too
+    /// (noevia#4710), and loses none of its own.
     #[test]
-    fn a_chat_over_the_entry_cap_is_imported_whole_and_taken_back_whole() {
+    fn a_chat_over_the_entry_cap_is_imported_whole_into_any_list() {
         let messages: Vec<String> = (0..5002)
             .map(|i| format!(r#"{{"role":"user","content":"m{i}"}}"#))
             .collect();
@@ -1209,7 +1209,7 @@ mod tests {
         assert_eq!(said, messages);
 
         let full = workspace();
-        let listed: Vec<String> = (0..chats::LIST_CAP)
+        let listed: Vec<String> = (0..1000)
             .map(|i| format!(r#"{{"id":"c-{i}","title":"x","updatedAt":{}}}"#, 1000 + i))
             .collect();
         std::fs::write(
@@ -1219,8 +1219,11 @@ mod tests {
         .unwrap();
         let (status, text) = run(full.path(), &body);
         assert_eq!(status, 200, "{text}");
-        assert!(text.contains("conversation list is full"), "{text}");
-        assert!(files(full.path()).is_empty(), "{:?}", files(full.path()));
+        assert!(text.contains(r#""imported":1"#), "{text}");
+        assert_eq!(files(full.path()).len(), 2);
+        let stored = std::fs::read_to_string(user_dir(full.path()).join(FREE_CHATS_FILE)).unwrap();
+        let stored = wtf16::parse(&stored).unwrap();
+        assert_eq!(items(&stored).len(), 1001);
     }
 
     #[test]
