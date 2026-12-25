@@ -6,6 +6,7 @@
 import { accountChangedElsewhere, bindTabAccount, releaseTabAccount } from './account-session';
 import { safeLocal, safeSession } from './safe-storage';
 import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
+import { clearNewChatFiles, guardNewChatFiles } from './new-chat-files';
 import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view';
 import { claimPreferences, clearPreferences } from './user-preferences';
 import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
@@ -15,6 +16,7 @@ import { claimFavoriteModels, clearFavoriteModels, guardFavoriteWrites } from '.
 // #1643: a tab whose account another tab replaced must not write that account's drafts or place
 // into storage every tab shares.
 guardDraftWrites(accountChangedElsewhere);
+guardNewChatFiles(accountChangedElsewhere);
 guardLastPlaceWrites(accountChangedElsewhere);
 guardPageDraftWrites(accountChangedElsewhere);
 guardFavoriteWrites(accountChangedElsewhere);
@@ -65,6 +67,7 @@ export function claimDeviceState(userId: string): void {
 export function clearDeviceState(): void {
   releaseTabAccount();
   clearAllDrafts();
+  clearNewChatFiles();
   clearAllPageDrafts();
   clearDiaryDrafts();
   clearLastPlace();

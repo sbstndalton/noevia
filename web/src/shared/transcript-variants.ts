@@ -33,6 +33,11 @@ function storedWarning(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim().slice(0, STORED_WARNING_MAX) : undefined;
 }
 
+/** The names of the files a saved message was sent with: at most 100, each a file name long. Anything else is none. */
+function storedFiles(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((n): n is string => typeof n === 'string' && n.trim() !== '' && n.length <= 255).slice(0, 100) : [];
+}
+
 /** One saved history entry as a message. Used when the transcript loads, when another device's copy
  *  is merged in, and when a stored version of a turn is shown again. */
 export function messageFromEntry(h: HistoryEntry, id: string): Message {
@@ -59,6 +64,7 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     coworkTask: h.coworkTask,
     sources: h.sources,
     ...(h.role === 'user' && h.skill ? { skill: h.skill } : {}),
+    ...(h.role === 'user' && storedFiles(h.files).length ? { files: storedFiles(h.files) } : {}),
     ...(h.role === 'assistant' && storedPause(h) ? { paused: storedPause(h) } : {}),
     ...(storedInterrupted(h) ? { interrupted: true } : {}),
     ...(h.role === 'assistant' && h.stopped === true ? { stopped: true } : {}),
@@ -90,6 +96,7 @@ function entryOf(m: Message): HistoryEntry {
     coworkTask: m.coworkTask,
     sources: m.sources && m.sources.length ? m.sources : undefined,
     skill: m.role === 'user' ? m.skill : undefined,
+    ...(m.role === 'user' && storedFiles(m.files).length ? { files: storedFiles(m.files) } : {}),
     paused: m.role === 'assistant' ? m.paused : undefined,
     interrupted: interruptedFlag(m),
     stopped: m.role === 'assistant' && m.stopped === true ? true : undefined,

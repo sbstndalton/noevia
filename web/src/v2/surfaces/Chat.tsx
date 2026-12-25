@@ -28,6 +28,7 @@ import { AllowMoreButton, ApprovalCard, ApproveButton, CallArguments, DenyButton
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
 const StoppedPageSaveNote = lazyNamed(() => import('../components/PageSaveCard'), 'StoppedPageSaveNote');
 import { senderLabelText } from '../lib/sender-label';
+import { transcriptCopy } from '../lib/transcript-copy';
 import { isEmptyAnswer } from '../lib/reply-retry';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { FrameChips } from '../components/FrameChips';
@@ -51,6 +52,7 @@ import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
+import { useFreshChatId } from '../data/use-fresh-chat';
 import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
 import { isCloudModel } from '../lib/cloud-models';
 import { isExternalSource } from '../lib/chat-model-choice';
@@ -547,11 +549,9 @@ function ChatScreen() {
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
   const freshChatNonce = useFreshChatNonce();
-  const [freshId, setFreshId] = useState(uid);
+  const { freshId, start: startFresh } = useFreshChatId(user.id, sub, freshChatNonce);
   // A new session started from a chat that is too long to save more of keeps its project.
   const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null } | null>(null);
-  const keepFresh = useRef(false);
-  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub, freshChatNonce]);
   const chatId = sub || freshId;
   const freshHere = fresh && fresh.chatId === chatId ? fresh : null;
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.
@@ -578,7 +578,7 @@ function ChatScreen() {
   useEffect(() => { const s = takeProjectChat(chatId); if (s) { void suggestRef.current(chatId, s.text, s.projectId); void sendRef.current(s.text); } }, [chatId]);
   // Files attached to a message: into the open project, or (free chat) the chat's own storage. A chat started from a project page is already in it.
   const attachProject = project ?? projects.find((p) => p.id === (started?.projectId ?? freshHere?.projectId)) ?? null;
-  const attachments = useChatAttachments(chatId, attachProject, refresh);
+  const attachments = useChatAttachments(chatId, attachProject, refresh, undefined, { userId: user.id, unsent: !sub && !started && !freshHere?.projectId });
   const drop = useFileDrop((files) => void attachments.addFiles(files.map((f) => { const n = pastedName(f); return n === f.name ? f : new File([f], n, { type: f.type }); })), chat.streaming || attachments.busy);
   const { messages } = chat;
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
@@ -668,9 +668,8 @@ function ChatScreen() {
   const sessionProjectId = row?.projectId ?? started?.projectId ?? freshHere?.projectId ?? null;
   const startNewSession = () => {
     const id = uid();
-    keepFresh.current = true;
     setFresh({ chatId: id, projectId: sessionProjectId });
-    setFreshId(id);
+    startFresh(id);
     go('chat');
   };
   const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming);
@@ -816,7 +815,7 @@ function ChatScreen() {
     </div>
   ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
-  const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
+  const transcript = () => transcriptCopy(t, messages);
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));

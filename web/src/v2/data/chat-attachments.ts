@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { heldChat, holdChat, letGoOfChat } from '../../shared/new-chat-files';
 import { apiFetch, deleteProjectFile, uploadProjectFile } from '../../shared/api';
 import { fileToBase64 } from '../../shared/sources';
 import { uploadTakenNames, uploadUnderFreeName } from '../../shared/project-files';
@@ -23,6 +24,8 @@ export interface ChatAttachApi {
   ensureContext: (chatId: string) => Promise<Project | null>;
   /** Takes a saved file out of the chat's own storage. */
   deleteFile: (projectId: string, path: string) => Promise<void>;
+  /** The names in a free chat's own storage; null when that could not be read. */
+  filesOf?: (chatId: string) => Promise<string[] | null>;
 }
 
 export const realChatAttachApi: ChatAttachApi = {
@@ -33,27 +36,69 @@ export const realChatAttachApi: ChatAttachApi = {
     return ((await response.json()) as { project?: Project | null }).project ?? null;
   },
   deleteFile: deleteProjectFile,
+  filesOf: async (chatId) => {
+    const response = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}/context`);
+    if (!response.ok) { await response.body?.cancel?.().catch(() => undefined); return null; }
+    return (((await response.json()) as { project?: Project | null }).project?.files ?? []).map((f) => f.name);
+  },
 };
 
 export interface Slot { items: Attached[]; rows: UploadRow[]; error: string | null }
 const EMPTY: Slot = { items: [], rows: [], error: null };
+const storage = (id: string | undefined): { id: string } | null => (id ? { id } : null);
+function slotHeld(chatId: string, keep: KeepFiles | undefined): Record<string, Slot> {
+  const held = keep?.unsent ? heldChat(keep.userId, chatId) : null;
+  return held ? { [chatId]: { ...EMPTY, items: held.items } } : {};
+}
+
+/** Whose files, and whether the open chat is a new one that was never sent: its files are remembered in this browser (shared/new-chat-files.ts). */
+export interface KeepFiles { userId: string; unsent: boolean }
 
 export type ChatAttachments = ReturnType<typeof useChatAttachments>;
 
 /** The next message's attachments for `chatId`. Held per chat, so an upload that finishes after the person has opened
  *  another chat lands on the chat it was started in. `project` is the open chat's project (null for a free chat). */
-export function useChatAttachments(chatId: string, project: Project | null, onProjectChanged: () => void | Promise<void> = () => undefined, api: ChatAttachApi = realChatAttachApi) {
-  const [slots, setSlots] = useState<Record<string, Slot>>({});
+export function useChatAttachments(chatId: string, project: Project | null, onProjectChanged: () => void | Promise<void> = () => undefined, api: ChatAttachApi = realChatAttachApi, keep?: KeepFiles) {
+  const [slots, setSlots] = useState<Record<string, Slot>>(() => slotHeld(chatId, keep));
   const [busyChats, setBusyChats] = useState<ReadonlySet<string>>(() => new Set());
   const working = useRef(new Set<string>());
   const contexts = useRef(new Map<string, Project>());
   const extraTaken = useRef(new Map<string, { name: string }[]>());
   const next = useRef(1);
-  const latest = useRef({ project, onProjectChanged, api });
-  latest.current = { project, onProjectChanged, api };
+  const latest = useRef({ project, onProjectChanged, api, unsent: false, user: keep?.userId });
+  latest.current = { project, onProjectChanged, api, unsent: keep?.unsent === true && !project, user: keep?.userId };
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
   const slot = slots[chatId] ?? EMPTY;
+
+  // An unsent new chat taken up again: its files are on it as before. One that is no longer at the server is not shown.
+  const user = keep?.userId; const unsent = keep?.unsent === true && !project;
+  const kept = useRef(new Set<string>());
+  useEffect(() => {
+    const held = user && unsent ? heldChat(user, chatId) : null;
+    if (!held) return undefined;
+    kept.current.add(chatId);
+    setSlots((all) => (all[chatId] ? all : { ...all, ...slotHeld(chatId, { userId: user!, unsent }) }));
+    let live = true;
+    void Promise.resolve(latest.current.api.filesOf?.(chatId)).then((names) => {
+      if (!live || !names) return;
+      setSlots((all) => (all[chatId]?.items.some((a) => held.items.some((h) => h.name === a.name) && !names.includes(a.name))
+        ? { ...all, [chatId]: { ...all[chatId], items: all[chatId].items.filter((a) => names.includes(a.name) || !held.items.some((h) => h.name === a.name)) } } : all));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [chatId, user, unsent]);
+  // What an unsent new chat holds is written down as it changes, also when an upload ends after another chat was opened.
+  const written = useRef(new Map<string, Attached[]>());
+  useEffect(() => {
+    if (!user) return;
+    for (const id of kept.current) {
+      const items = slots[id]?.items;
+      if (!items || written.current.get(id) === items) continue;
+      written.current.set(id, items);
+      const contextId = contexts.current.get(id)?.id ?? heldChat(user, id)?.contextId;
+      if (contextId) holdChat(user, { chatId: id, contextId, items });
+    }
+  }, [slots, user]);
 
   const patchSlot = useCallback((id: string, fn: (s: Slot) => Slot) => setSlots((all) => ({ ...all, [id]: fn(all[id] ?? EMPTY) })), []);
   const setBusy = (id: string, on: boolean) => setBusyChats((cur) => { const n = new Set(cur); if (on) n.add(id); else n.delete(id); return n; });
@@ -63,6 +108,7 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const forChat = chatId;
     if (!files.length || working.current.has(forChat)) return;
     working.current.add(forChat); setBusy(forChat, true);
+    if (latest.current.unsent) kept.current.add(forChat);
     patchSlot(forChat, (s) => ({ ...s, error: null }));
     const rowIds = files.map(() => next.current++);
     patchSlot(forChat, (s) => ({ ...s, rows: files.map((f, i) => ({ id: rowIds[i], name: f.name, stage: 'Waiting', done: false, failed: false })) }));
@@ -118,7 +164,7 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const forChat = chatId;
     const item = slotsRef.current[forChat]?.items.find((a) => a.name === name);
     if (!item) return;
-    const ctx = latest.current.project ? null : contexts.current.get(forChat);
+    const ctx = latest.current.project ? null : contexts.current.get(forChat) ?? (latest.current.user ? storage(heldChat(latest.current.user, forChat)?.contextId) : null);
     if (ctx) {
       try { await latest.current.api.deleteFile(ctx.id, item.path); }
       catch (err) { patchSlot(forChat, (s) => ({ ...s, error: plainError(err, `${name} could not be removed. Try again.`) })); return; }
@@ -132,6 +178,8 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const items = slotsRef.current[chatId]?.items ?? [];
     if (!items.length) return undefined;
     patchSlot(chatId, (s) => ({ ...s, items: [] }));
+    kept.current.delete(chatId);
+    if (latest.current.user) letGoOfChat(latest.current.user, chatId);
     return turnOf(items);
   }, [chatId, patchSlot]);
 
