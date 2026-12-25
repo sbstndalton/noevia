@@ -1165,7 +1165,7 @@ async fn a_deferred_turn_gets_the_card_whatever_the_reason() {
         }
         let (status, text) = post(&f, "/api/chat", &body).await;
         assert_eq!(status, 200, "{reason}: {text}");
-        let log = std::fs::read_to_string(f.data.join("decision-log.jsonl")).unwrap();
+        let log = std::fs::read_to_string(f.data.join("system-one-decisions.jsonl")).unwrap();
         assert!(log.contains(&format!("\"reason\":\"{reason}\"")), "{reason}: {log}");
         assert!(f.node.hits.lock().unwrap().iter().any(|h| h == "POST /internal/chat/turn"), "{reason}");
         assert_eq!(last_request(&f).1, card, "{reason}, switch {on}: offered");
