@@ -1202,12 +1202,18 @@ async fn the_command_makes_no_key_for_anybody_else_or_into_a_place_that_is_not_n
     let door = open(d.path()).await;
     let away = tempfile::tempdir().unwrap();
     let db = Connection::open(server_store::db_path(d.path())).unwrap();
-    let refused = |account: &str, folder: &Path| {
+    // Room for a key, so that each refusal has the reason it names.
+    db.execute(
+        "DELETE FROM device_grants WHERE id NOT IN (?1,?2)",
+        [TOKEN_ID, TOK_A_LOCAL],
+    )
+    .unwrap();
+    let refused = |account: &str, folder: &Path, why: &str| {
         let there = folder.exists();
         let (said, code) = make_key(d.path(), account, folder);
         assert_eq!(code, Some(1), "{said}");
         assert!(
-            said.contains("no key made") && !said.contains("nvs_"),
+            said.contains("no key made") && said.contains(why) && !said.contains("nvs_"),
             "{said}"
         );
         assert_eq!(folder.exists(), there, "nothing is left behind");
@@ -1219,28 +1225,28 @@ async fn the_command_makes_no_key_for_anybody_else_or_into_a_place_that_is_not_n
         );
     };
     let new = away.path().join("new");
-    refused("00000000-0000-4000-8000-00000000dead", &new);
-    refused("", &new);
+    refused("00000000-0000-4000-8000-00000000dead", &new, "is no active administrator");
+    refused("", &new, "have to be set here");
     for spoil in ["role='member'", "disabled_at=1"] {
         db.execute(
             &format!("UPDATE users SET {spoil} WHERE id='{OWNER_B}'"),
             [],
         )
         .unwrap();
-        refused(OWNER_B, &new);
+        refused(OWNER_B, &new, "is no active administrator");
         db.execute(
             &format!("UPDATE users SET role='admin', disabled_at=NULL WHERE id='{OWNER_B}'"),
             [],
         )
         .unwrap();
     }
-    refused(OWNER_A, away.path());
-    refused(OWNER_A, &away.path().join("no/such"));
-    refused(OWNER_A, Path::new("relative"));
-    refused(OWNER_A, &d.path().join("in-the-data"));
+    refused(OWNER_A, away.path(), "has to be new");
+    refused(OWNER_A, &away.path().join("no/such"), "want an absolute path of a new folder");
+    refused(OWNER_A, Path::new("relative"), "want an absolute path of a new folder");
+    refused(OWNER_A, &d.path().join("in-the-data"), "want an absolute path of a new folder");
     let link = away.path().join("link");
     std::os::unix::fs::symlink(d.path(), &link).unwrap();
-    refused(OWNER_A, &link.join("in-the-data"));
+    refused(OWNER_A, &link.join("in-the-data"), "want an absolute path of a new folder");
     assert_eq!(
         door.get("/projects").await.status,
         200,
@@ -1345,7 +1351,10 @@ async fn off_ends_a_connection_held_open_and_the_next_request() {
     half.flush().await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
+    let since = std::time::Instant::now();
     let off = door.set(false).await;
+    // They end because they are told to, not by force after two seconds.
+    assert!(since.elapsed() < Duration::from_millis(1500));
     assert_eq!(off.json()["on"], false);
     assert_eq!(off.json()["connections"], "closed", "{}", off.body);
     for (what, line) in [
