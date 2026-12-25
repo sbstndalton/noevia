@@ -148,6 +148,103 @@ pub enum Ending {
     Failed,
 }
 
+/// Why an answer of hers failed. The page has the words; what it may offer depends on it.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// She has the message and answers it later. It must not be sent again.
+    Kept,
+    /// The line to her broke. She may have it and may still answer.
+    Away,
+    Model,
+    /// She stopped at her step limit, and `text` is her own summary: an answer, not a fault.
+    Limit,
+    TooLong,
+    Door,
+    /// Also every reason this version does not know, and a door that gives none.
+    #[serde(other)]
+    Failed,
+}
+
+/// What kind of thing she is doing.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Planning,
+    Diary,
+    Memory,
+    Reading,
+    Looking,
+    Listening,
+    Searching,
+    Browsing,
+    Writing,
+    Drawing,
+    Terminal,
+    Screen,
+    Helping,
+    Asking,
+    Thinking,
+    Shortening,
+    /// Also every kind this version does not know: its title says what it is.
+    #[serde(other)]
+    Tool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    Started,
+    Update,
+    Done,
+    Failed,
+}
+
+/// Foreign words for a passing line: one line of at most `MOST` characters, none of them invisible.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub struct Words<const MOST: usize>(String);
+
+impl<const MOST: usize> From<Words<MOST>> for String {
+    fn from(v: Words<MOST>) -> String {
+        v.0
+    }
+}
+
+impl<const MOST: usize> From<String> for Words<MOST> {
+    fn from(v: String) -> Self {
+        let mut seen = v.chars().filter(|c| !is_invisible(*c)).map(|c| {
+            let breaks = c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+            if breaks {
+                ' '
+            } else {
+                c
+            }
+        });
+        let mut line: String = seen.by_ref().take(MOST).collect();
+        if seen.next().is_some() {
+            line.pop();
+            line.push('…');
+        }
+        Words(line)
+    }
+}
+
+/// Signs that show nothing and can turn or hide what stands beside them.
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// A field that is only an extra: when it isn't what it should be, it is left out and her answer isn't lost for it.
+fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
@@ -162,6 +259,49 @@ pub enum Mood {
     Answering,
     Asleep,
     Away,
+}
+
+/// Why she hasn't read a message yet.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotYet {
+    Asleep,
+    /// Over a restart of hers. Its run is over, so it can't be taken back.
+    Kept,
+    /// Another one is before it. Also every reason this version does not know.
+    #[serde(other)]
+    Behind,
+}
+
+/// A message of his that she has and hasn't read, with his own words.
+#[derive(Serialize, Deserialize)]
+pub struct Waits {
+    run: Id,
+    message_id: Id,
+    since: u64,
+    why: NotYet,
+    text: String,
+    cut: bool,
+}
+
+/// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reads {
+    Step,
+    #[serde(other)]
+    Thought,
+}
+
+/// A hint of his that she has and hasn't read. It belongs to the answer she is giving, so it can't be taken back alone.
+#[derive(Serialize, Deserialize)]
+pub struct Hint {
+    run: Id,
+    message_id: Id,
+    since: u64,
+    at: Reads,
+    text: String,
+    cut: bool,
 }
 
 /// What the door wants signed. Not `Serialize` on purpose: a browser only ever gets [`Options::for_browser`].
@@ -237,6 +377,8 @@ pub enum Code {
     AlreadySent,
     TooMany,
     Away,
+    /// She was stopped before she read a hint: it went nowhere.
+    NotRead,
     /// Also every code this version does not know.
     #[serde(other)]
     DoorFailed,
@@ -255,6 +397,7 @@ impl Code {
             Code::AlreadySent => "already_sent",
             Code::TooMany => "too_many",
             Code::Away => "away",
+            Code::NotRead => "not_read",
             Code::DoorFailed => "door_failed",
         }
     }
@@ -278,6 +421,17 @@ pub enum Event {
     Accepted {
         run: Id,
     },
+    /// A hint: she has it and hasn't read it.
+    Added {
+        run: Id,
+        at: Reads,
+    },
+    /// A hint: she has read it.
+    Read,
+    /// A hint that came too late for its answer: it is her next message now, under this run.
+    Queued {
+        run: Id,
+    },
     Asleep {
         until: Time,
     },
@@ -291,6 +445,17 @@ pub enum Event {
         name: String,
         state: ToolState,
     },
+    /// What she is doing right now. The same `step` again replaces the one before.
+    Step {
+        step: Id,
+        kind: Kind,
+        title: Words<40>,
+        #[serde(default)]
+        detail: Option<Words<60>>,
+        /// When it began, in milliseconds.
+        since: u64,
+        state: Progress,
+    },
     Approval(Card),
     ApprovalOver {
         request: Id,
@@ -302,6 +467,12 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        #[serde(default, deserialize_with = "if_good")]
+        code: Option<Why>,
+        #[serde(default, deserialize_with = "if_good")]
+        steps: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        seconds: Option<u32>,
     },
     Alive,
     Stopping {
@@ -329,6 +500,14 @@ pub enum Event {
         wakes: Option<Time>,
         #[serde(default)]
         runs: Vec<Id>,
+        /// Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        waiting: Option<Vec<Waits>>,
+        /// Whether she can be told something in the middle of an answer. Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        steer: Option<bool>,
+        #[serde(default, deserialize_with = "if_good")]
+        added: Option<Vec<Hint>>,
         approval: Option<Card>,
     },
     Error {
@@ -349,10 +528,23 @@ impl Event {
     pub fn for_page(&self) -> Option<Value> {
         Some(match self {
             Event::Accepted { run } => json!({"event": "accepted", "run": run}),
+            Event::Added { run, at } => json!({"event": "added", "run": run, "at": at}),
+            Event::Read => json!({"event": "read"}),
+            Event::Queued { run } => json!({"event": "queued", "run": run}),
             Event::Asleep { until } => json!({"event": "asleep", "until": until}),
             Event::Text { add } => json!({"event": "text", "add": add}),
             Event::Aside { text } => json!({"event": "aside", "text": text}),
             Event::Tool { name, state } => json!({"event": "tool", "name": name, "state": state}),
+            Event::Step {
+                step,
+                kind,
+                title,
+                detail,
+                since,
+                state,
+            } => {
+                json!({"event": "step", "step": step, "kind": kind, "title": title, "detail": detail, "since": since, "state": state})
+            }
             Event::Approval(card) => {
                 let mut v = json!(card);
                 v.as_object_mut()?.insert("event".into(), "approval".into());
@@ -367,8 +559,14 @@ impl Event {
                 text,
                 cut,
                 pictures,
+                code,
+                steps,
+                seconds,
             } => {
-                json!({"event": "reply", "run": run, "result": result, "text": text, "cut": cut, "pictures": pictures})
+                let failed = matches!(result, Ending::Failed);
+                let code = failed.then(|| code.unwrap_or(Why::Failed));
+                json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
+                    "steps": steps, "seconds": seconds})
             }
             Event::Alive => json!({"event": "alive"}),
             Event::End => json!({"event": "end"}),
@@ -614,6 +812,7 @@ struct Head {
     v: u64,
     id: Option<String>,
     n: u64,
+    event: Option<String>,
 }
 
 /// Reads the answer to one request: whole lines, for this request, in order, each an [`Event`].
@@ -651,7 +850,12 @@ impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
             if head.v != 1 {
                 return Err(Refusal::Update);
             }
-            let event: Event = serde_json::from_slice(&self.line).map_err(|_| Refusal::Odd)?;
+            let event = match serde_json::from_slice(&self.line) {
+                Ok(event) => event,
+                // Only a passing line beside her answer. One that can't be read is left out, and the answer goes on.
+                Err(_) if head.event.as_deref() == Some("step") => Event::Unknown,
+                Err(_) => return Err(Refusal::Odd),
+            };
             // The door leaves the id out only when it could not read ours.
             let ours = head.id.as_deref() == Some(self.id.as_str())
                 || (head.id.is_none() && matches!(event, Event::Error { .. }));

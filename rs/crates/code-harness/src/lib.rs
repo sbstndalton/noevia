@@ -47,6 +47,8 @@
 //! or sort.
 #![forbid(unsafe_code)]
 
+pub mod changes;
+pub mod diff_size;
 pub mod executor;
 pub mod files;
 mod js;
