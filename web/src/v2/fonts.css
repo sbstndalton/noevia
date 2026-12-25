@@ -85,7 +85,3 @@
   descent-override: 28.5%;
   line-gap-override: 0%;
 }
-
-/* Code as it was written. Code fonts draw "!=", "==" or "=>" as one sign (and Inter turns "->" into an arrow), so the signs on screen were not the signs in
-   the file. Off wherever code is shown, and in every card that asks for a yes: what is approved there is read sign by sign. */
-:is(code, pre, kbd, samp, .font-mono, .md-code-bar, .code-lines, .code-parts, .code-files, .code-full, .code-words, .approval-args, .nt-command, .xterm, [data-approval], [data-question]) { font-variant-ligatures: none }
