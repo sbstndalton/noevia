@@ -871,6 +871,8 @@ pub struct App {
     pub code_changes_reads: Arc<tokio::sync::Semaphore>,
     /// The places for looking at and bringing in a Code folder (code_folder_routes.rs), this App's own.
     pub code_folder_places: Arc<tokio::sync::Semaphore>,
+    /// The imports that run (code_folder_routes.rs).
+    pub code_folder_jobs: code_folder_routes::Jobs,
     /// Browser tasks, when the front runs them (browser_routes.rs, NOEVIA_RUST_BROWSER=1).
     pub browser_service: std::sync::OnceLock<Arc<browser_task::service::Service>>,
     /// Shared local search sidecar provider (local_search.rs, NOEVIA_FEATURE_LOCAL_SEARCH, default off).
@@ -1153,6 +1155,7 @@ impl App {
             code_egress: code_egress::Issuer::new(&config),
             code_service: std::sync::OnceLock::new(),
             code_changes_reads: Arc::new(tokio::sync::Semaphore::new(task_routes::CHANGES_READS)),
+            code_folder_jobs: code_folder_routes::Jobs::default(),
             code_folder_places: Arc::new(tokio::sync::Semaphore::new(code_folder_routes::AT_ONCE)),
             browser_service: std::sync::OnceLock::new(),
             local_search: std::sync::OnceLock::new(),

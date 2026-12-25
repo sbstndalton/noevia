@@ -603,7 +603,9 @@ fn goes_to(place: &Place) -> JValue {
 
 async fn preview(me: &Mine, body: &JValue) -> Done {
     let project = body.get("projectId").as_str().ok_or(BAD)?.to_owned();
-    let permit = Arc::clone(&me.app.code_folder_places).try_acquire_owned().map_err(|_| BUSY)?;
+    let permit = Arc::clone(&me.app.code_folder_places)
+        .try_acquire_owned()
+        .map_err(|_| BUSY)?;
     let place = crate::code_facts::place(&me.app, &me.user)
         .await
         .ok_or(UNAVAILABLE)?;
@@ -702,11 +704,14 @@ struct Kept {
     job: Job,
 }
 
-fn jobs() -> std::sync::MutexGuard<'static, HashMap<String, Kept>> {
-    static ALL: OnceLock<Mutex<HashMap<String, Kept>>> = OnceLock::new();
-    ALL.get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+/// The imports that run, and those that ended a while ago, by job.
+#[derive(Default)]
+pub struct Jobs(Mutex<HashMap<String, Kept>>);
+
+impl Jobs {
+    fn all(&self) -> std::sync::MutexGuard<'_, HashMap<String, Kept>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn made(folder: JValue) -> Response<Body> {
@@ -738,10 +743,12 @@ async fn make(me: &Mine, body: &JValue) -> Done {
         _ => return Err(BAD),
     };
     // One at a time an account, and few on the server.
-    let permit = Arc::clone(&me.app.code_folder_places).try_acquire_owned().map_err(|_| BUSY)?;
+    let permit = Arc::clone(&me.app.code_folder_places)
+        .try_acquire_owned()
+        .map_err(|_| BUSY)?;
     let job = new_id();
     {
-        let mut all = jobs();
+        let mut all = me.app.code_folder_jobs.all();
         all.retain(|_, k| matches!(k.job, Job::Running) || k.at.elapsed() < JOB_KEPT);
         if all
             .values()
@@ -756,14 +763,14 @@ async fn make(me: &Mine, body: &JValue) -> Done {
         };
         all.insert(job.clone(), kept);
     }
-    let (id, mine) = (job.clone(), me.clone());
+    let (id, mine, app) = (job.clone(), me.clone(), Arc::clone(&me.app));
     let mut work = tokio::spawn(async move {
         let done = off_thread(move || {
             let _held = permit;
             build(&mine, &name, from.as_ref())
         })
         .await;
-        if let Some(kept) = jobs().get_mut(&id) {
+        if let Some(kept) = app.code_folder_jobs.all().get_mut(&id) {
             kept.at = Instant::now();
             kept.job = Job::Done(done.clone());
         }
@@ -771,7 +778,7 @@ async fn make(me: &Mine, body: &JValue) -> Done {
     });
     match tokio::time::timeout(WAIT, &mut work).await {
         Ok(done) => {
-            jobs().remove(&job);
+            me.app.code_folder_jobs.all().remove(&job);
             done.unwrap_or(Err(FAILED)).map(made)
         }
         Err(_) => Ok(answer(
@@ -782,7 +789,7 @@ async fn make(me: &Mine, body: &JValue) -> Done {
 }
 
 fn job_of(me: &Mine, job: &str) -> Done {
-    let all = jobs();
+    let all = me.app.code_folder_jobs.all();
     let kept = all.get(job).filter(|k| k.user == me.user).ok_or(GONE)?;
     let (state, folder, code) = match &kept.job {
         Job::Running => ("running", JValue::Null, JValue::Null),
