@@ -48,7 +48,7 @@ function configure(opts) {
 }
 
 function errorResponse(status, message) {
-  return new Response(JSON.stringify({ error: { message } }), { status, headers: { 'content-type': 'application/json' } });
+  return new Response(JSON.stringify({ error: { message } }), { status, headers: { 'content-type': 'application/json', 'x-noevia-provider-message': '1' } });
 }
 
 const refusals = ({ name, app }) => ({
@@ -64,6 +64,8 @@ const refusals = ({ name, app }) => ({
 const STOPPED = {
   usage_limit: ({ name }) => `${name} has reached your plan's usage limit. Try again later.`,
   not_signed_in: ({ name }) => `${name} is signed out. Sign in again in Settings → Providers.`,
+  // The program gives no reason that may be shown: only what is certain.
+  failed: ({ name }) => `${name} could not answer. Try again in a moment, or pick another model.`,
 };
 
 /** The data payloads of an SSE byte stream, one JSON value each (comments and blank lines skipped). */
@@ -186,7 +188,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, pro
           try {
             const { value, done } = await parts.next();
             if (done) { controller.enqueue(enc.encode('data: [DONE]\n\n')); controller.close(); return; }
-            if (value.error) controller.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: value.error } })}\n\n`));
+            if (value.error) controller.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: value.error, source: 'account' } })}\n\n`));
             else if (value.finish) controller.enqueue(enc.encode(chunk(id, model, {}, value.finish, value.usage)));
             else controller.enqueue(enc.encode(chunk(id, model, { role: 'assistant', content: value.content })));
           } catch (e) { controller.error(e); }

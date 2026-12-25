@@ -23,15 +23,16 @@ const cliTurn = require('./cli-turn-client.cjs');
 
 const TOKEN = 'synthetic-store-token-0123456789abcdef';
 
-async function fakeStore(t) {
+async function fakeStore(t, frames = null, refusal = null) {
   const seen = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       seen.push({ url: req.url, body });
+      if (refusal) { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify(refusal)); return; }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(['{"t":"turn","ev":{"type":"init","model":"claude-opus-5-5"}}', '{"t":"turn","ev":{"type":"text","text":"from claude"}}', '{"t":"turn","ev":{"type":"result","usage":{}}}', '{"t":"end"}'].map((d) => `data: ${d}\n\n`).join(''));
+      res.end((frames ?? ['{"t":"turn","ev":{"type":"init","model":"claude-opus-5-5"}}', '{"t":"turn","ev":{"type":"text","text":"from claude"}}', '{"t":"turn","ev":{"type":"result","usage":{}}}', '{"t":"end"}']).map((d) => `data: ${d}\n\n`).join(''));
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -176,4 +177,15 @@ test('the page hears which account and model answers, and gets no memory figures
   assert.deepEqual(r.events[named]?.answeredBy, { kind: 'account', label: 'Claude', provider: 'claude-cli', model: 'claude-opus-5-5' });
   assert.ok(named < r.events.findIndex((e) => e.type === 'delta'), 'the name comes before the text');
   assert.deepEqual(r.events.filter((e) => e.type === 'context'), []);
+});
+
+test('a turn that failed is said in the account\'s own words, without "model stream" or "backend"', async (t) => {
+  for (const [kind, words] of [['failed', 'Claude could not answer. Try again in a moment, or pick another model.'], ['usage_limit', "Claude has reached your plan's usage limit. Try again later."]]) {
+    await fakeStore(t, [JSON.stringify({ t: 'turn', ev: { type: 'error', kind } }), '{"t":"end"}']);
+    const r = await run(t, {});
+    assert.deepEqual(r.events.filter((e) => e.type === 'error').map((e) => e.text), [words]);
+  }
+  await fakeStore(t, null, { code: 'not_signed_in' });
+  const r = await run(t, {});
+  assert.deepEqual(r.events.filter((e) => e.type === 'error').map((e) => e.text), ['Claude is signed out. Sign in again in Settings → Providers.']);
 });

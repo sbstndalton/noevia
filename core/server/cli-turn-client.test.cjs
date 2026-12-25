@@ -207,7 +207,7 @@ test('the ChatGPT row names its program to the front and speaks of ChatGPT; the 
     assert.equal(r.status, 200);
     assert.equal((await r.json()).choices[0].message.content, 'Hello there');
     assert.deepEqual(JSON.parse(store.seen[0].body), { userId: 'user-a', prompt: TYPED, cli: 'codex' });
-    for (const [kind, words] of [['usage_limit', /ChatGPT has reached your plan's usage limit/], ['not_signed_in', /ChatGPT is signed out/], ['failed', /ChatGPT stopped: failed/]]) {
+    for (const [kind, words] of [['usage_limit', /ChatGPT has reached your plan's usage limit/], ['not_signed_in', /ChatGPT is signed out/], ['failed', /^ChatGPT could not answer\. Try again/]]) {
       frames = [{ t: 'turn', ev: { type: 'error', kind } }, { t: 'end' }];
       const e = await ask();
       assert.equal(e.status, 502);
