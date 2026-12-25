@@ -1201,6 +1201,64 @@ fn fail(status: u16, message: &str) -> Fail {
     }
 }
 
+/// Why a start may not go on.
+pub(crate) enum Gate {
+    /// The Diary lock.
+    Locked,
+    Refused(Fail),
+}
+
+/// What every start passes at the moment it starts, one pressed on the page and one whose turn has come
+/// in a queue alike: Code is on, the account is an administrator's, no Diary lock holds the caller in the
+/// present egress context, and the project is the account's. Its record is read here and nowhere earlier.
+pub(crate) async fn gate(
+    app: &Arc<App>,
+    data_dir: &std::path::Path,
+    user: &str,
+    admin: bool,
+    project_id: &str,
+) -> Result<JValue, Gate> {
+    let no = |status, message| Err(Gate::Refused(fail(status, message)));
+    if !admin {
+        return no(403, "Administrator required");
+    }
+    match task_routes::code_flag(app, user, true).await {
+        Some(Facts::Front) => {}
+        Some(Facts::Off) => return no(404, "Code mode is not enabled on this server."),
+        _ => return no(503, UNAVAILABLE),
+    }
+    // As `refuse_if_tenant_tainted` asks it, without its audit line: a queue asks at every look.
+    let context = crate::egress::current_context();
+    let (scope, lineage) = context.map_or(
+        (
+            crate::egress::CredentialScope::Unbound,
+            crate::hermes_diary_bridge::LineageHeader::Absent,
+        ),
+        |c| (c.credential_scope(), c.lineage()),
+    );
+    let data = app.config.data_dir.clone();
+    let bridge = &app.hermes_diary_bridge;
+    if bridge
+        .is_request_tainted_async(data, user.to_owned(), scope, lineage)
+        .await
+    {
+        return Err(Gate::Locked);
+    }
+    if task_routes::no_code_for(project_id) {
+        return no(404, "project not found");
+    }
+    let (data_dir, user, id) = (data_dir.to_owned(), user.to_owned(), project_id.to_owned());
+    let switch = app.config.rust_projects;
+    let record = tokio::task::spawn_blocking(move || {
+        task_routes::project_record(&data_dir, &user, switch, &id)
+    });
+    match record.await {
+        Ok(Ok(Some(record))) => Ok(record),
+        Ok(Ok(None)) => no(404, "project not found"),
+        Ok(Err(())) | Err(_) => no(503, UNAVAILABLE),
+    }
+}
+
 /// A start's body with what the server's switch allows: off, a message that goes on from a task is
 /// refused, never taken for a new one, and its number is not read.
 fn only_offered(continues: bool, mut body: JValue) -> Result<JValue, Fail> {
@@ -1397,6 +1455,15 @@ pub async fn serve(
             if !body.get("queue").is_nullish() {
                 return queue(app, service, dir, project_id, body, person).await;
             }
+            // The same gate a message of the queue passes when its turn comes, now: reading the body took
+            // its time.
+            let record = match gate(app, &data_dir, &user, admin, &project_id).await {
+                Ok(record) => record,
+                Err(Gate::Locked) => {
+                    return crate::hermes_diary_bridge::diary_tainted_refused_response()
+                }
+                Err(Gate::Refused(e)) => return refused(&e),
+            };
             match start(app, service, dir, user, project_id, record, body, person).await {
                 Some((Ok(v), native)) => {
                     crate::code_facts::mark(answer(StatusCode::ACCEPTED, &v), native)

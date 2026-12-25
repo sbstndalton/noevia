@@ -326,6 +326,8 @@ enum Agent {
     /// Uses the relay engine (verifying the live `ncr_` token returns 200), then drops the ACP socket
     /// abruptly without answering `session/prompt` (simulates a mid-turn agent crash).
     RelayCrash,
+    /// Waits until [`Sandbox::go`], then does as [`Agent::Commit`].
+    Slow,
     /// Asks to change two files in one call (noevia#4607), then ends its turn once answered.
     Edit,
 }
@@ -341,6 +343,8 @@ struct Sandbox {
     managed: Vec<u16>,
     /// The answer to its question, [`Agent::Edit`] only.
     answered: Option<Value>,
+    /// Lets [`Agent::Slow`] go on.
+    go: bool,
     /// Connections accepted and not yet closed.
     open: usize,
 }
@@ -419,7 +423,10 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                                     use_the_engine(&tree, &state).await;
                                     break;
                                 }
-                                Agent::Commit | Agent::Relay => {
+                                Agent::Commit | Agent::Relay | Agent::Slow => {
+                                    while mode == Agent::Slow && !state.lock().unwrap().go {
+                                        tokio::time::sleep(Duration::from_millis(10)).await;
+                                    }
                                     if mode == Agent::Relay {
                                         use_the_engine(&tree, &state).await;
                                     }
@@ -1965,6 +1972,171 @@ async fn a_message_waits_over_a_lock_and_a_restart_and_runs_by_itself() {
         r.restart().await;
         let four = r.until(&three, "the next one", |v| v["queue"]["messages"] == json!([])).await;
         assert_eq!(four["queue"]["held"], Value::Null);
+    })
+    .await;
+}
+
+impl Rig {
+    fn lock_file(&self) -> PathBuf {
+        let home = self.data.join("users").join(OWNER);
+        home.join("hermes-diary-tainted.json")
+    }
+
+    /// The Diary lock: on the whole account, or on one key of it alone.
+    fn lock(&self, whole: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let now = noevia_server::identity::now_ms();
+        let doc = if whole {
+            json!({"version": 3, "taint": {"tainted": true, "firstTaintedAtMs": now - 60_000,
+                "lastReadAtMs": now - 60_000, "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null}})
+        } else {
+            let key = "a".repeat(32);
+            json!({"version": 4, "sessionLineages": {},
+                "accountTaint": {"tainted": false, "firstTaintedAtMs": 0, "lastReadAtMs": 0, "minClearAtMs": 0, "lastGrantId": null, "clearedAtMs": null, "lastTokenId": null, "migratedFromV3": false},
+                "tokens": {key.clone(): {"tainted": true, "firstTaintedAtMs": now - 60_000, "lastReadAtMs": now - 60_000, "minClearAtMs": now - 60_000, "lastGrantId": null, "clearedAtMs": null, "tokenId": key, "labelSnapshot": "novie", "readCount": 1}}})
+        };
+        std::fs::write(self.lock_file(), doc.to_string()).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(self.lock_file(), mode).unwrap();
+    }
+
+    fn queue_file(&self, chain: &str) -> String {
+        let home = self.data.join("users").join(OWNER).join("code-queue");
+        std::fs::read_to_string(home.join(format!("{chain}.json"))).unwrap_or_default()
+    }
+
+    /// A server with the queue on, a task that is at work until `go`, and one message behind it.
+    async fn queued(env: &'static [(&'static str, &'static str)]) -> (Rig, String) {
+        use std::os::unix::fs::MetadataExt;
+        let mut r = rig(Opts {
+            env,
+            ..Opts::default()
+        })
+        .await;
+        let me = std::fs::metadata(&r.data).unwrap();
+        r.env
+            .insert("CODE_HARNESS_USER", format!("{}:{}", me.uid(), me.gid()));
+        r.restart().await;
+        *r.agent.lock().unwrap() = Agent::Slow;
+        let (_, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET}))
+            .await;
+        let one = started["taskId"].as_str().unwrap().to_string();
+        let (status, added) = r.start(json!({"queue": "add", "repository": "qa-repo", "prompt": "QA: next.", "continues": one, "messageId": "qa-number-1"})).await;
+        assert_eq!(status, 202, "{added}");
+        (r, one)
+    }
+
+    /// Waits on the disk alone: nobody asks the server anything.
+    async fn queue_says(&self, chain: &str, what: &str) {
+        let deadline = Instant::now() + DEADLINE;
+        while !self.queue_file(chain).contains(what) {
+            assert!(Instant::now() < deadline, "never {what}: {}", self.queue_file(chain));
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    async fn queue_runs_dry(&self, chain: &str) {
+        let deadline = Instant::now() + DEADLINE;
+        while !self.queue_file(chain).is_empty() {
+            assert!(Instant::now() < deadline, "{}", self.queue_file(chain));
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+}
+
+const QUEUE_ON: &[(&str, &str)] = &[
+    ("NOEVIA_CODE_CONTINUES", "1"),
+    ("NOEVIA_CODE_QUEUE", "1"),
+    ("NOEVIA_DIARY_TAINT_SCOPE", "token"),
+];
+
+/// Security, Dec 25: a queued message passes the gate of a pressed Send when it starts. What was true
+/// when it was written does not count: here the account is an administrator's then, and no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_message_passes_the_gate_when_it_starts_not_when_it_was_written() {
+    within(async {
+        for restart in [false, true] {
+            let (mut r, one) = Rig::queued(QUEUE_ON).await;
+            let db = Connection::open(server_store::db_path(&r.data)).unwrap();
+            db.busy_timeout(Duration::from_secs(5)).unwrap();
+            let demoted = || {
+                db.execute("UPDATE users SET role='member' WHERE id=?1", [OWNER])
+                    .unwrap();
+            };
+            if restart {
+                // Its turn has come, only the lock holds it: then the server ends.
+                r.lock(true);
+                r.sandbox.lock().unwrap().go = true;
+                r.queue_says(&one, "\"locked\":true").await;
+                demoted();
+                std::fs::remove_file(r.lock_file()).unwrap();
+                r.restart().await;
+            } else {
+                demoted();
+                r.sandbox.lock().unwrap().go = true;
+            }
+            r.queue_says(&one, "Administrator required").await;
+            assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "it did not run ({restart})");
+        }
+    })
+    .await;
+}
+
+/// The lock on the whole account comes on while the queue runs: the task at work ends, the next message
+/// does not start, not after a restart either. Off again, it runs by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_diary_lock_set_while_the_queue_runs_holds_the_next_message() {
+    within(async {
+        let (mut r, one) = Rig::queued(QUEUE_ON).await;
+        r.lock(true);
+        r.sandbox.lock().unwrap().go = true;
+        r.queue_says(&one, "\"locked\":true").await;
+        r.restart().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 1);
+        std::fs::remove_file(r.lock_file()).unwrap();
+        r.queue_runs_dry(&one).await;
+    })
+    .await;
+}
+
+/// One key's lock holds what uses that key. A message of the page uses none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_key_s_lock_does_not_hold_the_queue() {
+    within(async {
+        let (r, one) = Rig::queued(QUEUE_ON).await;
+        r.lock(false);
+        r.sandbox.lock().unwrap().go = true;
+        r.queue_runs_dry(&one).await;
+        let (_, view) = r.view(OWNER, &one).await;
+        assert_eq!(view["queue"]["held"], Value::Null, "{view}");
+    })
+    .await;
+}
+
+/// Stopped with a message waiting: neither time nor a restart starts it, only his word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_queue_stays_stopped_over_a_restart() {
+    within(async {
+        let (mut r, one) = Rig::queued(QUEUE_ON).await;
+        let (status, _) = r
+            .call(OWNER, "POST", &r.code(&format!("/{one}/cancel")), None)
+            .await;
+        assert_eq!(status, 200);
+        r.ended(&one).await;
+        // The next one would run through at once.
+        *r.agent.lock().unwrap() = Agent::Commit;
+        for _ in 0..2 {
+            r.restart().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(r.sandbox.lock().unwrap().prompts, 1);
+            let (_, view) = r.view(OWNER, &one).await;
+            assert_eq!(view["queue"]["held"], "stopped", "{view}");
+        }
+        let (status, _) = r.start(json!({"queue": "go_on", "continues": one})).await;
+        assert_eq!(status, 200);
+        r.queue_runs_dry(&one).await;
     })
     .await;
 }
