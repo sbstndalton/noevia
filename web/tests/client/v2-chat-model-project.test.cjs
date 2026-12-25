@@ -109,7 +109,7 @@ for (const flag of [false, 'absent']) {
   });
 }
 
-test('feature on, a project chat with no choice: "This chat" on top (nothing ticked), "Project default" below; the chip is the project\'s as today', async () => {
+test('feature on, a project chat with no choice: "This chat" on top (the row the project answers with is ticked), "Project default" below; the chip is the project\'s as today', async () => {
   const w = world();
   await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
     await screen(d);
@@ -121,7 +121,7 @@ test('feature on, a project chat with no choice: "This chat" on top (nothing tic
     assert.equal(scopeBtn(d, 'chat').getAttribute('aria-checked'), 'true', 'This chat scope active by default');
     assert.equal(scopeBtn(d, 'project').textContent.trim(), 'Set as project default');
     assert.deepEqual(chatRows(d).map(rowText), ['Auto', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
-    assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false'], 'the chat holds no choice: nothing is ticked');
+    assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'true', 'false'], 'the chat holds no choice: the project answers, and its row is ticked');
     assert.equal(pop(d).querySelector('[role="menuitem"]'), null, 'nothing to give back yet');
     // Switching scope to "Set as project default" shows the project's own model ticked in the same flat list.
     await d.click(scopeBtn(d, 'project'));
@@ -321,7 +321,7 @@ test('a free chat still works as in PR A: no project section, Auto ticked, a pic
   });
 });
 
-test('keyboard: arrows, Home and End move through the "This chat" rows and the way back; the first row is the Tab stop when nothing is ticked; Escape returns focus to the chip', async () => {
+test('keyboard: arrows, Home and End move through the "This chat" rows and the way back; without a choice the project\'s row is the Tab stop; Escape returns focus to the chip', async () => {
   const w = world({ chat: { routing: 'manual', model: 'Synthetic-Chat-B' } });
   await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
     await screen(d);
@@ -353,7 +353,7 @@ test('keyboard: arrows, Home and End move through the "This chat" rows and the w
   await withDom(server, { hash: '#/chat/pc1', handler: w2.handler }, async (d) => {
     await screen(d);
     await openList(d);
-    assert.deepEqual(chatRows(d).map((r) => r.tabIndex), [0, -1, -1], 'nothing ticked: Tab stops on Auto');
+    assert.deepEqual(chatRows(d).map((r) => r.tabIndex), [-1, 0, -1], 'no choice of its own: Tab stops on the row the project answers with');
   });
 });
 

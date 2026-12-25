@@ -558,7 +558,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     models,
     providers,
     activeProviderId: providerId,
-    reasoningMode: effort?.mode ?? null,
   }), [activeModelSource, activeSelectedId, activeChatSource, models, providers, providerId, effort]);
 
   const validEffort = (raw: unknown): Effort => (EFFORTS.some((e) => e.id === raw) ? (raw as Effort) : 'default');
