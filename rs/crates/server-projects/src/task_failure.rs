@@ -112,10 +112,10 @@ fn explain(error: &str, cause: Option<&str>) -> (&'static str, String, Option<St
         .find(|(_, id, _)| cause == Some(*id))
         .or_else(|| KNOWN.iter().find(|(start, _, _)| error.starts_with(start)));
     match known {
-        Some((_, id, Some(sentence))) => (id, (*sentence).into(), None),
-        Some((_, id, None)) if plain(error) => (id, error.into(), Some(error.into())),
+        Some((_, id, Some(sentence))) => (*id, (*sentence).into(), None),
+        Some((_, id, None)) if plain(error) => (*id, error.into(), Some(error.into())),
         _ if plain(error) => ("other", error.into(), Some(error.into())),
-        Some((_, id, None)) => (id, UNKNOWN.into(), None),
+        Some((_, id, None)) => (*id, UNKNOWN.into(), None),
         None => ("unknown", UNKNOWN.into(), None),
     }
 }
