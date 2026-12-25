@@ -121,6 +121,8 @@ export const EN_GB_NOVIE = {
   "novie.waits.long": "This long message still waits. Novie reads it next.",
   "novie.waits.stopAnyway": "Stop it anyway, the rest of the text is gone",
   "novie.send.now": "Tell Novie now",
+  "novie.send.nowShort": "Tell now",
+  "novie.send.laterShort": "Send after",
   "novie.send.long": "This is too long to tell Novie now. She can read it when she is done.",
   "novie.told.step": "Novie reads this at the next step.",
   "novie.told.thought": "Novie is in the middle of one long thought. This waits until the next step or the end.",
