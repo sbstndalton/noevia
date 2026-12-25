@@ -159,7 +159,7 @@ test('Projects hidden in Settings > Layout still has its page in the menu', asyn
 });
 
 test('the light of the engine says on the tab, and in Settings, whether it is up', async () => {
-  for (const [up, state, words] of [[true, 'up', /Engine idle/], [false, 'down', /Engine down/]]) {
+  for (const [up, state, words] of [[true, 'up', /Engine ready/], [false, 'down', /Engine down/]]) {
     await withDom(server, { role: 'admin', hash: '#/settings', handler: (rel) => (rel === '/api/stats' ? { up } : handler(rel)) }, async (d) => {
       await phone(d);
       await d.waitFor(() => d.q(`[data-phone-tab="settings"] [data-engine-light][data-state="${state}"]`), { what: `the light: ${state}` });
