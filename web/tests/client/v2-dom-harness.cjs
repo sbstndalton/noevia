@@ -69,7 +69,7 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   for (const k of names) saved[k] = Object.getOwnPropertyDescriptor(global, k);
   Object.assign(global, { CSS: w.CSS || { escape: (v) => String(v).replace(/["\\]/g, '\\$&'), supports: () => true }, window: w, document: w.document, localStorage: w.localStorage, sessionStorage: w.sessionStorage, Headers: w.Headers, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: (f) => { const id = setTimeout(() => { rafIds.delete(id); f(performance.now()); }, 16); rafIds.add(id); return id; }, cancelAnimationFrame: (id) => { rafIds.delete(id); clearTimeout(id); } });
   // jsdom has no layout. The end of a permission card is in view at once here; a test about that holds it back with an observer of its own. Everything else is out of view.
-  global.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.cb([{ target: el, isIntersecting: el.hasAttribute('data-request-end') }]); } unobserve() {} disconnect() {} };
+  global.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.cb([{ target: el, isIntersecting: el.hasAttribute('data-request-end') || el.hasAttribute('data-request-start') }]); } unobserve() {} disconnect() {} };
   Object.defineProperty(global, 'navigator', { value: w.navigator, configurable: true, writable: true });
   for (const k of domNames) Object.defineProperty(global, k, { value: w[k], configurable: true, writable: true });
   const requests = [];
