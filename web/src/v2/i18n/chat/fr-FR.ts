@@ -128,7 +128,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.steps.kind.reading": "Lecture",
   "chat.steps.kind.looking": "Examen d’une image",
   "chat.steps.kind.searching": "Recherche",
-  "chat.steps.kind.browsing": "Navigation",
+  "chat.steps.kind.browsing": "Lecture sur le web",
   "chat.steps.kind.writing": "Écriture",
   "chat.steps.kind.drawing": "Dessin",
   "chat.steps.kind.terminal": "Exécution d’une commande",
