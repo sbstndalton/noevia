@@ -269,6 +269,34 @@ test('an installation with a named site reaches it without asking: the network l
   });
 });
 
+test('a finished change that waits for him holds nothing: the next task starts; a question in the middle, a planned task and one at work hold it, unless the server says otherwise', async () => {
+  const review = { id: 'r1', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null, review: { status: 'failed', reviewer: 'planner', reason: 'No answer.' } };
+  const asks = { id: 'a1', action: 'execute_command', title: 'npm test', kind: 'execute', command: 'npm test', paths: [], reason: '', arguments: null, diff: null };
+  const waits = (approval, over = {}) => task({ id: 'w1', status: 'waiting_approval', approval, ...over });
+  for (const [why, tasks, free] of [
+    ['a finished change', [waits(review)], true],
+    ['two of them', [waits(review), waits(review, { id: 'w2' })], true],
+    ['a question in the middle, no word from the server', [waits(asks)], false],
+    ['the same, its program is stopped', [waits(asks, { holds: false })], true],
+    ['a finished change the server still holds', [waits(review, { holds: true })], false],
+    ['a planned task: its card', [waits({ ...review, audit: { overall: 'complete', checks: [], writeUp: null } })], false],
+    ['one at work', [task({ id: 'x' })], false],
+    ['one at work that is said to hold nothing: only a question can', [task({ id: 'x', holds: false })], false],
+    ['a finished change, and one at work behind it', [waits(review), task({ id: 'x' })], false],
+  ]) {
+    const c = codeServer({ tasks });
+    await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
+      await d.setValue(d.q(WHAT), 'The next one');
+      assert.equal(d.button('Start task').disabled, !free, why);
+      const note = d.q('.code-box-busy').textContent;
+      assert.match(note, tasks.some((x) => x.status === 'running') ? /^A task is working\. Open it/ : /^A task waits for your answer\. Open it/, why);
+      if (!free) return;
+      await d.click(d.button('Start task')); await d.settle(100);
+      assert.deepEqual(c.starts.map((s) => s.prompt), ['The next one'], why);
+    });
+  }
+});
+
 test('while a task is at work the next one can be set up, not started', async () => {
   const c = codeServer({ tasks: [task()] });
   await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {

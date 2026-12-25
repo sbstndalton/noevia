@@ -1,8 +1,8 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { cancelTask, decideTask, fetchCode, startTask, type CodeState, type CodeTask, type StartTask } from '../../shared/code/api';
+import { cancelTask, decideTask, fetchCode, isUnreadableTask, startTask, type CodeState, type CodeTask, type StartTask } from '../../shared/code/api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import { AGAIN, useActivePoll, useVisibleInterval } from '../lib/poll';
-import { cancelFailed, codePaused, decisionFailed, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
+import { cancelFailed, codePaused, decisionFailed, holdsNext, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
 import { plainError } from '../lib/errors';
 import { HeldHash } from '../shell/routes';
 import { refreshCodeTasks } from './code-tasks';
@@ -20,6 +20,8 @@ export interface CodeProject {
    *  tasks run while she may read (rs diary_lock_jobs.rs). */
   paused: boolean;
   running: boolean;
+  /** A task that keeps the next one from starting: not every one that is unfinished does. */
+  held: boolean;
   load: () => Promise<void>;
   start: (body: StartTask) => Promise<string | null>;
   decide: (task: CodeTask, decision: Decision, approvalId: string) => void;
@@ -58,6 +60,7 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
   useEffect(() => { setReadError(''); setActionError(''); setBusy(''); void load(); }, [load]);
   const tasks = mine.state?.tasks ?? [];
   const running = tasks.some(isActiveCode);
+  const held = tasks.some((x) => !isUnreadableTask(x) && holdsNext(x));
   useActivePoll(running, load, tasks.some((x) => x.status === 'waiting_approval'));
   useVisibleInterval(paused && !running, load, AGAIN.ms);
   // Coming back to the page (another tab, or Settings, where an assistant may have been set up meanwhile) reads it once; while something runs the poll does.
@@ -93,7 +96,7 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
     } finally { if (here()) setBusy(''); }
   };
   return {
-    state: mine.state, missing: mine.missing, error: actionError || readError, busy, paused, running, load,
+    state: mine.state, missing: mine.missing, error: actionError || readError, busy, paused, running, held, load,
     start: async (body) => (await act('start', () => startTask(projectId, body), startFailure))?.taskId ?? null,
     decide: (task, decision, approvalId) => {
       // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.

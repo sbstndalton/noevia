@@ -16,7 +16,7 @@ import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
 import { patchRows } from '../lib/code-diff';
-import { isActiveCode, rowEnd, taskTitle, wayOut, whereWorkLies } from '../lib/code-tab-model';
+import { holdsNext, isActiveCode, rowEnd, taskTitle, wayOut, whereWorkLies } from '../lib/code-tab-model';
 import { neverBegan, waitsForEngine } from '../lib/task-model';
 import { rememberStart, startAgain } from '../data/code-again';
 import { CODE_DRAFT } from '../data/code-draft';
@@ -277,7 +277,7 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
     if (held.current && !here.current?.contains(document.activeElement)) scroller.current?.focus({ preventScroll: true });
     held.current = false;
   }, [asked, scroller]);
-  const live = state.tasks.find((x): x is CodeTask => !isUnreadableTask(x) && isActiveCode(x));
+  const live = liveTask(state);
   const elsewhere = live && live.id !== task?.id;
   const answer = (d: 'approve' | 'approve_all' | 'deny') => () => { if (task && approval) { held.current = !!here.current?.contains(document.activeElement); code.decide(task, d, approval.id); onAnswered(); } };
   return (
@@ -314,13 +314,19 @@ function Again({ projectId, task, state, code, onStarted }: { projectId: string;
   const { body } = again;
   const out = body.domains.length > 0 || body.capabilities.includes('network') ? wayOut(body.domains) : '';
   const start = async () => { const id = await code.start(body); if (id) { rememberStart(user, id, body); onStarted(id); } };
-  return <div data-again="start"><Button variant="secondary" className="h-auto max-w-full whitespace-normal py-2 text-start phone:min-h-touch" disabled={code.running || !!code.busy} onClick={() => void start()}>{t('common.tryAgain')}{out && ` · ${out}`}</Button></div>;
+  return <div data-again="start"><Button variant="secondary" className="h-auto max-w-full whitespace-normal py-2 text-start phone:min-h-touch" disabled={code.held || !!code.busy} onClick={() => void start()}>{t('common.tryAgain')}{out && ` · ${out}`}</Button></div>;
 }
+
+/** The unfinished task to speak of over the box: the one that holds the next, else one that only waits for him. */
+const liveTask = (state: CodeState): CodeTask | undefined => {
+  const open = state.tasks.filter((x): x is CodeTask => !isUnreadableTask(x) && isActiveCode(x));
+  return open.find(holdsNext) ?? open[0];
+};
 
 /** A task of this project is at work: which one, and the way to it. */
 function AtWork({ live, projectId, here }: { live: CodeTask; projectId: string; here: boolean }) {
   const t = useT();
-  return <p className="code-box-busy">{t(live.status === 'waiting_approval' ? 'projects.code.boxWaits' : waitsForEngine(live) ? 'projects.code.engine.box' : 'projects.code.boxWorks')} {here ? t('projects.code.onePerProject') : <button type="button" onClick={() => goPath('code', projectId, live.id)}>{t('projects.code.openTask')}</button>}</p>;
+  return <p className="code-box-busy">{t(live.status === 'waiting_approval' ? 'projects.code.boxWaits' : waitsForEngine(live) ? 'projects.code.engine.box' : 'projects.code.boxWorks')} {here ? holdsNext(live) && t('projects.code.onePerProject') : <button type="button" onClick={() => goPath('code', projectId, live.id)}>{t('projects.code.openTask')}</button>}</p>;
 }
 
 /** A new task: one question, under it the folder, the box at the bottom, and nothing else. What the list cannot hold is said over the box: a record nobody can read, and on a
@@ -330,7 +336,7 @@ function StartPage({ project, projects, code, state, wide, onProject, onStarted 
   const form = useCodeForm(project.id, state, code, onStarted);
   const [choosing, setChoosing] = useState(false);
   const { unfinishedOnly } = useCodeTasks();
-  const live = state.tasks.find((x): x is CodeTask => !isUnreadableTask(x) && isActiveCode(x));
+  const live = liveTask(state);
   const rows = unfinishedOnly ? state.tasks.filter((x): x is CodeTask => !isUnreadableTask(x) && !isActiveCode(x)) : [];
   return (
     <div className="code-page" data-code-page="new" data-code-wide={wide ? '' : undefined}>
