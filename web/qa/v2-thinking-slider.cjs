@@ -131,7 +131,7 @@ async function walk(browser, size, scheme) {
     check(Math.abs(await knob() - x(1)) <= 1.5 && high.test(await words.innerText()), `${at}: refused: it says so, and the knob is back at what is set`);
     await p.keyboard.press('Escape'); await p.waitForTimeout(700);
     check(await p.locator(slider).count() === 0, `${at}: Escape closes the menu`);
-  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot(p, `slider-${size.name}-${scheme}-broken`).catch(() => {}); } finally { await ctx.close(); await stopStub(child); }
+  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]} [set: ${puts.join()}; ${await p.evaluate(() => { const s = document.querySelector('[data-step-slider]'); return s ? `${s.getAttribute('aria-valuetext')}, ${s.getAttribute('aria-disabled') ? 'waiting for the server' : 'at rest'}` : 'no slider'; }).catch(() => '')}]`); await shot(p, `slider-${size.name}-${scheme}-broken`).catch(() => {}); } finally { await ctx.close(); await stopStub(child); }
 }
 
 /** Set to Auto and opened again: the level must still be there, or nobody gets away from Auto. In a new chat, a running one and a project's, after a reload each. */
