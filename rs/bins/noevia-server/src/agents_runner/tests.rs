@@ -546,31 +546,24 @@ fn the_run_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
     drop(copy);
 }
 
-/// A lock that another process really holds is respected, and free once that process has ended.
+/// A lock somebody else holds is respected, and free once they let go. The other holder has opened the file itself: such
+/// a lock belongs to the opened file, so this is the same as another process.
 #[test]
-fn a_run_lock_another_process_holds_is_respected() {
-    use std::io::{BufRead, BufReader};
+fn a_run_lock_somebody_else_holds_is_respected() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join(LOCK_FILE);
-    let mut other = std::process::Command::new("flock")
-        .arg("-x")
-        .arg(&path)
-        .args(["sh", "-c", "echo held; read -r _"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
+    let other = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
         .unwrap();
-    let mut said = String::new();
-    BufReader::new(other.stdout.take().unwrap())
-        .read_line(&mut said)
-        .unwrap();
-    assert_eq!(said, "held\n");
+    rustix::fs::flock(&other, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
     assert_eq!(
         open_lock(&path, Duration::from_millis(100)).err(),
         Some(Stop::Failed("other-front"))
     );
-    drop(other.stdin.take());
-    assert!(other.wait().unwrap().code().is_some());
+    drop(other);
     assert!(open_lock(&path, Duration::ZERO).is_ok());
 }
 
