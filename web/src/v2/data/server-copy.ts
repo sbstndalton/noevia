@@ -35,7 +35,7 @@ export function noteServerHad(chatId: string, history: readonly Entry[]): void {
 export function serverHadIn(chatId: string): ((message: Entry) => boolean) | undefined {
   const texts = had.get(chatId);
   if (!texts) return undefined;
-  return (m) => { const times = texts.get(m.content); return !!times && (!m.at || times.has(m.at) || times.has(0)); };
+  return (m) => { const times = texts.get(m.content); return !!times && (!m.at || times.has(m.at)); };
 }
 
 /** Sign-out: nothing of any chat stays. */

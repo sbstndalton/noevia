@@ -153,3 +153,13 @@ test('#4581: in an archived chat, a message whose save failed is never left out,
     });
   }
 });
+
+test('#4581: a stored message without a time does not vouch for a newer one with the same text', async () => {
+  await withDom(server, {}, async (d) => {
+    const { rememberServerCopy, serverHadIn } = await d.ssr('/src/v2/data/server-copy.ts');
+    rememberServerCopy('c2', [user('ok'), user('dated', { at: 5 })]);
+    const had = serverHadIn('c2');
+    assert.deepEqual([user('ok'), user('ok', { at: 7 }), user('dated', { at: 5 }), user('dated', { at: 7 })].map(had), [true, false, true, false]);
+    assert.equal(serverHadIn('unknown chat'), undefined);
+  });
+});
