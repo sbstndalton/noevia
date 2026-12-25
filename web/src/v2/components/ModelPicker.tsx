@@ -1,25 +1,27 @@
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
-import {AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon, Lock } from 'lucide-react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import {AlertCircle, ArrowRight, Bot, Check, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { useIsMobile } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
-import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
-import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from './ui/drawer';
+import { ModelMenu } from './ModelMenu';
+import { StepSlider } from './StepSlider';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
 import { fetchMachines } from '../../shared/machines-api';
-import { fetchProviderStatus, type ProviderStatusEntry } from '../../shared/providers-api';
+import { fetchProviderStatus, isEndpointMissingError, type ProviderStatusEntry } from '../../shared/providers-api';
 import { fetchCliProviders, type CliProvider } from '../../shared/cli-providers-api';
+import { noneWords } from '../lib/sign-in-gives';
+import { withoutOldChatGpt } from '../lib/old-chatgpt';
 import { choiceMatchesCloudEntry, cloudChipName, cloudChoiceFor, cloudGroups, isCloudModel, type CloudGroup, type CloudModelEntry } from '../lib/cloud-models';
-import { useAiAvailable } from '../data/ai-availability';
+import { useFeature } from '../data/features';
+import { useAiAvailable, useAiProbeSettled } from '../data/ai-availability';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
 import { isChatModelRow } from '../../shared/model-kind';
 import { displayNamer, modelDisplayName } from '../../shared/model-display-name';
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
-import { CODEX_CLI, PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, isKnownCliRowId, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
-import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, type ChatModelChoice } from '../lib/chat-model-choice';
+import { CODEX_CLI, PICK_WORDS, activeProviderId, cliName, cliProgram, contextChoiceOffered, isKnownCliRowId, programModelName, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
+import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, withLevelOf, type ChatModelChoice } from '../lib/chat-model-choice';
 import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
 import {
   buildRailProviders,
@@ -55,12 +57,15 @@ import { formatCount, formatSizeGB } from '../i18n/format';
 // desktop (3-column popover with right Thinking level column) and mobile (2-column bottom sheet
 // with docked Options card and thumb-zone bottom search pill).
 
+// Auto first and apart on the slider: with it nothing is sent, and the model does what it does by itself. For some that is as much as High, so it has no place
+// between Low and High.
 const EFFORTS = [
   { id: 'default', label: 'chat.model.effort.auto', hint: 'chat.model.effort.autoHint' },
   { id: 'low', label: 'chat.model.effort.low', hint: 'chat.model.effort.lowHint' },
   { id: 'high', label: 'chat.model.effort.high', hint: 'chat.model.effort.highHint' },
 ] as const satisfies readonly { id: string; label: V2Key; hint: V2Key }[];
 type Effort = (typeof EFFORTS)[number]['id'];
+const AUTO_EFFORT = EFFORTS[0];
 
 const MARK_ICONS: Record<string, LucideIcon> = {
   cpu: Cpu,
@@ -218,9 +223,10 @@ function UnavailableRows({ items }: { items: readonly UnavailableModelItem[] }) 
           <ProviderMark icon={item.icon} label={cliName(item.providerId, item.providerLabel) ?? item.providerLabel} compact className="opacity-70" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm text-fg-muted">{item.name}</span>
-            <span className="flex items-center gap-1 truncate text-xs text-fg-subtle">
-              <AlertCircle aria-hidden className="size-3 shrink-0" />
-              <span className="truncate">{item.reason}</span>
+            {/* An account's reason is a sentence with what helps: it is read in full, not cut. */}
+            <span className={cn('flex gap-1 text-xs text-fg-subtle', item.id.startsWith('signin-none:') ? 'items-start' : 'items-center truncate')}>
+              <AlertCircle aria-hidden className={cn('size-3 shrink-0', item.id.startsWith('signin-none:') && 'mt-0.5')} />
+              <span className={item.id.startsWith('signin-none:') ? undefined : 'truncate'}>{item.reason}</span>
             </span>
           </span>
         </div>
@@ -231,6 +237,12 @@ function UnavailableRows({ items }: { items: readonly UnavailableModelItem[] }) 
 
 /** The full name for a screen reader. It always holds the word on the button, so saying that word presses it. */
 export const addName = (short: string, full: string): string => (full.toLowerCase().includes(short.toLowerCase()) ? full : `${short}: ${full}`);
+
+/** Whether `m` is what the project answers with on this account: a name it saved, else the account's standard model. */
+function isProjectAccountModel(project: Project, g: CloudGroup, m: CloudModelEntry): boolean {
+  if (project.provider !== g.providerId) return false;
+  return m.wireModel === (project.routing === 'manual' && project.model ? project.model : g.providerId);
+}
 
 function PickerList({ project, chatModel, isMobile, onDone }: { project: Project | null; chatModel?: ChatModelProp; isMobile: boolean; onDone: () => void }) {
   const t = useT();
@@ -252,18 +264,25 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const { refresh } = useWorkspace();
   const [effort, setEffort] = useState<{ value: Effort; maxEffort: Effort; mode: string; admin: boolean } | null>(null);
   const [effortFailed, setEffortFailed] = useState(false);
+  /** The level under the finger, not chosen yet. */
+  const [effortOver, setEffortOver] = useState<Effort | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [railFilter, setRailFilter] = useState<RailFilter>('all');
   const [favorites, setFavorites] = useState<string[]>(() => readFavoriteModels(userId));
   const paramsOf = useParamsText();
-  const [providers, setProviders] = useState<Provider[]>([]);
+  const [listedProviders, setProviders] = useState<Provider[]>([]);
   const [providerStatus, setProviderStatus] = useState<ProviderStatusEntry[]>([]);
   const [cliProviders, setCliProviders] = useState<CliProvider[]>([]);
+  /** null until the accounts' lists have been asked for and answered. */
+  const [accounts, setAccounts] = useState<'read' | 'failed' | null>(null);
+  const [accountsTry, setAccountsTry] = useState(0);
   const [roles, setRoles] = useState<Awaited<ReturnType<typeof fetchAutoRoles>> | null>(null);
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const aiPane = useAiAvailable();
+  const aiSettled = useAiProbeSettled();
+  const signInsOn = useFeature('cliSignIn').on;
 
   useEffect(() => {
     setFavorites(readFavoriteModels(userId));
@@ -279,16 +298,20 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const needProviders = !!project || aiPane;
     const needStatus = aiPane && !readOnlyFree;
     const needCli = aiPane;
+    // A request that failed is said as that, never shown as an empty list. A route this server does not have is not a failure.
+    let failed = false;
+    const missed = <T,>(empty: T) => (e: unknown): T => { if (!isEndpointMissingError(e)) failed = true; return empty; };
     if (needProviders || needStatus || needCli) {
       Promise.all([
-        needProviders ? fetchProviders().catch(() => ({ providers: [] as Provider[] })) : Promise.resolve({ providers: [] as Provider[] }),
-        needStatus ? fetchProviderStatus().catch(() => ({ providers: [] as ProviderStatusEntry[] })) : Promise.resolve({ providers: [] as ProviderStatusEntry[] }),
-        needCli ? fetchCliProviders().catch(() => [] as CliProvider[]) : Promise.resolve([] as CliProvider[]),
+        needProviders ? fetchProviders().catch(missed({ providers: [] as Provider[] })) : Promise.resolve({ providers: [] as Provider[] }),
+        needStatus ? fetchProviderStatus().catch(missed({ providers: [] as ProviderStatusEntry[] })) : Promise.resolve({ providers: [] as ProviderStatusEntry[] }),
+        needCli ? fetchCliProviders().catch(missed([] as CliProvider[])) : Promise.resolve([] as CliProvider[]),
       ]).then(([p, st, cli]) => {
         if (!live) return;
         setProviders(p.providers ?? []);
         setProviderStatus(st.providers ?? []);
         setCliProviders(cli);
+        setAccounts(failed ? 'failed' : needProviders ? 'read' : null);
       }).catch(() => undefined);
     }
     if (!readOnlyFree) {
@@ -296,7 +319,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       if (project && isAdmin) fetchMachines().then((r) => { if (live) setEngineHost(engineHostName(r)); }).catch(() => undefined);
     }
     return () => { live = false; };
-  }, [readOnlyFree, project, aiPane, isAdmin]);
+  }, [readOnlyFree, project, aiPane, isAdmin, accountsTry]);
 
   useEffect(() => {
     let live = true;
@@ -327,6 +350,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     } catch (e) { setError(plainError(e, PICK_WORDS.failed)); } finally { setBusy(false); }
   };
 
+  const activeChoice = chatModel?.choice ?? null;
+  const chooseModel = (next: ChatModelChoice) => chatModel?.onChoose(withLevelOf(next, activeChoice));
+  // One ChatGPT: the old connection stands on its card in Settings, and here only while this project or chat still uses it.
+  const providers = useMemo(
+    () => withoutOldChatGpt(listedProviders, { provider: project?.provider, source: activeChoice?.routing === 'manual' ? activeChoice.source : null, model: activeChoice?.routing === 'manual' ? activeChoice.model : null }),
+    [listedProviders, project, activeChoice],
+  );
   const providerId = activeProviderId(project, providers);
   const localProviderId = providers.find((p) => p.isDefault)?.id || providers.find((p) => isLocalProviderRow(p))?.id || 'default';
   const projectSource = modelSource(providers.find((p) => p.id === providerId));
@@ -335,7 +365,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const offerContext = !!project && !!models && contextChoiceOffered({ source: projectSource, auto: projectAuto, project, roles: answering, installed: models });
   const otherMachines = machineModels(roles?.machineModels);
 
-  const activeChoice = chatModel?.choice ?? null;
 
   const memberMaxEffort: Effort = effort && !effort.admin ? effort.maxEffort : 'high';
   const memberPlainPerChat = !project && Boolean(chatModel) && Boolean(effort && !effort.admin);
@@ -401,8 +430,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const includeCloud = effectiveScope === 'project' ? !!project : (aiPane && !readOnlyFree);
   const projectDefaultScope = effectiveScope === 'project';
   const cloud = useMemo(
-    () => (includeCloud ? cloudGroups(providers, providerStatus, { projectDefault: projectDefaultScope }) : []),
-    [includeCloud, providers, providerStatus, projectDefaultScope],
+    () => (includeCloud ? cloudGroups(providers, providerStatus, { projectDefault: projectDefaultScope, accounts: cliProviders }) : []),
+    [includeCloud, providers, providerStatus, projectDefaultScope, cliProviders],
   );
 
   const railProviders = useMemo<RailProviderEntry[]>(
@@ -411,12 +440,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       machineModels: project && projectDefaultScope ? otherMachines : [],
       providers,
       providerStatus,
-      cliProviders: projectDefaultScope ? [] : cliProviders,
+      cliProviders,
       cloud,
       includeCloud,
       includeHosted: projectDefaultScope,
       engineHost,
       localLabel: t('chat.model.railLocal'),
+      oldLabel: (name) => t('chat.model.oldConnection', { name }),
     }),
     [models, project, projectDefaultScope, otherMachines, providers, providerStatus, cliProviders, cloud, includeCloud, engineHost, t],
   );
@@ -426,7 +456,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       allInstalled,
       providers,
       providerStatus,
-      cliProviders: projectDefaultScope ? [] : cliProviders,
+      cliProviders,
       includeCloud,
       projectDefault: projectDefaultScope,
       localLabel: engineHost?.trim() || t('chat.model.railLocal'),
@@ -436,19 +466,22 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         notServable: t('chat.model.unavailableNotServable'),
         providerUnavailable: t('chat.model.unavailableProvider'),
         projectOnly: t('chat.model.projectChatsOnly'),
+        // Only from lists that were read: after a failed request nobody knows what an account gives.
+        signInNone: accounts !== 'read' ? undefined : (p) => noneWords(t, p.uses?.chat?.ok === false ? p.uses.chat.reason : null),
       },
     }),
-    [allInstalled, providers, providerStatus, cliProviders, includeCloud, projectDefaultScope, engineHost, t],
+    [accounts, allInstalled, providers, providerStatus, cliProviders, includeCloud, projectDefaultScope, engineHost, t],
   );
 
   const canEffort = project ? !busy : Boolean(effort?.admin || memberPlainPerChat);
   // Little height left (keyboard up, or a phone on its side): the two options share one 44 px line, and the levels open only when asked for.
   const compactOptions = isMobile && (keyboardOpen || (typeof window !== 'undefined' && window.innerHeight <= 520));
+  // On a small phone "Every chat" goes under the name instead of cutting it; the one-line form has no room for that.
+  const effortNameWrap = compactOptions ? '' : 'flex-wrap';
   const [compactEffortExpanded, setCompactEffortExpanded] = useState(false);
   const mobileEffortOpen = canEffort && (compactOptions ? compactEffortExpanded : mobileEffortExpanded);
-  const effortOptionDisabled = (id: Effort) => !canEffort || Boolean(effort && !effort.admin && !effortAllowed(id, memberMaxEffort));
   const showCapNote = Boolean(effort && !effort.admin && canEffort && memberMaxEffort !== 'high');
-  const capLabel = t((EFFORTS.find((e) => e.id === memberMaxEffort) ?? EFFORTS[0]).label);
+  const capLabel = t((EFFORTS.find((e) => e.id === memberMaxEffort) ?? AUTO_EFFORT).label);
 
   const activeSelectedId = useMemo(() => {
     if (effectiveScope === 'chat') {
@@ -489,6 +522,28 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     return projectSource;
   }, [effectiveScope, perChat, activeChoice, providers, projectSource]);
 
+  // The saved choice names an account this server does not list any more (removed, signed out): the choice stays as it is until another is made.
+  const goneName = useMemo(() => {
+    if (accounts !== 'read') return '';
+    const choice = effectiveScope === 'chat' && activeChoice?.routing === 'manual' ? activeChoice : null;
+    const rowId = choice
+      ? choice.source?.replace(/^(cli|provider):/, '') ?? (isCloudModel(choice.model) ? choice.model.slice('provider:'.length).split('/')[0] : '')
+      : effectiveScope === 'project' && project?.provider && project.provider !== 'lemonade' ? project.provider : '';
+    if (!rowId || rowId === 'local') return '';
+    if (listedProviders.some((p) => p.id === rowId)) {
+      // The account is there, but its program does not list this name: the server refuses it.
+      const model = choice ? choice.model : project?.routing === 'manual' ? project.model : null;
+      const group = isKnownCliRowId(rowId) && (!choice || choice.source?.startsWith('cli:')) ? cloud.find((g) => g.providerId === rowId) : undefined;
+      return model && group && !group.models.some((m) => m.wireModel === model) ? programModelName(model) : '';
+    }
+    return choice ? cloudChipName(choice.model, choice.source) : cliName(rowId) ?? project?.model ?? rowId;
+  }, [accounts, effectiveScope, activeChoice, project, listedProviders, cloud]);
+
+  // Why no account is offered in a chat, when it is the server that leaves them out as a whole.
+  const accountsWhy = includeCloud || !signInsOn || accounts === 'failed' ? ''
+    : readOnlyFree && aiPane ? (cliProviders.some((p) => p.state === 'signed_in' && p.cli !== 'freebuff') ? t('chat.model.accountsNoChoice') : '')
+      : !aiPane && aiSettled ? t('chat.model.accountsOff') : '';
+
   const showEffort = useMemo(() => modelSupportsEffort({
     source: activeModelSource,
     selectedModelId: activeSelectedId,
@@ -509,8 +564,17 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       ? (activeChoice?.effort ? validEffort(activeChoice.effort) : (effort?.value ?? 'default'))
       : (effort?.value ?? 'default');
   const displayedEffortValue: Effort = effort && !effort.admin ? clampEffort(rawDisplayedEffort, memberMaxEffort) : rawDisplayedEffort;
-  const activeEffortOption = EFFORTS.find((e) => e.id === displayedEffortValue) ?? EFFORTS[0];
+  const activeEffortOption = EFFORTS.find((e) => e.id === (effortOver ?? displayedEffortValue)) ?? AUTO_EFFORT;
   const effortHeaderValue = t(activeEffortOption.label);
+  // The model has no levels, so there is no slider: his own level is still there, and the menu says so.
+  const levelKept = effectiveScope === 'chat' && !showEffort && effort && activeChoice?.effort && activeChoice.effort !== 'default' ? EFFORTS.find((e) => e.id === activeChoice.effort) : undefined;
+  const effortSlider = (noteId: string) => (
+    <StepSlider
+      title={t('chat.model.thinkingLevel')} steps={EFFORTS.map((e) => ({ id: e.id, name: t(e.label) }))} now={displayedEffortValue}
+      apart={<Sparkles strokeWidth={1.75} />} closed={effort && !effort.admin ? EFFORTS.filter((e) => !effortAllowed(e.id, memberMaxEffort)).map((e) => e.id) : undefined} disabled={!canEffort} describedBy={showCapNote ? noteId : undefined}
+      onStep={(id) => pickEffort(id as Effort)} onOver={(id) => setEffortOver(id as Effort | null)}
+    />
+  );
 
   const activeModelShortLabel = useMemo(() => {
     if (activeSelectedId) {
@@ -570,7 +634,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     ]);
     return `${signInTitle} ${t('chat.model.signInAction')} ${extra.join(' ')}`.toLowerCase();
   }, [unsignedIds, signInTitle, t]);
-  const showSignInRow = unsignedIds.length > 0
+  // While the accounts could not be read, nobody knows who is signed in: only "Try again" is offered.
+  const showSignInRow = unsignedIds.length > 0 && accounts !== 'failed'
     && (railFilter === 'all' || (!!q && railFilter !== 'favorites'))
     && (!q || signInHaystack.includes(q));
 
@@ -651,7 +716,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const selectAuto = () => {
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
-      chatModel.onChoose(AUTO_CHOICE);
+      chooseModel(AUTO_CHOICE);
       onDone();
       return;
     }
@@ -666,7 +731,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const selectLocal = (name: string) => {
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
-      chatModel.onChoose(modelChoice(name));
+      chooseModel(modelChoice(name));
       onDone();
       return;
     }
@@ -681,13 +746,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const selectCloud = (group: CloudGroup, entry: CloudModelEntry) => {
     if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
-      chatModel.onChoose(cloudChoiceFor(entry));
+      chooseModel(cloudChoiceFor(entry));
       onDone();
       return;
     }
     if (project) {
       if (group.subscription) {
-        void save(providerPatch(providers, group.providerId, projectSource), true);
+        void save(entry.wireModel === group.providerId ? providerPatch(providers, group.providerId, projectSource) : { provider: group.providerId, routing: 'manual', model: entry.wireModel }, true);
       } else {
         void save({ provider: group.providerId, routing: 'manual', model: entry.wireModel }, true);
       }
@@ -697,7 +762,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const isCloudEntryChecked = (group: CloudGroup, entry: CloudModelEntry): boolean => {
     if (effectiveScope === 'chat') return choiceMatchesCloudEntry(activeChoice, entry);
     if (!project) return false;
-    if (group.subscription) return project.provider === group.providerId;
+    if (group.subscription) return isProjectAccountModel(project, group, entry);
     return project.provider === group.providerId && project.routing === 'manual' && project.model === entry.wireModel;
   };
 
@@ -969,7 +1034,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const isLocalDefault = (name: string) => !!project && projectSource === 'local' && project.routing === 'manual' && project.model === name;
   const isCloudDefault = (g: CloudGroup, m: CloudModelEntry) => {
     if (!project) return false;
-    if (g.subscription) return project.provider === g.providerId;
+    if (g.subscription) return isProjectAccountModel(project, g, m);
     return project.provider === g.providerId && project.routing === 'manual' && project.model === m.wireModel;
   };
 
@@ -980,14 +1045,12 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const showDefault = isCloudDefault(g, m);
     const hint = shortcutMap.get(m.id);
     const isFav = favorites.includes(m.id);
-    const subNote = g.subscription === 'claude'
-      ? t('chat.model.claudeNote')
-      : g.subscription === 'codex'
-        ? t('chat.model.codexNote')
-        : g.subscription
-          ? t('chat.model.cliNote', { account: m.name })
-          : null;
+    const standard = m.wireModel === g.providerId;
+    // Short on the account's first line; the whole sentence stands once above all of them (data-accounts-note).
+    const subNote = g.subscription && standard ? t('chat.model.freshShort') : null;
     const markLabel = cliName(g.providerId, g.label) ?? g.label;
+    // No model is named to the account's program then, so it answers with its standard one: said as a model, not as an account.
+    const name = g.subscription && standard ? t('chat.model.standard', { name: m.name }) : m.name;
     return (
       <div key={m.id} role="none" data-model-row-group className={cn(rowWrap, checked && 'is-selected')}>
         <button
@@ -1002,17 +1065,17 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           tabIndex={useMenuRoles ? (stop === m.id || firstFallbackId === m.id ? 0 : -1) : undefined}
           disabled={readOnlyFree || busy}
           onClick={() => selectCloud(g, m)}
-          title={subNote ? `${m.name} — ${subNote}` : `${m.name} — ${g.label}`}
+          title={g.subscription ? `${name} — ${t('chat.model.freshNote')}` : `${name} — ${g.label}`}
           className={rowBtn}
         >
           {!hideRowIconOnMobile && <ProviderMark icon={icon} label={markLabel} compact />}
           {subNote ? (
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-medium text-fg">{m.name}</span>
-              <span data-cli-note={g.subscription} className="truncate text-xs leading-tight text-fg-subtle">{subNote}</span>
+              <span className="break-words font-medium text-fg">{name}</span>
+              <span data-cli-note={g.subscription} className="text-xs leading-tight text-fg-subtle">{subNote}</span>
             </span>
           ) : (
-            <span className="min-w-0 truncate"><span className="font-medium text-fg">{m.name}</span></span>
+            <span className={cn('min-w-0', g.subscription ? 'break-words' : 'truncate')}><span className="font-medium text-fg">{m.name}</span></span>
           )}
           {showDefault && <span data-default-badge className="model-picker-default-badge"> {t('chat.model.defaultBadge')}</span>}
           {!subNote && <span aria-hidden className="min-w-0 flex-1" />}
@@ -1020,7 +1083,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           {checked && <Check data-model-check aria-hidden className={cn('shrink-0', isMobile ? 'size-4 text-fg' : 'size-3.5 text-brand')} />}
           {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">Alt+{hint}</kbd>}
         </button>
-        <StarToggle id={m.id} name={m.name} starred={isFav} isMobile={isMobile} inMenu={useMenuRoles} onToggle={handleToggleFavorite} />
+        <StarToggle id={m.id} name={name} starred={isFav} isMobile={isMobile} inMenu={useMenuRoles} onToggle={handleToggleFavorite} />
       </div>
     );
   };
@@ -1029,6 +1092,14 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     <div data-model-picker-list-scroll className={cn('flex min-h-0 flex-1 flex-col overflow-y-auto', isMobile ? 'px-2 pt-1 pb-2' : 'px-1.5 pt-1.5 pb-2')}>
       {readOnlyFree && <p className="px-2.5 pb-1 text-xs text-fg-subtle">{t('chat.model.freeChats')}</p>}
       {modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
+      {accounts === 'failed' && (
+        <p role="alert" data-accounts-failed="" className="flex flex-wrap items-center gap-x-2 px-2 py-1 text-xs text-danger">
+          {t('chat.model.accountsFailed')}
+          <button type="button" onClick={() => setAccountsTry((n) => n + 1)} className={cn('text-xs font-medium text-brand hover:underline', isMobile && 'inline-flex min-h-11 items-center')}>{t('common.tryAgain')}</button>
+        </p>
+      )}
+      {accountsWhy && <p role="note" data-accounts-why="" className="px-2.5 py-1 text-xs text-fg-muted">{accountsWhy}</p>}
+      {goneName && <p role="status" data-model-gone="" className="px-2.5 py-1 text-xs text-fg-muted">{t('chat.model.gone', { name: goneName })}</p>}
 
       <div role={useMenuRoles ? 'menu' : 'listbox'} aria-label={t('chat.model.title')} onKeyDown={handleListKeyDown} className="flex flex-col gap-0.5">
         {showAuto && (
@@ -1092,7 +1163,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                     aria-selected={!useMenuRoles ? checked : undefined}
                     tabIndex={useMenuRoles ? (stopRole === r.id ? 0 : -1) : undefined}
                     disabled={readOnlyFree || busy}
-                    onClick={() => { if (!chatModel) return; chatModel.onChoose(roleChoice(r.id, r.model)); onDone(); }}
+                    onClick={() => { if (!chatModel) return; chooseModel(roleChoice(r.id, r.model)); onDone(); }}
                     title={`${t(ROLE_LABEL[r.id])} — ${labelFor(r.model)}`}
                     className={rowBtn}
                   >
@@ -1133,7 +1204,17 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
         {subCloudList.length > 0 && (
           <div role="group" aria-label={t('chat.model.subscriptions')} data-model-subscriptions className="flex flex-col gap-0.5 pt-0.5">
-            {subCloudList.flatMap((g) => g.models.map((m) => renderCloudRow(g, m)))}
+            {/* What he has to know before he picks one: whole, never cut. */}
+            <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{t('chat.model.freshNote')}</p>
+            {subCloudList.map((g) => {
+              const first = g.models.findIndex((m) => m.wireModel !== g.providerId);
+              return g.models.map((m, i) => (
+                <Fragment key={m.id}>
+                  {i === first && <p role="none" data-program-models={g.providerId} className="px-2.5 pt-1.5 pb-0.5 text-xs text-fg-subtle">{t('chat.model.programModels', { program: cliProgram(g.providerId) ?? g.label })}</p>}
+                  {renderCloudRow(g, m)}
+                </Fragment>
+              ));
+            })}
           </div>
         )}
 
@@ -1208,7 +1289,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           busy={busy}
           onPick={(m) => {
             if (effectiveScope === 'chat' && chatModel && focusedChatSource) {
-              chatModel.onChoose(sourceChoice(focusedChatSource, m));
+              chooseModel(sourceChoice(focusedChatSource, m));
               onDone();
             } else if (project) {
               void save({ provider: focusedProvider.id, routing: 'manual', model: m }, true);
@@ -1255,6 +1336,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         </div>
       )}
 
+      {levelKept && <p role="note" data-effort-kept="" className="px-2.5 py-1.5 text-xs text-fg-muted">{t('chat.model.effortKept', { level: t(levelKept.label) })}</p>}
+
       <UnavailableRows items={unavailableVisible} />
 
       {error && <p role="alert" className="px-2.5 py-1 text-xs text-danger">{error}</p>}
@@ -1265,7 +1348,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     <div data-effort-column className="model-picker-effort">
       <div className="model-picker-effort-head">
         <span className="shrink-0 whitespace-nowrap text-xs font-medium text-fg-muted">{t('chat.model.thinkingLevel')}</span>
-        <span className="min-w-0 truncate text-right text-xs text-fg-subtle" title={activeModelShortLabel ?? effortHeaderValue}>{activeModelShortLabel ?? effortHeaderValue}</span>
+        <span className="min-w-0 truncate text-right text-xs font-medium text-fg" data-effort-level>{effortHeaderValue}</span>
       </div>
       <div className="flex flex-col gap-0.5 p-2">
         {!project && (
@@ -1277,29 +1360,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             )}
           </div>
         )}
-        {EFFORTS.map((e) => {
-          const active = displayedEffortValue === e.id;
-          const optDisabled = effortOptionDisabled(e.id);
-          return (
-            <button
-              key={e.id}
-              type="button"
-              data-effort-option={e.id}
-              aria-pressed={active}
-              disabled={optDisabled}
-              aria-describedby={optDisabled && showCapNote ? 'model-picker-effort-cap-desktop' : undefined}
-              title={optDisabled && showCapNote ? t('chat.model.effortCapped', { max: capLabel }) : t(e.hint)}
-              onClick={() => void pickEffort(e.id)}
-              className={cn(
-                'model-picker-effort-btn flex min-h-9 items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:text-fg-subtle disabled:opacity-60',
-                active ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg disabled:hover:bg-transparent',
-              )}
-            >
-              <span className="truncate">{t(e.label)}</span>
-              {active ? <Check aria-hidden className="size-3.5 shrink-0 text-fg" /> : optDisabled && showCapNote ? <Lock aria-hidden className="size-3 shrink-0 text-fg-subtle" /> : null}
-            </button>
-          );
-        })}
+        {effortSlider('model-picker-effort-cap-desktop')}
+        <p className="px-1 pt-1.5 text-xs text-fg-subtle">{t(activeEffortOption.hint)}</p>
         {showCapNote && <p id="model-picker-effort-cap-desktop" data-effort-cap-note className="mt-1.5 rounded-md bg-field/60 px-2 py-1.5 text-xs leading-snug text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
         {!project && effort && !effort.admin && !chatModel && <p className="px-2 pt-1 text-xs text-fg-subtle">{t('chat.model.effortAdminOnly')}</p>}
         {effortFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.effortLoadError')}</p>}
@@ -1424,7 +1486,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                         onClick={() => (compactOptions ? setCompactEffortExpanded : setMobileEffortExpanded)((v) => !v)}
                         className="model-picker-options-row min-h-11"
                       >
-                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span className={cn('inline-flex min-w-0 items-center gap-x-1.5', effortNameWrap)}>
                           <span className="truncate text-sm font-medium text-fg">{t('chat.model.thinkingLevel')}</span>
                           {!project && (memberPlainPerChat ? (
                             <span data-this-chat-effort-tag className="model-picker-default-badge">{t('chat.model.sectionThisChat')}</span>
@@ -1433,36 +1495,12 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                           ))}
                         </span>
                         <span className="inline-flex items-center gap-1 text-sm text-fg-muted">
-                          {!mobileEffortOpen && <span>{effortHeaderValue}</span>}
+                          <span>{effortHeaderValue}</span>
                           <ChevronsUpDown aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />
                         </span>
                       </button>
                       {mobileEffortOpen && (
-                        <div className="model-picker-options-effort-bar grid grid-cols-3 gap-1 px-2 pb-2">
-                          {EFFORTS.map((e) => {
-                            const active = displayedEffortValue === e.id;
-                            const optDisabled = effortOptionDisabled(e.id);
-                            return (
-                              <button
-                                key={e.id}
-                                type="button"
-                                data-effort-option={e.id}
-                                aria-pressed={active}
-                                disabled={optDisabled}
-                                aria-describedby={optDisabled && showCapNote ? 'model-picker-effort-cap-mobile' : undefined}
-                                title={optDisabled && showCapNote ? t('chat.model.effortCapped', { max: capLabel }) : undefined}
-                                onClick={() => void pickEffort(e.id)}
-                                className={cn(
-                                  'model-picker-effort-btn flex min-h-11 items-center justify-center gap-1 rounded-lg px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:text-fg-subtle disabled:opacity-60',
-                                  active ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg',
-                                )}
-                              >
-                                <span className="truncate">{t(e.label)}</span>
-                                {active ? <Check aria-hidden className="size-3.5 shrink-0 text-fg" /> : optDisabled && showCapNote ? <Lock aria-hidden className="size-3 shrink-0 text-fg-subtle" /> : null}
-                              </button>
-                            );
-                          })}
-                        </div>
+                        <div className="model-picker-options-effort-bar px-2 pb-2">{effortSlider('model-picker-effort-cap-mobile')}</div>
                       )}
                       {showCapNote && <p id="model-picker-effort-cap-mobile" data-effort-cap-note className="model-picker-options-note px-3.5 pb-2 text-xs leading-snug text-fg-subtle">{t('chat.model.effortCapped', { max: capLabel })}</p>}
                       {!project && effort && !effort.admin && !chatModel && <p className="px-3.5 pb-2 text-xs text-fg-subtle">{t('chat.model.effortAdminOnly')}</p>}
@@ -1514,24 +1552,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   );
 }
 
-/** Computes the bottom edge (px) of all visible top chrome bars so the desktop popover never overlaps them. */
-function topChromeBottom(): number {
-  if (typeof document === 'undefined') return 0;
-  let maxBottom = 0;
-  for (const el of document.querySelectorAll('.mode-header, header.top, [data-top-nav]')) {
-    const b = el.getBoundingClientRect();
-    if (b.height > 0 && b.width > 0 && b.top < 200 && b.bottom > maxBottom) maxBottom = b.bottom;
-  }
-  return Math.ceil(maxBottom);
-}
-
 /** Flat 3-column model & thinking-level picker on desktop/tablet, stacked bottom sheet on mobile. */
 export function ModelPicker({ project = null, chatModel, className }: { project?: Project | null; /** The chat's own choice (#223 + #4074); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string }) {
   const t = useT();
-  const isMobile = useIsMobile();
-  const [open, setOpen] = useState(false);
-  const [preferredSide, setPreferredSide] = useState<'top' | 'bottom'>('top');
-  const [topClearance, setTopClearance] = useState(64);
   const perChat = !project && !!chatModel;
   const held = chatModel?.choice ?? null;
   const [installedNames, setInstalledNames] = useState<string[] | null>(null);
@@ -1561,10 +1584,12 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
       ? (shown.source?.startsWith('provider:')
         ? null
         : shown.source?.startsWith('cli:')
-          ? (cliName(shown.model) ?? cliName(shown.source.slice('cli:'.length)))
+          ? cloudChipName(shown.model, shown.source)
           : cliName(legacyCliRow))
       : null)
-    : (project?.provider && isKnownCliRowId(project.provider) ? cliName(project.provider) : null);
+    : (project?.provider && isKnownCliRowId(project.provider)
+      ? (project.routing === 'manual' && project.model && project.model !== project.provider ? programModelName(project.model) : cliName(project.provider))
+      : null);
   const name = perChat || own
     ? chipName(shown, t('chat.model.auto'), (m, src) => (isExternalSource(src) || isCloudModel(m) ? cloudChipName(m, src) : modelDisplayName(m)))
     : onCli ? onCli : project && project.routing === 'manual' && project.model ? modelDisplayName(project.model) : t('chat.model.auto');
@@ -1572,66 +1597,10 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
   const effort = onCli ? '' : chipEffortRaw === 'low' ? t('chat.model.effort.low') : chipEffortRaw === 'high' ? t('chat.model.effort.high') : '';
   const label = own ? (effort ? t('chat.model.ariaThisChatEffort', { name, effort }) : t('chat.model.ariaThisChat', { name }))
     : effort ? t('chat.model.ariaEffort', { name, effort }) : t('chat.model.aria', { name });
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const anchorRef = useMemo(() => ({
-    current: {
-      getBoundingClientRect() {
-        const btn = triggerRef.current;
-        if (!btn) return { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, toJSON() { return this; } };
-        const br = btn.getBoundingClientRect();
-        const comp = btn.closest('.composer, [data-composer], form');
-        if (!comp) return br;
-        const cr = comp.getBoundingClientRect();
-        return { x: br.left, y: cr.top, width: br.width, height: cr.height, top: cr.top, right: br.right, bottom: cr.bottom, left: br.left, toJSON() { return this; } };
-      },
-    },
-  }), []);
-  const trigger = (
-    <button
-      ref={triggerRef}
-      type="button"
-      aria-label={label}
-      onMouseDown={(e) => e.preventDefault()}
-      className={cn('chip-btn min-w-0 max-w-36 @lg:max-w-48', className)}
-    >
-      <span className="truncate">{name}</span>
-      {own && <span className="shrink-0 rounded-sm bg-hover px-1 text-xs text-fg-muted">{t('chat.model.chipThisChat')}</span>}
-      {effort && <span className="text-fg-subtle">{effort}</span>}
-      <ChevronDown className="i s" />
-    </button>
-  );
-  const list = <PickerList project={project} chatModel={chatModel} isMobile={isMobile} onDone={() => setOpen(false)} />;
-  if (isMobile) {
-    return (
-      <Drawer open={open} onOpenChange={setOpen} repositionInputs={false}>
-        <DrawerTrigger asChild>{trigger}</DrawerTrigger>
-        <DrawerContent data-model-picker="mobile" className="model-picker-sheet">
-          <DrawerTitle className="sr-only">{t('chat.model.title')}</DrawerTitle>
-          <DrawerDescription>{t('chat.model.drawerHint')}</DrawerDescription>
-          {open && list}
-        </DrawerContent>
-      </Drawer>
-    );
-  }
-  const handleOpenChange = (next: boolean) => {
-    if (next && triggerRef.current && typeof window !== 'undefined') {
-      const comp = triggerRef.current.closest('.composer, [data-composer], form') ?? triggerRef.current;
-      const r = comp.getBoundingClientRect();
-      const topPad = Math.max(56, topChromeBottom() + 8);
-      setTopClearance(topPad);
-      const above = r.top - topPad - 8;
-      const below = window.innerHeight - r.bottom - 16;
-      setPreferredSide(above < 260 && below > above ? 'bottom' : 'top');
-    }
-    setOpen(next);
-  };
+  const tag = own ? t('chat.model.chipThisChat') : undefined;
   return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverAnchor virtualRef={anchorRef} />
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent side={preferredSide} align="end" sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className="model-picker-pop">
-        {open && list}
-      </PopoverContent>
-    </Popover>
+    <ModelMenu label={label} name={name} tag={tag} level={effort} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className}>
+      {(isMobile, done) => <PickerList project={project} chatModel={chatModel} isMobile={isMobile} onDone={done} />}
+    </ModelMenu>
   );
 }
