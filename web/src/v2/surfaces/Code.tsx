@@ -187,10 +187,11 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
   const block = approval && inCode ? <div ref={start}>{beginMark}<ActionCode approval={approval} />{endMark}</div> : changes ? <div>{(lined || takes) && beginMark}<ChangedCode changes={changes} waiting={review || !!takes} taken={result?.state === 'taken' || task?.lifecycle === 'merged' || task?.result?.merged === true} />{(lined || takes) && endMark}</div> : null;
   const split = beside && !!block;
   const seen = useSeen(approval && (!review || lined) ? approval.id : takes, end, split, begin);
-  /** To the lines he has not had before him. The buttons stand under them, so whoever comes from there begins at the beginning and reads down; further up, their end is next. */
+  /** To the lines he has not had before him. The buttons stand under them, so whoever comes from there is led to the beginning first, and the next time to the end: never round in a circle. */
+  const led = useRef('');
   const toLines = () => {
     const past = !!end.current && end.current.getBoundingClientRect().top < (scroller.current?.getBoundingClientRect().top ?? 0);
-    if (seen === 'above' || past) showStart(begin.current, end.current); else showEnd(end.current, begin.current);
+    if (seen === 'above' || (past && led.current !== takes)) { led.current = takes; showStart(begin.current, end.current); } else showEnd(end.current, begin.current);
   };
   const noLines = useAllSeen(takes, takes ? changes!.files.filter((f) => f.binary).length : 0, page, split);
   const length = !approval ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);

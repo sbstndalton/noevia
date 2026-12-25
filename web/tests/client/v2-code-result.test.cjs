@@ -122,3 +122,13 @@ test('a file the task deleted is said to be, on the change itself: also an empty
     await d.click(d.take()); await d.settle(200); assert.equal(d.q('[data-file-gone]').textContent, 'The task deleted this file. It’s gone from the folder too.', 'taken in: said as it is now');
   });
 });
+
+test('the way to the lines: from under them to the beginning, the next time to the end, never round in a circle', async () => {
+  await done({ inView: false }, async (d) => {
+    // Both marks lie above what he sees.
+    const rect = d.w.HTMLElement.prototype.getBoundingClientRect; d.w.HTMLElement.prototype.getBoundingClientRect = function () { const y = this.hasAttribute('data-action-end') || this.hasAttribute('data-request-start') ? -50 : 0; return { x: 0, y, top: y, bottom: y, left: 0, right: 0, width: 0, height: 0 }; };
+    const led = []; d.w.HTMLElement.prototype.scrollIntoView = function () { led.push(this.hasAttribute('data-request-start') ? 'beginning' : 'end'); };
+    try { await d.settle(150); for (let i = 0; i < 2; i++) { await d.click(d.q('[data-question-more]')); await d.settle(60); } } finally { d.w.HTMLElement.prototype.getBoundingClientRect = rect; }
+    assert.deepEqual(led, ['beginning', 'end']);
+  });
+});
