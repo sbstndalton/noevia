@@ -597,7 +597,7 @@ export class NovieTab {
     this.set({ loadingOlder: true });
     const here = () => (past ? this.pastKnown : this.known), [first] = here();
     // Only in front of the very message it was asked for: meanwhile he can have gone to another day, or the page can have started again at the newest ones.
-    const same = () => this.state.past?.day === past?.day && here()[0] === first;
+    const same = () => this.state.past?.day === past?.day && (first && here()[0] ? indexOf([here()[0]!], first) === 0 : first === here()[0]);
     const put = (more: Said[], next: string | null) => {
       const { past: open } = this.state;
       if (!same()) return;
