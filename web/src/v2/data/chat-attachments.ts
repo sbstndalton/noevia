@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
-import { heldChat, holdChat, letGoOfChat } from '../../shared/new-chat-files';
+import { heldChat, holdChat } from '../../shared/new-chat-files';
 import { apiFetch, deleteProjectFile, uploadProjectFile } from '../../shared/api';
 import { fileToBase64 } from '../../shared/sources';
 import { uploadTakenNames, uploadUnderFreeName } from '../../shared/project-files';
@@ -178,8 +178,6 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const items = slotsRef.current[chatId]?.items ?? [];
     if (!items.length) return undefined;
     patchSlot(chatId, (s) => ({ ...s, items: [] }));
-    kept.current.delete(chatId);
-    if (latest.current.user) letGoOfChat(latest.current.user, chatId);
     return turnOf(items);
   }, [chatId, patchSlot]);
 

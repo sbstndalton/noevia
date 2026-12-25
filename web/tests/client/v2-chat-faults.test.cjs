@@ -157,6 +157,14 @@ test('Rename puts the cursor into the name with all of it marked; what is typed 
     await d.setValue(box, 'Leek soup');
     await d.act(async () => { box.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
     await d.waitFor(() => /Leek soup/.test(d.q('[data-chat-row="c1"]').textContent), { what: 'the new name' });
+    // The same menu again, closed without choosing anything: the name is not opened once more.
+    const again = await d.waitFor(() => d.q('[data-chat-row="c1"] [data-row-menu]'), { what: 'the row again' });
+    again.focus();
+    await d.act(async () => { again.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    const menu = await d.waitFor(() => d.byText('[role="menuitem"]', 'Rename'), { what: 'the menu again' });
+    await d.act(async () => { menu.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); }); await d.settle(200);
+    assert.equal(d.q('[role="menuitem"]'), null, 'the menu is closed');
+    assert.equal(d.q('input[aria-label="Chat name"]'), null);
   });
 });
 
@@ -187,7 +195,7 @@ async function onNewChat(w, fn, userId) {
     const prevXhr = global.XMLHttpRequest;
     global.XMLHttpRequest = class {
       constructor() { this.upload = {}; } open(_, url) { this.url = url; } setRequestHeader() {} getResponseHeader() { return null; }
-      send(raw) { const m = /\/projects\/ctx-([^/]+)\//.exec(this.url); w.stores[m[1]].push(JSON.parse(raw).name); this.status = 200; this.responseText = JSON.stringify({ poll: '/api/jobs/u' }); queueMicrotask(() => this.onload?.()); }
+      send(raw) { const m = /\/projects\/ctx-([^/]+)\//.exec(this.url); w.stores[m[1]].push(JSON.parse(raw).name); this.status = 200; this.responseText = JSON.stringify({ poll: '/api/jobs/u' }); const end = () => this.onload?.(); if (w.hold) w.hold.push(end); else queueMicrotask(end); }
     };
     d.w.XMLHttpRequest = global.XMLHttpRequest;
     const inner = global.fetch;
@@ -271,4 +279,97 @@ test('what is held is for the account that attached it, names no more than the f
     (await d.ssr('/src/shared/account-device-state.ts')).clearDeviceState();
     assert.equal(d.w.localStorage.getItem('noevia:new-chat-files'), null);
   });
+});
+
+// ── A sent chat is no new chat any more, whichever way it was sent ──────────────────────────
+const HELD = 'noevia:new-chat-files';
+const heldIds = (d) => (JSON.parse(d.w.localStorage.getItem(HELD) ?? 'null')?.chats ?? []).map((c) => c.chatId);
+const type = (d, words) => d.setValue(d.q('textarea[aria-label="Message"]'), words);
+const pressEnter = (d) => d.act(async () => { d.q('textarea[aria-label="Message"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+const starter = (d) => d.click(d.q('.suggest button'));
+const newChat = async (d) => { const { go } = await d.ssr('/src/v2/shell/routes.ts'); await d.act(async () => { go('chat'); }); await d.settle(300); };
+for (const [way, send] of [
+  ['a suggestion', starter],
+  ['Enter', async (d) => { await type(d, 'What is in it?'); await pressEnter(d); }],
+  ['the Send button', async (d) => { await type(d, 'What is in it?'); await d.click(d.q('button[aria-label="Send"]')); }],
+]) {
+  test(`a new chat with a file, sent with ${way}: New chat and a reload begin another one`, async () => {
+    const w = filesWorld();
+    await onNewChat(w, async (d) => {
+      await d.attach();
+      const [id] = Object.keys(w.stores);
+      assert.deepEqual(heldIds(d), [id]);
+      await send(d); await d.settle(300);
+      assert.equal(w.sent.length, 1);
+      assert.equal(w.sent[0].chatId, id);
+      assert.deepEqual(heldIds(d), [], 'sent');
+      // A file on the next message of the same chat does not make it a new chat again.
+      await d.attach(); await d.settle(100);
+      assert.deepEqual(heldIds(d), [], 'a second message with a file');
+      await newChat(d);
+      await type(d, 'Another matter'); await pressEnter(d); await d.settle(300);
+      await d.goTo('#/chat'); await d.reload();
+      await type(d, 'A third one'); await pressEnter(d); await d.settle(300);
+      assert.equal(w.sent.length, 3);
+      assert.equal(new Set(w.sent.map((s) => s.chatId)).size, 3, 'three chats');
+    });
+  });
+}
+
+test('an upload that ends after the chat was sent, or after New chat, does not make it a new chat again', async () => {
+  for (const meanwhile of [starter, newChat]) {
+    const w = filesWorld();
+    w.hold = [];
+    await onNewChat(w, async (d) => {
+      const input = d.q('input[type="file"]');
+      Object.defineProperty(input, 'files', { value: [new d.w.File(['hello'], 'soup.txt', { type: 'text/plain' })], configurable: true });
+      await d.act(async () => { input.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
+      await d.waitFor(() => w.hold.length === 1, { what: 'the upload' });
+      await meanwhile(d); await d.settle(200);
+      await d.act(async () => { w.hold[0](); }); await d.settle(1200);
+      assert.deepEqual(heldIds(d), []);
+    });
+  }
+});
+
+test('every way to send within a chat lets go of it: message, retry (also after "Shorten it"), continue, regenerate, edit, a card\'s answer, a task and its retry', async () => {
+  const said = { role: 'user', content: 'Plan the beds' };
+  const card = { v: 1, uiId: 'ui_1', fallback: 'Which bed?' };
+  const last = (chat) => chat.messages[chat.messages.length - 1].id;
+  const ways = [
+    ['message', { role: 'assistant', content: 'Leeks.' }, (c) => c.send('And then?')],
+    ['retry', { role: 'assistant', content: 'Lee', stopped: true }, (c) => c.retry(last(c))],
+    ['continue', { role: 'assistant', content: 'Lee', stopped: true }, (c) => c.continueReply()],
+    ['regenerate', { role: 'assistant', content: 'Leeks.' }, (c) => c.regenerate(last(c))],
+    ['edit', { role: 'assistant', content: 'Leeks.' }, (c) => c.editAndRerun(c.messages[0].id, 'Plan two beds')],
+    ['answer', { role: 'assistant', content: 'Leeks.', ui: card }, (c) => c.answerUi(last(c), { uiId: 'ui_1', nodeId: 'n', event: 'yes', value: {} }, 'Yes')],
+    ['task', { role: 'assistant', content: 'Leeks.' }, (c) => c.sendTask('Fix it', 'synthetic/repo', 'p1'), true],
+    ['task again', { role: 'assistant', content: 'Leeks.' }, (c) => c.rerunTask('Fix it', 'synthetic/repo'), true],
+  ];
+  for (const [way, reply, press, task] of ways) {
+    const id = `way-${way.replace(' ', '-')}`;
+    const handler = (rel) => (rel === '/api/workspace' ? { projects: [{ id: 'p1', name: 'Garden', files: [], memories: [], chats: [chatRow(id, 'Beds')] }], freeChats: [] } : rel === '/api/features' ? { flags: { generativeUi: true } } : rel.endsWith('/history') ? { history: [said, reply], revision: 'r' } : rel.startsWith('/api/tool-approvals') ? { pending: [] } : undefined);
+    await withDom(server, { hash: `#/chat/${id}`, handler }, async (d) => {
+      const inner = global.fetch; const asked = [];
+      global.fetch = (input, init = {}) => {
+        if (!/\/api\/chat$/.test(String(input))) return inner(input, init);
+        asked.push(JSON.parse(init.body));
+        return Promise.resolve(new Response('data: {"type":"delta","text":"Good."}\n\ndata: {"type":"done"}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+      };
+      (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      const { clearChatStreams } = await d.ssr('/src/v2/data/chat-streams.ts'); clearChatStreams();
+      const { useChat } = await d.ssr('/src/v2/data/use-chat.ts');
+      const { WorkspaceProvider, useWorkspace } = await d.ssr('/src/v2/data/workspace.tsx');
+      let chat;
+      const Probe = () => { const row = useWorkspace().chats.find((c) => c.id === id) ?? null; chat = useChat(id, row, true, 'p1'); return null; };
+      try {
+        await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Probe)));
+        await d.waitFor(() => chat.messages.length === 2 && chat.genUi, { what: `${way}: the chat` });
+        d.w.localStorage.setItem(HELD, JSON.stringify({ user: 'u1', chats: [{ chatId: id, contextId: 'x', items: [{ name: 'soup.txt', path: 'soup.txt', image: false }] }, { chatId: 'other', contextId: 'y', items: [{ name: 'plan.txt', path: 'plan.txt', image: false }] }] }));
+        await d.act(async () => { await press(chat); }); await d.settle(100);
+        assert.deepEqual(heldIds(d), ['other'], `${way}: this one goes, another unsent one stays`);
+        assert.ok(asked.length === 1, `${way}: sent (${asked.length})${task ? ' as a task' : ''}`);
+      } finally { clearChatStreams(); }
+    });
+  }
 });

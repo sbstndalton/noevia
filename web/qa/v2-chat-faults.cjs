@@ -12,6 +12,48 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+/** A new chat with a file on it, sent in each way he has: it is no new chat any more, so New chat, or the app opened again, begins another one. */
+async function sentIsSent(browser) {
+  const port = PORT + 60; const base = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_STEER_QUEUE: '1' }, stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 300; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+    await Promise.all(['a suggestion', 'Enter', 'the Send button', 'a suggestion, then the app opened again', 'the queue', 'Send now', 'Regenerate'].map(async (way) => {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-GB', reducedMotion: 'reduce' });
+      try {
+        await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+        const p = await ctx.newPage(); p.setDefaultTimeout(15000);
+        const box = p.locator('textarea[aria-label="Message"]:visible'); const held = () => p.evaluate(() => localStorage.getItem('noevia:new-chat-files'));
+        const inChat = async () => { await p.waitForFunction(() => /^#\/chat\/./.test(location.hash)); return p.evaluate(() => decodeURIComponent(location.hash.slice(7))); };
+        const mine = (words) => p.locator('[data-role="user"]', { hasText: words }).last().waitFor();
+        await p.goto(`${base}/ui-v2.html#/chat`); await box.waitFor();
+        await p.locator('input[type="file"]').first().setInputFiles({ name: 'soup.txt', mimeType: 'text/plain', buffer: Buffer.from('leeks') });
+        await p.locator('[aria-label="Files attached to your message"]').waitFor(); await p.waitForTimeout(300);
+        const kept = await held(); check(!!kept, `sent with ${way}: the file is held before`);
+        const within = ['the queue', 'Send now', 'Regenerate'].includes(way);
+        const first = way === 'Regenerate' ? 'What is in it?' : 'holdstream what is in it?';
+        if (way.startsWith('a suggestion')) await p.locator('.suggest button').first().click(); else { await box.fill(within ? first : 'What is in it?'); if (way === 'the Send button') await p.locator('button[aria-label="Send"]:visible').click(); else await box.press('Enter'); }
+        const id = await inChat(); await p.locator('[data-role="assistant"]').first().waitFor(); await p.waitForTimeout(500);
+        check((await held()) === null, `sent with ${way}: nothing is held any more`);
+        if (within) {
+          // As if it had been left behind: the next message lets go of it, however it is sent.
+          await p.evaluate((x) => localStorage.setItem('noevia:new-chat-files', x), kept);
+          if (way === 'Regenerate') { await p.locator('button[aria-label="Regenerate"]').last().click(); } else {
+            await box.fill('A second message'); await box.press(way === 'Send now' ? 'Alt+Enter' : 'Enter');
+            if (way === 'the queue') { await p.locator('button[aria-label="Remove queued message 1"]').waitFor(); await p.evaluate(async (chatId) => { await fetch('/api/qa-release-stream', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chatId }) }); }, id); }
+            await mine('A second message');
+          }
+          await p.waitForTimeout(500); check((await held()) === null, `${way}: nothing is held after it`);
+        }
+        if (way.endsWith('opened again')) { await p.goto('about:blank'); await p.goto(`${base}/ui-v2.html#/chat`); await box.waitFor(); } else await p.getByRole('button', { name: 'New chat', exact: true }).or(p.getByRole('link', { name: 'New chat', exact: true })).first().click();
+        await p.waitForTimeout(500);
+        check((await p.locator('[data-role="user"]').count()) === 0, `sent with ${way}: New chat is empty`);
+        await box.fill('Another matter'); await box.press('Enter'); await mine('Another matter');
+        check((await inChat()) !== id, `sent with ${way}: the next one is another chat`);
+      } catch (e) { check(false, `sent with ${way}: ${String(e.message).split('\n')[0]}`); } finally { await ctx.close(); }
+    }));
+  } finally { server.kill(); }
+}
 (async () => {
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_FRAMING: '1' }, stdio: 'ignore' });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
@@ -52,6 +94,7 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
       }
       await ctx.close();
     }
+    await sentIsSent(browser);
   } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); server.kill(); }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);

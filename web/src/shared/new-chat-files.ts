@@ -12,6 +12,8 @@ export interface HeldFile { name: string; path: string; image: boolean; assetId?
 /** `contextId`: the chat's own storage at the server. */
 export interface HeldChat { chatId: string; contextId: string; items: HeldFile[] }
 
+/** Chats that are no unsent new chat any more. */
+const over = new Set<string>();
 let blocked: () => boolean = () => false;
 /** A tab whose account was replaced in another tab writes nothing (#1643). */
 export function guardNewChatFiles(is: () => boolean): void { blocked = is; }
@@ -20,6 +22,10 @@ const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 /** Only the fields named here are ever stored or read. */
 function itemsOf(raw: unknown): HeldFile[] {
   return Array.isArray(raw) ? raw.flatMap((x: Partial<HeldFile> | null) => (x && text(x.name) && text(x.path) ? [{ name: x.name, path: x.path, image: x.image === true, ...(text(x.assetId) ? { assetId: x.assetId } : {}) }] : [])) : [];
+}
+/** Whose the entry is; null when there is none that can be read. */
+function owner(): string | null {
+  try { const user = (JSON.parse(safeLocal.get(NEW_CHAT_FILES_KEY) ?? 'null') as { user?: unknown } | null)?.user; return text(user) ? user : null; } catch { return null; }
 }
 function read(userId: string): HeldChat[] {
   try {
@@ -39,20 +45,20 @@ export function heldChat(userId: string, chatId?: string): HeldChat | null {
   return (chatId === undefined ? all[0] : all.find((c) => c.chatId === chatId)) ?? null;
 }
 export function holdChat(userId: string, held: HeldChat): void {
+  if (over.has(held.chatId)) return;
   const items = itemsOf(held.items);
   write(userId, [...(items.length ? [{ ...held, items }] : []), ...read(userId).filter((c) => c.chatId !== held.chatId)]);
 }
-/** Sent, or he started afresh. */
-export function letGoOfChat(userId: string, chatId: string): void {
-  const all = read(userId);
-  if (all.some((c) => c.chatId === chatId)) write(userId, all.filter((c) => c.chatId !== chatId));
+/** Sent, whichever way (use-chat.ts, the one place every way of sending goes through), or he started afresh. For good: an upload that ends later does not bring it back. */
+export function letGoOfChat(chatId: string): void {
+  over.add(chatId);
+  const user = owner();
+  if (user === null) return;
+  const all = read(user);
+  if (all.some((c) => c.chatId === chatId)) write(user, all.filter((c) => c.chatId !== chatId));
 }
 /** Sign-in, before anything is drawn: what is held for another account, or for nobody that can be read, goes. */
 export function claimNewChatFiles(userId: string): void {
-  const kept = safeLocal.get(NEW_CHAT_FILES_KEY);
-  if (kept === null) return;
-  let owner: unknown;
-  try { owner = (JSON.parse(kept) as { user?: unknown } | null)?.user; } catch { /* not readable: nobody's */ }
-  if (owner !== userId) safeLocal.remove(NEW_CHAT_FILES_KEY);
+  if (safeLocal.get(NEW_CHAT_FILES_KEY) !== null && owner() !== userId) safeLocal.remove(NEW_CHAT_FILES_KEY);
 }
 export function clearNewChatFiles(): void { safeLocal.remove(NEW_CHAT_FILES_KEY); }
