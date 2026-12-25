@@ -12,7 +12,7 @@ import { SessionContext } from '../data/session';
 import { useHeldPlace } from '../lib/held-place';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
-import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -43,21 +43,23 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const [state, tab] = useNovieTab(user?.id ?? '', given);
   const isMobile = useIsMobile();
   const { at } = state;
+  const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' || state.mood === 'away' ? t('novie.away')
     : state.live?.lost ? t('novie.noLine') : state.card ? t('novie.waitsForYou')
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
+    : !tab.sure() ? t('novie.checking')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
-    : state.mood === 'asleep' ? t('novie.asleep') : t('novie.here');
+    : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (
     <SurfaceLayout bare ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
       <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
         {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
-        {/* The quiet place under her name. */}
-        <div className="nt-sky" aria-hidden />
+        {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
+        <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
         <p role="status" className="sr-only">{line}</p>
         {at === 'checking' ? null
           : at === 'locked' ? <Locked state={state} tab={tab} />
@@ -66,6 +68,20 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
       </section>
     </SurfaceLayout>
   );
+}
+
+/** The steps and places this page has words for. One from a newer door has none, and is not shown. */
+const STEPS = new Set<unknown>(['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking'] satisfies NonNullable<Doing['step']>[]);
+const PLACES = new Set<unknown>(['t3', 'phone', 'terminal', 'tab'] satisfies NonNullable<Doing['where']>[]);
+/** What she is doing while she isn't here: a few words beside her name, and below what is known of it. Her own words are plain text. Nothing is said that nobody knows. */
+function upTo(doing: Doing | null, t: ReturnType<typeof useT>): { says: string; more: string } | null {
+  if (doing?.kind !== 'elsewhere' && doing?.kind !== 'own') return null;
+  const { words, done, of, step, where, thread, since } = doing;
+  const what = words ? (done !== null && of !== null ? t('novie.doing.counted', { words, done, of }) : words) : thread && doing.kind === 'elsewhere' ? t('novie.doing.thread', { thread }) : null;
+  return {
+    says: t(doing.kind === 'own' ? 'novie.doing.own' : where && PLACES.has(where) ? `novie.doing.in.${where}` : 'novie.doing.elsewhere'),
+    more: [what, step && STEPS.has(step) && t(`novie.doing.${step}`), since !== null && t('novie.doing.since', { time: formatTime(new Date(since)) })].filter(Boolean).join(' · '),
+  };
 }
 
 function Middle({ title, children }: { title?: string; children: ReactNode }) {
@@ -174,9 +190,15 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const touch = (e: { target: EventTarget }) => { if (e.target instanceof Element && e.target.closest('button, summary')) touched.current = performance.now(); };
   const loads = useRef(false);
   const room = useRef(0);
+  const edges = useRef<{ top: number; bottom: number } | null>(null);
   const stay = useCallback(() => {
     const el = scroll.current;
     if (!el) return;
+    // What stands above the talk took room from it, or gave some back (three lines of what she is doing, on a narrow phone): further up he goes on reading in the same place.
+    // Only while its lower edge stays: a phone that is turned is another page.
+    const { top: from, bottom } = el.getBoundingClientRect(), was = edges.current;
+    edges.current = { top: from, bottom };
+    if (!atEnd.current && was?.bottom === bottom && was.top !== from) el.scrollTop += from - was.top;
     // The keyboard of a phone, or a box that grows, takes room from the talk: Safari sends no resize of the window for it. Its end stays in view, her question's too.
     const less = el.clientHeight !== room.current;
     room.current = el.clientHeight;

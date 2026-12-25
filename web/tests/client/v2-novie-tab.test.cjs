@@ -22,7 +22,7 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 function madeUp() {
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
-  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
+  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: undefined, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
   const asked = [], touches = [], waits = [];
   let line = null;
   const deps = {
@@ -33,7 +33,7 @@ function madeUp() {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -814,16 +814,18 @@ test('Stop from the menus: a hint that comes back stands in its place among what
     function Menu() { her = useHer(); return null; }
     await d.mount(d.React.createElement(Menu));
     const NovieTab = await load(d);
-    let m, tab;
-    await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
-    m.she.messages = [line('m_1', 'him', 'One')];
-    tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
-    tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
-    tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
-    const stopped = (n, run) => { m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
-    await d.act(async () => { void her.stop(); await tick(); stopped(4, 'r_3'); await tick(20); m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); await tick(20); stopped(2, 'r_2'); await tick(20); });
-    assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree');
-    await d.act(async () => { tab.close(); });
+    for (const order of [['r_3', 'hint', 'r_2'], ['r_2', 'r_3', 'hint'], ['hint', 'r_2', 'r_3']]) {
+      let m, tab;
+      await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
+      m.she.messages = [line('m_1', 'him', 'One')];
+      tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
+      tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
+      tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
+      const back = (what) => { if (what === 'hint') { m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); return; } const n = what === 'r_2' ? 2 : 4, run = what; m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
+      await d.act(async () => { void her.stop(); await tick(); for (const what of order) { back(what); await tick(20); } });
+      assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree', order.join(', '));
+      await d.act(async () => { tab.close(); });
+    }
   });
 });
 
@@ -1543,15 +1545,15 @@ function layout(d, high = () => 100) {
   const el = d.q('.nt-scroll'), proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
   const lines = () => [...el.querySelectorAll('[data-line]')], from = () => Math.max(el.querySelector('.nt-older') ? 50 : 0, 600 - lines().reduce((n, l) => n + high(l), 0));
   const tall = () => lines().reduce((n, l) => n + high(l), from());
-  let top = 0, view = 600;
+  let top = 0, view = 600, above = 0;
   Object.defineProperties(el, { scrollHeight: { get: () => Math.max(view, tall()) }, clientHeight: { get: () => view }, scrollTop: { get: () => Math.min(top, el.scrollHeight - view), set: (v) => { top = Math.max(0, Math.min(v, el.scrollHeight - view)); } } });
   proto.getBoundingClientRect = function box() {
     const line = this.closest?.('[data-line]'), all = lines();
-    if (this === el || !line) return { top: 0, bottom: this === el ? view : 0, left: 0, right: 0, width: 0, height: this === el ? view : 0 };
-    const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop;
+    if (this === el || !line) return { top: this === el ? above : 0, bottom: this === el ? above + view : 0, left: 0, right: 0, width: 0, height: this === el ? view : 0 };
+    const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop + above;
     return { top: at, bottom: at + high(line), left: 0, right: 0, width: 300, height: high(line) };
   };
-  return { el, room: (px) => { view = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
+  return { el, room: (px) => { view = px; }, /** Something above the talk takes so much of the room; its lower edge stays. */ over: (px) => { view += above - px; above = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
 }
 const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
 const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
@@ -1628,6 +1630,26 @@ test('the keyboard of a phone takes room, and no resize of the window says so: t
       await box.scrollTo(1000);
       const was = box.seen('Line 110');
       for (const px of [280, 600]) { await room(px); assert.equal(box.seen('Line 110'), was, `further up, room for ${px}`); }
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); global.ResizeObserver = kept; }
+  });
+});
+
+test('something above the talk takes room from it and gives it back: further up he reads on in the same place, and at the end he stays at the end', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(100, 150) });
+    const { tab } = await page(d, m), box = layout(d);
+    const over = (px) => d.act(async () => { box.over(px); for (const w of [...watching]) w.fn([]); });
+    try {
+      await over(0);
+      await box.scrollTo(1000);
+      const was = box.seen('Line 112');
+      for (const px of [16, 34, 16, 0]) { await over(px); assert.equal(box.seen('Line 112'), was, `${px} px more above`); }
+      await box.scrollTo(99999);
+      for (const px of [16, 0]) { await over(px); assert.equal(box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight, 0, `at the end, ${px}`); }
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });
@@ -1753,6 +1775,212 @@ test('her door starts again: "Show earlier messages" stays and works, whatever h
     await tab.loadOlder();
     assert.equal(tab.snapshot().lines.length, 100);
     tab.close();
+  });
+});
+
+test('what she is doing elsewhere: in her words and in ours, never more than is known, and not while she is with him or the page is locked', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m);
+    const it = (kind, more = {}) => ({ kind, words: null, done: null, of: null, since: null, step: null, where: null, thread: null, ...more });
+    const says = async (doing) => { m.she.doing = doing; await d.act(async () => { await tab.open(); }); return [d.q('.nt-bar small')?.textContent, d.q('[data-novie-doing]')?.textContent.replace(/\d+:\d\d( [ap]m)?/i, 'TIME') ?? null]; };
+    // An older door, and one that says that nothing is going on.
+    for (const none of [undefined, null, it('here', { words: 'x' }), it('night', { words: 'x' })]) assert.deepEqual(await says(none), ['Awake', null]);
+    // The door of today: five fields.
+    assert.deepEqual(await says({ kind: 'elsewhere', words: null, done: null, of: null, since: null }), ['Busy in another chat', null]);
+    assert.deepEqual(await says({ kind: 'own', words: null, done: null, of: null, since: Date.now() }), ['Doing something of her own', 'since TIME']);
+    // The next one.
+    assert.deepEqual(await says(it('elsewhere', { words: 'Fixing the search', step: 'browsing', where: 't3', thread: 'Search in Noevia', since: Date.now() })), ['Busy in T3', 'Fixing the search · reading a web page · since TIME']);
+    const line0 = d.q('[data-novie-doing]');
+    assert.ok(line0.closest('.nt-sky') && !line0.closest('[aria-hidden]'), 'in the quiet place, which is there anyway: nothing moves; and it can be heard');
+    assert.deepEqual(await says(it('elsewhere', { step: 'thinking', thread: 'Search in Noevia' })), ['Busy in another chat', 'in “Search in Noevia” · thinking']);
+    for (const where of ['phone', 'terminal', 'tab']) assert.match((await says(it('elsewhere', { where })))[0], /^Busy in /, where);
+    for (const step of ['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']) assert.match((await says(it('elsewhere', { step })))[1], /^[a-z ]+$/, step);
+    assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214, of: 380 })), ['Doing something of her own', 'Sorting your photos, 214 of 380']);
+    assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214 })), ['Doing something of her own', 'Sorting your photos'], 'one number alone says nothing');
+    // Something of her own: her line, and the kind of step if she lets it be shown. All four, and none of them says that something is missing.
+    const line = 'Drawing the harbour again', own = 'Doing something of her own';
+    assert.deepEqual(await says(it('own', { words: line, step: 'drawing' })), [own, `${line} · drawing`]);
+    assert.deepEqual(await says(it('own', { step: 'reading' })), [own, 'reading']);
+    assert.deepEqual(await says(it('own', { words: line })), [own, line]);
+    assert.deepEqual(await says(it('own')), [own, null]);
+    assert.deepEqual(await says(it('own', { where: 't3', thread: 'Search in Noevia' })), [own, null], 'never where, or in which chat');
+    // A word this page has no words for is not shown, nor is her Diary; the rest still is.
+    for (const kind of ['own', 'elsewhere']) for (const step of ['juggling', 'diary', 'elsewhere', 'own', 'since']) assert.deepEqual((await says(it(kind, { words: line, step, where: kind === 'own' ? null : 'moon' })))[1], line, `${kind} ${step}`);
+    assert.equal(d.q('.nt-bar small').textContent, 'Busy in another chat', 'an unknown place is no place');
+    assert.doesNotMatch(d.q('.nt').textContent, /novie\.doing|undefined|null/);
+    // Her words are words.
+    await says(it('own', { words: '<img src=x> **b**' }));
+    assert.equal(d.q('[data-novie-doing]').textContent, '<img src=x> **b**');
+    assert.equal(d.q('[data-novie-doing]').children.length, 0);
+    // With him: then the talk says it. Away: nobody knows. Locked: nothing at all.
+    m.she.runs = ['r_1'];
+    assert.deepEqual(await says(it('elsewhere', { words: 'x' })), ['Answering', null]);
+    m.she.runs = [];
+    await says(it('elsewhere', { words: 'x' }));
+    m.she.down = true;
+    await d.act(async () => { await tab.open(); });
+    assert.deepEqual([d.q('[data-novie-doing]'), tab.snapshot().doing], [null, null]);
+    m.she.down = false;
+    assert.equal((await says(it('elsewhere', { words: 'x' })))[1], 'x');
+    m.she.unlocked = false;
+    await d.act(async () => { await tab.open(); });
+    assert.deepEqual([d.q('[data-novie-doing]'), tab.snapshot().doing], [null, null]);
+    tab.close();
+  });
+});
+
+test('what she is doing is never old: not with a notice under his box, not when nobody answers, not when he comes back after an hour', async () => {
+  const it = { kind: 'elsewhere', words: 'Fixing the search', done: null, of: null, since: null, step: null, where: 't3', thread: null };
+  /** The page on a clock of its own. Every five seconds the page's own clock ticks, as in the browser. */
+  const on = async (d) => {
+    const m = madeUp(), clock = { now: Date.now() };
+    m.deps.now = () => clock.now;
+    m.she.doing = it;
+    const { tab } = await page(d, m);
+    const pass = async (seconds) => { for (let s = 5; s <= seconds; s += 5) { clock.now += 5000; await d.act(async () => { void tab.glance(); await tick(); }); } };
+    const says = () => [d.q('.nt-bar small').textContent, d.q('[data-novie-doing]')?.textContent ?? null];
+    assert.deepEqual(says(), ['Busy in T3', 'Fixing the search']);
+    return { m, tab, clock, pass, says };
+  };
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass, says } = await on(d);
+    m.she.send = () => refuse('too_large', 413);
+    await d.act(async () => { tab.type('Hello'); await tab.send(); await tick(); });
+    const told = () => d.q('[data-novie-note]')?.textContent ?? '';
+    assert.match(told(), /too long/);
+    m.she.doing = null;
+    await pass(5);
+    assert.deepEqual(says(), ['Awake', null], 'she is done');
+    assert.match(told(), /too long/, 'and why his message did not go still stands there');
+    await pass(130);
+    assert.match(told(), /too long.*back in the box/, 'as long as his words are in the box again');
+    await d.act(async () => { tab.type('Hello, shorter'); });
+    assert.equal(told(), '', 'until he writes');
+    tab.close();
+  });
+  // A notice that has nothing to do with words in his box: it stands for a while, whatever is looked for in between, and not for ever.
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass } = await on(d);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }); await tick(); });
+    assert.equal(tab.snapshot().card?.request, 'a_1');
+    m.she.answer['/approval answer'] = () => refuse('approval_over');
+    await d.act(async () => { await tab.deny(); });
+    await d.act(async () => { m.say({ event: 'reply', run: 'r_1', result: 'completed', text: 'Never mind.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(); });
+    assert.equal(tab.snapshot().live, null, 'her answer is over');
+    const told = () => [tab.snapshot().note?.code ?? null, !!d.q('[data-novie-note]')?.textContent];
+    assert.deepEqual(told(), ['approval_over', true]);
+    const looks = m.asked.length;
+    await pass(100);
+    assert.ok(m.asked.slice(looks).filter((a) => a.p === '/status').length > 10, 'she was asked again and again');
+    assert.deepEqual(told(), ['approval_over', true], 'and it still stands there');
+    await pass(30);
+    assert.deepEqual(told(), [null, false], 'not for ever');
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass, says } = await on(d);
+    let answer;
+    m.she.answer['/status'] = () => new Promise((good) => { answer = good; });
+    await pass(5);
+    assert.equal(says()[1], 'Fixing the search', 'one look late');
+    await pass(5);
+    assert.deepEqual(says(), ['Awake', null], 'nobody answers');
+    await pass(180);
+    assert.deepEqual(says(), ['One moment…', null], 'and then nobody knows that either');
+    delete m.she.answer['/status'];
+    await d.act(async () => { answer(status({ doing: it })); await tick(); });
+    assert.deepEqual(says(), ['Busy in T3', 'Fixing the search']);
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, clock, says } = await on(d);
+    // His phone slept for an hour. No clock has ticked.
+    clock.now += 3600_000;
+    let answer;
+    m.she.answer['/status'] = () => new Promise((good) => { answer = good; });
+    let back;
+    await d.act(async () => { back = tab.open(); });
+    assert.deepEqual(says(), ['One moment…', null], 'first she is asked');
+    await d.act(async () => { answer(status({ doing: { ...it, words: 'Something else' } })); await back; await tick(); });
+    assert.deepEqual(says(), ['Busy in T3', 'Something else']);
+    tab.close();
+  });
+  // Her history takes its time after her status: what she does is as old as the status.
+  for (const [takes, still] of [[2, true], [8, true], [20, false], [29, false]]) await withDom(server, {}, async (d) => {
+    const { m, tab, clock, says } = await on(d);
+    let answer;
+    m.she.answer['/history?limit=50'] = () => new Promise((good) => { answer = good; });
+    m.she.doing = { ...it, words: 'Something else' };
+    clock.now += 60_000;
+    let back;
+    await d.act(async () => { back = tab.open(); await tick(); });
+    clock.now += takes * 1000;
+    await d.act(async () => { answer(new Response(JSON.stringify({ messages: [], older: null }), { status: 200 })); await back; await tick(); });
+    assert.deepEqual(says(), still ? ['Busy in T3', 'Something else'] : ['Awake', null], `${takes} s`);
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, clock } = await on(d);
+    // He looked at another page of the app, and comes to hers again: the very first drawing.
+    clock.now += 60_000;
+    m.she.answer['/status'] = () => new Promise(() => {});
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), seen = [];
+    await d.mount(null);
+    const watch = new d.w.MutationObserver(() => { seen.push(d.q('[data-novie-doing]')?.textContent ?? ''); });
+    watch.observe(d.w.document.body, { childList: true, subtree: true });
+    await d.mount(d.React.createElement(NovieChat, { tab }));
+    watch.disconnect();
+    assert.ok(d.q('[data-novie-tab]'));
+    assert.deepEqual(seen.filter(Boolean), []);
+    tab.close();
+  });
+});
+
+test('an answer that takes its time: she is asked every five seconds all the same, and what she is doing does not go on and off', async () => {
+  for (const takes of [100, 600, 800, 950, 1200, 4000]) await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() };
+    m.deps.now = () => clock.now;
+    m.she.doing = { kind: 'elsewhere', words: 'Fixing the search', done: null, of: null, since: null, step: null, where: 't3', thread: null };
+    const { tab } = await page(d, m), line = () => d.q('[data-novie-doing]')?.textContent;
+    assert.equal(line(), 'Fixing the search');
+    let answer = null, asked = 0;
+    m.she.answer['/status'] = () => { asked += 1; return new Promise((good) => { answer = () => good(status({ doing: m.she.doing })); }); };
+    const gone = [];
+    for (let s = 5; s <= 120; s += 5) {
+      await d.act(async () => { void tab.glance(); await tick(); });
+      if (!line()) gone.push(s);
+      clock.now += takes;
+      await d.act(async () => { answer?.(); answer = null; await tick(); });
+      if (!line()) gone.push(s + takes / 1000);
+      clock.now += 5000 - takes;
+    }
+    assert.deepEqual([gone, asked >= 23], [[], true], `${takes} ms: asked ${asked} times`);
+    tab.close();
+  });
+});
+
+test('how often she is asked: every few seconds while she does something elsewhere and he looks, seldom otherwise', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), m = madeUp();
+    let now = Date.now();
+    m.deps.now = () => now;
+    const tab = new NovieTab('u1', m.deps);
+    const asks = async (seconds) => { const before = m.asked.filter((a) => a.p === '/status').length; for (let s = 5; s <= seconds; s += 5) { now += 5000; await tab.glance(); await tick(); } return m.asked.filter((a) => a.p === '/status').length - before; };
+    await tab.open();
+    assert.equal(await asks(120), 1, 'he looks at another page');
+    const away = tab.subscribe(() => {});
+    assert.equal(await asks(120), 6, 'she is awake');
+    m.she.doing = { kind: 'elsewhere', words: null, done: null, of: null, since: null };
+    await tab.open();
+    assert.equal(await asks(60), 12, 'she is busy elsewhere');
+    // What the page has to tell him stays longer than one look.
+    m.she.send = () => refuse('too_large', 413);
+    tab.type('Hello'); await tab.send(); await tick();
+    assert.ok(tab.snapshot().note);
+    assert.equal(await asks(20), 4, 'and she is asked all the same');
+    assert.ok(tab.snapshot().note, 'it still says why his message did not go');
+    away(); tab.close();
   });
 });
 
@@ -1899,6 +2127,29 @@ test('a fetch that is overtaken changes nothing: never a hole between what he ha
       assert.deepEqual([numbers()[0], numbers().at(-1), whole(numbers())], [100, 330, true], how);
       await tab.loadOlder();
       assert.deepEqual([numbers()[0], whole(numbers())], [50, true], `${how}: and the earlier ones belong there`);
+      tab.close();
+    }
+    // So much has been said that the overtaken fetch doesn't reach what he has loaded. It must not take that place: the way to earlier ones on the page belongs to another message.
+    {
+      const m = madeUp(), her = forgetful(m, many(0, 200)), tab = new NovieTab('u1', m.deps);
+      const numbers = () => tab.snapshot().lines.filter((l) => /^Line/.test(l.text)).map((l) => Number(l.text.slice(5)));
+      const row = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+      await tab.open(); await tab.loadOlder();
+      her.all = many(0, 900);
+      let come;
+      her.hold = (said) => new Promise((good) => { come = () => good(said); });
+      const back = tab.open(); await tick();
+      tab.type('Hello'); void tab.send(); await tick();
+      her.hold = null;
+      come(); await back; await tick();
+      assert.deepEqual(numbers(), row(100, 200), 'overtaken, and far behind: the talk stands as it was');
+      m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Hi.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(20);
+      her.all = many(0, 901);
+      await tab.open(); await tick();
+      const now = numbers();
+      assert.deepEqual([now, now[0] > 200, !!tab.snapshot().older], [row(now[0], 901), true, true], 'he starts again at the newest ones');
+      await tab.loadOlder();
+      assert.deepEqual(numbers(), row(now[0] - 50, 901), 'and the earlier ones are the ones right before them');
       tab.close();
     }
     // He presses for earlier ones, and before they come the page has started again at the newest: they are not put in front of those.
