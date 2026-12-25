@@ -132,4 +132,5 @@ export const IT_IT_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.changed": "Modificato: prima {before}, ora {after}.",
   "folders.files.none": "Non c’è nulla che si possa scaricare.",
   "folders.fileGone": "L’attività ha eliminato questo file. Se metti il suo lavoro nella cartella, sparisce anche lì.",
+  "folders.take.readAll": "Leggi prima tutte le righe cambiate",
 };

@@ -53,7 +53,7 @@ export function CodeResult({ task, projectId, result, changes, lines, seen, file
       {why && <p className="code-quiet">{why}</p>}
       {problem && <p role="alert" className="code-problem">{problem}</p>}
       {result.canTake && (lines === 'cut' || (unsized && !!problem)) && <button type="button" data-result-rest="" className="code-result-more" disabled={!!busy} onClick={rest}>{t(busy === 'lines' ? 'folders.take.restComing' : unsized ? 'common.tryAgain' : 'folders.take.rest')}</button>}
-      {offered && (seen === 'below' || seen === 'above') && <button type="button" data-question-more="" className="code-result-more" onClick={onRead}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</button>}
+      {offered && (seen === 'below' || seen === 'above') && <button type="button" data-question-more="" className="code-result-more" onClick={onRead}>{t('folders.take.readAll')}</button>}
       {offered && seen === 'seen' && !filesSeen && <button type="button" data-result-files-unseen="" className="code-result-more" onClick={onFile}>{t('folders.take.unseen')}</button>}
       {download.problem && <p role="alert" className="code-problem">{download.problem}</p>}
       {download.note}

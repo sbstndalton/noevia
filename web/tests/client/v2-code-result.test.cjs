@@ -105,7 +105,8 @@ test('the end of the lines alone is not enough: their beginning must have been i
     globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { seers.push([this, el]); this.cb([{ target: el, isIntersecting: el.hasAttribute('data-action-end') }]); } unobserve() {} disconnect() {} };
     try {
       d.s.tasks.push({ ...d.s.tasks[0], id: 'o2' }); await d.goTo('#/code/task/o2'); await d.settle(150);
-      assert.equal(d.take().disabled, true); assert.equal(d.q('[data-question-more]').textContent, 'It begins further up');
+      assert.equal(d.take().disabled, true); assert.equal(d.q('[data-question-more]').textContent, 'Read all the changed lines first', 'true from wherever he stands');
+      let led = ''; d.w.HTMLElement.prototype.scrollIntoView = function () { led = this.hasAttribute('data-request-start') ? 'beginning' : 'end'; }; await d.click(d.q('[data-question-more]')); assert.equal(led, 'beginning');
       await d.act(async () => { for (const [o, el] of seers) if (el.hasAttribute('data-request-start')) o.cb([{ target: el, isIntersecting: true }]); }); await d.settle(60); assert.equal(d.take().disabled, false);
     } finally { globalThis.IntersectionObserver = was; }
   });

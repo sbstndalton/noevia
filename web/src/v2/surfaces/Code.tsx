@@ -187,6 +187,11 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
   const block = approval && inCode ? <div ref={start}>{beginMark}<ActionCode approval={approval} />{endMark}</div> : changes ? <div>{(lined || takes) && beginMark}<ChangedCode changes={changes} waiting={review || !!takes} />{(lined || takes) && endMark}</div> : null;
   const split = beside && !!block;
   const seen = useSeen(approval && (!review || lined) ? approval.id : takes, end, split, begin);
+  /** To the lines he has not had before him. The buttons stand under them, so whoever comes from there begins at the beginning and reads down; further up, their end is next. */
+  const toLines = () => {
+    const past = !!end.current && end.current.getBoundingClientRect().top < (scroller.current?.getBoundingClientRect().top ?? 0);
+    if (seen === 'above' || past) showStart(begin.current, end.current); else showEnd(end.current, begin.current);
+  };
   const noLines = useAllSeen(takes, takes ? changes!.files.filter((f) => f.binary).length : 0, page, split);
   const length = !approval ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);
   const scroller = useRef<HTMLDivElement>(null);
@@ -257,7 +262,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, alone, found,
             {!split && block}
             {task && result?.state === 'apart' && task.status !== 'completed' && <p data-result-unfinished="" className="code-lies">{t('folders.take.unfinished')}</p>}
             {lies && <p data-work-lies="" className="code-lies">{lies}</p>}
-            {task && result && <CodeResult task={task} projectId={scope} result={result} changes={changes} lines={shown} seen={seen} filesSeen={noLines.all} onRead={() => (seen === 'above' ? showStart(begin.current, end.current) : showEnd(end.current, begin.current))} onFile={() => showEnd(noLines.first())} onWhole={whole} onDone={async () => { await code.load(); again(); }} />}
+            {task && result && <CodeResult task={task} projectId={scope} result={result} changes={changes} lines={shown} seen={seen} filesSeen={noLines.all} onRead={toLines} onFile={() => showEnd(noLines.first())} onWhole={whole} onDone={async () => { await code.load(); again(); }} />}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
             {state && !taskId && <MemberStart state={state} />}
           </div>
