@@ -640,10 +640,7 @@ const NOTHING_CHANGED: &str = "nothing-changed-card-timeout";
 #[test]
 fn a_task_that_changed_nothing_ends_without_a_question() {
     let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
-    let ran = run(
-        NOTHING_CHANGED,
-        f.get("scenarios").get(NOTHING_CHANGED),
-    );
+    let ran = run(NOTHING_CHANGED, f.get("scenarios").get(NOTHING_CHANGED));
     assert_eq!(text(&ran.asked), "[]", "nobody is asked");
     let failed = row(&ran, "review.failed").get("data");
     assert_eq!(failed.get("code").as_str(), Some("no_change"));

@@ -1661,7 +1661,11 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn declining_the_only_change_frees_the_project_at_once() {
     within(async {
-        let r = rig(Opts { review: true, ..Opts::default() }).await;
+        let r = rig(Opts {
+            review: true,
+            ..Opts::default()
+        })
+        .await;
         *r.agent.lock().unwrap() = Agent::Edit;
         let body = json!({"repository": "qa-repo", "prompt": GREET});
         let (status, started) = r.start(body.clone()).await;
@@ -1669,13 +1673,26 @@ async fn declining_the_only_change_frees_the_project_at_once() {
         let task = started["taskId"].as_str().unwrap().to_string();
         let card = r.card(&task, "edit_file").await;
         let no = json!({"decision": "deny", "approvalId": card["id"]});
-        let (status, _) = r.call(OWNER, "POST", &r.code(&format!("/{task}/approve")), Some(no)).await;
+        let (status, _) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(no),
+            )
+            .await;
         assert_eq!(status, 200);
         let end = r.ended(&task).await;
-        assert_eq!((&end["status"], &end["approval"]), (&json!("completed"), &Value::Null));
+        assert_eq!(
+            (&end["status"], &end["approval"]),
+            (&json!("completed"), &Value::Null)
+        );
         assert_eq!(end["review"]["code"], "no_change");
         assert_eq!(end["result"]["review"]["accepted"], false);
-        assert!(r.roles.lock().unwrap().is_empty(), "no reviewer for nothing");
+        assert!(
+            r.roles.lock().unwrap().is_empty(),
+            "no reviewer for nothing"
+        );
         let (_, active) = r.call(OWNER, "GET", "/api/code/active", None).await;
         assert_eq!(active["total"], 0);
         let (status, next) = r.start(body).await;

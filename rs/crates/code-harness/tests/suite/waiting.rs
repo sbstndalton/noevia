@@ -605,7 +605,11 @@ fn a_task_that_changed_nothing_ends_by_itself() {
 
 #[test]
 fn declining_the_only_action_ends_the_task_by_itself() {
-    let w = World::new(true, 60_000, vec![vec![Act::Ask("npm test")], finished_change()]);
+    let w = World::new(
+        true,
+        60_000,
+        vec![vec![Act::Ask("npm test")], finished_change()],
+    );
     let server = w.server();
     let task = w.start(&server).unwrap();
     let card = w.live_card(&server, &task);

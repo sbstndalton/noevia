@@ -383,7 +383,9 @@ impl Gate<'_> {
         if change.as_ref().is_some_and(|c| paths(c).is_empty()) && !files_cut {
             outcome = Some(Err(RoleFail {
                 code: s(NO_CHANGE),
-                reason: s("What the task changed was taken back again, so there is nothing to review."),
+                reason: s(
+                    "What the task changed was taken back again, so there is nothing to review.",
+                ),
             }));
         }
         let nothing = matches!(&outcome, Some(Err(f)) if f.code.as_str() == Some(NO_CHANGE));
