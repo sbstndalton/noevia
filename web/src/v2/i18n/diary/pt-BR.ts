@@ -422,7 +422,7 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.novie.waiting": "Ativado. A Novie vai aplicar isso na próxima vez que usar o diário.",
   "diary.novie.on": "Ativado até você desativar.",
   "diary.novie.notReady": "Ainda não disponível neste servidor.",
-  "diary.novie.needsKey": "A Novie precisa primeiro de uma chave de acesso de aplicativo.",
+  "diary.novie.needsKey": "A Novie precisa primeiro de uma chave para apps. Ela é criada em Configurações, em “Chaves para apps”.",
   "diary.novie.confirm": "A Novie poderá ler o seu diário até você desativar. O acesso fica guardado no computador dela.",
   "diary.novie.code": "Código do computador dela: {code}",
   "diary.novie.pauses": "Quando ela o ler, agentes agendados, resumos, a indexação de busca e execuções de agentes retomadas após uma reinicialização que usam serviços externos ficam em pausa até você desativar. Os fluxos ainda iniciam, mas uma etapa que precise de um serviço externo falha. Os backups continuam. Execuções perdidas ou com falha não se repetem.",

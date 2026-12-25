@@ -512,6 +512,6 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.model.programModels": "O {program} lista estes modelos. Seu plano decide quais deles respondem.",
   "chat.model.accountsFailed": "Não foi possível carregar os modelos das suas contas.",
   "chat.model.gone": "{name} não está mais disponível aqui. Escolha outro modelo.",
-  "chat.model.accountsOff": "Suas contas não podem responder nas conversas agora: isso está desativado neste servidor, ou ele não informa nada a respeito.",
-  "chat.model.accountsNoChoice": "Neste servidor, uma conversa não pode escolher o próprio modelo, então suas contas só podem responder em um projeto.",
+  "chat.model.accountsOff": "Suas contas não podem responder nos chats agora: isso está desativado neste servidor, ou ele não informa nada a respeito.",
+  "chat.model.accountsNoChoice": "Neste servidor, um chat não pode escolher o próprio modelo, então suas contas só podem responder em um projeto.",
 };
