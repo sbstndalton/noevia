@@ -54,6 +54,7 @@ fn homes_from_before(root: &Path) -> PathBuf {
     // What claude could do while codex's files were its own as well.
     std::fs::write(account.join("codex/taken"), "codex").unwrap();
     std::fs::hard_link(account.join("codex/taken"), account.join("claude/taken")).unwrap();
+    std::fs::set_permissions(account.join("codex/taken"), PermissionsExt::from_mode(0o666)).unwrap();
     symlink("../codex/sign-in", account.join("claude/led")).unwrap();
     std::fs::set_permissions(account.join("codex"), PermissionsExt::from_mode(0o777)).unwrap();
     for p in tree(&account).into_keys() {
@@ -116,11 +117,15 @@ fn homes_go_to_their_programs_and_back_and_twice_is_once() {
     assert!(tree(&homes) == own, "the second time changed something");
     for _ in 0..2 {
         assert!(share_all(&homes, BASE).unwrap());
-        // Only the mode codex's home should have had all along is new.
-        at_first
-            .get_mut(&cli_dir(&homes, ACCOUNT, "codex"))
-            .unwrap()
-            .2 = 0o40700;
+        // Only what claude had opened is closed.
+        for (path, mode) in [
+            ("codex", 0o40700),
+            ("codex/taken", 0o100600),
+            ("claude/taken", 0o100600),
+        ] {
+            let path = account_dir(&homes, ACCOUNT).join(path);
+            at_first.get_mut(&path).unwrap().2 = mode;
+        }
         assert_eq!(tree(&homes), at_first);
     }
 }

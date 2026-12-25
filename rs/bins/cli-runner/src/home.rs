@@ -76,7 +76,7 @@ impl Owner {
         }
     }
 
-    /// Owns directories while a home changes hands, and never a file. Nothing runs as it, and a runner from before
+    /// Owns directories while a home changes hands, and a file only while its mode is closed. Nothing runs as it, and a runner from before
     /// refuses a home that belongs to it.
     fn between(self) -> u32 {
         self.base + STRIDE - 1
@@ -334,17 +334,19 @@ type Step<'a> = &'a mut (dyn FnMut() -> io::Result<()> + Send);
 /// One home changes hands at a time.
 static CHANGING: Mutex<()> = Mutex::new(());
 
-/// Gives the directory `name` of `<homes>/<account>` and all in it to `to`, or finds that it is theirs already or not there.
+/// Gives the directory `name` of `<homes>/<account>` and all in it to `to`, or finds that it is theirs already or
+/// not there.
 ///
 /// No file is opened and no link followed: the work goes from directory to directory, as an id that owns nothing but
-/// the directories it is working on and may give files away.
+/// what it is working on and may give files away.
 /// - First every directory, from the top, becomes that id's ([`Owner::between`]): from here on no program gets in, and
 ///   whoever finds the home like this starts over, so it can stop anywhere and go on in either direction.
 /// - Then every file is given to `to`, and every directory after all that is in it, the top one last. So a home whose
 ///   top directory is somebody's is all theirs.
 ///
 /// While they shared an id, a program could give another program's file a second name in its own home. Which of the two
-/// is the real one cannot be told, so such a file goes to neither: it stays the account's, which no program is.
+/// is the real one cannot be told, so such a file goes to neither: it stays the account's, which no program is, and is
+/// closed to everybody else.
 fn change_hands(
     account: BorrowedFd<'_>,
     name: &CStr,
@@ -424,8 +426,25 @@ fn change_hands(
                 Met::File(dir, name, meta) => {
                     counts.entries += 1;
                     let elsewhere = outside.get(&(meta.st_dev, meta.st_ino)) != Some(&0);
-                    if !to.is_accounts(meta.st_uid) || (elsewhere && to.uid != to.account) {
+                    if !to.is_accounts(meta.st_uid) {
                         counts.left += 1;
+                    } else if elsewhere && to.uid != to.account {
+                        counts.left += 1;
+                        if meta.st_uid == rustix::process::getuid().as_raw() {
+                            return Ok(true);
+                        }
+                        // Whoever gave it the second name may have opened it to its group as well, or to everybody.
+                        let mode = Mode::from_raw_mode(meta.st_mode);
+                        let link = FileType::from_raw_mode(meta.st_mode) == FileType::Symlink;
+                        let open = !link && mode.intersects(Mode::RWXG | Mode::RWXO);
+                        if open {
+                            give(dir, name, to.between())?;
+                            let shut = mode - (Mode::RWXG | Mode::RWXO);
+                            rustix::fs::chmodat(dir, name, shut, AtFlags::empty())?;
+                        }
+                        if open || meta.st_uid != to.account {
+                            give(dir, name, to.account)?;
+                        }
                     } else if meta.st_uid != to.uid || meta.st_gid != to.account {
                         give(dir, name, to.uid)?;
                     }

@@ -2489,7 +2489,7 @@ fn reached() -> &'static std::collections::BTreeMap<(String, String), Vec<String
                 .filter(|l| l.0 == *me)
                 .chain(live.iter().filter(|l| l.0 != *me))
             {
-                let name = if name == me { "self" } else { name };
+                let name = if name == me { "self" } else { *name };
                 go.push_str(&format!("{name} {pid} {}\n", home.display()));
             }
             std::fs::write(home.join("go.new"), go).unwrap();
@@ -2501,7 +2501,7 @@ fn reached() -> &'static std::collections::BTreeMap<(String, String), Vec<String
             );
             let got = std::fs::read_to_string(home.join("got")).unwrap();
             for (name, ..) in &live {
-                let name = if name == me { "self" } else { name };
+                let name = if name == me { "self" } else { *name };
                 let worked = got
                     .lines()
                     .filter_map(|l| l.strip_prefix(name)?.strip_prefix(' '));
