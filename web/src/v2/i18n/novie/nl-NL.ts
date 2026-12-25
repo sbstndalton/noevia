@@ -94,7 +94,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.foundAsleep": "Slaapt tot {time}. Ze heeft je bericht, en dan gaat het verder.",
   "novie.file.add": "Bestanden of afbeeldingen toevoegen",
   "novie.file.list": "Bestanden voor het volgende bericht",
-  "novie.file.going": "Onderweg, {percent} %",
+  "novie.file.going": "Onderweg, {percent}%",
   "novie.file.there": "Bij haar, gaat mee met je bericht",
   "novie.file.remove": "{name} weglaten",
   "novie.file.retry": "{name} opnieuw proberen",

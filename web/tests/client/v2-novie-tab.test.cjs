@@ -600,7 +600,7 @@ test('pictures are fetched from this app by their id, one that is gone is said, 
     // The chips: progress in numbers, a reason, and a way out.
     m.files.by = null;
     await d.act(async () => { tab.files.add([aFile('list.pdf', 'pages')]); await tick(20); m.files.sent[0].progress(0.4); });
-    assert.match(d.q('[data-novie-file]').textContent, /list\.pdfOn its way, 40 %/);
+    assert.match(d.q('[data-novie-file]').textContent, /list\.pdfOn its way, 40%/);
     assert.equal(d.q('[data-novie-send]').disabled, true);
     await d.act(async () => { m.files.sent[0].good('f_1'); await tick(20); });
     assert.match(d.q('[data-novie-file="there"]').textContent, /goes with your message/);

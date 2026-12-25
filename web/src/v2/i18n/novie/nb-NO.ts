@@ -106,7 +106,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.file.noFolder": "Akkurat nå kan bare bilder gå til henne.",
   "novie.file.broken": "Den kom frem ødelagt.",
   "novie.file.lost": "Forbindelsen ble brutt.",
-  "novie.file.tooOld": "Hennes side kan ikke ta imot filer ennå.",
+  "novie.file.tooOld": "Novie kan ikke ta imot filer ennå.",
   "novie.picture.his": "Bildet ditt",
   "novie.picture.hers": "Et bilde fra Novie",
   "novie.picture.gone": "Her var det et bilde. Det kan ikke hentes lenger.",

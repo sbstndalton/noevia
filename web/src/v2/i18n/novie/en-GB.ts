@@ -93,7 +93,7 @@ export const EN_GB_NOVIE = {
   "novie.foundAsleep": "Asleep until {time}. She has your message, and it goes on then.",
   "novie.file.add": "Add files or pictures",
   "novie.file.list": "Files for the next message",
-  "novie.file.going": "On its way, {percent} %",
+  "novie.file.going": "On its way, {percent}%",
   "novie.file.there": "With her, goes with your message",
   "novie.file.remove": "Leave out {name}",
   "novie.file.retry": "Try {name} again",

@@ -94,7 +94,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.foundAsleep": "Dormindo até {time}. Ela tem a sua mensagem, e aí continua.",
   "novie.file.add": "Adicionar arquivos ou imagens",
   "novie.file.list": "Arquivos para a próxima mensagem",
-  "novie.file.going": "A caminho, {percent} %",
+  "novie.file.going": "A caminho, {percent}%",
   "novie.file.there": "Com ela, vai com a sua mensagem",
   "novie.file.remove": "Tirar {name}",
   "novie.file.retry": "Tentar {name} de novo",

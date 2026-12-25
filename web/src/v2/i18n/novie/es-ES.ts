@@ -102,7 +102,7 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.file.tooLarge": "Demasiado grande: 25 MB como máximo.",
   "novie.file.empty": "Este archivo está vacío.",
   "novie.file.heic": "Este navegador no puede convertir una foto HEIC en JPEG. Elígela como JPEG.",
-  "novie.file.noRoom": "Ahora mismo no hay sitio para él donde ella.",
+  "novie.file.noRoom": "Ahora mismo no tiene sitio para él.",
   "novie.file.noFolder": "Ahora mismo solo le pueden llegar imágenes.",
   "novie.file.broken": "Llegó dañado.",
   "novie.file.lost": "Se cortó la conexión.",

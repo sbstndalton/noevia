@@ -106,7 +106,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.file.noFolder": "Just nu kan bara bilder skickas till henne.",
   "novie.file.broken": "Den kom fram skadad.",
   "novie.file.lost": "Förbindelsen bröts.",
-  "novie.file.tooOld": "Hennes sida kan inte ta emot filer ännu.",
+  "novie.file.tooOld": "Novie kan inte ta emot filer än.",
   "novie.picture.his": "Din bild",
   "novie.picture.hers": "En bild från Novie",
   "novie.picture.gone": "Här fanns en bild. Den kan inte hämtas längre.",
