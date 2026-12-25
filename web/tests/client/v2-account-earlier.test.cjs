@@ -36,7 +36,7 @@ async function mountChat(d) {
   const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
-  await d.settle(400);
+  await d.settle(900); // the first look waits half a second for the chat to be saved
 }
 const line = (d) => d.q('[data-account-earlier]')?.textContent ?? null;
 
@@ -110,6 +110,57 @@ test('"New chat" takes the account and what is typed along, sends nothing, and l
     assert.match(d.q('button[aria-label^="Model "]').getAttribute('aria-label'), /opus/i);
     assert.equal(drafts.readDraft('c1'), 'half a thought');
     assert.deepEqual(calls.filter((c) => /\/api\/chat$/.test(c)), []);
+  });
+});
+
+test('"New chat with Claude": the first message goes to Claude, in a project and outside one, also where the project answers with another model', async () => {
+  for (const projectId of [null, 'p1']) {
+    const sent = [];
+    const project = { id: 'p1', name: 'Kitchen', goal: '', instructions: '', memories: [], files: [], provider: 'default', routing: 'manual', model: 'Synth-Home-8B', createdAt: 1, updatedAt: 1, chats: [] };
+    const chat = { id: 'c1', title: 'Dinners', updatedAt: 1, createdAt: 1, source: 'cli:claude-cli', model: 'opus' };
+    const base = world({ earlier: alone }).handler;
+    const handler = (rel, method, body) => {
+      const p = rel.split('?')[0];
+      if (p === '/api/workspace') return projectId ? { projects: [{ ...project, chats: [chat] }], freeChats: [] } : { projects: [project], freeChats: [chat] };
+      if (p === '/api/chat') { sent.push(body); return new Response('data: {"type":"delta","text":"ok"}\n\ndata: {"type":"done","model":"m"}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }); }
+      return base(rel, method, body);
+    };
+    await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
+      const where = projectId ? 'in a project' : 'outside';
+      await mountChat(d);
+      await d.waitFor(() => line(d), { what: `the line, ${where}` });
+      await d.setValue(d.qa('textarea[aria-label="Message"]')[0], 'carry me');
+      await d.click(d.qa('[data-account-earlier] button').find((b) => /New chat with Claude/.test(b.textContent)));
+      await d.waitFor(() => /opus/i.test(d.q('button[aria-label^="Model "]')?.getAttribute('aria-label') ?? ''), { what: `the pick in the new chat, ${where}` });
+      assert.deepEqual(sent, [], 'nothing is sent by itself');
+      await d.click(d.qa('button[aria-label="Send"]')[0]);
+      await d.waitFor(() => sent.length, { what: `the first message, ${where}` });
+      assert.deepEqual([sent[0].message, sent[0].source, sent[0].model, sent[0].projectId ?? null], ['carry me', 'cli:claude-cli', 'opus', projectId], where);
+      assert.notEqual(sent[0].chatId, 'c1');
+    });
+  }
+});
+
+test('stepping to another answer asks anew: the old number is gone at once and the new one comes', async () => {
+  const { shownKey } = await server.ssrLoadModule('/src/v2/data/earlier.ts');
+  const m = (content) => [{ id: 'a', content: 'Hi' }, { id: 'b', content }];
+  assert.notEqual(shownKey(m('one')), shownKey(m('two')), 'as many messages, another text');
+  assert.equal(shownKey(m('one')), shownKey(m('one')));
+  const answers = [{ content: 'Home answer.', senderLabel: 'Synth' }, { content: 'Hello.', senderLabel: 'opus', answeredBy: claude() }];
+  const history = [{ role: 'user', content: 'Hi', answers, answer: 1 }, HISTORY[1]];
+  const w = world({ history });
+  let now = all;
+  await withDom(server, { hash: '#/chat/c1', handler: (rel, method, body) => (rel.startsWith('/api/cli-providers/earlier/') ? now : w.handler(rel, method, body)) }, async (d) => {
+    await mountChat(d);
+    await d.waitFor(() => line(d) === 'Claude reads this chat so far.', { what: 'the first number' });
+    now = { ...some, sent: 0, total: 1, unproven: 1, from: [] };
+    const reply = d.qa('[data-role="assistant"]').at(-1);
+    const back = [...reply.querySelectorAll('button')].find((b) => /previous/i.test(b.getAttribute('aria-label') ?? ''));
+    assert.ok(back, 'the stepper');
+    await d.click(back);
+    assert.match(d.text(), /Home answer\./);
+    assert.equal(line(d), null, 'a number for another chat is not left standing');
+    await d.waitFor(() => /^Only this message goes along\./.test(line(d) ?? ''), { what: 'the number for what is shown now' });
   });
 });
 

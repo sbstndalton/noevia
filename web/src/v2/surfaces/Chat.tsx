@@ -64,7 +64,7 @@ import { uid, useChat } from '../data/use-chat';
 import { useFreshChatId } from '../data/use-fresh-chat';
 import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
 import { isCloudModel } from '../lib/cloud-models';
-import { isExternalSource } from '../lib/chat-model-choice';
+import { isExternalSource, type ChatModelChoice } from '../lib/chat-model-choice';
 import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
@@ -644,7 +644,11 @@ function ChatScreen() {
   // #223: the model chosen for this chat. A free chat holds one; so does a project chat the project is known for (not before the lists are read, and not a
   // chat started from a project page before its first message: it has no row, so no project here yet).
   const projectLocal = useProjectIsLocal(project);
-  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal)), sub ? null : { key: draftKey, userId: user.id });
+  // The pick "New chat with Claude" takes into the new chat. In a project that chat has no row yet either, but its project is known to honour picks (the chat it came
+  // from held this one): without it the first message would go to the project's model, not to the one the button named.
+  const [carried, setCarried] = useState<{ chatId: string; choice: ChatModelChoice } | null>(null);
+  const carriedHere = carried?.chatId === chatId;
+  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal) || carriedHere), sub ? null : { key: draftKey, userId: user.id });
   const chat = useChat(chatId, row, !!sub && !started, chatHome, modelChoice.choice);
   const chatModelProp = modelChoice.enabled ? { choice: modelChoice.choice, onChoose: modelChoice.choose, onClear: modelChoice.clear } : undefined;
   // C17: chat organising (suggested project and tags) is the server's switch; off means no request of its own.
@@ -754,20 +758,20 @@ function ChatScreen() {
   };
   // What the picked sign-in will read of this chat. "New chat" takes the pick and what is typed along; nothing is sent, and the text stays here too.
   const accountName = pickedAccount(modelChoice.choice, project);
-  const earlier = useEarlier(chatId, accountName !== null, messages.length, chat.streaming);
-  const carry = useRef<{ chatId: string; choice: NonNullable<typeof modelChoice.choice> } | null>(null);
+  const earlier = useEarlier(chatId, accountName !== null, messages, chat.streaming);
   const newChatWithAccount = () => {
     const [typed, waiting] = [readDraft(draftKey), readDraft(NEW_CHAT_DRAFT)];
     // Something else may already wait unsent in the new chat's box: it is kept.
     if (typed.trim()) writeDraft(NEW_CHAT_DRAFT, waiting.trim() && waiting !== typed ? `${waiting}\n\n${typed}` : typed);
     const id = startNewSession();
-    carry.current = modelChoice.choice ? { chatId: id, choice: modelChoice.choice } : null;
+    setCarried(modelChoice.choice ? { chatId: id, choice: modelChoice.choice } : null);
   };
+  const applied = useRef<string | null>(null);
   useEffect(() => {
-    if (!modelChoice.enabled || carry.current?.chatId !== chatId) return;
-    modelChoice.choose(carry.current.choice);
-    carry.current = null;
-  }, [chatId, modelChoice]);
+    if (!modelChoice.enabled || !carried || !carriedHere || applied.current === chatId) return;
+    applied.current = chatId;
+    modelChoice.choose(carried.choice);
+  }, [chatId, carried, carriedHere, modelChoice]);
   const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming, answersElsewhere(messages, modelChoice.choice, project));
   // "Shorten it" is offered only where it can help: a chat long enough to have something to shorten, a message without a pinned skill (the
   // server refuses those), and once. It shortens, then sends the same message again.

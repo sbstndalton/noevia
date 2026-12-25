@@ -22,7 +22,9 @@ import type { SignInGives } from '../lib/sign-in-gives';
 export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonly Provider[]; gives: SignInGives | null; signedIn: boolean; onChanged: () => void }) {
   const t = useT();
   const workspace = useOptionalWorkspace();
-  const remembers = useFeature('signInHistory').on;
+  const history = useFeature('signInHistory');
+  // While the server has not said which way it is switched, only what holds either way.
+  const alwaysAlone = history.known && !history.failed && !history.on;
   const old = oldChatGptRow(rows);
   const oldId = old?.id ?? '';
   const [routing, setRouting] = useState<RoutingModeSettings | 'failed' | null>(null);
@@ -118,7 +120,7 @@ export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonl
             <>
               {!gives?.models && <p className="max-w-prose text-xs text-fg-muted">{t('ai.cli.old.noNames')}</p>}
               {/* Moving takes something away: nothing said over the old connection goes along on the new one (it has no receipt). What is asked afterwards does, once the server sends it. */}
-              <p data-old-loses="" className="max-w-prose text-xs text-fg-muted">{t('ai.cli.old.moveLoses')}{remembers && <> {t('ai.cli.old.moveThen')}</>}</p>
+              <p data-old-loses="" className="max-w-prose text-xs text-fg-muted">{t(alwaysAlone ? 'ai.cli.old.moveLoses' : 'ai.cli.old.moveLosesBefore')}{history.on && <> {t('ai.cli.old.moveThen')}</>}</p>
               <Button size="sm" variant="secondary" data-old-move="" className="self-start max-md:min-h-touch" disabled={busy || !ready} onClick={() => void move()}>
                 {t.plural('ai.cli.old.move', projects.length)}
               </Button>

@@ -104,7 +104,7 @@ async function run(browser, { width, height, scheme }) {
   await p.locator('[data-old-used]').waitFor();
   check(await words(p.locator('[data-old-used]')) === '5 projects use the old connection.', `${tag}: five projects named`);
   check(await p.locator('[data-old-project]').count() === 5 && await p.locator('[data-old-remove]').count() === 0, `${tag}: no Remove while projects use it`);
-  check(/won't see what was said before, or the project's files/.test(await words(p.locator('[data-old-loses]'))), `${tag}: what moving takes away is said above the button`);
+  check(/only the message you type now, not what was said before/.test(await words(p.locator('[data-old-loses]'))), `${tag}: what moving takes away is said above the button`);
   await p.locator('[data-old-move]').scrollIntoViewIfNeeded();
   await fits('the ChatGPT card today');
   await touch('[data-old-move], [data-cli-gives] button', 'the ChatGPT card');

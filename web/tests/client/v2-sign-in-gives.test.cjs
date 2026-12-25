@@ -169,13 +169,11 @@ test('ChatGPT stands once in the picker; the old connection only where this proj
   });
 });
 
-test('an account whose models the server does not know says so and looks quieter; not where the server lists none at all', async () => {
+test('with earlier messages switched on, an account whose models the server does not know says so and looks quieter; not where it lists none at all, and not while the switch is off', async () => {
   const models = [{ id: 'm1', name: 'M 1' }];
-  for (const [accounts, want] of [
-    [[account('claude', { models }), account('codex', { models }), account('agy', { models: null })], ['gemini-cli']],
-    [[account('claude'), account('codex'), account('agy')], []],
-  ]) {
-    await withDom(server, { hash: '#/chat', handler: world({ accounts }) }, async (d) => {
+  const oneUnknown = [account('claude', { models }), account('codex', { models }), account('agy', { models: null })];
+  for (const [accounts, on, want] of [[oneUnknown, true, ['gemini-cli']], [oneUnknown, false, []], [[account('claude'), account('codex'), account('agy')], true, []]]) {
+    await withDom(server, { hash: '#/chat', handler: world({ accounts, flags: on ? { signInHistory: true } : {} }) }, async (d) => {
       await picker(d, { chatModel: { choice: null, onChoose() {} } });
       const quiet = d.qa('[data-subscription-row]').filter((r) => r.querySelector('[data-models-unknown]'));
       assert.deepEqual(quiet.map((r) => r.getAttribute('data-subscription-row')), want);
@@ -254,7 +252,7 @@ test('old connection: names the projects, moves them on one press, each to the s
     // What moving takes away stands right above the button, before he presses.
     const loses = d.q('[data-old-loses]');
     assert.equal(loses.nextElementSibling, d.q('[data-old-move]'));
-    assert.equal(loses.textContent, "In these projects ChatGPT then won't see what was said before, or the project's files and instructions. The old connection sends the whole conversation.");
+    assert.equal(loses.textContent, "In these projects ChatGPT will then see only the message you type now, not what was said before, and not the project's files and instructions. The old connection sends the whole conversation.");
     assert.equal(d.q('[data-old-chatgpt] [class*="warning"]'), null, 'both ways work: nothing pushes');
     st.refuse = 'p2';
     await d.click(d.q('[data-old-move]'));
@@ -449,4 +447,7 @@ test('what moving takes away is said in all nine languages, and no language says
   const then = new Set();
   for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) then.add(Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v)['ai.cli.old.moveThen']);
   assert.ok(then.size === 9 && !then.has(undefined));
+  const before = new Set();
+  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) before.add(Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v)['ai.cli.old.moveLosesBefore']);
+  assert.ok(before.size === 9 && !before.has(undefined));
 });

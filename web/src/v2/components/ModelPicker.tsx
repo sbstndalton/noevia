@@ -1066,7 +1066,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const standard = m.wireModel === g.providerId;
     // Short on the account's first line; the whole sentence stands once above all of them (data-accounts-note).
     // The server lists models for another account and none for this one (a sign-in that has not answered yet): the row says so, and is quieter than the others.
-    const unknown = !!g.subscription && standard && cliProviders.some((c) => c.models?.length) && cliProviders.some((c) => cliProviderRowId(c.cli) === g.providerId && !c.models?.length);
+    const unknown = history.on && !!g.subscription && standard && cliProviders.some((c) => c.models?.length) && cliProviders.some((c) => cliProviderRowId(c.cli) === g.providerId && !c.models?.length);
     const subNote = g.subscription && standard ? [sees?.short, unknown ? t('chat.model.modelsUnknown') : null].filter(Boolean).join(' · ') || null : null;
     const markLabel = cliName(g.providerId, g.label) ?? g.label;
     // No model is named to the account's program then, so it answers with its standard one: said as a model, not as an account.
