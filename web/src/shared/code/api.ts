@@ -81,6 +81,8 @@ export interface CodeTask {
   id: string; status: 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   stage: string | null; error: string | null; needsReconcile?: boolean; createdAt: number; updatedAt: number;
   task: string | null; branch: string | null;
+  /** Whether this task keeps the project's next one from starting, from a server that says it: a question whose program is stopped holds nothing (noevia#4711). */
+  holds?: boolean;
   /** The folder it works in, from a server that says it. */
   folder?: { id: string; name: string } | null;
   capabilities: CodeAction[]; steps: { id: string; title: string; status: string }[];

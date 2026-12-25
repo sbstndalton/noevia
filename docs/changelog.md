@@ -12,6 +12,8 @@ The start of a task in Code is new. A new task is one question, “What should w
 
 A project's instructions and memory are never written over unseen: Save sends what the writing started from, and the server compares and saves under one lock. When the instructions changed on another device in between, or the same line of the memory did, nothing is saved, and the page shows what is there now and asks. Lines of the memory that were only added, or changed in other places, are put together without a question. (`POST /api/projects/<id>/config` takes `was: {"instructions": …, "memories": […]}` and answers 409 with what is there; without `was` it works as before.)
 
+In Code the next task can be started while a finished change only waits for an answer (with #4711). While a task works, or a question still holds its program, the page says so as before.
+
 A permission question names a file by its place in the task's folder, not by the server's inner path, once the server says which folder that is and that the file is really in it (`workspace`, `placed` in `approval.requested`). A file the server's check did not find in it is named whole, with “not confirmed to be in the task's folder”. The whole path stays in the details.
 
 The Code page says less that isn't so: the server's own note “Pin the harness configuration” is no step of the assistant any more, so a task that did nothing really says that it ended before it began; a task whose words nobody knows has no message bubble; nobody is said to have found a change all right when there was none; “updated 59 min ago” is a whole phrase; stopping a task that asks says what happens to its question; a member on a phone reads who starts a task.
