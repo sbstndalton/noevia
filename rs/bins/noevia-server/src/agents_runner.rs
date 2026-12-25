@@ -414,7 +414,7 @@ pub(crate) struct StagedTickTask {
     created_at: i64,
     store: Arc<Store>,
     armed: bool,
-    lock: Option<std::fs::File>,
+    lock: Option<HeldLock>,
 }
 
 impl StagedTickTask {
@@ -515,7 +515,7 @@ pub struct Service {
 #[derive(Default)]
 struct PendingResume {
     runs: Vec<(String, String)>,
-    lock: Option<std::fs::File>,
+    lock: Option<HeldLock>,
 }
 
 /// Ownership mode for the deployment's `agents-runner.lock` flock during a run.
@@ -523,7 +523,7 @@ enum RunLock {
     /// Acquire `self.lock` (if configured) inside `run_brief` and release when the task exits.
     Acquire,
     /// Caller already acquired the flock for this single run; release when the task exits.
-    Owned(#[allow(dead_code)] std::fs::File),
+    Owned(#[allow(dead_code)] HeldLock),
     /// Caller (`resume_waiting` drain loop) holds the flock continuously across sequential runs.
     HeldByCaller,
 }
@@ -2743,7 +2743,7 @@ impl Service {
         self.spawn_with(user, run, None);
     }
 
-    fn spawn_with(self: &Arc<Self>, user: String, run: String, lock: Option<std::fs::File>) {
+    fn spawn_with(self: &Arc<Self>, user: String, run: String, lock: Option<HeldLock>) {
         let run_lock = match lock {
             Some(file) => RunLock::Owned(file),
             None => RunLock::Acquire,
@@ -4003,7 +4003,7 @@ impl Service {
         }
     }
 
-    fn lock_file(&self, wait: Duration) -> Result<Option<std::fs::File>, Stop> {
+    fn lock_file(&self, wait: Duration) -> Result<Option<HeldLock>, Stop> {
         match &self.lock {
             None => Ok(None),
             Some(path) => open_lock(path, wait).map(Some),
@@ -5438,9 +5438,21 @@ enum TaskLoopOutcome {
     Finished(String),
 }
 
+/// A lock file of the runner, locked by this process, until this is dropped (also when its holder panics).
+#[derive(Debug)]
+struct HeldLock(std::fs::File);
+
+/// Unlocked by hand, then closed: a program that is being started has a copy of every open file until it runs,
+/// and closing ours alone would leave the lock taken for that long (noevia#4754).
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 /// Takes the run lock (`flock`, exclusive, non-blocking), looking again for `wait` (blocking sleeps:
 /// only for a caller on a blocking thread, or `Duration::ZERO`).
-fn open_lock(path: &std::path::Path, wait: Duration) -> Result<std::fs::File, Stop> {
+fn open_lock(path: &std::path::Path, wait: Duration) -> Result<HeldLock, Stop> {
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -5450,7 +5462,7 @@ fn open_lock(path: &std::path::Path, wait: Duration) -> Result<std::fs::File, St
     let began = Instant::now();
     loop {
         match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(HeldLock(f)),
             Err(_) if began.elapsed() < wait => std::thread::sleep(Duration::from_millis(25)),
             Err(_) => return Err(Stop::Failed("other-front")),
         }
