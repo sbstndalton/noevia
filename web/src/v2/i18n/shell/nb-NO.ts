@@ -71,7 +71,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.agent.more": "Mer i Chat",
   "rail.engineDown": "Motoren er nede",
   "rail.gpuBusy": "GPU opptatt",
-  "rail.engineIdle": "Motoren er ledig",
+  "rail.engineIdle": "Motoren er klar",
   "rail.chatActions": "Handlinger for {title}",
   "rail.moreActions": "Flere handlinger",
   "rail.exportMarkdown": "Eksporter som Markdown",

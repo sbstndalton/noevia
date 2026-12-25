@@ -71,7 +71,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "rail.agent.more": "Altro in Chat",
   "rail.engineDown": "Motore non raggiungibile",
   "rail.gpuBusy": "GPU occupata",
-  "rail.engineIdle": "Motore inattivo",
+  "rail.engineIdle": "Motore pronto",
   "rail.chatActions": "Azioni per {title}",
   "rail.moreActions": "Altre azioni",
   "rail.exportMarkdown": "Esporta come Markdown",

@@ -90,7 +90,7 @@ export const EN_GB_SHELL = {
   "rail.agent.more": "More in Classic",
   "rail.engineDown": "Engine down",
   "rail.gpuBusy": "GPU busy",
-  "rail.engineIdle": "Engine idle",
+  "rail.engineIdle": "Engine ready",
   "rail.chatActions": "{title} actions",
   "rail.moreActions": "More actions",
   "rail.exportMarkdown": "Export as Markdown",

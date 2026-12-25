@@ -71,7 +71,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.agent.more": "Mer i Chatt",
   "rail.engineDown": "Motorn är nere",
   "rail.gpuBusy": "GPU upptagen",
-  "rail.engineIdle": "Motorn är ledig",
+  "rail.engineIdle": "Motorn är klar",
   "rail.chatActions": "Åtgärder för {title}",
   "rail.moreActions": "Fler åtgärder",
   "rail.exportMarkdown": "Exportera som Markdown",

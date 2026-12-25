@@ -71,7 +71,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.agent.more": "Meer in Chat",
   "rail.engineDown": "Engine is uit de lucht",
   "rail.gpuBusy": "GPU bezet",
-  "rail.engineIdle": "Engine staat stil",
+  "rail.engineIdle": "Engine is klaar",
   "rail.chatActions": "Acties voor {title}",
   "rail.moreActions": "Meer acties",
   "rail.exportMarkdown": "Exporteren als Markdown",
