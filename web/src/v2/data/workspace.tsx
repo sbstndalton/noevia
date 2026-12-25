@@ -12,9 +12,10 @@ import '../i18n/shell';
 import { t } from '../i18n';
 import { formatMonthDay, formatWeekday } from '../i18n/format';
 
-// Phase 2: the person's real chat lists and projects from GET /api/workspace. Every list write is
-// the legacy whole-list save (POST /api/freechats, POST /api/projects/:id/chats), queued per list
-// so two writes to one list never race (the same rule App.tsx follows).
+// Phase 2: the person's real chat lists and projects from GET /api/workspace. A list write (POST /api/freechats,
+// POST /api/projects/:id/chats) sends only the chat that changed: the server merges it into the stored list and keeps the
+// rest, and a list of a few thousand chats is over the size a save may have (#4710). Writes are queued per list so two
+// writes to one list never race (the same rule App.tsx follows).
 
 export type ChatRow = ChatMeta & { projectId: string | null };
 
@@ -69,8 +70,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   freeRef.current = freeChats;
   const queue = useRef(new Map<string, Promise<void>>());
   const request = useRef(0);
-  // A list write rebuilds the whole list from local state, so it may only run once a GET has
-  // succeeded; before that the local list is empty and would overwrite the server's.
+  // A list write rebuilds the local list from local state, so it may only run once a GET has
+  // succeeded; before that the local list is empty.
   const listsReady = useRef(false);
   // Writers waiting for the first successful read: resolved true when a read succeeds, false when a read fails.
   const readyWaiters = useRef<Array<(ok: boolean) => void>>([]);
@@ -111,8 +112,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const listOf = (projectId: string | null): ChatMeta[] | undefined =>
     projectId === null ? freeRef.current : projectsRef.current.find((p) => p.id === projectId)?.chats;
 
-  const writeList = async (projectId: string | null, next: ChatMeta[]) => {
-    const result = projectId === null ? await saveFreeChats(next) : await saveProjectChats(projectId, next);
+  /** Saves chat `changed` of the list, which is `next` with it. */
+  const writeList = async (projectId: string | null, next: ChatMeta[], changed: string) => {
+    const sent = next.filter((c) => c.id === changed);
+    const result = projectId === null ? await saveFreeChats(sent) : await saveProjectChats(projectId, sent);
     request.current += 1; // a GET begun before this write may carry the old list
     const saved = withoutSkipped(next, skippedChatIds(result));
     if (projectId === null) { freeRef.current = saved; setFreeChats(saved); }
@@ -142,14 +145,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const list = listOf(chat.projectId);
     if (!list?.some((c) => c.id === chat.id)) return;
     const saved = typeof patch.title === 'string' ? { ...patch, title: patch.title.slice(0, 120) } : patch;
-    await writeList(chat.projectId, list.map((c) => (c.id === chat.id ? { ...c, ...saved } : c)));
+    await writeList(chat.projectId, list.map((c) => (c.id === chat.id ? { ...c, ...saved } : c)), chat.id);
   }), []);
 
   const upsertChat = useCallback((projectId: string | null, chatId: string, make: (existing: ChatMeta | undefined) => ChatMeta) => run(projectId, async () => {
     await readyLists();
     const list = listOf(projectId);
     if (!list) return;
-    await writeList(projectId, upsertChatMeta(list, chatId, make));
+    await writeList(projectId, upsertChatMeta(list, chatId, make), chatId);
   }), []);
 
   const deleteChat = useCallback((chat: ChatRow) => {

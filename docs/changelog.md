@@ -8,6 +8,10 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+A folder that was once the Diary folder stays private. Choosing another Diary folder moves nothing, and until now the old folder was then an ordinary one: chats with a cloud model and agents could read it, and it could be copied into projects. Now it stays closed to them, and Settings, Storage lists it with a button that makes it ordinary. This holds when the storage address changes on the same server, and for a Diary that lay at the top of the storage: then the whole storage stays closed to them. Folders left before this version are not known. A Diary folder that can't be used (`.`, `../x`, a space before or after a name) is refused when saving.
+
+A question of the coding agent holds every change it asks about, and says what is cut (#4607). `approval.requested` had the call's first change only, its texts ending at 4,000 characters without a word. Beside that `diff`, which stays as it was, the request now has `changes`, all changes of the call in order as `{path, oldText, newText, oldCut, newCut}`, and `changesTotal`, how many the call holds. A text is whole up to 65,536 characters, a request up to 262,144 for all paths and texts and 100 changes; what isn't there in full is marked. The card for a finished change has `filesCut`: true when its list of files, 200 at most, is not all of them. The page does not use these fields yet.
+
 The app opens faster: its code, the account's settings and the feature switches are asked for together once the session is known, instead of one after another. In a long chat only the row that changed is drawn again while an answer comes in; with 300 messages the longest standstill on a slowed phone went from more than a second to about a tenth.
 
 The thinking level stays in the model menu when it is on Auto. The server calls that setting "off", and the menu took it for a model without levels, so nobody could leave Auto there.
