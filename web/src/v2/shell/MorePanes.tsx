@@ -106,7 +106,7 @@ export function KeybindingsPane() {
 /** A build is named by its commit, 40 characters that leave a phone no room for the words beside it: its first nine say the same. The whole one is in the title. */
 export const shortBuild = (id: string): string => (/^[0-9a-f]{40}$/.test(id) ? id.slice(0, 9) : id);
 function Build({ id, ...data }: { id: string }) {
-  return <code {...data} title={id} className="min-w-0 max-w-[60%] break-words text-end text-sm text-fg-muted">{shortBuild(id)}</code>;
+  return <code {...data} title={id} className="min-w-0 max-w-3/5 break-words text-end text-sm text-fg-muted">{shortBuild(id)}</code>;
 }
 
 export function AboutPane() {

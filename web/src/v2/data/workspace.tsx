@@ -90,8 +90,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       freeRef.current = ws.freeChats ?? [];
       setProjects(projectsRef.current);
       setFreeChats(freeRef.current);
-      setError(null);
       setUnread(false);
+      setError(null);
       listsReady.current = true;
       settleReady(true);
     } catch (e) {

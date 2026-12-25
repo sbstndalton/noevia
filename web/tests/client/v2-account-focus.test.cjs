@@ -10,8 +10,10 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 const at = (d) => d.w.document.activeElement;
 const nowhere = (d) => at(d) === d.w.document.body;
-/** A browser drops the focus from a button that is switched off; jsdom keeps it. */
-const likeABrowser = (d) => { new d.w.MutationObserver(() => { if (at(d)?.disabled) at(d).blur(); }).observe(d.w.document.body, { attributes: true, subtree: true, attributeFilter: ['disabled'] }); };
+/** Is the focus on `el`? Not assert.equal: a red one would print the whole page and run out of memory. */
+const on = (d, el, what = 'the focus') => assert.ok(el && at(d) === el, `${what}: it is on ${at(d)?.outerHTML.slice(0, 120)}`);
+/** A browser drops the focus from a button that is switched off; jsdom keeps it, and does not let such a button be blurred either: something else takes the focus and goes. */
+const likeABrowser = (d) => { new d.w.MutationObserver(() => { if (!at(d)?.disabled) return; const other = d.w.document.createElement('input'); d.w.document.body.append(other); other.focus(); other.remove(); }).observe(d.w.document.body, { attributes: true, subtree: true, attributeFilter: ['disabled'] }); };
 const press = async (d, el) => { el.focus(); await d.click(el); await d.settle(20); };
 
 test('sign-in: "Use a password instead" goes on to the name, or with a name to the password; back again to the passkey button', async () => {
@@ -23,13 +25,13 @@ test('sign-in: "Use a password instead" goes on to the name, or with a name to t
     const secret = () => d.q('input[autocomplete="current-password"]');
     await press(d, d.byText('button', 'Use a password instead'));
     assert.ok(secret());
-    assert.equal(at(d), name(), 'no name yet: that comes first');
+    on(d, name(), 'no name yet: that comes first');
     await d.setValue(name(), 'someone');
     await press(d, d.byText('button', 'passkey instead'));
     assert.equal(secret(), null);
-    assert.equal(at(d), d.q('button[type="submit"]'));
+    on(d, d.q('button[type="submit"]'));
     await press(d, d.byText('button', 'Use a password instead'));
-    assert.equal(at(d), secret());
+    on(d, secret());
   });
 });
 
@@ -47,7 +49,7 @@ test('sign-in: refused after a press on the button, the focus is in the password
     await d.act(async () => { button.form.dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true })); });
     await d.waitFor(() => tries === 1 && !d.q('button[type="submit"]').disabled, { what: 'the answer' });
     await d.settle(20);
-    assert.equal(at(d), d.q('input[autocomplete="current-password"]'));
+    on(d, d.q('input[autocomplete="current-password"]'));
   });
 });
 
@@ -104,8 +106,8 @@ test('signing out one device: said where its row was, with the focus on it; a fa
     await d.settle(20);
     const note = d.q('[data-device-ended]');
     assert.match(note.textContent, /Signed out that device/);
-    assert.equal(note.nextElementSibling, after, 'it stands where the row was');
-    assert.equal(at(d), note);
+    assert.ok(note.nextElementSibling === after, 'it stands where the row was');
+    on(d, note);
     fail = true;
     await press(d, out(rows()[2]));
     assert.match(d.q('[data-device-ended] [role="alert"]').textContent, /did not work/);

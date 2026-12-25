@@ -69,7 +69,7 @@ async function periods(browser, base, w, locale) {
 
 async function twoFactor(browser, base, w) {
   const p = await page(browser, base, { w }, '#/settings/account');
-  const button = p.getByRole('button', { name: 'Set up', exact: true }).first();
+  const button = p.getByRole('button', { name: /^Set up two-factor/ }).first();
   await button.waitFor({ timeout: 10000 });
   await button.scrollIntoViewIfNeeded();
   const words = await box(button.locator('xpath=..').locator('> span').first());
@@ -145,9 +145,9 @@ async function low(browser, base, w, h) {
   const p = await page(browser, base, { w, h }, '#/chat');
   const nav = p.locator('nav[data-phone-tabs]');
   await nav.waitFor();
-  const tabs = await Promise.all((await nav.locator('button').all()).map(async (b) => ({ ...(await box(b)), name: (await b.innerText()).trim() })));
+  const tabs = await Promise.all((await nav.locator('button').all()).map(async (b) => ({ ...(await box(b)), name: (await b.innerText()).trim().split('\n')[0] })));
   const fit = tabs.every((t) => t.x >= -0.5 && t.right <= w + 0.5 && t.tl >= t.x - 0.5 && t.tr <= t.right + 0.5);
-  check(tabs.length >= 4 && fit, `${w}x${h} bar: ${tabs.map((t) => t.name).join(' · ')} all inside (last ends at ${n(tabs.at(-1).right)})`);
+  check(tabs.length === 5 && fit, `${w}x${h} bar: ${tabs.map((t) => t.name).join(' · ')} all inside (last ends at ${n(tabs.at(-1).right)})`);
   check(tabs.every((t) => t.h >= 44 && t.w >= 44) && await nav.evaluate((el) => el.scrollHeight <= el.clientHeight), `${w}x${h} bar: 44 px each, nothing taller than the bar`);
   await shot(p, `${w}x${h}-bar`);
   await p.context().close();
@@ -156,7 +156,7 @@ async function low(browser, base, w, h) {
 (async () => {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1' }, stdio: ['ignore', 'ignore', 'inherit'] });
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1' }, stdio: ['ignore', 'ignore', 'inherit'] });
   let browser;
   try {
     for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }

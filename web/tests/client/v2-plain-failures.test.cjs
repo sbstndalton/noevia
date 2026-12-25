@@ -12,7 +12,8 @@ const RAW = /\/api\/|\b(GET|POST|HTTP)\b|failed: \d|502/;
 
 test('the chats could not be read: a sentence with Try again, which reads them', async () => {
   let down = true;
-  const handler = (rel) => (rel === '/api/workspace' ? (down ? json({}, 502) : { projects: [], freeChats: [{ id: 'c1', title: 'Garden plan', updatedAt: Date.now(), createdAt: 1 }] }) : rel === '/api/features' ? { flags: {} } : undefined);
+  const writes = [];
+  const handler = (rel, method) => (method !== 'GET' && writes.push(`${method} ${rel}`), rel === '/api/workspace' ? (down ? json({}, 502) : { projects: [], freeChats: [{ id: 'c1', title: 'Garden plan', updatedAt: Date.now(), createdAt: 1 }] }) : rel === '/api/features' ? { flags: {} } : undefined);
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
@@ -26,6 +27,10 @@ test('the chats could not be read: a sentence with Try again, which reads them',
     await d.waitFor(() => list()?.querySelector('[role="alert"]'), { what: 'the sentence' });
     assert.equal(list().querySelector('[role="alert"]').textContent, 'Could not load your chats.');
     assert.doesNotMatch(d.text(), RAW);
+    // The list here is empty only because it was not read: saved now, it would take the place of all his chats on the server.
+    const refused = await d.act(() => ws.upsertChat(null, 'c9', () => ({ id: 'c9', title: 'New', updatedAt: 1, createdAt: 1 })).then(() => false, () => true));
+    assert.equal(refused, true, 'nothing is saved before the chats were read');
+    assert.deepEqual(writes, []);
     down = false;
     await d.click(d.q('[data-chats-again]'));
     await d.waitFor(() => d.q('[data-chat-row="c1"]'), { what: 'the chats' });

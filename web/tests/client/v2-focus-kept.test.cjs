@@ -35,6 +35,29 @@ test('a narrow sheet takes the focus itself, and a caller with a place of its ow
   });
 });
 
+test('a sheet opened by code gives the focus back to what opened it, unless he has gone on', async () => {
+  await withDom(server, {}, async (d) => {
+    const { Drawer, DrawerContent, DrawerTitle, DrawerDescription } = await d.ssr('/src/v2/components/ui/drawer.tsx');
+    const E = d.React.createElement;
+    function Page() {
+      const [open, setOpen] = d.React.useState(false);
+      return E('div', null, E('button', { id: 'opens', onClick: () => setOpen(true) }, 'Open it'), E('input', { id: 'next' }),
+        E(Drawer, { open, onOpenChange: setOpen }, E(DrawerContent, null, E(DrawerTitle, null, 'Sheet'), E(DrawerDescription, null, 'Sheet'), E('button', { id: 'goes-on', onClick: () => { setOpen(false); d.q('#next').focus(); } }, 'Go on'))));
+    }
+    await d.mount(E(Page));
+    const opener = d.q('#opens');
+    const open = async () => { opener.focus(); await d.click(opener); return d.waitFor(() => { const s = d.q('[data-slot="drawer-content"][data-state="open"]'); return s && at(d) === s && s; }, { timeout: 3000, what: 'the focus in the sheet' }); };
+    await key(d, await open(), 'Escape');
+    await d.waitFor(() => at(d) === opener, { timeout: 4000, what: 'the focus on the button that opened it' });
+    await open();
+    await d.waitFor(() => d.q('#goes-on'), { what: 'its button' });
+    await d.click(d.q('#goes-on'));
+    await d.waitFor(() => !d.q('[data-slot="drawer-content"][data-state="open"]'), { what: 'the sheet to close' });
+    await d.settle(600);
+    assert.ok(at(d) !== opener, 'the opener does not take the focus from where he went');
+  });
+});
+
 const projects = () => ['Alder', 'Birch', 'Cedar'].map((name, i) => ({ id: `p${i}`, name, goal: '', instructions: '', memories: [], files: [], chats: [], createdAt: 1, updatedAt: now - i * DAY }));
 const projectWorld = () => {
   const w = { projects: projects() };

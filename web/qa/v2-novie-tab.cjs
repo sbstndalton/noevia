@@ -113,7 +113,7 @@ async function walk(browser, size, scheme) {
     await fits('hello');
     await shot('2-hello');
     if (size.phone) {
-      await page.locator('[data-phone-tab="agent"]').tap();
+      await page.locator('main [data-menu-button]').first().tap(); // her own tab, pressed again, goes to the end of the talk
       const menu = page.locator('[data-phone-menu]');
       await page.waitForTimeout(500);
       check(/Novie/.test(await menu.locator('h2').first().innerText()), `${at}: the phone's menu is called Novie`);
