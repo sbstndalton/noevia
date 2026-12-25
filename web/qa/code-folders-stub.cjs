@@ -24,6 +24,8 @@ function foldersServer(over = {}) {
   const look = (id) => {
     const p = { name: s.projects[id] ?? id, files: 42, bytes: 183000, leftOut: LEFT, goesTo: s.goesTo, allowed: true, code: null, ...s.preview[id] };
     if (s.folders.some((f) => f.project?.id === id)) Object.assign(p, { allowed: false, code: 'already_imported' });
+    // Here the server stops counting.
+    if (['empty', 'too_large', 'too_many'].includes(p.code)) Object.assign(p, { name: null, files: 0, bytes: 0, leftOut: [] });
     return { projectId: id, ...p, token: p.allowed ? token(id) : null };
   };
   const make = (body) => {

@@ -146,8 +146,8 @@ test('the assistant became one outside while he looked: he is shown it, nothing 
 
 test('a project that may not come in says why and has no button', async () => {
   for (const [code, re] of [['local_only', /stays on your own machines/], ['empty', /no file in this project/], ['too_many', /more files than/], ['too_large', /more than a Code folder can hold/], ['a new one', /That didn’t work/]]) {
-    await sheet({ s: foldersServer({ preview: { garden: { allowed: false, code, ...(code === 'empty' ? { files: 0, bytes: 0 } : {}) } } }) }, async (d) => {
-      await d.open(); await d.press('[data-project="garden"]'); d.says(re); assert.equal(d.q('[data-bring-in]'), null, code); assert.equal(!!d.q('[data-comes-in]'), code !== 'empty');
+    await sheet({ s: foldersServer({ preview: { garden: { allowed: false, code } } }) }, async (d) => {
+      await d.open(); await d.press('[data-project="garden"]'); d.says(re); assert.equal(d.q('[data-bring-in]'), null, code); assert.equal(!!d.q('[data-comes-in]'), ['local_only', 'a new one'].includes(code), code);
     });
   }
 });
