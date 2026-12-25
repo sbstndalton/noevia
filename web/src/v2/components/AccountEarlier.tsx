@@ -1,4 +1,4 @@
-import type { Earlier } from '../../shared/cli-earlier';
+import { OTHER_ACCOUNT, type Earlier } from '../../shared/cli-earlier';
 import '../i18n/chat';
 import { useT } from '../i18n';
 import { formatCount } from '../i18n/format';
@@ -11,7 +11,7 @@ const n = (v: number) => formatCount(v, undefined, 0);
 export function AccountEarlier({ earlier, name, onNewChat }: { earlier: Earlier; name: string; onNewChat: () => void }) {
   const t = useT();
   const { state, sent, total, tooOld, unproven, from } = earlier;
-  const others = from.filter((f) => f !== name);
+  const others = from.filter((f) => f !== name).map((f) => (f === OTHER_ACCOUNT ? t('chat.earlier.otherAccount') : f));
   const nothing = state !== 'ok' || sent === 0;
   const line = state === 'diary' ? t('chat.earlier.diary', { name })
     : nothing ? t('chat.earlier.none', { name })

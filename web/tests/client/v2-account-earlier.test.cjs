@@ -42,8 +42,8 @@ const line = (d) => d.q('[data-account-earlier]')?.textContent ?? null;
 
 test('the numbers are read as a whole or not at all', async () => {
   const { parseEarlier } = await server.ssrLoadModule('/src/shared/cli-earlier.ts');
-  assert.deepEqual(parseEarlier({ ...some, from: ['claude', 'codex', 'moon', 7] }), { ...some, from: ['Claude', 'ChatGPT'] });
-  assert.deepEqual(parseEarlier({ ...some, from: ['Claude', 'ChatGPT'] }).from, ['Claude', 'ChatGPT'], 'as a saved reply holds them');
+  assert.deepEqual(parseEarlier({ ...some, from: ['claude', 'codex', 'moon', 7, 'constructor'] }), { ...some, from: ['Claude', 'ChatGPT', 'other'] }, 'one without a name is not left out');
+  assert.deepEqual(parseEarlier({ ...some, from: ['Claude', 'ChatGPT', 'other'] }).from, ['Claude', 'ChatGPT', 'other'], 'as a saved reply holds them');
   for (const bad of [null, {}, { ...some, sent: -1 }, { ...some, sent: 6 }, { ...some, total: '5' }, { ...some, state: 'maybe' }]) assert.equal(parseEarlier(bad), null);
 });
 
@@ -62,6 +62,16 @@ test('part of the chat goes along: how much, and on a press what stays and to wh
     assert.doesNotMatch(said, /not written with your sign-ins|not from your accounts/i);
     assert.match(said, /Answers from ChatGPT in this chat go to Claude too\./);
     assert.doesNotMatch(said, /long/, 'nothing was left out for its length');
+  });
+});
+
+test('an account without a name here is said, never left out', async () => {
+  await withDom(server, { hash: '#/chat/c1', handler: world({ earlier: { ...some, unproven: 0, sent: 5, from: ['claude', 'moon', 'codex'] } }).handler }, async (d) => {
+    await mountChat(d);
+    await d.waitFor(() => line(d), { what: 'the line' });
+    await d.click(d.q('[data-account-earlier] button'));
+    await d.waitFor(() => d.q('[data-slot="popover-content"]'), { what: 'the details' });
+    assert.match(d.q('[data-slot="popover-content"]').textContent, /Answers from another account, ChatGPT in this chat go to Claude too\./);
   });
 });
 
@@ -178,7 +188,7 @@ test('at the reply: what went along with it, in its own numbers; nothing when al
 });
 
 const NOTES = {
-  on: { short: 'Can read earlier answers from your accounts', first: 'Your accounts see the message you type now and can see earlier questions they answered in the same chat.', more: 'Other answers, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
+  on: { short: 'Can read earlier answers from your accounts', first: 'Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat.', more: 'Other answers, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
   off: { short: 'Starts fresh with every message', first: 'Your accounts see only the message you type now.', more: 'Earlier messages, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
   // The server has not said how it is switched: only what holds either way.
   unknown: { short: null, first: 'Files, project instructions and memories are not sent to your accounts. Each account uses its own plan.', more: null },

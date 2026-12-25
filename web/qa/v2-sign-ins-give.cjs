@@ -229,7 +229,7 @@ async function run(browser, { width, height, scheme }) {
       const note = n.locator('[data-accounts-note]');
       await note.waitFor({ timeout: 8000 });
       await n.waitForTimeout(500);
-      const first = { 'en-GB': [/^Your accounts see only the message you type now\.$/, /^Your accounts see the message you type now and can see earlier questions they answered in the same chat\.$/], 'de-DE': [/^Deine Konten sehen nur die Nachricht, die du jetzt schreibst\.$/, /^Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen sehen/] }[locale][history ? 1 : 0];
+      const first = { 'en-GB': [/^Your accounts see only the message you type now\.$/, /^Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat\.$/], 'de-DE': [/^Deine Konten sehen nur die Nachricht, die du jetzt schreibst\.$/, /^Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen sehen/] }[locale][history ? 1 : 0];
       check(first.test((await note.innerText()).trim()), `${state}: what they see is in view without a press`);
       if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-${history ? 'on' : 'off'}-${w}-${locale}-${scheme}-short.png`) });
       await press(note); await n.waitForTimeout(250);

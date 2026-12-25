@@ -109,7 +109,8 @@ function earlierOf(header) {
   try { v = JSON.parse(String(header || '')); } catch { return null; }
   const n = (x) => Number.isSafeInteger(x) && x >= 0;
   if (!v || !['ok', 'alone'].includes(v.state) || ![v.sent, v.total, v.tooOld, v.unproven].every(n)) return null;
-  const from = Array.isArray(v.from) ? Object.values(ROWS).filter((r) => v.from.includes(r.cli)).map((r) => r.name) : [];
+  // An account this server has no name for is said as `other`, never left out.
+  const from = Array.isArray(v.from) ? [...new Set(v.from.map((c) => Object.values(ROWS).find((r) => r.cli === c)?.name ?? 'other'))] : [];
   return { state: v.state, sent: v.sent, total: v.total, tooOld: v.tooOld, unproven: v.unproven, from };
 }
 /** A model's name as the program gave it, when it is one a page can show; anything else is not known. */

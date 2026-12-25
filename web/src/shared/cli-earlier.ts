@@ -7,6 +7,8 @@ import { getJson } from './api';
 export interface Earlier { state: 'ok' | 'alone' | 'diary'; sent: number; total: number; tooOld: number; unproven: number; from: string[] }
 
 const NAMES: Record<string, string> = { claude: 'Claude', codex: 'ChatGPT', agy: 'Gemini' };
+/** An account this page has no name for. It is never left out: whose answers go along must not look shorter than it is. */
+export const OTHER_ACCOUNT = 'other';
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
 /** Untrusted; null when it cannot be read as a whole. Nothing is said then. */
@@ -15,8 +17,8 @@ export function parseEarlier(raw: unknown): Earlier | null {
   const { state, sent, total, tooOld, unproven, from } = raw as Record<string, unknown>;
   if (state !== 'ok' && state !== 'alone' && state !== 'diary') return null;
   if (!count(sent) || !count(total) || !count(tooOld) || !count(unproven) || sent > total) return null;
-  const names = Array.isArray(from) ? from.map((f) => (typeof f === 'string' ? NAMES[f] ?? (Object.values(NAMES).includes(f) ? f : null) : null)) : [];
-  return { state, sent, total, tooOld, unproven, from: [...new Set(names.filter((n): n is string => n !== null))] };
+  const named = (f: unknown): string => (typeof f !== 'string' ? OTHER_ACCOUNT : Object.hasOwn(NAMES, f) ? NAMES[f] : Object.values(NAMES).includes(f) ? f : OTHER_ACCOUNT);
+  return { state, sent, total, tooOld, unproven, from: Array.isArray(from) ? [...new Set(from.map(named))] : [] };
 }
 
 export const fetchEarlier = (chatId: string): Promise<Earlier | null> => getJson<unknown>(`/api/cli-providers/earlier/${encodeURIComponent(chatId)}`).then(parseEarlier);
