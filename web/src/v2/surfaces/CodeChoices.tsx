@@ -10,6 +10,7 @@ import { KNOWN_ACTIONS, actionLabel } from '../lib/task-model';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
+import { useCodeImport } from './CodeImport';
 
 const nameOf = (a: CodeAction): string => (KNOWN_ACTIONS.has(a) ? actionLabel(a) : actionName(a));
 
@@ -31,27 +32,30 @@ export function FolderChoice({ state, form: f, project, projects, onProject, ope
   const t = useT();
   const [under, setUnder] = useState(false);
   const show = (o: boolean) => { if (!o) setUnder(false); onOpen(o); };
-  if (state.repositories.length === 0) return null;
-  const now = f.repository || t('projects.code.start.choose');
+  const own = useCodeImport({ open, chosen: f.repository, held: f.held, onChoose: (x) => { f.chooseFolder(x.id); show(false); } });
+  if (state.repositories.length === 0 && !own.offered) return null;
+  const mine = own.nameOf(f.repository);
+  const now = own.busy || mine || f.repository || t('projects.code.start.choose');
   const sheet = (
-    <ChoiceSheet title={t(under ? 'projects.code.start.whichProject' : 'projects.code.start.where')} open={open} onOpen={show} align={big ? 'center' : 'start'}
+    <ChoiceSheet title={own.title ?? t(under ? 'projects.code.start.whichProject' : 'projects.code.start.where')} open={open} onOpen={show} align={big ? 'center' : 'start'}
       trigger={<button type="button" data-code-folder-choice="" data-empty={f.repository ? undefined : ''} className={big ? 'code-where' : 'code-word'} aria-label={`${t('projects.code.start.where')}: ${now}`}>
         <Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{now}</span>{big ? <ChevronRight aria-hidden strokeWidth={1.75} /> : <ChevronDown aria-hidden strokeWidth={1.75} />}</button>}>
-      {under ? (
+      {!under && own.view}
+      {own.deep ? null : under ? (
         <Group titled name={t('projects.code.start.whichProject')}>
           {projects.map((p) => <Row key={p.id} data-listed-under={p.id} name={p.name} on={p.id === project.id} held={f.held} onPick={() => { if (p.id === project.id) { setUnder(false); return; } show(false); f.takeTo(p.id); onProject(p.id); }} />)}
         </Group>
       ) : (
         <>
-          <Group name={t('projects.code.start.folders')}>
+          {state.repositories.length > 0 && <Group name={t('projects.code.start.folders')}>
             {state.repositories.map((r) => <Row key={r.id} data-folder={r.id} name={r.id} on={r.id === f.repository} held={f.held} onPick={() => { f.chooseFolder(r.id); show(false); }} />)}
-          </Group>
-          {projects.length > 1 && <button type="button" data-under="" className="choice-more" disabled={f.held} onClick={() => setUnder(true)}><span dir="auto">{t('projects.code.start.under', { project: project.name })}</span><ChevronRight aria-hidden strokeWidth={1.75} /></button>}
+          </Group>}
+          {projects.length > 1 && !mine && <button type="button" data-under="" className="choice-more" disabled={f.held} onClick={() => setUnder(true)}><span dir="auto">{t('projects.code.start.under', { project: project.name })}</span><ChevronRight aria-hidden strokeWidth={1.75} /></button>}
         </>
       )}
     </ChoiceSheet>
   );
-  if (!big || projects.length < 2) return sheet;
+  if (!big || projects.length < 2 || mine) return sheet;
   // What the project shares goes along with the task, so the start names it.
   return <>{sheet}<button type="button" data-start-under="" className="code-under" disabled={f.held} onClick={() => { setUnder(true); onOpen(true); }}><span dir="auto">{t('projects.code.start.under', { project: project.name })}</span></button></>;
 }

@@ -79,4 +79,11 @@ export const NB_NO_FOLDERS: Record<FoldersKey, string> = {
   "folders.no.no_answer": "Serveren svarer ikke. Prøv igjen.",
   "folders.no.lost": "Serveren sier ikke lenger hvordan det gikk. Hvis det gikk bra, står mappen i listen.",
   "folders.no.failed": "Det gikk ikke. Prøv igjen.",
+  "folders.alone": "En oppgave i en av dine egne mapper kjører alene.",
+  "folders.start.local_only": "Denne mappen blir på dine egne maskiner. Kodeassistenten kjører utenfor dem, eller oppgaven hadde tilgang til nettet, så ingenting ble startet.",
+  "folders.start.cloud_needs_yes": "Kodeassistenten er en annen nå og kjører utenfor maskinene dine. Du har ikke sagt ja til det for denne mappen, så ingenting ble startet.",
+  "folders.start.busy_elsewhere": "En annen oppgave arbeider, og de to kan ikke kjøre samtidig. Ingenting ble startet. Prøv igjen når den er ferdig.",
+  "folders.start.busy": "En oppgave arbeider allerede i denne mappen. Ingenting ble startet.",
+  "folders.start.gone": "Denne mappen finnes ikke lenger. Ingenting ble startet.",
+  "folders.boxFailed": "Den neste oppgaven kan ikke skrives akkurat nå.",
 };

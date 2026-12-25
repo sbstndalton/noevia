@@ -1,6 +1,6 @@
 import { apiFetch, postApiJson, readApiJson } from '../api';
 import { cached } from '../request-cache';
-import { announceCodeTaskAnswer, type ActiveTask } from './active-tasks';
+import { announceCodeTaskAnswer, isRowOf, type ActiveTask } from './active-tasks';
 
 /** noevia's own action classes, as `server/code-actions.cjs` names them. */
 export type CodeAction = 'read_repository' | 'edit_file' | 'execute_command' | 'install_dependency'
@@ -132,7 +132,8 @@ export interface StartTask {
   approvePlan?: boolean;
 }
 
-const base = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/code`;
+/** Null: a task in a folder of his own. It has no project, and is read, answered and stopped by its own address. */
+const base = (projectId: string | null) => (projectId === null ? '/api/code/tasks' : `/api/projects/${encodeURIComponent(projectId)}/code`);
 /** Hiding a button is cosmetic; the server's 403 is the control. This is the second line: start, approve and cancel are never sent for an account
  *  that is not an administrator (a member can read a project's Code tab, nothing more). Off until the signed-in account says it is one. */
 let mayAct = false;
@@ -151,30 +152,33 @@ export const fetchCode = (projectId: string) => apiFetch(base(projectId)).then(r
  *  answer every call, not a briefly-stale one. */
 export const fetchCodeAccess = (projectId: string) => cached(`noevia:code-access:${projectId}`, () => fetchCode(projectId));
 /** One row of the Code list: a row of `/api/code/active`, of a finished task too. */
-export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] } & Pick<CodeTask, 'folder'>;
+export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] };
 export interface CodeTaskList { tasks: CodeTaskRow[]; total: number }
 /** Every own project's code tasks, finished ones too. A server from before this route answers 404. */
 export const fetchCodeTasks = async (): Promise<CodeTaskList> => {
   const body = await readApiJson<Partial<CodeTaskList> | null>(await apiFetch('/api/code/tasks'));
   if (!body || !Array.isArray(body.tasks)) throw new Error('Task list unavailable');
-  const tasks = body.tasks.filter((x) => x && typeof x.id === 'string' && typeof x.projectId === 'string' && typeof x.status === 'string');
+  const tasks = body.tasks.filter((x) => isRowOf(x) && typeof x.status === 'string');
   return { tasks, total: typeof body.total === 'number' ? body.total : tasks.length };
 };
 /** What a stopped task changed. `available: false` carries why, as a code. */
 export type CodeChanges = { available: false; code: string }
   | { available: true; baseSha: string | null; headSha: string | null; files: { path: string; patch: string; truncated: boolean }[]; truncated: boolean };
-export const fetchChanges = async (projectId: string, id: string): Promise<CodeChanges> => {
+export const fetchChanges = async (projectId: string | null, id: string): Promise<CodeChanges> => {
   const body = await readApiJson<CodeChanges | null>(await apiFetch(`${base(projectId)}/${id}/changes`));
   if (body?.available === false) return { available: false, code: String(body.code) };
   if (body?.available !== true || !Array.isArray(body.files)) throw new Error('Changes unavailable');
   return body;
 };
 export const startTask = (projectId: string, body: StartTask) => act(base(projectId), body).then(r => readApiJson<{ taskId: string; branch: string }>(r));
-export const fetchTask = (projectId: string, id: string) => apiFetch(`${base(projectId)}/${id}`).then(r => readApiJson<CodeTask | UnreadableTask>(r));
+/** A task in a folder of his own (`repository` is its id). It has no Planner and no project whose context could go along. */
+export const startInFolder = ({ repository, prompt, capabilities, domains, harness }: StartTask) =>
+  act('/api/code/tasks', { folder: repository, prompt, capabilities, domains, ...(harness ? { harness } : {}) }).then(r => readApiJson<{ taskId: string; branch: string }>(r));
+export const fetchTask = (projectId: string | null, id: string) => apiFetch(`${base(projectId)}/${id}`).then(r => readApiJson<CodeTask | UnreadableTask>(r));
 /** Both answers tell the header banner and the sidebar list at once (#2599), so they stop showing the task as waiting. */
-export const cancelTask = (projectId: string, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<CodeTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });
+export const cancelTask = (projectId: string | null, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<CodeTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });
 /** Answers one named approval. A 409 means that card is gone: refresh and show what is waiting now. */
-export const decideTask = (projectId: string, id: string, approvalId: string, decision: 'approve' | 'approve_all' | 'deny') =>
+export const decideTask = (projectId: string | null, id: string, approvalId: string, decision: 'approve' | 'approve_all' | 'deny') =>
   act(`${base(projectId)}/${id}/approve`, { decision, approvalId }).then(r => readApiJson<{ ok: true }>(r)).then(done => { announceCodeTaskAnswer({ taskId: id, answer: decision }); return done; });
 
 /** What a networked task reached through the egress proxy, and what it was refused, by host. */

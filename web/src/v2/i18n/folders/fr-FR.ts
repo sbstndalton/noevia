@@ -79,4 +79,11 @@ export const FR_FR_FOLDERS: Record<FoldersKey, string> = {
   "folders.no.no_answer": "Le serveur ne répond pas. Réessayez.",
   "folders.no.lost": "Le serveur ne dit plus comment cela s’est terminé. Si tout s’est bien passé, le dossier est dans la liste.",
   "folders.no.failed": "Cela n’a pas fonctionné. Réessayez.",
+  "folders.alone": "Une tâche dans un de vos propres dossiers s’exécute seule.",
+  "folders.start.local_only": "Ce dossier reste sur vos propres machines. L’assistant de programmation tourne ailleurs, ou la tâche avait accès au réseau : rien n’a été lancé.",
+  "folders.start.cloud_needs_yes": "L’assistant de programmation a changé et tourne hors de vos machines. Vous n’avez pas donné votre accord pour ce dossier : rien n’a été lancé.",
+  "folders.start.busy_elsewhere": "Une autre tâche est en cours, et les deux ne peuvent pas tourner en même temps. Rien n’a été lancé. Réessayez quand elle sera terminée.",
+  "folders.start.busy": "Une tâche travaille déjà dans ce dossier. Rien n’a été lancé.",
+  "folders.start.gone": "Ce dossier n’existe plus. Rien n’a été lancé.",
+  "folders.boxFailed": "La tâche suivante ne peut pas être rédigée pour le moment.",
 };

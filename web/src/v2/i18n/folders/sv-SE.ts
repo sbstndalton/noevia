@@ -79,4 +79,11 @@ export const SV_SE_FOLDERS: Record<FoldersKey, string> = {
   "folders.no.no_answer": "Servern svarar inte. Försök igen.",
   "folders.no.lost": "Servern säger inte längre hur det gick. Om det lyckades finns mappen i listan.",
   "folders.no.failed": "Det gick inte. Försök igen.",
+  "folders.alone": "En uppgift i en av dina egna mappar körs ensam.",
+  "folders.start.local_only": "Den här mappen stannar på dina egna maskiner. Kodassistenten körs utanför dem, eller så fick uppgiften använda nätet, så inget startades.",
+  "folders.start.cloud_needs_yes": "Kodassistenten har bytts ut och körs utanför dina maskiner. Du har inte sagt ja till det för den här mappen, så inget startades.",
+  "folders.start.busy_elsewhere": "En annan uppgift arbetar, och de två kan inte köras samtidigt. Inget startades. Försök igen när den är klar.",
+  "folders.start.busy": "En uppgift arbetar redan i den här mappen. Inget startades.",
+  "folders.start.gone": "Den här mappen finns inte längre. Inget startades.",
+  "folders.boxFailed": "Nästa uppgift kan inte skrivas just nu.",
 };

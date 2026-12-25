@@ -79,4 +79,11 @@ export const DE_DE_FOLDERS: Record<FoldersKey, string> = {
   "folders.no.no_answer": "Der Server antwortet nicht. Versuche es noch einmal.",
   "folders.no.lost": "Der Server sagt nicht mehr, wie es ausging. Hat es geklappt, steht der Ordner in der Liste.",
   "folders.no.failed": "Das hat nicht geklappt. Versuche es noch einmal.",
+  "folders.alone": "Eine Aufgabe in einem deiner eigenen Ordner läuft allein.",
+  "folders.start.local_only": "Dieser Ordner bleibt auf deinen eigenen Geräten. Der Programmierassistent läuft außerhalb, oder die Aufgabe durfte ins Netz, darum wurde nichts gestartet.",
+  "folders.start.cloud_needs_yes": "Der Programmierassistent ist ein anderer und läuft außerhalb deiner Geräte. Für diesen Ordner hast du dem nicht zugestimmt, darum wurde nichts gestartet.",
+  "folders.start.busy_elsewhere": "Eine andere Aufgabe läuft, und beide zugleich gehen nicht. Es wurde nichts gestartet. Versuche es noch einmal, sobald sie beendet ist.",
+  "folders.start.busy": "In diesem Ordner läuft schon eine Aufgabe. Es wurde nichts gestartet.",
+  "folders.start.gone": "Diesen Ordner gibt es nicht mehr. Es wurde nichts gestartet.",
+  "folders.boxFailed": "Die nächste Aufgabe lässt sich gerade nicht schreiben.",
 };

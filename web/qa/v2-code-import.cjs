@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The sheet that brings a chat project into Code, in a real browser over the stub server and a made-up server for the folders (qa/code-folders-stub.cjs). Phone 320 and 393 wide with
 // touch, computer 1280; dark and light; English and German. Checks: whole on the screen, nothing sideways, 44 px for a finger, AA contrast of its words, the way through by keyboard,
-// nothing of it without the server's yes, no page error. It needs the call in surfaces/CodeChoices.tsx and surfaces/Projects.tsx: without that it stops at the first step.
+// nothing of it without the server's yes, no page error; then a task in such a folder: started, asking, finished, at its own address, in the list and on the line over a page.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-code-import.cjs
 'use strict';
 const path = require('node:path');
@@ -27,7 +27,7 @@ const world = () => foldersServer({
 });
 async function mock(p, s) {
   await p.route(/\/api\/workspace$/, async (route) => { const r = await route.fetch(); const w = await r.json(); w.projects = Object.entries(NAMES).map(([id, name], i) => ({ ...w.projects[0], id, name, goal: '', chats: [], files: [], memories: [], updatedAt: Date.now() - i * 60000 })); await route.fulfill({ response: r, json: w }); });
-  await p.route(/\/api\/code\/(tasks|active)$/, (route) => route.fulfill({ json: { tasks: [], total: 0 } }));
+  await p.route(/\/api\/code\/(tasks|active)(\/|$)/, (route) => { const q = route.request(); const r = s.taskRoutes(new URL(q.url()).pathname, q.method(), q.postDataJSON() ?? undefined); return route.fulfill({ json: r.body, status: r.status }); });
   await p.route(/\/api\/projects\/\w+\/code$/, (route) => route.fulfill({ json: STATE }));
   await p.route(/\/api\/code\/folders/, (route) => { const q = route.request(); const u = new URL(q.url()); const r = s.routes(u.pathname + u.search, q.method(), q.postDataJSON() ?? undefined); return route.fulfill({ json: r.body, status: r.status }); });
 }
@@ -89,6 +89,25 @@ const contrast = () => {
         await go('#/projects/bikes', '[data-work-in-code]'); await p.waitForTimeout(300); await shot('12-page'); const b = await p.locator('[data-work-in-code]').boundingBox(); check(!phone || b.height >= 43.5, `${at}: the way from a project's page is big enough (${b.height})`);
         await press('[data-work-in-code]'); await p.locator('[data-goes="cloud"]').waitFor(); await look('13-page-sheet');
       } catch (e) { await shot('12-page-stopped'); check(false, `${at} 12-page: ${e.message.split('\n')[0]}`); }
+      try {
+        // A task in the folder that was just brought in. The other folder's made-up task has ended, or this one would have to wait.
+        s.folders.find((f) => f.id === 'f_3').running = false;
+        await go('#/code/new', '.code-where'); await p.locator('[data-code-box] textarea').fill('Sort the beds by when they are sown'); await p.waitForTimeout(150); await shot('20-ready');
+        await p.locator('[data-code-box] button[type="submit"]').click(); await p.locator('[data-task-id]').first().waitFor({ timeout: 8000 });
+        const t1 = s.tasks[0]; check(p.url().endsWith(`#/code/task/${t1.id}`), `${at}: the task has an address of its own (${p.url().split('#')[1]})`);
+        Object.assign(t1, { assistantOutput: { text: 'The beds are in **one file**. I sort them by month.', truncated: false }, updatedAt: Date.now() }); await p.getByText('I sort them by month.').waitFor({ timeout: 8000 }); await shot('21-working');
+        Object.assign(t1, { status: 'waiting_approval', updatedAt: Date.now(), approval: { id: 'q1', action: 'edit_file', title: 'edit', kind: 'edit', command: '', paths: ['beds.md'], reason: '', arguments: {}, diff: { path: 'beds.md', oldText: '- Beans, May\n- Peas, March\n', newText: '- Peas, March\n- Beans, May\n' } } });
+        await p.locator('[data-question]').waitFor({ timeout: 8000 }); await p.waitForTimeout(300); await shot('22-asks');
+        const side = () => p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth); check((await side()) <= 0, `${at}: nothing sideways while it asks`);
+        await p.reload(); await p.locator('[data-question]').waitFor({ timeout: 15000 }); check(true, `${at}: the same question after a reload`);
+        await go(phone ? '#/code' : '#/projects/garden', phone ? `.code-row[data-task-id="${t1.id}"]` : 'h1'); await p.waitForTimeout(500); await shot('23-elsewhere');
+        if (phone) { await p.locator(`.code-row[data-task-id="${t1.id}"]`).click(); await p.locator('[data-question]').waitFor(); await p.goBack(); await p.locator(`.code-row[data-task-id="${t1.id}"]`).waitFor(); check(true, `${at}: back from the task is the list`); await p.goForward(); } else await go(`#/code/task/${t1.id}`, '[data-question]');
+        await p.locator('[data-question]').waitFor(); await p.waitForTimeout(900);
+        const buttons = p.locator('[data-question] button'); await buttons.last().click(); await p.waitForTimeout(300); check(s.decisions.length === 1 && s.decisions[0].approvalId === 'q1', `${at}: his answer goes to this task (${JSON.stringify(s.decisions)})`);
+        s.changes = { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'beds.md', patch: 'diff --git a/beds.md b/beds.md\n@@ -1,2 +1,2 @@\n-- Beans, May\n - Peas, March\n+- Beans, May', truncated: false }] };
+        Object.assign(t1, { status: 'completed', result: { tools: 3 }, updatedAt: Date.now() }); await p.locator('[data-work-lies]').waitFor({ timeout: 8000 }); await p.waitForTimeout(300); await shot('24-done'); check((await side()) <= 0, `${at}: nothing sideways when it is done`);
+        s.refuse.start = { status: 409, body: { error: 'x', code: 'cloud_needs_yes' } }; await p.locator('[data-code-box] textarea').fill('And now the paths'); await p.locator('[data-code-box] button[type="submit"]').click(); await p.locator('.code-problem').waitFor(); await shot('25-refused');
+      } catch (e) { await shot('20-stopped'); check(false, `${at} task: ${e.message.split('\n')[0]}`); }
       if (!phone) {
         try {
           await go('#/code/new', '.code-where'); await p.locator('.code-where').focus(); await p.keyboard.press('Enter'); await view('list');

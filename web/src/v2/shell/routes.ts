@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useState, useSyncExternalStore 
 import { isHashCommand } from '../lib/entry-routes';
 import { isWorkspaceHash, workspaceFromHash } from '../data/workspaces';
 import { isPhoneNow } from '../lib/use-mobile';
+import { taskAddress } from '../../shared/code/active-tasks';
 import { cameFromApp } from './came-from-app';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
@@ -166,6 +167,9 @@ export function go(surface: Surface, sub?: string) {
   if (modal) window.location.replace(modal);
   else window.location.hash = hash;
 }
+
+/** To the page of a code task, whichever kind of folder it works in. */
+export const openTask = (task: { id: string; projectId: string | null }): void => { window.location.hash = ['', ...taskAddress(task.projectId, task.id).map(encodeURIComponent)].join('/'); };
 
 /** Go to a deeper address: `goPath('spaces', space, page)` → `#/spaces/<space>/<page>`. Each part is encoded. */
 export function goPath(surface: Surface, ...parts: string[]) {

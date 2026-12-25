@@ -28,6 +28,7 @@ import { FilesCard } from './ProjectFiles';
 import { SkillsCard } from './ProjectSkills';
 import { ProjectTabsHost } from './ProjectTabs';
 import { ProjectCodeLine } from './ProjectCodeLine';
+import { WorkInCode } from './CodeImport';
 import { pinPatch, splitProjects, type ProjectSort } from '../lib/projects-model';
 import '../i18n/common';
 import '../i18n/shell';
@@ -359,6 +360,7 @@ export function ProjectHome({ project }: { project: Project }) {
             <h1 className="break-words font-display text-display">{project.name}</h1>
             <p className="break-words text-sm text-fg-muted">{project.goal || t('projects.lib.noDescription')}</p>
             <ProjectCodeLine projectId={project.id} />
+            {!project.archived && <WorkInCode project={project} />}
           </div>
           {!project.archived && (
             <DropdownMenu>

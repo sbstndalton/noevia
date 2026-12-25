@@ -1,10 +1,18 @@
 /** The shape `/api/code/active` answers with, shared by the header's ActiveCodeTasks widget and
  *  the Code-mode sidebar (#415) so the two surfaces never disagree about which tasks are live. */
 export interface ActiveTask {
-  id: string; projectId: string; projectName: string; title: string | null;
+  id: string;
+  /** Null: a task in a folder of his own, which belongs to no project. `folder` then names it; null there: the folder is gone. */
+  projectId: string | null; projectName: string | null; folder?: { id: string; name: string } | null; title: string | null;
   status: 'queued' | 'running' | 'waiting_approval'; stage: string | null; updatedAt: number;
   approvalAction: string | null;
 }
+const isRowOf = (task: { id?: unknown; projectId?: unknown } | null): boolean => !!task && typeof task.id === 'string' && (typeof task.projectId === 'string' || task.projectId === null);
+export { isRowOf };
+/** What a task is listed under, for a person: its project, or the folder of his own it works in. Empty when neither is there any more. */
+export const taskPlace = (task: Pick<ActiveTask, 'projectName' | 'folder'>): string => task.projectName ?? task.folder?.name ?? '';
+/** The page of a task, after `#/`. One without a project has an address of its own. */
+export const taskAddress = (projectId: string | null, id: string): string[] => ['code', projectId ?? 'task', id];
 
 /** Validates and narrows a `/api/code/active` response body. A malformed body is a status error,
  *  never a crash of the whole shell. Throws so both callers' existing `catch` blocks (which set
@@ -12,7 +20,7 @@ export interface ActiveTask {
 export function parseActiveTasks(result: unknown): { tasks: ActiveTask[]; total: number } {
   const body = result as { tasks?: unknown; total?: unknown } | null;
   if (!body || !Array.isArray(body.tasks)) throw new Error('Task status unavailable');
-  const valid = (body.tasks as ActiveTask[]).filter((task) => task && typeof task.id === 'string' && typeof task.projectId === 'string');
+  const valid = (body.tasks as ActiveTask[]).filter(isRowOf);
   return { tasks: valid, total: typeof body.total === 'number' ? body.total : valid.length };
 }
 

@@ -49,7 +49,7 @@ import { describeCron, FlowTriggers } from './NativeWorkflowTriggers';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import { shortAge } from '../data/workspace';
 import type { AgentTask } from '../data/agents-types';
-import { go } from '../shell/routes';
+import { go, openTask } from '../shell/routes';
 import { useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
@@ -490,7 +490,8 @@ export function TasksPanel({
 
   const handleOpenItem = (item: TasksPanelItem) => {
     if (item.codeTask) {
-      go('projects', item.codeTask.projectId);
+      if (item.codeTask.projectId === null) openTask(item.codeTask);
+      else go('projects', item.codeTask.projectId);
       return;
     }
     onOpenRun(item.runId);

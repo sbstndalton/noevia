@@ -55,7 +55,7 @@ const refusal = (status: number | undefined): 'denied' | 'absent' | 'failed' => 
 export type ChangesRead = { state: 'loading' | 'absent' | 'denied' | 'failed'; changes: null } | { state: 'ready'; changes: CodeChanges };
 /** What a task changed, once it has stopped or waits to be accepted. A server from before this read answers 404: `absent`, and nothing is said. It is an
  *  administrator's to read: a member is told so and nothing is asked. */
-export function useChanges(projectId: string, task: CodeTask | undefined, wanted: boolean, mayRead: boolean): { read: ChangesRead; again: () => void } {
+export function useChanges(projectId: string | null, task: CodeTask | undefined, wanted: boolean, mayRead: boolean): { read: ChangesRead; again: () => void } {
   const [read, setRead] = useState<ChangesRead>({ state: 'loading', changes: null });
   const [n, setN] = useState(0);
   const id = task?.id; const at = task?.updatedAt;

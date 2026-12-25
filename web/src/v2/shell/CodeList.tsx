@@ -1,10 +1,11 @@
-import { useContext, useMemo, useState } from 'react';
+import { useCallback, useContext, useMemo, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import type { CodeTaskRow } from '../../shared/code/api';
 import { needGroups, refreshCodeTasks, useCodeTasks, type Need } from '../data/code-tasks';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { setLastProject } from '../data/code-last-project';
-import { folderOf, foldersHere } from '../data/code-folder';
+import { folderOf, foldersHere, keepFolder } from '../data/code-folder';
+import { useCodeFolders } from '../data/code-import';
 import { SessionContext } from '../data/session';
 import { shortAge } from '../data/workspace';
 import { codePaused, isActiveCode, rowEnd } from '../lib/code-tab-model';
@@ -13,7 +14,7 @@ import { engineWords, waitsForEngine } from '../lib/task-model';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
-import { goPath, useHashParts, type Surface } from './routes';
+import { openTask, useHashParts, type Surface } from './routes';
 import './code-list.css';
 
 const EARLIER = 30;
@@ -35,19 +36,26 @@ export function CodeList({ surface, onNavigate, member = false }: { surface: Sur
   const [words, setWords] = useState('');
   const [only, setOnly] = usePref('codeOnly', '');
   const [picking, setPicking] = useState(false);
-  const names = useMemo(() => [...new Map(tasks.map((x) => [x.projectId, x.projectName])).entries()].sort((a, b) => a[1].localeCompare(b[1])), [tasks]);
+  const { offer } = useCodeFolders();
+  /** What a task is listed under: its project; for one in a folder of his own the project that came from, else the folder itself. */
+  const under = useCallback((x: CodeTaskRow): [id: string, name: string] => {
+    if (x.projectId !== null) return [x.projectId, x.projectName ?? ''];
+    const from = offer?.folders.find((f) => f.id === x.folder?.id)?.project;
+    return from ? [from.id, from.name] : [x.folder?.id ?? '', x.folder?.name ?? ''];
+  }, [offer]);
+  const names = useMemo(() => [...new Map(tasks.map(under)).entries()].filter(([id]) => id).sort((a, b) => a[1].localeCompare(b[1])), [tasks, under]);
   const chosen = names.some(([id]) => id === only) ? only : '';
   const user = useContext(SessionContext)?.user.id ?? '';
   const here = useMemo(() => foldersHere(user), [tasks, user]); // eslint-disable-line react-hooks/exhaustive-deps -- read again with every new list
   /** Where the work is, then what it is listed under. Without a known folder only the project. */
-  const place = (x: CodeTaskRow): string => [folderOf(x, here), x.projectName].filter(Boolean).join(' · ');
+  const place = (x: CodeTaskRow): string => [...new Set([folderOf(x, here), under(x)[1]])].filter(Boolean).join(' · ');
   const find = words.trim().toLocaleLowerCase();
-  const seen = tasks.filter((x) => (!chosen || x.projectId === chosen) && (!find || `${x.title} ${place(x)}`.toLocaleLowerCase().includes(find)));
-  const isOpen = (x: CodeTaskRow) => surface === 'code' && x.projectId === projectId && x.id === taskId;
+  const seen = tasks.filter((x) => (!chosen || under(x)[0] === chosen) && (!find || `${x.title} ${place(x)}`.toLocaleLowerCase().includes(find)));
+  const isOpen = (x: CodeTaskRow) => surface === 'code' && (x.projectId ?? 'task') === projectId && x.id === taskId;
   const stands = (x: CodeTaskRow): string => (x.status === 'waiting_approval' ? [t('projects.code.row.waiting'), sinceWords(x.updatedAt)].filter(Boolean).join(' ') : waitsForEngine(x) ? engineWords() : isActiveCode(x) ? t('projects.code.working') : [rowEnd(x.status, ''), shortAge(x.updatedAt)].filter(Boolean).join(' · '));
-  // New follows the project the list is narrowed to.
-  const pick = (id: string) => { setOnly(id); if (id) setLastProject(id); setPicking(false); };
-  const elsewhere = chosen ? tasks.filter((x) => x.projectId !== chosen && x.status === 'waiting_approval').length : 0;
+  // New follows what the list is narrowed to: a project, or a folder of his own.
+  const pick = (id: string) => { setOnly(id); if (tasks.some((x) => x.projectId === null && x.folder?.id === id)) keepFolder(user, id); else if (id) setLastProject(id); setPicking(false); };
+  const elsewhere = chosen ? tasks.filter((x) => under(x)[0] !== chosen && x.status === 'waiting_approval').length : 0;
   return (
     <>
       {tasks.length > 0 && (
@@ -75,8 +83,8 @@ export function CodeList({ surface, onNavigate, member = false }: { surface: Sur
           <section key={need} data-need={need} aria-label={t(HEADING[need])} className="flex flex-col">
             <div className="side-label"><span>{t(HEADING[need])}</span></div>
             {rows.filter((x, i) => !cut || i < EARLIER || isOpen(x)).map((x) => (
-              <button key={x.id} type="button" className="code-row" data-task-id={x.id} aria-current={isOpen(x) ? 'page' : undefined} onClick={() => { goPath('code', x.projectId, x.id); onNavigate?.(); }}>
-                <span className="code-mark-of" aria-hidden="true">{markOf(x.projectName)}</span>
+              <button key={x.id} type="button" className="code-row" data-task-id={x.id} aria-current={isOpen(x) ? 'page' : undefined} onClick={() => { openTask(x); onNavigate?.(); }}>
+                <span className="code-mark-of" aria-hidden="true">{markOf(under(x)[1])}</span>
                 <span className="code-row-words"><span dir="auto">{x.title || t('projects.active.codeTask')}</span><span dir="auto">{place(x)}</span></span>
                 <span className="code-row-end" data-stands={need}>{stands(x)}</span>
               </button>

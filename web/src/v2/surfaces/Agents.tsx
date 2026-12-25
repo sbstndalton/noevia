@@ -39,12 +39,13 @@ import { EverythingFeed } from './EverythingFeed';
 import { WorkflowsSurface } from './Workflows';
 import { MissionsPage } from './Missions';
 import { NativeWorkflowsSurface } from './NativeWorkflows';
-import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
+import { go, goPath, openTask, useHashParts, useSubroute } from '../shell/routes';
 import { useNovieHome } from '../shell/novie-home';
 import { ChannelsList } from '../shell/Rail';
 
 import { useAreas } from '../data/areas';
 import { useActiveTasks } from '../data/active-tasks';
+import { taskPlace } from '../../shared/code/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { useAgentChannels } from '../data/agents-channels';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
@@ -395,7 +396,7 @@ const liveStatus = (status: string): string => (status === 'queued' ? t('agents.
 
 /** The question a code task waits on, read from the task itself and drawn by the one card the chat has too (TaskApproval): what is allowed there is allowed here, by the
  *  same rule. After an answer, and whenever the list says that the task has moved, it is read again: the next question is a new card, and an old one never stays. */
-function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string; updatedAt: number }; onDone: () => void }) {
+function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string | null; updatedAt: number }; onDone: () => void }) {
   const t = useT();
   const [approval, setApproval] = useState<CodeApproval | null | undefined>(undefined);
   const [empty, setEmpty] = useState(false);
@@ -434,7 +435,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <TaskApproval key={approval.id} approval={approval} empty={empty} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
+      <TaskApproval key={approval.id} approval={approval} empty={empty} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => openTask(task)} />
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </div>
   );
@@ -447,7 +448,7 @@ function LiveCodeTasks() {
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const waiting = tasks.filter((row) => row.status === 'waiting_approval').length;
-  const cancel = async (row: { id: string; projectId: string }) => {
+  const cancel = async (row: { id: string; projectId: string | null }) => {
     setBusy(row.id); setFailure(null);
     try { await cancelTask(row.projectId, row.id); await refresh(); } catch (e) { setFailure(plainError(e, t('agents.code.cancelFailed'))); } finally { setBusy(null); }
   };
@@ -465,7 +466,7 @@ function LiveCodeTasks() {
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-sm">{row.title || t('agents.code.untitled')}</span>
                 <span className={cn('text-xs text-fg-subtle', row.status === 'waiting_approval' && 'text-warning')}>
-                  {waitsForEngine(row) ? engineWords() : liveStatus(row.status)}{row.approvalAction ? ` · ${actionName(row.approvalAction)}` : ''} · {row.projectName} · {shortAge(row.updatedAt)}
+                  {waitsForEngine(row) ? engineWords() : liveStatus(row.status)}{row.approvalAction ? ` · ${actionName(row.approvalAction)}` : ''}{taskPlace(row) && ` · ${taskPlace(row)}`} · {shortAge(row.updatedAt)}
                 </span>
               </span>
               <Button size="sm" variant="ghost" disabled={busy === row.id} onClick={() => void cancel(row)}>{t('common.cancel')}</Button>

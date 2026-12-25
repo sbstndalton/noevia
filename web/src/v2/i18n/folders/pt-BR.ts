@@ -79,4 +79,11 @@ export const PT_BR_FOLDERS: Record<FoldersKey, string> = {
   "folders.no.no_answer": "O servidor não responde. Tente de novo.",
   "folders.no.lost": "O servidor não diz mais como terminou. Se deu certo, a pasta está na lista.",
   "folders.no.failed": "Não funcionou. Tente de novo.",
+  "folders.alone": "Uma tarefa em uma das suas próprias pastas roda sozinha.",
+  "folders.start.local_only": "Esta pasta fica nas suas próprias máquinas. O assistente de programação funciona fora delas, ou a tarefa podia usar a rede, então nada foi iniciado.",
+  "folders.start.cloud_needs_yes": "O assistente de programação mudou e funciona fora das suas máquinas. Você não autorizou isso para esta pasta, então nada foi iniciado.",
+  "folders.start.busy_elsewhere": "Há outra tarefa em andamento, e as duas não podem rodar ao mesmo tempo. Nada foi iniciado. Tente de novo quando ela terminar.",
+  "folders.start.busy": "Já há uma tarefa trabalhando nesta pasta. Nada foi iniciado.",
+  "folders.start.gone": "Esta pasta não existe mais. Nada foi iniciado.",
+  "folders.boxFailed": "No momento não dá para escrever a próxima tarefa.",
 };

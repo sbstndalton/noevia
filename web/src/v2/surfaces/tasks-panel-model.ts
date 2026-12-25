@@ -1,6 +1,6 @@
 // Pure grouping, status-ring classification and filtering for the collapsible right Tasks panel.
 // No DOM or i18n imports so unit tests can load it directly.
-import type { ActiveTask } from '../../shared/code/active-tasks';
+import { taskPlace, type ActiveTask } from '../../shared/code/active-tasks';
 import { actionName, engineWords, waitsForEngine } from '../lib/task-model';
 import type { AgentTask, TaskState } from '../data/agents-types';
 import type { AgentHomeFeedItem } from './AgentHome';
@@ -28,7 +28,7 @@ export interface TasksPanelItem {
   archived: boolean;
   reason?: AgentTask['reason'];
   /** Present when this row backs an active code task (/api/code/active). */
-  codeTask?: { id: string; projectId: string };
+  codeTask?: { id: string; projectId: string | null };
   /** Short detail for an open approval waiting on user input, or active code stage. */
   approvalDetail?: string;
   /** Result lines for a finished run ready for review (inspectable inline preview). */
@@ -245,7 +245,7 @@ export function buildTasksPanelGroups(
       title: task.title || '',
       ring: waiting ? 'needs-input' : 'running',
       state: waiting ? 'needs-input' : task.status === 'queued' ? 'queued' : 'running',
-      channel: task.projectName || '',
+      channel: taskPlace(task),
       age: '',
       updatedAt: task.updatedAt,
       archived: false,

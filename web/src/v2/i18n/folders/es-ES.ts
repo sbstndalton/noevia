@@ -79,4 +79,11 @@ export const ES_ES_FOLDERS: Record<FoldersKey, string> = {
   "folders.no.no_answer": "El servidor no responde. Inténtalo de nuevo.",
   "folders.no.lost": "El servidor ya no dice cómo terminó. Si funcionó, la carpeta está en la lista.",
   "folders.no.failed": "No ha funcionado. Inténtalo de nuevo.",
+  "folders.alone": "Una tarea en una de tus propias carpetas se ejecuta sola.",
+  "folders.start.local_only": "Esta carpeta se queda en tus propias máquinas. El asistente de programación funciona fuera de ellas, o la tarea tenía permiso para usar la red, así que no se inició nada.",
+  "folders.start.cloud_needs_yes": "El asistente de programación ha cambiado y funciona fuera de tus máquinas. No has dado tu permiso para esta carpeta, así que no se inició nada.",
+  "folders.start.busy_elsewhere": "Hay otra tarea en marcha y las dos no pueden ir a la vez. No se inició nada. Inténtalo de nuevo cuando termine.",
+  "folders.start.busy": "Ya hay una tarea trabajando en esta carpeta. No se inició nada.",
+  "folders.start.gone": "Esta carpeta ya no está. No se inició nada.",
+  "folders.boxFailed": "Ahora mismo no se puede escribir la siguiente tarea.",
 };

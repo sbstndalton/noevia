@@ -1,6 +1,7 @@
 import type { CodeState, CodeTask, StartTask } from '../../shared/code/api';
 import { isMessageStart } from '../lib/code-tab-model';
 import { keepFolder, rememberFolder } from './code-folder';
+import { ownFolder } from './code-import';
 import { keepStart, keptStart } from './code-kept-starts';
 
 // What a task was started with, so that one that ended can be tried again with one press. The server keeps only the first 120 characters of the message.
@@ -9,14 +10,14 @@ const started = new Map<string, { user: string; body: StartTask }>();
 
 /** A task has started: where it works, and with what. */
 export function rememberStart(user: string, id: string, body: StartTask): void {
-  rememberFolder(user, id, body.repository);
+  rememberFolder(user, id, ownFolder(body.repository)?.name ?? body.repository);
   keepFolder(user, body.repository);
   started.set(id, { user, body });
   keepStart(user, id, body);
 }
 
 /** Whether this server still offers all that the task was started with. */
-const offered = (b: StartTask, state: CodeState): boolean => state.repositories.some((r) => r.id === b.repository) && b.capabilities.every((a) => state.capabilities.includes(a)) && (!b.harness || state.harnesses.some((h) => h.id === b.harness));
+const offered = (b: StartTask, state: CodeState): boolean => (state.repositories.some((r) => r.id === b.repository) || !!ownFolder(b.repository)) && b.capabilities.every((a) => state.capabilities.includes(a)) && (!b.harness || state.harnesses.some((h) => h.id === b.harness));
 
 /** How a task can be tried again: `body`, exactly as it was started; or only its `words`, for the message box, where he chooses the rest anew; or not at all, when nobody
  *  here has all of its words. */

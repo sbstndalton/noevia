@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+Code can work in the files of one of your projects, or in a new empty folder, once the server offers it. The choice of where a task works lists your projects: "Bring in" shows first how many files go in, what stays out and why, and, when the coding assistant runs outside, which service will read them; nothing goes in before that yes. A project's page has "Work on this in Code". A task there belongs to no project and has an address of its own, so a reload, the back button, another device and the line that says something waits for you all lead to it. Such a task runs beside no other, and the message box says so. Where the server doesn't offer it, nothing of this shows.
+
 What is typed into a project's memory and not saved yet is no longer lost on a visit to another page: the box opens again with the words, as the instructions' box did already. They are kept in the open page only, not on the device, so the browser asks before a reload where it can. "You have changes that are not saved yet." has a line of its own, a long project name ends with "…", and a file's name is shown whole.
 
 On an iPhone the bottom bar goes while the keyboard is open, as it was meant to. Safari shrinks `innerHeight` together with the visible part while the keyboard opens and sends no second resize, so the page never knew about the keyboard: the bar stayed above it, and in Chat not one line of the talk was left in view. The page now goes by its own height; Android, where the page itself gets shorter, is recognised too. While a phone's keyboard is open the chat's memory line is gone as well, or is one line when the memory is full. A chat that stood at its end stays there when the keyboard opens.

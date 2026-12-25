@@ -5,6 +5,7 @@ import { plainError } from './errors';
 import { actionName, engineWords, neverBegan, waitsForEngine } from './task-model';
 export { actionName };
 import { formatSpan } from './pipeline-model';
+import '../i18n/folders';
 import '../i18n/projects';
 import { t, tPlural } from '../i18n';
 import { formatCount } from '../i18n/format';
@@ -93,9 +94,16 @@ export const cancelFailed = (): string => t('projects.code.cancelFailed');
 /** The server's refusal while the Diary is locked for anything that leaves it (egress.rs): not a question of who you are. */
 export const isPausedRefusal = (err: unknown): boolean => (err as { message?: unknown } | null)?.message === 'diary_tainted_external_refused';
 export const codePaused = (): string => t('projects.code.paused');
+/** Why the server started nothing in a folder of his own: its fixed codes. `refused` is about the task itself, and says why in its own words. */
+const REFUSED = { local_only: 'folders.start.local_only', cloud_needs_yes: 'folders.start.cloud_needs_yes', busy_elsewhere: 'folders.start.busy_elsewhere', busy: 'folders.start.busy', protected: 'folders.closedWhy', gone: 'folders.start.gone', unavailable: 'folders.no.unavailable' } as const;
+/** A project's own address says the same without a code (code-harness BUSY_ELSEWHERE). */
+const SANDBOX_BUSY = 'The Code sandbox is busy';
 export function startFailure(err: unknown): string {
   if (isPausedRefusal(err)) return codePaused();
-  const status = (err as { status?: number } | null)?.status;
+  const { status, code = '', message = '' } = (err ?? {}) as { status?: number; code?: string; message?: string };
+  if (Object.hasOwn(REFUSED, code)) return t(REFUSED[code as keyof typeof REFUSED]);
+  if (message.startsWith(SANDBOX_BUSY)) return t('folders.start.busy_elsewhere');
+  if (code === 'refused') return plainError(err, startFailed());
   if (status === 403) return t('projects.code.adminOnly');
   if (status === 409) return t('projects.code.alreadyRunning');
   if (status === 401) return t('projects.code.signedOut');

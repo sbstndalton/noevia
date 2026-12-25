@@ -1,5 +1,5 @@
 // "Waiting for you": the rules of the line above every page and of the page it opens. Pure, no React and no words: tests/client/v2-waiting.test.cjs loads it directly.
-import type { ActiveTask } from '../../shared/code/active-tasks';
+import { taskAddress, taskPlace, type ActiveTask } from '../../shared/code/active-tasks';
 
 export type WaitingPlace = 'code' | 'agents';
 /** One question the server says is open. Never what it asks about: that is only on its own card, where it is answered. */
@@ -8,7 +8,7 @@ export interface WaitingItem {
   key: string;
   place: WaitingPlace;
   title: string;
-  /** The project, or an agents' channel he made. */
+  /** The project or his own folder, or an agents' channel he made. */
   where: string;
   /** Code only: the kind of action, as the server names it. */
   action: string | null;
@@ -28,7 +28,7 @@ const address = (...parts: string[]): string => `#/${parts.map(encodeURIComponen
 /** The one that has waited longest first: a question nobody answers ends as a no. */
 export function codeWaits(tasks: readonly ActiveTask[]): WaitingItem[] {
   return tasks.filter((x) => x.status === 'waiting_approval').sort((a, b) => a.updatedAt - b.updatedAt)
-    .map((x) => ({ key: `code/${x.id}`, place: 'code', title: x.title ?? '', where: x.projectName ?? '', action: x.approvalAction, hash: address('code', x.projectId, x.id) }));
+    .map((x) => ({ key: `code/${x.id}`, place: 'code', title: x.title ?? '', where: taskPlace(x), action: x.approvalAction, hash: address(...taskAddress(x.projectId, x.id)) }));
 }
 
 const OWN_CHANNELS = ['brief', 'tasks'];

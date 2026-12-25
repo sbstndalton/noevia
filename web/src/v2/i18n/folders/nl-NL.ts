@@ -79,4 +79,11 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.no.no_answer": "De server antwoordt niet. Probeer het opnieuw.",
   "folders.no.lost": "De server zegt niet meer hoe het afliep. Als het gelukt is, staat de map in de lijst.",
   "folders.no.failed": "Dat is niet gelukt. Probeer het opnieuw.",
+  "folders.alone": "Een taak in een van je eigen mappen draait alleen.",
+  "folders.start.local_only": "Deze map blijft op je eigen apparaten. De codeassistent draait daarbuiten, of de taak mocht het netwerk op, dus er is niets gestart.",
+  "folders.start.cloud_needs_yes": "De codeassistent is veranderd en draait buiten je eigen apparaten. Voor deze map heb je daar geen ja op gezegd, dus er is niets gestart.",
+  "folders.start.busy_elsewhere": "Er loopt een andere taak, en die twee kunnen niet tegelijk. Er is niets gestart. Probeer het opnieuw zodra die klaar is.",
+  "folders.start.busy": "Er werkt al een taak in deze map. Er is niets gestart.",
+  "folders.start.gone": "Deze map is er niet meer. Er is niets gestart.",
+  "folders.boxFailed": "De volgende taak kan nu niet worden geschreven.",
 };

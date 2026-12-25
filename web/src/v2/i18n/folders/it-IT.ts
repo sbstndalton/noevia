@@ -79,4 +79,11 @@ export const IT_IT_FOLDERS: Record<FoldersKey, string> = {
   "folders.no.no_answer": "Il server non risponde. Riprova.",
   "folders.no.lost": "Il server non dice più com’è andata. Se ha funzionato, la cartella è nell’elenco.",
   "folders.no.failed": "Non ha funzionato. Riprova.",
+  "folders.alone": "Un’attività in una delle tue cartelle lavora da sola.",
+  "folders.start.local_only": "Questa cartella resta sulle tue macchine. L’assistente di programmazione lavora altrove, oppure l’attività poteva usare la rete, quindi non è stato avviato nulla.",
+  "folders.start.cloud_needs_yes": "L’assistente di programmazione è cambiato e lavora fuori dalle tue macchine. Per questa cartella non hai dato il consenso, quindi non è stato avviato nulla.",
+  "folders.start.busy_elsewhere": "Un’altra attività è in corso e le due non possono lavorare insieme. Non è stato avviato nulla. Riprova quando sarà finita.",
+  "folders.start.busy": "Un’attività sta già lavorando in questa cartella. Non è stato avviato nulla.",
+  "folders.start.gone": "Questa cartella non c’è più. Non è stato avviato nulla.",
+  "folders.boxFailed": "Ora non si può scrivere la prossima attività.",
 };

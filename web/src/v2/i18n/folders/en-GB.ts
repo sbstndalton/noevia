@@ -78,5 +78,12 @@ export const EN_GB_FOLDERS = {
   "folders.no.no_answer": "The server doesn’t answer. Try again.",
   "folders.no.lost": "The server no longer says how it went. If it worked, the folder is in the list.",
   "folders.no.failed": "That didn’t work. Try again.",
+  "folders.alone": "A task in one of your own folders runs on its own.",
+  "folders.start.local_only": "This folder stays on your own machines. The coding assistant runs outside them, or the task was allowed the network, so nothing was started.",
+  "folders.start.cloud_needs_yes": "The coding assistant has changed and runs outside your machines. You haven’t said yes to that for this folder, so nothing was started.",
+  "folders.start.busy_elsewhere": "Another task is at work, and the two can’t run side by side. Nothing was started. Try again once it has ended.",
+  "folders.start.busy": "A task is already working in this folder. Nothing was started.",
+  "folders.start.gone": "This folder isn’t there any more. Nothing was started.",
+  "folders.boxFailed": "The next task can’t be written right now.",
 };
 export type FoldersKey = keyof typeof EN_GB_FOLDERS;

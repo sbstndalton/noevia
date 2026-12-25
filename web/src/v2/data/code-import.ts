@@ -106,6 +106,17 @@ export async function loadFolders(): Promise<void> {
   set({ offer: { can: { import: yes('import'), empty: yes('empty'), refresh: yes('refresh'), rename: yes('rename'), remove: yes('remove') }, folders: list(r.body.folders).map(folderOf).filter((f) => f !== null) } });
 }
 
+let asking: { user: string; done: Promise<void> } | null = null;
+/** For a page that opens: several of them ask at once, and one answer is enough. */
+function loadOnce(): void {
+  if (asking?.user === kept.user) return;
+  const mine = { user: kept.user, done: loadFolders() };
+  asking = mine;
+  void mine.done.finally(() => { if (asking === mine) asking = null; });
+}
+/** A folder of his own that a task can work in, by its id: it starts at another address than one of the server's. */
+export const ownFolder = (id: string): CodeFolder | undefined => kept.offer?.folders.find((f) => f.id === id && f.kind !== 'server' && !f.closed);
+
 /** The folders, for an administrator. Read when a page that shows them opens. */
 export function useCodeFolders(): Pick<Kept, 'offer' | 'coming' | 'missed'> {
   const user = useContext(SessionContext)?.user;
@@ -113,7 +124,7 @@ export function useCodeFolders(): Pick<Kept, 'offer' | 'coming' | 'missed'> {
   const now = useSyncExternalStore(subscribe, () => kept, () => NONE);
   useEffect(() => {
     if (kept.user !== id) { gate = latestRequestGate(); set({ ...NONE, user: id }); }
-    void loadFolders();
+    loadOnce();
   }, [id]);
   return now.user === id ? now : NONE;
 }

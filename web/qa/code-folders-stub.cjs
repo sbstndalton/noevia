@@ -81,6 +81,42 @@ function foldersServer(over = {}) {
     }
     return { status: 405, body: { error: 'method not allowed' } };
   };
+  /** The tasks in these folders (/api/code/tasks and /active): started, read, answered and stopped there. `rows`: those of projects, for the lists. */
+  Object.assign(s, { tasks: [], rows: [], changes: undefined, starts: [], decisions: [], cancels: [] });
+  const ended = (x) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(x.status);
+  const named = (id) => { const f = s.folders.find((x) => x.id === id); return f ? { id: f.id, name: f.name } : null; };
+  const rowOf = (x) => ({ id: x.id, projectId: null, projectName: null, folder: named(x.in), title: x.task, status: x.status, stage: x.stage ?? null, createdAt: x.createdAt, updatedAt: x.updatedAt, approvalAction: x.approval?.action ?? null });
+  const viewOf = ({ in: at, ...x }) => ({ ...x, folder: named(at) });
+  s.taskRoutes = (rel, method = 'GET', body = undefined) => {
+    const [path] = rel.split('?');
+    if (path !== '/api/code/active' && !/^\/api\/code\/tasks(\/|$)/.test(path)) return undefined;
+    if (path === '/api/code/active' || (path === '/api/code/tasks' && method === 'GET')) {
+      const all = [...s.tasks.map(rowOf), ...s.rows].filter((x) => path === '/api/code/tasks' || !ended(x));
+      return { status: 200, body: { tasks: all, total: all.length } };
+    }
+    if (s.off) return { status: 404, body: { error: 'Not found.' } };
+    if (path === '/api/code/tasks') {
+      s.starts.push(body);
+      const r = once('start'); if (r) return r;
+      if (!named(body.folder)) return no(404, 'gone');
+      if (s.tasks.some((x) => !ended(x) && x.in === body.folder)) return no(409, 'busy');
+      const id = `t${++n}`;
+      s.tasks.push({ id, in: body.folder, status: 'running', stage: null, error: null, createdAt: Date.now(), updatedAt: Date.now(), task: body.prompt.slice(0, 120), branch: `noevia/${id}`, capabilities: body.capabilities, steps: [{ id: 'harness.config', title: 'Pin the harness configuration', status: 'completed' }], plan: null, assistantOutput: null, approval: null, meta: null, identityHash: null, result: null });
+      return { status: 202, body: { taskId: id, branch: `noevia/${id}`, repository: body.folder, capabilities: body.capabilities, domains: body.domains, harness: 'pi', promptPreparation: 'direct', sharedContext: false } };
+    }
+    const m = /^\/api\/code\/tasks\/([^/]+)(?:\/(changes|approve|cancel))?$/.exec(path);
+    const x = m && s.tasks.find((y) => y.id === decodeURIComponent(m[1]));
+    if (!x) return no(404, 'gone');
+    const r = once(m[2] ?? 'task'); if (r) return r;
+    if (m[2] !== 'cancel' && s.folders.find((f) => f.id === x.in)?.closed) return no(409, 'protected');
+    if (m[2] === 'changes') return { status: 200, body: s.changes ?? { available: false, code: 'no_change' } };
+    if (m[2] === 'approve') {
+      if (x.approval?.id !== body.approvalId) return no(409, 'refused');
+      s.decisions.push({ task: x.id, ...body }); Object.assign(x, { status: 'running', approval: null, updatedAt: Date.now() }); return { status: 200, body: { ok: true } };
+    }
+    if (m[2] === 'cancel') { s.cancels.push(x.id); Object.assign(x, { status: 'cancelled', approval: null, updatedAt: Date.now() }); }
+    return { status: 200, body: viewOf(x) };
+  };
   return s;
 }
 module.exports = { foldersServer, folder, CAN, LEFT, LOCAL };
