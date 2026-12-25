@@ -80,6 +80,10 @@ test('"It begins further up" brings the beginning right under what lies over it 
     await d.act(async () => w.showStart(d.q('[data-mark="start"]'), d.q('[data-mark="end"]')));
     assert.equal(place(d.q('[data-mark="start"]')), 560);
     assert.equal(box.dataset.questionRoom, undefined);
+    // No place for it anywhere: the page stays as it stood. Anything else takes the row with "Decline" out of sight.
+    w.on = () => d.q('header b'); w.scrolled = 700;
+    await d.act(async () => w.showStart(d.q('[data-mark="start"]'), d.q('[data-mark="end"]')));
+    assert.deepEqual([w.scrolled, box.dataset.questionRoom], [700, undefined]);
   });
 });
 
