@@ -1,5 +1,5 @@
 //! The CLI runner (subscription sign-in slice 1; plan 2026-12-04 §D, contract
-//! `2026-12-04-cli-runner-contract.md`): the unmodified official CLIs, each account's in its own
+//! `2026-12-04-cli-runner-contract.md`): the unmodified official CLIs, each one of each account in its own
 //! uid and home, behind a Unix socket that only answers requests carrying a capability web signed
 //! under this start's key.
 //!
@@ -176,6 +176,8 @@ pub struct Handle {
     pub key_file: PathBuf,
     inner: Arc<Inner>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// The homes are this runner's while it runs ([`home::claim`]).
+    _homes: std::os::fd::OwnedFd,
 }
 
 impl Handle {
@@ -434,7 +436,13 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         ));
     }
     home::ensure_root(&cfg.homes, &cfg.state_dir)?;
+    let claim = home::claim(&cfg.homes)?;
     let state = State::open(&cfg.state_dir, cfg.uid_base)?;
+    // Homes from before step 3b. Before anything is served: no program of an account runs until all of its homes were
+    // looked at. One that cannot be given away is refused to its program (home.rs) and leaves the others alone.
+    if cfg.privileged && !home::own_all(&cfg.homes, cfg.uid_base)? {
+        eprintln!("cli-runner: not every home could be given to its program; those stay closed");
+    }
     // Slice 1b: each CLI's own grant at the cli-egress proxy (egress.rs).
     if let Some(path) = cfg.egress_grants.clone() {
         let (tokens, outcome) = egress::load_or_create(&path, cfg.egress_gid, cfg.privileged)?;
@@ -514,6 +522,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         key_file,
         inner,
         tasks: vec![accept, probe, upkeep],
+        _homes: claim,
     })
 }
 
@@ -1002,7 +1011,7 @@ impl Inner {
         let Ok(_permit) = self.gate.admit(cli) else {
             return Err(());
         };
-        let owner = self.cfg.privileged.then_some(uid);
+        let owner = self.cfg.owner(uid, cli);
         let (removals, dir) = {
             // Under the turn gate: a removal's claim is either seen here, or comes after and deletes what this makes.
             let _gate = self.turn_gate.lock().await;
@@ -1095,7 +1104,7 @@ impl Inner {
             return;
         };
         let uid = self.cfg.uid_base;
-        let owner = self.cfg.privileged.then_some(uid);
+        let owner = self.cfg.owner(uid, cli);
         let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) else {
             return;
         };
@@ -1225,7 +1234,7 @@ impl Inner {
         let Some(uid) = self.uid_for(hash) else {
             return Answer::refused(Refusal::Internal);
         };
-        let owner = self.cfg.privileged.then_some(uid);
+        let owner = self.cfg.owner(uid, cli);
         let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) else {
             return Answer::refused(Refusal::Internal);
         };
@@ -1490,7 +1499,7 @@ impl Inner {
             let Some(uid) = self.uid_for(hash) else {
                 break 'pre Err(refuse(Refusal::Internal));
             };
-            let owner = self.cfg.privileged.then_some(uid);
+            let owner = self.cfg.owner(uid, Cli::Claude);
             let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, Cli::Claude.as_str(), owner)
             else {
                 break 'pre Err(refuse(Refusal::Internal));
@@ -1575,7 +1584,7 @@ impl Inner {
             let Some(uid) = self.uid_for(hash) else {
                 break 'pre Err(refuse(Refusal::Internal));
             };
-            let owner = self.cfg.privileged.then_some(uid);
+            let owner = self.cfg.owner(uid, cli);
             // The permit comes before the home is emptied. codex's cap (and agy's) is one process over all accounts (config.rs),
             // and a sign-in, a status read and a turn each hold it for as long as their codex runs: that, and nothing
             // about this account's own state, is what keeps them off a home in use. Raising the cap needs a per-home
@@ -1639,7 +1648,7 @@ impl Inner {
             Cli::Agy => home::sweep_agy_home,
             _ => home::sweep_codex_home,
         };
-        if sweep(&dirs.cli_home, self.cfg.privileged.then_some(uid)).is_err() {
+        if sweep(&dirs.cli_home, self.cfg.owner(uid, cli)).is_err() {
             eprintln!(
                 "cli-runner: a {} home could not be emptied after a turn",
                 cli.as_str()
@@ -1814,7 +1823,7 @@ impl Inner {
             }
             revoke = self.cli_logout(uid, cli).await;
             // Local home is always deleted even when remote revoke failed or timed out (#4110).
-            let owner = self.cfg.privileged.then_some(uid);
+            let owner = self.cfg.owner(uid, cli);
             if home::remove_cli_home(&self.cfg.homes, uid, cli.as_str(), owner).is_err() {
                 return Answer::refused(Refusal::Internal);
             }
@@ -1871,7 +1880,7 @@ impl Inner {
     /// local home existed and the provider revoke did not complete cleanly (#4110).
     async fn cli_logout(&self, uid: u32, cli: Cli) -> Result<(), RevokeFailure> {
         let dir = home::cli_dir(&self.cfg.homes, uid, cli.as_str());
-        let owner = self.cfg.privileged.then_some(uid);
+        let owner = self.cfg.owner(uid, cli);
         if !home::has_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) {
             return Ok(());
         }
@@ -1975,8 +1984,8 @@ impl Inner {
                     unconfirmed.push(cli);
                 }
             }
-            let owner = self.cfg.privileged.then_some(uid);
-            if home::remove_account(&self.cfg.homes, uid, owner).is_err() {
+            let base = self.cfg.privileged.then_some(self.cfg.uid_base);
+            if home::remove_account(&self.cfg.homes, uid, base).is_err() {
                 return Answer::refused(Refusal::Internal);
             }
         }

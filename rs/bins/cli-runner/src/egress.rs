@@ -6,14 +6,14 @@
 //!   hosts on 80/443, and refuses any host with a private, loopback, link-local or metadata address.
 //! - The grants file is made here, once, with one random token per CLI ([`load_or_create`]). It lives on a volume
 //!   that only the runner (read-write) and the proxy (read-only) mount, owned by root and the proxy's group, mode
-//!   0640 in a 0750 directory: an account's CLI (uid 20001+) cannot read it. A runner restart reuses it, so the
+//!   0640 in a 0750 directory: an account's CLI (uid 30001+) cannot read it. A runner restart reuses it, so the
 //!   running proxy keeps matching; it is rewritten only when it is missing, unreadable or names other hosts, and
 //!   the release hook then recreates the proxy.
 //! - A CLI gets its own token in its proxy URL (`http://cli:<token>@cli-egress:8041`, [`proxy_url`]), so a claude
 //!   process can reach only Anthropic's hosts and agy only Google's. A CLI with no hosts (freebuff: terminal only,
 //!   not a chat or harness provider) gets no grant and no proxy: no egress at all.
 //! - The tokens are this runner's own, not anyone's credentials. A child sees only its own CLI's token, in its own
-//!   environment (`/proc/<pid>/environ` is readable by that uid alone). They are never logged.
+//!   environment (`/proc/<pid>/environ` is readable by that uid alone, and each CLI of each account has its own). They are never logged.
 //! - Nothing here reads, stores or forwards a CLI's sign-in: the proxy sees TLS tunnels (`CONNECT`), never content.
 
 use cli_runner_proto::Cli;

@@ -2,7 +2,8 @@
 //!
 //! - The environment is cleared and rebuilt from a fixed list ([`child_env`]); `ANTHROPIC_*`,
 //!   Google keys and anything else the runner was started with never reach a CLI.
-//! - Privileged (the container): the child gets the account's uid and gid (std clears the
+//! - Privileged (the container): the child gets the uid of this program of this account ([`crate::home::Owner`])
+//!   and the account's gid (std clears the
 //!   supplementary groups when root drops to another uid), then runs through the runner's own
 //!   `__exec` wrapper, which makes it a session and process-group leader (the PTY becomes its
 //!   controlling terminal), sets `PR_SET_NO_NEW_PRIVS` and the rlimits, and only then executes the
@@ -85,7 +86,7 @@ pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String,
     env
 }
 
-/// The command that runs `cli` with `args` as `uid`, in `home`. `tty`: the child takes its stdin
+/// The command that runs `cli` of the account `uid` with `args`, in `home`. `tty`: the child takes its stdin
 /// as its controlling terminal.
 pub fn command(
     cfg: &Config,
@@ -122,8 +123,8 @@ pub fn command(
     cmd.env_clear()
         .envs(child_env(cfg, cli, home, tty))
         .current_dir(home);
-    if cfg.privileged {
-        cmd.uid(uid).gid(uid);
+    if let Some(owner) = cfg.owner(uid, cli) {
+        cmd.uid(owner.uid).gid(owner.account);
     }
     cmd
 }

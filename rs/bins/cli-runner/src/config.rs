@@ -1,5 +1,6 @@
 //! The runner's settings, from its environment (`CLI_RUNNER_*`). None of them is a secret.
 
+use crate::home::{Owner, IDS};
 use cli_runner_proto::Cli;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ pub struct Config {
     pub state_dir: PathBuf,
     pub bins: BTreeMap<Cli, PathBuf>,
     pub uid_base: u32,
-    /// Root in the container: children get the account's uid.
+    /// Root in the container: each program of each account gets a uid of its own ([`Owner`]).
     pub privileged: bool,
     /// The runner binary, for the `__exec` wrapper (`None`: children start directly, tests only).
     pub exec_helper: Option<PathBuf>,
@@ -197,6 +198,9 @@ impl Config {
             if cfg.uid_base < 1000 {
                 return Err("CLI_RUNNER_UID_BASE must be at least 1000".into());
             }
+            if cfg.uid_base > u32::MAX - IDS {
+                return Err("CLI_RUNNER_UID_BASE is too large".into());
+            }
         }
         if let Some(p) = num("CLI_RUNNER_PEER_UID")? {
             cfg.peer_uid =
@@ -271,7 +275,7 @@ impl Config {
         let root = rustix::process::geteuid().is_root();
         let test = get("CLI_RUNNER_UNPRIVILEGED_TEST").as_deref() == Some("1");
         if !root && !test {
-            return Err("cli-runner must run as root (with only CAP_SETUID, CAP_SETGID, CAP_CHOWN and CAP_KILL) so each account's CLI gets its own uid".into());
+            return Err("cli-runner must run as root (with only CAP_SETUID, CAP_SETGID, CAP_CHOWN and CAP_KILL) so each CLI of each account gets its own uid".into());
         }
         if root && test {
             return Err("CLI_RUNNER_UNPRIVILEGED_TEST is for tests without root; unset it".into());
@@ -282,6 +286,12 @@ impl Config {
             None => std::env::current_exe().ok(),
         };
         Ok(cfg)
+    }
+
+    /// Whose rights `cli`'s home of `account` is worked on with (`None`: this process's own, the unprivileged test mode).
+    pub fn owner(&self, account: u32, cli: Cli) -> Option<Owner> {
+        self.privileged
+            .then(|| Owner::program(self.uid_base, account, cli))
     }
 
     pub fn bin(&self, cli: Cli) -> PathBuf {

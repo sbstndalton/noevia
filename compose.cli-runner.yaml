@@ -3,8 +3,8 @@
 #   docker compose -f compose.yaml -f compose.cli-runner.yaml --profile cli-runner up -d cli-runner web
 #
 # Without `--profile cli-runner` the service is never created, and without this file nothing in the
-# stack changes. It runs the unmodified official CLIs (claude, agy, freebuff), each Noevia account's
-# under its own uid and home, for the AI pane's "Sign in" (noevia-rs bins/cli-runner;
+# stack changes. It runs the unmodified official CLIs (claude, agy, freebuff, codex), each one of each
+# Noevia account under its own uid and home, for the AI pane's "Sign in" (noevia-rs bins/cli-runner;
 # docs: deploy/cli-runner/README.md). Web reaches it only through the socket volume below.
 #
 # The homes are a host bind mount of the ENCRYPTED volume (deploy/cli-runner/cli-homes.sh), mounted
@@ -23,9 +23,9 @@ services:
     init: true
     restart: unless-stopped
     read_only: true
-    # Root inside, with only what giving each account its own uid needs: SETUID/SETGID (spawn as the
-    # account), CHOWN (give a home to that uid), KILL (end an account's sign-in). No DAC_OVERRIDE: what
-    # lies in a home it handles with that account's own rights. no-new-privileges: nothing it starts can
+    # Root inside, with only what giving each CLI of each account its own uid needs: SETUID/SETGID (spawn
+    # it as that uid), CHOWN (give a home to that uid), KILL (end a sign-in). No DAC_OVERRIDE: what
+    # lies in a home it handles with that CLI's own rights. no-new-privileges: nothing it starts can
     # gain privileges by exec.
     user: "0:0"
     cap_drop: [ALL]
@@ -43,7 +43,7 @@ services:
       # an unmounted mount point (an empty directory on the array) does not.
       CLI_RUNNER_HOMES_MARKER: .noevia-cli-homes
       # The web container's uid (#4317: build/web.Dockerfile sets USER 10001:10001 by default):
-      # the capability key and the socket are given to it alone; an account's CLI (uid 20001+)
+      # the capability key and the socket are given to it alone; an account's CLI (uid 30001+)
       # can neither read the key nor connect.
       CLI_RUNNER_PEER_UID: ${CLI_RUNNER_PEER_UID:-${NOEVIA_WEB_UID:-10001}}
       # The admission rule's container limit (the cgroup's memory.max is read first).
