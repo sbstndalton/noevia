@@ -1108,7 +1108,7 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
     <>
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
-      <HerDays onHers={onHers} nav={nav} />
+      <HerTalks onHers={onHers} nav={nav} />
       {extra}
       {old && (
         <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}
@@ -1119,8 +1119,9 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
 }
 
 const FEW_DAYS = 7;
-/** Earlier days of the talk, by name. There only when her door says which there are. */
-function HerDays({ onHers, nav }: { onHers: boolean; nav: Nav }) {
+/** The one list of what was said earlier: the days of the talk, by name. There only when her door says which there are. Older chats, once her door has them, go
+ *  into this same list, each with its days. */
+function HerTalks({ onHers, nav }: { onHers: boolean; nav: Nav }) {
   const t = useT();
   const { at, days, moreDays, day: open, openDay, loadDays } = useHer();
   const [all, setAll] = useState(false);
@@ -1129,11 +1130,10 @@ function HerDays({ onHers, nav }: { onHers: boolean; nav: Nav }) {
   if (!days?.length) return null;
   const shown = all ? days : days.slice(0, FEW_DAYS);
   return (
-    <section data-her-days="" aria-label={t('rail.hers.days')} className="flex flex-col">
-      <h3 className="px-3 pb-1 pt-2 text-xs font-medium text-fg-muted">{t('rail.hers.days')}</h3>
+    <section data-her-talks="" aria-label={t('rail.hers.talks')} className="flex flex-col">
+      <h3 className="px-3 pb-1 pt-2 text-xs font-medium text-fg-muted">{t('rail.hers.talks')}</h3>
       {shown.map((d) => (
-        <RailRow key={d.day} icon={CalendarDays} label={dayName(d.day)} collapsed={false} active={onHers && open === d.day} onClick={() => { openDay?.(d.day); nav('agents'); }}
-          trailing={<span aria-label={t.plural('rail.hers.dayMessages', d.messages)} className="ms-auto flex-none text-xs text-fg-muted">{d.messages}</span>} />
+        <RailRow key={d.day} icon={CalendarDays} label={dayName(d.day)} collapsed={false} active={onHers && open === d.day} onClick={() => { openDay?.(d.day); nav('agents'); }} />
       ))}
       {!all && days.length > FEW_DAYS && <RailRow icon={ChevronDown} label={t('rail.hers.allDays', { count: days.length })} collapsed={false} onClick={() => setAll(true)} />}
       {all && moreDays && <p className="px-3 py-1 text-xs text-fg-muted">{t('rail.hers.olderDays')}</p>}

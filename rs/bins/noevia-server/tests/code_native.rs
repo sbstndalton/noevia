@@ -326,6 +326,8 @@ enum Agent {
     /// Uses the relay engine (verifying the live `ncr_` token returns 200), then drops the ACP socket
     /// abruptly without answering `session/prompt` (simulates a mid-turn agent crash).
     RelayCrash,
+    /// Asks to change two files in one call (noevia#4607), then ends its turn once answered.
+    Edit,
 }
 
 #[derive(Default)]
@@ -337,6 +339,8 @@ struct Sandbox {
     relayed: Vec<(u16, String)>,
     /// The statuses of its [`MANAGEMENT`] attempts.
     managed: Vec<u16>,
+    /// The answer to its question, [`Agent::Edit`] only.
+    answered: Option<Value>,
     /// Connections accepted and not yet closed.
     open: usize,
 }
@@ -346,6 +350,21 @@ fn rpc(id: &Value, result: Value) -> String {
         "{}\n",
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     )
+}
+
+/// Two files in one call; the first one's new text is longer than the 4,000 characters of `diff`.
+fn edit_question(tree: &str) -> String {
+    let block = |name: &str, old: Value, new: String| json!({"type": "diff", "path": format!("{tree}/{name}"), "oldText": old, "newText": new});
+    let content = json!([
+        block("src/qa.js", json!("QA old"), "n".repeat(4001)),
+        block("src/hidden.js", Value::Null, "QA second".into())
+    ]);
+    let options =
+        ["allow_once", "reject_once"].map(|o| json!({"optionId": o, "kind": o, "name": "QA"}));
+    let params = json!({"sessionId": "qa-session", "options": options,
+        "toolCall": {"toolCallId": "qa-edit", "kind": "edit", "title": "QA edit", "content": content}});
+    let line = json!({"jsonrpc": "2.0", "id": 4607, "method": "session/request_permission", "params": params});
+    format!("{line}\n")
 }
 
 async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketAddr {
@@ -392,6 +411,10 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                                     pending_prompt = Some(m["id"].clone());
                                     ask.clone()
                                 }
+                                Agent::Edit => {
+                                    pending_prompt = Some(m["id"].clone());
+                                    edit_question(&tree)
+                                }
                                 Agent::RelayCrash => {
                                     use_the_engine(&tree, &state).await;
                                     break;
@@ -420,6 +443,7 @@ async fn sandbox(mode: Arc<Mutex<Agent>>, state: Arc<Mutex<Sandbox>>) -> SocketA
                             let Some(pid) = pending_prompt.take() else {
                                 continue;
                             };
+                            state.lock().unwrap().answered = Some(m["result"].clone());
                             rpc(&pid, json!({"stopReason": "end_turn"}))
                         }
                         _ => continue,
@@ -443,6 +467,8 @@ const MANAGEMENT: [(&str, &str); 6] = [
     ("GET", "/props"),
     ("POST", "/slots/0"),
 ];
+
+const FROM_THE_SANDBOX: &str = "qa-token-from-the-sandbox";
 
 /// [`Agent::Relay`]: the agent's own calls to the engine noevia pinned for it.
 async fn use_the_engine(tree: &str, state: &Arc<Mutex<Sandbox>>) {
@@ -468,6 +494,10 @@ async fn use_the_engine(tree: &str, state: &Arc<Mutex<Sandbox>>) {
         .post(format!("{base}/chat/completions"))
         .bearer_auth(&key)
         .header("content-type", "application/json")
+        // noevia#4659: a lane of the inference gate, asked for from inside the sandbox. It goes nowhere.
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", FROM_THE_SANDBOX)
+        .header("x-noevia-ticket", "q-from-the-sandbox")
         .body(json!({"model": "qa-agent-picked", "messages": [{"role": "user", "content": "QA hello"}]}).to_string())
         .send()
         .await
@@ -1483,6 +1513,58 @@ async fn the_planner_plans_runs_verifies_reviews_and_is_accepted_or_cancelled() 
     .await;
 }
 
+/// noevia#4607: the page gets every change of the call, whole or marked, and the answer goes to that
+/// one call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_reaches_the_page_with_all_changes_of_its_call() {
+    within(async {
+        let r = rig(Opts::default()).await;
+        *r.agent.lock().unwrap() = Agent::Edit;
+        let (status, started) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET}))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let tree = started["workspace"].as_str().unwrap().to_string();
+        let card = r.card(&task, "edit_file").await;
+        assert_eq!(
+            card["changes"],
+            json!([
+                {"path": format!("{tree}/src/qa.js"), "oldText": "QA old", "newText": "n".repeat(4001), "oldCut": false, "newCut": false},
+                {"path": format!("{tree}/src/hidden.js"), "oldText": null, "newText": "QA second", "oldCut": false, "newCut": false},
+            ])
+        );
+        assert_eq!(card["changesTotal"], 2);
+        assert_eq!(
+            card["diff"],
+            json!({"path": format!("{tree}/src/qa.js"), "oldText": "QA old", "newText": "n".repeat(4000)}),
+            "what older pages read is as it was"
+        );
+        // The panel's list, and the journal, hold the same question.
+        let (status, panel) = r.call(OWNER, "GET", &r.code(""), None).await;
+        assert_eq!((status, &panel["tasks"][0]["approval"]), (200, &card));
+        let mut asked = card.clone();
+        let id = asked.as_object_mut().unwrap().remove("id").unwrap();
+        assert_eq!(r.last(&task, "approval.requested"), asked);
+
+        assert!(r.sandbox.lock().unwrap().answered.is_none(), "it waits");
+        let decide = r.code(&format!("/{task}/approve"));
+        let yes = |id: Value| Some(json!({"decision": "approve", "approvalId": id}));
+        let (status, _) = r.call(OWNER, "POST", &decide, yes(json!(T1))).await;
+        assert_eq!(status, 409, "a yes to another question is no yes to this one");
+        assert!(r.sandbox.lock().unwrap().answered.is_none(), "it still waits");
+        let (status, ok) = r.call(OWNER, "POST", &decide, yes(id)).await;
+        assert_eq!((status, ok), (200, json!({"ok": true})));
+        r.ended(&task).await;
+        assert_eq!(
+            r.sandbox.lock().unwrap().answered,
+            Some(json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}}))
+        );
+        r.quiet().await;
+    })
+    .await;
+}
+
 // ── 4. the Planner review of a direct task ──────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2006,6 +2088,74 @@ async fn a_client_that_leaves_mid_cowork_start_leaves_its_task_on_the_code_panel
         let (gates, _) = r.gate_and_task_leases();
         assert_eq!(gates.len(), 1, "{gates:?}");
         r.cancel_and_quiet(&task).await;
+    })
+    .await;
+}
+
+/// The projects the app keeps for itself, and one whose id names the Diary.
+const NOT_FOR_CODE: [&str; 4] = [
+    "cowork-diary-extras",
+    "cowork-chat-context-qa",
+    "specialist-qa",
+    "diary-qa",
+];
+
+/// Code knows none of them, whoever asks and by whichever way: 404, and nothing is read, asked or begun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_answers_for_an_internal_project_as_for_none() {
+    within(async {
+        let r = rig(cowork_rig()).await;
+        let file = r.data.join("users").join(OWNER).join("projects.json");
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for id in NOT_FOR_CODE {
+            let mut p = doc["projects"][0].clone();
+            p["id"] = json!(id);
+            p["sharedContext"] = json!({"code": true});
+            doc["projects"].as_array_mut().unwrap().push(p);
+        }
+        std::fs::write(&file, doc.to_string()).unwrap();
+        let stored = std::fs::read(&file).unwrap();
+
+        let start = json!({"repository": "qa-repo", "prompt": RUN});
+        let no = json!({"decision": "deny", "approvalId": "qa"});
+        let task = "0000000f-0000-4000-8000-00000000ffff";
+        for id in NOT_FOR_CODE {
+            for spelled in [id.to_owned(), id.replace('-', "%2D")] {
+                let code = format!("/api/projects/{spelled}/code");
+                for (method, path, body) in [
+                    ("POST", code.clone(), Some(start.clone())),
+                    ("POST", format!("{code}/{task}/approve"), Some(no.clone())),
+                    ("POST", format!("{code}/{task}/cancel"), None),
+                    ("GET", code.clone(), None),
+                    ("GET", format!("{code}/{task}"), None),
+                    ("GET", format!("{code}/{task}/changes"), None),
+                ] {
+                    let (status, v) = r.call(OWNER, method, &path, body).await;
+                    assert_eq!(status, 404, "{method} {path}: {v}");
+                    // A coworker's project is refused before Code is reached, in other words.
+                    let words = if id.starts_with("specialist-") {
+                        "no such project"
+                    } else {
+                        "project not found"
+                    };
+                    assert_eq!(v, json!({"error": words}), "{method} {path}");
+                }
+            }
+            assert_eq!(
+                r.chat(cowork(id, json!("qa-repo"), json!(RUN))).await,
+                (404, json!({"error": "project not found", "mode": "cowork"})),
+                "{id}"
+            );
+        }
+        assert_eq!(r.engine_asked(), 0, "the engine was asked nothing");
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+        let home = r.data.join("users").join(OWNER);
+        assert!(!home.join("jobs").exists(), "a journal was made");
+        assert_eq!(std::fs::read(&file).unwrap(), stored);
+        // His own project works as before.
+        let (status, v) = r.call(OWNER, "GET", &r.code(""), None).await;
+        assert_eq!(status, 200, "{v}");
     })
     .await;
 }
@@ -3176,6 +3326,84 @@ async fn local_relay_on_a_planner_task_s_executor_also_gets_the_relay() {
         assert!(token.starts_with("ncr_"));
         assert_eq!(r.sandbox.lock().unwrap().relayed[1].0, 200);
         assert_eq!(r.sandbox.lock().unwrap().managed, vec![404; MANAGEMENT.len()]);
+    })
+    .await;
+}
+
+const USER_LANE: &str = "qa-synthetic-user-lane-secret";
+
+/// The headers of one kept request that start with `x-noevia-`, by name.
+fn lane_of(whole: &str) -> std::collections::BTreeMap<String, String> {
+    let head = whole.split("\r\n\r\n").next().unwrap_or("");
+    head.lines()
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .filter(|(k, _)| k.starts_with("x-noevia-"))
+        .collect()
+}
+
+/// noevia#4659: a task its person started waits in the person's lane. The secret of that lane goes to the
+/// engine's own address and stays out of the sandbox, the logs and everything the task leaves behind; what
+/// the sandbox asks for itself is dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_s_task_goes_to_the_engine_in_the_person_s_lane() {
+    within(async {
+        for (env, lane) in [
+            (
+                &[
+                    ("MODEL_MANAGER_KIND", "llamacpp"),
+                    ("INFERENCE_GATE_USER_TOKEN", USER_LANE),
+                ][..],
+                true,
+            ),
+            (&[][..], false),
+        ] {
+            let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+            let router = machine(Arc::clone(&seen)).await;
+            let held = free_port();
+            let r = rig(Opts {
+                relay: true,
+                local_relay: true,
+                relay_port: Some(held.port),
+                router: Some(router),
+                env,
+                ..Opts::default()
+            })
+            .await;
+            *r.agent.lock().unwrap() = Agent::Relay;
+            let (status, started) = r
+                .start(json!({"repository": "qa-repo", "prompt": RUN}))
+                .await;
+            assert_eq!(status, 202, "{started}");
+            let end = r.ended(started["taskId"].as_str().unwrap()).await;
+            assert_eq!(end["status"], json!("completed"), "{end}");
+            let got = seen.lock().unwrap().clone();
+            let chat: Vec<&String> = got
+                .iter()
+                .filter(|w| w.starts_with("POST /v1/chat/completions "))
+                .collect();
+            assert_eq!(chat.len(), 1, "{chat:?}");
+            let headers = lane_of(chat[0]);
+            if lane {
+                assert_eq!(headers["x-noevia-class"], "user");
+                assert_eq!(headers["x-noevia-class-token"], USER_LANE);
+                assert!(headers["x-noevia-ticket"].len() == 33, "{headers:?}");
+            } else {
+                assert!(!headers.contains_key("x-noevia-class-token"), "{headers:?}");
+            }
+            assert!(!chat[0].contains("from-the-sandbox"), "{}", chat[0]);
+            let mut found = Vec::new();
+            holding(r._dir.path(), USER_LANE, &mut found);
+            assert!(found.is_empty(), "{found:?}");
+            let sandbox = r.sandbox.lock().unwrap();
+            for shown in [
+                format!("{:?} {:?}", sandbox.relayed, sandbox.engine),
+                format!("{:?}", r.relay_logs.lock().unwrap()),
+                end.to_string(),
+            ] {
+                assert!(!shown.contains(USER_LANE), "{shown}");
+            }
+        }
     })
     .await;
 }

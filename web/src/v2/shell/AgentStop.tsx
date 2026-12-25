@@ -90,7 +90,8 @@ export function useAgentStop(): AgentStop {
       // Side by side: neither waits for the other, and each says for itself whether it worked.
       const [she, tasks] = await Promise.all([hers && her.stop ? her.stop().catch(() => false) : true, stopAllAgents().catch(() => null)]);
       if (tasks) announceAgentsChanged('shell');
-      if (she && tasks) setNote({ tone: 'ok', text: t.plural(words.stopped, tasks.cancelled) });
+      if (she === 'waits' && tasks) setNote({ tone: 'error', text: `${t.plural(words.stopped, tasks.cancelled)} ${t('rail.hers.longWaits')}` });
+      else if (she && tasks) setNote({ tone: 'ok', text: t.plural(words.stopped, tasks.cancelled) });
       else if (tasks) setNote({ tone: 'error', text: t.plural('rail.hers.notStopped', tasks.cancelled) });
       else setNote({ tone: 'error', text: t(hers && she ? 'rail.hers.onlyHers' : 'rail.agent.failed') });
     } catch { setNote({ tone: 'error', text: t('rail.agent.failed') }); } finally { setBusy(false); }
@@ -109,7 +110,7 @@ export function useAgentStop(): AgentStop {
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t(words.title)}</AlertDialogTitle>
-          <AlertDialogDescription>{t(words.body)}</AlertDialogDescription>
+          <AlertDialogDescription>{t(words.body)}{words === WORDS.everything && her.long && ` ${t('rail.hers.longGoes')}`}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
