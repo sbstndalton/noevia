@@ -33,7 +33,7 @@
 .journal-day-nav { display: flex; align-items: center; flex-wrap: wrap; }
 .journal-day-nav button:disabled { opacity: 0.35; }
 .journal-back { margin-inline-end: auto; gap: 4px; }
-.journal-filename { font-size: var(--text-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.journal-filename { font-size: 12px; line-height: 16px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .journal-picker .journal-toolbar { justify-content: space-between; }
 .journal-months { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .journal-status, .journal-legend, .journal-days > span { font-size: var(--text-sm); color: var(--text-muted); }

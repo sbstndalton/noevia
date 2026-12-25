@@ -788,3 +788,32 @@ test('when the day cannot be read the reason stands first, the month stays usabl
     assert.ok(alert.compareDocumentPosition(q('.journal-days')) & w.Node.DOCUMENT_POSITION_FOLLOWING);
   });
 });
+
+test('a chosen day: the file name stands under the date, and Edit of a first note without a time beside Notes and Whole page', async () => {
+  const files = { [`Entries/${PAST}.md`]: `# ${PAST}\n\nMade-up words.\n\n## 09:15\n\nA made-up note.\n` };
+  await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, w, world }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-other-day'), PAST);
+    await click(byText('button', 'Open day'));
+    await settle();
+    const name = q('.journal-filename');
+    assert.equal(name.textContent, `${PAST}.md`);
+    assert.equal(name.previousElementSibling?.tagName, 'H2', 'right under the date');
+    const edits = qa('[data-diary-writing] button[aria-label^="Edit note"]');
+    assert.deepEqual(edits.map((e) => e.getAttribute('aria-label')), ['Edit note 1', 'Edit note 2'], 'every note has its Edit, once');
+    assert.ok(edits[0].parentElement === q('[data-diary-layout]').parentElement, 'the first one shares the row of the layout');
+    assert.ok(edits[1].closest('[data-diary-note="1"]'), 'a note with a time keeps its own row');
+    await click(edits[0]);
+    await settle();
+    const box = q('textarea[aria-label="Edit note 1"]');
+    assert.equal(box.value, 'Made-up words.');
+    assert.ok(w.document.activeElement === box, 'and the cursor is in it');
+    assert.ok(!q('button[aria-label="Edit note 1"]'), 'no Edit while it is being edited');
+    await click(byText('button', 'Cancel'));
+    await click(byText('button', 'Whole page'));
+    await settle();
+    assert.ok(!q('button[aria-label^="Edit note"]'), 'the whole page has none');
+    assert.equal(puts(world).length, 0);
+  }, { files });
+});

@@ -170,7 +170,6 @@ export function DiarySurface() {
           </div>
         ))}
 
-        {view === 'day' && <span className="journal-filename">{editing}.md</span>}
         <DiaryEditor
           key={editing}
           userId={userId}

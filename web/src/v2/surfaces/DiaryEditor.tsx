@@ -192,6 +192,12 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
 
   const title = dayTitle(day, today);
   const notes = asNotes ? parseNotes(text) : [];
+  const editButton = (i: number) => (
+    <Button variant="ghost" size="sm" disabled={busy || conflict} aria-label={t('diary.notes.editAria', { n: i + 1 })}
+      onClick={() => { setEditingNote(i); setNoteText(notes[i].text); }}>{t('common.edit')}</Button>
+  );
+  // A first note without a time would have a row for its Edit alone: that button stands beside the choice of layout instead, and his words come sooner.
+  const editAbove = notes.length > 0 && !notes[0].time;
 
   return (
     <section aria-label={t('diary.ed.aria')} data-diary-phase={load.phase} className="flex flex-col gap-3">
@@ -199,6 +205,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
         <div className="flex flex-col gap-1">
           <h2 className="font-diary font-display-greeting text-xl">{title}</h2>
           {day === today && <p className="text-sm text-fg-muted">{t('diary.ed.breath')}</p>}
+          {layout === 'notes' && <span className="journal-filename">{day}.md</span>}
         </div>
         {onClose && <Button variant="ghost" size="sm" onClick={onClose}>{t('diary.ed.backToToday')}</Button>}
       </div>
@@ -225,13 +232,16 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
             </p>
           )}
           {layout === 'notes' && (
-            <div role="group" aria-label={t('diary.notes.layoutAria')} data-diary-layout="" className="flex gap-1 self-end rounded-md bg-surface p-0.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+            {editAbove && editingNote !== 0 && editButton(0)}
+            <div role="group" aria-label={t('diary.notes.layoutAria')} data-diary-layout="" className="ms-auto flex gap-1 rounded-md bg-surface p-0.5 text-xs">
               {(['notes', 'page'] as const).map((id) => (
                 <button key={id} type="button" aria-pressed={(id === 'notes') === asNotes} onClick={() => { setDayLayout(id); setEditingNote(null); }}
                   className={cn('min-h-touch rounded-sm px-3 text-fg-muted transition-colors duration-instant hover:text-fg', (id === 'notes') === asNotes && 'bg-selected font-medium text-fg')}>
                   {id === 'notes' ? t('diary.notes.asNotes') : t('diary.notes.wholePage')}
                 </button>
               ))}
+            </div>
             </div>
           )}
           {asNotes ? (
@@ -241,13 +251,12 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
                 <ol aria-label={t('diary.notes.listAria')} className="flex flex-col gap-4">
                   {notes.map((n, i) => (
                     <li key={`${i}:${n.start}`} data-diary-note={i} className="flex flex-col gap-1.5">
-                      <div className="flex min-h-touch items-center justify-between gap-2 text-xs text-fg-subtle">
-                        {n.time ? <time aria-label={t('diary.notes.timeAria', { time: n.time })}>{n.time}</time> : <span />}
-                        {editingNote !== i && (
-                          <Button variant="ghost" size="sm" disabled={busy || conflict} aria-label={t('diary.notes.editAria', { n: i + 1 })}
-                            onClick={() => { setEditingNote(i); setNoteText(n.text); }}>{t('common.edit')}</Button>
-                        )}
-                      </div>
+                      {!(i === 0 && editAbove) && (
+                        <div className="flex min-h-touch items-center justify-between gap-2 text-xs text-fg-subtle">
+                          {n.time ? <time aria-label={t('diary.notes.timeAria', { time: n.time })}>{n.time}</time> : <span />}
+                          {editingNote !== i && editButton(i)}
+                        </div>
+                      )}
                       {editingNote === i ? (
                         <div className="flex flex-col gap-2 rounded-lg bg-elevated p-3 shadow-raised">
                           <Textarea autoFocus value={noteText} readOnly={busy} onChange={(e) => setNoteText(e.target.value)} aria-label={t('diary.notes.editAria', { n: i + 1 })}
