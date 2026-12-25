@@ -883,7 +883,7 @@ async fn preview(me: &Mine, body: &JValue) -> Done {
 /// The files the person says are theirs, as the last preview named them. Any other than one it asks about counts for
 /// nothing (`code_import`).
 fn mine_of(body: &JValue) -> Result<code_import::Mine, No> {
-    let all = match body.get("mine") {
+    let all: &[JValue] = match body.get("mine") {
         JValue::Undefined | JValue::Null => &[],
         JValue::Arr(all) if all.len() <= code_import::MAX_FILES => all.as_slice(),
         _ => return Err(BAD),
