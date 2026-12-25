@@ -81,7 +81,7 @@ const WITH = { ...LINES, files: [PNG, ...LINES.files] };
 test('a file that is no text: its name and sizes, and that this is all there is to see; the button wakes only once each was in view', async () => {
   const pieces = [{ ...PNG, binary: { before: 1200, after: 1340 } }];
   await done({ changes: WITH, over: { pieces, step: 1000 } }, async (d) => {
-    await d.settle(150); assert.match(d.q('[data-must-see="p.png"]').textContent, /p\.png.*Changed: 1\.2 ?kB before, 1\.3 ?kB now\. It is no text, so only its name and size are shown here\./i);
+    await d.settle(150); assert.match(d.q('[data-must-see="p.png"]').textContent, /^p\.png ?Changed: 1\.2 ?kB before, 1\.3 ?kB now\. It is no text, so only its name and size are shown here\./i);
     assert.equal(d.take().disabled, false); await d.click(d.take()); await d.settle(100); assert.equal(d.s.taken.length, 1);
   });
   // The end was in view, the picture above it not.

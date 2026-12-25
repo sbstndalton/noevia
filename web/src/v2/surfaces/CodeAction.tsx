@@ -116,7 +116,7 @@ function ChangedFile({ path, rows, binary, cut, open, waiting }: { path: string;
   const size = (n: number | null) => formatSize(n ?? 0, t.locale);
   const sizes = !binary ? '' : binary.before === null ? t('folders.binary.new', { size: size(binary.after) }) : binary.after === null ? t('folders.binary.gone', { size: size(binary.before) }) : t('folders.binary.changed', { before: size(binary.before), after: size(binary.after) });
   // No line to read: its name, its sizes, and that this is all there is to see here.
-  if (binary) return <section data-must-see={path}>{head}<p>{sizes} {t('folders.binary.only')}</p></section>;
+  if (binary) return <section data-must-see={path}><CodeHead name={path} /><p>{sizes} {t('folders.binary.only')}</p></section>;
   return (
     <section>
       {waiting ? head : <button type="button" className="code-file" aria-expanded={shown} onClick={() => setShown(!shown)}>{head}</button>}
