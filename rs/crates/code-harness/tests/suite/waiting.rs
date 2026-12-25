@@ -159,9 +159,15 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
                         }
                         Act::Ask(command) | Act::Look(command) | Act::Named(command) => {
                             let call = match act {
-                                Act::Look(_) => r#""kind":"read","rawInput":{"path":"a.txt"}"#.to_string(),
-                                Act::Named(_) => r#""kind":"other","rawInput":{"id":5}"#.to_string(),
-                                _ => format!(r#""kind":"execute","rawInput":{{"command":"{command}"}}"#),
+                                Act::Look(_) => {
+                                    r#""kind":"read","rawInput":{"path":"a.txt"}"#.to_string()
+                                }
+                                Act::Named(_) => {
+                                    r#""kind":"other","rawInput":{"id":5}"#.to_string()
+                                }
+                                _ => format!(
+                                    r#""kind":"execute","rawInput":{{"command":"{command}"}}"#
+                                ),
                             };
                             let ask = format!(
                                 r#"{{"jsonrpc":"2.0","id":{},"method":"session/request_permission","params":{{"sessionId":"qa-session","options":[{{"optionId":"allow_once","kind":"allow_once","name":"QA"}},{{"optionId":"reject_once","kind":"reject_once","name":"QA"}}],"toolCall":{{"toolCallId":"qa-{n}","title":"{command}",{call}}}}}}}"#,
@@ -885,7 +891,7 @@ fn a_question_that_hides_what_it_does_cannot_be_allowed() {
 /// The tests ran before the task slept: its result, and so its review, still know of them.
 #[test]
 fn what_ran_before_the_sleep_still_counts() {
-    let first = vec![Act::Ran, Act::Ask("npm publish")];
+    let first = vec![Act::Ran, Act::Ask("npm run build")];
     let w = World::new(false, 250, vec![first, vec![Act::Ran]]);
     let server = w.server();
     let task = w.start(&server).unwrap();
@@ -921,7 +927,11 @@ fn a_wake_up_that_was_cut_off_can_be_done_again() {
         }
         let server = w.server();
         w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
-        assert_eq!(w.ended(&task).status.as_str(), Some("completed"), "{claimed}");
+        assert_eq!(
+            w.ended(&task).status.as_str(),
+            Some("completed"),
+            "{claimed}"
+        );
         let branch = format!("noevia/task-{task}:WORK.md");
         assert_eq!(git(&w.repo(), &["show", &branch]), "QA work");
     }

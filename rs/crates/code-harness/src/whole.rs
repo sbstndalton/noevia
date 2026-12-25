@@ -68,9 +68,9 @@ pub fn whole(request: &JValue) -> bool {
     let notes = request.get("notes");
     let noted = match notes {
         JValue::Undefined | JValue::Null => true,
-        JValue::Arr(notes) => notes.iter().all(|n| {
-            n.get("text").as_str().is_some() && *n.get("cut") == JValue::Bool(false)
-        }),
+        JValue::Arr(notes) => notes
+            .iter()
+            .all(|n| n.get("text").as_str().is_some() && *n.get("cut") == JValue::Bool(false)),
         _ => false,
     };
     if !noted || edits_lack_text(request) {
@@ -144,22 +144,67 @@ mod tests {
             )
         };
         for (request, want) in [
-            (format!(r#"{{"action":"execute_command","command":"npm test",{none}}}"#), true),
+            (
+                format!(r#"{{"action":"execute_command","command":"npm test",{none}}}"#),
+                true,
+            ),
             // pi's read outside the folder and opencode's connected tool: only a name.
-            (format!(r#"{{"action":"execute_command","command":"","title":"ls outside the workspace","arguments":{{"path":"/etc"}},{none}}}"#), false),
-            (format!(r#"{{"action":"install_dependency","command":"","title":"x",{none}}}"#), false),
+            (
+                format!(
+                    r#"{{"action":"execute_command","command":"","title":"ls outside the workspace","arguments":{{"path":"/etc"}},{none}}}"#
+                ),
+                false,
+            ),
+            (
+                format!(r#"{{"action":"install_dependency","command":"","title":"x",{none}}}"#),
+                false,
+            ),
             (edit(false, 1), true),
             (edit(true, 1), false),
             (edit(false, 2), false),
             // An edit that stands only in the call itself, as pi sends it; one that names a file and no text.
-            (format!(r#"{{"action":"edit_file","paths":["a.md"],"arguments":{{"path":"a.md","content":"x"}},{none}}}"#), true),
-            (format!(r#"{{"action":"edit_file","paths":["a.md"],"arguments":{{"path":"a.md"}},{none}}}"#), false),
-            (format!(r#"{{"action":"edit_file","paths":["a.md"],"arguments":{{"path":"a.md","edits":[{{"oldText":"x"}}]}},{none}}}"#), false),
-            (format!(r#"{{"action":"delete","command":"","paths":["a.md"],{none}}}"#), true),
-            (format!(r#"{{"action":"delete","command":"","paths":[],"title":"x",{none}}}"#), false),
-            (format!(r#"{{"action":"network","command":"","title":"fetch","arguments":{{"url":"https://example.com"}},{none}}}"#), true),
-            (format!(r#"{{"action":"network","title":"fetch","notes":[{{"text":"x","cut":true}}],{none}}}"#), false),
-            (r#"{"action":"execute_command","command":"npm test"}"#.to_string(), false),
+            (
+                format!(
+                    r#"{{"action":"edit_file","paths":["a.md"],"arguments":{{"path":"a.md","content":"x"}},{none}}}"#
+                ),
+                true,
+            ),
+            (
+                format!(
+                    r#"{{"action":"edit_file","paths":["a.md"],"arguments":{{"path":"a.md"}},{none}}}"#
+                ),
+                false,
+            ),
+            (
+                format!(
+                    r#"{{"action":"edit_file","paths":["a.md"],"arguments":{{"path":"a.md","edits":[{{"oldText":"x"}}]}},{none}}}"#
+                ),
+                false,
+            ),
+            (
+                format!(r#"{{"action":"delete","command":"","paths":["a.md"],{none}}}"#),
+                true,
+            ),
+            (
+                format!(r#"{{"action":"delete","command":"","paths":[],"title":"x",{none}}}"#),
+                false,
+            ),
+            (
+                format!(
+                    r#"{{"action":"network","command":"","title":"fetch","arguments":{{"url":"https://example.com"}},{none}}}"#
+                ),
+                true,
+            ),
+            (
+                format!(
+                    r#"{{"action":"network","title":"fetch","notes":[{{"text":"x","cut":true}}],{none}}}"#
+                ),
+                false,
+            ),
+            (
+                r#"{"action":"execute_command","command":"npm test"}"#.to_string(),
+                false,
+            ),
             (r#"{"action":"review_change"}"#.to_string(), true),
         ] {
             assert_eq!(is_whole(&request), want, "{request}");

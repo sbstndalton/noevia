@@ -37,8 +37,8 @@
 //! through the same decide route and refused as `aborted` on a cancel.
 
 use crate::executor::{
-    coded, Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, Next, Resume, StartRequest,
-    PARKED_ASLEEP,
+    coded, Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, Next, Resume,
+    StartRequest, PARKED_ASLEEP,
 };
 use crate::pipeline_host::{to_x, Live, Phase, PipeHarness, PipeJobs, PipeWorkspaces, StartState};
 pub use crate::pipeline_host::{Parts, Setup, NOT_SET_UP, PLANNER_PREPARATION};
