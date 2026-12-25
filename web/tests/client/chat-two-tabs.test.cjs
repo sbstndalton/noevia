@@ -156,6 +156,20 @@ test('#4581: in an archived chat, a message whose save failed is never left out,
   }
 });
 
+test('#4638: what the page knows of the saved chat and does not show yet is on screen from its next save on', async () => {
+  const s = store([...EARLIER, ELSEWHERE]);
+  await withTab(s, EARLIER, async (tab) => {
+    const { rememberServerCopy } = await tab.d.ssr('/src/v2/data/server-copy.ts');
+    rememberServerCopy('c1', s.history, 'r2'); // read for its revision, while the screen still showed the chat before
+    await tab.send('mine', { initialRevision: 'r2' });
+    await tab.saved(2);
+    const all = ['q', 'a', ELSEWHERE.content, 'mine', 'Noted.'];
+    assert.equal(s.posts, 2, 'no save was refused');
+    assert.deepEqual(contents(s.history), all, 'stored');
+    assert.deepEqual(contents(tab.shown()), all, 'on screen');
+  });
+});
+
 test('Edit and re-run with the same text makes another version, Regenerate and Retry stay the same message', async () => {
   const q = user('q', { mid: 'first', at: 5 });
   for (const [what, more, mids] of [
