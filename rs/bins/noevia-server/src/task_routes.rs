@@ -345,6 +345,9 @@ pub async fn serve(
             let Some(id) = server_projects::js::decode_uri_component(&raw) else {
                 return failed(surface);
             };
+            if surface == Surface::Code && no_code_for(&id) {
+                return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+            }
             match project_exists(&data_dir, &user, switch, &id) {
                 Ok(true) => state(&data_dir, &user, surface, &id, &facts, &waiting),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
@@ -355,6 +358,9 @@ pub async fn serve(
             let Some(id) = server_projects::js::decode_uri_component(&raw) else {
                 return failed(surface);
             };
+            if surface == Surface::Code && no_code_for(&id) {
+                return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+            }
             match project_exists(&data_dir, &user, switch, &id) {
                 Ok(true) => task_view(&data_dir, &user, surface, &id, &task, &facts, &waiting),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
@@ -382,6 +388,12 @@ fn member_reads(authn: &server_auth::Identity, target: &Target) -> bool {
             target,
             Target::All | Target::State(Surface::Code, _) | Target::Task(Surface::Code, _, _)
         )
+}
+
+/// Whether Code answers for this project id as for one that isn't there: the projects the app keeps for itself (the
+/// Diary's attachments, a free chat's, a coworker's) and any id that names the Diary. Asked before the project is read.
+pub(crate) fn no_code_for(id: &str) -> bool {
+    journals::internal_project(id) || crate::chat_graph::is_diary_space(id)
 }
 
 /// The project's record, `None` when the user has no such project (code_routes.rs).
@@ -439,9 +451,12 @@ async fn changes(
         let Some(id) = server_projects::js::decode_uri_component(&raw) else {
             return failed(Surface::Code);
         };
+        if no_code_for(&id) {
+            return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+        }
         match project_exists(&data_dir, &user, switch, &id) {
-            Ok(true) if !journals::internal_project(&id) => {}
-            Ok(_) => return reply::error(StatusCode::NOT_FOUND, "project not found", true),
+            Ok(true) => {}
+            Ok(false) => return reply::error(StatusCode::NOT_FOUND, "project not found", true),
             Err(()) => return failed(Surface::Code),
         }
         let dir = server_projects::store::user_dir(&data_dir, &user).ok();
