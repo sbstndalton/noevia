@@ -674,6 +674,28 @@ mod tests {
         assert!(!r.select(&files("o")).unwrap().stays_home);
     }
 
+    /// What was read out of a document has no origin of its own and needs none: only the original goes in, and the record
+    /// is of its bytes.
+    #[test]
+    fn a_documents_words_and_figures_never_go_in_and_it_stays_a_tools_whatever_was_read() {
+        let mut r = Rig::new(webdav());
+        r.diary_used = true;
+        let (dir, own) = (r.dir.path().to_owned(), sha_hex(b"proj-qa"));
+        tool(&dir, "proj-qa", "page.html", Some("<p>a day</p>")).unwrap();
+        let kept = dir.join("project-documents").join(&own);
+        std::fs::create_dir_all(&kept).unwrap();
+        let document = |name: &str, bytes: &str| {
+            let sha = sha_hex(bytes.as_bytes());
+            std::fs::write(kept.join(format!("{sha}.pdf")), bytes).unwrap();
+            std::fs::write(kept.join("v1.fig0.png"), "a figure").unwrap();
+            format!(r#"{{"name":"{name}","source":"Work","content":"read later","document":{{"byteHash":"{sha}","figures":[{{"file":"v1.fig0.png","text":"a figure's words"}}]}}}}"#)
+        };
+        let p = project(&[document("Work/told.pdf", "<p>a day</p>"), document("Work/his.pdf", "his")].join(","));
+        let s = r.select(&p).unwrap();
+        assert_eq!((paths(&s), left(&s, Why::Tool)), (vec!["Work/his.pdf"], 1));
+        assert_eq!(s.files[0].bytes, b"his");
+    }
+
     #[test]
     fn after_a_write_nobody_can_place_linked_files_are_asked_about_too() {
         let mut r = Rig::new(webdav());

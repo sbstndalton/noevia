@@ -198,3 +198,52 @@ fn attachment(home: &std::path::Path) -> serde_json::Value {
     let text = std::fs::read_to_string(home.join("projects.json")).unwrap();
     j(&text)["projects"][0]["files"][0]["attachment"]["id"].clone()
 }
+
+/// Set for the run of this test inside itself: the switch is read once a process.
+const INSIDE: &str = "NOEVIA_QA_INAPP_INSIDE";
+
+/// With the front's own project tools on (`NOEVIA_RUST_INAPP_WRITES=1`), core isn't asked and the mark is the same.
+#[test]
+fn the_fronts_own_project_tools_note_who_writes_too() {
+    if std::env::var_os(INSIDE).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "text_write_op::the_fronts_own_project_tools_note_who_writes_too", "--nocapture"])
+            .env(INSIDE, "1")
+            .env("NOEVIA_RUST_INAPP_WRITES", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    use server_projects::origins::{Known, Origin};
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let home = d.path().join("users").join(A);
+    let env = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", d.path().display().to_string()),
+    ]);
+    let threads = tokio::runtime::Runtime::new().unwrap();
+    let write = |name: &'static str| {
+        threads.block_on(async {
+            let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+            let ask = js_json::parse(&serde_json::json!({"name": name, "text": "a day"}).to_string()).unwrap();
+            tokio::task::spawn_blocking(move || {
+                noevia_server::inapp_writes::answer(&app, A, Some("qa-p"), "project_create_file", &ask, None, true)
+            })
+            .await
+            .unwrap()
+            .expect("the front's own answer")
+        })
+    };
+    let said = write("own.md");
+    assert!(!said.get("isError").truthy(), "{said:?}");
+    let f = js_json::parse(r#"{"name":"Docs/copy.md","source":"Docs"}"#).unwrap();
+    assert_eq!(Known::read(&home, "qa-p").of(&f, "a day"), Origin::Tool);
+    let list = home.join("project-origins/written");
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    assert!(write("more.md").get("isError").truthy());
+    assert!(!std::fs::read_to_string(home.join("projects.json")).unwrap().contains("more.md"));
+}

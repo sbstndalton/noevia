@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use tool_rate_limit::RateLimit;
 
 /// Looked for with all white space taken out.
-const WRITERS: [&str; 10] = [
+const WRITERS: [&str; 12] = [
     "writes::write_file(",
     ".write_new(",
     "uploads::ingest(",
@@ -26,6 +26,8 @@ const WRITERS: [&str; 10] = [
     "remote.write(",
     "session.write(",
     ",\"files\",",
+    "text_write::write_text(",
+    "text_write_op::write_as(",
     "origins::tool(",
     "origins::call(",
     "origins::person(",
@@ -38,6 +40,8 @@ const KNOWN: &[(&str, &str, usize, &str)] = &[
     ("bins/noevia-server/src/origins_op.rs", "origins::tool(", 1, "a project file core saves itself, NOEVIA_RUST_PROJECT_WRITE off"),
     ("bins/noevia-server/src/project_storage_io.rs", "writes::write_file(", 1, "project_storage.rs"),
     ("bins/noevia-server/src/source_storage_io.rs", "writes::write_file(", 1, "SourceStorage::write, see storage.write"),
+    ("bins/noevia-server/src/inapp_writes.rs", "text_write_op::write_as(", 1, "the project tools with NOEVIA_RUST_INAPP_WRITES=1: text_write"),
+    ("bins/noevia-server/src/text_write_op.rs", "text_write::write_text(", 1, "the project tools without it, and /v1/projects/text-write: text_write"),
     ("crates/storage-tools/src/lib.rs", "writes::write_file(", 1, "storage_write_file, through mcp_call.rs"),
     ("crates/embedding-worker/src/media_documents.rs", ",\"files\",", 1, "reads a document again: same bytes, same record"),
     ("crates/embedding-worker/src/media_runtime.rs", ",\"files\",", 1, "no project's list"),
@@ -136,6 +140,56 @@ fn every_way_that_writes_a_file_is_known_and_has_its_door() {
         "a way that writes files is new or changed; give it its door (server_projects::origins) and say so here.\n\
          not in the list: {new:#?}\nno longer so: {gone:#?}"
     );
+}
+
+/// Which code writes a file is decided by these switches and no other. Whatever they say, the write is noted:
+/// - `MCP_CALLS`: the front sends a tool call (`origins::call`), or core does, which asks `/v1/origins/note` first;
+/// - `INAPP_WRITES`: a project tool runs in the front or in core; both end in `text_write`, or in core's own writer;
+/// - `PROJECT_WRITE`: core hands the text to `text_write`, or saves it itself, which asks `/v1/origins/note` first
+///   (and Code folders are off then);
+/// - `STORAGE_TOOLS`: the storage tools exist or don't.
+///
+/// A new switch in these files fails here until somebody has said which writer it chooses.
+#[test]
+fn the_switches_that_choose_a_writer_are_all_known() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut found = BTreeSet::new();
+    for at in [
+        "rs/bins/noevia-server/src/mcp_call.rs",
+        "rs/bins/noevia-server/src/inapp_writes.rs",
+        "rs/bins/noevia-server/src/storage_tools_call.rs",
+        "rs/bins/noevia-server/src/text_write_op.rs",
+        "rs/bins/noevia-server/src/origins_op.rs",
+        "rs/crates/server-projects/src/text_write.rs",
+        "rs/crates/server-projects/src/upload.rs",
+        "rs/crates/server-projects/src/uploads_ingest.rs",
+        "core/server/mcp-wiring.cjs",
+        "core/server/projects.cjs",
+        "core/server/uploads.cjs",
+        "core/server/mcp-internal-tools.cjs",
+    ] {
+        let text = std::fs::read_to_string(root.join(at)).unwrap();
+        found.extend(
+            text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| w.starts_with("NOEVIA_"))
+                .map(str::to_owned),
+        );
+    }
+    let known = [
+        // Choose the writer.
+        "NOEVIA_RUST_INAPP_WRITES",
+        "NOEVIA_RUST_MCP_CALLS",
+        "NOEVIA_RUST_PROJECT_WRITE",
+        "NOEVIA_RUST_STORAGE_TOOLS",
+        // Read, cut or schedule; write no file.
+        "NOEVIA_AGENT_SCHEDULE_TOOLS",
+        "NOEVIA_INAPP_CLIP_SAFE",
+        "NOEVIA_LEGACY_UPSTREAM",
+        "NOEVIA_QA_ALLOW_LOOPBACK_MCP",
+        "NOEVIA_RUST_INAPP_READS",
+        "NOEVIA_RUST_INAPP_SEARCH",
+    ];
+    assert_eq!(found, known.map(str::to_owned).into());
 }
 
 const USER: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";

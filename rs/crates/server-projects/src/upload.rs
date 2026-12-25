@@ -1531,6 +1531,42 @@ mod tests {
         );
     }
 
+    /// Each of the ways an upload can take: grouped, plain, a document, with a storage and without.
+    #[test]
+    fn what_he_uploads_is_noted_as_his_and_only_as_long_as_it_is_that_file() {
+        use crate::origins::{Known, Origin};
+        let plain = |name: &str, bytes: &[u8]| {
+            format!(r#"{{"name":"{name}","dataBase64":"{}"}}"#, b64(bytes))
+        };
+        let pdf = b"%PDF-1.4 synthetic";
+        for (remote, name, body) in [
+            (true, "a.md", organized("a.md", b"his", "")),
+            (false, "a.md", organized("a.md", b"his", "")),
+            (true, "r.pdf", organized("r.pdf", pdf, "")),
+            (false, "a.md", plain("a.md", b"his")),
+            (false, "r.pdf", plain("r.pdf", pdf)),
+            (true, "r.pdf", plain("r.pdf", pdf)),
+        ] {
+            let rig = Rig::new(PROJECT);
+            let (status, said) = rig.post(remote, &body);
+            assert_eq!(status, 200, "{said:?}");
+            let files = rig.files();
+            let file = files
+                .iter()
+                .find(|f| f.get("name").as_str().is_some_and(|n| n.ends_with(name)))
+                .unwrap();
+            let known = Known::read(&rig.dir(), "proj-a");
+            let text = crate::sources::text(&rig.dir(), "proj-a", file).unwrap_or_default();
+            assert_eq!(known.of(file, &text), Origin::Person, "{remote} {body}");
+            // The same name with something else in it.
+            let mut other = file.clone();
+            for key in ["attachment", "document"] {
+                store::set(&mut other, key, JValue::Null);
+            }
+            assert_ne!(known.of(&other, "other"), Origin::Person);
+        }
+    }
+
     #[test]
     fn a_record_that_cannot_be_saved_takes_the_file_it_just_made_out_of_storage_again() {
         let rig = Rig::new(PROJECT);
