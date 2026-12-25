@@ -755,7 +755,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.queue.held.branch_gone": "Het eerdere werk is er niet meer.",
   "projects.code.queue.held.work_unsaved": "De laatste taak werd afgebroken voordat de wijzigingen bewaard waren.",
   "projects.code.queue.held.refused": "Het volgende kon niet worden gestart. Wijzig het of neem het terug en ga dan door.",
-  "projects.code.queue.held.other": "Wat wacht gaat pas door als jij het zegt.",
+  "projects.code.queue.held.unknown": "Wat wacht gaat pas door als jij het zegt.",
   "projects.code.queue.no.question": "Beantwoord eerst de vraag. Je woorden blijven in het vak.",
   "projects.code.queue.no.running": "Er loopt een taak van dit project. Je woorden blijven in het vak.",
   "projects.code.queue.no.not_the_last": "Het ging intussen elders verder. Je woorden blijven in het vak.",

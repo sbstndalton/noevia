@@ -754,7 +754,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.queue.held.branch_gone": "The earlier work is no longer there.",
   "projects.code.queue.held.work_unsaved": "The last task was cut off before its changes were kept.",
   "projects.code.queue.held.refused": "The next one could not be started. Change it or take it back, then go on.",
-  "projects.code.queue.held.other": "What waits goes on only when you say so.",
+  "projects.code.queue.held.unknown": "What waits goes on only when you say so.",
   "projects.code.queue.no.question": "Answer its question first. Your words stay in the box.",
   "projects.code.queue.no.running": "A task of this project is working. Your words stay in the box.",
   "projects.code.queue.no.not_the_last": "It went on elsewhere meanwhile. Your words stay in the box.",

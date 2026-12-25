@@ -755,7 +755,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.queue.held.branch_gone": "Die bisherige Arbeit ist nicht mehr da.",
   "projects.code.queue.held.work_unsaved": "Die letzte Aufgabe brach ab, bevor ihre Änderungen gesichert waren.",
   "projects.code.queue.held.refused": "Die nächste ließ sich nicht starten. Ändere sie oder nimm sie zurück, dann mach weiter.",
-  "projects.code.queue.held.other": "Was wartet, geht erst weiter, wenn du es sagst.",
+  "projects.code.queue.held.unknown": "Was wartet, geht erst weiter, wenn du es sagst.",
   "projects.code.queue.no.question": "Beantworte zuerst die Frage. Deine Worte bleiben im Feld.",
   "projects.code.queue.no.running": "Eine Aufgabe dieses Projekts läuft. Deine Worte bleiben im Feld.",
   "projects.code.queue.no.not_the_last": "Es ging inzwischen anderswo weiter. Deine Worte bleiben im Feld.",

@@ -755,7 +755,7 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.queue.held.branch_gone": "O trabalho anterior não existe mais.",
   "projects.code.queue.held.work_unsaved": "A última tarefa foi interrompida antes de guardar as alterações.",
   "projects.code.queue.held.refused": "A próxima não pôde ser iniciada. Altere ou retire, depois continue.",
-  "projects.code.queue.held.other": "O que espera só continua quando você disser.",
+  "projects.code.queue.held.unknown": "O que espera só continua quando você disser.",
   "projects.code.queue.no.question": "Responda primeiro à pergunta. Suas palavras ficam na caixa.",
   "projects.code.queue.no.running": "Uma tarefa deste projeto está em andamento. Suas palavras ficam na caixa.",
   "projects.code.queue.no.not_the_last": "Continuou em outro lugar nesse meio-tempo. Suas palavras ficam na caixa.",

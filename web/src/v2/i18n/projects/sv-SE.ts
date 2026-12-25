@@ -755,7 +755,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.queue.held.branch_gone": "Det tidigare arbetet finns inte kvar.",
   "projects.code.queue.held.work_unsaved": "Den senaste uppgiften bröts innan ändringarna sparats.",
   "projects.code.queue.held.refused": "Nästa kunde inte startas. Ändra det eller ta tillbaka det och fortsätt sedan.",
-  "projects.code.queue.held.other": "Det som väntar fortsätter först när du säger till.",
+  "projects.code.queue.held.unknown": "Det som väntar fortsätter först när du säger till.",
   "projects.code.queue.no.question": "Svara på frågan först. Dina ord är kvar i rutan.",
   "projects.code.queue.no.running": "En uppgift i projektet arbetar. Dina ord är kvar i rutan.",
   "projects.code.queue.no.not_the_last": "Det fortsatte någon annanstans under tiden. Dina ord är kvar i rutan.",

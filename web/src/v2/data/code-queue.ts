@@ -56,13 +56,17 @@ export function useCodeQueue(projectId: string, task: CodeTask | undefined, stat
   const kept = on ? outbox(user, chain).length : 0;
   useVisibleInterval(on && (view.messages.length > 0 || (view.added?.length ?? 0) > 0 || kept > 0), look, WATCH.ms);
 
-  // What the server took is looked for in its queue and among the tasks. Twice in neither, for between the two there is a moment: then the words are his again.
+  // What the server took is looked for in its queue and among the tasks. In three looks at the queue in neither, for between the two there is a moment: then the words are his again.
   const missed = useRef(new Map<string, number>());
+  const counted = useRef(0);
   const tasks = state?.tasks;
   useEffect(() => {
     if (!on || read.of !== chain) return;
     const known = [...read.view.messages, ...(read.view.added ?? [])];
     const gone: { id: string; text: string }[] = [];
+    // The tasks are read more often than the queue: one look counts once.
+    const fresh = counted.current !== read.n;
+    counted.current = read.n;
     for (const out of outbox(user, chain)) {
       const words = outWords(out.id);
       const there = known.find((m) => m.messageId === out.id);
@@ -70,7 +74,7 @@ export function useCodeQueue(projectId: string, task: CodeTask | undefined, stat
       if (there && there.state !== 'read') { missed.current.delete(out.id); continue; }
       const became = there?.state === 'read' || (tasks ?? []).some((x) => !isUnreadableTask(x) && (x.chain ?? x.id) === chain && (x.messageId ? x.messageId === out.id : x.createdAt >= out.at - 60_000 && !!x.task && words.trim().startsWith(x.task.trim())));
       if (became || !words) { dropOut(user, out.id); missed.current.delete(out.id); continue; }
-      const times = (missed.current.get(out.id) ?? 0) + 1;
+      const times = (missed.current.get(out.id) ?? 0) + (fresh ? 1 : 0);
       missed.current.set(out.id, times);
       if (times < 3) continue;
       // The answer to it never came, and the box still has the words: nothing is lost.

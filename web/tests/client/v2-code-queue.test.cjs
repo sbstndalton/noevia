@@ -80,12 +80,12 @@ test('"Send now" only where the server takes one in the middle: it is handed ove
 test('words the server took and that are nowhere any more are never gone without a word: they are shown, with the way back into the box', async () => {
   const s = queueServer();
   await page(s, async (d) => {
-    await d.write('Do not lose this'); await d.hit('[data-queue-it]'); s.messages = []; await d.settle(300);
+    await d.write('Do not lose this'); await d.hit('[data-queue-it]'); s.messages = []; await d.waitFor(() => d.q('[data-lost]'), { what: 'the lost words to be shown' });
     assert.match(d.q('[data-lost]').textContent, /Do not lose this.*no longer waits, and it was not read/); await d.hit('[data-lost] [data-put-back]'); assert.equal(d.box().value, 'Do not lose this'); assert.ok(!d.q('[data-lost]'));
   });
   // It became a task: that is where it went, and nothing is said.
   const t = queueServer();
-  await page(t, async (d) => { await d.write('This one begins'); await d.hit('[data-queue-it]'); Object.assign(t.tasks[0], { status: 'completed', result: { tools: 1 } }); t.begin(); await d.settle(350); assert.equal(d.w.location.hash, '#/code/p1/t2'); assert.ok(!d.q('[data-lost]')); assert.equal(d.box().value, ''); });
+  await page(t, async (d) => { await d.write('This one begins'); await d.hit('[data-queue-it]'); Object.assign(t.tasks[0], { status: 'completed', result: { tools: 1 } }); t.begin(); await d.waitFor(() => d.w.location.hash === '#/code/p1/t2', { what: 'the page to follow' }); for (let i = 0; i < 6; i++) await d.settle(60); assert.equal(d.w.location.hash, '#/code/p1/t2'); assert.ok(!d.q('[data-lost]')); assert.equal(d.box().value, ''); });
 });
 
 test('a message the server refuses stays in the box and says why; an answer that never came loses nothing either', async () => {

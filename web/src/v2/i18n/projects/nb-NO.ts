@@ -755,7 +755,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.queue.held.branch_gone": "Det tidligere arbeidet finnes ikke lenger.",
   "projects.code.queue.held.work_unsaved": "Den siste oppgaven ble avbrutt før endringene var tatt vare på.",
   "projects.code.queue.held.refused": "Den neste kunne ikke startes. Endre den eller ta den tilbake, og fortsett.",
-  "projects.code.queue.held.other": "Det som venter, fortsetter først når du sier det.",
+  "projects.code.queue.held.unknown": "Det som venter, fortsetter først når du sier det.",
   "projects.code.queue.no.question": "Svar på spørsmålet først. Ordene dine blir i feltet.",
   "projects.code.queue.no.running": "En oppgave i prosjektet arbeider. Ordene dine blir i feltet.",
   "projects.code.queue.no.not_the_last": "Det har fortsatt et annet sted imens. Ordene dine blir i feltet.",

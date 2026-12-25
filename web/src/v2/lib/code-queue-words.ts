@@ -18,7 +18,7 @@ export function queueRefused(e: unknown): string {
 }
 const HELD = { question: 'projects.code.queue.held.question', stopped: 'projects.code.queue.held.stopped', failed: 'projects.code.queue.held.failed', declined: 'projects.code.queue.held.declined', branch_gone: 'projects.code.queue.held.branch_gone', work_unsaved: 'projects.code.queue.held.work_unsaved', refused: 'projects.code.queue.held.refused' } as const;
 /** Why the waiting messages don't go on by themselves. */
-export const heldWords = (held: string): string => (held === 'locked' ? codePaused() : Object.hasOwn(HELD, held) ? t(HELD[held as keyof typeof HELD]) : t('projects.code.queue.held.other'));
+export const heldWords = (held: string): string => (held === 'locked' ? codePaused() : Object.hasOwn(HELD, held) ? t(HELD[held as keyof typeof HELD]) : t('projects.code.queue.held.unknown'));
 /** These end by themselves: an answer, or the lock coming off. */
 export const goesOnAlone = (held: string): boolean => held === 'question' || held === 'locked';
 /** The earlier work is missing: he goes on without it, or not at all. */

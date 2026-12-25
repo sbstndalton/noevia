@@ -755,7 +755,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.queue.held.branch_gone": "Le travail précédent n’est plus là.",
   "projects.code.queue.held.work_unsaved": "La dernière tâche a été interrompue avant que ses modifications soient conservées.",
   "projects.code.queue.held.refused": "Le suivant n’a pas pu être lancé. Modifiez-le ou reprenez-le, puis continuez.",
-  "projects.code.queue.held.other": "La suite n’attend que votre accord.",
+  "projects.code.queue.held.unknown": "La suite n’attend que votre accord.",
   "projects.code.queue.no.question": "Répondez d’abord à sa question. Votre texte reste dans la zone de saisie.",
   "projects.code.queue.no.running": "Une tâche de ce projet est en cours. Votre texte reste dans la zone de saisie.",
   "projects.code.queue.no.not_the_last": "La suite a été donnée ailleurs entre-temps. Votre texte reste dans la zone de saisie.",

@@ -755,7 +755,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.queue.held.branch_gone": "Il lavoro precedente non c’è più.",
   "projects.code.queue.held.work_unsaved": "L’ultima attività si è interrotta prima che le sue modifiche fossero salvate.",
   "projects.code.queue.held.refused": "Il prossimo non è potuto partire. Modificalo o ritiralo, poi continua.",
-  "projects.code.queue.held.other": "Ciò che aspetta va avanti solo quando lo dici tu.",
+  "projects.code.queue.held.unknown": "Ciò che aspetta va avanti solo quando lo dici tu.",
   "projects.code.queue.no.question": "Prima rispondi alla sua domanda. Le tue parole restano nella casella.",
   "projects.code.queue.no.running": "Un’attività di questo progetto è in corso. Le tue parole restano nella casella.",
   "projects.code.queue.no.not_the_last": "Nel frattempo è andata avanti altrove. Le tue parole restano nella casella.",
