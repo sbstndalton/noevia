@@ -25,9 +25,10 @@ async function page(approval, fn, { inView = true, next = null, status = 200, co
     if (rel.startsWith('/api/agents/runs')) return { runs: [] };
     if (rel === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 1, usedToday: 0, runTokenCap: 1, maxRunSecs: 1 };
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
+    if (w.locked && rel.includes('/code')) return json({ error: 'diary_tainted_external_refused' }, 403);
     if (rel.startsWith('/api/code/active')) return { tasks: [w.row], total: 1 };
     if (rel === '/api/projects/p1/code/t1' && method === 'GET') { w.reads += 1; return w.read === 200 ? { id: 't1', status: w.approval ? 'waiting_approval' : 'running', approval: w.approval } : json({ error: 'x' }, w.read); }
-    if (rel === '/api/projects/p1/code/t1/approve' && method === 'POST') { w.sent.push([body.decision, body.approvalId]); w.approval = w.next; return w.status === 200 ? { ok: true } : json({ error: 'That approval is not open.', ...(code ? { code } : {}) }, w.status); }
+    if (rel === '/api/projects/p1/code/t1/approve' && method === 'POST') { w.sent.push([body.decision, body.approvalId]); w.approval = w.next; if (w.locks) { w.locked = true; w.approval = approval; return { ok: true, noted: true }; } return w.status === 200 ? { ok: true } : json({ error: 'That approval is not open.', ...(code ? { code } : {}) }, w.status); }
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/agents/tasks', handler }, async (d) => {
@@ -210,6 +211,12 @@ test('an answer that is not taken says why, and a question that still waits stay
       await press('Allow once'); assert.ok(card(), code); const said = d.qa('[role="alert"]').map((x) => x.textContent).join(' '); assert.match(said, re); assert.doesNotMatch(said, /already answered|not open|something_new/);
     }, { status: 409, code, next: ask({ asleep: true }) });
   }
+});
+test('a no that is only written down stays in sight, though the list cannot be read while the account is locked', async () => {
+  await page(ask({ asleep: true }), async (d, w, { card, press }) => {
+    w.locks = true; await press('Decline'); await d.settle(300);
+    assert.match(card().querySelector('[data-noted]').textContent, /The answer is no/); assert.ok([...card().querySelectorAll('button')].some((b) => b.textContent === 'Go on' && !b.disabled));
+  });
 });
 test('a no that is only written down stands on the card, with nothing left to allow', async () => {
   await page(ask({ asleep: true, noted: 'deny' }), async (d, w, { card, answers, press }) => {

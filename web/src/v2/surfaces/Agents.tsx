@@ -425,7 +425,14 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     if (!approval) return;
     setBusy(true); setError(null); now.current.open = false;
-    try { if ((await decideTask(task.projectId, task.id, { id: approvalId, noted: approval.noted }, decision)).noted) { now.current.open = true; setApproval({ ...approval, noted: 'deny' }); } }
+    try {
+      if ((await decideTask(task.projectId, task.id, { id: approvalId, noted: approval.noted }, decision)).noted) {
+        // Nothing has moved, and while the account is locked the list cannot be read: reading it now would take away the card that says so.
+        now.current.open = true;
+        if (live.current) { setApproval({ ...approval, noted: 'deny' }); setBusy(false); }
+        return;
+      }
+    }
     catch (e) { if (live.current) setError(answerRefused(e)); }
     onDone();
     await read();
