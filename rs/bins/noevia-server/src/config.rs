@@ -36,6 +36,10 @@ pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
 /// The `cliTurns` flag (sign-in slice 3b, see [`Config::cli_turns`]): owner-started turns through the account's own
 /// signed-in CLI. An operator switch only, default off; it needs `cliSignIn` too.
 pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
+/// The runner's updater, step 1 (see [`Config::cli_look`]). An operator switch only, default off.
+pub const CLI_UPDATE_LOOK: &str = "NOEVIA_FEATURE_CLI_UPDATE_LOOK";
+/// The file `cli-fetch` writes (default `/run/noevia-cli-look/look.json`, compose.cli-fetch.yaml).
+pub const CLI_LOOK_FILE: &str = "NOEVIA_CLI_LOOK_FILE";
 /// The `signInHistory` flag (see [`Config::sign_in_history`]). An operator switch only, default off; it needs `cliTurns`.
 pub const SIGN_IN_HISTORY: &str = "NOEVIA_FEATURE_SIGN_IN_HISTORY";
 /// Owner-explicit read-only Hermes Diary bridge (default OFF, held in release-kit).
@@ -212,6 +216,9 @@ pub struct Config {
     /// `NOEVIA_FEATURE_CLI_TURNS` (the `cliTurns` flag, default off): `POST /api/cli-providers/claude/turn` and
     /// `…/turn/cancel`; off (or `cliSignIn` off), both are 404 after the session gate.
     pub cli_turns: bool,
+    /// `NOEVIA_FEATURE_CLI_UPDATE_LOOK` (default off): the file `cli-fetch` writes, from which each row of
+    /// `GET /api/cli-providers` gets its `program` (cli_program.rs). `None`: off, and no row has one.
+    pub cli_look: Option<PathBuf>,
     /// `NOEVIA_FEATURE_SIGN_IN_HISTORY` (the `signInHistory` flag, default off): a chat's turn on a sign-in is given the
     /// chat's earlier questions and answers that have a receipt (server_projects::sign_in_history); off, only the new
     /// message goes and `GET /api/cli-providers/earlier/{chat}` is 404.
@@ -1298,6 +1305,13 @@ impl Config {
         let cli_turns = server_features::parse_env(get(CLI_TURNS).as_deref())
             .map_err(|e| format!("{CLI_TURNS}: {e}"))?
             .unwrap_or(false);
+        let cli_look = server_features::parse_env(get(CLI_UPDATE_LOOK).as_deref())
+            .map_err(|e| format!("{CLI_UPDATE_LOOK}: {e}"))?
+            .unwrap_or(false)
+            .then(|| {
+                let set = get(CLI_LOOK_FILE).filter(|v| !v.trim().is_empty());
+                PathBuf::from(set.unwrap_or_else(|| "/run/noevia-cli-look/look.json".to_owned()))
+            });
         let sign_in_history = server_features::parse_env(get(SIGN_IN_HISTORY).as_deref())
             .map_err(|e| format!("{SIGN_IN_HISTORY}: {e}"))?
             .unwrap_or(false);
@@ -1451,6 +1465,7 @@ impl Config {
             cli_sign_in,
             native_workflows,
             cli_turns,
+            cli_look,
             sign_in_history,
             hermes_diary_bridge,
             diary_persistent_grant,

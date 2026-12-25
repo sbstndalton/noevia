@@ -3091,3 +3091,105 @@ async fn asking_for_the_installed_version_makes_no_account_in_the_runner() {
     let state: Value = serde_json::from_str(&state).unwrap();
     assert_eq!(state["users"].as_object().unwrap().len(), 1, "{state}");
 }
+
+/// The runner's updater, step 1: `cli-fetch`'s file, as the list hands it on.
+fn write_look(w: &World, looked_at: i64) -> PathBuf {
+    let file = w.data.with_file_name("look.json");
+    let maker = |newest: &str, signed: bool| serde_json::json!({"lookedAt": looked_at, "newest": newest, "signed": signed, "failed": null, "seen": {}});
+    let look = serde_json::json!({"startedAt": 1, "clis": {
+        "claude": maker("99.0.0", true), "agy": maker("99.0.1", false), "codex": maker("0.0.1", true)}});
+    std::fs::write(&file, look.to_string()).unwrap();
+    file
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_has_a_program_only_with_the_switch_and_a_member_sees_less() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let looked_at = noevia_server::identity::now_ms() - 60_000;
+    let file = write_look(&w, looked_at).display().to_string();
+    let env = |on: &str| {
+        [
+            ("NOEVIA_CLI_LOOK_FILE", file.clone()),
+            ("NOEVIA_FEATURE_CLI_UPDATE_LOOK", on.to_owned()),
+        ]
+    };
+    let off = front_env(&w, true, true, &env("0")).await;
+    let on = front_env(&w, true, true, &env("1")).await;
+    // The same list twice first: the runner may still be reading the programs' states.
+    let mut before = cli_list(off, ADMIN).await;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let again = cli_list(off, ADMIN).await;
+        if again == before && again.iter().all(|r| r["state"] != "checking") {
+            break;
+        }
+        before = again;
+    }
+    assert_eq!(before.len(), 4);
+    let mut after = cli_list(on, ADMIN).await;
+    let programs: Vec<Value> = after
+        .iter_mut()
+        .map(|r| r.as_object_mut().unwrap().remove("program").unwrap())
+        .collect();
+    assert_eq!(after, before, "off is the list as it was");
+    let of = |cli: &str| {
+        let i = after.iter().position(|r| r["cli"] == cli).unwrap();
+        (after[i]["version"].clone(), programs[i].clone())
+    };
+    let (version, claude) = of("claude");
+    assert!(version.is_string());
+    assert_eq!(
+        claude,
+        serde_json::json!({"version": version, "lookedAt": looked_at, "next": "99.0.0", "signed": true})
+    );
+    // agy tells its version only after a sign-in: without one there is nothing to compare.
+    let (version, agy) = of("agy");
+    assert!(version.is_null());
+    assert_eq!(
+        agy,
+        serde_json::json!({"version": null, "lookedAt": looked_at})
+    );
+    let (version, codex) = of("codex");
+    assert_eq!(
+        codex,
+        serde_json::json!({"version": version, "lookedAt": looked_at, "state": "current"})
+    );
+    assert_eq!(
+        of("freebuff").1.as_object().unwrap().len(),
+        1,
+        "nobody looks for it"
+    );
+    let (version, _) = of("claude");
+    let member = entry(&cli_list(on, MEMBER).await, "claude");
+    assert_eq!(
+        member["program"],
+        serde_json::json!({"version": version, "lookedAt": looked_at})
+    );
+}
+
+/// `checkedAt` is when the sign-in was read. The look has its own time, and without a look there is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_never_shows_the_sign_in_time_as_the_look_time() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let looked_at = noevia_server::identity::now_ms() - 3_600_000;
+    let file = write_look(&w, looked_at);
+    let env = [
+        ("NOEVIA_CLI_LOOK_FILE", file.display().to_string()),
+        ("NOEVIA_FEATURE_CLI_UPDATE_LOOK", "1".to_owned()),
+    ];
+    let on = front_env(&w, true, true, &env).await;
+    signed_in_to_claude(on).await;
+    let claude = entry(&cli_list(on, MEMBER).await, "claude");
+    let checked_at = claude["checkedAt"].as_i64().unwrap();
+    assert!(checked_at > looked_at, "{claude}");
+    assert_eq!(claude["program"]["lookedAt"], looked_at, "{claude}");
+    std::fs::remove_file(&file).unwrap();
+    let claude = entry(&cli_list(on, MEMBER).await, "claude");
+    assert_eq!(claude["checkedAt"], checked_at);
+    assert_eq!(
+        claude["program"],
+        serde_json::json!({"version": claude["version"]})
+    );
+}

@@ -1107,6 +1107,14 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
                 "--healthcheck only: GET /healthz on the process's own listen address",
             ),
         ),
+        // Not part of the server: a container of its own, which gets nothing from an account (compose.cli-fetch.yaml).
+        (
+            "bins/cli-fetch/src/net.rs",
+            (
+                &["reqwest::Client"][..],
+                "cli-fetch, the CLI version look: GET without a body to four fixed maker hosts, only through its own egress proxy; it holds no account, chat or Diary data and takes no input from the server",
+            ),
+        ),
         // Path-dependency binaries of noevia-server (R6-3)
         (
             "bins/noevia-browser-sidecar/src/lib.rs",

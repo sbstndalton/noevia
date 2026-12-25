@@ -1,0 +1,72 @@
+# The runner's updater, step 1: `cli-fetch` looks which versions of Claude Code, Codex and agy their makers offer and
+# checks the makers' signatures. An OVERLAY with its own profile, OFF by default. It downloads no program and changes
+# nothing in the runner. Docs: deploy/cli-fetch/README.md.
+#
+#   docker compose -f compose.yaml -f compose.cli-runner.yaml -f compose.cli-fetch.yaml --profile cli-fetch up -d …
+#
+# What it must never have (deploy/tests/test_cli_fetch_overlay.py checks this file for it): the homes, a key, a sign-in,
+# the runner's socket, a network the runner, web or the internet is on.
+
+services:
+  cli-fetch:
+    profiles: [cli-fetch]
+    build:
+      # The assembled release tree: rs-pins/ is staged into this context by deploy/tools/stage-rs-pins.sh.
+      context: ${COWORK_SOURCE_DIR:-..}/noevia/deploy/cli-fetch
+    image: cowork-cli-fetch:${CLI_FETCH_VERSION:-dev}
+    init: true
+    restart: unless-stopped
+    read_only: true
+    user: "65533:65533"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 32
+    cpus: 0.5
+    depends_on: [cli-fetch-egress]
+    environment:
+      # The token opens this worker's own proxy and nothing else.
+      CLI_FETCH_PROXY: "http://look:${CLI_FETCH_EGRESS_TOKEN:?Set CLI_FETCH_EGRESS_TOKEN (64 hex digits, its own)}@cli-fetch-egress:8042"
+      CLI_FETCH_STATE: /state
+    volumes:
+      - cli-look:/state
+    networks: [cli-look]
+
+  # Its only way out: a second copy of the egress proxy with one fixed grant. The hosts stand here and not in a file the
+  # worker could write. `=`: exactly this host. Only the makers' download hosts: none that takes a sign-in or a turn.
+  cli-fetch-egress:
+    profiles: [cli-fetch]
+    image: ${CLI_EGRESS_IMAGE:-noevia-egress-rs:latest}
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    environment:
+      CODE_EGRESS_STATIC_TASK: "cli-fetch"
+      CODE_EGRESS_STATIC_TOKEN: "${CLI_FETCH_EGRESS_TOKEN:?Set CLI_FETCH_EGRESS_TOKEN (64 hex digits, its own)}"
+      CODE_EGRESS_STATIC_DOMAINS: "=downloads.claude.ai,=github.com,=release-assets.githubusercontent.com,=antigravity-cli-auto-updater-974169037036.us-central1.run.app"
+      CODE_EGRESS_BIND: 0.0.0.0
+      CODE_EGRESS_PORT: "8042"
+      CODE_EGRESS_MAX_CONNECTIONS: "8"
+    networks: [cli-look, cli-look-out]
+
+  web:
+    environment:
+      NOEVIA_FEATURE_CLI_UPDATE_LOOK: ${NOEVIA_FEATURE_CLI_UPDATE_LOOK:-}
+      NOEVIA_CLI_LOOK_FILE: /run/noevia-cli-look/look.json
+    volumes:
+      - cli-look:/run/noevia-cli-look:ro
+
+networks:
+  # No route anywhere but cli-fetch-egress.
+  cli-look:
+    internal: true
+  # The proxy's own way out; nothing else is on it.
+  cli-look-out: {}
+
+volumes:
+  # One small file: which versions the makers offer. No secret in it.
+  cli-look:
