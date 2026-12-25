@@ -103,6 +103,7 @@ pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
 pub mod engine_devices_routes;
+pub mod engine_line;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -128,6 +129,7 @@ pub mod kiwix_tools;
 pub mod legacy_proxy;
 #[cfg(feature = "rust-storage-reads")]
 pub mod legacy_webdav;
+pub mod live_state;
 pub mod load_model;
 pub mod load_wait;
 pub mod local_search;
@@ -1125,6 +1127,9 @@ impl App {
             config.maint.gate.as_ref().map(|g| g.base().to_owned()),
             allowed_local_hosts,
         );
+        if let (Some(_), Some(dir)) = (&config.hermes_diary_bridge, &config.data_dir) {
+            hermes_diary_bridge::start_records(&hermes_diary_bridge, dir);
+        }
         let app = Arc::new(App {
             approvals,
             turn_fences,
@@ -2508,6 +2513,15 @@ pub fn router(app: Arc<App>) -> Router {
 
 mod machine_json;
 pub mod restore_reconcile;
+
+/// What a start does to the stored tasks, in this order, before the first request is served. main.rs
+/// calls it, and so does every test that restarts a server: one that left it out would prove nothing.
+pub async fn before_serving(app: &std::sync::Arc<App>) {
+    // Complete the source-text sweep before the project store or public requests can run.
+    source_startup::run(app).await;
+    // Reconcile stale/restored agent runs and task journals before serving.
+    restore_reconcile::run(app).await;
+}
 pub mod source_startup;
 
 pub mod dav;

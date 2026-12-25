@@ -500,6 +500,9 @@ fn every_node_review_gate_run_replays() {
     assert_eq!(all.len(), 15);
     for (name, sc) in all {
         eprintln!("scenario {name}");
+        if name == NOTHING_CHANGED {
+            continue; // `a_task_that_changed_nothing_ends_without_a_question`
+        }
         replay(name, sc);
     }
 }
@@ -624,17 +627,31 @@ fn the_review_card_of_an_unread_change_says_its_files_are_missing() {
     let JValue::Obj(all) = f.get("scenarios") else {
         panic!()
     };
-    // Both list no file; only the first one hides something.
-    for (name, cut) in [
-        ("release-failed", true),
-        ("nothing-changed-card-timeout", false),
-    ] {
-        let (_, sc) = all.iter().find(|(n, _)| n == name).unwrap();
-        let ran = run(name, sc);
-        let card = row(&ran, "approval.requested").get("data");
-        assert_eq!(text(card.get("arguments").get("files")), "[]", "{name}");
-        assert_eq!(*card.get("filesCut"), JValue::Bool(cut), "{name}");
-    }
+    let (_, sc) = all.iter().find(|(n, _)| n == "release-failed").unwrap();
+    let ran = run("release-failed", sc);
+    let card = row(&ran, "approval.requested").get("data");
+    assert_eq!(text(card.get("arguments").get("files")), "[]");
+    assert_eq!(*card.get("filesCut"), JValue::Bool(true));
+}
+
+const NOTHING_CHANGED: &str = "nothing-changed-card-timeout";
+
+/// Not Node's: it put a card with nothing on it in front of the person.
+#[test]
+fn a_task_that_changed_nothing_ends_without_a_question() {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let ran = run(NOTHING_CHANGED, f.get("scenarios").get(NOTHING_CHANGED));
+    assert_eq!(text(&ran.asked), "[]", "nobody is asked");
+    let failed = row(&ran, "review.failed").get("data");
+    assert_eq!(failed.get("code").as_str(), Some("no_change"));
+    assert!(!ran
+        .journal
+        .iter()
+        .any(|r| r.get("type").as_str() == Some("approval.requested")));
+    let review = row(&ran, "job.completed").get("data").get("result");
+    let review = review.get("review");
+    assert_eq!(review.get("accepted"), &JValue::Bool(false));
+    assert_eq!(review.get("decision").as_str(), Some("none"));
 }
 
 fn row<'a>(ran: &'a Ran, kind: &str) -> &'a JValue {

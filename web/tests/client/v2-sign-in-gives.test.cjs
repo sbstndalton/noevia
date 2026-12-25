@@ -193,7 +193,8 @@ test('while nothing about the accounts could be read, the picker does not ask to
   await withDom(server, { hash: '#/chat', handler: world(st) }, async (d) => {
     await picker(d, { chatModel: { choice: null, onChoose() {} } });
     assert.ok(d.q('[data-accounts-failed]'));
-    assert.equal(d.q('[data-subscription-signin]'), null, 'nobody knows who is signed in');
+    // Counted, not compared: a failure would print the whole element and run out of memory before it is named.
+    assert.equal(d.qa('[data-subscription-signin]').length, 0, 'nobody knows who is signed in');
     st.fail = st.failAccounts = false;
     await d.click(d.q('[data-accounts-failed] button'));
     await d.waitFor(() => d.q('[data-subscription-signin]'), { what: 'the row for Gemini' });
