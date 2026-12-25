@@ -227,6 +227,14 @@ pub struct JobLock {
     _file: std::fs::File,
 }
 
+/// Unlocked by hand, then closed: a program that is being started has a copy of every open file until it runs,
+/// and closing ours alone would leave the lock taken for that long (noevia#4754).
+impl Drop for JobLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
 /// `/\.(db|sqlite3?)$/`.
 fn is_sqlite(path: &Path) -> bool {
     let name = path.to_string_lossy();
@@ -1169,6 +1177,24 @@ mod tests {
             .open(dir.path().join("offsite-backup.lock"))
             .unwrap();
         (dir, file)
+    }
+
+    /// noevia#4754: what a program that is just being started has: a copy of the lock's open file. The lock is free the
+    /// moment its holder lets go, whatever such a copy does; while it is held, nobody else gets it.
+    #[test]
+    fn the_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
+        let (dir, file) = lock_file();
+        let path = dir.path().join("offsite-backup.lock");
+        let copy = file.try_clone().unwrap();
+        let held = lock_outcome(file, |f| f.try_lock())
+            .ok()
+            .flatten()
+            .expect("taken");
+        let other = std::fs::File::open(&path).unwrap();
+        assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(held);
+        other.try_lock().expect("free once let go");
+        drop(copy);
     }
 
     #[test]
