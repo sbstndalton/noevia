@@ -4,9 +4,9 @@
 # The image holds this one program: no CLI, no Node, no certificates of its own (the makers' keys and the web's
 # certificate authorities are built into the program).
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
-ARG NOEVIA_RS_REF=3af56e1cb51c389dd31ad384e651f9a20820db0a
+ARG NOEVIA_RS_REF=74aa7674905805efad7a020435ffb88d147f281d
 ARG NOEVIA_RS_SUBTREE=rs
-ARG NOEVIA_RS_SHA256=9d08b7cec975e055eddba67b448f45f0a61b92e7eabf01e71a8771f4fee9c684
+ARG NOEVIA_RS_SHA256=445b2518234b70a3272298a4ab3f0479d26af8e6bbb27a1721b0b299589eacd3
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 RUN --mount=type=bind,source=rs-pins,target=/pins \
