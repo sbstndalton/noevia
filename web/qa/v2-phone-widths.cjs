@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+// Small things that broke on a real phone's width (live check, 24 Dec 2026), measured in the built app against the synthetic stub at 320, 375 and 390 px with a
+// finger, and at 1280 with a mouse: the build in Settings > System, the periods under "Delete old chats automatically", rows of the search, Copy on a code block,
+// the search field in Projects, and the bar at the bottom of a low screen.
+//   npm run build && QA_SHOTS=<dir> node qa/v2-phone-widths.cjs
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
+
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+const SHOTS = process.env.QA_SHOTS || '';
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+let failed = 0;
+const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+const COMMIT = '0123456789abcdef0123456789abcdef01234567';
+const CHAT = { id: 'c1', title: 'Garden plan', preview: '', updatedAt: Date.now(), createdAt: 1 };
+const HISTORY = [{ role: 'user', content: 'Show me the plan' }, { role: 'assistant', model: 'Synthetic-27B', content: 'Here it is.\n\n```js\nconst plan = ["seeds", "water"];\n```\n' }];
+
+async function page(browser, base, { w, h = 800, touch = true, locale = 'en-GB' }, hash) {
+  const ctx = await browser.newContext({ viewport: { width: w, height: h }, reducedMotion: 'reduce', locale, ...(touch ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
+  const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+  if (login.status() !== 200) throw new Error(`login ${login.status()}`);
+  await ctx.route('**/version.json*', (r) => r.fulfill({ json: { version: COMMIT } }));
+  await ctx.route('**/api/workspace', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { projects: [], freeChats: [CHAT] } }) : r.continue()));
+  await ctx.route('**/api/chats/*/history', (r) => r.fulfill({ json: r.request().method() === 'GET' ? { history: HISTORY, revision: 'r1' } : { ok: true, revision: 'r2' } }));
+  const p = await ctx.newPage();
+  await p.goto(`${base}/ui-v2.html${hash}`);
+  await p.locator('main').waitFor({ timeout: 20000 });
+  await p.waitForTimeout(800);
+  return p;
+}
+const shot = async (p, name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }); } };
+/** The box of an element and of the words in it. */
+const box = (loc) => loc.evaluate((el) => { const r = el.getBoundingClientRect(); const range = document.createRange(); range.selectNodeContents(el); const t = range.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, tw: t.width, th: t.height, tl: t.left, tr: t.right }; });
+const n = (v) => Math.round(v);
+
+async function system(browser, base, w) {
+  const p = await page(browser, base, { w }, '#/settings/about');
+  const code = p.locator('[data-about-served]');
+  await code.waitFor();
+  await p.waitForFunction(() => document.querySelector('[data-about-served]').textContent !== '…');
+  await code.scrollIntoViewIfNeeded();
+  const row = await code.evaluate((el) => { const r = el.parentElement.getBoundingClientRect(); const words = el.parentElement.firstElementChild.getBoundingClientRect(); const c = el.getBoundingClientRect(); return { h: r.height, words: words.width, right: c.right, edge: r.right }; });
+  check(row.words >= 140 && row.h <= 140 && row.right <= row.edge, `${w} System: the words have ${n(row.words)} px, the row is ${n(row.h)} px tall, the build ends inside it`);
+  await shot(p, `${w}-system`);
+  await p.context().close();
+}
+
+async function periods(browser, base, w, locale) {
+  const p = await page(browser, base, { w, h: 700, locale }, '#/settings/your-data');
+  const group = p.locator('[role="radiogroup"]').filter({ has: p.locator('[role="radio"]:nth-child(4)') }).first();
+  await group.waitFor({ timeout: 10000 });
+  await group.scrollIntoViewIfNeeded();
+  const track = await box(group);
+  const all = await Promise.all((await group.locator('[role="radio"]').all()).map(box));
+  const apart = all.every((a, i) => all.every((b, j) => i >= j || a.tr <= b.tl || b.tr <= a.tl || a.y + a.h <= b.y || b.y + b.h <= a.y));
+  check(all.length >= 4 && apart, `${w} ${locale} periods: ${all.length} labels, none on another`);
+  check(all.every((a) => a.tw <= a.w + 0.5 && a.right <= track.right + 0.5), `${w} ${locale} periods: each label fits its button and the track (${all.map((a) => `${n(a.tw)}/${n(a.w)}`).join(' ')})`);
+  check(all.every((a) => a.h >= 44), `${w} ${locale} periods: 44 px tall (${all.map((a) => n(a.h)).join(' ')})`);
+  await shot(p, `${w}-${locale}-periods`);
+  await p.context().close();
+}
+
+async function search(browser, base, size) {
+  const p = await page(browser, base, size, '#/chat');
+  await p.keyboard.press('Control+k');
+  if (!(await p.locator('.palette-row').first().waitFor({ timeout: 3000 }).then(() => true, () => false))) {
+    await p.locator('main [data-menu-button]').tap(); await p.waitForTimeout(500);
+    await p.locator('[data-phone-menu] [data-rail-search]').tap();
+    await p.locator('.palette-row').first().waitFor({ timeout: 5000 });
+  }
+  const hs = await p.locator('.palette-row').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
+  if (size.touch === false) check(hs.every((h) => h <= 36), `${size.w} mouse, search: the rows stay ${n(Math.max(...hs))} px`);
+  else check(hs.length > 1 && hs.every((h) => h >= 44), `${size.w} search: ${hs.length} rows, the lowest ${n(Math.min(...hs))} px`);
+  await shot(p, `${size.w}-search`);
+  await p.context().close();
+}
+
+async function code(browser, base, size) {
+  const p = await page(browser, base, size, '#/chat/c1');
+  const copy = p.locator('.md-code-bar button').first();
+  await copy.waitFor({ timeout: 10000 });
+  await copy.scrollIntoViewIfNeeded();
+  const b = await box(copy);
+  const bar = await box(p.locator('.md-code-bar').first());
+  if (size.touch === false) check(n(b.h) === 28 && n(bar.h) === 36, `${size.w} mouse, code: Copy ${n(b.h)} px, its bar ${n(bar.h)} px, as before`);
+  else {
+    const hit = await p.evaluate(([x, y]) => [-20, 20].every((d) => !!document.elementFromPoint(x, y + d)?.closest('.md-code-bar button')), [b.x + b.w / 2, b.y + b.h / 2]);
+    check(b.h >= 44 && b.w >= 44 && hit, `${size.w} code: Copy is ${n(b.w)} x ${n(b.h)} px, and 20 px above and below its middle still press it (bar ${n(bar.h)})`);
+  }
+  await shot(p, `${size.w}-code`);
+  await p.context().close();
+}
+
+async function projects(browser, base, w) {
+  const p = await page(browser, base, { w }, '#/projects');
+  const input = p.locator('main input[placeholder="Search projects"]');
+  await input.waitFor();
+  const fits = await input.evaluate((el) => { const c = document.createElement('canvas').getContext('2d'); const s = getComputedStyle(el); c.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`; return { need: c.measureText(el.placeholder).width, has: el.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) }; });
+  check(fits.has >= fits.need, `${w} Projects: the search field shows its words (${n(fits.need)} of ${n(fits.has)} px)`);
+  check(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${w} Projects: nothing sticks out`);
+  await shot(p, `${w}-projects`);
+  await p.context().close();
+}
+
+async function low(browser, base, w, h) {
+  const p = await page(browser, base, { w, h }, '#/chat');
+  const nav = p.locator('nav[data-phone-tabs]');
+  await nav.waitFor();
+  const tabs = await Promise.all((await nav.locator('button').all()).map(async (b) => ({ ...(await box(b)), name: (await b.innerText()).trim() })));
+  const fit = tabs.every((t) => t.x >= -0.5 && t.right <= w + 0.5 && t.tl >= t.x - 0.5 && t.tr <= t.right + 0.5);
+  check(tabs.length >= 4 && fit, `${w}x${h} bar: ${tabs.map((t) => t.name).join(' · ')} all inside (last ends at ${n(tabs.at(-1).right)})`);
+  check(tabs.every((t) => t.h >= 44 && t.w >= 44) && await nav.evaluate((el) => el.scrollHeight <= el.clientHeight), `${w}x${h} bar: 44 px each, nothing taller than the bar`);
+  await shot(p, `${w}x${h}-bar`);
+  await p.context().close();
+}
+
+(async () => {
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1' }, stdio: ['ignore', 'ignore', 'inherit'] });
+  let browser;
+  try {
+    for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+    browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+    const mouse = { w: 1280, touch: false };
+    const jobs = [
+      ...[320, 375, 390].map((w) => ['system', () => system(browser, base, w)]),
+      ...[[320, 'en-GB'], [320, 'de-DE'], [390, 'en-GB']].map(([w, l]) => ['periods', () => periods(browser, base, w, l)]),
+      ...[{ w: 320 }, { w: 390 }, mouse].flatMap((s) => [['search', () => search(browser, base, s)], ['code', () => code(browser, base, s)]]),
+      ...[320, 360, 390].map((w) => ['projects', () => projects(browser, base, w)]),
+      ...[[320, 450], [360, 360], [390, 450], [640, 360]].map(([w, h]) => ['low', () => low(browser, base, w, h)]),
+    ];
+    await Promise.all(Array.from({ length: 4 }, async () => { for (let job = jobs.shift(); job; job = jobs.shift()) { try { await job[1](); } catch (e) { check(false, `${job[0]}: ${String((e && e.message) || e).slice(0, 300)}`); } } }));
+  } finally { if (browser) await browser.close(); server.kill(); }
+  console.log(failed ? `${failed} check(s) failed` : 'v2-phone-widths: all checks passed');
+  process.exit(failed ? 1 : 0);
+})();

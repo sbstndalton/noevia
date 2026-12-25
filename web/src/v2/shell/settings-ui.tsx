@@ -50,7 +50,7 @@ export function Choice<T extends string>({ label, options, value, onChange, disa
       <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1 rounded-lg bg-surface p-1">
         {options.map(([id, text]) => (
           <button key={id} type="button" role="radio" aria-checked={value === id} disabled={disabled} onClick={() => onChange(id)}
-            className={`flex h-8 flex-1 items-center justify-center whitespace-nowrap rounded-md px-3 text-sm transition-colors duration-fast disabled:opacity-50 ${value === id ? 'bg-elevated font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg'}`}>
+            className={`flex h-8 min-w-fit flex-1 items-center justify-center whitespace-nowrap rounded-md px-3 text-sm transition-colors duration-fast disabled:opacity-50 ${value === id ? 'bg-elevated font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg'}`}>
             {text}
           </button>
         ))}

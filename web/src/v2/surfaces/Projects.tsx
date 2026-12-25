@@ -233,7 +233,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
         </TabsList>
       </Tabs>
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex h-control min-w-0 flex-1 items-center gap-2 rounded-md px-3 focus-within:ring-2 focus-within:ring-brand bg-field">
+        <label className="flex h-control min-w-44 flex-1 items-center gap-2 rounded-md px-3 focus-within:ring-2 focus-within:ring-brand bg-field">
           <Search className="size-4 shrink-0 text-fg-subtle" />
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('projects.lib.search')} className="h-auto bg-transparent px-0 focus-visible:ring-0" aria-label={t('projects.lib.search')} />
         </label>
