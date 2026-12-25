@@ -89,6 +89,15 @@ if (!['once', 'never', 'alone'].includes(AGAIN)) die(`QA_AGAIN is once, never or
 for (const v of ['QA_DIST', 'PLAYWRIGHT_MODULE', 'QA_CHROME_PATH']) if (!process.env[v]) die(`${v} is not set`);
 if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST has no index.html: ${process.env.QA_DIST}`);
 
+// Long ones start first, so none of them is left running by itself at the end (90 seconds and more on the build host, Dec 25, 2026, longest first).
+// A script missing here only starts later.
+const LONG = ['client tests', 'v2-logo-styles', 'v2-overlays-l47', 'v2-themes', 'v2-novie-tab', 'v2-genui-cards', 'v2-soft-fonts', 'v2-phone-send-tap', 'v2-soft-light', 'v2-settings-consolidation', 'v2-sign-ins-give'];
+const place = (n) => { const i = LONG.indexOf(n.replace(/\.cjs$/, '')); return i < 0 ? LONG.length : i; };
+toRun.sort((a, b) => place(a) - place(b));
+// These run one after the other when the rest is done, each for a reason:
+//   v2-mode-switch-l38-f1  reads the menu the moment it is there; with 8 at once it was red in one run of three
+const ALONE = new Set(['v2-mode-switch-l38-f1.cjs']);
+
 // The folder is emptied first, so it has to be one of ours (or empty): a wrong path must not cost anybody their files.
 const MARK = path.join(SHOTS_ROOT, '.qa-run');
 if (fs.existsSync(SHOTS_ROOT) && fs.readdirSync(SHOTS_ROOT).length && !fs.existsSync(MARK)) die(`${SHOTS_ROOT} holds something else; name an empty folder`);
@@ -168,8 +177,7 @@ async function runWithRetry(name) {
 (async () => {
   const began = Date.now();
   const results = new Map();
-  const queue = [...toRun];
-  const workers = Array.from({ length: Math.min(JOBS, queue.length, Math.max(1, os.cpus().length * 2)) }, async () => {
+  const work = (queue, jobs) => Promise.all(Array.from({ length: Math.min(jobs, queue.length, Math.max(1, os.cpus().length * 2)) }, async () => {
     while (queue.length) {
       const name = queue.shift();
       if (Date.now() >= DEADLINE_MS) { results.set(name, { name, ok: false, reason: 'not run: the run deadline passed', seconds: 0, passed: 0, failed: 0, output: '' }); continue; }
@@ -179,8 +187,9 @@ async function runWithRetry(name) {
       // Progress as it happens, so a hung run shows where it stopped.
       console.log(`  done ${name}: ${r.ok ? 'pass' : 'FAIL'} (${r.seconds}s)`);
     }
-  });
-  await Promise.all(workers);
+  }));
+  await work(toRun.filter((n) => !ALONE.has(n)), JOBS);
+  await work(toRun.filter((n) => ALONE.has(n)), 1);
   if (AGAIN === 'alone') for (const r of [...results.values()].filter((x) => !x.ok)) {
     r.again = await runScript(r.name, 'log-alone.txt');
     console.log(`  again, alone ${r.name}: ${r.again.ok ? 'pass' : 'FAIL'} (${r.again.seconds}s)`);

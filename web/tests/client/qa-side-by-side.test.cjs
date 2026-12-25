@@ -100,3 +100,20 @@ test('a pictures folder with somebody else’s files in it is left alone', () =>
   const r = run({ fine: "console.log('PASS: a')" }, ['--out', dir]);
   try { assert.equal(r.status, 2); assert.ok(fs.existsSync(path.join(dir, 'letter.txt'))); } finally { r.end(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the long ones start first; the one that cannot stand company runs when the others are done', () => {
+  const say = "const fs = require('fs'), path = require('path'); const log = (w) => fs.appendFileSync(path.join(__dirname, 'when'), path.basename(__filename, '.cjs') + ' ' + w + '\\n'); log('in'); setTimeout(() => { log('out'); console.log('PASS: a'); }, 150);";
+  const r = run({ short: say, 'v2-mode-switch-l38-f1': say, 'v2-themes': say, other: say }, ['--jobs', '2']);
+  try {
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const when = fs.readFileSync(path.join(r.root, 'qa/when'), 'utf8').trim().split('\n');
+    assert.ok(when.indexOf('v2-themes in') < when.indexOf('other in'), when.join(', '));
+    assert.deepEqual(when.slice(-2), ['v2-mode-switch-l38-f1 in', 'v2-mode-switch-l38-f1 out']);
+  } finally { r.end(); }
+});
+
+test('every file in qa/ is a script or is named as something else', () => {
+  const skip = fs.readFileSync(path.join(QA, '../scripts/qa-ci/skip.txt'), 'utf8').split('\n').map((l) => l.split(' ')[0]);
+  const silent = fs.readdirSync(QA).filter((f) => f.endsWith('.cjs') && !skip.includes(f) && !/PASS/.test(fs.readFileSync(path.join(QA, f), 'utf8')));
+  assert.deepEqual(silent, [], 'never prints PASS: name it in scripts/qa-ci/skip.txt');
+});
