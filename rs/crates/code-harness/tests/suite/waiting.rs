@@ -65,6 +65,8 @@ enum Act {
     Commit,
     /// Takes a file away again and commits that.
     Remove(&'static str),
+    /// Rewrites the last commit it finds.
+    Amend,
     /// Asks to run this command and keeps the answer.
     Ask(&'static str),
     /// Asks to read `a.txt` with the tool of this name: a call without a command.
@@ -163,6 +165,10 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
                         Act::Commit => {
                             git(&tree, &["add", "--all"]);
                             git(&tree, &["commit", "-qm", "QA change"]);
+                        }
+                        Act::Amend => {
+                            git(&tree, &["add", "--all"]);
+                            git(&tree, &["commit", "-q", "--amend", "-m", "QA rewritten"]);
                         }
                         Act::Ran => {
                             for update in [
@@ -858,9 +864,18 @@ fn work_before_a_question_that_is_not_proven_is_not_offered() {
     };
     let set = |made: JValue| move |note: &mut Vec<(String, JValue)>| wtf16::set(note, "made", made.clone());
     let text = |v: &str| JValue::Str(v.into());
-    let other = "0123456789012345678901234567890123456789";
     type Change = Box<dyn Fn(&mut Vec<(String, JValue)>)>;
     let as_it_is: Change = Box::new(|_| {});
+    // Everything else in the record stays as it was written.
+    let other = |key: &'static str, value: String| -> Change {
+        Box::new(move |note: &mut Vec<(String, JValue)>| {
+            let made = note.iter_mut().find(|(k, _)| k == "made").unwrap();
+            let JValue::Obj(made) = &mut made.1 else { panic!() };
+            let was = made.iter().find(|(k, _)| k == key).unwrap().1.clone();
+            assert_ne!(was.as_str(), Some(value.as_str()));
+            wtf16::set(made, key, JValue::Str(value.clone()));
+        })
+    };
     let cases: Vec<(&str, Vec<Act>, Change)> = vec![
         (
             "a record from before",
@@ -871,18 +886,11 @@ fn work_before_a_question_that_is_not_proven_is_not_offered() {
         (
             "half known",
             change_and_ask(),
-            Box::new(set(JValue::obj([("headSha", text(other))]))),
+            Box::new(set(JValue::obj([("branch", text("noevia/half"))]))),
         ),
-        (
-            "another commit",
-            change_and_ask(),
-            Box::new(|note: &mut Vec<(String, JValue)>| {
-                let made = note.iter_mut().find(|(k, _)| k == "made").unwrap();
-                let JValue::Obj(made) = &mut made.1 else { panic!() };
-                assert!(made.iter().any(|(k, _)| k == "headSha"));
-                wtf16::set(made, "headSha", JValue::Str("0".repeat(40)));
-            }),
-        ),
+        ("another commit", change_and_ask(), other("headSha", "0".repeat(40))),
+        ("another base", change_and_ask(), other("baseSha", "0".repeat(40))),
+        ("another branch", change_and_ask(), other("branch", "noevia/other".into())),
         ("nothing committed", vec![Act::Ask("npm test")], as_it_is),
     ];
     for (what, turn, change) in cases {
@@ -1196,4 +1204,107 @@ fn a_wake_up_that_was_cut_off_can_be_done_again() {
         let branch = format!("noevia/task-{task}:WORK.md");
         assert_eq!(git(&w.repo(), &["show", &branch]), "QA work");
     }
+}
+
+/// The sleep leaves a commit on the branch, and the turn after it rewrites that one. The work is saved
+/// beside the old branch, nothing is forced, and everything he is shown names the branch it is on.
+#[test]
+fn a_task_that_slept_and_rewrote_its_commits_is_saved_beside() {
+    let after = vec![Act::Write("B.md"), Act::Amend];
+    let w = World::new(true, 250, vec![asks("npm test"), after]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = w.parked(&task);
+    let old = format!("noevia/task-{task}");
+    let tip = git(&w.repo(), &["rev-parse", &old]);
+    w.answer(&server, &task, "deny", &id_of(&card)).unwrap();
+    until("the finished change", || {
+        w.job(&task).waits().is_some_and(|p| p.kind() == "review")
+    });
+    assert_eq!(git(&w.repo(), &["rev-parse", &old]), tip, "left as it was");
+    let new = format!("{old}-2");
+    let files = git(&w.repo(), &["ls-tree", "--name-only", &new]);
+    assert!(
+        files.contains("B.md") && files.contains("WORK.md"),
+        "{files}"
+    );
+    let job = w.job(&task);
+    let card = job.waits().unwrap().card();
+    let named = card.get("arguments").get("branch").as_str();
+    assert_eq!(named, Some(new.as_str()), "the card");
+    assert_eq!(
+        job.checkpoint.get("branch").as_str(),
+        Some(new.as_str()),
+        "the row"
+    );
+    w.answer(&server, &task, "approve", &id_of(&card)).unwrap();
+    let result = w.ended(&task).result;
+    assert_eq!(
+        result.get("branch").as_str(),
+        Some(new.as_str()),
+        "the result"
+    );
+}
+
+/// The same, where the turn after the sleep does not come to its end: he stops it, or it asks again and
+/// sleeps again. The row names the branch the work is on.
+#[test]
+fn a_rewriting_turn_that_does_not_end_still_names_its_branch() {
+    for stopped in [true, false] {
+        let after = vec![Act::Write("B.md"), Act::Amend, Act::Ask("npm run a")];
+        let mut w = World::new(false, 250, vec![asks("npm test"), after]);
+        let task = w.start(&w.server()).unwrap();
+        let card = id_of(&w.parked(&task));
+        if stopped {
+            // The second question holds its program until he stops it.
+            w.hold = Duration::from_secs(60);
+        }
+        let server = w.server();
+        w.answer(&server, &task, "deny", &card).unwrap();
+        if stopped {
+            w.live_card(&server, &task);
+            server.cancel(&w.tenant, PROJECT, &task).unwrap();
+            assert_eq!(w.ended(&task).status.as_str(), Some("cancelled"));
+        } else {
+            until("it sleeps again", || {
+                let job = w.job(&task);
+                job.waits().is_some_and(|p| p.id() != card)
+            });
+        }
+        let new = format!("noevia/task-{task}-2");
+        let files = git(&w.repo(), &["ls-tree", "--name-only", &new]);
+        assert!(files.contains("B.md"), "{files}");
+        let row = w.job(&task).checkpoint;
+        assert_eq!(row.get("branch").as_str(), Some(&*new), "stopped: {stopped}");
+        let tip = git(&w.repo(), &["rev-parse", &new]);
+        assert_eq!(row.get("headSha").as_str(), Some(&*tip));
+    }
+}
+
+/// And where it fails: the card for the work it saved, the row and the failure's result name that branch
+/// too, and the task still ends as failed.
+#[test]
+fn a_rewriting_turn_that_fails_offers_its_work_under_its_branch() {
+    let why = "QA: the model did not answer.";
+    let after = vec![Act::Write("B.md"), Act::Amend, Act::Fail(why)];
+    let w = World::new(true, 250, vec![asks("npm test"), after]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = id_of(&w.parked(&task));
+    w.answer(&server, &task, "deny", &card).unwrap();
+    until("the question for the saved work", || {
+        w.job(&task).waits().is_some_and(|p| p.kind() == "review")
+    });
+    let new = format!("noevia/task-{task}-2");
+    let job = w.job(&task);
+    let card = job.waits().unwrap().card();
+    let named = card.get("arguments").get("branch").as_str();
+    assert_eq!(named, Some(&*new), "the card");
+    let row = job.checkpoint.get("branch").as_str();
+    assert_eq!(row, Some(&*new), "the row");
+    w.answer(&server, &task, "approve", &id_of(&card)).unwrap();
+    let job = w.ended(&task);
+    assert_eq!(job.status.as_str(), Some("failed"));
+    let result = job.result.get("branch").as_str();
+    assert_eq!(result, Some(&*new), "the result");
 }
