@@ -11,6 +11,7 @@ import { apiFetch } from '../../shared/api';
 import { fetchCode, fetchCodeTasks, isUnreadableTask, type CodeTaskRow } from '../../shared/code/api';
 import { CODE_TASK_ANSWERED, parseActiveTasks } from '../../shared/code/active-tasks';
 import { isActiveCode, isPausedRefusal } from '../lib/code-tab-model';
+import { goesOnAlone } from '../lib/code-queue-words';
 import type { Project } from '../../shared/types';
 
 export interface CodeTasksState {
@@ -65,7 +66,7 @@ async function load(admin: boolean, projects: readonly Project[]): Promise<void>
   try {
     let next: Pick<CodeTasksState, 'tasks' | 'total' | 'unfinishedOnly' | 'readable'> | null = null;
     if (!oldServer) {
-      try { next = { ...(await fetchCodeTasks()), unfinishedOnly: false, readable: true }; }
+      try { const all = await fetchCodeTasks(); next = { ...all, tasks: onePerChain(all.tasks), unfinishedOnly: false, readable: true }; }
       catch (e) {
         // 404 and 405: not there. 403: not for this account, whose own projects may still answer. Anything else is a failure, and tried again.
         if (isPausedRefusal(e) || ![403, 404, 405].includes(status(e))) throw e;
@@ -122,10 +123,16 @@ export function useCodeTasksFeed(open: boolean): void {
   useVisibleInterval(ready && !open && !admin && ((failed && !readable) || paused), () => asker(), AGAIN.ms);
 }
 
+/** One row for all that belongs together: the name of the first message, everything else of the newest. A server without this has no `chain`, and each task is its own row. */
+export function onePerChain(tasks: readonly CodeTaskRow[]): CodeTaskRow[] {
+  const by = new Map<string, CodeTaskRow[]>();
+  for (const x of tasks) { const k = x.chain ?? x.id; by.set(k, [...(by.get(k) ?? []), x]); }
+  return [...by.entries()].map(([k, all]) => { const last = all.find((x) => x.last) ?? all.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)); return all.length === 1 ? last : { ...last, title: all.find((x) => x.id === k)?.title ?? last.title }; });
+}
 export type Need = 'waiting' | 'working' | 'earlier';
 /** The rows by what they need from him: an answer, nothing yet, nothing any more. The newest first in each. */
 export function needGroups(tasks: readonly CodeTaskRow[]): { need: Need; tasks: CodeTaskRow[] }[] {
-  const of = (x: CodeTaskRow): Need => (x.status === 'waiting_approval' ? 'waiting' : isActiveCode(x) ? 'working' : 'earlier');
+  const of = (x: CodeTaskRow): Need => (x.status === 'waiting_approval' || (!isActiveCode(x) && !!x.queued && !!x.queueHeld && !goesOnAlone(x.queueHeld)) ? 'waiting' : isActiveCode(x) ? 'working' : 'earlier');
   const newest = [...tasks].sort((a, b) => b.updatedAt - a.updatedAt);
   return (['waiting', 'working', 'earlier'] as const).map((need) => ({ need, tasks: newest.filter((x) => of(x) === need) })).filter((g) => g.tasks.length > 0);
 }

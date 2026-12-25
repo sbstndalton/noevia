@@ -1,8 +1,9 @@
 import { useContext, useState } from 'react';
-import { PLANNER_PREPARATION, type CodeAction, type CodeState, type StartTask } from '../../shared/code/api';
+import { PLANNER_PREPARATION, type CodeAction, type CodeState, type CodeTask, type StartTask } from '../../shared/code/api';
 import { effectivePreparationId, offeredPreparations } from '../../shared/code-panel-copy';
 import { domainList, needsDomains, needsNetwork } from '../lib/code-tab-model';
 import { readPref, writePref } from '../lib/persist';
+import { readDraft } from '../../shared/chat-drafts';
 import { useDraft } from './chat-draft';
 import { CODE_DRAFT, nextOldDraft, takeDraft, takeOldDraft } from './code-draft';
 import { rememberStart } from './code-again';
@@ -26,7 +27,7 @@ const forOneTask = (c: Choices): Choices => ({ ...c, domains: undefined, capabil
 
 /** What the box holds and what is sent from it. No look: surfaces/CodeBox.tsx and CodeChoices.tsx draw it. There is one draft for the next task, wherever he writes it: it outlives a question
  *  that takes the box's place, and a change of the project it is listed under. */
-export function useCodeForm(projectId: string, state: CodeState, code: CodeProject, onStarted: (taskId: string) => void) {
+export function useCodeForm(projectId: string, state: CodeState, code: CodeProject, onStarted: (taskId: string) => void, /** The task his next message goes on from, where the server can do that. */ from?: CodeTask) {
   const user = useContext(SessionContext)?.user.id ?? '';
   const draft = useDraft(CODE_DRAFT, () => takeOldDraft(user));
   // Text from before the update that is not in the box yet: offered while the box is empty.
@@ -37,7 +38,8 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const [choices, setChoices] = useState<Choices>(() => forOneTask(kept(readPref<unknown>(key, null))));
   const choose = (patch: Choices) => { const next = { ...choices, ...patch }; setChoices(next); writePref(key, forOneTask(next)); };
   const online = state.network === true;
-  const offered = offeredPreparations(state.promptPreparation);
+  // A planned task can't go on from another one yet.
+  const offered = offeredPreparations(state.promptPreparation).filter((m) => !from || m.id !== PLANNER_PREPARATION);
   const preparation = effectivePreparationId(offered, choices.preparation ?? 'direct');
   const readPlan = choices.readPlan ?? true;
   const domains = choices.domains ?? '';
@@ -51,12 +53,15 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const held = code.busy === 'start';
   const could = !!draft.text.trim() && !!harness && !code.held && !code.busy;
   const ready = could && !!repository;
-  const start = async () => {
-    if (!ready) return;
-    const body: StartTask = {
-      repository, prompt: draft.text, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: preparation,
+  const message = (fresh = false): StartTask => ({
+    repository, prompt: draft.text, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: preparation,
       ...(preparation === PLANNER_PREPARATION && readPlan ? { approvePlan: true } : {}), domains: sites,
-    };
+    // Its own number: the same message sent twice makes no second task.
+    ...(from ? { continues: from.id, messageId: `m-${crypto.randomUUID()}`, ...(fresh ? { startFresh: true } : {}) } : {}),
+  });
+  const start = async (fresh = false) => {
+    if (!ready) return;
+    const body = message(fresh);
     const id = await code.start(body);
     if (id) { rememberStart(user, id, body); draft.clear(); setChoices(forOneTask); onStarted(id); }
   };
@@ -64,7 +69,11 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
     text: draft.text, setText: draft.setText, older: old && { text: old.text.trim(), take: () => { takeDraft(user, old); draft.setText(old.text); } }, choose, repository, chooseFolder: (id: string) => { setFolder(id); keepFolder(user, id); },
     /** The task is to be listed under another project: what he sees in the box goes along. */
     takeTo: (id: string) => writePref(keyOf(id), forOneTask(choices)),
-    harness, preparation, readPlan, capabilities, domains, online, offered, held, ready, start,
+    harness, preparation, readPlan, capabilities, domains, online, offered, held, ready, start, message,
+    /** Words that come back: under what stands in the box, never over it. */
+    put: (text: string) => { const now = readDraft(CODE_DRAFT).trim(); draft.setText(now ? `${now}\n\n${text}` : text); }, sent: () => { draft.clear(); setChoices(forOneTask); },
+    /** Written and set up, whether or not a task is at work: it can wait for its turn. */
+    written: !!draft.text.trim() && !!harness && !!repository && !code.busy,
     /** Everything is there but the folder, and there is one to choose. */
     needsFolder: could && !repository && state.repositories.length > 0,
     toggle: (a: CodeAction) => choose({ capabilities: capabilities.includes(a) ? capabilities.filter((x) => x !== a) : [...capabilities, a] }),

@@ -1,0 +1,22 @@
+/* What waits behind a task, over its message box (surfaces/CodeQueue.tsx), in the look of what waits for Novie. */
+.code-queue { display: flex; flex: none; flex-direction: column; gap: var(--sp-2); max-height: 38dvh; overflow: hidden auto; overscroll-behavior: contain }
+.code-queue p { margin: 0 }
+.code-queue > p { color: var(--text-muted); font-size: 13px; line-height: 19px }
+.code-queue ol { display: flex; flex-direction: column; gap: var(--sp-2); margin: 0; padding: 0; list-style: none }
+.code-queued { min-width: 0; padding: var(--sp-2) var(--sp-3) var(--sp-1); border-radius: var(--radius-lg); background: var(--surface) }
+.code-queued > p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 21px }
+.code-queued > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-4); color: var(--text-subtle); font-size: 13px }
+.code-queued > div > span { flex: 1 1 9em; min-width: 0 }
+.code-queued > div > button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }
+.code-queued > div > button:disabled { opacity: .5 }
+.code-queued > div > .code-arrow { display: flex; align-items: center; justify-content: center; min-width: 28px }
+.code-arrow > svg { width: 16px; height: 16px }
+.code-queued button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
+.code-go-on { display: flex; justify-content: flex-end }
+.code-during { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1) }
+/* All that was said before, one press away. */
+.code-more { align-self: flex-start; min-height: 32px; color: var(--text-muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px }
+.code-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
+.code-earlier { display: flex; flex-direction: column; gap: var(--sp-5) }
+@media (pointer: coarse) { .code-queued > div > button, .code-more { min-height: 44px } .code-queued > div > .code-arrow { min-width: 44px } }
+@media (max-height: 480px) { .code-queue { max-height: 24dvh } }

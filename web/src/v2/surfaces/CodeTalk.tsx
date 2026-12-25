@@ -83,3 +83,23 @@ export function TaskDetails({ task }: { task: CodeTask }) {
     </details>
   );
 }
+
+const LAST = 3;
+/** What was said before, in the same talk: his message, the answer, and the files it changed. Its single steps are not kept for the assistant either. */
+export function EarlierTalk({ tasks }: { tasks: CodeTask[] }) {
+  const t = useT();
+  const [all, setAll] = useState(false);
+  const shown = all ? tasks : tasks.slice(-LAST);
+  return (
+    <div className="code-earlier" data-earlier={tasks.length}>
+      {shown.length < tasks.length && <button type="button" className="code-more" onClick={() => setAll(true)}>{t('projects.code.queue.earlier', { count: tasks.length - shown.length })}</button>}
+      {shown.map((x) => (
+        <div key={x.id} data-earlier-task={x.id} className="code-earlier">
+          {(x.request || x.task) && <div className="code-said"><div dir="auto">{x.request || x.task}</div>{!x.request && isMessageStart(x) && <p>{t('projects.code.messageStart')}</p>}</div>}
+          {x.assistantOutput?.text?.trim() && <section aria-label={t('projects.code.assistantSaid')} className="code-answer" dir="auto"><MarkdownPreview text={x.assistantOutput.text.trim()} autolink /></section>}
+          <p className="code-quiet">{[x.status === 'completed' ? '' : taskOutcome(x), x.files?.length ? t('projects.code.queue.changed', { files: x.files.join(', ') }) : ''].filter(Boolean).join(' · ')}</p>
+        </div>
+      ))}
+    </div>
+  );
+}

@@ -13,11 +13,14 @@ import { SessionContext } from '../data/session';
 import { shortAge, useWorkspace } from '../data/workspace';
 import { setLastProject, useLastProject } from '../data/code-last-project';
 import { useCodeForm } from '../data/code-form';
+import { useCodeChain } from '../data/code-chain';
+import { useCodeQueue } from '../data/code-queue';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
 import { patchRows } from '../lib/code-diff';
 import { holdsNext, isActiveCode, rowEnd, taskTitle, wayOut, whereWorkLies } from '../lib/code-tab-model';
 import { neverBegan, waitsForEngine } from '../lib/task-model';
+import { withoutWork } from '../lib/code-queue-words';
 import { rememberStart, startAgain } from '../data/code-again';
 import { CODE_DRAFT } from '../data/code-draft';
 import { readDraft, writeDraft } from '../../shared/chat-drafts';
@@ -32,8 +35,9 @@ import '../i18n/shell';
 import { useT } from '../i18n';
 import { ActionWords, AnswersMean, ChangedCode, ChangesNote, linesHere, useChanges, type LinesHere } from './CodeAction';
 import { CodeBox, PausedNotice } from './CodeBox';
+import { CodeQueue, LeftMessages } from './CodeQueue';
 import { FolderChoice } from './CodeChoices';
-import { CodeTalk, TaskDetails } from './CodeTalk';
+import { CodeTalk, EarlierTalk, TaskDetails } from './CodeTalk';
 import './code.css';
 
 /** The Code tab: `#/code` is the list on a phone and a new task on a computer (whose list is the menu beside it), `#/code/new` a new task, `#/code/<project>` one in
@@ -65,6 +69,12 @@ export function CodeSurface() {
   const [stopping, setStopping] = useState<CodeTask | null>(null);
   const wide = !isMobile;
 
+  const found = taskId ? code.state?.tasks.find((x) => x.id === taskId) : undefined;
+  const task = found && !isUnreadableTask(found) ? found : undefined;
+  // He went on with it, here or elsewhere: the page of a task is the page of all that belongs to it, at its newest. One address in the history, not one for each message.
+  const newest = task?.chain && !task.last ? code.state?.tasks.find((x): x is CodeTask => !isUnreadableTask(x) && x.chain === task.chain && x.last === true)?.id : undefined;
+  useEffect(() => { if (newest && newest !== taskId && project) window.location.replace(`#/code/${encodeURIComponent(project.id)}/${encodeURIComponent(newest)}`); }, [newest, taskId, project]);
+
   if (listOnly) {
     return (
       <SurfaceLayout bare calm title={t('shell.nav.code')}>
@@ -89,8 +99,6 @@ export function CodeSurface() {
       </SurfaceLayout>
     );
   }
-  const found = taskId ? code.state?.tasks.find((x) => x.id === taskId) : undefined;
-  const task = found && !isUnreadableTask(found) ? found : undefined;
   const title = !taskId ? home : task ? taskTitle(task) : t('projects.code.task');
   const stop = task && canAct && isActiveCode(task)
     ? <button type="button" className="code-stop" aria-label={t('projects.code.stopThis')} disabled={!!code.busy} onClick={() => setStopping(task)}>{t('projects.code.stop')}</button> : null;
@@ -103,7 +111,7 @@ export function CodeSurface() {
   }
   return (
     <SurfaceLayout bare calm ownHeading title={title} actions={stop}>
-      <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
+      <CodePage key={`${project.id}/${task?.chain ?? taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
         project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLastProject(id); goPath('code', 'new'); }} onStarted={(id) => { setLastProject(project.id); goPath('code', project.id, id); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>
@@ -148,6 +156,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 }) {
   const t = useT();
   const { state, missing, error } = code;
+  const chain = useCodeChain(project.id, task);
   const [page, beside] = useBeside();
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
   const { read, again } = useChanges(project.id, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
@@ -224,6 +233,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             )}
             {state && taskId && !found && <div role="status" className="code-note"><p>{t('projects.code.taskGone')}</p><Button variant="secondary" onClick={() => goPath('code', project.id)}>{t(canAct ? 'projects.code.newTask' : 'shell.nav.code')}</Button></div>}
             {found && !task && <p>{t('projects.code.unreadable')}</p>}
+            {chain.earlier.length > 0 && <EarlierTalk tasks={chain.earlier} />}
             {task && <CodeTalk task={task} empty={empty} unchanged={read.changes?.available === false && read.changes.code === 'no_change'} />}
             {task && canAct && state && <Again projectId={project.id} task={task} state={state} code={code} onStarted={onStarted} />}
             {task && !empty && <ChangesNote read={read} again={again} />}
@@ -239,7 +249,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
         </div>
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
-          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
+          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} broken={chain.broken} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -250,8 +260,8 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 
 /** The one place he acts in: the message box, or the question that waits, in its place. The question never takes the focus. While he is in the middle of writing it
  *  only says that it is there, and comes when he stops; what he wrote is kept and is back after his answer. */
-function Bottom({ project, projects, code, state, task, scroller, seen, length, lines, onReadLines, onRead, onAnswered, onProject, onStarted }: {
-  project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>;
+function Bottom({ project, projects, code, state, task, broken, scroller, seen, length, lines, onReadLines, onRead, onAnswered, onProject, onStarted }: {
+  project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; /** An earlier task can't be read: nobody can go on from here. */ broken: boolean; scroller: React.RefObject<HTMLDivElement | null>;
   /** Whether the end of the action has been in view. */
   seen: 'unknown' | 'below' | 'seen';
   /** How many lines he is asked about. */
@@ -262,7 +272,15 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
   onAnswered: () => void; onProject: (id: string) => void; onStarted: (taskId: string) => void;
 }) {
   const t = useT();
-  const form = useCodeForm(project.id, state, code, onStarted);
+  // His next message goes on with this task, where the server can do that; else it is a new one.
+  const from = task && state.goesOn === true && !broken && !task.pipeline ? task : undefined;
+  const form = useCodeForm(project.id, state, code, onStarted, from);
+  const queue = useCodeQueue(project.id, from, state, true, code.load, form.put);
+  /** It is at work, or others wait before it: the message waits for its turn. */
+  const waits = !!from && queue.on && (isActiveCode(from) || queue.view.messages.length > 0 || code.held);
+  const send = async (how: 'add' | 'now') => { if (await queue.add(how, form.message())) form.sent(); };
+  /** The start was refused because earlier work is missing: he may go on without it. */
+  const goWithout = !!from && withoutWork(code.refused);
   const [writing, setWriting] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
@@ -283,6 +301,8 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
   const answer = (d: 'approve' | 'approve_all' | 'deny') => () => { if (task && approval) { held.current = !!here.current?.contains(document.activeElement); code.decide(task, d, approval.id); onAnswered(); } };
   return (
     <div ref={here} className="code-act">
+      <CodeQueue queue={queue} />
+      {goWithout && !approval && !waits && <div className="code-go-on"><Button variant="secondary" size="sm" data-start-without="" className="pointer-coarse:min-h-touch" disabled={!form.ready} onClick={() => void form.start(true)}>{t('projects.code.queue.goOnWithout')}</Button></div>}
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
       {words && approval && !later
         ? <Question id={approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
@@ -291,11 +311,11 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
             again={without === 'none' ? { label: t('common.tryAgain'), onAnswer: onReadLines } : undefined}
             more={words.standing ? { label: words.standing, onAnswer: answer('approve_all') } : undefined}
             approve={words.approve ? { label: words.approve, onAnswer: answer('approve') } : undefined} />
-        : <CodeBox state={state} form={form} busy={code.busy} onWriting={setWriting} onNoFolder={() => setChoosing(true)}
+        : <CodeBox state={state} form={form} busy={code.busy} onWriting={setWriting} onNoFolder={() => setChoosing(true)} during={waits ? { now: from?.now === true && isActiveCode(from) && from.status !== 'waiting_approval', busy: queue.busy, onSend: (how) => void send(how) } : undefined}
             folder={<FolderChoice state={state} form={form} project={project} projects={projects} onProject={onProject} open={choosing} onOpen={setChoosing} />}
-            placeholder={t('projects.code.nextIn', { project: form.repository || project.name })}
+            placeholder={from ? t('projects.code.queue.placeholder') : t('projects.code.nextIn', { project: form.repository || project.name })}
             note={later && words ? <p className="code-box-busy">{words.title} <button type="button" onClick={() => setWriting(false)}>{t('projects.code.answerNow')}</button></p>
-              : live ? <AtWork live={live} projectId={project.id} here={!elsewhere} /> : undefined} />}
+              : broken ? <p className="code-box-busy">{t('projects.code.queue.no.chain_broken')}</p> : waits && !elsewhere ? undefined : live ? <AtWork live={live} projectId={project.id} here={!elsewhere} /> : undefined} />}
     </div>
   );
 }
@@ -312,7 +332,8 @@ function Again({ projectId, task, state, code, onStarted }: { projectId: string;
     const toBox = () => { const now = readDraft(CODE_DRAFT).trim(); writeDraft(CODE_DRAFT, now ? `${now}\n\n${again.words}` : again.words); setLastProject(projectId); goPath('code', 'new'); };
     return <div data-again="box"><Button variant="secondary" className="phone:min-h-touch" onClick={toBox}>{t('projects.code.toBox')}</Button></div>;
   }
-  const { body } = again;
+  // Once more, but as a new message: under the old number the server would only name the task that failed. Where he can go on, it goes on from here.
+  const body = { ...again.body, ...(state.goesOn && !task.pipeline ? { continues: task.id, messageId: `m-${crypto.randomUUID()}` } : {}) };
   const out = body.domains.length > 0 || body.capabilities.includes('network') ? wayOut(body.domains) : '';
   const start = async () => { const id = await code.start(body); if (id) { rememberStart(user, id, body); onStarted(id); } };
   return <div data-again="start"><Button variant="secondary" className="h-auto max-w-full whitespace-normal py-2 text-start phone:min-h-touch" disabled={code.held || !!code.busy} onClick={() => void start()}>{t('common.tryAgain')}{out && ` · ${out}`}</Button></div>;
@@ -360,6 +381,7 @@ function StartPage({ project, projects, code, state, wide, onProject, onStarted 
         <div className="code-bottom">
           {code.error && <p role="alert" className="code-problem">{code.error}</p>}
           <div className="code-act">
+            <LeftMessages projectId={project.id} left={state.queuesLeft ?? []} toBox={form.put} load={code.load} />
             <CodeBox state={state} form={form} busy={code.busy} onWriting={() => undefined} onNoFolder={() => setChoosing(true)} placeholder={t('projects.code.whatPlaceholder')}
               note={<>{live && <AtWork live={live} projectId={project.id} here={false} />}
                 {form.older && <p className="code-box-old"><button type="button" data-older-draft="" onClick={form.older.take}><span dir="auto">{t('projects.code.olderDraft', { text: form.older.text })}</span></button></p>}</>} />

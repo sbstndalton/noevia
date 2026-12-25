@@ -8,7 +8,9 @@ import { keepStart, keptStart } from './code-kept-starts';
 const started = new Map<string, { user: string; body: StartTask }>();
 
 /** A task has started: where it works, and with what. */
-export function rememberStart(user: string, id: string, body: StartTask): void {
+export function rememberStart(user: string, id: string, sent: StartTask): void {
+  // What names this one message is not kept: another try is another message.
+  const { continues: _c, messageId: _m, startFresh: _f, ...body } = sent;
   rememberFolder(user, id, body.repository);
   keepFolder(user, body.repository);
   started.set(id, { user, body });

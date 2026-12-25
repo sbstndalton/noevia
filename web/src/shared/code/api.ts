@@ -85,6 +85,12 @@ export interface CodeTask {
   task: string | null; branch: string | null;
   /** Whether this task keeps the project's next one from starting, from a server that says it: a question whose program is stopped holds nothing (noevia#4711). */
   holds?: boolean;
+  /** A task he goes on with (code goes on, noevia#4726): the message before it, the first of them all, and whether this is the newest. Absent where the server can't. */
+  continues?: string | null; chain?: string; last?: boolean;
+  /** His whole message; `task` has its beginning only. `files`: what it changed, by name. */
+  request?: string | null; files?: string[] | null; messageId?: string | null;
+  /** How many of his messages wait behind it (list rows), and which (the single read). `now`: it can take one in the middle of its work. */
+  queued?: number; queueHeld?: string | null; queue?: QueueView | null; now?: boolean;
   /** The folder it works in, from a server that says it. */
   folder?: { id: string; name: string } | null;
   capabilities: CodeAction[]; steps: { id: string; title: string; status: string }[];
@@ -116,6 +122,15 @@ export interface CodeTask {
     merged?: boolean;
     review?: { reviewed: boolean; verdict: 'approve' | 'request_changes' | null; accepted: boolean; decision: string; headSha: string | null } } | null;
 }
+/** One of his messages that has not become a task yet. */
+export interface QueuedMessage {
+  messageId: string; text: string; at?: number; position?: number;
+  /** `waiting`: its turn comes by itself; `held`: it does not; `running`: it is being started. Given into the running work: `step`/`thought` (not read yet), `read`, `not_read`. */
+  state: string;
+  /** Meant for the running work, and too late for it: it comes next instead. */
+  late?: boolean; capabilities?: CodeAction[]; domains?: string[];
+}
+export interface QueueView { held: string | null; messages: QueuedMessage[]; added?: QueuedMessage[] }
 export interface Harness { id: string; label: string; version: string | null }
 export interface PreparationMode { id: string; label: string; available: boolean; reason: string }
 export interface CodeState {
@@ -126,6 +141,10 @@ export interface CodeState {
   /** Why there is no network (#2242): 'unconfigured', 'unavailable' (the proxy is configured but not answering) or 'ready'. Older servers send none. */
   networkState?: 'unconfigured' | 'unavailable' | 'ready';
   tasks: (CodeTask | UnreadableTask)[];
+  /** He can go on with a finished task, and messages can wait for their turn, on the server. */
+  goesOn?: boolean; queue?: boolean;
+  /** Messages whose tasks are gone (a damaged or an older copy): no task shows them, so the project does. */
+  queuesLeft?: { chain: string; held: string | null; messages: QueuedMessage[] }[];
 }
 /** The id of the Planner preparation (core `PLANNER_PREPARATION`): the one start that can ask for a plan card. */
 export const PLANNER_PREPARATION = 'planner';
@@ -134,6 +153,8 @@ export interface StartTask {
   harness?: string; promptPreparation?: string;
   /** The Planner preparation only: stop at the plan card for the person's answer before any code runs (#2643). */
   approvePlan?: boolean;
+  /** The task this goes on from, the page's own number of the message, and that he agreed to go on without work that is missing. */
+  continues?: string; messageId?: string; startFresh?: boolean;
 }
 
 const base = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/code`;
@@ -155,7 +176,7 @@ export const fetchCode = (projectId: string) => apiFetch(base(projectId)).then(r
  *  answer every call, not a briefly-stale one. */
 export const fetchCodeAccess = (projectId: string) => cached(`noevia:code-access:${projectId}`, () => fetchCode(projectId));
 /** One row of the Code list: a row of `/api/code/active`, of a finished task too. */
-export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] } & Pick<CodeTask, 'folder'>;
+export type CodeTaskRow = Omit<ActiveTask, 'status'> & { status: CodeTask['status'] } & Pick<CodeTask, 'folder' | 'chain' | 'last' | 'queued' | 'queueHeld'>;
 export interface CodeTaskList { tasks: CodeTaskRow[]; total: number }
 /** Every own project's code tasks, finished ones too. A server from before this route answers 404. */
 export const fetchCodeTasks = async (): Promise<CodeTaskList> => {
@@ -174,6 +195,11 @@ export const fetchChanges = async (projectId: string, id: string): Promise<CodeC
   return body;
 };
 export const startTask = (projectId: string, body: StartTask) => act(base(projectId), body).then(r => readApiJson<{ taskId: string; branch: string }>(r));
+/** Everything about his waiting messages goes through the address that starts a task. */
+export const queueCall = (projectId: string, body: { queue: 'add' | 'now' | 'change' | 'remove' | 'move' | 'go_on'; continues: string } & Partial<StartTask> & { position?: number; /** The words as he saw them: changed elsewhere meanwhile, and nothing is written over. */ was?: string }) =>
+  act(base(projectId), body).then(r => readApiJson<Record<string, unknown>>(r));
+/** All tasks of one chain, the oldest first. */
+export const fetchChain = (projectId: string, id: string) => apiFetch(`${base(projectId)}/${id}?chain=1`).then(r => readApiJson<{ tasks: (CodeTask | UnreadableTask)[] }>(r));
 export const fetchTask = (projectId: string, id: string) => apiFetch(`${base(projectId)}/${id}`).then(r => readApiJson<CodeTask | UnreadableTask>(r));
 /** Both answers tell the header banner and the sidebar list at once (#2599), so they stop showing the task as waiting. */
 export const cancelTask = (projectId: string, id: string) => act(`${base(projectId)}/${id}/cancel`).then(r => readApiJson<CodeTask>(r)).then(task => { announceCodeTaskAnswer({ taskId: id, answer: 'cancel' }); return task; });

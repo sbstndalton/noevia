@@ -3,6 +3,7 @@ import { cancelTask, decideTask, fetchCode, isUnreadableTask, startTask, type Co
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import { AGAIN, useActivePoll, useVisibleInterval } from '../lib/poll';
 import { cancelFailed, codePaused, holdsNext, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
+import { goesOnCode, queueRefused } from '../lib/code-queue-words';
 import { plainError } from '../lib/errors';
 import { answerRefused } from '../lib/task-model';
 import { HeldHash } from '../shell/routes';
@@ -20,6 +21,8 @@ export interface CodeProject {
   /** The server refused a read, a start or an answer because the account is locked after a Diary read. Novie's Diary switch says nothing about it: his own
    *  tasks run while she may read (rs diary_lock_jobs.rs). */
   paused: boolean;
+  /** The server's code for the last start it refused, until the next thing is sent. */
+  refused: string;
   running: boolean;
   /** A task that keeps the next one from starting: not every one that is unfinished does. */
   held: boolean;
@@ -37,6 +40,7 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState('');
   const [paused, setPaused] = useState(false);
+  const [refused, setRefused] = useState('');
   const mine = read.id === projectId ? read : { id: projectId, state: null, missing: null };
   // What an answer that comes back late is held against: the project on screen now, and the newest tasks.
   const now = useRef({ projectId, state: mine.state });
@@ -58,7 +62,7 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
       if (now.current.state) { if (canAct || !gone) setReadError(readFailed()); } else setRead({ id: projectId, state: null, missing: gone ? 'gone' : 'failed' });
     }
   }, [projectId, canAct, here]);
-  useEffect(() => { setReadError(''); setActionError(''); setBusy(''); void load(); }, [load]);
+  useEffect(() => { setReadError(''); setActionError(''); setRefused(''); setBusy(''); void load(); }, [load]);
   const tasks = mine.state?.tasks ?? [];
   const running = tasks.some(isActiveCode);
   const held = tasks.some((x) => !isUnreadableTask(x) && holdsNext(x));
@@ -81,7 +85,7 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
 
   const act = async <T,>(label: string, work: () => Promise<T>, words: (e: unknown) => string): Promise<T | null> => {
     if (busy || !canAct) return null;
-    setBusy(label); setActionError('');
+    setBusy(label); setActionError(''); setRefused('');
     try {
       const done = await work();
       if (here()) { setPaused(false); await load(); }
@@ -91,14 +95,15 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
       if (here()) {
         if ((e as { status?: number }).status === 409) await load();
         if (isPausedRefusal(e)) setPaused(true);
+        if (label === 'start') setRefused((e as { code?: string }).code ?? '');
         setActionError(isPausedRefusal(e) ? (label === 'start' ? '' : codePaused()) : words(e));
       }
       return null;
     } finally { if (here()) setBusy(''); }
   };
   return {
-    state: mine.state, missing: mine.missing, error: actionError || readError, busy, paused, running, held, load,
-    start: async (body) => (await act('start', () => startTask(projectId, body), startFailure))?.taskId ?? null,
+    state: mine.state, missing: mine.missing, error: actionError || readError, busy, paused, refused, running, held, load,
+    start: async (body) => (await act('start', () => startTask(projectId, body), (e) => (body.continues && goesOnCode((e as { code?: string }).code ?? '') ? queueRefused(e) : startFailure(e))))?.taskId ?? null,
     decide: (task, decision, approvalId) => {
       // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.
       if (!canAct) return;

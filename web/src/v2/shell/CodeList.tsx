@@ -77,7 +77,7 @@ export function CodeList({ surface, onNavigate, member = false }: { surface: Sur
             {rows.filter((x, i) => !cut || i < EARLIER || isOpen(x)).map((x) => (
               <button key={x.id} type="button" className="code-row" data-task-id={x.id} aria-current={isOpen(x) ? 'page' : undefined} onClick={() => { goPath('code', x.projectId, x.id); onNavigate?.(); }}>
                 <span className="code-mark-of" aria-hidden="true">{markOf(x.projectName)}</span>
-                <span className="code-row-words"><span dir="auto">{x.title || t('projects.active.codeTask')}</span><span dir="auto">{place(x)}</span></span>
+                <span className="code-row-words"><span dir="auto">{x.title || t('projects.active.codeTask')}</span><span dir="auto">{[place(x), x.queued ? t.plural('projects.code.queue.waits', x.queued) : ''].filter(Boolean).join(' · ')}</span></span>
                 <span className="code-row-end" data-stands={need}>{stands(x)}</span>
               </button>
             ))}
