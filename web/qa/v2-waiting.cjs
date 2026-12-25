@@ -4,6 +4,7 @@
 // nothing sideways, no answer in the list, a row opens the original card, an answer there takes the row away, no page error.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-waiting.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -120,7 +121,7 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
     const card = p.locator('[data-run-approval-card]'); await card.waitFor({ timeout: 10000 });
     check(/write pelican-notes\.md/.test(await card.innerText()), 'a row opens the run with its whole card');
     if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'card.png') });
-    await card.locator('[data-agent-action="deny"]').tap();
+    await (await steady(card.locator('[data-agent-action="deny"]'))).tap();
     await p.waitForFunction((n) => Number(document.querySelector('[data-waiting-line]')?.dataset.waitingLine ?? 0) === n, before - 1, { timeout: 6000 }).then(() => check(true, `answered on the card: ${before} became ${before - 1}`), () => check(false, 'the line did not follow the answer'));
     await ctx.close();
   } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); server.kill(); }
