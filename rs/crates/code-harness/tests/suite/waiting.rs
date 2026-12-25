@@ -794,6 +794,108 @@ fn a_question_open_at_the_failure_cannot_answer_the_card_for_the_work() {
     assert_eq!(accepted(&job), (Some(false), Some("deny".into())));
 }
 
+/// A task with work on its branch that sleeps over a question; its sandbox is gone when it goes on.
+fn put_aside_and_abandoned(turn: Vec<Act>) -> (World, String, JValue) {
+    let w = World::new(true, 60, vec![turn]);
+    let task = w.start(&w.server()).unwrap();
+    let card = w.parked(&task);
+    assert_eq!(card.get("action").as_str(), Some("execute_command"));
+    (w, task, card)
+}
+
+fn change_and_ask() -> Vec<Act> {
+    let mut turn = finished_change();
+    turn.push(Act::Ask("npm test"));
+    turn
+}
+
+/// noevia#4687: the agent could not be asked again, but the turn before is on record as made, with its commit.
+#[test]
+fn the_work_before_a_question_is_offered_when_the_agent_cannot_be_asked_again() {
+    for (said, yes) in [("approve", true), ("deny", false)] {
+        let (w, task, question) = put_aside_and_abandoned(change_and_ask());
+        let server = w.server();
+        w.answer(&server, &task, "approve", &id_of(&question))
+            .unwrap();
+        until("the work is offered", || {
+            let job = w.job(&task);
+            job.waits().is_some_and(|p| p.id() != id_of(&question))
+        });
+        let card = w.parked(&task);
+        assert_eq!(card.get("action").as_str(), Some("review_change"));
+        let failure = card.get("failure").get("id").as_str();
+        assert_eq!(failure, Some("assistant_unreachable"));
+        w.answer(&server, &task, said, &id_of(&card)).unwrap();
+        let job = w.ended(&task);
+        assert_eq!(job.status.as_str(), Some("failed"));
+        assert_eq!(job.cause.as_str(), Some("assistant_unreachable"));
+        assert_eq!(accepted(&job), (Some(yes), Some(said.into())));
+        assert_eq!(w.seen.lock().unwrap().prompts.len(), 1);
+    }
+}
+
+/// What isn't proven is no reason for a review: a record that says nothing of the turn before, or half of
+/// it, a branch that is not where the record says, nothing committed.
+#[test]
+fn work_before_a_question_that_is_not_proven_is_not_offered() {
+    let edit = |w: &World, task: &str, change: &dyn Fn(&mut Vec<(String, JValue)>)| {
+        let rows = w.rows(task);
+        let lines = rows.into_iter().map(|mut row| {
+            if row.get("data").get("parked").is_object() {
+                let JValue::Obj(items) = &mut row else { panic!() };
+                let data = items.iter_mut().find(|(k, _)| k == "data").unwrap();
+                let JValue::Obj(data) = &mut data.1 else { panic!() };
+                let note = data.iter_mut().find(|(k, _)| k == "parked").unwrap();
+                let JValue::Obj(note) = &mut note.1 else { panic!() };
+                change(note);
+            }
+            wtf16::stringify(&row).unwrap() + "\n"
+        });
+        fs::write(w.journal(task), lines.collect::<String>()).unwrap();
+    };
+    let set = |made: JValue| move |note: &mut Vec<(String, JValue)>| wtf16::set(note, "made", made.clone());
+    let text = |v: &str| JValue::Str(v.into());
+    let other = "0123456789012345678901234567890123456789";
+    type Change = Box<dyn Fn(&mut Vec<(String, JValue)>)>;
+    let as_it_is: Change = Box::new(|_| {});
+    let cases: Vec<(&str, Vec<Act>, Change)> = vec![
+        (
+            "a record from before",
+            change_and_ask(),
+            Box::new(|note| note.retain(|(k, _)| k != "made")),
+        ),
+        ("nothing known", change_and_ask(), Box::new(set(JValue::Null))),
+        (
+            "half known",
+            change_and_ask(),
+            Box::new(set(JValue::obj([("headSha", text(other))]))),
+        ),
+        (
+            "another commit",
+            change_and_ask(),
+            Box::new(|note: &mut Vec<(String, JValue)>| {
+                let made = note.iter_mut().find(|(k, _)| k == "made").unwrap();
+                let JValue::Obj(made) = &mut made.1 else { panic!() };
+                assert!(made.iter().any(|(k, _)| k == "headSha"));
+                wtf16::set(made, "headSha", JValue::Str("0".repeat(40)));
+            }),
+        ),
+        ("nothing committed", vec![Act::Ask("npm test")], as_it_is),
+    ];
+    for (what, turn, change) in cases {
+        let (w, task, question) = put_aside_and_abandoned(turn);
+        edit(&w, &task, &*change);
+        let server = w.server();
+        w.answer(&server, &task, "approve", &id_of(&question))
+            .unwrap();
+        let job = w.ended(&task);
+        assert_eq!(job.status.as_str(), Some("failed"), "{what}");
+        assert_eq!(w.count(&task, "review.requested"), 0, "{what}");
+        assert_eq!(w.count(&task, "approval.requested"), 1, "{what}");
+    }
+}
+
+/// Nothing is left to accept: the task ends by itself, says so, and the project is free at once.
 fn ends_without_a_question(w: &World, server: &Service, task: &str) {
     let job = w.ended(task);
     assert_eq!(job.status.as_str(), Some("completed"));

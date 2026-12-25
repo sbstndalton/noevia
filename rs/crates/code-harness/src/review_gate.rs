@@ -21,6 +21,11 @@
 //! ended, and one whose workspace or network was not given back cleanly (`Executor::review_failed`).
 //! Accepting merges nothing here either.
 //!
+//! One more case: a task that goes on after a question and fails because its engine or its agent cannot be
+//! had. Its earlier work is offered only where the journal proves it: every turn before was made and gave
+//! back its workspace and network cleanly, and the branch is exactly at the commit noted then
+//! (`executor::Made`). A record that doesn't say so, and any other state, means no review.
+//!
 //! Where the host keeps questions in the journal ([`Approvals::park`], the service does), the card
 //! waits there without a limit and without this run: the run ends, everything it held is given back,
 //! and the answer, tomorrow or after a restart, writes the task's end ([`answered`]). For a run that
