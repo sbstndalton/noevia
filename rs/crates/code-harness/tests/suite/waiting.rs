@@ -391,7 +391,7 @@ impl World {
         self.base.join("qa-repo")
     }
 
-    fn pass(&self, hours: u64) {
+    pub(crate) fn pass(&self, hours: u64) {
         self.clock.fetch_add(hours * HOUR, Ordering::SeqCst);
     }
 

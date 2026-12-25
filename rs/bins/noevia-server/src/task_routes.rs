@@ -365,7 +365,8 @@ pub async fn serve(
     {
         items.push((GOES_ON.to_owned(), JValue::Bool(true)));
     }
-    let queues = (surface == Surface::Code && app.config.code.queue).then(|| {
+    // An administrator's: a member starts nothing, so nothing of theirs can wait.
+    let queues = (admin && surface == Surface::Code && app.config.code.queue).then(|| {
         let dir = server_projects::store::user_dir(&data_dir, &user).ok();
         let dir = dir.and_then(|d| d.to_str().map(str::to_owned));
         (crate::code_routes::service(app), dir.unwrap_or_default())
@@ -391,11 +392,14 @@ pub async fn serve(
 type Queues = (Arc<code_harness::service::Service>, String);
 
 /// How many messages wait in each chain, beside the facts for the rows ([`with_last`]).
-fn with_counts(mut facts: JValue, counts: Vec<(String, usize)>) -> JValue {
+fn with_counts(mut facts: JValue, counts: Vec<(String, usize, Option<String>)>) -> JValue {
     if let JValue::Obj(items) = &mut facts {
         let counts = counts
             .into_iter()
-            .map(|(chain, n)| (chain, JValue::Num(n as f64)))
+            .map(|(chain, n, held)| {
+                let held = held.map_or(JValue::Null, JValue::Str);
+                (chain, JValue::Arr(vec![JValue::Num(n as f64), held]))
+            })
             .collect();
         items.push((QUEUED.to_owned(), JValue::Obj(counts)));
     }
@@ -427,7 +431,7 @@ fn read(
                 return reply::error(StatusCode::NOT_FOUND, "project not found", true);
             }
             match project_exists(data_dir, user, switch, &id) {
-                Ok(true) => state(data_dir, user, surface, &id, facts),
+                Ok(true) => state(data_dir, user, surface, &id, facts, queues),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
                 Err(()) => failed(surface),
             }
@@ -584,8 +588,12 @@ fn with_last(
         items.push(("last".to_owned(), JValue::Bool(last)));
         if facts.get(QUEUED).is_object() {
             let chain = job.chain.as_deref().or(job.id.as_str()).unwrap_or("");
-            let waits = facts.get(QUEUED).get(chain).as_num().unwrap_or(0.0);
-            items.push(("queued".to_owned(), JValue::Num(waits)));
+            let (waits, held) = match facts.get(QUEUED).get(chain) {
+                JValue::Arr(pair) => (pair.first().cloned(), pair.get(1).cloned()),
+                _ => (None, None),
+            };
+            items.push(("queued".to_owned(), waits.unwrap_or(JValue::Num(0.0))));
+            items.push(("queueHeld".to_owned(), held.unwrap_or(JValue::Null)));
         }
     }
     row
@@ -609,7 +617,7 @@ async fn chain(
     };
     let service = crate::code_routes::service(app);
     let switch = app.config.rust_projects;
-    let queued = app.config.code.queue;
+    let queued = admin && app.config.code.queue;
     let work = tokio::task::spawn_blocking(move || {
         let _held = permit;
         let Some(id) = server_projects::js::decode_uri_component(&raw) else {
@@ -745,6 +753,7 @@ fn state(
     surface: Surface,
     project: &str,
     facts: &JValue,
+    queues: Option<&Queues>,
 ) -> Response<Body> {
     let Ok(jobs) = journals::list(data_dir, user, surface, Some(project), false) else {
         return failed(surface);
@@ -768,6 +777,10 @@ fn state(
         .cloned()
         .collect();
     body.push(("tasks".to_owned(), JValue::Arr(tasks)));
+    if let (Surface::Code, Some((service, dir))) = (surface, queues) {
+        let left = JValue::Arr(service.queues_left(dir, project));
+        body.push(("queuesLeft".to_owned(), left));
+    }
     answer(StatusCode::OK, &JValue::Obj(body))
 }
 

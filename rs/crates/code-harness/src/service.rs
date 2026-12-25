@@ -574,6 +574,8 @@ impl Jobs for StoreJobs {
         }
         if let Some(id) = &next.message_id {
             notes.push(("messageId", s(id)));
+            // Whatever becomes of the start, his words are on file: a queue lets go of them here.
+            notes.push(("request", s(&next.request)));
         }
         let job = NewJob {
             kind: "code",
@@ -959,6 +961,8 @@ impl Service {
             Box::new(move || now()),
             Box::new(move || new_id()),
         ));
+        let queues = dir.to_string();
+        store.keep_chains(Box::new(move |chain| queue::waits_in(&queues, chain)));
         for id in store.ids() {
             // Answered, and the process ended before it wrote the task's end: the answer counts.
             let Ok(Some(job)) = store.get(&id) else {
@@ -1377,6 +1381,7 @@ impl Service {
             let review = self.options.pipeline.as_ref().and_then(|p| {
                 crate::review_gate::decide(&|| p.review_enabled(), &|| p.reviewer(&resolved))
             });
+            let request = prompt.clone();
             tenant.executor.start(StartRequest {
                 project_id: Some(project.id.to_string()),
                 repo_path: repo.path.clone(),
@@ -1397,6 +1402,7 @@ impl Service {
                     start_fresh,
                     told: so_far.as_ref().map_or(JValue::Null, so_far::Told::view),
                     message_id: message_id.clone(),
+                    request: request.clone(),
                 }),
                 tenant_id: user_id.map(str::to_string),
                 engine: resolved.engine,

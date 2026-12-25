@@ -7,6 +7,10 @@
 //! that word is for that one task only. The host runs what is due ([`Service::queue_next`],
 //! [`Service::queue_answer`]) with the rights that hold at that moment, and starts it like any message;
 //! the message's own number keeps a second start from making a second task.
+//!
+//! What a person wrote is never dropped without them: the clean-up leaves a chain with waiting messages
+//! alone, messages whose tasks are gone all the same are kept and shown (`chain_gone`), and a file that
+//! cannot be read is not written over.
 
 use super::{chain_of, coded, fail, first_answer, message_id, refused, s, text_of, Service, Tenant};
 use crate::executor::Fail;
@@ -16,6 +20,7 @@ use server_projects::task_journals::{terminal, valid_id, Job};
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
+const UNREADABLE: &str = "The waiting messages of this task cannot be read right now.";
 /// The most messages that wait in one chain.
 pub const MAX_QUEUED: usize = 10;
 /// What of a message's body is kept for its start.
@@ -68,8 +73,29 @@ fn list(v: &JValue) -> Vec<JValue> {
 }
 
 impl Queue {
-    fn read(file: &Path) -> Option<Queue> {
-        let v = wtf16::parse(&std::fs::read_to_string(file).ok()?).ok()?;
+    fn empty(project_id: &str) -> Queue {
+        Queue {
+            project_id: project_id.to_string(),
+            messages: Vec::new(),
+            go_on: None,
+            start_fresh: false,
+            refused: JValue::Null,
+            locked: false,
+        }
+    }
+
+    /// `Ok(None)`: there is none. A file that is there and cannot be read is an error, not an empty queue.
+    fn read(file: &Path) -> Result<Option<Queue>, Fail> {
+        let text = match std::fs::read_to_string(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            read => read.ok(),
+        };
+        let queue = text.and_then(|text| Queue::parse(&text));
+        queue.map(Some).ok_or_else(|| fail(503, UNREADABLE))
+    }
+
+    fn parse(text: &str) -> Option<Queue> {
+        let v = wtf16::parse(text).ok()?;
         Some(Queue {
             project_id: v.get("projectId").as_str()?.to_string(),
             messages: list(v.get("messages")),
@@ -118,6 +144,32 @@ impl Queue {
         written.map_err(broken)
     }
 
+    /// Other words, and other permissions where the body names them. `was` is the text the page changed:
+    /// when it is another by now, somebody else changed it first.
+    fn change(&mut self, at: usize, body: &JValue) -> Result<JValue, Fail> {
+        let text = said(body)?;
+        let Some(JValue::Obj(items)) = self.messages.get_mut(at) else {
+            return Err(fail(404, "This message is not waiting."));
+        };
+        let now = items.iter().find(|(k, _)| k == "prompt").map(|(_, v)| v);
+        let was = body.get("was");
+        if !was.is_nullish() && now != Some(was) {
+            let message = shown(&JValue::Obj(items.clone()), None, at);
+            return Err(Fail {
+                result: JValue::obj([("code", s("changed")), ("message", message)]),
+                ..fail(409, "This message was changed on another device.")
+            });
+        }
+        wtf16::set(items, "prompt", s(&text));
+        for key in ["capabilities", "domains"] {
+            if matches!(body.get(key), JValue::Arr(_)) {
+                wtf16::set(items, key, body.get(key).clone());
+            }
+        }
+        let message = shown(&JValue::Obj(items.clone()), None, at);
+        Ok(JValue::obj([("message", message)]))
+    }
+
     fn at(&self, id: &str) -> Option<usize> {
         self.messages
             .iter()
@@ -155,6 +207,31 @@ fn held(queue: &Queue, last: &Job) -> Option<String> {
     queue.locked.then(|| "locked".to_string())
 }
 
+/// Why nothing goes on by itself, also where the chain cannot be followed, and the sentence for it.
+fn why_of(queue: &Queue, last: &Result<Job, Fail>) -> (Option<String>, JValue) {
+    match last {
+        Ok(last) => {
+            let why = held(queue, last);
+            let error = match why.as_deref() {
+                Some("refused") => queue.refused.get("error").clone(),
+                _ => JValue::Null,
+            };
+            (why, error)
+        }
+        Err(e) => {
+            let gone = e.status == Some(404);
+            let why = if gone { "chain_gone" } else { "refused" };
+            (Some(why.to_string()), if gone { JValue::Null } else { s(&e.message) })
+        }
+    }
+}
+
+/// Whether messages wait in the chain `chain`, or something is there that cannot be read: the clean-up
+/// then leaves its tasks alone.
+pub(super) fn waits_in(dir: &str, chain: &str) -> bool {
+    Service::queue_dir(dir).join(format!("{chain}.json")).exists()
+}
+
 impl Service {
     fn queue_dir(dir: &str) -> PathBuf {
         Path::new(dir).join("code-queue")
@@ -173,50 +250,73 @@ impl Service {
         }
     }
 
-    /// `body.queue`: `add`, `change`, `remove` or `go_on`, for the chain that `continues` is in.
+    /// The queue `task` belongs to, by any task of the chain. The last task is an `Err` when the chain
+    /// cannot be followed: its messages can still be read and taken back.
+    fn queue_of(
+        &self,
+        tenant: &Tenant,
+        dir: &str,
+        project: &str,
+        task: &JValue,
+    ) -> Result<(String, PathBuf, Queue, Result<Job, Fail>), Fail> {
+        let (chain, last) = match Self::queue_chain(tenant, project, task) {
+            Ok((chain, last)) => (chain, Ok(last)),
+            Err(e) => {
+                let Some(id) = task.as_str().filter(|id| valid_id(id)) else {
+                    return Err(e);
+                };
+                let named = match tenant.store.get(id) {
+                    Ok(Some(job)) => job.chain,
+                    _ => None,
+                };
+                (named.unwrap_or_else(|| id.to_string()), Err(e))
+            }
+        };
+        let file = Self::queue_dir(dir).join(format!("{chain}.json"));
+        match (Queue::read(&file)?, last) {
+            (Some(queue), last) if queue.project_id == project => Ok((chain, file, queue, last)),
+            (None, Ok(last)) => Ok((chain, file, Queue::empty(project), Ok(last))),
+            (_, Err(e)) => Err(e),
+            _ => Err(fail(404, "Task not found")),
+        }
+    }
+
+    /// `body.queue`: `add`, `change`, `move`, `remove` or `go_on`, for the chain that `continues` is in.
     pub fn queue(&self, dir: &str, project_id: &str, body: &JValue) -> Result<JValue, Fail> {
         let tenant = self.tenant(dir)?;
         let lock = self.queue_lock();
-        let (chain, last) = Self::queue_chain(&tenant, project_id, body.get("continues"))?;
-        let file = Self::queue_dir(dir).join(format!("{chain}.json"));
-        let mut queue = Queue::read(&file).unwrap_or(Queue {
-            project_id: project_id.to_string(),
-            messages: Vec::new(),
-            go_on: None,
-            start_fresh: false,
-            refused: JValue::Null,
-            locked: false,
-        });
+        let (chain, file, mut queue, last) =
+            self.queue_of(&tenant, dir, project_id, body.get("continues"))?;
         let answer = match body.get("queue").as_str() {
-            Some("add") => self.queue_add(&tenant, project_id, &chain, &mut queue, body)?,
-            Some(what @ ("change" | "remove")) => {
+            Some("add") => {
+                let last = last?;
+                self.queue_add(&tenant, project_id, &chain, &mut queue, &last, body)?
+            }
+            Some(what @ ("change" | "move" | "remove")) => {
                 let id = message_id(body)?.ok_or_else(|| fail(400, "Which message?"))?;
-                let begun = || coded("begun", "This message has begun already.");
-                if self.queue_runs(dir, &chain, &id) {
-                    return Err(begun());
-                }
-                let Some(at) = queue.at(&id) else {
-                    let made = tenant.store.of_message(project_id, &id).map_err(refused)?;
-                    return Err(if made.is_some() {
-                        begun()
-                    } else {
-                        Fail {
-                            result: JValue::obj([("code", s("not_found"))]),
-                            ..fail(404, "This message is not waiting.")
-                        }
-                    });
-                };
-                let mut message = queue.messages.remove(at);
-                if what == "change" {
-                    let text = said(body)?;
-                    if let JValue::Obj(items) = &mut message {
-                        wtf16::set(items, "prompt", s(&text));
+                let at = self.queue_place(&tenant, dir, project_id, &chain, &queue, &id)?;
+                match what {
+                    "change" => queue.change(at, body)?,
+                    "remove" => {
+                        JValue::obj([("message", shown(&queue.messages.remove(at), None, at))])
                     }
-                    queue.messages.insert(at, message.clone());
+                    _ => {
+                        let to = body.get("position").as_num().filter(|n| *n >= 1.0);
+                        let to = to.ok_or_else(|| fail(400, "Where to?"))? as usize - 1;
+                        let message = queue.messages.remove(at);
+                        // Nothing goes before the one that is being started.
+                        let first = queue.messages.first();
+                        let runs = first.and_then(|m| m.get("messageId").as_str());
+                        let least = runs.is_some_and(|id| self.queue_runs(dir, &chain, id));
+                        let to = to.max(usize::from(least)).min(queue.messages.len());
+                        queue.messages.insert(to, message);
+                        let view = self.queue_shown(dir, &chain, &queue, &last);
+                        JValue::obj([("queue", view)])
+                    }
                 }
-                JValue::obj([("message", shown(&message, None, at))])
             }
             Some("go_on") => {
+                let last = last?;
                 let why = held(&queue, &last).filter(|w| w != "question" && w != "locked");
                 if queue.messages.is_empty() || why.is_none() {
                     return Err(coded("not_held", "Nothing is held here."));
@@ -234,23 +334,54 @@ impl Service {
         Ok(answer)
     }
 
+    /// Where the message waits. One that has begun is refused with the task that took it, or none while
+    /// that is being made.
+    fn queue_place(
+        &self,
+        tenant: &Tenant,
+        dir: &str,
+        project_id: &str,
+        chain: &str,
+        queue: &Queue,
+        id: &str,
+    ) -> Result<usize, Fail> {
+        let begun = |task: JValue| Fail {
+            result: JValue::obj([("code", s("begun")), ("taskId", task)]),
+            ..fail(409, "This message has begun already.")
+        };
+        // The task may be there while the queue does not know it yet (a restart in between).
+        if let Some(job) = tenant.store.of_message(project_id, id).map_err(refused)? {
+            return Err(begun(job.id));
+        }
+        if self.queue_runs(dir, chain, id) {
+            return Err(begun(JValue::Null));
+        }
+        queue.at(id).ok_or_else(|| Fail {
+            result: JValue::obj([("code", s("not_found"))]),
+            ..fail(404, "This message is not waiting.")
+        })
+    }
+
     fn queue_add(
         &self,
         tenant: &Tenant,
         project_id: &str,
         chain: &str,
         queue: &mut Queue,
+        last: &Job,
         body: &JValue,
     ) -> Result<JValue, Fail> {
         let id = message_id(body)?.ok_or_else(|| fail(400, "This message has no number."))?;
         if let Some(job) = tenant.store.of_message(project_id, &id).map_err(refused)? {
             return Ok(first_answer(tenant, &job));
         }
+        let why = held(queue, last);
         let answer = |at: usize, already: bool| {
             let mut out = vec![
                 ("chain", s(chain)),
                 ("messageId", s(&id)),
-                ("state", s("waiting")),
+                ("state", s(if why.is_some() { "held" } else { "waiting" })),
+                ("held", why.as_deref().map_or(JValue::Null, s)),
                 ("position", JValue::Num((at + 1) as f64)),
             ];
             if already {
@@ -285,27 +416,30 @@ impl Service {
 
     /// `{ held, error?, messages }` of the chain `chain` (the id of its first task).
     pub fn queue_view(&self, dir: &str, project_id: &str, chain: &str) -> JValue {
-        let none = || {
-            JValue::obj([
-                ("held", JValue::Null),
-                ("messages", JValue::Arr(Vec::new())),
-            ])
-        };
-        let (Ok(tenant), true) = (self.tenant(dir), valid_id(chain)) else {
-            return none();
+        let Ok(tenant) = self.tenant(dir) else {
+            return self.queue_shown(dir, chain, &Queue::empty(project_id), &Err(fail(503, UNREADABLE)));
         };
         let _held = self.queue_lock();
-        let file = Self::queue_dir(dir).join(format!("{chain}.json"));
-        let Some(queue) = Queue::read(&file).filter(|q| q.project_id == project_id) else {
-            return none();
-        };
-        let (why, error) = match Self::queue_chain(&tenant, project_id, &s(chain)) {
-            Ok((_, last)) => {
-                let error = queue.refused.get("error").clone();
-                (held(&queue, &last), error)
+        match self.queue_of(&tenant, dir, project_id, &s(chain)) {
+            Ok((_, _, queue, last)) => self.queue_shown(dir, chain, &queue, &last),
+            Err(e) if e.status == Some(503) => {
+                self.queue_shown(dir, chain, &Queue::empty(project_id), &Err(e))
             }
-            Err(e) => (Some("refused".to_string()), s(&e.message)),
-        };
+            Err(_) => JValue::obj([
+                ("held", JValue::Null),
+                ("messages", JValue::Arr(Vec::new())),
+            ]),
+        }
+    }
+
+    fn queue_shown(
+        &self,
+        dir: &str,
+        chain: &str,
+        queue: &Queue,
+        last: &Result<Job, Fail>,
+    ) -> JValue {
+        let (why, error) = why_of(queue, last);
         let messages = queue
             .messages
             .iter()
@@ -326,19 +460,51 @@ impl Service {
             ("held", why.as_deref().map_or(JValue::Null, s)),
             ("messages", JValue::Arr(messages)),
         ];
-        if why.as_deref() == Some("refused") {
+        if error.as_str().is_some() {
             out.push(("error", error));
         }
         JValue::obj(out)
     }
 
-    /// How many messages wait in each chain of the account.
-    pub fn queue_counts(&self, dir: &str) -> Vec<(String, usize)> {
+    /// For the lists: each chain of the account that has waiting messages, how many, and why they are
+    /// held.
+    pub fn queue_counts(&self, dir: &str) -> Vec<(String, usize, Option<String>)> {
+        let Ok(tenant) = self.tenant(dir) else {
+            return Vec::new();
+        };
         let _held = self.queue_lock();
         queue_files(dir)
             .into_iter()
-            .filter_map(|(chain, file)| Some((chain, Queue::read(&file)?.messages.len())))
+            .filter_map(|(chain, file)| {
+                let queue = Queue::read(&file).ok()??;
+                let last = Self::queue_chain(&tenant, &queue.project_id, &s(&chain));
+                let why = why_of(&queue, &last.map(|(_, last)| last)).0;
+                Some((chain, queue.messages.len(), why))
+            })
             .collect()
+    }
+
+    /// The project's messages whose tasks are gone: no task shows them, so the project does.
+    pub fn queues_left(&self, dir: &str, project_id: &str) -> Vec<JValue> {
+        let Ok(tenant) = self.tenant(dir) else {
+            return Vec::new();
+        };
+        let _held = self.queue_lock();
+        let mut left = Vec::new();
+        for (chain, file) in queue_files(dir) {
+            let Ok(Some(queue)) = Queue::read(&file) else {
+                continue;
+            };
+            let last = Self::queue_chain(&tenant, project_id, &s(&chain)).map(|(_, last)| last);
+            if queue.project_id == project_id && last.as_ref().is_err_and(|e| e.status == Some(404)) {
+                let mut view = self.queue_shown(dir, &chain, &queue, &last);
+                if let JValue::Obj(items) = &mut view {
+                    items.push(("chain".into(), s(&chain)));
+                }
+                left.push(view);
+            }
+        }
+        left
     }
 
     /// The messages whose turn it is, at most one per chain; each counts as running until
@@ -350,17 +516,12 @@ impl Service {
         let _held = self.queue_lock();
         let mut due = Vec::new();
         for (chain, file) in queue_files(dir) {
-            let Some(queue) = Queue::read(&file) else {
+            let Ok(Some(queue)) = Queue::read(&file) else {
                 continue;
             };
-            let last = match Self::queue_chain(&tenant, &queue.project_id, &s(&chain)) {
-                Ok((_, last)) => last,
-                // Its tasks were cleaned up: nothing is left to go on from.
-                Err(e) if e.status == Some(404) => {
-                    let _ = std::fs::remove_file(&file);
-                    continue;
-                }
-                Err(_) => continue,
+            // Tasks that are gone or cannot be read: the messages stay for the person to take back.
+            let Ok((_, last)) = Self::queue_chain(&tenant, &queue.project_id, &s(&chain)) else {
+                continue;
             };
             let ready = terminal(&last.status)
                 && matches!(held(&queue, &last).as_deref(), None | Some("locked"));
@@ -394,7 +555,7 @@ impl Service {
         let _held = self.queue_lock();
         self.queue_end(dir, &due.chain);
         let file = Self::queue_dir(dir).join(format!("{}.json", due.chain));
-        let Some(mut queue) = Queue::read(&file) else {
+        let Ok(Some(mut queue)) = Queue::read(&file) else {
             return;
         };
         // A start that failed after its task was made is a failed task of the chain.
@@ -469,6 +630,8 @@ fn shown(message: &JValue, state: Option<&str>, at: usize) -> JValue {
         ("text", message.get("prompt").clone()),
         ("at", message.get("at").clone()),
         ("repository", message.get("repository").clone()),
+        ("harness", or_null(message.get("harness"))),
+        ("model", or_null(message.get("model"))),
         ("capabilities", JValue::Arr(list(message.get("capabilities")))),
         ("domains", JValue::Arr(list(message.get("domains")))),
     ];
@@ -477,4 +640,12 @@ fn shown(message: &JValue, state: Option<&str>, at: usize) -> JValue {
         out.push(("position", JValue::Num((at + 1) as f64)));
     }
     JValue::obj(out)
+}
+
+fn or_null(v: &JValue) -> JValue {
+    if v.is_nullish() {
+        JValue::Null
+    } else {
+        v.clone()
+    }
 }

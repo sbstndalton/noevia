@@ -306,6 +306,12 @@ fn refused(e: &Fail) -> Response<Body> {
     // What the page goes by; the words are for a person.
     if let (404 | 409, code @ JValue::Str(_)) = (status.as_u16(), e.result.get("code")) {
         body.push(("code", code.clone()));
+        // Where a waiting message went, or what it is now (service/queue.rs).
+        for key in ["taskId", "message"] {
+            if *e.result.get(key) != JValue::Undefined {
+                body.push((key, e.result.get(key).clone()));
+            }
+        }
     }
     answer(status, &JValue::obj(body))
 }

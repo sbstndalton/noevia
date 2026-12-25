@@ -216,7 +216,11 @@ pub struct Store {
     new_id: Ids,
     lock: Mutex<()>,
     serial: u64,
+    /// Says of a chain (the id of its first job) that the clean-up leaves it alone.
+    keeps: std::sync::OnceLock<Keeps>,
 }
+
+type Keeps = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// The jobs directories whose lifecycle authority this process has handed out, by canonical path
 /// (difference 10). Never released, as jobs.cjs's flag is never reset.
@@ -277,7 +281,13 @@ impl Store {
             new_id,
             lock: Mutex::new(()),
             serial: STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            keeps: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The host's reason to keep a chain however old it is, given once.
+    pub fn keep_chains(&self, keeps: Keeps) {
+        let _ = self.keeps.set(keeps);
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -962,7 +972,8 @@ impl Store {
             going_on.map(|id| first(id).0).into_iter().collect();
         for (id, job) in &jobs {
             let (chain, steps) = first(id);
-            if !finished(job) || of_unread(job, id) {
+            let kept = |chain: &str| self.keeps.get().is_some_and(|keeps| keeps(chain));
+            if !finished(job) || of_unread(job, id) || kept(&chain) {
                 working.insert(chain);
                 continue;
             }

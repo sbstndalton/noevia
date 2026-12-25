@@ -231,11 +231,15 @@ fn a_waiting_message_can_be_changed_or_taken_back_until_it_begins() {
     assert_eq!(code(say(&w, &server, &one, &remove(2))), "not_found");
     let due = server.queue_next(&w.tenant);
     for what in [change, &remove(1)] {
-        assert_eq!(code(say(&w, &server, &one, what)), "begun");
+        let begun = say(&w, &server, &one, what).unwrap_err();
+        assert_eq!(begun.result.get("code").as_str(), Some("begun"));
+        assert_eq!(begun.result.get("taskId"), &JValue::Null, "not made yet");
     }
     let made = start(&w, &server, PROJECT, &due[0].body).unwrap();
     server.queue_answer(&w.tenant, &due[0], Ran::Started);
-    assert_eq!(code(say(&w, &server, &one, &remove(1))), "begun", "also later");
+    let later = say(&w, &server, &one, &remove(1)).unwrap_err();
+    assert_eq!(later.result.get("code").as_str(), Some("begun"));
+    assert_eq!(later.result.get("taskId"), made.get("taskId"), "who took it");
     w.ended(made.get("taskId").as_str().unwrap());
     assert!(w.seen.lock().unwrap().prompts[1].contains("QA: better words."));
 }
@@ -297,4 +301,147 @@ fn a_locked_diary_holds_the_queue() {
     }
     assert_eq!(queue(&w, &server, &one).0.as_deref(), Some("locked"));
     assert_eq!(run_due(&w, &server).len(), 1, "it is tried again by itself");
+}
+
+#[test]
+fn a_waiting_message_can_be_moved_and_none_is_lost_or_doubled() {
+    let w = World::new(false, 60_000, vec![finished_change(), writes("B.md")]);
+    let server = w.server();
+    let one = first(&w, &server);
+    w.ended(&one);
+    for n in 1..=5 {
+        add(&w, &server, &one, n).unwrap();
+    }
+    let to = |n: usize, at: usize| format!(r#""move","messageId":"qa-message-{n}","position":{at}"#);
+    let order = |server: &Service| -> String {
+        let (_, texts) = queue(&w, server, &one);
+        texts.iter().map(|t| t[12..13].to_string()).collect()
+    };
+    let moved = say(&w, &server, &one, &to(4, 1)).unwrap();
+    let JValue::Arr(seen) = moved.get("queue").get("messages") else {
+        panic!("{moved:?}")
+    };
+    assert_eq!(seen[0].get("text").as_str(), Some("QA: message 4."));
+    assert_eq!(order(&server), "41235");
+    say(&w, &server, &one, &to(4, 99)).unwrap();
+    assert_eq!(order(&server), "12354", "past the end is the last place");
+    // Many at once: every message is there once.
+    std::thread::scope(|s| {
+        for n in 1..=5 {
+            let (w, server, one, text) = (&w, &server, &one, to(n, 6 - n));
+            s.spawn(move || say(w, server, one, &text).unwrap());
+        }
+    });
+    let mut after: Vec<char> = order(&server).chars().collect();
+    after.sort_unstable();
+    assert_eq!(after.iter().collect::<String>(), "12345");
+    // The one that begins cannot be moved, and nothing goes before it.
+    let due = server.queue_next(&w.tenant);
+    let runs: usize = due[0].message_id[11..].parse().unwrap();
+    assert_eq!(code(say(&w, &server, &one, &to(runs, 3))), "begun");
+    let other = (1..=5).find(|n| *n != runs).unwrap();
+    say(&w, &server, &one, &to(other, 1)).unwrap();
+    assert_eq!(order(&server)[..2], format!("{runs}{other}"));
+    server.queue_answer(&w.tenant, &due[0], Ran::Locked);
+}
+
+/// Fifty newer tasks and a year later: the clean-up leaves the chain with his message alone. When its
+/// tasks are gone all the same, the message is kept, shown and can be taken back whole.
+#[test]
+fn his_words_are_never_dropped_without_him() {
+    let w = World::new(false, 60_000, vec![finished_change(), writes("B.md")]);
+    let server = w.server();
+    let one = first(&w, &server);
+    w.ended(&one);
+    add(&w, &server, &one, 1).unwrap();
+    // Held, so that it waits: he stopped nothing, but the branch is gone.
+    git(&w.repo(), &["branch", "-q", "-D", &format!("noevia/task-{one}")]);
+    assert!(run_due(&w, &server).is_empty());
+    w.pass(24 * 365);
+    let made = start(&w, &server, PROJECT, &body(r#"{"repository":"qa-repo","prompt":"QA: other."}"#));
+    let other = made.unwrap().get("taskId").as_str().unwrap().to_string();
+    w.ended(&other);
+    assert!(w.journal(&one).exists(), "the clean-up left the chain alone");
+    assert_eq!(queue(&w, &server, &one).1, ["QA: message 1."]);
+
+    std::fs::remove_file(w.journal(&one)).unwrap();
+    let server = w.server();
+    assert!(run_due(&w, &server).is_empty());
+    assert!(run_due(&w, &server).is_empty());
+    let left = server.queues_left(&w.tenant, PROJECT);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].get("held").as_str(), Some("chain_gone"));
+    assert_eq!(left[0].get("chain").as_str(), Some(one.as_str()));
+    assert!(server.queues_left(&w.tenant, "qa-other").is_empty());
+    let back = say(&w, &server, &one, r#""remove","messageId":"qa-message-1""#).unwrap();
+    assert_eq!(back.get("message").get("text").as_str(), Some("QA: message 1."));
+    assert!(server.queues_left(&w.tenant, PROJECT).is_empty());
+}
+
+/// A file that cannot be read is no empty queue: nothing is written over it.
+#[test]
+fn a_damaged_queue_is_not_written_over() {
+    let w = World::new(false, 60_000, vec![finished_change()]);
+    let server = w.server();
+    let one = first(&w, &server);
+    w.ended(&one);
+    let file = std::path::Path::new(&w.tenant)
+        .join("code-queue")
+        .join(format!("{one}.json"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{ his words, half of them").unwrap();
+    assert_eq!(add(&w, &server, &one, 1).unwrap_err().status, Some(503));
+    assert!(run_due(&w, &server).is_empty());
+    let view = server.queue_view(&w.tenant, PROJECT, &one);
+    assert_eq!(view.get("held").as_str(), Some("refused"), "it says so");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(kept, "{ his words, half of them");
+}
+
+/// The start fails after its task was made: the queue lets go of the message, the task has it whole.
+#[test]
+fn a_message_whose_start_failed_is_whole_in_its_task() {
+    let w = World::new(false, 60_000, vec![finished_change()]);
+    let server = w.server();
+    let one = first(&w, &server);
+    w.ended(&one);
+    let long = format!("QA: {}the end.", "many words ".repeat(700));
+    let text = format!(
+        r#"{{"queue":"add","repository":"qa-repo","prompt":"{long}","continues":"{one}","messageId":"qa-message-1"}}"#
+    );
+    server.queue(&w.tenant, PROJECT, &body(&text)).unwrap();
+    assert_eq!(queue(&w, &server, &one).1, [long.clone()], "read back whole");
+    let home = std::path::Path::new(&w.tenant).join("code-workspaces/.harness-home");
+    std::fs::remove_dir_all(&home).unwrap();
+    std::fs::write(&home, "in the way").unwrap();
+    let id = "00000000-0000-4000-8000-00000000000f";
+    w.ids.lock().unwrap().push(id.into());
+    assert!(run_due(&w, &server).is_empty());
+    assert_eq!(w.status(id), "failed");
+    assert_eq!(w.job(id).request.as_str(), Some(long.as_str()));
+    assert_eq!(queue(&w, &server, &one).1.len(), 0);
+}
+
+#[test]
+fn a_message_changed_on_two_devices_is_not_lost_in_silence() {
+    let w = World::new(false, 60_000, vec![asks()]);
+    let server = w.server();
+    let one = first(&w, &server);
+    w.live_card(&server, &one);
+    let added = add(&w, &server, &one, 1).unwrap();
+    assert_eq!(added.get("state").as_str(), Some("held"), "it does not come next");
+    assert_eq!(added.get("held").as_str(), Some("question"));
+    let change = |to: &str, more: &str| {
+        format!(r#""change","messageId":"qa-message-1","was":"QA: message 1.","prompt":"{to}"{more}"#)
+    };
+    let more = r#","capabilities":["read_repository"],"domains":["example.com"]"#;
+    say(&w, &server, &one, &change("QA: phone.", more)).unwrap();
+    let late = say(&w, &server, &one, &change("QA: desk.", "")).unwrap_err();
+    assert_eq!(late.result.get("code").as_str(), Some("changed"));
+    let now = late.result.get("message");
+    assert_eq!(now.get("text").as_str(), Some("QA: phone."));
+    let sites = JValue::Arr(vec![JValue::Str("example.com".into())]);
+    assert_eq!(now.get("domains"), &sites);
+    server.cancel(&w.tenant, PROJECT, &one).unwrap();
+    w.ended(&one);
 }
