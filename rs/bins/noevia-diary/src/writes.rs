@@ -544,9 +544,15 @@ pub fn append(c: &Ctx<'_>, req: &AppendReq) -> Reply {
         return internal();
     };
     let body = cw::render_exchange(&req.text, "", xid);
-    let scaffold = match (c.journal.has_exchange(), corpus::list_months(c.reader, l)) {
-        (Ok(has), Ok(months)) => !has && months.is_empty(),
-        _ => return internal(),
+    // `not journal.has_exchange() and not list_months()`, as in answer_store.rs: the months are listed only for a
+    // tenant with no exchange yet, so a template that cannot be listed never refuses a later note (noevia#2549).
+    let scaffold = match c.journal.has_exchange() {
+        Ok(true) => false,
+        Ok(false) => match corpus::list_months(c.reader, l) {
+            Ok(months) => months.is_empty(),
+            Err(corpus::ListError::Template) => return internal(),
+        },
+        Err(_) => return internal(),
     };
     let day_iso = req.day.format("%Y-%m-%d").to_string();
     let payload = write::py_json(&[
