@@ -136,6 +136,13 @@ mod tests {
             l.program(&facts(Some("2.1.358")), true, NOW),
             json!({"version": "2.1.358", "lookedAt": at, "next": "2.1.359", "signed": true})
         );
+        // agy: Google signs nothing.
+        let mut l = l;
+        l.0.clis.values_mut().for_each(|m| m.signed = false);
+        assert_eq!(
+            l.program(&facts(Some("2.1.358")), true, NOW)["signed"],
+            false
+        );
         // Numbers, not text: 2.1.1000 is newer than 2.1.359.
         assert_eq!(
             l.program(&facts(Some("2.1.1000")), true, NOW),

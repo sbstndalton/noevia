@@ -2792,10 +2792,12 @@ async fn a_row_has_a_program_only_with_the_switch_and_a_member_sees_less() {
         claude,
         serde_json::json!({"version": version, "lookedAt": looked_at, "next": "99.0.0", "signed": true})
     );
+    // agy tells its version only after a sign-in: without one there is nothing to compare.
     let (version, agy) = of("agy");
+    assert!(version.is_null());
     assert_eq!(
         agy,
-        serde_json::json!({"version": version, "lookedAt": looked_at, "next": "99.0.1", "signed": false})
+        serde_json::json!({"version": null, "lookedAt": looked_at})
     );
     let (version, codex) = of("codex");
     assert_eq!(
