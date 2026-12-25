@@ -1,4 +1,5 @@
 import type { Message } from '../../shared/types';
+import '../i18n/chat';
 import type { Translate } from '../i18n';
 import { accountOfReply, accountReplyName } from './account-reply';
 import { senderLabelText } from './sender-label';

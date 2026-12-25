@@ -24,7 +24,7 @@ export interface ChatAttachApi {
   ensureContext: (chatId: string) => Promise<Project | null>;
   /** Takes a saved file out of the chat's own storage. */
   deleteFile: (projectId: string, path: string) => Promise<void>;
-  /** The names in a free chat's own storage; null when that could not be read. */
+  /** The paths in a free chat's own storage (its list names a file by its path); null when that could not be read. */
   filesOf?: (chatId: string) => Promise<string[] | null>;
 }
 
@@ -80,10 +80,10 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     kept.current.add(chatId);
     setSlots((all) => (all[chatId] ? all : { ...all, ...slotHeld(chatId, { userId: user!, unsent }) }));
     let live = true;
-    void Promise.resolve(latest.current.api.filesOf?.(chatId)).then((names) => {
-      if (!live || !names) return;
-      setSlots((all) => (all[chatId]?.items.some((a) => held.items.some((h) => h.name === a.name) && !names.includes(a.name))
-        ? { ...all, [chatId]: { ...all[chatId], items: all[chatId].items.filter((a) => names.includes(a.name) || !held.items.some((h) => h.name === a.name)) } } : all));
+    void Promise.resolve(latest.current.api.filesOf?.(chatId)).then((paths) => {
+      if (!live || !paths) return;
+      const gone = new Set(held.items.filter((h) => !paths.includes(h.path)).map((h) => h.path));
+      setSlots((all) => (all[chatId]?.items.some((a) => gone.has(a.path)) ? { ...all, [chatId]: { ...all[chatId], items: all[chatId].items.filter((a) => !gone.has(a.path)) } } : all));
     }).catch(() => undefined);
     return () => { live = false; };
   }, [chatId, user, unsent]);

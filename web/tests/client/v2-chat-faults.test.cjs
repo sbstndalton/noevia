@@ -139,7 +139,7 @@ test('a queue note goes when the item is taken off and when the reply has ended;
 
 // ── Rename ──────────────────────────────────────────────────────────────────────────────────
 test('Rename puts the cursor into the name with all of it marked; what is typed is the new name', async () => {
-  const handler = (rel) => (rel === '/api/workspace' ? { projects: [], freeChats: [chatRow('c1', 'Soup for tonight')] } : rel === '/api/features' ? { flags: {} } : undefined);
+  const handler = (rel) => (rel === '/api/workspace' ? { projects: [], freeChats: [chatRow('c1', 'Soup for tonight')] } : rel === '/api/freechats' ? { ok: true } : rel === '/api/features' ? { flags: {} } : undefined);
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     if (!globalThis.DOMRect) globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { Object.assign(this, { x, y, width: w, height: h, top: y, left: x, right: x + w, bottom: y + h }); } };
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
@@ -163,15 +163,17 @@ test('Rename puts the cursor into the name with all of it marked; what is typed 
 // ── A file on a new chat that was not sent ──────────────────────────────────────────────────
 function filesWorld() {
   const w = { stores: {}, deleted: [], sent: [], gone: false };
-  w.handler = (rel, method) => {
+  // The server lists a file by its place, and that is what the upload answers as its path.
+  w.at = (name) => `Chats/Text/${name}`;
+  w.handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags: {} };
     if (rel === '/api/workspace') return { projects: [], freeChats: [chatRow('old', 'An older chat')] };
     if (rel === '/api/models/installed') return [{ id: 's', name: 'S' }];
     if (rel === '/api/health') return { ok: true, inferenceUp: true };
     let m = /^\/api\/chats\/([^/]+)\/context$/.exec(rel);
-    if (m) { if (method === 'POST') w.stores[m[1]] ??= []; return { project: w.stores[m[1]] ? { id: `ctx-${m[1]}`, name: 'Chat files', files: w.gone ? [] : w.stores[m[1]].map((name) => ({ name })) } : null }; }
-    if ((m = /^\/api\/projects\/ctx-([^/]+)\/files\/(.+)$/.exec(rel)) && method === 'DELETE') { w.deleted.push([m[1], decodeURIComponent(m[2])]); w.stores[m[1]] = []; return { ok: true }; }
-    if (rel === '/api/jobs/u') return { done: true, status: 200, body: { name: 'soup.txt', path: 'soup.txt', bytes: 5 } };
+    if (m) { if (method === 'POST') w.stores[m[1]] ??= []; return { project: w.stores[m[1]] ? { id: `ctx-${m[1]}`, name: 'Chat files', files: w.gone ? [] : w.stores[m[1]].map((name) => ({ name: w.at(name) })) } : null }; }
+    if ((m = /^\/api\/projects\/ctx-([^/]+)\/files$/.exec(rel)) && method === 'DELETE') { w.deleted.push([m[1], (typeof body === 'string' ? JSON.parse(body) : body).path]); w.stores[m[1]] = []; return { ok: true }; }
+    if (rel === '/api/jobs/u') return { done: true, status: 200, body: { name: 'soup.txt', path: w.at('soup.txt'), bytes: 5 } };
     if (rel.endsWith('/history')) return method === 'GET' ? { history: [], revision: 'r' } : { ok: true, revision: 'r2' };
     if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
     if (rel.includes('/context-window')) return json({ error: 'none' }, 404);
@@ -249,7 +251,7 @@ test('after a reload he can remove it, at the server too; one that is gone there
     const [id] = Object.keys(w.stores);
     await d.reload();
     await d.click(d.q('button[aria-label="Remove soup.txt"]')); await d.settle(200);
-    assert.deepEqual(w.deleted, [[id, 'soup.txt']]);
+    assert.deepEqual(w.deleted, [[id, w.at('soup.txt')]]);
     await d.reload();
     assert.equal(chip(d), '');
     await d.attach();
