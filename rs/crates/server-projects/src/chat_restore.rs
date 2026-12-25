@@ -46,7 +46,9 @@ fn made_at(id: &str) -> Option<i64> {
     let (ms, random) = id.strip_prefix("p-").unwrap_or(id).split_once('-')?;
     let plain = !random.is_empty()
         && random.len() <= 12
-        && random.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        && random
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
     (plain && ms.len() == 13).then(|| ms.parse().ok()).flatten()
 }
 
@@ -72,9 +74,15 @@ fn meta_of(id: &str, made: i64, history: &JValue) -> Option<JValue> {
         .fold(made as f64, f64::max);
     Some(JValue::obj([
         ("id", JValue::from(id)),
-        ("title", JValue::Str(title.unwrap_or_else(|| "New chat".into()))),
+        (
+            "title",
+            JValue::Str(title.unwrap_or_else(|| "New chat".into())),
+        ),
         ("updatedAt", JValue::Num(last)),
-        ("preview", JValue::Str(text(entries.iter().rfind(asked), 200))),
+        (
+            "preview",
+            JValue::Str(text(entries.iter().rfind(asked), 200)),
+        ),
         ("pinned", JValue::Bool(false)),
         ("archived", JValue::Bool(false)),
         ("forceLocal", JValue::Bool(true)),
@@ -128,7 +136,12 @@ fn restore_in(ctx: Ctx<'_>, dir: &Path) -> Result<usize, StoreError> {
     let projects = store::read(dir)?;
     let free = free_list(dir)?;
     let tombstones = tombstone_list(dir)?;
-    let lists = || projects.iter().map(|p| items(p.get("chats"))).chain([&free[..]]);
+    let lists = || {
+        projects
+            .iter()
+            .map(|p| items(p.get("chats")))
+            .chain([&free[..]])
+    };
     let listed: HashSet<String> = lists()
         .flatten()
         .filter_map(|c| c.get("id").as_str())
@@ -162,7 +175,13 @@ fn restore_in(ctx: Ctx<'_>, dir: &Path) -> Result<usize, StoreError> {
             continue;
         }
         // A clock that runs behind the file counts as fresh.
-        if file.modified().map_err(StoreError::Io)?.elapsed().unwrap_or_default() < DAY {
+        if file
+            .modified()
+            .map_err(StoreError::Io)?
+            .elapsed()
+            .unwrap_or_default()
+            < DAY
+        {
             fresh = true;
             continue;
         }
@@ -210,7 +229,10 @@ fn cut_project(projects: &[JValue], free: &[JValue]) -> Option<(String, f64)> {
     if full.next().is_some() || free.len() >= OLD_CUT {
         return None;
     }
-    let id = project.get("id").as_str().filter(|id| !store::internal_project_id(id))?;
+    let id = project
+        .get("id")
+        .as_str()
+        .filter(|id| !store::internal_project_id(id))?;
     let oldest = items(project.get("chats"))
         .iter()
         .filter_map(|c| c.get("updatedAt").as_num())
@@ -286,7 +308,10 @@ mod tests {
         }
         /// A transcript last written two days ago.
         fn transcript(&self, id: &str, history: Value) {
-            self.put(&format!("history-{id}.json"), &json!({ "history": history }));
+            self.put(
+                &format!("history-{id}.json"),
+                &json!({ "history": history }),
+            );
             let old = std::time::SystemTime::now() - 2 * DAY;
             let file = std::fs::File::options()
                 .write(true)
@@ -295,11 +320,14 @@ mod tests {
             file.set_modified(old).unwrap();
         }
         fn talk(&self, id: &str) {
-            self.transcript(id, json!([
-                {"role": "user", "content": " first question ", "at": MADE + 5},
-                {"role": "assistant", "content": "an answer", "at": MADE + 9},
-                {"role": "user", "content": "second question"},
-            ]));
+            self.transcript(
+                id,
+                json!([
+                    {"role": "user", "content": " first question ", "at": MADE + 5},
+                    {"role": "assistant", "content": "an answer", "at": MADE + 9},
+                    {"role": "user", "content": "second question"},
+                ]),
+            );
         }
         fn run(&self) -> usize {
             restore(Ctx {
@@ -316,7 +344,10 @@ mod tests {
             self.read(FREE_CHATS_FILE).as_array().unwrap().clone()
         }
         fn project(&self) -> Vec<Value> {
-            self.read(store::PROJECTS_FILE)["projects"][0]["chats"].as_array().unwrap().clone()
+            self.read(store::PROJECTS_FILE)["projects"][0]["chats"]
+                .as_array()
+                .unwrap()
+                .clone()
         }
         fn is_done(&self) -> bool {
             self.dir.join(DONE_FILE).exists()
@@ -404,14 +435,20 @@ mod tests {
         // A chat just started waits, and so does the note that this is done.
         let a = Account::new(1000, 0, &[]);
         let id = format!("{MADE}-abc123");
-        a.put(&format!("history-{id}.json"), &json!({"history": [{"role": "user", "content": "q"}]}));
+        a.put(
+            &format!("history-{id}.json"),
+            &json!({"history": [{"role": "user", "content": "q"}]}),
+        );
         assert_eq!(a.run(), 0);
         assert!(!a.is_done());
     }
 
     #[test]
     fn a_list_that_cannot_be_read_restores_nothing() {
-        for (file, text) in [(FREE_CHATS_FILE, "[{\"id\":"), (store::PROJECTS_FILE, "{\"projects\":")] {
+        for (file, text) in [
+            (FREE_CHATS_FILE, "[{\"id\":"),
+            (store::PROJECTS_FILE, "{\"projects\":"),
+        ] {
             let a = Account::new(1000, 1000, &[]);
             a.talk(&format!("{MADE}-abc123"));
             std::fs::write(a.dir.join(file), text).unwrap();

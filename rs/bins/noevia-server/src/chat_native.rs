@@ -5201,8 +5201,17 @@ mod tests {
                 told = digits.parse::<f64>().ok();
             }
         }
-        let entry = host.saving.lock().unwrap().record.assistant_entry().unwrap();
-        assert!(told.is_some_and(|ms| (7_000.0..60_000.0).contains(&ms)), "{told:?}");
+        let entry = host
+            .saving
+            .lock()
+            .unwrap()
+            .record
+            .assistant_entry()
+            .unwrap();
+        assert!(
+            told.is_some_and(|ms| (7_000.0..60_000.0).contains(&ms)),
+            "{told:?}"
+        );
         assert_eq!(entry.get("stats").get("elapsedMs").as_num(), told);
         assert_eq!(entry.get("stats").get("mtpRate").as_num(), Some(0.9));
         assert_eq!(entry.get("model").as_str(), Some("Auto (fast) · qa-model"));

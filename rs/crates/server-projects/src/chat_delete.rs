@@ -1015,8 +1015,7 @@ mod tests {
             for project in [false, true] {
                 let (root, dir) = setup();
                 let raw = "qa raw!id";
-                let mut previous: Vec<String> =
-                    (0..6000).map(|i| format!("qa-old-{i}")).collect();
+                let mut previous: Vec<String> = (0..6000).map(|i| format!("qa-old-{i}")).collect();
                 if preexisting {
                     previous[123] = raw.into();
                     previous[321] = "qarawid".into();

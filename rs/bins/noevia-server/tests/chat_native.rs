@@ -2191,11 +2191,16 @@ fn settle(v: &mut JValue, user: &str, window: (f64, f64)) {
                 }
                 // The model's name on a saved reply (noevia#4713; asserted in chat-turn record.rs).
                 pairs.retain(|(k, x)| {
-                    k != "warning" && !(k == "model" && x.as_str() != Some("Stopped")) && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
+                    k != "warning"
+                        && !(k == "model" && x.as_str() != Some("Stopped"))
+                        && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
                 });
             }
             // A usage event also says how long the turn took (noevia#4713); the recorded Node did not.
-            if pairs.iter().any(|(k, x)| k == "type" && x.as_str() == Some("usage")) {
+            if pairs
+                .iter()
+                .any(|(k, x)| k == "type" && x.as_str() == Some("usage"))
+            {
                 pairs.retain(|(k, _)| k != "elapsedMs");
             }
             for (k, x) in pairs.iter_mut() {

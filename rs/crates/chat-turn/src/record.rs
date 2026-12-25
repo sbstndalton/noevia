@@ -1109,7 +1109,9 @@ mod tests {
         let mut r = TurnRecord::since(1_000, || 9_200);
         r.observe(&ev(r#"{"type":"meta","model":"qa-model"}"#));
         r.observe(&ev(r#"{"type":"delta","text":"answer"}"#));
-        r.observe(&ev(r#"{"type":"usage","drafted":0,"accepted":0,"contextUsed":null,"contextSize":0}"#));
+        r.observe(&ev(
+            r#"{"type":"usage","drafted":0,"accepted":0,"contextUsed":null,"contextSize":0}"#,
+        ));
         let entry = r.assistant_entry().unwrap();
         assert_eq!(entry.get("model").as_str(), Some("qa-model"));
         assert_eq!(

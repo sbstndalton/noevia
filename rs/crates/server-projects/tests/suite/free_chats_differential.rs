@@ -94,7 +94,9 @@ fn assert_uncut(ours: &Value, node: &Value) {
     assert_eq!(node.len(), 1000);
     assert!(ours.len() > 1005, "{}", ours.len());
     let taken_in = |c: &&Value| {
-        let n = c["id"].as_str().and_then(|id| id.strip_prefix('m')?.parse::<u32>().ok());
+        let n = c["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix('m')?.parse::<u32>().ok());
         n.is_none_or(|n| n < 1000)
     };
     let same: Vec<&Value> = ours.iter().filter(taken_in).take(1000).collect();
