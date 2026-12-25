@@ -902,12 +902,12 @@ impl<H: Host> Turn<'_, H> {
             .iter()
             .filter_map(|t| t.get("function").get("name").as_str().map(str::to_string))
             .collect();
-        if p.widen.is_some() && allowed.last().map(String::as_str) == Some("more_tools") {
-            allowed.pop();
-        }
         // render_ui never runs as a tool: it is answered in `run_single_call` and has no route, policy or approval.
         if p.genui {
             allowed.retain(|n| n != RENDER_UI);
+        }
+        if p.widen.is_some() && allowed.last().map(String::as_str) == Some("more_tools") {
+            allowed.pop();
         }
         let mut gate = Tools::new(
             allowed,
@@ -2381,11 +2381,19 @@ impl<H: Host> Turn<'_, H> {
                 .unwrap_or("")
                 .to_string()
         };
+        // The card is this server's own, so the project's whole selection does not name it (noevia#4719).
+        let card = s
+            .tools
+            .iter()
+            .find(|t| self.p.genui && is_card_tool(t))
+            .cloned();
         let raw_tools: Vec<JValue> = widen
             .tools
             .iter()
             .filter(|t| !now_blocked.contains(name_of(t).as_str()))
+            .filter(|t| !self.p.genui || !is_card_tool(t))
             .cloned()
+            .chain(card)
             .collect();
         let tools = if s.stable_tool_schema {
             if crate::prompt_prefix::request_within_bounds(&[
@@ -2404,7 +2412,11 @@ impl<H: Host> Turn<'_, H> {
         } else {
             raw_tools
         };
-        let names: Vec<String> = tools.iter().map(name_of).collect();
+        let names: Vec<String> = tools
+            .iter()
+            .map(name_of)
+            .filter(|n| !self.p.genui || n != RENDER_UI)
+            .collect();
         let routes: Vec<(String, String)> = widen
             .routes
             .iter()
