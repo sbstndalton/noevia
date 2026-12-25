@@ -5,8 +5,9 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const PORT = Number(process.env.QA_PORT || 31897);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -36,12 +37,14 @@ const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 2);
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   const right = async (p, style, mode, where) => {
+    // A page that is still easing in is a little smaller, and its square isn't quite one: measured is what stands still.
+    await p.evaluate(() => Promise.race([Promise.all(document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => undefined))), new Promise((r) => setTimeout(r, 3000))]));
     const { page, theme, logos } = await painted(p);
     check(logos.length > 0, `${where}: a logo is there (${logos.map((l) => Math.round(l.width)).join(', ')} px)`);
     for (const l of logos) {
       const size = l.width >= 40 ? '48' : l.width >= 28 ? '32' : l.width >= 20 ? '24' : '16';
       const want = /viewBox="([^"]+)"/.exec(fs.readFileSync(path.join(ASSETS, l.look, `${size}.svg`), 'utf8'))[1];
-      check(l.width === l.height && l.box === want, `${where}: ${Math.round(l.width)} px has the drawing ${l.look}/${size}`);
+      check(l.width === l.height && l.box === want, `${where}: ${Math.round(l.width)} px has the drawing ${l.look}/${size}${l.width === l.height && l.box === want ? '' : ` (${l.width} x ${l.height}, ${l.box})`}`);
       check(near(l.body, page.text), `${where}: the body has the text's colour (${l.body})`);
       const weakest = Math.min(ratio(l.ring, page.bg), ratio(l.ring, page.surface));
       check(weakest >= 2.95 && (OWN_RING[theme] ? near(l.ring, OWN_RING[theme]) : near(l.ring, page.accent) || Math.min(ratio(page.accent, page.bg), ratio(page.accent, page.surface)) < 3.5), `${where}: the ring has the theme's tone and stands out ${weakest.toFixed(1)}:1 (${l.ring} for ${page.accent})`);
