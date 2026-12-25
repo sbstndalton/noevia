@@ -32,13 +32,15 @@ const session = () => load('account-session.ts', { './request-cache': { clearReq
 const preferences = () => load('user-preferences.ts', { react: { useEffect() {}, useSyncExternalStore() {} }, './account-session': { accountChangedElsewhere: () => false }, './api': { apiFetch() {} } });
 function fresh() {
   global.localStorage = fakeLocalStorage();
+  // The v2 Diary drafts live in sessionStorage (safe-storage safeSession); give account-device-state a real one so the clear path is observable.
+  const session_ = fakeLocalStorage();
   const drafts = load('chat-drafts.ts', {});
   const lastView = load('last-view.ts', {});
   const pageDrafts = load('page-drafts.ts', {});
   const favoriteModels = load('favorite-models.ts', {});
   const newChatFiles = load('new-chat-files.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}), './new-chat-files': newChatFiles });
-  return { drafts, lastView, device, pageDrafts, newChatFiles, storage: global.localStorage };
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}), './new-chat-files': newChatFiles }, { sessionStorage: session_ });
+  return { drafts, lastView, device, pageDrafts, newChatFiles, storage: global.localStorage, session: session_ };
 }
 const place = (user, chatId = 'chat-of-a') => ({ user, view: { kind: 'chat', chatId, projectId: null }, settings: null });
 
@@ -119,6 +121,18 @@ test('sign-out also removes the unsaved text of Space pages (#2446)', () => {
   assert.equal(storage.keys().some((k) => k.startsWith('noevia:space-page-draft:')), true);
   device.clearDeviceState();
   assert.deepEqual(storage.keys().filter((k) => k.startsWith('noevia:space-page-draft:')), [], 'nothing of the page text stays on the device');
+});
+
+test('sign-out also removes a half-written Diary note left in the compose box (v2/surfaces/DiaryEditor.tsx)', () => {
+  const { device, session } = fresh();
+  device.claimDeviceState('user-a');
+  // What DiaryEditor's composeKey writes when a note is typed but not yet added to the day.
+  session.setItem('noevia.v2.diary.compose:user-a:2026-12-25', 'synthetic half-written diary note');
+  // The day draft and file draft are cleared already; the compose note must go the same way.
+  session.setItem('noevia.v2.diary.draft:user-a:2026-12-25', 'synthetic day draft');
+  session.setItem('noevia.v2.diary.filedraft:user-a:some.md', 'synthetic file draft');
+  device.clearDeviceState();
+  assert.deepEqual(session.keys().filter((k) => k.startsWith('noevia.v2.diary.')), [], 'no Diary text of any kind stays on the device after sign-out');
 });
 
 test('the ticks on checklist cards go at sign-out and when another account signs in, and stay for the same account', () => {

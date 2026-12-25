@@ -132,7 +132,7 @@ test('until the server has answered nothing is hers and the old page is not draw
 });
 
 test('her menu holds what is hers and one way to the old tasks; Make is in Chat\'s menu; no agent, run or workflow in it', async () => {
-  await app({ flags: { agents: true, novieTab: true, nativeWorkflows: true } }, async (d) => {
+  await app({ flags: { agents: true, novieTab: true } }, async (d) => {
     await d.waitFor(() => d.q('main [data-menu-button]'), { what: 'the menu button' });
     await d.click(d.q('main [data-menu-button]'));
     await d.waitFor(() => d.q('[data-phone-menu] [data-rail-list]'), { what: 'the menu' });
