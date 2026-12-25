@@ -353,7 +353,6 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.count": "{count} Rechner",
   "settings.agent.hint": "Der immer aktive Agent: ob seine Schleife läuft, wann er zuletzt aufgewacht ist, die Modellwarteschlange, was er hält und was er zuletzt getan hat. Nur Zahlen, nie Inhalte.",
   "settings.agent.adminOnly": "Der Status des Agents ist für Administratoren.",
-  "settings.agent.missing": "Dieser Server meldet den Status des Agents noch nicht.",
   "settings.agent.unsupported": "Dieser Server meldet den Status in einer Form, die diese Version nicht lesen kann.",
   "settings.agent.loadFailed": "Der Status des Agents konnte nicht gelesen werden. Es wird erneut versucht.",
   "settings.agent.loop": "Schleife",

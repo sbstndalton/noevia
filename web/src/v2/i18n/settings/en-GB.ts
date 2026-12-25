@@ -352,7 +352,6 @@ export const EN_GB_SETTINGS = {
   "settings.env.count": "{count} machines",
   "settings.agent.hint": "The always-online agent: whether its loop is running, when it last woke, the model line, what it holds and what it did lately. Counts only, never content.",
   "settings.agent.adminOnly": "The agent's status is for administrators.",
-  "settings.agent.missing": "This server does not report the agent's status yet.",
   "settings.agent.unsupported": "This server reports the agent's status in a form this version cannot read.",
   "settings.agent.loadFailed": "The agent's status could not be read. It will try again.",
   "settings.agent.loop": "Loop",

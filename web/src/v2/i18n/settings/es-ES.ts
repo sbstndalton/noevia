@@ -353,7 +353,6 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.count": "{count} máquinas",
   "settings.agent.hint": "El agente siempre activo: si su bucle está en marcha, cuándo despertó por última vez, la cola del modelo, qué guarda y qué hizo últimamente. Solo recuentos, nunca contenido.",
   "settings.agent.adminOnly": "El estado del agente es para administradores.",
-  "settings.agent.missing": "Este servidor aún no informa del estado del agente.",
   "settings.agent.unsupported": "Este servidor informa del estado en un formato que esta versión no puede leer.",
   "settings.agent.loadFailed": "No se pudo leer el estado del agente. Se reintentará.",
   "settings.agent.loop": "Bucle",

@@ -353,7 +353,6 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.count": "{count} maskiner",
   "settings.agent.hint": "Agenten som alltid er på: om løkken kjører, når den våknet sist, modellkøen, hva den har og hva den gjorde nylig. Bare tall, aldri innhold.",
   "settings.agent.adminOnly": "Agentens status er for administratorer.",
-  "settings.agent.missing": "Denne serveren melder ikke agentens status ennå.",
   "settings.agent.unsupported": "Denne serveren melder status i en form denne versjonen ikke kan lese.",
   "settings.agent.loadFailed": "Agentens status kunne ikke leses. Prøver igjen.",
   "settings.agent.loop": "Løkke",

@@ -353,7 +353,6 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.count": "{count} maskiner",
   "settings.agent.hint": "Agenten som alltid är på: om dess slinga körs, när den vaknade senast, modellkön, vad den har och vad den gjorde nyligen. Bara antal, aldrig innehåll.",
   "settings.agent.adminOnly": "Agentens status är för administratörer.",
-  "settings.agent.missing": "Den här servern rapporterar inte agentens status ännu.",
   "settings.agent.unsupported": "Den här servern rapporterar status i en form som den här versionen inte kan läsa.",
   "settings.agent.loadFailed": "Agentens status kunde inte läsas. Försöker igen.",
   "settings.agent.loop": "Slinga",

@@ -353,7 +353,6 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.count": "{count} machines",
   "settings.agent.hint": "De altijd actieve agent: of zijn lus draait, wanneer hij voor het laatst wakker werd, de modelwachtrij, wat hij bewaart en wat hij onlangs deed. Alleen aantallen, nooit inhoud.",
   "settings.agent.adminOnly": "De status van de agent is voor beheerders.",
-  "settings.agent.missing": "Deze server meldt de status van de agent nog niet.",
   "settings.agent.unsupported": "Deze server meldt de status in een vorm die deze versie niet kan lezen.",
   "settings.agent.loadFailed": "De status van de agent kon niet worden gelezen. Er wordt opnieuw geprobeerd.",
   "settings.agent.loop": "Lus",

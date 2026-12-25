@@ -353,7 +353,6 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.env.count": "{count} máquinas",
   "settings.agent.hint": "O agente sempre ativo: se o laço está rodando, quando acordou pela última vez, a fila do modelo, o que guarda e o que fez recentemente. Só contagens, nunca conteúdo.",
   "settings.agent.adminOnly": "O status do agente é para administradores.",
-  "settings.agent.missing": "Este servidor ainda não informa o status do agente.",
   "settings.agent.unsupported": "Este servidor informa o status em um formato que esta versão não consegue ler.",
   "settings.agent.loadFailed": "Não foi possível ler o status do agente. Vamos tentar de novo.",
   "settings.agent.loop": "Laço",
