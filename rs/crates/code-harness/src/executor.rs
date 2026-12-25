@@ -314,6 +314,8 @@ pub struct Next {
     pub told: JValue,
     /// The page's number of the message.
     pub message_id: Option<String>,
+    /// The whole message.
+    pub request: String,
 }
 
 /// What a task that slept goes on with.

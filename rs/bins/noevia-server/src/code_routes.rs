@@ -138,6 +138,8 @@ pub struct Settings {
     /// `NOEVIA_CODE_CONTINUES=1`: a finished task takes another message. Off, a start that names one is
     /// refused and no read says anything about it.
     pub continues: bool,
+    /// `NOEVIA_CODE_QUEUE=1` (needs [`Settings::continues`]): messages wait for their turn on the server.
+    pub queue: bool,
     pub path: Option<String>,
     pub lang: Option<String>,
     /// `CODE_VERIFY_ENDPOINT`: the pipeline's verifier.
@@ -164,6 +166,7 @@ impl std::fmt::Debug for Settings {
             .field("harness_user", &self.harness_user)
             .field("question_wait", &self.question_wait)
             .field("continues", &self.continues)
+            .field("queue", &self.queue)
             .field("path", &self.path)
             .field("lang", &self.lang)
             .field("verify_endpoint", &shown(&self.verify_endpoint))
@@ -200,6 +203,8 @@ impl Settings {
             facts: crate::code_facts::Settings::from_lookup(get),
             worktree_helper: None,
             continues: get("NOEVIA_CODE_CONTINUES").as_deref() == Some("1"),
+            queue: get("NOEVIA_CODE_CONTINUES").as_deref() == Some("1")
+                && get("NOEVIA_CODE_QUEUE").as_deref() == Some("1"),
         }
     }
 
@@ -299,8 +304,14 @@ fn refused(e: &Fail) -> Response<Body> {
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut body = vec![("error", JValue::Str(message))];
     // What the page goes by; the words are for a person.
-    if let (409, code @ JValue::Str(_)) = (status.as_u16(), e.result.get("code")) {
+    if let (404 | 409, code @ JValue::Str(_)) = (status.as_u16(), e.result.get("code")) {
         body.push(("code", code.clone()));
+        // Where a waiting message went, or what it is now (service/queue.rs).
+        for key in ["taskId", "message"] {
+            if *e.result.get(key) != JValue::Undefined {
+                body.push((key, e.result.get(key).clone()));
+            }
+        }
     }
     answer(status, &JValue::obj(body))
 }
@@ -1190,6 +1201,64 @@ fn fail(status: u16, message: &str) -> Fail {
     }
 }
 
+/// Why a start may not go on.
+pub(crate) enum Gate {
+    /// The Diary lock.
+    Locked,
+    Refused(Fail),
+}
+
+/// What every start passes at the moment it starts, one pressed on the page and one whose turn has come
+/// in a queue alike: Code is on, the account is an administrator's, no Diary lock holds the caller in the
+/// present egress context, and the project is the account's. Its record is read here and nowhere earlier.
+pub(crate) async fn gate(
+    app: &Arc<App>,
+    data_dir: &std::path::Path,
+    user: &str,
+    admin: bool,
+    project_id: &str,
+) -> Result<JValue, Gate> {
+    let no = |status, message| Err(Gate::Refused(fail(status, message)));
+    if !admin {
+        return no(403, "Administrator required");
+    }
+    match task_routes::code_flag(app, user, true).await {
+        Some(Facts::Front) => {}
+        Some(Facts::Off) => return no(404, "Code mode is not enabled on this server."),
+        _ => return no(503, UNAVAILABLE),
+    }
+    // As `refuse_if_tenant_tainted` asks it, without its audit line: a queue asks at every look.
+    let context = crate::egress::current_context();
+    let (scope, lineage) = context.map_or(
+        (
+            crate::egress::CredentialScope::Unbound,
+            crate::hermes_diary_bridge::LineageHeader::Absent,
+        ),
+        |c| (c.credential_scope(), c.lineage()),
+    );
+    let data = app.config.data_dir.clone();
+    let bridge = &app.hermes_diary_bridge;
+    if bridge
+        .is_request_tainted_async(data, user.to_owned(), scope, lineage)
+        .await
+    {
+        return Err(Gate::Locked);
+    }
+    if task_routes::no_code_for(project_id) {
+        return no(404, "project not found");
+    }
+    let (data_dir, user, id) = (data_dir.to_owned(), user.to_owned(), project_id.to_owned());
+    let switch = app.config.rust_projects;
+    let record = tokio::task::spawn_blocking(move || {
+        task_routes::project_record(&data_dir, &user, switch, &id)
+    });
+    match record.await {
+        Ok(Ok(Some(record))) => Ok(record),
+        Ok(Ok(None)) => no(404, "project not found"),
+        Ok(Err(())) | Err(_) => no(503, UNAVAILABLE),
+    }
+}
+
 /// A start's body with what the server's switch allows: off, a message that goes on from a task is
 /// refused, never taken for a new one, and its number is not read.
 fn only_offered(continues: bool, mut body: JValue) -> Result<JValue, Fail> {
@@ -1208,6 +1277,36 @@ fn only_offered(continues: bool, mut body: JValue) -> Result<JValue, Fail> {
     Ok(body)
 }
 
+/// A start's body with `queue`: the message waits for its turn, or is changed or taken back
+/// (code_queue.rs). Only a signed-in person's: it runs later as their word, when nobody is asked.
+async fn queue(
+    app: &Arc<App>,
+    service: Arc<Service>,
+    dir: String,
+    project_id: String,
+    body: JValue,
+    person: bool,
+) -> Response<Body> {
+    if !app.config.code.queue {
+        return refused(&Fail {
+            result: JValue::obj([("code", JValue::Str("off".into()))]),
+            ..fail(409, "Messages do not wait on this server.")
+        });
+    }
+    if !person {
+        return refused(&fail(403, "Only a signed-in person can queue a message."));
+    }
+    let adds = body.get("queue").as_str() == Some("add");
+    let work =
+        tokio::task::spawn_blocking(move || service.queue(&dir, &project_id, &body)).await;
+    match work {
+        Ok(Ok(v)) if adds => answer(StatusCode::ACCEPTED, &v),
+        Ok(Ok(v)) => answer(StatusCode::OK, &v),
+        Ok(Err(e)) => refused(&e),
+        Err(_) => Rejection::Unavailable.into_response(),
+    }
+}
+
 /// Whether a person started the task: a signed-in browser session. Every start comes with a caller's identity
 /// (this route and Cowork's chat turn; no schedule, agent or flow of the front starts Code tasks), and a
 /// client's or a service's token is not a person's own word (noevia#4659).
@@ -1218,7 +1317,7 @@ fn started_by_person(authn: &server_auth::Identity) -> bool {
 /// code-service.cjs `start` for one project the caller owns: the service's answer, or `None` when
 /// the blocking task did not finish (a panic).
 #[allow(clippy::too_many_arguments)]
-async fn start(
+pub(crate) async fn start(
     app: &Arc<App>,
     service: Arc<Service>,
     dir: String,
@@ -1352,6 +1451,18 @@ pub async fn serve(
             let body = match only_offered(app.config.code.continues, body) {
                 Ok(b) => b,
                 Err(e) => return refused(&e),
+            };
+            if !body.get("queue").is_nullish() {
+                return queue(app, service, dir, project_id, body, person).await;
+            }
+            // The same gate a message of the queue passes when its turn comes, now: reading the body took
+            // its time.
+            let record = match gate(app, &data_dir, &user, admin, &project_id).await {
+                Ok(record) => record,
+                Err(Gate::Locked) => {
+                    return crate::hermes_diary_bridge::diary_tainted_refused_response()
+                }
+                Err(Gate::Refused(e)) => return refused(&e),
             };
             match start(app, service, dir, user, project_id, record, body, person).await {
                 Some((Ok(v), native)) => {

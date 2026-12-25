@@ -303,6 +303,8 @@ services:
       # NOEVIA_NOVIE_TAB_HOST_KEY_FILE: /run/novie-door/host
       # Code: a finished task takes another message, on the same branch and with what was said before (off until #4697 and the page are in):
       # NOEVIA_CODE_CONTINUES: "1"
+      # ... and messages wait for their turn on the server, with the page closed (needs the line above):
+      # NOEVIA_CODE_QUEUE: "1"
       # Speaking into her box, too (needs a listening service on your own machine; without this, no microphone anywhere):
       # NOEVIA_NOVIE_HEAR: "1"
       # NOEVIA_NOVIE_HEAR_AT: "<another user>@<private address>:<port>"

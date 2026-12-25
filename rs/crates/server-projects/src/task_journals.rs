@@ -974,7 +974,7 @@ pub fn derive(rows: &[JValue]) -> Job {
         };
         job.updated_at = at.clone();
         if let JValue::Str(_) = d.get("request") {
-            if matches!(e.get("type").as_str(), Some("job.started" | "job.failed")) {
+            if matches!(e.get("type").as_str(), Some("job.created" | "job.started" | "job.failed")) {
                 job.request = d.get("request").clone();
             }
         }
