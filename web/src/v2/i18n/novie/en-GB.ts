@@ -36,7 +36,7 @@ export const EN_GB_NOVIE = {
   "novie.lock.kept": "Your message is still in the box.",
   "novie.reach.title": "Novie isn’t answering",
   "novie.reach.updateTitle": "Noevia needs an update",
-  "novie.reach.body": "Her computer may be off, or the connection to it is down. Nothing you said is lost.",
+  "novie.reach.body": "Her computer may be off, or the connection to it is down. This page keeps trying.",
   "novie.hello.title": "Hello, {name}.",
   "novie.hello.titleNoName": "Hello.",
   "novie.hello.body": "This is your talk with Novie. Nothing has been said here yet.",
