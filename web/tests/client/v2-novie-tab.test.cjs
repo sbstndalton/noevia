@@ -20,6 +20,7 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 
 /** The server as the page sees it. `she` is changed by a test; `asked` is everything that was asked. */
 function madeUp() {
+  global.localStorage?.removeItem('noevia.v2.novieTab.draft'); // a new made-up server is a new start
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
   const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
@@ -1776,7 +1777,7 @@ test('he has scrolled up and sends one that waits: he stays where he is, and see
   });
 });
 
-test('locked: one button, the sentence about the finger until he has unlocked once, his draft kept', async () => {
+test('locked: one button, the sentence about the finger until he has unlocked once; of his draft it says nothing, and it is there afterwards', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
     m.she.unlocked = false;
@@ -1791,7 +1792,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     assert.equal(tab.heard(), false);
     m.deps.touch = async () => ({ id: 'k' });
     await d.act(async () => tab.type('half a thought'));
-    assert.match(d.text(), /Your message is still in the box\./);
+    assert.doesNotMatch(d.text(), /half a thought|message|box/i);
     await d.click(d.q('[data-novie-unlock]'));
     await d.waitFor(() => d.q('[data-novie-box]'), { what: 'the chat' });
     assert.equal(d.q('[data-novie-box]').value, 'half a thought');
@@ -1800,7 +1801,82 @@ test('locked: one button, the sentence about the finger until he has unlocked on
   });
 });
 
-test('nothing said here is written down in the browser', async () => {
+test('what he typed outlives a reload, for his account only, at most a day, and is gone once she has it', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), KEY = 'noevia.v2.novieTab.draft', m = madeUp();
+    const stored = () => d.w.localStorage.getItem(KEY), words = () => JSON.parse(stored())?.text ?? null;
+    let tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    assert.equal(stored(), null);
+    tab.type('Half a'); tab.type('Half a thought');
+    assert.deepEqual([words(), Object.keys(JSON.parse(stored()))], ['Half a thought', ['user', 'text', 'at']]);
+    // A reload: the tab before is simply gone.
+    tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    assert.equal(tab.snapshot().draft, 'Half a thought');
+    tab.type('');
+    assert.equal(stored(), null, 'deleted is deleted');
+    // Sent: gone as soon as she has it, not before.
+    tab.type('One'); void tab.send(); await tick();
+    assert.deepEqual([words(), JSON.parse(stored()).sent.id], ['One', 'id-1']);
+    m.say({ event: 'accepted', run: 'r_1' }); await tick();
+    assert.equal(stored(), null);
+    // The next one waits with her door; what he writes behind it is his alone.
+    tab.type('Two'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_2' }); await tick();
+    tab.type('Three');
+    assert.equal(words(), 'Three');
+    const kept = stored();
+    // A sign-out, another account, another account's page, a day.
+    tab.close();
+    assert.equal(stored(), null);
+    const { claimDeviceState, clearDeviceState } = await d.ssr('/src/shared/account-device-state.ts');
+    d.w.localStorage.setItem(KEY, kept);
+    const other = new NovieTab('u2', m.deps);
+    assert.equal(other.snapshot().draft, '');
+    other.type('x'); other.type('');
+    claimDeviceState('u2'); assert.equal(stored(), null);
+    d.w.localStorage.setItem(KEY, kept); claimDeviceState('u1'); assert.equal(stored(), kept);
+    clearDeviceState(); assert.equal(stored(), null);
+    d.w.localStorage.setItem(KEY, kept.replace(/"at":\d+/, `"at":${Date.now() - 25 * 3_600_000}`));
+    tab = new NovieTab('u1', m.deps);
+    assert.deepEqual([tab.snapshot().draft, stored()], ['', null], 'after a day');
+    d.w.localStorage.setItem(KEY, '{"user":"u1","text":7}');
+    tab = new NovieTab('u1', m.deps);
+    assert.equal(tab.snapshot().draft, '');
+    other.close(); tab.close();
+  });
+});
+
+test('a reload while nobody knows whether his message has arrived: she never reads it twice, and it is never lost', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const where of ['nowhere', 'nowhere, and the same words from yesterday', 'read', 'waits']) {
+      const m = madeUp();
+      m.she.messages = [{ ...line('m_0', 'him', 'One'), at: new Date(Date.now() - 86_400_000).toISOString() }].slice(where === 'nowhere' ? 1 : 0);
+      let tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      tab.type('One'); void tab.send(); await tick();
+      tab.type('and more');
+      const { message_id: number } = sent(m)[0];
+      // The page is loaded again before a word has come.
+      if (where === 'read') m.she.messages.push(line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.'));
+      if (where === 'waits') Object.assign(m.she, { runs: ['r_0', 'r_1'], novie: 'answering', waiting: [{ run: 'r_1', message_id: number, since: Date.now(), why: 'behind', text: 'One', cut: false }] });
+      tab = new NovieTab('u1', m.deps);
+      assert.equal(tab.snapshot().draft, 'One\n\nand more');
+      await tab.open(); await tick();
+      const there = where === 'read' || where === 'waits';
+      assert.deepEqual([tab.snapshot().draft, waits(tab)], [there ? 'and more' : 'One\n\nand more', where === 'waits' ? ['One r_1'] : []], where);
+      if (!there) {
+        // Only that one, once more: under its number.
+        tab.type('One'); void tab.send(); await tick();
+        assert.equal(sent(m)[1].message_id, number, where);
+      }
+      tab.close();
+    }
+  });
+});
+
+test('nothing she says is written down, and nothing he says once she has it', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
     const { tab } = await page(d, m);

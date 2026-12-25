@@ -10,7 +10,6 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.lock.first": "Bom saber, uma vez: se a aba pedir seu dedo e você não acabou de apertar nada, aperte Negar.",
   "novie.lock.button": "Desbloquear com sua chave de acesso",
   "novie.lock.waiting": "Esperando sua chave de acesso…",
-  "novie.lock.kept": "Sua mensagem ainda está na caixa.",
   "novie.reach.title": "A Novie não está respondendo",
   "novie.reach.updateTitle": "O Noevia precisa de uma atualização",
   "novie.reach.body": "O computador dela pode estar desligado, ou a conexão caiu. Nada do que você disse se perdeu.",

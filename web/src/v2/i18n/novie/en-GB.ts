@@ -9,7 +9,6 @@ export const EN_GB_NOVIE = {
   "novie.lock.first": "Good to know, once: if the tab asks for your finger and you didn’t just press something, press Deny.",
   "novie.lock.button": "Unlock with your passkey",
   "novie.lock.waiting": "Waiting for your passkey…",
-  "novie.lock.kept": "Your message is still in the box.",
   "novie.reach.title": "Novie isn’t answering",
   "novie.reach.updateTitle": "Noevia needs an update",
   "novie.reach.body": "Her computer may be off, or the connection to it is down. Nothing you said is lost.",

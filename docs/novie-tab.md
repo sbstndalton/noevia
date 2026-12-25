@@ -134,9 +134,15 @@ them yet.
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
-the passkey was read, when unlocking last came to nothing, and one thing he says: a hint in the middle of an answer
-(`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It is there for this account alone and goes
-as soon as she has read it, it has become a message of its own, or it is back in the box, and with a sign-out. A sign-out, a session that is gone or another account in the browser
+the passkey was read, when unlocking last came to nothing, and his own words that she doesn't have, for this account alone:
+
+- a hint in the middle of an answer (`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It goes as
+  soon as she has read it, it has become a message of its own, or it is back in the box;
+- his draft (`noevia.v2.novieTab.draft`): what stands in her box, and a message that may not have arrived yet, with its
+  number, so that it can't be said twice. It goes as soon as she has it and a day after he last wrote. A locked page says
+  nothing about it.
+
+Both go with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel

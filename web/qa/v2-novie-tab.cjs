@@ -112,6 +112,19 @@ async function walk(browser, size, scheme) {
     check((await ctx.cookies(`${base}/api/chat`)).every((c) => c.name !== 'noevia_novie_pass'), `${at}: and no other route gets it`);
     await fits('hello');
     await shot('2-hello');
+    // What he typed is there after a reload; locked, the page says nothing about it.
+    await box.fill('half a thought');
+    await page.reload();
+    await box.waitFor({ timeout: 15000 });
+    check(await box.inputValue() === 'half a thought', `${at}: what he typed outlives a reload`);
+    await door(base, { forget: true });
+    await page.reload();
+    await page.locator('[data-novie-unlock]').waitFor({ timeout: 15000 });
+    check(!/half a thought|message|box/i.test(await page.locator('.nt').innerText()), `${at}: locked, the page says nothing about it`);
+    await page.locator('[data-novie-unlock]').click();
+    await box.waitFor({ timeout: 15000 });
+    check(await box.inputValue() === 'half a thought', `${at}: and unlocked it is there`);
+    await box.fill('');
     if (size.phone) {
       await page.locator('[data-phone-tab="agent"]').tap();
       const menu = page.locator('[data-phone-menu]');

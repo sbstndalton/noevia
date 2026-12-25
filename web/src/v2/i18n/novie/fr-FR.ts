@@ -10,7 +10,6 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.lock.first": "Bon à savoir, une fois : si l’onglet demande votre doigt alors que vous ne venez pas d’appuyer sur quelque chose, appuyez sur Refuser.",
   "novie.lock.button": "Déverrouiller avec votre clé d’accès",
   "novie.lock.waiting": "En attente de votre clé d’accès…",
-  "novie.lock.kept": "Votre message est toujours dans la zone de saisie.",
   "novie.reach.title": "Novie ne répond pas",
   "novie.reach.updateTitle": "Noevia doit être mis à jour",
   "novie.reach.body": "Son ordinateur est peut-être éteint, ou la connexion est coupée. Rien de ce que vous avez dit n’est perdu.",

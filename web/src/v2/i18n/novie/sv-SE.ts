@@ -10,7 +10,6 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.lock.first": "Bra att veta, en gång: om fliken ber om ditt finger och du inte just tryckte på något, tryck Neka.",
   "novie.lock.button": "Lås upp med din passnyckel",
   "novie.lock.waiting": "Väntar på din passnyckel…",
-  "novie.lock.kept": "Ditt meddelande står kvar i rutan.",
   "novie.reach.title": "Novie svarar inte",
   "novie.reach.updateTitle": "Noevia behöver uppdateras",
   "novie.reach.body": "Hennes dator kan vara avstängd, eller så är förbindelsen nere. Inget du har sagt är borta.",
