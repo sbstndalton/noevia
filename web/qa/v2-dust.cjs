@@ -349,6 +349,17 @@ async function few(n, jobs) {
       await page.waitForFunction(() => !document.querySelector('[data-novie-live]'), null, { timeout: 30_000 });
       check(await page.evaluate(() => window.qa.pictures) > n + 5, `${at}: it moves while she answers`);
       check(await settled(page), `${at}: and stops when she has`);
+      // What she is at elsewhere stands under her name, right where the edge and her light are.
+      await door({ doing: { kind: 'elsewhere', where: 't3', words: 'Reading through the long settings page and putting down what is missing', step: 'reading', done: 3, of: 8, since: Date.now() - 240_000, thread: null } });
+      await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
+      const line = page.locator('[data-novie-doing]');
+      await line.waitFor({ timeout: 20_000 }).catch(() => {});
+      check(await line.count() === 1, `${at}: what she is doing is there`);
+      await settled(page);
+      await shot('14-doing');
+      const busy = await page.evaluate(LOOK);
+      check(busy.worst >= 4.5, `${at}: her light behind that line leaves it at 4.5:1 or more`, busy);
+      await door({ doing: null });
       await door({ novie: 'asleep', wakes: Date.now() + 3_600_000 });
       await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
       await page.reload();

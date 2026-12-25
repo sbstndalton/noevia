@@ -1204,6 +1204,14 @@ fn write_message(message: &JValue, out: &mut Buffer, scratch: &mut Buffer) -> Re
             out.push(trimmed)?;
             out.push("\n\n_(The reply failed before it finished.)_")?;
         }
+    } else if role == Some("assistant") && message.get("stopped") == &JValue::Bool(true) {
+        // sbstndalton/noevia#4714: a reply that Stop cut off says so too.
+        if trimmed.is_empty() {
+            out.push("_(The reply was stopped; no answer was written.)_")?;
+        } else {
+            out.push(trimmed)?;
+            out.push("\n\n_(The reply was stopped before it finished.)_")?;
+        }
     } else {
         out.push(if trimmed.is_empty() {
             "_(no text)_"
