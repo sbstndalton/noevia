@@ -519,11 +519,8 @@ test('Stop from the menus leaves a long message of which only the beginning is h
     const row = d.q('[data-novie-waits]');
     assert.match(row.textContent, /This long message still waits\. Novie reads it next\./);
     assert.deepEqual([...row.querySelectorAll('button')].map((b) => b.textContent), ['Stop it anyway, the rest of the text is gone'], 'one button');
-    // The menu says it too, and not that her answer could not be stopped.
-    await d.act(async () => { stop.askStop(); });
-    await d.click(d.qa('[role=alertdialog] button').at(-1));
-    await d.act(async () => { await tick(30); });
-    assert.match(stop.note.text, /A long message still waits, and Novie reads it next\./);
+    // This door can stop all of her work, and then the menu offers that and says first what it costs (its own test).
+    assert.equal(stop.names.stop, 'Stop all of Novie\u2019s work');
     // He decides.
     await d.click(row.querySelector('button'));
     await d.act(async () => { await tick(30); });
