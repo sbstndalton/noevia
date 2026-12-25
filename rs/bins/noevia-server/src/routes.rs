@@ -24,8 +24,16 @@ pub struct Route {
     pub node_executor: bool,
     /// The route's GET changes state (routes.toml `get_has_effects`): HEAD is not served as GET.
     pub get_has_effects: bool,
-    /// Source file under `src/` that dispatches this `owner = "rust"` route before `native_for`.
-    pub via: Option<&'static str>,
+}
+
+/// A route listed in `contracts/http/routes.toml` with `via = "<file>"`, dispatched in that file
+/// before `native_for` rather than through [`ROUTES`].
+#[derive(Debug)]
+pub struct ViaRoute {
+    pub path: &'static str,
+    pub owner: Owner,
+    pub methods: &'static [&'static str],
+    pub via: &'static str,
 }
 
 /// The deployment switches that are on in this process. Sign-in, the account, the front read
@@ -974,10 +982,7 @@ mod tests {
 
     #[test]
     fn every_rust_route_has_a_native_handler() {
-        for r in ROUTES
-            .iter()
-            .filter(|r| r.owner == Owner::Rust && r.via.is_none())
-        {
+        for r in ROUTES.iter().filter(|r| r.owner == Owner::Rust) {
             assert!(
                 native_for(r).is_some(),
                 "{} is owner = rust but not implemented",
@@ -987,9 +992,9 @@ mod tests {
         assert!(ROUTES.iter().any(|r| r.catch_all && r.owner == Owner::Rust));
     }
 
-    fn via_dispatch_exists(route: &Route, via: &str) -> bool {
+    fn via_dispatch_exists(route: &ViaRoute) -> bool {
         let filled = route.path.replace("{*}", "x").replace(['{', '}'], "");
-        let needle = match via {
+        let needle = match route.via {
             "lib.rs" if crate::agents_routes::owns(&filled) => "agents_routes::owns",
             "lib.rs" if filled == crate::chat_detach::RUNNING_PATH => "chat_detach::RUNNING_PATH",
             "lib.rs" if filled == crate::chat_detach::STOP_PATH => "chat_detach::STOP_PATH",
@@ -1014,7 +1019,7 @@ mod tests {
         };
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src")
-            .join(via);
+            .join(route.via);
         let Ok(text) = std::fs::read_to_string(src) else {
             return false;
         };
@@ -1026,29 +1031,42 @@ mod tests {
 
     #[test]
     fn via_routes_have_real_dispatch_in_named_file() {
-        let mut count = 0;
-        for r in ROUTES.iter().filter(|r| r.via.is_some()) {
-            assert_eq!(r.owner, Owner::Rust, "{} has via but is not rust", r.path);
-            let via = r.via.unwrap();
+        assert!(!ROUTES_ELSEWHERE.is_empty(), "expected via routes");
+        for r in ROUTES_ELSEWHERE.iter() {
+            assert_eq!(r.owner, Owner::Rust, "{} is in ROUTES_ELSEWHERE", r.path);
             assert!(
-                via_dispatch_exists(r, via),
-                "{} names via = {via:?}, but no matching dispatch exists there",
-                r.path
+                via_dispatch_exists(r),
+                "{} names via = {:?}, but no matching dispatch exists there",
+                r.path,
+                r.via
             );
-            count += 1;
         }
-        assert!(count > 0, "expected at least one via route");
-        let dead = Route {
+        let dead = ViaRoute {
             path: "/api/does-not-exist",
             owner: Owner::Rust,
             methods: &[],
-            catch_all: false,
-            switch: None,
-            node_executor: false,
-            get_has_effects: false,
-            via: Some("lib.rs"),
+            via: "lib.rs",
         };
-        assert!(!via_dispatch_exists(&dead, "lib.rs"));
+        assert!(!via_dispatch_exists(&dead));
+    }
+
+    #[test]
+    fn no_path_in_both_routes_and_routes_elsewhere() {
+        let shape = |p: &str| {
+            p.split('/')
+                .map(|s| if s.starts_with('{') && s.ends_with('}') { "{}" } else { s })
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        let in_routes: std::collections::HashSet<String> =
+            ROUTES.iter().map(|r| shape(r.path)).collect();
+        for r in ROUTES_ELSEWHERE.iter() {
+            assert!(
+                !in_routes.contains(&shape(r.path)),
+                "{} appears in both ROUTES and ROUTES_ELSEWHERE",
+                r.path
+            );
+        }
     }
 
     /// sbstndalton/noevia#1932: every unswitched Rust-owned /api/ route is either an account route
@@ -1059,7 +1077,6 @@ mod tests {
         for r in ROUTES.iter().filter(|r| {
             r.owner == Owner::Rust
                 && r.switch.is_none()
-                && r.via.is_none()
                 && !r.catch_all
                 && r.path.starts_with("/api/")
         }) {
@@ -1774,7 +1791,6 @@ mod tests {
             .filter(|r| {
                 (r.path.starts_with("/api/models") || r.path.starts_with("/api/model-manager"))
                     && r.owner == Owner::Rust
-                    && r.via.is_none()
             })
             .map(|r| (r.path, r.methods))
             .collect();

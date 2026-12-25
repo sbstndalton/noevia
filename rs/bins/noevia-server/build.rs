@@ -54,6 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed={}", file.display());
     let doc: Doc = toml::from_str(&std::fs::read_to_string(&file)?)?;
     let mut out = String::from("pub static ROUTES: &[Route] = &[\n");
+    let mut elsewhere = String::from("pub static ROUTES_ELSEWHERE: &[ViaRoute] = &[\n");
     let mut catch_alls = 0;
     for r in &doc.route {
         let owner = match r.owner.as_str() {
@@ -112,8 +113,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             )
             .into());
         }
-        let via = match r.via.as_deref() {
-            None => "None".to_string(),
+        match r.via.as_deref() {
+            None => {
+                writeln!(
+                    out,
+                    "    Route {{ path: {:?}, owner: {owner}, methods: &{:?}, catch_all: {}, switch: {switch}, node_executor: {node_executor}, get_has_effects: {} }},",
+                    r.path, r.methods, r.catch_all, r.get_has_effects
+                )?;
+            }
             Some(v)
                 if !v.is_empty()
                     && !v.starts_with('/')
@@ -121,7 +128,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     && r.owner == "rust"
                     && !r.catch_all =>
             {
-                format!("Some({v:?})")
+                writeln!(
+                    elsewhere,
+                    "    ViaRoute {{ path: {:?}, owner: {owner}, methods: &{:?}, via: {v:?} }},",
+                    r.path, r.methods
+                )?;
             }
             Some(other) => {
                 return Err(format!(
@@ -130,17 +141,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 )
                 .into())
             }
-        };
-        writeln!(
-            out,
-            "    Route {{ path: {:?}, owner: {owner}, methods: &{:?}, catch_all: {}, switch: {switch}, node_executor: {node_executor}, get_has_effects: {}, via: {via} }},",
-            r.path, r.methods, r.catch_all, r.get_has_effects
-        )?;
+        }
     }
     if catch_alls > 1 {
         return Err("routes.toml: more than one catch_all route".into());
     }
     out.push_str("];\n");
+    elsewhere.push_str("];\n");
+    out.push_str(&elsewhere);
     let dest = PathBuf::from(std::env::var("OUT_DIR")?).join("routes_gen.rs");
     std::fs::write(dest, out)?;
     Ok(())
