@@ -604,6 +604,28 @@ async fn ssrf_rules_hold_through_shared_probe() {
     assert_eq!(disallowed_hits.load(Ordering::SeqCst), 0);
 }
 
+/// The page words what an account sees of a chat by `signInHistory`: told only while turns on a sign-in can carry it.
+#[tokio::test]
+async fn the_page_is_told_whether_earlier_messages_go_along() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    for (turns, history, told) in [("1", "1", true), ("1", "0", false), ("0", "1", false)] {
+        let env: [(&'static str, &str); 3] = [
+            ("NOEVIA_FEATURE_CLI_SIGN_IN", "1"),
+            ("NOEVIA_FEATURE_CLI_TURNS", turns),
+            ("NOEVIA_FEATURE_SIGN_IN_HISTORY", history),
+        ];
+        let f = front_env(dir.path(), true, false, &env).await;
+        let (st, feat) = call(f.addr, "GET", "/api/features", MEMBER, "").await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            feat["flags"].get("signInHistory").is_some_and(|v| v == true),
+            told,
+            "turns {turns}, history {history}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn flag_off_preserves_old_responses() {
     let dir = tempfile::tempdir().unwrap();

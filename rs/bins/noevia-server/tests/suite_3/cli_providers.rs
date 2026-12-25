@@ -1951,11 +1951,6 @@ async fn the_page_is_told_in_numbers_what_would_go_along() {
     assert_eq!(call(on, "POST", path, MEMBER, "{}").await.status, 405);
     let off = front_with(&w, true, true).await;
     assert_eq!(call(off, "GET", path, MEMBER, "").await.status, 404);
-    // The page words its model menu by the switch.
-    for (addr, want) in [(on, serde_json::json!(true)), (off, Value::Null)] {
-        let r = call(addr, "GET", "/api/features", MEMBER, "").await;
-        assert_eq!(r.json()["flags"]["signInHistory"], want, "{}", r.body);
-    }
 }
 
 /// T2 #3997 L3: a model name never starts with `-` (it reaches the CLI's options).
