@@ -1636,8 +1636,16 @@ mod tests {
             .unwrap();
         };
         let append = |sent: Option<f64>, text: &str| {
-            append_if_last_sent(root.path(), USER, "c1", "ok", sent, &reply(text), Origin::Turn)
-                .unwrap()
+            append_if_last_sent(
+                root.path(),
+                USER,
+                "c1",
+                "ok",
+                sent,
+                &reply(text),
+                Origin::Turn,
+            )
+            .unwrap()
         };
         let saved = |done: &Appended| matches!(done, Appended::Saved { .. });
         let phone = r#"{"role":"user","content":"ok","at":1000}"#;
@@ -1648,9 +1656,13 @@ mod tests {
         assert_eq!(append(Some(2000.0), "for the laptop"), Appended::NotLast);
         assert!(saved(&append(Some(1000.0), "for the phone")));
         // Then the laptop's message is saved behind it, and its reply finds it.
-        let answered = format!(r#"[{phone},{{"role":"assistant","content":"for the phone"}},{laptop}]"#);
+        let answered =
+            format!(r#"[{phone},{{"role":"assistant","content":"for the phone"}},{laptop}]"#);
         stored(&answered);
-        assert_eq!(append(Some(1000.0), "for the phone, again"), Appended::NotLast);
+        assert_eq!(
+            append(Some(1000.0), "for the phone, again"),
+            Appended::NotLast
+        );
         assert!(saved(&append(Some(2000.0), "for the laptop")));
         let want = format!(
             r#"[{phone},{{"role":"assistant","content":"for the phone"}},{laptop},{{"role":"assistant","content":"for the laptop"}}]"#
@@ -1666,7 +1678,10 @@ mod tests {
             (r#"{"role":"user","content":"ok"}"#, Some(2000.0)),
             (r#"{"role":"user","content":"ok"}"#, None),
             (r#"{"role":"user","content":"ok","at":0}"#, Some(2000.0)),
-            (r#"{"role":"user","content":"ok","at":"soon"}"#, Some(2000.0)),
+            (
+                r#"{"role":"user","content":"ok","at":"soon"}"#,
+                Some(2000.0),
+            ),
             (phone, Some(0.0)),
             (phone, Some(f64::NAN)),
         ] {

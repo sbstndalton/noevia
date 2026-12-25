@@ -5461,9 +5461,15 @@ mod tests {
         write(d.path(), TOOL_USER, "qa-two", &saved, &Base::Absent, None).unwrap();
         let reply = wtf16::parse(r#"{"role":"assistant","content":"QA reply"}"#).unwrap();
         host.sent_at = Some(2000.0);
-        assert_eq!(host.append_if_last("qa-two", "ok", &reply), Ok("not-last".into()));
+        assert_eq!(
+            host.append_if_last("qa-two", "ok", &reply),
+            Ok("not-last".into())
+        );
         host.sent_at = Some(1000.0);
-        assert_eq!(host.append_if_last("qa-two", "ok", &reply), Ok("saved".into()));
+        assert_eq!(
+            host.append_if_last("qa-two", "ok", &reply),
+            Ok("saved".into())
+        );
         let now = read(d.path(), TOOL_USER, "qa-two").unwrap();
         assert!(js::stringify(&now.history).contains("QA reply"));
     }
