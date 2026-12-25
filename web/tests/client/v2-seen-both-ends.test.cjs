@@ -71,7 +71,8 @@ test('"It begins further up" brings the beginning right under what lies over it 
     const box = d.w.document.createElement('div'); box.style.overflowY = 'auto';
     const root = d.q('[data-text]').parentElement; root.parentElement.insertBefore(box, root); box.append(root);
     Object.defineProperty(box, 'clientHeight', { value: 600 });
-    Object.defineProperty(box, 'scrollTop', { get: () => w.scrolled, set: (v) => { w.scrolled = v; } });
+    let whole = (v) => v;
+    Object.defineProperty(box, 'scrollTop', { get: () => w.scrolled, set: (v) => { w.scrolled = whole(v); } });
     box.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 300, width: 300 });
     d.q('header').getBoundingClientRect = () => ({ top: 0, bottom: 560, height: 560, left: 0, right: 300, width: 300 });
     w.on = (x, y) => (y < 560 ? d.q('header b') : null);
@@ -84,6 +85,12 @@ test('"It begins further up" brings the beginning right under what lies over it 
     w.on = () => d.q('header b'); w.scrolled = 700;
     await d.act(async () => w.showStart(d.q('[data-mark="start"]'), d.q('[data-mark="end"]')));
     assert.deepEqual([w.scrolled, box.dataset.questionRoom], [700, undefined]);
+    // 32 px are left above the row of buttons, room for the first line only right at the top; and the browser scrolls to whole pixels, so the mark can stand a little above that.
+    const row = d.q('[data-row] button');
+    w.on = (x, y) => (y >= 32 ? row : null);
+    whole = (v) => Math.round(v) + 0.4;
+    await d.act(async () => w.showStart(d.q('[data-mark="start"]'), d.q('[data-mark="end"]')));
+    assert.ok(Math.abs(place(d.q('[data-mark="start"]'))) < 1, `${place(d.q('[data-mark="start"]'))}`);
   });
 });
 
