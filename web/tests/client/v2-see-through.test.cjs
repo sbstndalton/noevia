@@ -22,6 +22,7 @@ const FLOAT = {
 };
 const BOX = { little: num(/--see-box: (\d+)%; --see-float: \d+%; --see-blur: 22px/), black: { little: num(/\[data-oled\] \{ --bar-tame[^}]*--see-box: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{[^}]*--see-box: (\d+)%/) } };
 const BLACK = { little: num(/\[data-theme="dark"\]\[data-oled\] \{ --bar-tame[^}]*--see-strength: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{ --see-strength: (\d+)%/) };
+const BLACK_FLOAT = { little: num(/\[data-oled\] \{ --bar-tame[^}]*--see-float: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{[^}]*--see-float: (\d+)%/) };
 const TAME = { dark: css.match(/--see-tame: (brightness\([\d.]+\)); --bar-tame/)[1], light: css.match(/:root\[data-theme="light"\] \{ --see-tame: ([^;]+);/)[1], bar: css.match(/\[data-oled\] \{ --bar-tame: ([^;]+);/)[1] };
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 const WORDS = { little: decls(css.match(/& :is\(\.top, [^{]*\{([^}]*)\}/)[1]), more: decls(css.match(/:root\[data-transparency="more"\]:is\([^{]*:is\(\.top, [^{]*\{([^}]*)\}/)[1]) };
@@ -39,7 +40,7 @@ test('bars, menus, foot and message box: every word is AA over white, black and 
       for (const [picture, rgb] of Object.entries({ white: [255, 255, 255], black: [0, 0, 0], yellow: [255, 255, 0], cyan: [0, 255, 255], magenta: [255, 0, 255], red: [255, 0, 0], green: [0, 255, 0], blue: [0, 0, 255] })) {
       const behind = filtered({ rgb, alpha: 1 }, `saturate(${choice === 'more' ? 1.6 : 1.3}) ${floats ? TAME[mode] : oled ? TAME.bar : ''}`);
       // The message box lies on the ground of a bar.
-      const ground = what === 'message box' ? through(see, oled ? BOX.black[choice] : BOX[choice], through(hex(resolve('var(--bg)', vars)), bar, behind)) : through(see, floats && !oled ? FLOAT[choice][mode] : bar, behind);
+      const ground = what === 'message box' ? through(see, oled ? BOX.black[choice] : BOX[choice], through(hex(resolve('var(--bg)', vars)), bar, behind)) : through(see, floats ? (oled ? BLACK_FLOAT[choice] : FLOAT[choice][mode]) : bar, behind);
       for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
         const got = contrastOf(resolve(`var(${role})`, inside), ground); least = Math.min(least, got);
         assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} ${choice}: ${role} on the ${what} over ${picture} is ${got.toFixed(2)}:1`);
@@ -47,7 +48,9 @@ test('bars, menus, foot and message box: every word is AA over white, black and 
     }
   }
   assert.ok(STRENGTH.little.dark - STRENGTH.more.dark >= 7 && STRENGTH.little.light - STRENGTH.more.light >= 12, 'A little and More are more than a name');
-  for (const mode of ['dark', 'light']) assert.ok(FLOAT.little[mode] - FLOAT.more[mode] >= 18, `${mode}: far less fill with More`); assert.ok(BLACK.little - BLACK.more >= 18);
+  for (const mode of ['dark', 'light']) assert.ok(FLOAT.little[mode] - FLOAT.more[mode] >= 18, `${mode}: far less fill with More`); assert.ok(BLACK.little - BLACK.more >= 18 && BLACK_FLOAT.little - BLACK_FLOAT.more >= 18);
+  // A shared rule once gave every window the bars' fill, and the numbers above were nobody's.
+  assert.match(css, /\n\.nv-float \{ [^}]*--see-fill: var\(--see-float\); \}/); assert.match(css, /background-color: color-mix\(in oklab, var\(--see\) var\(--see-fill, var\(--see-strength\)\), transparent\)/);
   assert.ok(least < 5.5, `no more solid than it takes (${least.toFixed(2)})`);
 });
 

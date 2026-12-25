@@ -163,7 +163,7 @@
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --glass-base: var(--bg);
-  --glass-strength: 56%;
+  --glass-strength: 60%;
   --glass-scrim: #00000029;
   --glass-card: color-mix(in oklab, var(--glass-base) 30%, #ffffff);
   --glass-field: color-mix(in oklab, var(--glass-base) 92%, var(--text));
@@ -2217,16 +2217,16 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* A bottom sheet has no bottom edge. */
 /* Settings > Transparency. Off: solid. More: lets more of the page through; the quiet greys and the signal words step up with it, so every word stays at AA over the worst
    page there can be (tests/client/v2-glass.test.cjs measures it on every theme). */
-:root[data-transparency="more"] { --glass-blur: 10px; }
+:root[data-transparency="more"] { --glass-blur: 18px; }
 :root[data-transparency="more"]:not([data-custom]) { --glass-strength: 30%; }
-:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --glass-strength: 36%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --glass-strength: 44%; }
 :root[data-transparency="more"][data-own-glass] .nv-glass, :root[data-transparency="more"]:not([data-custom]) .nv-glass { --text-muted: var(--text); --text-subtle: var(--text); --danger: color-mix(in oklab, var(--danger-lift) 65%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 48%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 48%, var(--text)); }
 /* The little pictures of it: a sheet over a page, with the strengths above. */
 .glass-mini em { position: absolute; inset: 44px 6px 6px; border-radius: 9px; border: 1px solid var(--border); background: color-mix(in oklab, var(--glass-base) var(--t), transparent); }
 .glass-mini { --t: 48%; }
-[data-theme="light"] .glass-mini { --t: 56%; }
+[data-theme="light"] .glass-mini { --t: 60%; }
 .glass-mini[data-t="more"] { --t: 30%; }
-[data-theme="light"] .glass-mini[data-t="more"] { --t: 36%; }
+[data-theme="light"] .glass-mini[data-t="more"] { --t: 44%; }
 .glass-mini[data-t="off"] em { background: var(--glass-base); }
 .glass-mini:not([data-t="off"]) em { -webkit-backdrop-filter: blur(5px) saturate(1.4) var(--see-tame); backdrop-filter: blur(5px) saturate(1.4) var(--see-tame); }
 .nv-drawer.nv-glass { border-bottom: 0; }
@@ -2235,22 +2235,22 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    the menus. Where nothing is behind, it looks as it does without.
    No shade lies over the page behind them as it does behind a sheet, so the bars are filled more; every word is AA over white, black and the loudest pictures:
    tests/client/v2-see-through.test.cjs. */
-:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-float: 58%; --see-blur: 22px; --see-float-blur: 12px; --see-colour: 1.3;
-  /* What shines through is tamed first: dimmed by half behind a dark surface, brightened behind a light one. A white picture behind a dark window is a grey one then (a black one
+:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-float: 62%; --see-blur: 22px; --see-float-blur: 22px; --see-colour: 1.3;
+  /* What shines through is tamed first: dimmed behind a dark surface, brightened behind a light one. A white picture behind a dark window is a grey one then (a black one
      behind a light window too), and the surface needs far less fill for the same readable words. Its blur is
-     light, so that lines of text behind it stay to be seen as shapes, never as letters. The bars do without, except on True black: where nothing is under a bar it has to
+     as high as two lines of text: single lines would look like the rules between rows. The bars do without, except on True black: where nothing is under a bar it has to
      look like the page, and only black stays the same when it is dimmed. */
-  --see-tame: brightness(0.5); --bar-tame: brightness(1);
+  --see-tame: brightness(0.6); --bar-tame: brightness(1);
   /* A light that tells a state keeps its colour, also where the words around it are lifted. */
   --dot-ok: var(--success); --dot-warn: var(--warning); --dot-bad: var(--danger); }
-:root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-float-blur: 6px; --see-colour: 1.6; }
-:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; --see-float: 38%; }
-:root[data-theme="light"] { --see-tame: contrast(0.5) brightness(1.5); }
-:root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; --see-float: 62%; }
-:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; --see-float: 38%; }
+:root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-float-blur: 16px; --see-colour: 1.6; }
+:root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; --see-float: 44%; }
+:root[data-theme="light"] { --see-tame: contrast(0.6) brightness(1.4); }
+:root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; --see-float: 66%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; --see-float: 44%; }
 /* True black: the bars and the message box as well. The blur is lighter, so that lines and blocks of text stay to be seen as shapes, never as letters. */
-:root[data-theme="dark"][data-oled] { --bar-tame: brightness(0.5); --see-strength: 52%; --see-box: 45%; --see-float: 52%; --see-blur: 16px; }
-:root[data-transparency="more"][data-theme="dark"][data-oled] { --see-strength: 32%; --see-box: 20%; --see-float: 32%; --see-blur: 10px; }
+:root[data-theme="dark"][data-oled] { --bar-tame: brightness(0.5); --see-strength: 52%; --see-box: 45%; --see-float: 62%; --see-blur: 16px; }
+:root[data-transparency="more"][data-theme="dark"][data-oled] { --see-strength: 32%; --see-box: 20%; --see-float: 44%; --see-blur: 10px; }
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
 .slim-menu { --see: var(--menu-slim); }
@@ -2278,6 +2278,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
     /* The shade over the page behind a window lets more of it through as well: under the full one there would be nothing left to see. */
     & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
+    /* Its close button has no fill of its own; it blurs what scrolls beneath it. */
+    & .nv-float [data-slot="dialog-close"]:not(:hover) { background-color: transparent; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
     /* What stays at the top of one while the rest scrolls beneath it. */
     & .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"]) { background-color: color-mix(in oklab, var(--see) 88%, transparent); -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
     & .nv-float:has([data-approval="open"], [data-action-end]) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }

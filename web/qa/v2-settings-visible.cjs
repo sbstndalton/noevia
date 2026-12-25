@@ -100,7 +100,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           for (const [name, sel, open] of FLOATS) {
             try {
               await p.goto('about:blank'); /* nothing left open from before */ await stand(p, '#/chat/qa-c1'); if (open) await open(p); const el = p.locator(sel).last(); await el.waitFor({ state: 'visible', timeout: 8000 }); await p.waitForTimeout(500); const box = await el.boundingBox();
-              seen[`${name} ${glass}`] = { box, pic: await p.screenshot({ clip: box }), whole: SHOTS && open ? await p.screenshot() : null, css: await el.evaluate((e) => { const c = getComputedStyle(e); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none' }; }) };
+              seen[`${name} ${glass}`] = { box, pic: await p.screenshot({ clip: box }), whole: SHOTS && open ? await p.screenshot() : null, css: await el.evaluate((e) => { const c = getComputedStyle(e); return { fill: parseFloat(c.getPropertyValue('--see-float')) / 100, floats: e.matches('.nv-float'), bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none' }; }) };
             } catch (e) { check(false, `${at} ${name} ${glass}: ${e.message.split('\n')[0]}`); }
           }
           if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [name] of FLOATS) { const s = seen[`${name} ${glass}`]; if (s?.whole) fs.writeFileSync(path.join(SHOTS, `float-${mode}${trueBlack ? '-black' : ''}-${theme}-${name.replace(/ /g, '-')}-${glass}.png`), s.whole); } }
@@ -110,11 +110,14 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           const [o, l, m] = ['off', 'little', 'more'].map((g) => seen[`${name} ${g}`]); if (!o || !l || !m) continue; const size = (x) => [x.box.x, x.box.y, x.box.width, x.box.height].map(Math.round).join(' ');
           check(!clear(o.css.bg) && clear(l.css.bg) && clear(m.css.bg) && l.css.bg !== m.css.bg, `${at} ${name}: solid, a little, more (${o.css.bg}, ${l.css.bg}, ${m.css.bg})`); check(size(o) === size(l) && size(o) === size(m), `${at} ${name}: nothing moves (${size(o)}, ${size(l)}, ${size(m)})`);
           const [a, b, c] = [await differs(o.pic, l.pic), await differs(o.pic, m.pic), await differs(l.pic, m.pic)];
+          // The fill that was measured to be readable is the one on screen: a stronger rule once gave every window the bars' fill.
+          for (const x of [l, m]) if (x.css.floats) check(Math.abs(Number(x.css.bg.match(/([\d.]+)\)$/)?.[1]) - x.css.fill) < 0.01, `${at} ${name}: filled as meant (${x.css.bg}, ${x.css.fill})`);
           // The side list has only the theme's light behind it, and with True black nothing: there it stays black, and the page says so.
           if (trueBlack && name === 'side list') check((await share(m.pic, 0.6, 0.8)) > 80, `${at} ${name}: stays black`); else {
             // On True black, which he uses, the steps have to be plain; a small menu over a side list of nearly its own colour can differ by little, and the numbers say so.
             const [d, e, f] = [await apart(o.pic, l.pic), await apart(o.pic, m.pic), await apart(l.pic, m.pic)];
-            check(trueBlack ? b >= 30 && e >= 8 && f >= 2.5 : b >= 5 && e > d - 0.2 && e >= 1, `FLOAT ${at} ${name}: off/little ${a}% by ${d}, off/more ${b}% by ${e}, little/more ${c}% by ${f} of 255`);
+            // The model menu is nearly black by itself: what differs there is the text behind it.
+            check(trueBlack ? b >= 30 && e >= (name === 'models' ? 5 : 8) && f >= 2.5 : b >= 5 && e > d - 0.2 && e >= 1, `FLOAT ${at} ${name}: off/little ${a}% by ${d}, off/more ${b}% by ${e}, little/more ${c}% by ${f} of 255`);
           }
         }
       }

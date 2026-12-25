@@ -52,7 +52,7 @@ test('every text role is AA on the glass over a white page (dark) or a black one
 test('Transparency "More": lets more through than any of today\'s strengths and still every text role is AA over the worst page, on every theme; "Off" is solid', () => {
   const more = decls(css.match(/:root\[data-transparency="more"\]:not\(\[data-custom\]\) \.nv-glass \{([^}]*)\}/)[1]);
   const strength = { dark: css.match(/:root\[data-transparency="more"\]:not\(\[data-custom\]\) \{ --glass-strength: (\d+)%; \}/)[1], light: css.match(/:root\[data-transparency="more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ --glass-strength: (\d+)%; \}/)[1] };
-  assert.ok(Number(strength.dark) <= 32 && Number(strength.light) <= 36);
+  assert.ok(Number(strength.dark) <= 32 && Number(strength.light) <= 44);
   const hexOf = (c) => `#${c.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
   for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of presets()) {
     const vars = rootVars({ mode, oled, preset }); const outer = { ...vars };
@@ -67,11 +67,11 @@ test('Transparency "More": lets more through than any of today\'s strengths and 
   }
   assert.match(css, /:root\[data-transparency\]:not\(\[data-transparency="off"\], \[data-custom\], \[data-glass="solid"\]\) \.nv-glass \{/, 'see-through only where it was chosen');
   // The little pictures use the strengths they stand for.
-  for (const [sel, n] of [['.glass-mini', 48], ['[data-theme="light"] .glass-mini', 56], ['.glass-mini[data-t="more"]', strength.dark], ['[data-theme="light"] .glass-mini[data-t="more"]', strength.light]]) assert.ok(css.includes(`${sel} { --t: ${n}%; }`), sel);
+  for (const [sel, n] of [['.glass-mini', 48], ['[data-theme="light"] .glass-mini', 60], ['.glass-mini[data-t="more"]', strength.dark], ['[data-theme="light"] .glass-mini[data-t="more"]', strength.light]]) assert.ok(css.includes(`${sel} { --t: ${n}%; }`), sel);
 });
 
 test('A little is far from More, the same on a phone and a computer', () => {
-  assert.deepEqual(desktop, ['48%', '56%']); assert.doesNotMatch(css, /@media \(max-width: 767px\) \{\s*:root, \[data-theme="dark"\] \{ --glass-strength/);
+  assert.deepEqual(desktop, ['48%', '60%']); assert.doesNotMatch(css, /@media \(max-width: 767px\) \{\s*:root, \[data-theme="dark"\] \{ --glass-strength/);
 });
 
 test('what is behind is seen: its colour and shape through a blur no word can be read through, and no edge or rim of its own (owner, 2026-12-24)', () => {

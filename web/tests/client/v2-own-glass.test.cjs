@@ -31,7 +31,7 @@ test('the glass under one\'s own colours: every word 4.5:1 over the worst page t
       works++; assert.ok(s >= CLEAREST[choice][dark ? 'dark' : 'light'] && s <= STILL_GLASS);
       const outer = { ...vars }; for (const k of ['danger', 'warning', 'success']) outer[`--${k}-lift`] = hex(resolve(`var(--${k}-lift)`, vars));
       const base = hex(resolve('var(--glass-base)', vars)); const inside = { ...outer, ...GLASS, ...(choice === 'more' ? MORE : {}), '--glass-base': base };
-      const page = filtered(over(resolve('var(--glass-scrim)', vars), { rgb: dark ? [255, 255, 255] : [0, 0, 0], alpha: 1 }), dark ? 'brightness(0.5)' : 'contrast(0.5) brightness(1.5)'); const glass = over(resolve(`color-mix(in oklab, ${base} ${s}%, transparent)`, {}), page);
+      const page = filtered(over(resolve('var(--glass-scrim)', vars), { rgb: dark ? [255, 255, 255] : [0, 0, 0], alpha: 1 }), dark ? 'brightness(0.6)' : 'contrast(0.6) brightness(1.4)'); const glass = over(resolve(`color-mix(in oklab, ${base} ${s}%, transparent)`, {}), page);
       for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
         const word = resolve(`var(${role})`, inside); const need = Math.min(4.5, contrastOf(word, resolve(base, {})) - 0.12); const is = contrastOf(word, glass);
         assert.ok(is >= need, `${JSON.stringify(c)} black ${trueBlack} ${choice} ${s}%: ${role} ${is.toFixed(2)}:1, needs ${need.toFixed(2)}`);
