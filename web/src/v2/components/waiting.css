@@ -1,9 +1,20 @@
 /* "Waiting for you": the line above every page (WaitingLine.tsx) and the page it opens (surfaces/Waiting.tsx). As in Code, words straight on the page. */
 .waiting-slot { flex: none }
 .waiting-line { display: flex; align-items: center; gap: var(--sp-3); min-height: 44px; padding-inline: var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text); font-size: 14px; font-weight: 500 }
-[data-shell="phone"] .waiting-line { min-height: calc(44px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
-/* The line has already kept clear of the camera, so the bar under it needs not; put away for want of room, it keeps clear of nothing. */
-[data-shell="phone"] main:not([data-little-room], [data-little-room] *):has(.waiting-line) .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
+@media (min-height: 30.01rem) {
+  .waiting-line { min-height: calc(44px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
+  /* The line has already kept clear of the camera, so the bar under it needs not; put away for want of room, it keeps clear of nothing. */
+  [data-shell="phone"] main:not([data-little-room], [data-little-room] *):has(.waiting-line) .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
+}
+/* A phone on its side has width to spare and no height: the line stands upright at the edge of the page, the mark and the number, and every room keeps its height. */
+@media (max-height: 30rem) {
+  main:not([data-little-room] *):has(> .waiting-slot > .waiting-line) { position: relative; padding-inline-end: calc(44px + env(safe-area-inset-right, 0px)) }
+  .waiting-slot:has(> .waiting-line) { position: absolute; inset-block: 0; inset-inline-end: 0; width: calc(44px + env(safe-area-inset-right, 0px)) }
+  .waiting-line { flex-direction: column; gap: var(--sp-1); height: 100%; padding: calc(var(--sp-3) + env(safe-area-inset-top, 0px)) env(safe-area-inset-right, 0px) 0 0; border-bottom: 0; border-inline-start: 1px solid var(--border) }
+  .waiting-line::after { content: attr(data-short); content: attr(data-short) / "" }
+  .waiting-line > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .waiting-line > .waiting-go { display: none }
+}
 .waiting-line > span { min-width: 0 }
 .waiting-mark { flex: none; width: 18px; height: 18px; color: var(--warning) }
 .waiting-go { flex: none; width: 16px; height: 16px; margin-inline-start: auto; color: var(--text-subtle) }
