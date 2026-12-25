@@ -278,6 +278,8 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.attach.deleted": "Den här chatten har raderats.",
   "chat.attach.readingFile": "Läser filen",
   "chat.attach.fileFailed": "Filen kunde inte bifogas. Försök igen.",
+  "chat.attach.inMessage": "Filen hör till ett meddelande du har skickat, så den blir kvar.",
+  "chat.attach.unreadable": "Noevia kan inte läsa den här chatten just nu, så filen togs inte bort.",
   "chat.skill.title": "Använd en granskad färdighet för nästa meddelande. Färdigheter ger inte Noevia några nya behörigheter.",
   "chat.memory.title": "Chattminne",
   "chat.memory.ariaPercent": "Chattminnet är {percent} fullt. Visa detaljer",

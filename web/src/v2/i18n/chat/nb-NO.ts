@@ -278,6 +278,8 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.attach.deleted": "Denne chatten ble slettet.",
   "chat.attach.readingFile": "Leser filen",
   "chat.attach.fileFailed": "Filen kunne ikke legges ved. Prøv igjen.",
+  "chat.attach.inMessage": "Filen hører til en melding du har sendt, så den blir værende.",
+  "chat.attach.unreadable": "Noevia kan ikke lese denne chatten akkurat nå, så filen ble ikke slettet.",
   "chat.skill.title": "Bruk én kontrollert ferdighet for neste melding. Ferdigheter gir ikke Noevia nye tillatelser.",
   "chat.memory.title": "Chat-minne",
   "chat.memory.ariaPercent": "Chat-minnet er {percent} fullt. Vis detaljer",

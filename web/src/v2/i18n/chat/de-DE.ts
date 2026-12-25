@@ -278,6 +278,8 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.attach.deleted": "Dieser Chat wurde gelöscht.",
   "chat.attach.readingFile": "Datei wird gelesen",
   "chat.attach.fileFailed": "Diese Datei konnte nicht angehängt werden. Versuche es noch einmal.",
+  "chat.attach.inMessage": "Diese Datei gehört zu einer Nachricht, die du gesendet hast. Sie bleibt.",
+  "chat.attach.unreadable": "Noevia kann diesen Chat gerade nicht lesen. Die Datei wurde nicht gelöscht.",
   "chat.skill.title": "Einen geprüften Skill für die nächste Nachricht verwenden. Skills geben Noevia keine neuen Berechtigungen.",
   "chat.memory.title": "Chat-Gedächtnis",
   "chat.memory.ariaPercent": "Chat-Gedächtnis zu {percent} voll. Details anzeigen",

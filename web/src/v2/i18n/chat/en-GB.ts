@@ -277,6 +277,8 @@ export const EN_GB_CHAT = {
   "chat.attach.deleted": "This chat was deleted.",
   "chat.attach.readingFile": "Reading the file",
   "chat.attach.fileFailed": "This file could not be attached. Try again.",
+  "chat.attach.inMessage": "This file belongs to a message you sent, so it stays.",
+  "chat.attach.unreadable": "Noevia can't read this chat right now, so the file wasn't deleted.",
   "chat.skill.title": "Use one reviewed skill for the next message. Skills do not give Noevia any new permissions.",
   "chat.memory.title": "Chat memory",
   "chat.memory.ariaPercent": "Chat memory {percent} full. Show details",
