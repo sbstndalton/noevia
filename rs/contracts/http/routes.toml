@@ -494,6 +494,13 @@ owner = "rust"
 methods = ["GET", "HEAD"]
 via = "lib.rs"
 
+# Subscription sign-in history summary (cli_provider_routes.rs, behind signInHistory).
+[[route]]
+path = "/api/cli-providers/earlier/{chatId}"
+owner = "rust"
+methods = ["GET"]
+via = "lib.rs"
+
 [[route]]
 path = "/api/cli-providers/{*}"
 owner = "rust"
@@ -1717,31 +1724,6 @@ via = "lib.rs"
 path = "/api/channels/{id}"
 owner = "rust"
 methods = ["PATCH", "DELETE"]
-via = "lib.rs"
-
-# Agent missions (missions_routes.rs, behind NOEVIA_MISSIONS_KEEPER_URL / NOEVIA_MISSIONS_OWNER).
-# Dispatched in lib.rs before native_for.
-[[route]]
-path = "/api/missions/letters"
-owner = "rust"
-methods = ["GET"]
-via = "lib.rs"
-
-[[route]]
-path = "/api/missions/letters/{id}/reply"
-owner = "rust"
-methods = ["POST"]
-via = "lib.rs"
-
-[[route]]
-path = "/api/missions/tools"
-owner = "rust"
-methods = ["GET"]
-via = "lib.rs"
-
-[[route]]
-path = "/api/missions/tools/{tool}"
-owner = "rust"
 via = "lib.rs"
 
 # Novie's computer screen and hand WebSockets (novie_screen.rs, novie_hand.rs, behind

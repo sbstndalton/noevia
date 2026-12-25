@@ -999,7 +999,6 @@ mod tests {
             "lib.rs" if filled == crate::chat_detach::STOP_PATH => "chat_detach::STOP_PATH",
             "lib.rs" if crate::cli_provider_routes::owns(&filled) => "cli_provider_routes::owns",
             "lib.rs" if crate::hermes_diary_bridge::owns(&filled) => "hermes_diary_bridge::owns",
-            "lib.rs" if crate::missions_routes::owns(&filled) => "missions_routes::owns",
             "lib.rs" if filled.starts_with("/api/model-manager/") => {
                 "app.config.model_manager.answers"
             }
