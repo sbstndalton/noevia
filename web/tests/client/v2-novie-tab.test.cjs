@@ -1808,6 +1808,17 @@ test('what she is doing elsewhere: in her words and in ours, never more than is 
     for (const step of ['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']) assert.match((await says(it('elsewhere', { step })))[1], /^[a-z ]+$/, step);
     assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214, of: 380 })), ['Doing something of her own', 'Sorting your photos, 214 of 380']);
     assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214 })), ['Doing something of her own', 'Sorting your photos'], 'one number alone says nothing');
+    // Something of her own: her line, and the kind of step if she lets it be shown. All four, and none of them says that something is missing.
+    const line = 'Drawing the harbour again', own = 'Doing something of her own';
+    assert.deepEqual(await says(it('own', { words: line, step: 'drawing' })), [own, `${line} · drawing`]);
+    assert.deepEqual(await says(it('own', { step: 'reading' })), [own, 'reading']);
+    assert.deepEqual(await says(it('own', { words: line })), [own, line]);
+    assert.deepEqual(await says(it('own')), [own, null]);
+    assert.deepEqual(await says(it('own', { where: 't3', thread: 'Search in Noevia' })), [own, null], 'never where, or in which chat');
+    // A word this page has no words for is not shown, nor is her Diary; the rest still is.
+    for (const kind of ['own', 'elsewhere']) for (const step of ['juggling', 'diary', 'elsewhere', 'own', 'since']) assert.deepEqual((await says(it(kind, { words: line, step, where: kind === 'own' ? null : 'moon' })))[1], line, `${kind} ${step}`);
+    assert.equal(d.q('.nt-bar small').textContent, 'Busy in another chat', 'an unknown place is no place');
+    assert.doesNotMatch(d.q('.nt').textContent, /novie\.doing|undefined|null/);
     // Her words are words.
     await says(it('own', { words: '<img src=x> **b**' }));
     assert.equal(d.q('[data-novie-doing]').textContent, '<img src=x> **b**');
