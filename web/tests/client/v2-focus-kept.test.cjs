@@ -41,8 +41,11 @@ test('a sheet opened by code gives the focus back to what opened it, unless he h
     const E = d.React.createElement;
     function Page() {
       const [open, setOpen] = d.React.useState(false);
+      const goesOn = d.React.useRef(false);
+      // While it is open the sheet holds the focus: he can only go on once it closes.
+      d.React.useEffect(() => { if (!open && goesOn.current) d.q('#next').focus(); }, [open]);
       return E('div', null, E('button', { id: 'opens', onClick: () => setOpen(true) }, 'Open it'), E('input', { id: 'next' }),
-        E(Drawer, { open, onOpenChange: setOpen }, E(DrawerContent, null, E(DrawerTitle, null, 'Sheet'), E(DrawerDescription, null, 'Sheet'), E('button', { id: 'goes-on', onClick: () => { setOpen(false); d.q('#next').focus(); } }, 'Go on'))));
+        E(Drawer, { open, onOpenChange: setOpen }, E(DrawerContent, null, E(DrawerTitle, null, 'Sheet'), E(DrawerDescription, null, 'Sheet'), E('button', { id: 'goes-on', onClick: () => { goesOn.current = true; setOpen(false); } }, 'Go on'))));
     }
     await d.mount(E(Page));
     const opener = d.q('#opens');
@@ -54,7 +57,7 @@ test('a sheet opened by code gives the focus back to what opened it, unless he h
     await d.click(d.q('#goes-on'));
     await d.waitFor(() => !d.q('[data-slot="drawer-content"][data-state="open"]'), { what: 'the sheet to close' });
     await d.settle(600);
-    assert.ok(at(d) !== opener, 'the opener does not take the focus from where he went');
+    assert.ok(at(d) === d.q('#next'), `the focus stays where he went: ${at(d).outerHTML.slice(0, 80)}`);
   });
 });
 
