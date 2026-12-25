@@ -147,7 +147,9 @@ pub fn export_on(
             Outcome::TooLarge(assemble::too_large_message(limits))
         }
         Err(assemble::Error::Zip(crate::Error::Io(std::io::ErrorKind::StorageFull))) => {
-            eprintln!("noevia-server: an export was stopped, the drive of the data folder is almost full");
+            eprintln!(
+                "noevia-server: an export was stopped, the drive of the data folder is almost full"
+            );
             Outcome::NoSpace
         }
         Err(e) => {

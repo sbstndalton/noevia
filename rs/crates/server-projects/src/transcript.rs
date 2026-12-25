@@ -645,11 +645,9 @@ fn already_archived(file: &Path, next: &[JValue], stored: &JValue) -> usize {
             .filter(|k| *k <= old.len() && next.get(*k) == Some(first))
             .find(|k| {
                 let tail = old.get(old.len() - k..).unwrap_or(&[]);
-                tail.iter()
-                    .zip(next)
-                    .all(|(line, entry)| {
-                        wtf16::stringify(entry).is_some_and(|text| text.as_bytes() == *line)
-                    })
+                tail.iter().zip(next).all(|(line, entry)| {
+                    wtf16::stringify(entry).is_some_and(|text| text.as_bytes() == *line)
+                })
             })
     };
     count(next)

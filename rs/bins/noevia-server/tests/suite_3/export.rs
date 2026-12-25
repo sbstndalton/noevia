@@ -112,12 +112,7 @@ async fn front_with(limits: Limits, space: Space) -> Front {
     Arc::get_mut(&mut app).unwrap().export = Exports::new(space);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(serve(
-        listener,
-        app,
-        limits,
-        std::future::pending(),
-    ));
+    tokio::spawn(serve(listener, app, limits, std::future::pending()));
     let setup = format!(
         r#"{{"setupCode":"{CODE}","username":"owner","password":"synthetic export password","diaryEnabled":false}}"#
     );
@@ -424,7 +419,11 @@ impl Front {
     async fn free_again(&self, jar: &str) -> bool {
         let until = Instant::now() + Duration::from_secs(5);
         while Instant::now() < until {
-            if get(self.addr, "/api/export/conversations", Some(jar)).await.0 == 200 {
+            if get(self.addr, "/api/export/conversations", Some(jar))
+                .await
+                .0
+                == 200
+            {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -435,7 +434,9 @@ impl Front {
 
 #[cfg(target_os = "linux")]
 fn length(head: &str) -> usize {
-    let line = head.lines().find_map(|l| l.strip_prefix("content-length: "));
+    let line = head
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length: "));
     line.unwrap().parse().unwrap()
 }
 

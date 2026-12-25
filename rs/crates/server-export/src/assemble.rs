@@ -28,8 +28,8 @@
 //! Narrower admission, as refusals ([`Error::Unsupported`]), never as different bytes: a list
 //! (free chats, projects, a project's chats) that is truthy but not an array; and a `now` outside
 //! years 0..=9999.
-use crate::markdown;
 use crate::disk::{Disk, Spool};
+use crate::markdown;
 use js_json::JValue;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};

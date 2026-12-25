@@ -111,8 +111,7 @@ impl Activity {
     }
     fn stalled(&self, bound: Duration) -> bool {
         let last = Duration::from_millis(self.taken_ms.load(Ordering::Relaxed));
-        self.download.load(Ordering::Relaxed)
-            && self.start.elapsed().saturating_sub(last) >= bound
+        self.download.load(Ordering::Relaxed) && self.start.elapsed().saturating_sub(last) >= bound
     }
     fn idle_for(&self) -> Duration {
         let last = Duration::from_millis(self.last_ms.load(Ordering::Relaxed));
