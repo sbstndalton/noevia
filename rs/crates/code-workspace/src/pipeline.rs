@@ -12,7 +12,7 @@ use std::path::Path;
 /// `execFileSync`'s buffer for a diff read for review (code-workspace.cjs `CHANGE_MAX_BUFFER`).
 pub const CHANGE_MAX_BUFFER: usize = 16 * 1024 * 1024;
 
-fn coded(code: &'static str, message: &str) -> Error {
+pub(crate) fn coded(code: &'static str, message: &str) -> Error {
     Error {
         status: None,
         code: Some(code),

@@ -79,6 +79,7 @@
 #![forbid(unsafe_code)]
 
 pub mod git;
+pub mod goes_on;
 pub mod paths;
 pub mod pipeline;
 
@@ -1357,6 +1358,12 @@ impl Workspaces {
     /// Takes the workspace for one task (one live claim per repository and branch).
     pub fn claim(&self, claim: Claim<'_>) -> Result<JValue, Error> {
         let _held = self.guard();
+        self.claim_at(&claim, None)
+    }
+
+    /// `start`: the commit the task's branch begins at (none: the source's HEAD, as Node). A branch
+    /// that is there already is only ever claimed at its own tip.
+    pub(crate) fn claim_at(&self, claim: &Claim<'_>, start: Option<&str>) -> Result<JValue, Error> {
         let id = claim.task_id;
         Self::check_id(id)?;
         if self.read(id)?.is_some() {
@@ -1424,15 +1431,17 @@ impl Workspaces {
             Mode::Clone => {
                 self.run(&args(&["clone", "--quiet", "--shared", &repo, &tree]), None)
                     .map_err(raw)?;
-                if let Err(e) = self.run(&args(&["checkout", "--quiet", "-B", &name]), Some(&tree))
-                {
+                let mut checkout = args(&["checkout", "--quiet", "-B", &name]);
+                checkout.extend(start.map(str::to_string));
+                if let Err(e) = self.run(&checkout, Some(&tree)) {
                     let _ = remove_all(&tree);
                     return Err(raw(e));
                 }
             }
             Mode::Worktree => {
-                self.run(&args(&["worktree", "add", "-B", &name, &tree]), Some(&repo))
-                    .map_err(raw)?;
+                let mut add = args(&["worktree", "add", "-B", &name, &tree]);
+                add.extend(start.map(str::to_string));
+                self.run(&add, Some(&repo)).map_err(raw)?;
             }
         }
         let base_sha = self
@@ -1959,7 +1968,7 @@ impl Workspaces {
     /// tree and marks the claim stuck. [`JValue::Null`] when the task has no record.
     pub fn release(&self, task_id: &str, remove_branch: bool) -> Result<JValue, Error> {
         let _held = self.guard();
-        let Some(record) = self.read(task_id)? else {
+        let Some(mut record) = self.read(task_id)? else {
             return Ok(JValue::Null);
         };
         if record.get("status").as_str() == Some("released") {
@@ -2053,7 +2062,27 @@ impl Workspaces {
                 Some(&repo),
             ) {
                 let lower = e.message.to_lowercase();
-                if !(lower.contains("couldn't find remote ref")
+                // The task went on from an earlier one and rewrote its commits, or somebody added to
+                // that branch meanwhile. Nothing is forced: the work goes on a branch of its own.
+                let own = format!("{BRANCH_PREFIX}{task_id}");
+                let beside = record.get("continues").as_str().is_some()
+                    && branch != own
+                    && self
+                        .run(
+                            &hostile(&[
+                                "-c",
+                                "protocol.ext.allow=never",
+                                "fetch",
+                                "--quiet",
+                                &path,
+                                &format!("{branch}:{own}"),
+                            ]),
+                            Some(&repo),
+                        )
+                        .is_ok();
+                if beside {
+                    record = with(&record, vec![("branch", s(&own))]);
+                } else if !(lower.contains("couldn't find remote ref")
                     || lower.contains("not found in upstream"))
                 {
                     return self.stuck(

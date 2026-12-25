@@ -121,6 +121,8 @@ pub const NEEDS_RECONCILE_TOOL_REASON: &str =
     "The server restarted after external tool activity; verify before retrying.";
 pub const NEEDS_RECONCILE_APPROVAL_REASON: &str =
     "The server restarted while waiting for approval; verify before retrying.";
+/// Two messages after one finished job: only the first goes on from it.
+pub const NOT_THE_LAST: &str = "This task already goes on in a newer one";
 const UNREADABLE: &str = "Unreadable job journal; review required";
 
 /// A refused operation: jobs.cjs's `Error`, with its `status` (`None`: an error without one,
@@ -565,7 +567,67 @@ impl Store {
 
     /// jobs.cjs `create`: the new job's id.
     pub fn create(&self, job: NewJob<'_>) -> Result<String, Refusal> {
+        self.create_from(job, None)
+    }
+
+    /// A job that goes on from the finished Code job `earlier` of the same project, which nobody has
+    /// gone on from yet: of two at once, one is refused ([`NOT_THE_LAST`]).
+    pub fn create_next(&self, job: NewJob<'_>, earlier: &str) -> Result<String, Refusal> {
+        self.create_from(job, Some(earlier))
+    }
+
+    /// The chain `id` is in, oldest first. Links that lead nowhere or in a circle end it.
+    pub fn chain(&self, id: &str) -> Result<Vec<Job>, Refusal> {
         let _held = self.guard();
+        self.chain_unlocked(id)
+    }
+
+    fn chain_unlocked(&self, id: &str) -> Result<Vec<Job>, Refusal> {
+        let mut all = std::collections::BTreeMap::new();
+        for id in self.ids() {
+            if let Some(job) = self.readable(&id)? {
+                all.insert(id, job);
+            }
+        }
+        let mut out: std::collections::VecDeque<Job> = all.remove(id).into_iter().collect();
+        while let Some(before) = out.front().and_then(|j| j.continues.clone()) {
+            match all.remove(&before) {
+                Some(job) => out.push_front(job),
+                None => break,
+            }
+        }
+        while let Some(last) = out.back().and_then(|j| j.id.as_str().map(str::to_string)) {
+            let next = all
+                .iter()
+                .find(|(_, j)| j.continues.as_deref() == Some(last.as_str()))
+                .map(|(id, _)| id.clone());
+            match next.and_then(|id| all.remove(&id)) {
+                Some(job) => out.push_back(job),
+                None => break,
+            }
+        }
+        Ok(out.into())
+    }
+
+    fn create_from(&self, job: NewJob<'_>, earlier: Option<&str>) -> Result<String, Refusal> {
+        let _held = self.guard();
+        if let Some(earlier) = earlier {
+            let chain = self.chain_unlocked(earlier)?;
+            let same = |j: &Job| {
+                j.kind.as_str() == Some(job.kind) && j.project_id.as_str() == job.project_id
+            };
+            match chain.last() {
+                Some(last) if last.id.as_str() == Some(earlier) && same(last) => {
+                    if !finished(last) {
+                        return Err(Refusal::new(Some(409), "The earlier task has not finished"));
+                    }
+                }
+                Some(_) if chain.iter().any(same) => {
+                    return Err(Refusal::new(Some(409), NOT_THE_LAST));
+                }
+                _ => return Err(Refusal::new(Some(404), "Task not found")),
+            }
+        }
         if job.kind.is_empty() {
             return Err(Refusal::new(None, "Job kind required"));
         }
@@ -603,13 +665,16 @@ impl Store {
             }
         }
         let text = |v: Option<&str>| v.map_or(JValue::Null, |s| JValue::Str(s.to_string()));
-        let data = JValue::obj([
+        let mut data = vec![
             ("kind", JValue::Str(job.kind.to_string())),
             ("projectId", text(job.project_id)),
             ("parentId", text(job.parent_id)),
             ("capabilities", JValue::Arr(unique)),
-        ]);
-        self.append_unlocked(&id, "job.created", data, true)?;
+        ];
+        if earlier.is_some() {
+            data.push(("continues", text(earlier)));
+        }
+        self.append_unlocked(&id, "job.created", JValue::obj(data), true)?;
         Ok(id)
     }
 
@@ -783,33 +848,80 @@ impl Store {
 
     /// jobs.cjs `prune`: finished jobs of this store's kinds older than `retain_ms`, and all but the
     /// newest `max_jobs` of them, are removed. Unreadable journals are never removed.
+    ///
+    /// Jobs that go on from one another count as one, as old as the newest of them, and go together:
+    /// a chain never loses its beginning or its middle, and one that still works loses nothing.
     pub fn prune(&self) -> Result<(), Refusal> {
         let _held = self.guard();
         self.prune_unlocked()
     }
 
     fn prune_unlocked(&self) -> Result<(), Refusal> {
-        let mut done: Vec<(f64, String)> = Vec::new();
+        let mut jobs = Vec::new();
         for id in self.ids() {
-            if let Some(job) = self.readable(&id)? {
-                if finished(&job) && self.of_kind(&job) {
-                    done.push((js_number(&job.updated_at), id));
-                }
+            if let Some(job) = self.readable(&id)?.filter(|job| self.of_kind(job)) {
+                jobs.push((id, job));
             }
         }
+        let before: std::collections::HashMap<&str, &str> = jobs
+            .iter()
+            .filter_map(|(id, job)| Some((id.as_str(), job.continues.as_deref()?)))
+            .collect();
+        // The first job of each chain, and how far from it a job is.
+        let first = |id: &str| {
+            let (mut at, mut steps) = (id, 0usize);
+            while let Some(earlier) = before.get(at).filter(|_| steps < jobs.len()) {
+                (at, steps) = (*earlier, steps + 1);
+            }
+            (at.to_string(), steps)
+        };
+        let mut done: Vec<(f64, Vec<(usize, String)>)> = Vec::new();
+        let mut place: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut working = std::collections::HashSet::new();
+        for (id, job) in &jobs {
+            let (chain, steps) = first(id);
+            if !finished(job) {
+                working.insert(chain);
+                continue;
+            }
+            let updated = js_number(&job.updated_at);
+            let at = *place.entry(chain).or_insert_with(|| {
+                done.push((f64::NAN, Vec::new()));
+                done.len() - 1
+            });
+            if let Some((newest, ids)) = done.get_mut(at) {
+                *newest = newest.max(updated);
+                ids.push((steps, id.clone()));
+            }
+        }
+        let kept: std::collections::HashSet<usize> = place
+            .iter()
+            .filter(|(chain, _)| working.contains(*chain))
+            .map(|(_, at)| *at)
+            .collect();
+        let mut done: Vec<(f64, Vec<(usize, String)>)> = done
+            .into_iter()
+            .enumerate()
+            .filter(|(at, _)| !kept.contains(at))
+            .map(|(_, chain)| chain)
+            .collect();
         // `b.updatedAt - a.updatedAt`, a stable sort. A time that is not a number (NaN) sorts
         // last here, so the order is total; V8's order for it is unspecified.
         done.sort_by(|a, b| key(b.0).total_cmp(&key(a.0)));
-        for (i, (updated, id)) in done.iter().enumerate() {
+        for (i, (updated, ids)) in done.iter_mut().enumerate() {
             // With NaN the age test is false, as in JS.
-            if (self.now)() - updated > self.options.retain_ms || i >= self.options.max_jobs {
-                // The file by its own name: jobs.cjs removed `file(job.id)`, the id its
-                // `job.created` row names, which may be another job's file or none at all.
-                let path = self.file(id)?;
-                match fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(io(&e)),
+            if (self.now)() - *updated > self.options.retain_ms || i >= self.options.max_jobs {
+                // The newest first: what an interrupted clean-up leaves is a chain from its start.
+                ids.sort_by_key(|(steps, _)| std::cmp::Reverse(*steps));
+                for (_, id) in ids {
+                    // The file by its own name: jobs.cjs removed `file(job.id)`, the id its
+                    // `job.created` row names, which may be another job's file or none at all.
+                    let path = self.file(id)?;
+                    match fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(io(&e)),
+                    }
                 }
             }
         }

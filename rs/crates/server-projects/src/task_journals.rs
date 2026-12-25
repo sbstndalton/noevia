@@ -84,6 +84,10 @@ pub struct Job {
     pub review: Option<JValue>,
     /// `Some` only on a journal with lifecycle authority events.
     pub authoritative: Option<Authority>,
+    /// The whole message the task was started with, where the journal has it (noevia#4703).
+    pub request: JValue,
+    /// The finished task this one goes on from, on its branch and with what was said there.
+    pub continues: Option<String>,
     /// A Code task's question that waits in the journal itself, with no program behind it.
     pub parked: Option<Parked>,
 }
@@ -593,6 +597,8 @@ fn empty_job() -> Job {
         updated_at: JValue::Undefined,
         review: None,
         authoritative: None,
+        request: JValue::Undefined,
+        continues: None,
         parked: None,
     }
 }
@@ -822,6 +828,11 @@ pub fn derive(rows: &[JValue]) -> Job {
             &empty
         };
         job.updated_at = at.clone();
+        if let JValue::Str(_) = d.get("request") {
+            if matches!(e.get("type").as_str(), Some("job.started" | "job.failed")) {
+                job.request = d.get("request").clone();
+            }
+        }
         let Some(kind) = e.get("type").as_str() else {
             continue;
         };
@@ -830,6 +841,8 @@ pub fn derive(rows: &[JValue]) -> Job {
                 job.id = e.get("job").clone();
                 job.kind = d.get("kind").clone();
                 job.project_id = nullish_or(d.get("projectId"), JValue::Null);
+                let before = d.get("continues").as_str();
+                job.continues = before.filter(|id| valid_id(id)).map(str::to_owned);
                 job.capabilities = if d.get("capabilities").truthy() {
                     d.get("capabilities").clone()
                 } else {
