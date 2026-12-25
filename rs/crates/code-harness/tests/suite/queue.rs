@@ -419,6 +419,9 @@ fn a_message_whose_start_failed_is_whole_in_its_task() {
     assert!(run_due(&w, &server).is_empty());
     assert_eq!(w.status(id), "failed");
     assert_eq!(w.job(id).request.as_str(), Some(long.as_str()));
+    // From its first row on: the message leaves the queue once that is there, whatever happens next.
+    let made = w.rows(id)[0].get("data").get("request").clone();
+    assert_eq!(made.as_str(), Some(long.as_str()));
     assert_eq!(queue(&w, &server, &one).1.len(), 0);
 }
 

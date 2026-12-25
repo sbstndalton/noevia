@@ -42,7 +42,7 @@ use crate::executor::{
 };
 use crate::pipeline_host::{to_x, Live, Phase, PipeHarness, PipeJobs, PipeWorkspaces, StartState};
 pub use crate::pipeline_host::{Parts, Setup, NOT_SET_UP, PLANNER_PREPARATION};
-use crate::review_gate::{answered, PARKED_REVIEW};
+use crate::review_gate::{answered, failed, PARKED_REVIEW};
 use crate::session::Ended;
 use crate::so_far;
 use code_acp::Transport;
@@ -629,16 +629,25 @@ fn close(store: &Store, task_id: &str, parked: &Parked, answer: &str) -> Result<
             .append(task_id, "approval.decided", decided_row(parked, answer))
             .map_err(refused)?;
     }
-    let kind = if answer == "aborted" {
-        "job.cancelled"
-    } else {
-        "job.completed"
+    let review = parked.kind() == PARKED_REVIEW;
+    let failed = failed(parked.note()).filter(|_| review);
+    let kind = match failed {
+        _ if answer == "aborted" => "job.cancelled",
+        // His yes accepts what the run saved; it does not make a failed run a finished one.
+        Some(_) => "job.failed",
+        None => "job.completed",
     };
-    let data = if parked.kind() == PARKED_REVIEW {
-        JValue::obj([("result", answered(parked.note(), answer))])
-    } else {
-        JValue::Obj(Vec::new())
-    };
+    let mut data = Vec::new();
+    if let Some(error) = failed.filter(|_| kind == "job.failed") {
+        data.push(("error".to_string(), s(error)));
+        if let cause @ JValue::Str(_) = parked.note().get("cause") {
+            data.push(("cause".to_string(), cause.clone()));
+        }
+    }
+    if review {
+        data.push(("result".to_string(), answered(parked.note(), answer)));
+    }
+    let data = JValue::Obj(data);
     store.append(task_id, kind, data).map_err(refused)?;
     Ok(())
 }
@@ -1616,6 +1625,7 @@ impl Service {
             signal: Signal::new(),
             phase: Mutex::new(Phase::Queued),
             task: Mutex::new(None),
+            request: task.prompt.clone(),
             gate: gate.map(|g| Arc::new(move || g.enter()) as crate::executor::Gate),
             lease: Mutex::new(None),
             log: self.options.log.clone(),
@@ -2102,7 +2112,12 @@ impl Service {
         self.owned(&tenant, project_id, task_id)?;
         let view_now = || -> Result<JValue, Fail> {
             Ok(match tenant.store.get(task_id).map_err(refused)? {
-                Some(job) => code_view(&job, &JValue::Null),
+                Some(job) => {
+                    let mut view = code_view(&job, &JValue::Null);
+                    // It may have failed before the stop came: in words, as in every other answer.
+                    server_projects::task_failure::tell(&job, &mut view);
+                    view
+                }
                 None => JValue::Null,
             })
         };

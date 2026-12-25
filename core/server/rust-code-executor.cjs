@@ -69,7 +69,7 @@ function createCodeEngineBridge({ secret, json, readJson, asUser, getProject, en
         return {
           engine: endpoint ? { baseUrl: endpoint.baseUrl ?? null, apiKey: endpoint.apiKey ?? null, model: endpoint.model ?? null,
             contextTokens: endpoint.contextTokens ?? null } : null,
-          machine: remote, paused: !remote && (await paused()) === true, context: String(context(project) || ''),
+          machine: remote, paused: !remote && (await paused()) === true, context: String((await context(project)) || ''),
           ...(role && roleWanted() === true ? { role: roleFacts(remote ? null : role()) } : {}),
         };
       });

@@ -143,6 +143,12 @@ function holdQueue(key: string, error: string): void {
   patchRecord(key, (cur) => ({ ...cur, paused: cur.paused || cur.items.length > 0, status: null, error }));
 }
 
+/** What the strip still says once an item is gone or the reply has ended: "Added to queue", "Sent next" and the like are over then. That the queue is held stays
+ *  true for as long as it holds something. */
+function noteAfter(cur: ChatQueueRecord, items: SessionQueueItem[] = cur.items): string | null {
+  return cur.paused && items.length > 0 ? cur.status : null;
+}
+
 function nextLocalQueueId(): string {
   localSeq += 1;
   return `q_${localSeq.toString(16).padStart(32, '0')}`;
@@ -327,6 +333,8 @@ export function useSteerQueue({
         drainedForTurnKey: null,
         error: null,
       }));
+    } else if (!streaming && prev) {
+      patchRecord(scopeKey, (cur) => (noteAfter(cur) === cur.status ? cur : { ...cur, status: noteAfter(cur) }));
     } else if (streaming && !getRecord(scopeKey).armedForDrain) {
       patchRecord(scopeKey, (cur) => ({ ...cur, armedForDrain: true }));
     }
@@ -606,6 +614,7 @@ export function useSteerQueue({
         return {
           ...cur,
           items: remaining,
+          status: noteAfter(cur, remaining),
           ...(remaining.length === 0 ? { paused: false, armedForDrain: false } : {}),
           error: null,
         };
@@ -622,6 +631,7 @@ export function useSteerQueue({
         return {
           ...cur,
           items: remaining,
+          status: noteAfter(cur, remaining),
           ...(remaining.length === 0 ? { paused: false, armedForDrain: false } : {}),
         };
       });
@@ -633,6 +643,7 @@ export function useSteerQueue({
           return {
             ...cur,
             items: remaining,
+            status: noteAfter(cur, remaining),
             ...(remaining.length === 0 ? { paused: false, armedForDrain: false } : {}),
             error: null,
           };
