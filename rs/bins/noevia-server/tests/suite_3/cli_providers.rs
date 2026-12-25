@@ -2555,8 +2555,8 @@ async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
     assert_eq!(thread["params"]["model"], "gpt-6-sol", "{thread}");
 }
 
-/// noevia#4688: a pick that is refused before anything is sent takes nothing from the account's chat allowance, whether
-/// the model is a subscription's or this box's own; a turn that is relayed still does.
+/// noevia#4688: a pick that is refused before anything is sent takes nothing from the account's chat allowance; a
+/// turn that is relayed still does. (A model of this box's own: chat_prepare_native.rs.)
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_pick_does_not_use_up_a_message_of_the_allowance() {
     let w = World::new();
@@ -2575,17 +2575,9 @@ async fn a_refused_pick_does_not_use_up_a_message_of_the_allowance() {
             .to_string()
     };
     let unknown = ask("cli:claude-cli", "gpt-6-sol");
-    // This box's own model, in a project nobody here can read: it may be one that sends to the cloud.
-    let deep = (0..110).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]));
-    let held = serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "projectId": deep,
-        "source": "local", "model": "not-here.gguf"})
-    .to_string();
-    for body in [&unknown, &held] {
-        for i in 0..4 {
-            let r = call(on, "POST", "/api/chat", MEMBER, body).await;
-            assert_ne!(r.status, 429, "refusal {i} used up the allowance: {body}");
-            assert_eq!(r.status, 409, "{}", r.body);
-        }
+    for i in 0..4 {
+        let r = call(on, "POST", "/api/chat", MEMBER, &unknown).await;
+        assert_eq!(r.status, 409, "refusal {i}: {}", r.body);
     }
     assert!(turns.lock().unwrap().is_empty(), "nothing was relayed");
     let good = ask("cli:claude-cli", "opus");
