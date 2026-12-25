@@ -985,6 +985,48 @@ async fn a_folder_that_moved_on_is_busy_or_is_closed_takes_nothing() {
     .await;
 }
 
+/// The page offers a download only where the server would give it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_says_whether_it_can_be_downloaded() {
+    within(async {
+        let r = rig(opts(&[ON])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, garden(), &json!({}));
+        let id = r.bring_in(false).await;
+        let (_, v) = r.make(json!({"name": "Notes tool", "empty": true})).await;
+        let empty = v["folder"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(v["folder"]["can"], json!({"download": false}));
+        let said = |id: String| {
+            let r = &r;
+            async move {
+                let (status, about) = r.call(OWNER, "GET", &format!("/api/code/folders/{id}/files/about"), None).await;
+                let given = r.bytes(OWNER, &format!("/api/code/folders/{id}/files")).await.0 == 200;
+                assert_eq!(given, status == 200 && about["allowed"] == true, "{about}");
+                (r.folder(&id).await["can"]["download"].clone(), given)
+            }
+        };
+        assert_eq!(said(id.clone()).await, (json!(true), true));
+        assert_eq!(said(empty).await, (json!(false), false), "nothing in it");
+        // An operator's repository has no such address.
+        assert_eq!(r.folder("qa-repo").await["can"], json!({"download": false}));
+
+        // By the size that is kept beside it, without a look into the repository.
+        let facts = r.home(OWNER).join("code-folders").join(&id).join("folder.json");
+        let was = std::fs::read_to_string(&facts).unwrap();
+        let most = 100 * 1024 * 1024;
+        for (files, bytes, can) in [(5000, most, true), (5001, 1, false), (2, most + 1, false)] {
+            let mut now: Value = serde_json::from_str(&was).unwrap();
+            now["now"] = json!({"files": files, "bytes": bytes});
+            std::fs::write(&facts, now.to_string()).unwrap();
+            assert_eq!(r.folder(&id).await["can"]["download"], can, "{files} {bytes}");
+        }
+        std::fs::write(&facts, was).unwrap();
+        r.diary_at(OWNER, "Work");
+        assert_eq!(said(id).await, (json!(false), false), "closed");
+    })
+    .await;
+}
+
 /// A task he stopped may have done work worth keeping: the same rules, none of them looser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn work_of_a_stopped_task_is_taken_as_shown_or_not_at_all() {

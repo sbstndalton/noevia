@@ -603,6 +603,7 @@ fn shown(
         Some(n) => n,
         None => files.len() as f64,
     };
+    let closed = me.closed(id, facts);
     JValue::obj([
         ("id", JValue::from(id)),
         ("name", facts.get("name").clone()),
@@ -621,13 +622,20 @@ fn shown(
         ("unaccepted", JValue::Num(apart as f64)),
         (
             "closed",
-            if me.closed(id, facts) {
+            if closed {
                 JValue::from("protected")
             } else {
                 JValue::Null
             },
         ),
+        ("can", can(!closed && files > 0.0 && files <= FILES_OUT as f64 && size_of(facts) <= BYTES_OUT as f64)),
     ])
+}
+
+/// What the page may offer for one folder: `download` only when it would be given, by what is known without looking into
+/// the repository.
+fn can(download: bool) -> JValue {
+    JValue::obj([("download", JValue::Bool(download))])
 }
 
 fn size_of(facts: &JValue) -> f64 {
@@ -664,6 +672,7 @@ async fn list(me: &Mine) -> Done {
                     ("id", JValue::from(id)),
                     ("name", JValue::from(id)),
                     ("kind", JValue::from("server")),
+                    ("can", can(false)),
                 ]));
             }
         }
