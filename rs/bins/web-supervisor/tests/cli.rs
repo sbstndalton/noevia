@@ -84,6 +84,27 @@ fn wait_for(dir: &Path, needle: &str) -> bool {
     false
 }
 
+/// noevia#2702: after a stall of the machine an answer may take longer than 10 s; the start waits for it.
+#[test]
+fn a_front_that_answers_after_eleven_seconds_still_starts() {
+    let w = work();
+    let front = w.path().join("noevia-server");
+    let body = fs::read_to_string(&front).unwrap_or_else(|e| unreachable!("{e}"));
+    let slow = "if [ \"${1:-}\" = --features ]; then sleep 11; fi";
+    write_exec(&front, &body.replacen('\n', &format!("\n{slow}\n"), 1));
+    let out = supervisor(w.path())
+        .arg("--check")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("pair ok"));
+}
+
 #[test]
 fn check_prints_the_plan_without_secrets_and_starts_nothing() {
     let w = work();
