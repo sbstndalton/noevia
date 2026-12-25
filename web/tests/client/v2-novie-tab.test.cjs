@@ -724,10 +724,12 @@ test('a hint she has not read outlives a reload and a closed tab on this device,
     clearDeviceState();
     assert.deepEqual(stored(), []);
     old.tab.close();
-    // An ordinary message is still never written down.
-    const plain = await busy(NovieTab);
+    // An ordinary message is no hint. Until she has it, it is kept with his draft and nowhere else; then it is on the device no more.
+    const plain = await busy(NovieTab), where = () => Array.from({ length: d.w.localStorage.length }, (_, i) => d.w.localStorage.key(i)).filter((k) => /Two|"One/.test(d.w.localStorage.getItem(k)));
     plain.tab.type('Two'); void plain.tab.send(); await tick();
-    assert.ok(!Array.from({ length: d.w.localStorage.length }, (_, i) => d.w.localStorage.getItem(d.w.localStorage.key(i))).some((v) => /Two|"One/.test(v)));
+    assert.deepEqual([where(), stored()], [['noevia.v2.novieTab.draft'], []]);
+    plain.m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
+    assert.deepEqual(where(), []);
     plain.tab.close();
   });
 });
