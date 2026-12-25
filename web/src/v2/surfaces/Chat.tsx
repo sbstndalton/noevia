@@ -2,6 +2,7 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useS
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
+import { askAtStart } from '../lib/ask-at-start';
 import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
@@ -232,7 +233,7 @@ export function ToolCalls({ calls, ranOut = false, onDecide }: { calls: ToolCall
         if (c.status === 'pending' && c.approvalId && onDecide) {
           const id = c.approvalId;
           return (
-            <ApprovalCard key={`${c.name}-${i}`} as="li" title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
+            <ApprovalCard key={`${c.name}-${i}`} as="li" asks={id} title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
               actions={<>
                 <ApproveButton onClick={() => onDecide(id, 'approve')}>{t('chat.approval.approve')}</ApproveButton>
                 <DenyButton onClick={() => onDecide(id, 'deny')}>{t('chat.approval.deny')}</DenyButton>
@@ -788,10 +789,13 @@ function ChatScreen() {
   // While set, no streamed chunk or resize pins the view to the end, and the position alone does not re-arm following.
   const away = useRef(false);
   const lastTop = useRef(0);
+  /** The questions it has met at their beginning. */
+  const met = useRef(new Set<string>());
   const lastHeight = useRef(0);
   const pin = () => {
     const el = viewport.current;
     if (!el || !stick.current || away.current) return;
+    if (askAtStart(el, met.current)) { stick.current = false; lastTop.current = el.scrollTop; lastHeight.current = el.clientHeight; setAtEnd(false); return; }
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
     lastHeight.current = el.clientHeight;
@@ -835,8 +839,8 @@ function ChatScreen() {
   };
   const onTouchEnd = () => { touchY.current = null; };
   const jump = () => { away.current = false; viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
-  useEffect(() => { pin(); }, [messages]);
   useEffect(() => { stick.current = true; away.current = false; setAtEnd(true); }, [chatId]);
+  useEffect(() => { pin(); }, [messages]);
   // Something in the transcript grows after it was drawn (a task card loading its status, an image): stay at the end if the reader was there.
   useEffect(() => {
     const el = viewport.current;
@@ -1035,8 +1039,10 @@ function ChatScreen() {
               </div>
             </ScrollArea>
             {!atEnd && (
-              <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-4 max-md:justify-end">
-                <Button variant="secondary" size="sm" aria-label={t('chat.jumpToLatest')} className="pointer-events-auto rounded-full shadow-raised max-md:size-11 max-md:p-0" onClick={jump}><ArrowDown /><span className="max-md:sr-only">{t('chat.jumpToLatest')}</span></Button>
+              <div className="chat-jump pointer-events-none absolute inset-0">
+                <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-4 max-md:justify-end">
+                  <Button variant="secondary" size="sm" aria-label={t('chat.jumpToLatest')} className="pointer-events-auto rounded-full shadow-raised max-md:size-11 max-md:p-0" onClick={jump}><ArrowDown /><span className="max-md:sr-only">{t('chat.jumpToLatest')}</span></Button>
+                </div>
               </div>
             )}
           </div>

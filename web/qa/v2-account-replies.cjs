@@ -122,6 +122,7 @@ async function panelCloses(p, opener, what) {
       for (const [name, numbers, words] of [
         ['some', { state: 'ok', sent: 12, total: 15, tooOld: 2, unproven: 1, from: ['claude', 'codex'] }, /reads 12 of your 15 earlier questions/],
         ['none', { state: 'alone', sent: 0, total: 0, tooOld: 0, unproven: 0, from: [] }, /Only this message goes along/],
+        ['unchecked', { state: 'unchecked', sent: 0, total: 0, tooOld: 0, unproven: 0, from: [] }, /couldn’t be checked just now, so nothing from it goes/],
       ]) {
         along = numbers;
         await p.reload();
