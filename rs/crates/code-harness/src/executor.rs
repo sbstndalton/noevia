@@ -67,6 +67,15 @@ impl Fail {
 pub trait Jobs: Send + Sync {
     /// `create({ kind: 'code', projectId, capabilities })`: the new job's id.
     fn create(&self, project_id: Option<&str>, capabilities: &[String]) -> Result<String, Fail>;
+    /// [`Jobs::create`] for a message that has notes of its own ([`Next`]).
+    fn create_next(
+        &self,
+        _project_id: Option<&str>,
+        _capabilities: &[String],
+        _next: &Next,
+    ) -> Result<String, Fail> {
+        Err(Fail::new(None, "This job store cannot go on from a task"))
+    }
     fn append(&self, id: &str, kind: &str, data: JValue) -> Result<(), Fail>;
     fn status(&self, id: &str) -> Option<String>;
     /// jobs.cjs `get(id)`'s derived job as a JS value, for the review gate (the plan it sends,
@@ -268,6 +277,8 @@ pub struct StartRequest {
     pub sleeps: bool,
     /// What a task that slept goes on with.
     pub resume: Option<Resume>,
+    /// The message's own notes: the task it goes on from, its number.
+    pub next: Option<Next>,
     /// #3867: what the requesting client said: its send time (ms) and zone, and when the server took the request.
     pub client_sent_at: Option<i64>,
     pub time_zone: Option<String>,
@@ -290,6 +301,21 @@ impl std::fmt::Debug for StartRequest {
             .field("review", &self.review.is_some())
             .finish_non_exhaustive()
     }
+}
+
+/// What a message says of itself beside the task, for the job's first row.
+#[derive(Clone, Debug)]
+pub struct Next {
+    /// The finished task it goes on from; none for a task of its own.
+    pub earlier: Option<String>,
+    /// The tasks of its chain that ran, newest first: where the work is.
+    pub before: Vec<String>,
+    /// The person agreed to go on although earlier work is missing.
+    pub start_fresh: bool,
+    /// `{ messages, leftOut }`: how much of the earlier tasks the agent is told.
+    pub told: JValue,
+    /// The page's number of the message.
+    pub message_id: Option<String>,
 }
 
 /// What a task that slept goes on with.
@@ -317,6 +343,9 @@ pub struct ClaimRequest<'a> {
     pub domains: &'a [String],
     /// [`StartRequest::grants`].
     pub grants: Option<&'a dyn Egress>,
+    /// The finished tasks whose work the new one goes on with, newest first, and whether missing work is
+    /// agreed to.
+    pub go_on: Option<(&'a [String], bool)>,
 }
 
 /// A claimed run a host drives itself (`claimRun`'s handle): given back once, by
@@ -583,17 +612,33 @@ impl Executor {
             .map(s)
             .collect();
         let workspace = match req.repo_path {
-            Some(repo_path) => self.deps.workspaces.claim(Claim {
-                task_id,
-                repo_path,
-                branch: None,
-                capabilities: req.capabilities,
-                domains: req.domains,
-                pinned: &pinned,
-            }),
+            Some(repo_path) => {
+                let claim = Claim {
+                    task_id,
+                    repo_path,
+                    branch: None,
+                    capabilities: req.capabilities,
+                    domains: req.domains,
+                    pinned: &pinned,
+                };
+                match req.go_on {
+                    Some((before, fresh)) => self
+                        .deps
+                        .workspaces
+                        .go_on(claim, before, fresh)
+                        .map(|(record, _)| record),
+                    None => self.deps.workspaces.claim(claim),
+                }
+            }
             None => self.deps.workspaces.reclaim(task_id, &pinned),
         }
-        .map_err(|e| (Fail::new(e.status, e.message), false))?;
+        .map_err(|e| {
+            let fail = match e.code {
+                Some(code) => coded(code, &e.message),
+                None => Fail::new(e.status, e.message),
+            };
+            (fail, false)
+        })?;
         let mut handle = Handle {
             task_id: task_id.to_string(),
             workspace,
@@ -741,16 +786,22 @@ impl Executor {
                 capabilities.push(c.clone());
             }
         }
-        let task_id = self
-            .deps
-            .jobs
-            .create(req.project_id.as_deref(), &capabilities)?;
+        let project = req.project_id.as_deref();
+        let task_id = match &req.next {
+            Some(next) => self.deps.jobs.create_next(project, &capabilities, next)?,
+            None => self.deps.jobs.create(project, &capabilities)?,
+        };
         let claim = ClaimRequest {
             repo_path: Some(&req.repo_path),
             harness: &req.harness,
             capabilities: &req.capabilities,
             domains: &req.domains,
             grants: req.grants.as_deref(),
+            go_on: req
+                .next
+                .as_ref()
+                .filter(|n| n.earlier.is_some())
+                .map(|n| (n.before.as_slice(), n.start_fresh)),
         };
         let handle = match self.claim(&task_id, &claim) {
             Ok(h) => h,
@@ -841,12 +892,19 @@ impl Executor {
         still: &dyn Fn() -> bool,
         decided: JValue,
     ) -> Result<(), Fail> {
+        // Its branch had work and is gone (deleted, or an older copy restored): it never starts over from
+        // the first commit in silence.
+        let stands = self.deps.workspaces.standing(task_id).ok().flatten();
+        if stands.is_some_and(|s| s.gone) {
+            return Err(coded("work_missing", BRANCH_NOT_TAKEN));
+        }
         let claim = ClaimRequest {
             repo_path: None,
             harness: &req.harness,
             capabilities: &req.capabilities,
             domains: &req.domains,
             grants: req.grants.as_deref(),
+            go_on: None,
         };
         let handle = self.claim(task_id, &claim).map_err(|(e, grant_failed)| {
             if grant_failed {

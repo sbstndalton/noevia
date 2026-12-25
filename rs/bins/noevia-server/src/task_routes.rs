@@ -46,6 +46,23 @@ pub enum Target {
     Changes(String, String),
     State(Surface, String),
     Task(Surface, String, String),
+    /// `GET /api/projects/{id}/code/{task}?chain=1` (`NOEVIA_CODE_CONTINUES=1`): the whole chain of
+    /// tasks this one is in, whichever of them it is.
+    Chain(String, String),
+}
+
+impl Target {
+    /// The read with what its query asks for.
+    pub fn asked(self, query: Option<&str>, continues: bool) -> Target {
+        match self {
+            Target::Task(Surface::Code, project, task)
+                if continues && query.is_some_and(|q| q.split('&').any(|p| p == "chain=1")) =>
+            {
+                Target::Chain(project, task)
+            }
+            other => other,
+        }
+    }
 }
 
 /// core's `PATTERN`s, the reads only: `None` leaves the request with Node.
@@ -309,7 +326,7 @@ pub async fn serve(
     target: Target,
 ) -> Response<Body> {
     let surface = match &target {
-        Target::Active | Target::All | Target::Changes(..) => Surface::Code,
+        Target::Active | Target::All | Target::Changes(..) | Target::Chain(..) => Surface::Code,
         Target::State(s, _) | Target::Task(s, _, _) => *s,
     };
     let admin = authn.user.role == server_auth::Role::Admin;
@@ -346,11 +363,21 @@ pub async fn serve(
     if let Target::Changes(raw, task) = target {
         return changes(app, data_dir, user, raw, task).await;
     }
+    let mut facts = facts;
+    let goes_on = surface == Surface::Code
+        && app.config.code.continues
+        && crate::code_routes::service(app).goes_on();
+    if let (true, JValue::Obj(items)) = (goes_on, &mut facts) {
+        items.push((GOES_ON.to_owned(), JValue::Bool(true)));
+    }
+    if let Target::Chain(raw, task) = target {
+        return chain(app, data_dir, user, raw, task, facts, admin).await;
+    }
     let work = tokio::task::spawn_blocking(move || match target {
         Target::Active => list(&data_dir, &user, &facts, true),
         Target::All => list(&data_dir, &user, &facts, false),
         // Answered above.
-        Target::Changes(..) => failed(Surface::Code),
+        Target::Changes(..) | Target::Chain(..) => failed(Surface::Code),
         Target::State(surface, raw) => {
             let Some(id) = server_projects::js::decode_uri_component(&raw) else {
                 return failed(surface);
@@ -396,7 +423,10 @@ fn member_reads(authn: &server_auth::Identity, target: &Target) -> bool {
     !authn.is_device()
         && matches!(
             target,
-            Target::All | Target::State(Surface::Code, _) | Target::Task(Surface::Code, _, _)
+            Target::All
+                | Target::State(Surface::Code, _)
+                | Target::Task(Surface::Code, _, _)
+                | Target::Chain(..)
         )
 }
 
@@ -486,6 +516,128 @@ async fn changes(
         .unwrap_or_else(|_| Rejection::Unavailable.into_response())
 }
 
+/// The Code facts' word that a finished task takes another message here.
+const GOES_ON: &str = "goesOn";
+
+/// What a row or view says of the chain its task is in, where the server goes on with tasks at all.
+fn with_chain(mut view: JValue, job: &journals::Job, facts: &JValue) -> JValue {
+    if let (JValue::Obj(items), Some(true)) = (&mut view, facts.get(GOES_ON).as_bool()) {
+        let text = |v: &Option<String>| v.as_deref().map_or(JValue::Null, JValue::from);
+        let first = job.chain.as_deref().map_or(job.id.clone(), JValue::from);
+        items.push(("continues".to_owned(), text(&job.continues)));
+        items.push(("chain".to_owned(), first));
+        items.push(("told".to_owned(), job.told.clone()));
+    }
+    view
+}
+
+/// `last` in a list of all tasks: nobody has gone on from this one.
+fn with_last(
+    mut row: JValue,
+    job: &journals::Job,
+    jobs: &[journals::Job],
+    facts: &JValue,
+) -> JValue {
+    if let (JValue::Obj(items), Some(true)) = (&mut row, facts.get(GOES_ON).as_bool()) {
+        let last = !jobs
+            .iter()
+            .any(|j| j.continues.as_deref() == job.id.as_str());
+        items.push(("last".to_owned(), JValue::Bool(last)));
+    }
+    row
+}
+
+/// `GET /api/projects/{id}/code/{task}?chain=1`: `{ chain, tasks, workspace }`, the tasks oldest first
+/// as their own read gives them, with his whole message where the journal has it. The names of the
+/// changed files are an administrator's, as `.../changes` is.
+async fn chain(
+    app: &Arc<App>,
+    data_dir: PathBuf,
+    user: String,
+    raw: String,
+    task: String,
+    facts: JValue,
+    admin: bool,
+) -> Response<Body> {
+    // It asks git, as `changes` does.
+    let Ok(permit) = Arc::clone(&app.code_changes_reads).try_acquire_owned() else {
+        return unreachable();
+    };
+    let service = crate::code_routes::service(app);
+    let switch = app.config.rust_projects;
+    let work = tokio::task::spawn_blocking(move || {
+        let _held = permit;
+        let Some(id) = server_projects::js::decode_uri_component(&raw) else {
+            return failed(Surface::Code);
+        };
+        if no_code_for(&id) {
+            return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+        }
+        match project_exists(&data_dir, &user, switch, &id) {
+            Ok(true) => {}
+            Ok(false) => return reply::error(StatusCode::NOT_FOUND, "project not found", true),
+            Err(()) => return failed(Surface::Code),
+        }
+        let dir = server_projects::store::user_dir(&data_dir, &user).ok();
+        let Some(dir) = dir.as_deref().and_then(std::path::Path::to_str) else {
+            return failed(Surface::Code);
+        };
+        let (jobs, workspace) = match service.chain(dir, &id, &task) {
+            Ok(found) => found,
+            Err(e) if e.status == Some(404) => {
+                return reply::error(StatusCode::NOT_FOUND, "Task not found", true)
+            }
+            Err(e) if e.result.get("code").as_str() == Some("chain_broken") => {
+                return answer(
+                    StatusCode::CONFLICT,
+                    &JValue::obj([
+                        ("error", JValue::Str(e.message)),
+                        ("code", JValue::from("chain_broken")),
+                    ]),
+                )
+            }
+            Err(_) => return failed(Surface::Code),
+        };
+        let first = jobs.first().map_or(JValue::Null, |j| j.id.clone());
+        // Each one's files are a question to git: the newest few, as the assistant is told them.
+        let named = jobs.len().saturating_sub(5);
+        let tasks = jobs
+            .iter()
+            .enumerate()
+            .map(|(at, job)| {
+                let view = view_of(Surface::Code, job, &card_of(&facts, job));
+                let mut view = with_last(with_chain(view, job, &facts), job, &jobs, &facts);
+                if let JValue::Obj(items) = &mut view {
+                    if !items.iter().any(|(k, _)| k == "request") {
+                        let request = job.request.as_str().map_or(JValue::Null, JValue::from);
+                        items.push(("request".to_owned(), request));
+                    }
+                    let files = job
+                        .id
+                        .as_str()
+                        .filter(|_| admin && at >= named && journals::terminal(&job.status))
+                        .and_then(|id| service.changed_files(dir, id));
+                    let files = files.map_or(JValue::Null, |names| {
+                        JValue::Arr(names.into_iter().map(JValue::Str).collect())
+                    });
+                    items.push(("files".to_owned(), files));
+                }
+                view
+            })
+            .collect();
+        answer(
+            StatusCode::OK,
+            &JValue::Obj(vec![
+                ("chain".to_owned(), first),
+                ("tasks".to_owned(), JValue::Arr(tasks)),
+                ("workspace".to_owned(), workspace),
+            ]),
+        )
+    });
+    work.await
+        .unwrap_or_else(|_| Rejection::Unavailable.into_response())
+}
+
 /// `GET /api/code/active` (`unfinished`) and `GET /api/code/tasks`: one scan for the account, its own
 /// visible projects only. The second lists the unfinished tasks first, so its limit never drops one.
 fn list(
@@ -525,7 +677,8 @@ fn list(
         .take(limit)
         .map(|(job, name)| {
             let row = journals::active_row(job, name, &card_of(facts, job));
-            with_holds(row, job)
+            let row = with_chain(with_holds(row, job), job, facts);
+            with_last(row, job, &jobs, facts)
         })
         .collect();
     answer(
@@ -550,7 +703,13 @@ fn state(
     };
     let tasks = jobs
         .iter()
-        .map(|job| view_of(surface, job, &card_of(facts, job)))
+        .map(|job| {
+            let view = view_of(surface, job, &card_of(facts, job));
+            match surface {
+                Surface::Code => with_last(with_chain(view, job, facts), job, &jobs, facts),
+                Surface::Browser => view,
+            }
+        })
         .collect();
     let JValue::Obj(items) = facts else {
         return failed(surface);
@@ -576,6 +735,9 @@ fn task_view(
     match journals::get(data_dir, user, surface, project, task) {
         Ok(Found::Task(job)) => {
             let mut view = view_of(surface, &job, &card_of(facts, &job));
+            if surface == Surface::Code {
+                view = with_chain(view, &job, facts);
+            }
             // Only here, not in the lists.
             if let (Surface::Code, JValue::Obj(items)) = (surface, &mut view) {
                 items.push(("work".to_owned(), journals::work_view(&job)));

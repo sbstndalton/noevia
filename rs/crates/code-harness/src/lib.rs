@@ -57,6 +57,7 @@ pub mod pipeline_host;
 pub mod review_gate;
 pub mod service;
 pub mod session;
+pub mod so_far;
 pub mod tool_schemas;
 pub mod whole;
 

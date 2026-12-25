@@ -90,8 +90,18 @@ pub struct Job {
     pub review: Option<JValue>,
     /// `Some` only on a journal with lifecycle authority events.
     pub authoritative: Option<Authority>,
+    /// The finished task this one goes on from, on its branch and with what was said there.
+    pub continues: Option<String>,
+    /// The first task of the chain it goes on in; none for a task that goes on from no other.
+    pub chain: Option<String>,
+    /// What of the earlier tasks the agent was told: `{ messages, leftOut }`.
+    pub told: JValue,
+    /// The page's own number of the message that made the task: the same one never makes a second.
+    pub message_id: Option<String>,
     /// A Code task's question that waits in the journal itself, with no program behind it.
     pub parked: Option<Parked>,
+    /// Its program was started: `job.started` is on file, which is written before any run begins.
+    pub ran: bool,
 }
 
 /// A question written down to wait: the `approval.requested` row that carries `parked`
@@ -148,6 +158,12 @@ impl Job {
         self.parked
             .as_ref()
             .filter(|p| p.decision.is_none() && !terminal(&self.status))
+    }
+
+    /// Whether the task ended before its program was ever started: no room, no copy, no network grant, a tune, or
+    /// a restart in between. It did nothing, whatever it left behind, so it stands in nobody's way.
+    pub fn never_ran(&self) -> bool {
+        !self.ran && matches!(self.status.as_str(), Some("failed" | "cancelled" | "interrupted"))
     }
 
     /// Whether a restart leaves the task as it is: its question waits in the journal, or it is a finished
@@ -732,7 +748,12 @@ fn empty_job() -> Job {
         updated_at: JValue::Undefined,
         review: None,
         authoritative: None,
+        continues: None,
+        chain: None,
+        told: JValue::Null,
+        message_id: None,
         parked: None,
+        ran: false,
     }
 }
 
@@ -974,6 +995,12 @@ pub fn derive(rows: &[JValue]) -> Job {
                 job.id = e.get("job").clone();
                 job.kind = d.get("kind").clone();
                 job.project_id = nullish_or(d.get("projectId"), JValue::Null);
+                let before = d.get("continues").as_str();
+                job.continues = before.filter(|id| valid_id(id)).map(str::to_owned);
+                let chain = d.get("chain").as_str();
+                job.chain = chain.filter(|id| valid_id(id)).map(str::to_owned);
+                job.told = nullish_or(d.get("told"), JValue::Null);
+                job.message_id = d.get("messageId").as_str().map(str::to_owned);
                 job.capabilities = if d.get("capabilities").truthy() {
                     d.get("capabilities").clone()
                 } else {
@@ -981,7 +1008,10 @@ pub fn derive(rows: &[JValue]) -> Job {
                 };
                 job.created_at = at.clone();
             }
-            "job.started" => job.status = s("running"),
+            "job.started" => {
+                job.status = s("running");
+                job.ran = true;
+            }
             "progress" => job.stage = nullish_or(d.get("stage"), job.stage.clone()),
             "step.started" => job.steps.push(obj(vec![
                 ("id", d.get("id").clone()),

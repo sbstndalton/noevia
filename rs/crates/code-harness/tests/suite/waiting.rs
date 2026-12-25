@@ -29,9 +29,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const HOUR: u64 = 3_600_000;
-const PROJECT: &str = "qa-project";
+pub(crate) const PROJECT: &str = "qa-project";
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
         .current_dir(cwd)
@@ -50,7 +50,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < deadline, "never: {what}");
@@ -60,7 +60,7 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 /// What one turn of the fake agent does, in order.
 #[derive(Clone)]
-enum Act {
+pub(crate) enum Act {
     Write(&'static str),
     Commit,
     /// Takes a file away again and commits that.
@@ -84,11 +84,11 @@ enum Act {
 }
 
 #[derive(Default)]
-struct Seen {
-    prompts: Vec<String>,
+pub(crate) struct Seen {
+    pub(crate) prompts: Vec<String>,
     /// `allowed` or `refused` for each question answered to a turn that still listened.
-    answers: Vec<String>,
-    open: usize,
+    pub(crate) answers: Vec<String>,
+    pub(crate) open: usize,
     go: bool,
 }
 
@@ -226,10 +226,11 @@ fn play(stream: TcpStream, turn: &[Act], seen: &Mutex<Seen>) -> Option<()> {
     }
 }
 
-struct Approves;
+struct Approves(Arc<Mutex<Vec<JValue>>>);
 
 impl Reviewer for Approves {
-    fn review(&self, _: &JValue, _: &Signal) -> Outcome {
+    fn review(&self, state: &JValue, _: &Signal) -> Outcome {
+        self.0.lock().unwrap().push(state.clone());
         Ok((
             Verdict {
                 verdict: "approve",
@@ -243,6 +244,7 @@ impl Reviewer for Approves {
 
 struct Host {
     review: bool,
+    reviewed: Arc<Mutex<Vec<JValue>>>,
 }
 
 impl Setup for Host {
@@ -256,7 +258,7 @@ impl Setup for Host {
         self.review
     }
     fn reviewer(&self, _: &Resolved) -> Arc<dyn Reviewer> {
-        Arc::new(Approves)
+        Arc::new(Approves(self.reviewed.clone()))
     }
 }
 
@@ -288,13 +290,16 @@ impl Inference for Gate {
 }
 
 /// A network grant whose end takes a moment, so a task takes a moment to fall asleep.
-struct SlowEgress;
+struct SlowEgress(Arc<AtomicBool>);
 
 impl Egress for SlowEgress {
     fn endpoint(&self) -> Option<String> {
         Some("egress:3128".into())
     }
     fn grant(&self, _: &str, _: &[String]) -> Result<JValue, Fail> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(Fail::new(Some(503), "QA: no network now."));
+        }
         Ok(JValue::obj([("token", JValue::Str("qa-token".into()))]))
     }
     fn revoke(&self, _: &JValue) -> Result<JValue, Fail> {
@@ -311,22 +316,30 @@ impl Egress for SlowEgress {
 }
 
 /// One tenant's disk and what outlives a server.
-struct World {
+pub(crate) struct World {
     _dir: tempfile::TempDir,
     base: PathBuf,
-    tenant: String,
+    pub(crate) tenant: String,
     port: u16,
-    seen: Arc<Mutex<Seen>>,
+    pub(crate) seen: Arc<Mutex<Seen>>,
     clock: Arc<AtomicU64>,
     gate: Arc<Gate>,
     review: bool,
-    slow: bool,
+    pub(crate) slow: bool,
+    /// The network says no at the moment.
+    pub(crate) no_grant: Arc<AtomicBool>,
+    /// Each task works in a copy of its own, as on every real server.
+    pub(crate) copies: bool,
     /// How long a question may hold the program.
-    hold: Duration,
+    pub(crate) hold: Duration,
+    /// What the reviewer was given.
+    pub(crate) reviewed: Arc<Mutex<Vec<JValue>>>,
+    /// The next ids the server gives, before it makes its own.
+    pub(crate) ids: Arc<Mutex<Vec<String>>>,
 }
 
 impl World {
-    fn new(review: bool, hold_ms: u64, turns: Vec<Vec<Act>>) -> World {
+    pub(crate) fn new(review: bool, hold_ms: u64, turns: Vec<Vec<Act>>) -> World {
         let dir = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(dir.path()).unwrap();
         let repo = base.join("qa-repo");
@@ -348,13 +361,17 @@ impl World {
             gate: Arc::default(),
             review,
             slow: false,
+            no_grant: Arc::default(),
+            copies: true,
             hold: Duration::from_millis(hold_ms),
+            reviewed: Arc::default(),
+            ids: Arc::default(),
         }
     }
 
     /// A server over this disk; a second one is what comes after a restart: before it serves, the
     /// stored tasks go through the same reconcile as at every start (restore_reconcile.rs).
-    fn server(&self) -> Arc<Service> {
+    pub(crate) fn server(&self) -> Arc<Service> {
         let kinds = Some(vec!["code".to_string(), "browser".to_string()]);
         server_projects::task_store::Store::new(
             Path::new(&self.tenant),
@@ -367,6 +384,7 @@ impl World {
         .unwrap();
         let me = fs::metadata(&self.base).unwrap();
         let clock = self.clock.clone();
+        let ids = self.ids.clone();
         Service::new(Options {
             turn_times: None,
             repos: vec![Repo {
@@ -377,11 +395,13 @@ impl World {
             sandboxed: true,
             transport: Some(Transport::Socket(format!("127.0.0.1:{}", self.port))),
             tree_root: None,
-            harness_user: Some(Ids {
+            harness_user: self.copies.then(|| Ids {
                 uid: me.uid(),
                 gid: me.gid(),
             }),
-            egress: self.slow.then(|| Arc::new(SlowEgress) as Arc<dyn Egress>),
+            egress: self
+                .slow
+                .then(|| Arc::new(SlowEgress(self.no_grant.clone())) as Arc<dyn Egress>),
             engine: Arc::new(Engine::default),
             inference: Some(self.gate.clone()),
             guard: Arc::new(|| false),
@@ -390,15 +410,19 @@ impl World {
             timeout: self.hold,
             base_path: std::env::var("PATH").ok(),
             base_lang: None,
-            new_id: Arc::new(server_projects::source_jobs::new_id),
+            new_id: Arc::new(move || {
+                let set = ids.lock().unwrap().pop();
+                set.unwrap_or_else(server_projects::source_jobs::new_id)
+            }),
             epoch: server_projects::source_jobs::new_id(),
             pipeline: Some(Arc::new(Host {
                 review: self.review,
+                reviewed: self.reviewed.clone(),
             })),
         })
     }
 
-    fn repo(&self) -> PathBuf {
+    pub(crate) fn repo(&self) -> PathBuf {
         self.base.join("qa-repo")
     }
 
@@ -406,7 +430,7 @@ impl World {
         self.clock.fetch_add(hours * HOUR, Ordering::SeqCst);
     }
 
-    fn start(&self, server: &Service) -> Result<String, Fail> {
+    pub(crate) fn start(&self, server: &Service) -> Result<String, Fail> {
         let record = JValue::obj([("id", JValue::Str(PROJECT.into()))]);
         let project = Project {
             id: PROJECT,
@@ -427,7 +451,7 @@ impl World {
             .map(|v| v.get("taskId").as_str().unwrap().to_string())
     }
 
-    fn rows(&self, task: &str) -> Vec<JValue> {
+    pub(crate) fn rows(&self, task: &str) -> Vec<JValue> {
         fs::read_to_string(self.journal(task))
             .unwrap_or_default()
             .lines()
@@ -435,14 +459,14 @@ impl World {
             .collect()
     }
 
-    fn journal(&self, task: &str) -> PathBuf {
+    pub(crate) fn journal(&self, task: &str) -> PathBuf {
         Path::new(&self.tenant)
             .join("jobs")
             .join(format!("{task}.jsonl"))
     }
 
     /// The question as it waits on disk, with nothing behind it.
-    fn parked(&self, task: &str) -> JValue {
+    pub(crate) fn parked(&self, task: &str) -> JValue {
         until("the question waits in the journal", || {
             self.job(task).waits().is_some()
         });
@@ -453,15 +477,15 @@ impl World {
         self.job(task).waits().unwrap().card()
     }
 
-    fn job(&self, task: &str) -> server_projects::task_journals::Job {
+    pub(crate) fn job(&self, task: &str) -> server_projects::task_journals::Job {
         server_projects::task_journals::derive(&self.rows(task))
     }
 
-    fn status(&self, task: &str) -> String {
+    pub(crate) fn status(&self, task: &str) -> String {
         self.job(task).status.as_str().unwrap().to_string()
     }
 
-    fn ended(&self, task: &str) -> server_projects::task_journals::Job {
+    pub(crate) fn ended(&self, task: &str) -> server_projects::task_journals::Job {
         until("the task ends", || {
             server_projects::task_journals::terminal(&self.job(task).status)
         });
@@ -472,7 +496,13 @@ impl World {
         self.gate.held.load(Ordering::SeqCst)
     }
 
-    fn answer(&self, server: &Service, task: &str, said: &str, card: &str) -> Result<JValue, Fail> {
+    pub(crate) fn answer(
+        &self,
+        server: &Service,
+        task: &str,
+        said: &str,
+        card: &str,
+    ) -> Result<JValue, Fail> {
         let resolve = |_: Option<&str>| Ok(resolved());
         server.decide_with(
             &self.tenant,
@@ -485,7 +515,7 @@ impl World {
         )
     }
 
-    fn live_card(&self, server: &Service, task: &str) -> String {
+    pub(crate) fn live_card(&self, server: &Service, task: &str) -> String {
         let id = || {
             let facts = server.facts(&self.tenant).unwrap();
             let id = facts.get("approvals").get(task).get("id").as_str();
@@ -503,7 +533,7 @@ impl World {
     }
 }
 
-fn resolved() -> Resolved {
+pub(crate) fn resolved() -> Resolved {
     Resolved {
         engine: Some(Engine {
             base_url: Some("http://qa-engine.invalid:8080/v1".into()),
@@ -515,7 +545,7 @@ fn resolved() -> Resolved {
     }
 }
 
-fn id_of(card: &JValue) -> String {
+pub(crate) fn id_of(card: &JValue) -> String {
     card.get("id").as_str().unwrap().to_string()
 }
 
@@ -527,7 +557,7 @@ fn accepted(job: &server_projects::task_journals::Job) -> (Option<bool>, Option<
     )
 }
 
-fn finished_change() -> Vec<Act> {
+pub(crate) fn finished_change() -> Vec<Act> {
     vec![Act::Write("NEW.md"), Act::Commit]
 }
 
@@ -1171,7 +1201,11 @@ fn a_rewriting_turn_that_does_not_end_still_names_its_branch() {
         let files = git(&w.repo(), &["ls-tree", "--name-only", &new]);
         assert!(files.contains("B.md"), "{files}");
         let row = w.job(&task).checkpoint;
-        assert_eq!(row.get("branch").as_str(), Some(&*new), "stopped: {stopped}");
+        assert_eq!(
+            row.get("branch").as_str(),
+            Some(&*new),
+            "stopped: {stopped}"
+        );
         let tip = git(&w.repo(), &["rev-parse", &new]);
         assert_eq!(row.get("headSha").as_str(), Some(&*tip));
     }

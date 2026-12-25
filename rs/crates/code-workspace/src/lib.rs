@@ -79,6 +79,7 @@
 #![forbid(unsafe_code)]
 
 pub mod git;
+pub mod goes_on;
 pub mod paths;
 pub mod pipeline;
 
@@ -1368,6 +1369,12 @@ impl Workspaces {
     /// Takes the workspace for one task (one live claim per repository and branch).
     pub fn claim(&self, claim: Claim<'_>) -> Result<JValue, Error> {
         let _held = self.guard();
+        self.claim_at(&claim, None)
+    }
+
+    /// `start`: the commit the task's branch begins at (none: the source's HEAD, as Node). A branch
+    /// that is there already is only ever claimed at its own tip.
+    pub(crate) fn claim_at(&self, claim: &Claim<'_>, start: Option<&str>) -> Result<JValue, Error> {
         let id = claim.task_id;
         Self::check_id(id)?;
         if self.read(id)?.is_some() {
@@ -1435,15 +1442,23 @@ impl Workspaces {
             Mode::Clone => {
                 self.run(&args(&["clone", "--quiet", "--shared", &repo, &tree]), None)
                     .map_err(raw)?;
-                if let Err(e) = self.run(&args(&["checkout", "--quiet", "-B", &name]), Some(&tree))
-                {
+                let mut checkout = args(&["checkout", "--quiet", "-B", &name]);
+                checkout.extend(start.map(str::to_string));
+                if let Err(e) = self.run(&checkout, Some(&tree)) {
                     let _ = remove_all(&tree);
                     return Err(raw(e));
                 }
             }
             Mode::Worktree => {
-                self.run(&args(&["worktree", "add", "-B", &name, &tree]), Some(&repo))
-                    .map_err(raw)?;
+                let there = start.is_some() && claim.branch.is_some();
+                let mut add = if there {
+                    // The branch as it is now: `-B` would set it back if he committed a moment ago.
+                    args(&["worktree", "add", &tree, &name])
+                } else {
+                    args(&["worktree", "add", "-B", &name, &tree])
+                };
+                add.extend(start.filter(|_| !there).map(str::to_string));
+                self.run(&add, Some(&repo)).map_err(raw)?;
             }
         }
         let base_sha = self
@@ -1965,10 +1980,21 @@ impl Workspaces {
         None
     }
 
+    /// Whether every task works in a copy of its own. In a worktree of the source an agent could rewrite an
+    /// earlier task's branch in place.
+    pub fn clones(&self) -> bool {
+        matches!(self.mode, Mode::Clone)
+    }
+
     /// Lets the next release save work that no longer fits its branch on a new one beside it. For a task
     /// that takes up a branch with work on it, whose host reads the branch from the released record.
     pub fn may_save_beside(&self, task_id: &str) -> Result<(), Error> {
         let _held = self.guard();
+        self.beside_next(task_id)
+    }
+
+    /// [`Workspaces::may_save_beside`] for a caller that holds the lock.
+    pub(crate) fn beside_next(&self, task_id: &str) -> Result<(), Error> {
         if let Some(record) = self.read(task_id)? {
             self.write(with(&record, vec![("beside", JValue::Bool(true))]))?;
         }

@@ -37,16 +37,18 @@
 //! through the same decide route and refused as `aborted` on a cancel.
 
 use crate::executor::{
-    coded, Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, Resume, StartRequest,
-    PARKED_ASLEEP,
+    coded, Approvals, Deps, Egress, Engine, Executor, Fail, Jobs, Lease, Next, Resume,
+    StartRequest, PARKED_ASLEEP,
 };
 use crate::pipeline_host::{to_x, Live, Phase, PipeHarness, PipeJobs, PipeWorkspaces, StartState};
 pub use crate::pipeline_host::{Parts, Setup, NOT_SET_UP, PLANNER_PREPARATION};
 use crate::review_gate::{answered, failed, PARKED_REVIEW};
 use crate::session::Ended;
+use crate::so_far;
 use code_acp::Transport;
 use code_pipeline::driver::{self, Pipeline, Signal};
 use code_workspace::git::js_trim;
+use code_workspace::goes_on::{missing_text, NOTHING_SAVED};
 use code_workspace::{Ids, Options as WsOptions, Workspaces};
 use js_json::{js_len, to_js_string, wtf16, JValue};
 use server_projects::task_journals::{code_view, Job, Parked};
@@ -66,6 +68,10 @@ const EXPIRED_MEMORY_MS: f64 = 60_000.0;
 const DOZE: Duration = Duration::from_secs(30);
 const RETAIN_MS: f64 = 14.0 * 86_400_000.0;
 const MAX_JOBS: usize = 50;
+/// The most messages one chain of tasks takes.
+const MAX_CHAIN: usize = 50;
+/// For so many of the last tasks the names of the changed files are read again.
+const NAMED_CHANGES: usize = 5;
 /// The most files one `changes` answer holds, the most of one file's patch, and the most in all.
 pub const CHANGES_FILES: usize = 200;
 pub const CHANGES_FILE_BYTES: usize = 128 * 1024;
@@ -537,6 +543,29 @@ impl Jobs for StoreJobs {
             })
             .map_err(refused)
     }
+    fn create_next(
+        &self,
+        project_id: Option<&str>,
+        capabilities: &[String],
+        next: &Next,
+    ) -> Result<String, Fail> {
+        let mut notes = Vec::new();
+        if next.told.is_object() {
+            notes.push(("told", next.told.clone()));
+        }
+        if let Some(id) = &next.message_id {
+            notes.push(("messageId", s(id)));
+        }
+        let job = NewJob {
+            kind: "code",
+            project_id,
+            parent_id: None,
+            capabilities,
+        };
+        self.0
+            .create_next(job, next.earlier.as_deref(), &notes)
+            .map_err(refused)
+    }
     fn append(&self, id: &str, kind: &str, data: JValue) -> Result<(), Fail> {
         self.0.append(id, kind, data).map(|_| ()).map_err(refused)
     }
@@ -694,6 +723,103 @@ fn fail(status: u16, message: &str) -> Fail {
         public_message: Some(message.to_string()),
         result: JValue::Undefined,
     }
+}
+
+/// [`Store::chain`], every link of it checked against the project; a broken one is said as that.
+fn chain_of(tenant: &Tenant, id: &str, project_id: &str) -> Result<Vec<Job>, Fail> {
+    use server_projects::task_store::CHAIN_BROKEN;
+    tenant.store.chain(id, project_id).map_err(|r| {
+        if r.message == CHAIN_BROKEN {
+            coded("chain_broken", CHAIN_BROKEN)
+        } else {
+            refused(r)
+        }
+    })
+}
+
+const NO_COPIES: &str = "This server cannot go on with a finished task: its Code tasks work directly in the project\u{2019}s repository, not in a copy of their own. Start a new task instead.";
+
+/// The ids of `chain` (oldest first) up to and with `last`, newest first, without the tasks that never ran:
+/// what those left behind is no work, and says nothing about where the work is.
+fn before(chain: &[Job], last: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for job in chain {
+        let id = job.id.as_str().unwrap_or("");
+        if !job.never_ran() {
+            ids.insert(0, id.to_string());
+        }
+        if id == last {
+            break;
+        }
+    }
+    ids
+}
+
+/// `body.messageId`: the page's own number of the message.
+fn message_id(body: &JValue) -> Result<Option<String>, Fail> {
+    match body.get("messageId") {
+        JValue::Undefined | JValue::Null => Ok(None),
+        JValue::Str(id)
+            if (8..=64).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+        {
+            Ok(Some(id.clone()))
+        }
+        _ => Err(fail(400, "That is no message number.")),
+    }
+}
+
+/// The project's shared context, then what was said in the earlier tasks.
+fn joined(context: String, so_far: Option<&so_far::Told>) -> String {
+    match so_far {
+        None => context,
+        Some(told) if context.is_empty() => told.text.clone(),
+        Some(told) => format!("{context}\n\n{}", told.text),
+    }
+}
+
+/// `continues`, `chain`, `told` and `from` of a task that goes on from another.
+fn goes_on_fields(tenant: &Tenant, job: &Job, out: &mut Vec<(String, JValue)>) {
+    let text = |v: &Option<String>| v.as_deref().map_or(JValue::Null, s);
+    let id = job.id.as_str().unwrap_or("");
+    let from = tenant.workspaces.get(id).unwrap_or(JValue::Null);
+    let from = match from.get("from") {
+        JValue::Undefined => JValue::Null,
+        from => from.clone(),
+    };
+    for (k, v) in [
+        ("continues", text(&job.continues)),
+        ("chain", job.chain.as_deref().map_or(job.id.clone(), s)),
+        ("told", job.told.clone()),
+        ("from", from),
+    ] {
+        wtf16::set(out, k, v);
+    }
+}
+
+/// The answer to a message that made `job` already.
+fn first_answer(tenant: &Tenant, job: &Job) -> JValue {
+    let record = tenant
+        .workspaces
+        .get(job.id.as_str().unwrap_or(""))
+        .unwrap_or(JValue::Null);
+    let of = |k: &str| match record.get(k) {
+        JValue::Undefined => JValue::Null,
+        v => v.clone(),
+    };
+    let mut out = vec![
+        ("taskId".to_string(), job.id.clone()),
+        ("branch".to_string(), of("branch")),
+        ("workspace".to_string(), of("path")),
+        ("capabilities".to_string(), job.capabilities.clone()),
+        ("already".to_string(), JValue::Bool(true)),
+    ];
+    if job.continues.is_some() {
+        goes_on_fields(tenant, job, &mut out);
+    }
+    JValue::Obj(out)
 }
 
 fn s(text: &str) -> JValue {
@@ -962,6 +1088,11 @@ impl Service {
         )
     }
 
+    /// Whether a finished task can take another message here: only where every task has a copy of its own.
+    pub fn goes_on(&self) -> bool {
+        self.options.harness_user.is_some()
+    }
+
     /// `facts(workspace)`: what the task reads need besides the journals. Opening the store
     /// recovers the tenant's tasks first; only this tenant's waiting cards are named.
     pub fn facts(&self, dir: &str) -> Result<JValue, Fail> {
@@ -1114,8 +1245,51 @@ impl Service {
             .starting
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let message_id = message_id(body)?;
+        if let Some(id) = &message_id {
+            // The same message again (its first answer was lost): the task it made, never a second.
+            if let Some(job) = tenant.store.of_message(project.id, id).map_err(refused)? {
+                return Ok(first_answer(&tenant, &job));
+            }
+        }
+        let earlier = match body.get("continues") {
+            JValue::Undefined | JValue::Null => None,
+            JValue::Str(id) if server_projects::task_journals::valid_id(id) => Some(id.clone()),
+            _ => return Err(fail(404, "Task not found")),
+        };
+        if earlier.is_some() && !tenant.workspaces.clones() {
+            return Err(coded("off", NO_COPIES));
+        }
+        let earlier = match earlier {
+            Some(id) => Some(self.last_with_failed_starts(&tenant, project.id, id)?),
+            None => None,
+        };
+        let start_fresh = *body.get("startFresh") == JValue::Bool(true);
+        let before = match &earlier {
+            Some(id) => before(&chain_of(&tenant, id, project.id)?, id),
+            None => Vec::new(),
+        };
+        let so_far = match &earlier {
+            None => None,
+            Some(_) if *prep_id == PLANNER_PREPARATION.0 => {
+                return Err(coded(
+                    "planned",
+                    "A planned task cannot go on from an earlier one yet.",
+                ));
+            }
+            Some(id) => Some(self.so_far(
+                &tenant,
+                project.id,
+                id,
+                Some((repo.path.as_str(), start_fresh)),
+            )?),
+        };
         if self.active(&tenant, project.id) {
-            return Err(fail(409, "This project already has a task running."));
+            let busy = "This project already has a task running.";
+            return Err(match earlier {
+                Some(_) => coded("running", busy),
+                None => fail(409, busy),
+            });
         }
         // What the host learns for this start (the engine, the gate, the shared context), where
         // Node first reads them: after the checks above.
@@ -1171,7 +1345,14 @@ impl Service {
                     "spawn".into()
                 },
                 prompt_preparation: prep_id.to_string(),
-                context: resolved.context,
+                context: joined(resolved.context, so_far.as_ref()),
+                next: (earlier.is_some() || message_id.is_some()).then(|| Next {
+                    earlier: earlier.clone(),
+                    before: before.clone(),
+                    start_fresh,
+                    told: so_far.as_ref().map_or(JValue::Null, so_far::Told::view),
+                    message_id: message_id.clone(),
+                }),
                 tenant_id: user_id.map(str::to_string),
                 engine: resolved.engine,
                 turn_opener: resolved.turn_opener,
@@ -1208,7 +1389,144 @@ impl Service {
         ] {
             wtf16::set(&mut out, k, v);
         }
+        if earlier.is_some() {
+            let id = out.iter().find(|(k, _)| k == "taskId");
+            let id = id.and_then(|(_, v)| v.as_str()).unwrap_or("").to_string();
+            if let Ok(Some(job)) = tenant.store.get(&id) {
+                goes_on_fields(&tenant, &job, &mut out);
+            }
+        }
         Ok(JValue::Obj(out))
+    }
+
+    /// The task a message after `earlier` goes on from: itself, or the last of its chain when nothing that came
+    /// after it ever ran: those must not lock him out of his own.
+    fn last_with_failed_starts(
+        &self,
+        tenant: &Tenant,
+        project_id: &str,
+        earlier: String,
+    ) -> Result<String, Fail> {
+        let chain = chain_of(tenant, &earlier, project_id)?;
+        let at = chain
+            .iter()
+            .position(|j| j.id.as_str() == Some(earlier.as_str()))
+            .map_or(chain.len(), |at| at + 1);
+        let after = chain.get(at..).unwrap_or(&[]);
+        let last = after.last().and_then(|j| j.id.as_str());
+        Ok(match last {
+            Some(last) if after.iter().all(Job::never_ran) => last.to_string(),
+            _ => earlier,
+        })
+    }
+
+    /// What the task after `earlier` is told of the tasks before it. For a new message (`start`: its
+    /// folder, and whether missing work is agreed to) every refusal comes from here, before anything
+    /// exists of it.
+    fn so_far(
+        &self,
+        tenant: &Tenant,
+        project_id: &str,
+        earlier: &str,
+        start: Option<(&str, bool)>,
+    ) -> Result<so_far::Told, Fail> {
+        let mut chain = chain_of(tenant, earlier, project_id)?;
+        let at = chain.iter().position(|j| j.id.as_str() == Some(earlier));
+        let Some(at) = at else {
+            return Err(fail(404, "Task not found"));
+        };
+        let before = before(&chain, earlier);
+        // One whose start failed has no workspace: the work is where the task before it left it.
+        let stands = || {
+            tenant
+                .workspaces
+                .nearest(&before)
+                .map_err(|e| Fail::new(e.status, e.message))
+        };
+        let mut folder = NOTHING_SAVED;
+        if let Some((repo_path, fresh)) = start {
+            if at + 1 != chain.len() {
+                return Err(coded(
+                    "not_the_last",
+                    "This task already goes on in a newer one.",
+                ));
+            }
+            let last = chain.get(at);
+            if last.is_some_and(|j| j.waits().is_some()) {
+                return Err(coded("question", "Answer the question of this task first."));
+            }
+            if !last.is_some_and(|j| server_projects::task_journals::terminal(&j.status)) {
+                return Err(coded("running", "This task is still working."));
+            }
+            if chain.len() >= MAX_CHAIN {
+                return Err(coded(
+                    "chain_full",
+                    "This task has grown too long. Start a new one.",
+                ));
+            }
+            if let Some(stands) = stands()? {
+                if std::fs::canonicalize(repo_path).ok().as_deref() != Some(Path::new(&stands.repo))
+                {
+                    return Err(coded(
+                        "other_folder",
+                        "The earlier task worked in another folder.",
+                    ));
+                }
+                if let Some(code) = stands.missing().filter(|_| !fresh) {
+                    return Err(coded(code, missing_text(code)));
+                }
+                folder = stands.folder();
+            }
+        } else if stands()?.is_some_and(|s| s.tip.is_some()) {
+            // A task that slept is told again; where it began is on file.
+            folder = "The folder holds the work so far.";
+        }
+        chain.truncate(at + 1);
+        let named = chain.len().saturating_sub(NAMED_CHANGES);
+        let named: Vec<JValue> = chain.iter().skip(named).map(|j| j.id.clone()).collect();
+        let files = |job: &Job| {
+            let id = job.id.as_str().filter(|_| named.contains(&job.id))?;
+            let change = tenant.workspaces.change(id, CHANGES_FILES).ok()?;
+            Some(so_far::paths(&change))
+        };
+        Ok(so_far::tell(&chain, &files, folder))
+    }
+
+    /// The whole chain `task_id` is in, from any of its tasks: `{ chain, tasks, workspace }`, the tasks
+    /// with their journals for the caller to show, and where the work stands now (none while the last
+    /// one works, or when it never had a workspace).
+    pub fn chain(
+        &self,
+        dir: &str,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<(Vec<Job>, JValue), Fail> {
+        let tenant = self.tenant(dir)?;
+        self.owned(&tenant, project_id, task_id)?;
+        let chain = chain_of(&tenant, task_id, project_id)?;
+        let last = chain
+            .last()
+            .filter(|j| server_projects::task_journals::terminal(&j.status))
+            .and_then(|j| j.id.as_str());
+        let stands = match last {
+            Some(id) => tenant
+                .workspaces
+                .nearest(&before(&chain, id))
+                .map_err(|e| Fail::new(e.status, e.message))?,
+            None => None,
+        };
+        let mut view = stands.map_or(JValue::Null, |s| s.view());
+        if let JValue::Obj(items) = &mut view {
+            items.push(("at".into(), JValue::Num((self.options.now)())));
+        }
+        Ok((chain, view))
+    }
+
+    /// The names of the files a task changed, as far as they can be read.
+    pub fn changed_files(&self, dir: &str, task_id: &str) -> Option<Vec<String>> {
+        let tenant = self.tenant(dir).ok()?;
+        let change = tenant.workspaces.change(task_id, CHANGES_FILES).ok()?;
+        Some(so_far::paths(&change))
     }
 
     /// The `PLANNER_PREPARATION` branch: `pipelineRun.start(...)`'s `{ taskId, branch, workspace }`.
@@ -1518,6 +1836,10 @@ impl Service {
         if gate.as_ref().is_some_and(|g| g.paused()) {
             return Err(fail(503, crate::executor::WAKE_PAUSED));
         }
+        let so_far = match &job.continues {
+            Some(earlier) => Some(self.so_far(tenant, project_id, earlier, None)?),
+            None => None,
+        };
         let card = parked.card();
         let yes = matches!(decision, "approve" | "approve_all");
         let mut standing = list(note.get("standing"));
@@ -1544,7 +1866,7 @@ impl Service {
                 "spawn".into()
             },
             prompt_preparation: text("promptPreparation"),
-            context: resolved.context,
+            context: joined(resolved.context, so_far.as_ref()),
             tenant_id: user_id.map(str::to_string),
             engine: resolved.engine,
             turn_opener: resolved.turn_opener,

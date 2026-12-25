@@ -528,6 +528,7 @@ impl driver::Harness for PipeHarness {
             capabilities: &capabilities,
             domains: &domains,
             grants: self.grants.as_deref(),
+            go_on: None,
         };
         let run = self.executor.claim_run(task_id, &claim).map_err(from_x)?;
         let n = self.next.fetch_add(1, Ordering::Relaxed);
