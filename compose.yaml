@@ -309,6 +309,8 @@ services:
       # NOEVIA_NOVIE_HEAR_AT: "<another user>@<private address>:<port>"
       # NOEVIA_NOVIE_HEAR_KEY_FILE: /run/novie-hear/key
       # NOEVIA_NOVIE_HEAR_HOST_KEY_FILE: /run/novie-hear/host
+      # What a running answer is doing, for a page that comes back to it (default OFF; live_state.rs):
+      # NOEVIA_LIVE_STATUS: "1"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}

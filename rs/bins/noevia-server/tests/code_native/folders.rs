@@ -812,6 +812,70 @@ async fn no_yes_takes_a_folder_that_stays_home_to_another_assistant() {
     .await;
 }
 
+/// An answer that wakes a sleeping task is a start: the folder, its lock and the yes to the assistant are asked again, the
+/// sandbox is emptied again, and a refusal leaves the question waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_that_slept_wakes_only_where_it_could_start() {
+    use std::os::unix::fs::MetadataExt;
+    within(async {
+        let mut r = rig(opts(&[ON, MODES, AWAY, ("CODE_APPROVAL_TIMEOUT_MS", "500")])).await;
+        let me = std::fs::metadata(&r.data).unwrap();
+        r.env.insert("CODE_HARNESS_USER", format!("{}:{}", me.uid(), me.gid()));
+        r.restart().await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, garden(), &json!({}));
+        r.mode(OWNER, "cloud");
+        let id = r.bring_in(true).await;
+        *r.agent.lock().unwrap() = Agent::Edit;
+        let (status, v) = r.begin(OWNER, &id).await;
+        assert_eq!(status, 202, "{v}");
+        let task = v["taskId"].as_str().unwrap().to_owned();
+        let card = r.task_until(&task, |v| v["approval"]["asleep"] == true).await["approval"].clone();
+        r.quiet().await;
+        assert_eq!(r.task_until(&task, |_| true).await["holds"], false);
+        let at = format!("/api/code/tasks/{task}/approve");
+        let yes = json!({"decision": "approve", "approvalId": card["id"]});
+        let refused = |why: &'static str| {
+            let (r, at, yes, task, card) = (&r, &at, &yes, &task, &card);
+            async move {
+                let (status, v) = r.call(OWNER, "POST", at, Some(yes.clone())).await;
+                assert_eq!((status, &v["code"]), (409, &json!(why)), "{v}");
+                assert_eq!(r.sandbox.lock().unwrap().prompts, 1, "{why}: no new turn");
+                assert_eq!(r.sandbox.lock().unwrap().cleans, 1);
+                if why != "protected" {
+                    assert_eq!(&r.task_until(task, |_| true).await["approval"], card, "{why}: it waits on");
+                }
+            }
+        };
+        let facts = r.home(OWNER).join("code-folders").join(&id).join("folder.json");
+        let was = std::fs::read_to_string(&facts).unwrap();
+        for (key, now, why) in [("staysHome", json!(true), "local_only"), ("cloudFor", json!("0".repeat(64)), "cloud_needs_yes")] {
+            let mut changed: Value = serde_json::from_str(&was).unwrap();
+            changed[key] = now;
+            std::fs::write(&facts, changed.to_string()).unwrap();
+            refused(why).await;
+        }
+        std::fs::write(&facts, &was).unwrap();
+        r.mode(OWNER, "local");
+        refused("local_only").await;
+        r.mode(OWNER, "cloud");
+        r.diary_at(OWNER, "Work");
+        refused("protected").await;
+        r.diary_at(OWNER, "Life/Journal");
+
+        r.sandbox.lock().unwrap().heard.clear();
+        let (status, v) = r.call(OWNER, "POST", &at, Some(yes)).await;
+        assert_eq!((status, &v), (200, &json!({"ok": true})));
+        let end = r.task_until(&task, |v| v["status"] == "completed" || v["status"] == "failed").await;
+        assert_eq!(end["status"], "completed", "{end}");
+        r.quiet().await;
+        let s = r.sandbox.lock().unwrap();
+        assert_eq!((s.prompts, s.cleans), (2, 2), "one new turn, in an emptied sandbox");
+        assert!(s.heard.contains("QA: greet."));
+    })
+    .await;
+}
+
 /// With nothing but such files the page still learns which they are.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_project_of_files_without_a_record_can_be_asked_about() {

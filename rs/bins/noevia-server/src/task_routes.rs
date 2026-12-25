@@ -263,16 +263,29 @@ pub(crate) fn unreachable() -> Response<Body> {
 pub(crate) fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
     let id = job.id.as_str().unwrap_or("");
     match facts.get("approvals").get(id) {
-        JValue::Undefined => JValue::Null,
+        // A question that waits in the journal, with no program behind it.
+        JValue::Undefined => job.waits().map_or(JValue::Null, journals::Parked::card),
         card => card.clone(),
     }
 }
 
 fn view_of(surface: Surface, job: &journals::Job, card: &JValue) -> JValue {
     match surface {
-        Surface::Code => journals::code_view(job, card),
+        Surface::Code => with_holds(journals::code_view(job, card), job),
         Surface::Browser => journals::browser_view(job, card),
     }
+}
+
+/// `holds` on an unfinished Code task: whether it keeps the project's next one from starting. One whose
+/// question waits without a program does not.
+pub(crate) fn with_holds(mut view: JValue, job: &journals::Job) -> JValue {
+    if let JValue::Obj(items) = &mut view {
+        if !journals::terminal(&job.status) {
+            let holds = JValue::Bool(job.waits().is_none());
+            items.push(("holds".to_owned(), holds));
+        }
+    }
+    view
 }
 
 fn failed(surface: Surface) -> Response<Body> {
@@ -524,7 +537,7 @@ fn list(
                 server_projects::store::set(&mut row, "folder", folder.clone());
                 server_projects::store::set(&mut row, "createdAt", job.created_at.clone());
             }
-            row
+            with_holds(row, job)
         })
         .collect();
     answer(

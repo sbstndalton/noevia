@@ -234,6 +234,13 @@ fn refused(e: &Fail) -> Response<Body> {
     if let Some(known) = OF_A_START.iter().find(|n| n.2 == words) {
         return no(*known);
     }
+    // What the service itself calls it.
+    if let (Some(409), Some(code)) = (e.status, e.result.get("code").as_str()) {
+        return answer(
+            StatusCode::CONFLICT,
+            &JValue::obj([("error", JValue::from(words)), ("code", JValue::from(code))]),
+        );
+    }
     let code = match (words, e.status) {
         (BUSY_ELSEWHERE, _) => "busy_elsewhere",
         ("This project already has a task running.", _) => "busy",
@@ -1290,7 +1297,8 @@ async fn view(me: &Mine, task: String) -> Done {
             .facts(me.dir.to_str().ok_or(FAILED)?)
             .map_err(|_| UNAVAILABLE)?;
         let (project, job) = owner(&me, &task, false)?;
-        let mut view = journals::code_view(&job, &task_routes::card_of(&facts, &job));
+        let view = journals::code_view(&job, &task_routes::card_of(&facts, &job));
+        let mut view = task_routes::with_holds(view, &job);
         server_projects::store::set(&mut view, "work", journals::work_view(&job));
         let folder = folder_of(&names(&me.dir), &project).unwrap_or(JValue::Null);
         server_projects::store::set(&mut view, "folder", folder);
@@ -1333,15 +1341,60 @@ async fn changes(me: &Mine, task: String) -> Done {
     .await
 }
 
+/// The answer to a task's question. It may wake a task that slept, and that is a start: whether the folder is open, its work
+/// may leave and the assistant is the one the person said yes to is asked again (`checked`).
 async fn decide(me: &Mine, task: String, body: &JValue) -> Done {
-    let (decision, approval) = (
+    let said = (
         text_of(body.get("decision")),
         text_of(body.get("approvalId")),
     );
-    with_task(me, task, false, move |service, dir, project, task| {
-        service.decide(dir, project, task, &decision, &approval)
+    let (mine, at) = (me.clone(), task.clone());
+    let (project, sites) = off_thread(move || {
+        let (project, job) = owner(&mine, &at, false)?;
+        let asked = JValue::obj([("capabilities", job.capabilities.clone())]);
+        Ok((project, asks_for_sites(&asked)))
     })
-    .await
+    .await?;
+    let place = if folders::valid_id(&project) {
+        let path = me.folders().repo(&project).map_err(|_| GONE)?;
+        let path = path.to_str().ok_or(FAILED)?.to_owned();
+        code_routes::Place {
+            record: JValue::obj([("id", JValue::from(project.as_str()))]),
+            outside: true,
+            folder: Some(Repo {
+                id: project.clone(),
+                path,
+            }),
+            project,
+            sites,
+        }
+    } else if project.starts_with(REPO) {
+        code_routes::Place {
+            record: JValue::obj([("id", JValue::from(project.as_str()))]),
+            outside: true,
+            folder: None,
+            project,
+            sites: false,
+        }
+    } else {
+        let all = me.projects()?;
+        let record = server_projects::store::find(&all, &project).ok_or(GONE)?;
+        code_routes::Place {
+            record: record.clone(),
+            outside: false,
+            folder: None,
+            project,
+            sites: false,
+        }
+    };
+    let dir = me.dir.to_str().ok_or(FAILED)?.to_owned();
+    let service = code_routes::service(&me.app);
+    let done = code_routes::decide(&me.app, service, dir, me.user.clone(), place, task, said, true);
+    Ok(match done.await {
+        Some(Ok(v)) => answer(StatusCode::OK, &v),
+        Some(Err(e)) => refused(&e),
+        None => Rejection::Unavailable.into_response(),
+    })
 }
 
 async fn cancel(me: &Mine, task: String) -> Done {
