@@ -1857,9 +1857,15 @@ async fn earlier_messages_go_along_only_with_a_checked_chat_and_a_receipt() {
         )
     };
     write("free-chats.json", mine);
-    write("history-c1.json", r#"{"history":[{"role":"user","content":"First?"}]}"#);
+    write(
+        "history-c1.json",
+        r#"{"history":[{"role":"user","content":"First?"}]}"#,
+    );
     issue(&w.data, B, "c1", "claude", "First?", "PROVEN").unwrap();
-    write("history-c1.json", &said(r#",{"role":"user","content":"hi"}"#));
+    write(
+        "history-c1.json",
+        &said(r#",{"role":"user","content":"hi"}"#),
+    );
 
     let sent = || {
         std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl"))
@@ -1883,13 +1889,19 @@ async fn earlier_messages_go_along_only_with_a_checked_chat_and_a_receipt() {
     let plain = sent();
     assert_eq!(plain.len(), 3);
     for line in &plain {
-        assert!(!line.contains("PROVEN") && !line.contains("earlier"), "{line}");
+        assert!(
+            !line.contains("PROVEN") && !line.contains("earlier"),
+            "{line}"
+        );
     }
     let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &ask(Some("c1"))).await;
     assert_eq!(status, 200, "{text}");
     let last = sent().pop().unwrap();
     assert!(last.contains("First?") && last.contains("PROVEN"), "{last}");
-    assert!(!last.contains("HOME-SECRET") && !last.contains("Who am I?"), "{last}");
+    assert!(
+        !last.contains("HOME-SECRET") && !last.contains("Who am I?"),
+        "{last}"
+    );
 
     // In the Diary's project the message does not go either, whatever Node thought.
     let before = sent().len();
@@ -1913,7 +1925,11 @@ async fn the_page_is_told_in_numbers_what_would_go_along() {
     let dir = w.data.join("users").join(B);
     std::fs::write(dir.join("free-chats.json"), r#"[{"id":"c1","title":"t"}]"#).unwrap();
     let ask = r#"{"role":"user","content":"First?"}"#;
-    std::fs::write(dir.join("history-c1.json"), format!(r#"{{"history":[{ask}]}}"#)).unwrap();
+    std::fs::write(
+        dir.join("history-c1.json"),
+        format!(r#"{{"history":[{ask}]}}"#),
+    )
+    .unwrap();
     issue(&w.data, B, "c1", "codex", "First?", "PROVEN").unwrap();
     std::fs::write(
         dir.join("history-c1.json"),
