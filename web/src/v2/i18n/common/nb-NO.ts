@@ -35,6 +35,7 @@ export const NB_NO_COMMON: Record<CommonKey, string> = {
   "common.answer.inTask": "for denne oppgaven",
   "common.restNotShown": "Resten vises ikke.",
   "common.foldedFirst": "En del av teksten vises ikke ennå. Vis alt først.",
+  "common.goesOnBelow": "Det fortsetter under",
   "common.showAll": "Vis alt",
   "common.details": "Detaljer",
 };

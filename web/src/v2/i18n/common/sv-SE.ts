@@ -35,6 +35,7 @@ export const SV_SE_COMMON: Record<CommonKey, string> = {
   "common.answer.inTask": "för den här uppgiften",
   "common.restNotShown": "Resten visas inte.",
   "common.foldedFirst": "En del av texten visas inte än. Visa allt först.",
+  "common.goesOnBelow": "Det fortsätter nedanför",
   "common.showAll": "Visa allt",
   "common.details": "Detaljer",
 };

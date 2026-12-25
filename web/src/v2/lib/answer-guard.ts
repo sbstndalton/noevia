@@ -6,31 +6,32 @@ export type AnswerKind = 'decline' | 'once' | 'always';
 /** Where a button stands, or null while it isn't there. */
 export type Place = { x: number; y: number; w: number; h: number } | null;
 
-/** How long, in milliseconds. The lasting answer waits twice as long: where it stands, another button may have stood a moment before. Tests shorten it. */
-export const ARM = { ms: 500, always: 1000 };
+/** How long, in milliseconds. Tests shorten it. */
+export const ARM = { ms: 500 };
+/** The lasting answer waits twice as long: where it stands, another button may have stood a moment before. */
+const waits = (kind: AnswerKind): number => (kind === 'always' ? 2 * ARM.ms : ARM.ms);
 /** Less than this is a rounded pixel, not a move. */
 const STILL = 1.5;
 
 export class AnswerGuard {
-  private readonly stands = new Map<AnswerKind, { at: NonNullable<Place>; on: boolean; since: number }>();
-  constructor(private readonly now: () => number = () => performance.now()) {}
+  private at: Place = null;
+  private on = false;
+  private since = 0;
+  constructor(private readonly kind: AnswerKind, private readonly now: () => number = () => performance.now()) {}
 
-  /** Another question: every button is a new one. */
-  reset(): void { this.stands.clear(); }
+  /** Another question: the button is a new one. */
+  reset(): void { this.at = null; }
 
-  /** Tells where a button stands now and whether it can be pressed. Called often, and once more at the press itself, so that no move is missed. */
-  see(kind: AnswerKind, at: Place, on = true): void {
-    if (!at) { this.stands.delete(kind); return; }
-    const was = this.stands.get(kind);
-    const moved = !!was && [at.x - was.at.x, at.y - was.at.y, at.w - was.at.w, at.h - was.at.h].some((d) => Math.abs(d) > STILL);
-    const anew = !was || (kind !== 'decline' && (moved || (on && !was.on)));
+  /** Tells where the button stands now and whether it can be pressed. Called often, and once more at the press itself, so that no move is missed. */
+  see(at: Place, on = true): void {
+    const was = this.at;
+    if (!at) { this.at = null; return; }
+    const moved = !!was && [at.x - was.x, at.y - was.y, at.w - was.w, at.h - was.h].some((d) => Math.abs(d) > STILL);
     // A slow slide counts too: the place is only taken over when the clock starts again.
-    this.stands.set(kind, anew ? { at, on, since: this.now() } : { at: kind === 'decline' ? at : was.at, on, since: was.since });
+    if (!was || (this.kind !== 'decline' && (moved || (on && !this.on)))) { this.at = at; this.since = this.now(); }
+    this.on = on;
   }
 
-  /** Whether a press on it counts now. */
-  counts(kind: AnswerKind): boolean {
-    const it = this.stands.get(kind);
-    return !!it && it.on && this.now() - it.since >= (kind === 'always' ? ARM.always : ARM.ms);
-  }
+  /** Whether a press counts now. */
+  counts(): boolean { return !!this.at && this.on && this.now() - this.since >= waits(this.kind); }
 }

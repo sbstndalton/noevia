@@ -42,7 +42,8 @@ test("a turn streams text, ends with counts, and the CLI sees a fixed environmen
   // environment: exactly the fixed list plus the account's own directories; nothing inherited, no key
   const allowed = new Set([...Object.keys(FIXED_ENV), "HOME", "CLAUDE_CONFIG_DIR", "TMPDIR", "PWD", "SHLVL", "_", "OLDPWD",
     // set by the SDK itself, not by us
-    "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE"]);
+    "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SDK_READS_SESSION_STATE", "BUN_ENABLE_CRASH_REPORTING"]);
+  assert.equal(r.env.BUN_ENABLE_CRASH_REPORTING, "0", "crash reports are off");
   const stray = Object.keys(r.env).filter((k) => !allowed.has(k));
   assert.deepEqual(stray, [], `unexpected environment variables reached the CLI: ${stray}`);
   assert.equal(r.env["HOME"], a["home"]);
@@ -129,6 +130,21 @@ test("a usage limit is a fixed sentence with the reset time; the CLI's own text 
   assert.equal(err.kind, "usage_limit");
   assert.equal(err.resetsAt, 1900000000);
   assert.ok(!JSON.stringify(err).includes("Claude AI usage limit reached"));
+});
+
+test("a turn without a sign of the model ends with our own sentence, and the CLI is gone; a stopped one says nothing", async () => {
+  const a = account();
+  writeFileSync(join(a["home"], "stub-mode"), "silent");
+  const begun = Date.now();
+  const events = await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 }));
+  assert.deepEqual(events.map((e) => e.kind ?? e.type), ["init", "no_answer"]);
+  assert.ok(Date.now() - begun >= 1400);
+  const abort = new AbortController();
+  setTimeout(() => abort.abort(), 1000);
+  assert.deepEqual((await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500, abort }))).map((e) => e.type), ["init"]);
+  // Once the model began, this limit is over: an answer that takes longer than it comes whole.
+  writeFileSync(join(a["home"], "stub-mode"), "slow");
+  assert.equal((await collect(runTurn({ prompt: "hi", ...a, executable: stub, firstSignMs: 1500 }))).at(-1).type, "result");
 });
 
 test("classify: sign-in problems and other failures get fixed sentences", () => {

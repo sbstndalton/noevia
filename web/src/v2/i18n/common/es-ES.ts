@@ -35,6 +35,7 @@ export const ES_ES_COMMON: Record<CommonKey, string> = {
   "common.answer.inTask": "para esta tarea",
   "common.restNotShown": "El resto no se muestra.",
   "common.foldedFirst": "Parte del texto aún no se muestra. Muéstralo todo primero.",
+  "common.goesOnBelow": "Continúa más abajo",
   "common.showAll": "Mostrar todo",
   "common.details": "Detalles",
 };

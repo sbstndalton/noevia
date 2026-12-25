@@ -1,6 +1,6 @@
 'use strict';
 // One order and one pair of words for every permission question (critique of Dec 24, 2026, finding 1; Security's conditions of the same evening):
-// 1. a press counts only half a second after its button appeared or moved, 2. what allows waits for the end of the request, Decline never does,
+// 1. (the guard itself: v2-half-second.test.cjs) a press counts only half a second after its button appeared or moved, 2. what allows waits for the end of the request, Decline never does,
 // 3. the lasting answer is never pressed where another button stood a moment before. And the focus is never put on an answer, nor does a held key allow.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,41 +13,10 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const at = (x, y = 0) => ({ x, y, w: 100, h: 44 });
-
-test('the guard: appearing, moving and coming to life start the clock again; the lasting answer waits twice as long; Decline waits only when it appears', async () => {
-  const { AnswerGuard, ARM } = await server.ssrLoadModule('/src/v2/lib/answer-guard.ts');
-  assert.deepEqual({ ...ARM }, { ms: 500, always: 1000 });
-  let now = 0;
-  const g = new AnswerGuard(() => now);
-  const all = (y, on = true) => { g.see('decline', at(0, y)); g.see('once', at(200, y), on); g.see('always', at(0, y - 60), on); };
-  const counts = () => ['decline', 'once', 'always'].filter((k) => g.counts(k));
-  assert.deepEqual(counts(), [], 'nothing is there yet');
-  all(100); now = 499; all(100);
-  assert.deepEqual(counts(), []);
-  now = 500; all(100);
-  assert.deepEqual(counts(), ['decline', 'once']);
-  now = 1000; all(100);
-  assert.deepEqual(counts(), ['decline', 'once', 'always']);
-  all(140); // the page grew above it
-  assert.deepEqual(counts(), ['decline'], 'on a page that keeps moving Decline still works');
-  now = 1499; all(140); assert.deepEqual(counts(), ['decline']);
-  now = 1500; all(140); assert.deepEqual(counts(), ['decline', 'once']);
-  all(141); now = 2000; all(141); // a rounded pixel
-  assert.deepEqual(counts(), ['decline', 'once', 'always']);
-  for (let i = 1; i <= 4; i++) { now += 50; all(141 + i); } // a slow slide, one pixel at a time
-  assert.deepEqual(counts(), ['decline']);
-  now = 5000; all(145, false); assert.deepEqual(counts(), ['decline'], 'off');
-  all(145); assert.deepEqual(counts(), ['decline'], 'just came to life');
-  now = 5500; all(145); assert.deepEqual(counts(), ['decline', 'once']);
-  g.see('once', null); g.see('once', at(200, 145)); assert.deepEqual(counts(), ['decline'], 'gone and back again');
-  now = 9000; all(145); g.reset(); all(145);
-  assert.deepEqual(counts(), [], 'another question: also Decline is a new button');
-});
-
 /** The buttons with places of their own, which jsdom has not got. `where` says where each stands. */
 async function mount(d, props, where = {}) {
   const { Answers } = await d.ssr('/src/v2/components/Answers.tsx');
+  (await d.ssr('/src/v2/lib/answer-guard.ts')).ARM.ms = 500; // the app's own time; the harness sets it to nothing for the other tests
   const place = { deny: [0, 100], approve: [200, 100], more: [0, 40], ...where };
   d.w.HTMLElement.prototype.getBoundingClientRect = function () { const [x, y] = place[this.dataset?.answer] ?? [0, 0]; return { x, y, width: 100, height: 44, left: x, top: y, right: x + 100, bottom: y + 44 }; };
   const got = [];
@@ -151,7 +120,7 @@ test('the keyboard: Enter works on the answer he went to, a held key allows noth
   await withDom(server, {}, async (d) => {
     const w = await mount(d, {});
     await d.settle(560);
-    const key = (k, repeat) => { const e = new d.w.KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true }); return d.act(async () => { w.b(k).dispatchEvent(e); }).then(() => e.defaultPrevented); };
+    const key = async (k, repeat) => { const e = new d.w.KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true }); await d.act(async () => { w.b(k).dispatchEvent(e); }); return e.defaultPrevented; };
     assert.deepEqual([await key('approve', true), await key('more', true), await key('deny', true), await key('approve', false)], [true, true, false, false]);
     await d.click(w.b('approve')); // what a browser sends for Enter: a click without a pointer
     assert.deepEqual(w.got, ['once']);
@@ -159,11 +128,11 @@ test('the keyboard: Enter works on the answer he went to, a held key allows noth
 });
 
 test('in an approval card the card says whether the end was in view: not while a part is folded, and asked anew once it was opened', async () => {
-  const before = globalThis.IntersectionObserver;
-  const watching = new Set();
-  globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); } unobserve() {} disconnect() { watching.delete(this); } };
-  try {
-    await withDom(server, {}, async (d) => {
+  await withDom(server, {}, async (d) => {
+    const before = globalThis.IntersectionObserver;
+    const watching = new Set();
+    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); } unobserve() {} disconnect() { watching.delete(this); } };
+    try {
       const E = d.React.createElement;
       const { ApprovalCard, WholeText } = await d.ssr('/src/v2/components/ApprovalCard.tsx');
       const { Answers } = await d.ssr('/src/v2/components/Answers.tsx');
@@ -183,8 +152,8 @@ test('in an approval card the card says whether the end was in view: not while a
       await look(true); assert.equal(off(), false);
       await show(undefined, 'short');
       await look(true); assert.equal(off(), true, 'a card that doesn’t say which question it is allows nothing');
-    });
-  } finally { globalThis.IntersectionObserver = before; }
+    } finally { globalThis.IntersectionObserver = before; }
+  });
 });
 
 test('only the app draws the answers', () => {

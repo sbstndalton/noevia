@@ -42,7 +42,7 @@ async function shell(w, { role = 'admin', phone = false, hash = '#/chat' } = {},
     d.w.matchMedia = (q) => ({ matches: phone && q === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} });
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { setModeIntent } = await d.ssr('/src/v2/shell/mode-intent.ts'); setModeIntent('classic');
-    const { ARM } = await d.ssr('/src/v2/components/Question.tsx'); ARM.ms = 0;
+    const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts'); ARM.ms = 0;
     const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
@@ -121,6 +121,13 @@ test('a very small phone can put the line away while he types: it carries the ma
   await shell(world(), { phone: true }, async (d) => { assert.equal(line(d).closest('[data-active-tasks]') !== null, true); });
   const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/components/waiting.css'), 'utf8');
   assert.match(css, /main:not\(\[data-little-room\], \[data-little-room\] \*\):has\(\.waiting-line\) \.top\[data-mobile\]/);
+  // On its side: upright at the edge, and the number is told short there; the words stay for whoever listens.
+  assert.match(css, /@media \(max-height: 30rem\) \{\s*main[^{]*\{ position: relative; padding-inline-end: 44px \}/);
+  assert.doesNotMatch(css, /safe-area-inset-(left|right)/, '#root keeps clear of the notch at the side, once');
+  const her = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/surfaces/novie-computer.css'), 'utf8');
+  assert.doesNotMatch(her, /\.her-screen:not\(:first-child\)/, 'the empty place of the line is no notice');
+  await shell(world(), {}, async (d) => { assert.deepEqual([line(d).dataset.short, line(d).textContent], ['2', '2 things wait for you']); });
+  await shell(world({ total: 140 }), {}, async (d) => assert.equal(line(d).dataset.short, '2+'));
 });
 
 test('nothing waits: no line, whatever runs; the page says so, and that other places are not on it', async () => {
@@ -232,6 +239,26 @@ test('the switches could not be read: neither place was asked, and that is said;
     assert.match(page(d).textContent, /Agents: couldn't be read just now\. What is listed from there may be out of date/);
     await d.goTo('#/chat');
     assert.equal(line(d).textContent, UNKNOWN);
+  });
+});
+
+test('after the switches are back "nothing" is not said before the agents have answered; their own page says that it could not ask, and Try again asks', async () => {
+  const slow = () => new Promise((r) => { setTimeout(() => r({ needsYou: 1, unread: 0, running: 0, since: NOW, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: null } }), 400); });
+  const w = world({ code: [], switches: down, summary: slow });
+  await shell(w, { hash: '#/waiting' }, async (d) => {
+    w.switches = null;
+    await d.click(page(d).querySelector('[role="alert"] button'));
+    const said = [];
+    for (let i = 0; i < 60 && items(d).length === 0; i++) { said.push(NOTHING.test(page(d).textContent)); await d.settle(20); }
+    assert.deepEqual(items(d), ['agents/r1']);
+    assert.ok(said.length > 5 && !said.includes(true), `said on the way: ${said.filter(Boolean).length} of ${said.length}`);
+  });
+  const other = world({ switches: down });
+  await shell(other, { hash: '#/agents/tasks' }, async (d) => {
+    assert.ok(d.q('[data-agents-unreachable]'), 'not "switched off"');
+    other.switches = null;
+    await d.click(d.q('[data-agents-unreachable] button'));
+    await d.waitFor(() => !d.q('[data-agents-unreachable]') && /Run r1/.test(d.q('main').textContent), { what: 'the tasks', timeout: 2500 });
   });
 });
 
