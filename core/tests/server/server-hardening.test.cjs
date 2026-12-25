@@ -83,6 +83,19 @@ test('S3: deleting a raw id with stripped characters blocks its history under bo
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('#4710: no chat leaves a list and no deletion is forgotten, however many there are', () => {
+  const many = Array.from({ length: 1005 }, (_, i) => ({ id: `m${i}`, updatedAt: i }));
+  const merged = lists.mergeChats(many, [{ id: 'new', updatedAt: 9999 }]);
+  assert.equal(merged.length, 1006);
+  assert.deepEqual([merged[0].id, merged[1005].id], ['new', 'm0']);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-hardening-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'deleted-chats.json'), JSON.stringify(Array.from({ length: 5000 }, (_, i) => `gone-${i}`)));
+    lists.addTombstone(dir, 'gone-new');
+    assert.deepEqual(lists.mergeChats([], [{ id: 'gone-0' }, { id: 'gone-new' }, { id: 'kept' }], lists.readTombstones(dir)).map((c) => c.id), ['kept']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('S3: safeChatId matches the storage rule', () => {
   assert.equal(lists.safeChatId('a/b..c!_-9'), 'abc_-9');
   assert.equal(lists.safeChatId(null), '');

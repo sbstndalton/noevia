@@ -64,13 +64,14 @@ const refusals = ({ name, app }) => ({
 const STOPPED = {
   usage_limit: ({ name }) => `${name} has reached your plan's usage limit. Try again later.`,
   not_signed_in: ({ name }) => `${name} is signed out. Sign in again in Settings → Providers.`,
+  no_answer: ({ name }) => `${name} did not start to answer, so this was stopped. Send the message again, or pick another model.`,
   // The program gives no reason that may be shown: only what is certain.
   failed: ({ name }) => `${name} could not answer. Try again in a moment, or pick another model.`,
 };
 
 /** Every cause of a failed turn the log may name. Only these words are ever written: whatever else arrives reads "unknown". */
 const LOGGED = new Set([
-  'failed', 'usage_limit', 'not_signed_in', // the runner's error events
+  'failed', 'usage_limit', 'not_signed_in', 'no_answer', // the runner's error events
   'too_long', 'interrupted', 'no_end', 'connection_lost', 'unreachable', 'not_configured', 'refused', // the way there
   'provider_disabled', 'chat_model_unavailable', 'diary_chat', // the front's codes
 ]);
