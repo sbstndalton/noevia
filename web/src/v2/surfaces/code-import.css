@@ -1,0 +1,53 @@
+/* Chat projects and own folders inside a ChoiceSheet (surfaces/CodeImport.tsx): lines like the sheet's own, and one thing at a time that fills it. */
+.code-import { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; outline: 0 }
+.ci-rows { display: flex; flex-direction: column; min-width: 0 }
+.ci-rows > p { margin: 0; padding: var(--sp-1) var(--sp-2); color: var(--text-subtle); font-size: 13px }
+.ci-row { display: flex; align-items: stretch; min-width: 0 }
+.ci-pick { display: flex; flex: 1; align-items: center; gap: var(--sp-3); min-width: 0; min-height: 40px; padding: var(--sp-1) var(--sp-2); border-radius: var(--radius-md); color: var(--text); font-size: 15px; text-align: start }
+.ci-pick > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere }
+.ci-pick small { display: block; color: var(--text-subtle); font-size: 13px }
+.ci-pick > .ci-note { flex: none; max-width: 50%; color: var(--text-subtle); font-size: 13px; text-align: end }
+.ci-pick > svg { flex: none; width: 16px; height: 16px }
+.ci-pick:disabled { opacity: .6; cursor: default }
+.ci-more { display: flex; flex: none; align-items: center; justify-content: center; width: 40px; border-radius: var(--radius-md); color: var(--text-muted) }
+.ci-more > svg { width: 18px; height: 18px }
+.ci-head { display: flex; align-items: center; gap: var(--sp-1); min-width: 0 }
+.ci-head > button { display: flex; flex: none; align-items: center; justify-content: center; width: 32px; height: 40px; border-radius: var(--radius-md); color: var(--text-muted) }
+.ci-head > button > svg { width: 20px; height: 20px }
+.ci-head > h2 { flex: 1; min-width: 0; margin: 0; padding-inline: var(--sp-1); font-size: 15px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere }
+.ci-head > h2:first-child { padding: var(--sp-2) }
+.ci-text { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; padding: 0 var(--sp-2) var(--sp-2); font-size: 14px; line-height: 21px }
+.ci-text:empty { display: none }
+.ci-text p { margin: 0; overflow-wrap: anywhere }
+.ci-text > .ci-big { font-size: 17px; font-weight: 500 }
+.ci-text .ci-quiet, .ci-quiet { color: var(--text-muted) }
+.ci-failed { color: var(--danger-lift) }
+.ci-text ul { display: flex; flex-direction: column; gap: var(--sp-2); margin: 0; padding: 0; list-style: none }
+.ci-text li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--sp-3) }
+.ci-count { font-variant-numeric: tabular-nums }
+.ci-text li > p { grid-column: 1 / -1; color: var(--text-subtle); font-size: 13px; line-height: 19px }
+.ci-text li > button { grid-column: 1 / -1; justify-self: start; min-height: 32px; color: var(--text-muted); font-size: 13px; text-decoration: underline; text-underline-offset: 3px }
+.ci-out { display: flex; flex-direction: column; gap: var(--sp-2); padding-top: var(--sp-3); border-top: 1px solid var(--border); color: var(--text-muted) }
+.ci-out > p { color: var(--text) }
+.ci-goes { display: flex; flex-direction: column; gap: var(--sp-2); padding-top: var(--sp-3); border-top: 1px solid var(--border) }
+.ci-goes > p + p { color: var(--text-muted) }
+.ci-name { display: flex; flex-direction: column; gap: var(--sp-1); color: var(--text-muted) }
+.ci-text > .ci-yes { width: 100%; height: auto; min-height: 40px; padding-block: var(--sp-2); white-space: normal; overflow-wrap: anywhere }
+.ci-work { display: flex; align-items: center; gap: var(--sp-1); min-height: 32px; color: var(--text-muted); font-size: 14px; text-align: start; text-decoration: underline; text-underline-offset: 4px }
+.ci-work > svg { flex: none; width: 15px; height: 15px }
+:is(.ci-pick, .ci-more, .ci-head > button, .ci-text li > button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.ci-work:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
+@media (hover: hover) and (pointer: fine) {
+  :is(.ci-pick:enabled, .ci-more, .ci-head > button):hover { background: var(--hover) }
+  .ci-work:hover { color: var(--text) }
+}
+
+/* On a phone: a finger's height, and the title once, beside the way back. The sheet's own stays for a screen reader. */
+[data-slot="drawer-content"] .ci-pick { min-height: 48px; font-size: 16px }
+[data-slot="drawer-content"] .ci-more { width: 48px }
+[data-slot="drawer-content"] .ci-text { font-size: 15px; line-height: 22px }
+[data-slot="drawer-content"] .ci-head > button { width: 44px; height: 44px }
+[data-slot="drawer-content"] .ci-text input { height: 44px; font-size: 16px }
+[data-slot="drawer-content"] .ci-text > .ci-yes { min-height: 48px }
+[data-slot="drawer-content"]:has(.ci-head) > h2 { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%) }
+@media (pointer: coarse) { .ci-work, .ci-text li > button { min-height: 44px } }
