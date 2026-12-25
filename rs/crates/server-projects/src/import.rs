@@ -825,7 +825,8 @@ fn apply_record(
     let capped = capped_ids(record);
     for f in &files {
         let id = id_of(f);
-        if capped.contains(&id) {
+        // One that was listed again meanwhile (chat_restore.rs) is a chat like any other.
+        if capped.contains(&id) && !visible.contains(&id) {
             take_back(ctx, &id, &staged_history(directory, f)?)?;
         }
     }
@@ -1228,9 +1229,15 @@ mod tests {
 
     /// An import cut short before noevia#4710 can still hold chats that the full list had no place for (`capped` in its
     /// journal). Finishing it says so and takes back exactly their files, the archive too. No list drops a chat now, so
-    /// this journal is the only way there.
+    /// this journal is the only way there. A chat that was listed again meanwhile (chat_restore.rs) keeps its files.
     #[test]
     fn an_interrupted_import_whose_list_was_full_is_taken_back_whole() {
+        for listed_again in [false, true] {
+            full_import_finished(listed_again);
+        }
+    }
+
+    fn full_import_finished(listed_again: bool) {
         let root = workspace();
         let dir = user_dir(root.path());
         let messages: Vec<String> = (0..5002)
@@ -1246,7 +1253,11 @@ mod tests {
         // As the older version left it: the chat not in the list, and named in the journal.
         std::fs::write(
             dir.join(FREE_CHATS_FILE),
-            r#"[{"id":"c-in","title":"In","updatedAt":2}]"#,
+            if listed_again {
+                r#"[{"id":"c-in","title":"In","updatedAt":2},{"id":"c-full","title":"No place","updatedAt":1}]"#
+            } else {
+                r#"[{"id":"c-in","title":"In","updatedAt":2}]"#
+            },
         )
         .unwrap();
         let journal = std::fs::read_dir(dir.join(ROOT))
@@ -1287,7 +1298,7 @@ mod tests {
             text.contains(r#"{"title":"No place","reason":"conversation list is full"}"#),
             "{text}"
         );
-        assert_eq!(files(), ["history-c-in.json"]);
+        assert_eq!(files().len(), if listed_again { 3 } else { 1 });
         assert_eq!(std::fs::read_dir(dir.join(ROOT)).unwrap().count(), 0);
     }
 

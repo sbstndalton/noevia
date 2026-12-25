@@ -8,6 +8,16 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+In Chat: renaming a chat puts the cursor into its name with all of it marked. A file on a new chat that was not sent yet is still there after a reload; the browser remembers its name and place only, for the account that attached it, and forgets it at sign-out or when another account signs in. Files on a sent message stay with it, also on its earlier versions. Copying takes along a card's text, the names of files, and that an answer was stopped. The filing suggestion is one quiet line after the first answer. When another tab or window sends a chat, this one lets go of its files, so that nothing of a sent message can be deleted from there.
+
+The model menu is calmer: when every job has the same model, Smart, Code and Creative no longer stand there with the same name each; a job that is chosen, or that does something of its own, always stays in sight. The note above the accounts' models is its first sentence, with the rest one press away.
+
+The page is ready for a chat's earlier messages to go along to the account's own sign-ins (off until the server's switch is on): a line at the message box says how many go, whose answers are among them, and what is left out and why; the notes in the model menu follow the switch.
+
+Small things that weren't so: Settings, Layout no longer previews a menu the app doesn't have; the result of an agent reads like an answer in Chat, and its preview is plain words.
+
+No chat drops out of its list any more. Until now a list kept only its newest 1,000 chats, and the older ones disappeared without a word although their files stayed. They come back once, imported ones too, with their old date and as "local only". If "Delete old chats" is on, the time counts from the day they came back, so none is deleted before it can be seen. Not brought back: chats made before October 5, 2026, and accounts with 5,000 or more recorded deletions, because it is not certain there that nobody deleted them (#4710).
+
 The card for the work of a failed Code task says why in the same plain sentence as the task itself, with the same `failure: {"id", "detail"}`; raw text of a broken connection, a path or an address is not on it, and is sent to no reviewer model. A project's chat that is told about recent Code tasks gets a plain sentence too (#4701).
 
 A Code task whose last model call failed no longer loses its review (#4687). With the Planner review on, a task that had saved changes on its branch before it failed still shows them for acceptance. The task is still called failed, with the same sentence, and the card says that it did not finish. A failed task without changes, a stopped one, and one the rules ended are not reviewed. Accepting merges nothing by itself.
