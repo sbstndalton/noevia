@@ -1339,10 +1339,13 @@ async fn gate_says(f: &TestFront, ticket: Option<&str>, state: &str, more: serde
     }
     let mut taken = None;
     for _ in 0..500 {
-        let mut feeds = f.engine.feed_lines.lock().unwrap();
-        let whose = ticket.map(str::to_owned).or_else(|| feeds.keys().next().cloned());
-        taken = whose.and_then(|t| feeds.remove_entry(&t));
-        drop(feeds);
+        taken = {
+            let mut feeds = f.engine.feed_lines.lock().unwrap();
+            let whose = ticket
+                .map(str::to_owned)
+                .or_else(|| feeds.keys().next().cloned());
+            whose.and_then(|t| feeds.remove_entry(&t))
+        };
         if taken.is_some() {
             break;
         }
@@ -1355,7 +1358,12 @@ async fn gate_says(f: &TestFront, ticket: Option<&str>, state: &str, more: serde
 }
 
 /// Sends a message as `who` and reads the answer's whole stream.
-fn open_ask(f: &TestFront, who: (&str, &str), chat: &str, message: &str) -> tokio::task::JoinHandle<String> {
+fn open_ask(
+    f: &TestFront,
+    who: (&str, &str),
+    chat: &str,
+    message: &str,
+) -> tokio::task::JoinHandle<String> {
     let body = serde_json::json!({"chatId": chat, "message": message, "history": []}).to_string();
     let (addr, jar, csrf) = (f.addr, who.0.to_owned(), who.1.to_owned());
     tokio::spawn(async move {
@@ -1389,7 +1397,10 @@ async fn the_gates_feed_becomes_the_answers_one_line() {
     // Just arrived: in line behind nothing in particular.
     let nothing = serde_json::json!({"wait": {"position": 0, "behind": null, "leftS": null}});
     gate_says(&f, None, "waiting", nothing).await;
-    let v = until(&f, chat, "arrived", |v| v["engine"]["wait"]["position"] == 0).await;
+    let v = until(&f, chat, "arrived", |v| {
+        v["engine"]["wait"]["position"] == 0
+    })
+    .await;
     assert!(v["engine"]["wait"]["behind"].is_null(), "{v}");
     gate_says(
         &f,
@@ -1458,10 +1469,17 @@ async fn two_accounts_at_once_each_get_only_the_feed_of_their_own_chat() {
         .feed
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let other = another_account(&f);
-    let (me, them) = ((f.jar.as_str(), f.csrf.as_str()), (other.0.as_str(), other.1.as_str()));
-    let (mine, theirs) = ("6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9720", "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9721");
+    let (me, them) = (
+        (f.jar.as_str(), f.csrf.as_str()),
+        (other.0.as_str(), other.1.as_str()),
+    );
+    let (mine, theirs) = (
+        "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9720",
+        "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9721",
+    );
     let both = [(me, mine, "garden", 11), (them, theirs, "harbour", 77)];
-    let asks = both.map(|(who, chat, word, _)| open_ask(&f, who, chat, &format!("{SLOW_ASK}: {word}")));
+    let asks =
+        both.map(|(who, chat, word, _)| open_ask(&f, who, chat, &format!("{SLOW_ASK}: {word}")));
     let mut tickets = Vec::new();
     for (_, _, word, pct) in both {
         let ticket = loop {
@@ -1497,11 +1515,22 @@ async fn two_accounts_at_once_each_get_only_the_feed_of_their_own_chat() {
             .filter(|e| e["type"] == "engine" && !e["read"].is_null())
             .map(|e| e["read"]["pct"].clone())
             .collect();
-        assert!(!read.is_empty() && read.iter().all(|p| *p == pct), "{pct}: {read:?}");
-        assert!(tickets.iter().all(|t| !sse.contains(t)), "a ticket went to a page");
+        assert!(
+            !read.is_empty() && read.iter().all(|p| *p == pct),
+            "{pct}: {read:?}"
+        );
+        assert!(
+            tickets.iter().all(|t| !sse.contains(t)),
+            "a ticket went to a page"
+        );
     }
     let addresses = f.engine.addresses.lock().unwrap().clone();
-    assert!(tickets.iter().all(|t| !addresses.iter().any(|a| a.contains(t))), "a ticket in an address");
+    assert!(
+        tickets
+            .iter()
+            .all(|t| !addresses.iter().any(|a| a.contains(t))),
+        "a ticket in an address"
+    );
 }
 
 /// A gate without the feed: the answer comes as ever, the line from what the turn itself knows.
