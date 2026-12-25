@@ -488,9 +488,14 @@ async function few(n, jobs) {
         const during = way === 'with' ? await page.evaluate(LOOK) : null;
         await going;
         if (during) check(during.under > 0 && during.worst >= 4.5, `scroll/${size.name}: in the middle of it words read at 4.5:1 or more`, during);
-        const pictures = await page.evaluate(() => window.qa.pictures), a = await read(), ran = await go(5000), b = await read();
-        const script = ((b.ScriptDuration - a.ScriptDuration) * 1000) / 5, all = ((b.TaskDuration - a.TaskDuration) * 1000) / 5;
-        (much[way] ??= []).push({ script, all, frames: ran.frames / 5, pictures: (await page.evaluate(() => window.qa.pictures) - pictures) / 5, messages: ran.messages });
+        // Measured in the middle of one long scroll: beginning and stopping draw a few pictures each, once.
+        const count = () => page.evaluate(() => window.qa.pictures), long = go(6600);
+        await page.waitForTimeout(900);
+        const pictures = await count(), a = await read();
+        await page.waitForTimeout(5000);
+        const b = await read(), drawn = await count() - pictures, ran = await long, over = b.Timestamp - a.Timestamp;
+        const script = ((b.ScriptDuration - a.ScriptDuration) * 1000) / over, all = ((b.TaskDuration - a.TaskDuration) * 1000) / over;
+        (much[way] ??= []).push({ script, all, frames: ran.frames / 6.6, pictures: drawn / over, messages: ran.messages });
         if (way === 'with') { await page.waitForTimeout(3000); await page.screenshot({ path: path.join(OUT, `scroll-${size.name}.png`) }); const l = await page.evaluate(LOOK); check(l.worst >= 4.5 && l.free > during.free, `scroll/${size.name}: stopped, it is bright again, and words read at 4.5:1 or more`, l); }
         await ctx.close();
       }
