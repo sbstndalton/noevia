@@ -899,6 +899,8 @@ impl Rig {
             .insert("PUBLIC_ORIGIN", format!("http://{}", self.addr));
         let env = &self.env;
         self.app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+        // What main.rs does to the stored tasks at every start.
+        noevia_server::before_serving(&self.app).await;
         tokio::spawn(serve(
             listener,
             Arc::clone(&self.app),
@@ -1654,6 +1656,17 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
         r.quiet().await;
     })
     .await;
+}
+
+/// The tests above restart a server with the steps of a real start only while that is what a real
+/// start does.
+#[test]
+fn a_real_start_does_what_the_tests_restart_does() {
+    let main = include_str!("../src/main.rs");
+    let steps = main.find("noevia_server::before_serving(&app).await;");
+    let serves = main.rfind("serve::serve(");
+    assert!(steps.is_some() && steps < serves, "{steps:?} {serves:?}");
+    assert!(!main.contains("restore_reconcile::run") && !main.contains("source_startup::run"));
 }
 
 /// He declines the only change (the live finding of release 40): the page is told that nothing was

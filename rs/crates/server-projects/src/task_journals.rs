@@ -106,6 +106,11 @@ impl Parked {
         self.note().get("kind").as_str().unwrap_or("")
     }
 
+    /// Whether the answer lets the task go on; otherwise it ends the task.
+    pub fn asleep(&self) -> bool {
+        self.kind() == "asleep"
+    }
+
     /// What code-harness noted for itself: never on a card.
     pub fn note(&self) -> &JValue {
         self.row.get("parked")
@@ -123,7 +128,7 @@ impl Parked {
     /// Whether this `approval.decided` row answers this question. A question asked beside it, whose
     /// program is gone, may still write its own refusal.
     fn answered_by(&self, d: &JValue) -> bool {
-        if self.kind() == "asleep" {
+        if self.asleep() {
             d.get("id").as_str() == Some(self.id())
         } else {
             d.get("action") == self.row.get("action")
@@ -137,6 +142,13 @@ impl Job {
         self.parked
             .as_ref()
             .filter(|p| p.decision.is_none() && !terminal(&self.status))
+    }
+
+    /// Whether a restart leaves the task as it is: its question waits in the journal, or it is a finished
+    /// change whose answer is on file and whose end is still to be written. No program is behind either.
+    pub fn rests(&self) -> bool {
+        self.waits().is_some()
+            || (!terminal(&self.status) && self.parked.as_ref().is_some_and(|p| !p.asleep()))
     }
 }
 

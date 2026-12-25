@@ -1293,3 +1293,59 @@ fn recover_reconcile_skips_single_journal_io_error_and_continues() {
         Some("interrupted")
     );
 }
+
+/// Every start reconciles the stored jobs. A Code question that rests in its journal is left alone,
+/// also one whose answer is on file without the job's end; a question of a program is not.
+#[test]
+fn a_start_leaves_a_resting_question_alone_and_interrupts_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path(), Options::default());
+    let s = |t: &str| JValue::Str(t.into());
+    let asked = |kind: Option<&str>| {
+        let mut row = vec![("action", s("review_change"))];
+        if let Some(kind) = kind {
+            row.push((
+                "parked",
+                JValue::obj([("id", s("card")), ("kind", s(kind))]),
+            ));
+        }
+        JValue::obj(row)
+    };
+    let job = |kind: Option<&str>, answer: Option<JValue>| {
+        let id = store
+            .create(NewJob {
+                kind: "code",
+                project_id: Some("qa-p"),
+                parent_id: None,
+                capabilities: &[],
+            })
+            .unwrap();
+        store.append(&id, "job.started", JValue::Undefined).unwrap();
+        store
+            .append(&id, "approval.requested", asked(kind))
+            .unwrap();
+        if let Some(answer) = answer {
+            store.append(&id, "approval.decided", answer).unwrap();
+        }
+        id
+    };
+    let yes = |id: Option<&str>| {
+        let mut row = vec![("decision", s("approve")), ("action", s("review_change"))];
+        row.extend(id.map(|id| ("id", s(id))));
+        Some(JValue::obj(row))
+    };
+    let rests = [
+        job(Some("review"), None),
+        job(Some("asleep"), None),
+        job(Some("review"), yes(None)),
+    ];
+    let program = job(None, None);
+    let woken = job(Some("asleep"), yes(Some("card")));
+    assert_eq!(store.recover_reconcile(&|_| false).unwrap(), 2);
+    let status = |id: &str| store.get(id).unwrap().unwrap().status;
+    for id in &rests {
+        assert_ne!(status(id), s("interrupted"));
+    }
+    assert_eq!(status(&program), s("interrupted"));
+    assert_eq!(status(&woken), s("interrupted"), "its program is gone");
+}

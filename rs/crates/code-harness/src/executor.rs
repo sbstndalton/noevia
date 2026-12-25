@@ -138,6 +138,16 @@ impl std::fmt::Debug for Engine {
     }
 }
 
+/// A 409 the page goes by its code.
+pub(crate) fn coded(code: &str, message: &str) -> Fail {
+    Fail {
+        status: Some(409),
+        message: message.to_string(),
+        public_message: Some(message.to_string()),
+        result: JValue::obj([("code", JValue::Str(code.to_string()))]),
+    }
+}
+
 /// A lease the host holds for a run; dropping it gives it back.
 pub trait Holding: Send {
     /// Calls `hook` once if the lease stops covering the run before it is given back (a lease
@@ -291,6 +301,8 @@ pub struct Resume {
     pub standing: Vec<String>,
     /// The one action the person allowed ([`crate::session::exactly`]).
     pub once: Option<JValue>,
+    /// What the task did before ([`crate::session::Asleep::so_far`]).
+    pub so_far: Option<JValue>,
 }
 
 /// The `parked.kind` of a question whose program was stopped.
@@ -788,7 +800,7 @@ impl Executor {
                     ("error", s(&clip(&e.message, 300))),
                 ],
             );
-            Fail::new(Some(409), BRANCH_NOT_TAKEN)
+            coded("work_missing", BRANCH_NOT_TAKEN)
         })?;
         let entered = match &req.inference {
             Some(gate) => Some(gate()),
@@ -1098,6 +1110,7 @@ impl Executor {
                 ("kind", s(PARKED_ASLEEP)),
                 ("standing", list(&asleep.standing)),
                 ("canStand", JValue::Bool(asleep.can_stand)),
+                ("soFar", asleep.so_far),
                 ("prompt", s(&req.prompt)),
                 ("domains", list(&req.domains)),
                 ("harness", s(&req.harness)),
@@ -1248,6 +1261,9 @@ impl Executor {
             opened = Some(session.clone());
             if let Some(resume) = &req.resume {
                 session.grant(&resume.standing, resume.once.clone());
+                if let Some(so_far) = &resume.so_far {
+                    session.carry(so_far);
+                }
             }
             {
                 let session = session.clone();

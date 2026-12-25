@@ -273,13 +273,16 @@ pub struct Asleep {
     pub standing: Vec<String>,
     /// Whether "Allow for this task" may stand for this action.
     pub can_stand: bool,
+    /// What the task did so far, for [`Session::carry`].
+    pub so_far: JValue,
 }
 
 /// What must be the same for an action to be the one that was allowed: everything the person was
-/// shown of what it does. Its title is only a name.
+/// shown of it. The title too: for a call without a command it alone says which tool it is.
 pub fn exactly(request: &JValue) -> JValue {
     let same = [
         "action",
+        "title",
         "kind",
         "command",
         "paths",
@@ -506,6 +509,24 @@ impl Session {
             st.blanket.insert(action.clone(), "allow");
         }
         st.allowed_once = once;
+    }
+
+    /// Counts on from what the task did before it slept, so that its result and its review speak of all
+    /// of it.
+    pub fn carry(&self, so_far: &JValue) {
+        let count = |k: &str| match so_far.get(k).as_num() {
+            Some(n) if n >= 0.0 => n as u64,
+            _ => 0,
+        };
+        let mut st = self.lock();
+        st.counts.tools += count("tools");
+        st.counts.approvals += count("approvals");
+        st.counts.allowed += count("allowed");
+        st.counts.refused += count("refused");
+        st.counts.denied += count("denied");
+        if let JValue::Arr(exits) = so_far.get("exits") {
+            st.exits = exits.iter().take(MAX_EXITS).cloned().collect();
+        }
     }
 
     /// The question the task was put to sleep with, if it was.
@@ -797,13 +818,20 @@ impl Session {
             match self.host.ask_or_sleep(&request, &self.ended) {
                 Ok(answer) => answer,
                 Err(id) => {
-                    let standing = self.lock().blanket.keys().cloned().collect();
+                    let mut so_far = self.summary();
+                    let st = self.lock();
+                    let standing = st.blanket.keys().cloned().collect();
+                    if let JValue::Obj(items) = &mut so_far {
+                        items.push(("exits".into(), JValue::Arr(st.exits.clone())));
+                    }
+                    drop(st);
                     let can_stand = can_stand(&action_key) && !no_standing;
                     self.sleep(Asleep {
                         id,
                         request,
                         standing,
                         can_stand,
+                        so_far,
                     });
                     return Self::reject(
                         &options,
