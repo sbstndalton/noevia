@@ -445,7 +445,7 @@ test('a failed start is a fixed sentence, never a route or a status line; 403 an
     c.fail.start = { status: 403, error: 'x' };
     await d.click(d.button('Start task'));
     await d.settle(100);
-    assert.match(d.text(), /Only an administrator can start a coding task/);
+    assert.match(d.text(), /Only an administrator can start a code task/);
     c.fail.start = { status: 409, error: 'x' };
     await d.click(d.button('Start task'));
     await d.settle(100);
