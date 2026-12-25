@@ -934,7 +934,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             turn_stream(&paths, &user, cli, turn, None).await
         }
         // Answered above, before the runner is needed.
-        Target::Enabled(_) => not_found(),
+        // Both were answered above.
+        Target::Enabled(_) | Target::Earlier(_) => not_found(),
         Target::TurnCancel(cli) => {
             match call(
                 &paths,

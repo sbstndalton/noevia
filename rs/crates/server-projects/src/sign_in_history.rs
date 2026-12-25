@@ -182,7 +182,7 @@ fn locked(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
     use crate::sign_in_receipts::{file_for, issue, Issued};
