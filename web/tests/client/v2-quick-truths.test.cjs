@@ -25,6 +25,46 @@ test('plain lines: the signs go, every word stays', async () => {
   assert.deepEqual(plainLines(''), []);
 });
 
+test('plain lines: inline triple backticks keep their words while multi-line and unclosed fences still work', async () => {
+  const { plainLines } = await server.ssrLoadModule('/src/v2/lib/plain-lines.ts');
+  assert.deepEqual(plainLines('```cmd``` text\n**next** line'), ['cmd text', 'next line']);
+  assert.deepEqual(plainLines('```npm test``` passed\n# Heading'), ['npm test passed', 'Heading']);
+  assert.deepEqual(
+    plainLines('```sh\n# not a heading\nls **/*.ts\n~~~not a closer\n```\n**after**'),
+    ['# not a heading', 'ls **/*.ts', '~~~not a closer', 'after'],
+  );
+  assert.deepEqual(
+    plainLines('~~~\n# comment\n```\n~~~\n**done**'),
+    ['# comment', '```', 'done'],
+  );
+  assert.deepEqual(
+    plainLines('Before **bold**\n```sh\n# not a heading\nls **/*.ts'),
+    ['Before bold', '# not a heading', 'ls **/*.ts'],
+  );
+  assert.deepEqual(
+    plainLines('```sh\n```cmd``` text\n# still code'),
+    ['```cmd``` text', '# still code'],
+  );
+});
+
+test('plain lines: indexing like a[i](x) stays intact while real links keep only their words', async () => {
+  const { plainLines } = await server.ssrLoadModule('/src/v2/lib/plain-lines.ts');
+  assert.deepEqual(plainLines('a[i](x)'), ['a[i](x)']);
+  assert.deepEqual(plainLines('handlers[i](event)'), ['handlers[i](event)']);
+  assert.deepEqual(plainLines('return [i](x)'), ['return [i](x)']);
+  assert.deepEqual(
+    plainLines('see [a page](https://x.invalid/a_(b)), [docs](/docs/guide), [mail](mailto:a@b.invalid), ![a gull](https://x.invalid/g.png) and a[i](x)'),
+    ['see a page, docs, mail, a gull and a[i](x)'],
+  );
+});
+
+test('plain lines: path globs and greater-than comparisons keep their signs', async () => {
+  const { plainLines } = await server.ssrLoadModule('/src/v2/lib/plain-lines.ts');
+  assert.deepEqual(plainLines('ls **/foo and src/**'), ['ls **/foo and src/**']);
+  assert.deepEqual(plainLines('> 5 ms'), ['> 5 ms']);
+  assert.deepEqual(plainLines('> quoted text\n**bold** words'), ['quoted text', 'bold words']);
+});
+
 function agents(feed, runs = []) {
   return async (rel, method) => {
     if (rel === '/api/features') return { flags: { agents: true }, features: [] };
