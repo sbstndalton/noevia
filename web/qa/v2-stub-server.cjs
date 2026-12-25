@@ -765,6 +765,9 @@ const UI_FIXTURES = {
   explainer: { v: 1, nodes: [{ type: 'explainer', heading: 'What is KV cache?', blocks: ['The KV cache stores the attention keys and values of every token already read, so the model does not recompute them.', 'It grows with context length, which is why long chats need more memory.'], tryIt: { type: 'choices', id: 'try', mode: 'multi', prompt: 'Try it: what would you like to see?', options: [{ id: 'sz', label: 'Size for 128K context' }, { id: 'sp', label: 'How spilling to RAM works' }] } }, { type: 'checklist', id: 'todo', title: 'Next steps', items: [{ id: '1', label: 'Measure f16 speed', checked: true }, { id: '2', label: 'Measure compaction' }] }] },
   bad: { v: 1, nodes: [{ type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true }] },
 };
+// Four bars with real names, and as many points as a card may have.
+UI_FIXTURES.fourbars = { v: 1, nodes: [{ type: 'chart', title: 'Visitors by season', kind: 'bar', xLabel: 'Season', yLabel: 'Visitors', points: [{ label: 'Early spring', value: 1240 }, { label: 'Summer', value: 18350 }, { label: 'Autumn holidays', value: 7420 }, { label: 'Winter', value: 960 }] }] };
+UI_FIXTURES.manypoints = { v: 1, nodes: [{ type: 'chart', title: 'Forty days', kind: 'bar', xLabel: 'Day', yLabel: 'Steps', points: Array.from({ length: 40 }, (_, i) => ({ label: `Day ${i + 1}`, value: 3000 + ((i * 37) % 50) * 100 })) }] };
 UI_FIXTURES.six = { v: 1, nodes: [UI_FIXTURES.choices.nodes[0], UI_FIXTURES.table.nodes[0], UI_FIXTURES.chart.nodes[0], UI_FIXTURES.keyvalue.nodes[0], UI_FIXTURES.progress.nodes[0], UI_FIXTURES.confirm.nodes[0]] };
 UI_FIXTURES['confirm-tool'] = UI_FIXTURES.confirm;
 

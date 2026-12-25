@@ -37,11 +37,21 @@ export function wrapLabel(label: string, max: number): string[] {
   return out.length ? out : [''];
 }
 
-function clip(text: string, max: number): string {
-  if (textWidth(text, 12) <= max) return text;
+/** The text cut to `max` px, with "…" where something is missing. */
+export function clip(text: string, max: number, size = 12): string {
+  if (textWidth(text, size) <= max) return text;
   let s = '';
-  for (const ch of text) { if (textWidth(`${s}${ch}…`, 12) > max) break; s += ch; }
+  for (const ch of text) { if (textWidth(`${s}${ch}…`, size) > max) break; s += ch; }
   return `${s}…`;
+}
+
+/** The label under a bar: one line or two. A word is never broken here: what does not fit ends in "…", and the table has it whole. */
+export function pointLabel(label: string, max: number): string[] {
+  const text = label.trim();
+  if (textWidth(text, FLOW_TEXT) <= max) return [text];
+  if (text.split(/\s+/).some((w) => textWidth(w, FLOW_TEXT) > max)) return [clip(text, max, FLOW_TEXT)];
+  const [first, ...rest] = wrapLabel(text, max);
+  return [first, clip(rest.join(' '), max, FLOW_TEXT)];
 }
 
 /** Which row each node is in, counted along the arrows. An arrow that closes a circle does not count, so a circle reads from its first box down. */
