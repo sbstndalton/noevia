@@ -40,9 +40,8 @@ pub struct Folders {
 
 /// `f_` and 32 hex digits.
 pub fn valid_id(id: &str) -> bool {
-    id.strip_prefix("f_").is_some_and(|h| {
-        h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    id.strip_prefix("f_")
+        .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 fn other(why: &str) -> io::Error {
@@ -144,20 +143,48 @@ impl Folders {
         let (repo_at, tree_at) = (repo.to_string_lossy(), tree.to_string_lossy());
         self.git(
             new,
-            &["init", "--quiet", "--bare", "--template=", "--initial-branch", MAIN, &repo_at],
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "--template=",
+                "--initial-branch",
+                MAIN,
+                &repo_at,
+            ],
         )?;
         let git_dir = format!("--git-dir={repo_at}");
         let work_tree = format!("--work-tree={tree_at}");
-        let here = [git_dir.as_str(), work_tree.as_str(), "-c", "core.bare=false"];
+        let here = [
+            git_dir.as_str(),
+            work_tree.as_str(),
+            "-c",
+            "core.bare=false",
+        ];
         let run = |more: &[&str]| self.git(new, &[&here[..], more].concat());
         // `--force`: an ignore list of the server's own must not leave a file out.
         run(&["add", "--all", "--force", "--", "."])?;
         run(&[
-            "-c", "user.name=noevia", "-c", "user.email=noevia@localhost", "commit", "--quiet",
-            "--no-verify", "--allow-empty", "-m", "Brought in",
+            "-c",
+            "user.name=noevia",
+            "-c",
+            "user.email=noevia@localhost",
+            "commit",
+            "--quiet",
+            "--no-verify",
+            "--allow-empty",
+            "-m",
+            "Brought in",
         ])?;
         let _ = fs::remove_file(repo.join("index"));
-        let listing = run(&["ls-tree", "-r", "-z", "--format=%(objectmode) %(objecttype) %(objectsize) %(path)", MAIN])?;
+        let listing = run(&[
+            "ls-tree",
+            "-r",
+            "-z",
+            // Not `--format`: that quotes every name that isn't plain ASCII, also with `-z`.
+            "--long",
+            MAIN,
+        ])?;
         same(&listing, files)?;
         remove_all(&tree_at)?;
         write_facts(new, facts)
@@ -165,10 +192,23 @@ impl Folders {
 
     fn git(&self, cwd: &Path, args: &[&str]) -> io::Result<String> {
         const PLAIN: [&str; 10] = [
-            "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.excludesFile=/dev/null",
-            "-c", "core.fileMode=false", "-c", "gc.auto=0",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.safecrlf=false",
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
+            "core.fileMode=false",
+            "-c",
+            "gc.auto=0",
         ];
-        let line: Vec<String> = HOSTILE_OFF.iter().chain(&PLAIN).chain(args).map(|a| (*a).to_owned()).collect();
+        let line: Vec<String> = HOSTILE_OFF
+            .iter()
+            .chain(&PLAIN)
+            .chain(args)
+            .map(|a| (*a).to_owned())
+            .collect();
         let options = RunOptions {
             // Neither the server's nor the machine's own settings have a say.
             env: vec![
@@ -180,7 +220,9 @@ impl Folders {
             raw: true,
         };
         // git's words can hold names: only that it failed goes on.
-        self.git.run(&line, Some(cwd), &options).map_err(|_| other("git"))
+        self.git
+            .run(&line, Some(cwd), &options)
+            .map_err(|_| other("git"))
     }
 
     /// Takes a folder out: gone from the list at once, from the disk after [`KEPT_OUT`].
@@ -256,7 +298,10 @@ fn put(top: &rustix::fd::OwnedFd, file: &File<'_>) -> io::Result<()> {
     use rustix::fs::{mkdirat, openat, Mode, OFlags};
     use rustix::io::Errno;
     let parts: Vec<&str> = file.path.split('/').collect();
-    if parts.iter().any(|p| matches!(*p, "" | "." | "..") || p.contains('\0')) {
+    if parts
+        .iter()
+        .any(|p| matches!(*p, "" | "." | "..") || p.contains('\0'))
+    {
         return Err(other("path"));
     }
     let Some((name, dirs)) = parts.split_last() else {
@@ -278,7 +323,19 @@ fn put(top: &rustix::fd::OwnedFd, file: &File<'_>) -> io::Result<()> {
 
 /// Whether git stored exactly these files, all of them plain.
 fn same(listing: &str, files: &[File<'_>]) -> io::Result<()> {
-    let mut stored: Vec<&str> = listing.split('\0').filter(|l| !l.is_empty()).collect();
+    // `<mode> <type> <id> <size, padded>\t<path>`
+    let entry = |line: &str| {
+        let (facts, path) = line.split_once('\t')?;
+        let facts: Vec<&str> = facts.split_whitespace().collect();
+        let [mode, kind, _, size] = facts.as_slice() else {
+            return None;
+        };
+        Some(format!("{mode} {kind} {size} {path}"))
+    };
+    let lines = listing.split('\0').filter(|l| !l.is_empty());
+    let Some(mut stored) = lines.map(entry).collect::<Option<Vec<String>>>() else {
+        return Err(other("git's list"));
+    };
     let mut asked: Vec<String> = files
         .iter()
         .map(|f| format!("100644 blob {} {}", f.bytes.len(), f.path))

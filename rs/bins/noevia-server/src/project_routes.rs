@@ -609,6 +609,7 @@ pub async fn serve(
         Route::Research { .. }
         | Route::Tasks(_)
         | Route::Code(_)
+        | Route::CodeFolders(_)
         | Route::Browser
         | Route::BrowserRefused => None,
         Route::Upload { .. } => Some(assets::BODY_LIMIT),
@@ -1112,6 +1113,7 @@ pub async fn serve(
                     | Route::Research { .. }
                     | Route::Tasks(_)
                     | Route::Code(_)
+                    | Route::CodeFolders(_)
                     | Route::Browser
                     | Route::BrowserRefused,
                     _,

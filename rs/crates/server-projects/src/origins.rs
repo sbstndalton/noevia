@@ -36,16 +36,32 @@ pub enum Origin {
     Diary,
 }
 
+/// Who wrote a file could not be kept, so it must not be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotKept;
+
+impl From<()> for NotKept {
+    fn from((): ()) -> Self {
+        NotKept
+    }
+}
+
 /// Who writes a file now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Writer {
     Person,
     /// `clean`: the chat is known not to have touched the Diary. `adds`: some of the old text is still in the new one.
-    Tool { clean: bool, adds: bool },
+    Tool {
+        clean: bool,
+        adds: bool,
+    },
 }
 
 pub fn path(dir: &Path, project: &str) -> PathBuf {
-    let name = format!("{}.json", crate::uploads_ingest::sha_hex(project.as_bytes()));
+    let name = format!(
+        "{}.json",
+        crate::uploads_ingest::sha_hex(project.as_bytes())
+    );
     dir.join("project-origins").join(name)
 }
 
@@ -151,7 +167,7 @@ pub fn note(
     text: &str,
     writer: Writer,
     was: Option<(&JValue, &str)>,
-) -> Result<(), ()> {
+) -> Result<(), NotKept> {
     let before = match (writer, was) {
         (Writer::Tool { adds: true, .. }, Some((file, old))) => Some(of(dir, project, file, old)),
         _ => None,
@@ -176,7 +192,8 @@ pub fn note(
     let mut files = ledger.get("files").clone();
     crate::store::set(&mut files, name, entry);
     crate::store::set(&mut ledger, "files", files);
-    write(dir, &file, &ledger)
+    write(dir, &file, &ledger)?;
+    Ok(())
 }
 
 /// The project is gone. The account's list of texts stays: a copy may be in another project.
@@ -198,9 +215,18 @@ mod tests {
         f
     }
 
-    const CLEAN: Writer = Writer::Tool { clean: true, adds: false };
-    const DIRTY: Writer = Writer::Tool { clean: false, adds: false };
-    const ADDS: Writer = Writer::Tool { clean: true, adds: true };
+    const CLEAN: Writer = Writer::Tool {
+        clean: true,
+        adds: false,
+    };
+    const DIRTY: Writer = Writer::Tool {
+        clean: false,
+        adds: false,
+    };
+    const ADDS: Writer = Writer::Tool {
+        clean: true,
+        adds: true,
+    };
 
     #[test]
     fn each_writer_is_remembered_and_nothing_known_is_unknown() {
@@ -208,7 +234,10 @@ mod tests {
         let dir = d.path();
         let a = file("a.md", None);
         assert_eq!(of(dir, "p", &a, "x"), Origin::Unknown);
-        assert_eq!(of(dir, "p", &file("a.md", Some("Docs")), "x"), Origin::Folder);
+        assert_eq!(
+            of(dir, "p", &file("a.md", Some("Docs")), "x"),
+            Origin::Folder
+        );
         note(dir, "p", "a.md", "x", Writer::Person, None).unwrap();
         note(dir, "p", "b.md", "y", CLEAN, None).unwrap();
         note(dir, "p", "c.md", "z", DIRTY, None).unwrap();
@@ -225,7 +254,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path();
         note(dir, "p", "c.md", "a day", DIRTY, None).unwrap();
-        assert_eq!(of(dir, "p", &file("other.md", None), "a day"), Origin::Diary);
+        assert_eq!(
+            of(dir, "p", &file("other.md", None), "a day"),
+            Origin::Diary
+        );
         let back = file("Docs/c2.md", Some("Docs"));
         assert_eq!(of(dir, "p", &back, "a day"), Origin::Diary);
         note(dir, "p", "mine.md", "a day", Writer::Person, None).unwrap();

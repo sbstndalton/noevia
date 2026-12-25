@@ -166,7 +166,7 @@ fn one(
     let name = file.get("name").as_str().ok_or(Why::Protected)?;
     let source = file.get("source").as_str().unwrap_or("");
     if guards.diary.hides(file)
-        || guards.diary.leaves_out(project, name)
+        || in_diary(guards.diary, project, file, name)
         || (guards.private)(name)
         || (!source.is_empty() && (guards.private)(source))
     {
@@ -205,6 +205,13 @@ fn one(
     })
 }
 
+/// Whether the file's name is a path of the Diary's folder. Where the whole storage counts as the Diary's, the name of an
+/// upload says nothing: it came from no storage.
+fn in_diary(diary: &Diary, project: &JValue, file: &JValue, name: &str) -> bool {
+    let upload = !file.get("source").truthy();
+    !(upload && diary.everywhere()) && diary.leaves_out(project, name)
+}
+
 /// The mark in a Code folder that holds a file which has become the Diary's. Its history holds the text too, so the mark
 /// is never taken back.
 pub const CLOSED: &str = "closed";
@@ -219,7 +226,7 @@ pub fn now_private(diary: &Diary, facts: &JValue) -> bool {
     files.iter().any(|f| {
         f.get("name")
             .as_str()
-            .is_none_or(|name| diary.hides(f) || diary.leaves_out(facts, name))
+            .is_none_or(|name| diary.hides(f) || in_diary(diary, facts, f, name))
     })
 }
 
@@ -240,7 +247,9 @@ pub fn close_folders(dir: &Path, diary: &Diary) -> std::io::Result<usize> {
             continue;
         }
         let mark = entry.path().join(CLOSED);
-        let facts = store::read_json(&entry.path().join("folder.json")).ok().flatten();
+        let facts = store::read_json(&entry.path().join("folder.json"))
+            .ok()
+            .flatten();
         if std::fs::symlink_metadata(&mark).is_err()
             && facts.is_none_or(|facts| now_private(diary, &facts))
         {
@@ -283,7 +292,9 @@ fn bytes_of(dir: &Path, id: &str, file: &JValue, text: Option<String>) -> Result
     let bytes = match bytes {
         Some(b) => b,
         // Of a PDF or a Word file only the words are left: that is not the file.
-        None if document.truthy() || file.get("attachment").truthy() => return Err(Why::Unreadable),
+        None if document.truthy() || file.get("attachment").truthy() => {
+            return Err(Why::Unreadable)
+        }
         None => text.ok_or(Why::Unreadable)?.into_bytes(),
     };
     if bytes.len() as u64 > MAX_FILE {
@@ -327,6 +338,10 @@ fn path_in(project: &JValue, name: &str, source: &str) -> Result<String, Why> {
     } else {
         name.to_owned()
     };
+    // Before the general rule, which only says that a name is odd.
+    if rel.split(['/', '\\']).any(git_name) {
+        return Err(Why::Git);
+    }
     let rel = folder_import::relative_path(&JValue::Str(rel)).map_err(|_| Why::Name)?;
     for part in rel.split('/') {
         if git_name(part) {
@@ -349,7 +364,10 @@ fn git_name(part: &str) -> bool {
     // `name:stream` and trailing dots and spaces mean the name before them on Windows.
     let plain = plain.split(':').next().unwrap_or("");
     let plain = plain.trim_end_matches(['.', ' ']).trim_start();
-    plain == ".git" || plain.starts_with(".git") || plain.starts_with("git~") || plain.starts_with("gi7")
+    plain == ".git"
+        || plain.starts_with(".git")
+        || plain.starts_with("git~")
+        || plain.starts_with("gi7")
 }
 
 /// Characters that show nothing or turn the reading direction round.
@@ -362,7 +380,8 @@ fn invisible(c: char) -> bool {
 fn odd(part: &str) -> bool {
     // js_json holds half a character as one of these.
     let lone = |c: char| js_json::wtf16::lone_unit(c).is_some();
-    part.chars().any(|c| c.is_control() || invisible(c) || lone(c))
+    part.chars()
+        .any(|c| c.is_control() || invisible(c) || lone(c))
 }
 
 /// The names that are gone, as a file system that doesn't tell capitals apart sees them.
@@ -397,7 +416,10 @@ mod tests {
     use crate::origins::{note, Writer};
     use js_json::wtf16;
 
-    const NOBODY: Writer = Writer::Tool { clean: false, adds: false };
+    const NOBODY: Writer = Writer::Tool {
+        clean: false,
+        adds: false,
+    };
 
     fn project(files: &str) -> JValue {
         wtf16::parse(&format!(r#"{{"id":"proj-qa","name":"Garden","projectFolder":"noevia projects/Garden","goal":"SECRET","memories":["SECRET"],"files":[{files}]}}"#)).unwrap()
@@ -416,16 +438,27 @@ mod tests {
 
     impl Rig {
         fn new(diary: Diary) -> Rig {
-            Rig { dir: tempfile::tempdir().unwrap(), diary, diary_chat: false }
+            Rig {
+                dir: tempfile::tempdir().unwrap(),
+                diary,
+                diary_chat: false,
+            }
         }
         fn select(&self, p: &JValue) -> Result<Selection, Refused> {
-            let private = |s: &str| s.split('/').any(|x| x.eq_ignore_ascii_case("diary") || x == "Noevia Brain");
-            select(self.dir.path(), p, &Guards {
-                diary: &self.diary,
-                diary_chat: self.diary_chat,
-                private: &private,
-                pins: &["opencode.json".to_owned()],
-            })
+            let private = |s: &str| {
+                s.split('/')
+                    .any(|x| x.eq_ignore_ascii_case("diary") || x == "Noevia Brain")
+            };
+            select(
+                self.dir.path(),
+                p,
+                &Guards {
+                    diary: &self.diary,
+                    diary_chat: self.diary_chat,
+                    private: &private,
+                    pins: &["opencode.json".to_owned()],
+                },
+            )
         }
     }
 
@@ -444,16 +477,26 @@ mod tests {
     #[test]
     fn his_files_go_in_under_plain_names_and_nothing_else_of_the_project() {
         let r = Rig::new(webdav());
-        let p = project(&[
-            text("noevia projects/Garden/Text/plan.md", Some("noevia projects/Garden"), "beds"),
-            text("Work/Site/src/index.html", Some("Work/Site"), "page"),
-            text("loose.md", None, "loose"),
-        ].join(","));
+        let p = project(
+            &[
+                text(
+                    "noevia projects/Garden/Text/plan.md",
+                    Some("noevia projects/Garden"),
+                    "beds",
+                ),
+                text("Work/Site/src/index.html", Some("Work/Site"), "page"),
+                text("loose.md", None, "loose"),
+            ]
+            .join(","),
+        );
         let s = r.select(&p).unwrap();
         assert_eq!(paths(&s), ["Site/src/index.html", "loose.md", "plan.md"]);
         assert_eq!(s.bytes, 13);
         assert!(s.left.is_empty());
-        assert!(s.files.iter().all(|f| !f.bytes.windows(6).any(|w| w == b"SECRET")));
+        assert!(s
+            .files
+            .iter()
+            .all(|f| !f.bytes.windows(6).any(|w| w == b"SECRET")));
     }
 
     #[test]
@@ -464,9 +507,16 @@ mod tests {
         let work = text("Work/a.md", Some("Work"), "a");
         let p = project(&[own, of_diary, inside, work].join(","));
         let s = Rig::new(webdav()).select(&p).unwrap();
-        assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["Work/a.md", "mine.md"], 2));
+        assert_eq!(
+            (paths(&s), left(&s, Why::Protected)),
+            (vec!["Work/a.md", "mine.md"], 2)
+        );
         // No folder of its own, or no storage to ask: nothing from a linked folder.
-        for diary in [Diary::of("s3", "x"), Diary::of("webdav", ""), Diary::Unknown] {
+        for diary in [
+            Diary::of("s3", "x"),
+            Diary::of("webdav", ""),
+            Diary::Unknown,
+        ] {
             let s = Rig::new(diary).select(&p).unwrap();
             assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["mine.md"], 3));
             assert!(s.left[&Why::Protected].names.is_empty(), "a name was told");
@@ -478,8 +528,15 @@ mod tests {
         let r = Rig::new(webdav());
         let dir = r.dir.path();
         note(dir, "proj-qa", "t.md", "a day", NOBODY, None).unwrap();
-        let p = project(&[text("t.md", None, "a day"), text("renamed.md", None, "a day"),
-            text("Work/c.md", Some("Work"), "a day"), text("ok.md", None, "ok")].join(","));
+        let p = project(
+            &[
+                text("t.md", None, "a day"),
+                text("renamed.md", None, "a day"),
+                text("Work/c.md", Some("Work"), "a day"),
+                text("ok.md", None, "ok"),
+            ]
+            .join(","),
+        );
         let s = r.select(&p).unwrap();
         assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["ok.md"], 3));
     }
@@ -489,25 +546,67 @@ mod tests {
         let mut r = Rig::new(webdav());
         let dir = r.dir.path().to_owned();
         note(&dir, "proj-qa", "up.md", "", Writer::Person, None).unwrap();
-        note(&dir, "proj-qa", "tool.md", "t", Writer::Tool { clean: true, adds: false }, None).unwrap();
-        let p = project(&[text("up.md", None, "u"), text("tool.md", None, "t"), text("old.md", None, "o"),
-            text("noevia projects/Garden/Text/old2.md", Some("noevia projects/Garden"), "o2"),
-            text("noevia projects/Other/Text/o3.md", Some("noevia projects/Other"), "o3"),
-            text("Work/w.md", Some("Work"), "w")].join(","));
+        note(
+            &dir,
+            "proj-qa",
+            "tool.md",
+            "t",
+            Writer::Tool {
+                clean: true,
+                adds: false,
+            },
+            None,
+        )
+        .unwrap();
+        let p = project(
+            &[
+                text("up.md", None, "u"),
+                text("tool.md", None, "t"),
+                text("old.md", None, "o"),
+                text(
+                    "noevia projects/Garden/Text/old2.md",
+                    Some("noevia projects/Garden"),
+                    "o2",
+                ),
+                text(
+                    "noevia projects/Other/Text/o3.md",
+                    Some("noevia projects/Other"),
+                    "o3",
+                ),
+                text("Work/w.md", Some("Work"), "w"),
+            ]
+            .join(","),
+        );
         assert_eq!(r.select(&p).unwrap().files.len(), 6);
         r.diary_chat = true;
         let s = r.select(&p).unwrap();
-        assert_eq!((paths(&s), left(&s, Why::Origin)), (vec!["Work/w.md", "tool.md", "up.md"], 3));
+        assert_eq!(
+            (paths(&s), left(&s, Why::Origin)),
+            (vec!["Work/w.md", "tool.md", "up.md"], 3)
+        );
         assert!(s.left[&Why::Origin].names.is_empty());
     }
 
     #[test]
     fn private_names_and_internal_projects_never_go_in() {
         let r = Rig::new(webdav());
-        let p = project(&[text("diary/a.md", None, "x"), text("Noevia Brain/b.md", None, "x"), text("c.md", None, "c")].join(","));
+        let p = project(
+            &[
+                text("diary/a.md", None, "x"),
+                text("Noevia Brain/b.md", None, "x"),
+                text("c.md", None, "c"),
+            ]
+            .join(","),
+        );
         let s = r.select(&p).unwrap();
         assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["c.md"], 2));
-        for id in ["cowork-diary-extras", "cowork-chat-context-qa", "specialist-qa", "diary-qa", ""] {
+        for id in [
+            "cowork-diary-extras",
+            "cowork-chat-context-qa",
+            "specialist-qa",
+            "diary-qa",
+            "",
+        ] {
             let mut p = project(&text("c.md", None, "c"));
             store::set(&mut p, "id", JValue::from(id));
             assert_eq!(r.select(&p).unwrap_err(), Refused::Gone, "{id}");
@@ -518,23 +617,42 @@ mod tests {
     fn gits_own_names_and_names_nobody_can_read_stay_out() {
         let r = Rig::new(webdav());
         let bad = [
-            (".git/config", Why::Git), (".GIT/hooks/post-checkout", Why::Git), ("git~1/config", Why::Git),
-            (".gitattributes", Why::Git), ("a/.gitmodules", Why::Git), (".g\u{200c}it/config", Why::Git),
-            (".git. /config", Why::Git), (".git::$INDEX_ALLOCATION/x", Why::Git),
-            ("../up.md", Why::Name), ("/abs.md", Why::Name), ("a\u{202e}b.md", Why::Name), (".env", Why::Name),
-            ("node_modules/x.js", Why::Name), ("OpenCode.json", Why::Name),
+            (".git/config", Why::Git),
+            (".GIT/hooks/post-checkout", Why::Git),
+            ("git~1/config", Why::Git),
+            (".gitattributes", Why::Git),
+            ("a/.gitmodules", Why::Git),
+            (".g\u{200c}it/config", Why::Git),
+            (".git. /config", Why::Git),
+            (".git::$INDEX_ALLOCATION/x", Why::Git),
+            ("../up.md", Why::Name),
+            ("/abs.md", Why::Name),
+            ("a\u{202e}b.md", Why::Name),
+            (".env", Why::Name),
+            ("node_modules/x.js", Why::Name),
+            ("OpenCode.json", Why::Name),
         ];
         for (name, why) in bad {
             let p = project(&[text(name, None, "x"), text("ok.md", None, "ok")].join(","));
             let s = r.select(&p).unwrap();
-            assert_eq!((paths(&s), left(&s, why)), (vec!["ok.md"], 1), "{name:?} {:?}", s.left);
+            assert_eq!(
+                (paths(&s), left(&s, why)),
+                (vec!["ok.md"], 1),
+                "{name:?} {:?}",
+                s.left
+            );
         }
     }
 
     #[test]
     fn two_that_are_one_on_some_disks_go_in_once() {
         let r = Rig::new(webdav());
-        for (a, b) in [("Plan.md", "plan.MD"), ("a", "a/b.md"), ("a/b.md", "A"), ("\u{e9}.md", "e\u{301}.md")] {
+        for (a, b) in [
+            ("Plan.md", "plan.MD"),
+            ("a", "a/b.md"),
+            ("a/b.md", "A"),
+            ("\u{e9}.md", "e\u{301}.md"),
+        ] {
             let p = project(&[text(a, None, "1"), text(b, None, "2")].join(","));
             let s = r.select(&p).unwrap();
             assert_eq!((s.files.len(), left(&s, Why::Duplicate)), (1, 1), "{a} {b}");
@@ -551,7 +669,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("project-uploads").join(&own)).unwrap();
         std::fs::write(dir.join("project-uploads").join(&own).join(&id), picture).unwrap();
         let gone = "f".repeat(64);
-        let p = project(&format!(r#"{{"name":"bed.png","attachment":{{"id":"{id}"}}}},{{"name":"lost.png","attachment":{{"id":"{gone}"}}}},{{"name":"r.pdf","content":"words","document":{{"byteHash":"{gone}"}}}},{{"name":"nothing.md","textRef":"{gone}"}}"#));
+        let p = project(&format!(
+            r#"{{"name":"bed.png","attachment":{{"id":"{id}"}}}},{{"name":"lost.png","attachment":{{"id":"{gone}"}}}},{{"name":"r.pdf","content":"words","document":{{"byteHash":"{gone}"}}}},{{"name":"nothing.md","textRef":"{gone}"}}"#
+        ));
         let s = r.select(&p).unwrap();
         assert_eq!(paths(&s), ["bed.png"]);
         assert_eq!(s.files[0].bytes, picture);
@@ -561,7 +681,11 @@ mod tests {
         assert_eq!(r.select(&p).unwrap_err(), Refused::Empty);
         std::fs::remove_file(dir.join("project-uploads").join(&own).join(&id)).unwrap();
         std::fs::write(dir.join("aside"), picture).unwrap();
-        std::os::unix::fs::symlink(dir.join("aside"), dir.join("project-uploads").join(&own).join(&id)).unwrap();
+        std::os::unix::fs::symlink(
+            dir.join("aside"),
+            dir.join("project-uploads").join(&own).join(&id),
+        )
+        .unwrap();
         assert_eq!(r.select(&p).unwrap_err(), Refused::Empty);
     }
 
@@ -574,15 +698,28 @@ mod tests {
             std::fs::write(at.join("folder.json"), facts).unwrap();
         };
         let closed = |id: &str| dir.path().join(FOLDERS).join(id).join(CLOSED).exists();
-        assert_eq!(close_folders(dir.path(), &webdav()).unwrap(), 0, "no folders at all");
-        put("f_work", r#"{"files":[{"name":"Work/a.md","source":"Work"},{"name":"up.md"}]}"#);
-        put("f_life", r#"{"files":[{"name":"Life/Notes/a.md","source":"Life"}]}"#);
+        assert_eq!(
+            close_folders(dir.path(), &webdav()).unwrap(),
+            0,
+            "no folders at all"
+        );
+        put(
+            "f_work",
+            r#"{"files":[{"name":"Work/a.md","source":"Work"},{"name":"up.md"}]}"#,
+        );
+        put(
+            "f_life",
+            r#"{"files":[{"name":"Life/Notes/a.md","source":"Life"}]}"#,
+        );
         put("f_bad", "{");
         put(".new-f_x", "{");
         assert_eq!(close_folders(dir.path(), &Diary::Unknown).unwrap(), 0);
         assert_eq!(close_folders(dir.path(), &webdav()).unwrap(), 1);
         assert!(closed("f_bad") && !closed("f_work") && !closed("f_life") && !closed(".new-f_x"));
-        assert_eq!(close_folders(dir.path(), &Diary::of("webdav", "life/notes")).unwrap(), 1);
+        assert_eq!(
+            close_folders(dir.path(), &Diary::of("webdav", "life/notes")).unwrap(),
+            1
+        );
         assert!(closed("f_life") && !closed("f_work"));
         // The Diary moves on: what is in the history stays there.
         assert_eq!(close_folders(dir.path(), &webdav()).unwrap(), 0);
@@ -592,9 +729,20 @@ mod tests {
     #[test]
     fn too_many_refuses_the_whole_and_never_takes_a_part() {
         let r = Rig::new(webdav());
-        let many: Vec<String> = (0..=MAX_FILES).map(|i| text(&format!("f{i}.md"), None, "x")).collect();
-        assert_eq!(r.select(&project(&many.join(","))).unwrap_err(), Refused::TooMany);
-        assert_eq!(r.select(&project(&many[1..].join(","))).unwrap().files.len(), MAX_FILES);
+        let many: Vec<String> = (0..=MAX_FILES)
+            .map(|i| text(&format!("f{i}.md"), None, "x"))
+            .collect();
+        assert_eq!(
+            r.select(&project(&many.join(","))).unwrap_err(),
+            Refused::TooMany
+        );
+        assert_eq!(
+            r.select(&project(&many[1..].join(",")))
+                .unwrap()
+                .files
+                .len(),
+            MAX_FILES
+        );
         assert_eq!(r.select(&project("")).unwrap_err(), Refused::Empty);
     }
 }

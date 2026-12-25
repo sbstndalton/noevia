@@ -56,13 +56,16 @@ impl Rig {
 
     async fn preview(&self) -> Value {
         let ask = json!({"projectId": PROJECT});
-        let (status, v) = self.call(OWNER, "POST", "/api/code/folders/preview", Some(ask)).await;
+        let (status, v) = self
+            .call(OWNER, "POST", "/api/code/folders/preview", Some(ask))
+            .await;
         assert_eq!(status, 200, "{v}");
         v
     }
 
     async fn make(&self, body: Value) -> (u16, Value) {
-        self.call(OWNER, "POST", "/api/code/folders", Some(body)).await
+        self.call(OWNER, "POST", "/api/code/folders", Some(body))
+            .await
     }
 
     /// Brings the project in and gives the folder's id.
@@ -83,7 +86,9 @@ impl Rig {
     async fn task_until(&self, task: &str, done: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + DEADLINE;
         loop {
-            let (status, v) = self.call(OWNER, "GET", &format!("/api/code/tasks/{task}"), None).await;
+            let (status, v) = self
+                .call(OWNER, "GET", &format!("/api/code/tasks/{task}"), None)
+                .await;
             if status == 200 && done(&v) {
                 return v;
             }
@@ -96,7 +101,10 @@ impl Rig {
         let (status, v) = self.call(OWNER, "GET", "/api/code/folders", None).await;
         assert_eq!(status, 200, "{v}");
         let all = v["folders"].as_array().unwrap();
-        all.iter().find(|f| f["id"] == id).cloned().unwrap_or(Value::Null)
+        all.iter()
+            .find(|f| f["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
     }
 }
 
@@ -145,7 +153,14 @@ async fn off_the_addresses_are_not_there() {
             ("POST", "/api/code/folders/preview"),
             ("POST", "/api/code/tasks"),
         ] {
-            let (_, v) = r.call(OWNER, m, p, Some(json!({"folder": "qa-repo", "prompt": "QA"}))).await;
+            let (_, v) = r
+                .call(
+                    OWNER,
+                    m,
+                    p,
+                    Some(json!({"folder": "qa-repo", "prompt": "QA"})),
+                )
+                .await;
             // As any address the front doesn't know: core's to refuse.
             assert_eq!(v["relayed"], p, "{m} {p}");
         }
@@ -230,7 +245,10 @@ async fn what_a_chat_wrote_and_what_nobody_can_say_stay_out() {
         // Old files without an origin, once a chat is gone: only the copy of a linked folder is known.
         std::fs::write(r.home(OWNER).join("deleted-chats.json"), r#"["qa-gone"]"#).unwrap();
         let v = r.preview().await;
-        assert_eq!((files(&v), &v["leftOut"][0]), (1, &json!({"reason": "origin", "count": 1, "names": []})));
+        assert_eq!(
+            (files(&v), &v["leftOut"][0]),
+            (1, &json!({"reason": "origin", "count": 1, "names": []}))
+        );
         // The same when that list can't be read.
         std::fs::write(r.home(OWNER).join("deleted-chats.json"), "{").unwrap();
         assert_eq!(files(&r.preview().await), 1);
@@ -238,17 +256,38 @@ async fn what_a_chat_wrote_and_what_nobody_can_say_stay_out() {
         assert_eq!(files(&r.preview().await), 2);
         // Without storage, and with one that can't be told apart, no copy goes in.
         let db = Connection::open(server_store::db_path(&r.data)).unwrap();
-        for change in ["UPDATE storage_connections SET corpus_root=''", "UPDATE storage_connections SET kind='s3'", "DELETE FROM storage_connections"] {
+        for change in [
+            "UPDATE storage_connections SET corpus_root=''",
+            "UPDATE storage_connections SET kind='s3'",
+            "DELETE FROM storage_connections",
+        ] {
             db.execute(change, []).unwrap();
             let v = r.preview().await;
-            assert_eq!((files(&v), &v["leftOut"][0]["reason"]), (1, &json!("protected")), "{change}");
+            assert_eq!(
+                (files(&v), &v["leftOut"][0]["reason"]),
+                (1, &json!("protected")),
+                "{change}"
+            );
         }
         // Projects the app keeps for itself, and one that isn't his, are the same.
-        for id in ["cowork-diary-extras", "cowork-chat-context-qa", "specialist-qa", "diary-qa", "nobody"] {
+        for id in [
+            "cowork-diary-extras",
+            "cowork-chat-context-qa",
+            "specialist-qa",
+            "diary-qa",
+            "nobody",
+        ] {
             if id != "nobody" {
                 r.project(OWNER, garden(), &json!({"id": id}));
             }
-            let (status, v) = r.call(OWNER, "POST", "/api/code/folders/preview", Some(json!({"projectId": id}))).await;
+            let (status, v) = r
+                .call(
+                    OWNER,
+                    "POST",
+                    "/api/code/folders/preview",
+                    Some(json!({"projectId": id})),
+                )
+                .await;
             assert_eq!((status, &v["code"]), (404, &json!("gone")), "{id}");
         }
     })
@@ -262,32 +301,72 @@ async fn an_import_takes_only_what_was_shown_and_only_once() {
         r.diary_at(OWNER, "Life/Journal");
         r.project(OWNER, garden(), &json!({}));
         let token = r.preview().await["token"].clone();
-        let ask = |name: &str, token: &Value| json!({"projectId": PROJECT, "name": name, "token": token});
-        let code = |(status, v): (u16, Value)| (status, v["code"].as_str().unwrap_or("").to_owned());
-        for bad in [json!(null), json!(""), json!("9999999999999.00"), json!(token.as_str().unwrap().replacen('1', "2", 1))] {
-            assert_eq!(code(r.make(ask("Garden", &bad)).await), (409, "preview_changed".into()), "{bad}");
+        let ask =
+            |name: &str, token: &Value| json!({"projectId": PROJECT, "name": name, "token": token});
+        let code =
+            |(status, v): (u16, Value)| (status, v["code"].as_str().unwrap_or("").to_owned());
+        for bad in [
+            json!(null),
+            json!(""),
+            json!("9999999999999.00"),
+            json!(token.as_str().unwrap().replacen('1', "2", 1)),
+        ] {
+            assert_eq!(
+                code(r.make(ask("Garden", &bad)).await),
+                (409, "preview_changed".into()),
+                "{bad}"
+            );
         }
         for name in ["", "a/b", "a\nb"] {
             assert_eq!(code(r.make(ask(name, &token)).await), (400, "name".into()));
         }
         // A file changed in between.
-        r.project(OWNER, json!([file("src/qa.js", "", "other"), file("Work/plan.md", "Work", "beds")]), &json!({}));
-        assert_eq!(code(r.make(ask("Garden", &token)).await), (409, "preview_changed".into()));
+        r.project(
+            OWNER,
+            json!([
+                file("src/qa.js", "", "other"),
+                file("Work/plan.md", "Work", "beds")
+            ]),
+            &json!({}),
+        );
+        assert_eq!(
+            code(r.make(ask("Garden", &token)).await),
+            (409, "preview_changed".into())
+        );
         // Another account's preview is not his.
         r.project(OTHER, garden(), &json!({}));
         r.diary_at(OTHER, "Life/Journal");
         r.project(OWNER, garden(), &json!({}));
-        let (status, v) = r.call(OTHER, "POST", "/api/code/folders", Some(ask("Garden", &token))).await;
+        let (status, v) = r
+            .call(
+                OTHER,
+                "POST",
+                "/api/code/folders",
+                Some(ask("Garden", &token)),
+            )
+            .await;
         assert_eq!(code((status, v)), (409, "preview_changed".into()));
-        assert!(!r.home(OWNER).join("code-folders").exists() || everything(&r.home(OWNER).join("code-folders")).is_empty());
+        assert!(
+            !r.home(OWNER).join("code-folders").exists()
+                || everything(&r.home(OWNER).join("code-folders")).is_empty()
+        );
         assert_eq!(r.make(ask("Garden", &token)).await.0, 201);
-        assert_eq!(code(r.make(ask("Again", &token)).await), (409, "already_imported".into()));
+        assert_eq!(
+            code(r.make(ask("Again", &token)).await),
+            (409, "already_imported".into())
+        );
         let again = r.preview().await;
         assert_eq!(again["code"], "already_imported");
         assert!(!r.folder(again["folder"].as_str().unwrap()).await.is_null());
-        assert_eq!(code(r.make(json!({"name": "garden", "empty": true})).await), (409, "name_taken".into()));
+        assert_eq!(
+            code(r.make(json!({"name": "garden", "empty": true})).await),
+            (409, "name_taken".into())
+        );
         let (status, v) = r.make(json!({"name": "Notes tool", "empty": true})).await;
-        assert_eq!((status, &v["folder"]["kind"], &v["folder"]["files"]), (201, &json!("empty"), &json!(0)));
+        assert_eq!(
+            (status, &v["folder"]["kind"], &v["folder"]["files"]),
+            (201, &json!("empty"), &json!(0))
+        );
     })
     .await;
 }
@@ -295,7 +374,12 @@ async fn an_import_takes_only_what_was_shown_and_only_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn folders_and_their_tasks_are_the_accounts_own_and_only_from_the_app() {
     within(async {
-        let r = rig(opts(&[ON, ("UI_AUTH_TOKEN", "qa-shared-token-0123456789abcdef"), ("LEGACY_AUTH_COMPAT", "true")])).await;
+        let r = rig(opts(&[
+            ON,
+            ("UI_AUTH_TOKEN", "qa-shared-token-0123456789abcdef"),
+            ("LEGACY_AUTH_COMPAT", "true"),
+        ]))
+        .await;
         r.diary_at(OWNER, "Life/Journal");
         r.project(OWNER, garden(), &json!({}));
         let id = r.bring_in(false).await;
@@ -326,11 +410,20 @@ async fn folders_and_their_tasks_are_the_accounts_own_and_only_from_the_app() {
         assert_eq!((status, &v["code"]), (409, &json!("busy")), "{v}");
         // The shared token acts as an administrator elsewhere; here it is nobody.
         let shared = "Authorization: Bearer qa-shared-token-0123456789abcdef\r\n";
-        let (status, v) = r.call_guarded("nobody", "GET", "/api/code/folders", None, shared).await;
+        let (status, v) = r
+            .call_guarded("nobody", "GET", "/api/code/folders", None, shared)
+            .await;
         assert_eq!(status, 403, "{v}");
-        let (status, _) = r.call_guarded(OWNER, "POST", &at("/cancel"), Some(json!({})), "").await;
+        let (status, _) = r
+            .call_guarded(OWNER, "POST", &at("/cancel"), Some(json!({})), "")
+            .await;
         assert_eq!(status, 403, "without the page's own token");
-        assert_eq!(r.call(OWNER, "POST", &at("/cancel"), Some(json!({}))).await.0, 200);
+        assert_eq!(
+            r.call(OWNER, "POST", &at("/cancel"), Some(json!({})))
+                .await
+                .0,
+            200
+        );
         r.task_until(&task, |v| v["status"] == "cancelled").await;
         r.quiet().await;
     })
@@ -352,11 +445,19 @@ async fn an_assistant_outside_needs_the_rule_and_his_yes_again_at_every_start() 
                 r.mode(OWNER, m);
             }
             let v = r.preview().await;
-            assert_eq!((&v["goesTo"]["kind"], &v["code"], &v["token"]), (&json!("cloud"), &json!("local_only"), &Value::Null), "{mode:?}");
+            assert_eq!(
+                (&v["goesTo"]["kind"], &v["code"], &v["token"]),
+                (&json!("cloud"), &json!("local_only"), &Value::Null),
+                "{mode:?}"
+            );
         }
         r.mode(OWNER, "hybrid");
         r.project(OWNER, garden(), &json!({"routingMode": {"mode": "local"}}));
-        assert_eq!(r.preview().await["code"], "local_only", "the project's own rule comes first");
+        assert_eq!(
+            r.preview().await["code"],
+            "local_only",
+            "the project's own rule comes first"
+        );
         r.project(OWNER, garden(), &json!({"routingMode": null}));
         let token = r.preview().await["token"].clone();
         let ask = json!({"projectId": PROJECT, "name": "Garden", "token": token});
@@ -367,7 +468,11 @@ async fn an_assistant_outside_needs_the_rule_and_his_yes_again_at_every_start() 
         r.mode(OWNER, "local");
         refused(r.begin(OWNER, &id).await, "local_only");
         r.mode(OWNER, "cloud");
-        let facts = r.home(OWNER).join("code-folders").join(&id).join("folder.json");
+        let facts = r
+            .home(OWNER)
+            .join("code-folders")
+            .join(&id)
+            .join("folder.json");
         let text = std::fs::read_to_string(&facts).unwrap();
         let mut other: Value = serde_json::from_str(&text).unwrap();
         other["cloudFor"] = json!("0".repeat(64));
@@ -377,7 +482,10 @@ async fn an_assistant_outside_needs_the_rule_and_his_yes_again_at_every_start() 
         std::fs::write(&facts, text).unwrap();
         let (status, v) = r.begin(OWNER, &id).await;
         assert_eq!(status, 202, "{v}");
-        r.task_until(v["taskId"].as_str().unwrap(), |v| v["status"] == "completed").await;
+        r.task_until(v["taskId"].as_str().unwrap(), |v| {
+            v["status"] == "completed"
+        })
+        .await;
         r.quiet().await;
     })
     .await;
@@ -391,7 +499,8 @@ async fn work_that_stays_here_gets_no_way_to_other_machines() {
         r.project(OWNER, garden(), &json!({}));
         let id = r.bring_in(false).await;
         for way in ["network", "install_dependency", "git_push"] {
-            let ask = json!({"folder": id, "prompt": "QA", "capabilities": ["read_repository", way]});
+            let ask =
+                json!({"folder": id, "prompt": "QA", "capabilities": ["read_repository", way]});
             let (status, v) = r.call(OWNER, "POST", "/api/code/tasks", Some(ask)).await;
             assert_eq!((status, &v["code"]), (409, &json!("local_only")), "{way}");
         }
@@ -418,14 +527,21 @@ async fn a_folder_with_a_file_that_becomes_the_diarys_closes_and_its_task_stops(
         r.diary_at(OWNER, "Work");
         // At once, before anything has been told of the change.
         assert_eq!(r.folder(&id).await["closed"], "protected");
-        for p in [format!("/api/code/tasks/{task}"), format!("/api/code/tasks/{task}/changes")] {
+        for p in [
+            format!("/api/code/tasks/{task}"),
+            format!("/api/code/tasks/{task}/changes"),
+        ] {
             let (status, v) = r.call(OWNER, "GET", &p, None).await;
             assert_eq!((status, &v["code"]), (409, &json!("protected")), "{p}");
         }
         // The same clean-up as after a change of the Diary's folder.
         noevia_server::source_startup::run(&r.app).await;
         let deadline = Instant::now() + DEADLINE;
-        while !r.journal(&task).iter().any(|e| e["type"] == "job.cancelled") {
+        while !r
+            .journal(&task)
+            .iter()
+            .any(|e| e["type"] == "job.cancelled")
+        {
             assert!(Instant::now() < deadline, "its task went on");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -444,7 +560,11 @@ async fn a_task_in_a_repository_of_the_operator_needs_no_project() {
         let r = rig(opts(&[ON])).await;
         let (status, v) = r.begin(OWNER, "qa-repo").await;
         assert_eq!(status, 202, "{v}");
-        let done = r.task_until(v["taskId"].as_str().unwrap(), |v| v["status"] == "completed").await;
+        let done = r
+            .task_until(v["taskId"].as_str().unwrap(), |v| {
+                v["status"] == "completed"
+            })
+            .await;
         assert_eq!(done["folder"], json!({"id": "qa-repo", "name": "qa-repo"}));
         for none in ["nope", "f_0123456789abcdef0123456789abcdef", "../qa-repo"] {
             let (status, v) = r.begin(OWNER, none).await;

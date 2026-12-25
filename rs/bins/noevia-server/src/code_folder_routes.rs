@@ -83,7 +83,11 @@ pub fn parse(method: &str, path: &str) -> Option<Ask> {
         return if get { None } else { only(post, Ask::Start) };
     }
     if path == FOLDERS {
-        return if get { Some(Ask::List) } else { only(post, Ask::Make) };
+        return if get {
+            Some(Ask::List)
+        } else {
+            only(post, Ask::Make)
+        };
     }
     if let Some(rest) = path.strip_prefix(FOLDERS).and_then(|r| r.strip_prefix('/')) {
         return match rest.split_once('/') {
@@ -111,22 +115,70 @@ pub fn parse(method: &str, path: &str) -> Option<Ask> {
 type No = (u16, &'static str, &'static str);
 
 const GONE: No = (404, "gone", "Not found");
-const BUSY: No = (409, "busy", "Something else is being done with this right now. Try again shortly.");
+const BUSY: No = (
+    409,
+    "busy",
+    "Something else is being done with this right now. Try again shortly.",
+);
 const FAILED: No = (500, "failed", "Code request failed");
-const UNAVAILABLE: No = (503, "unavailable", "Code folders are unavailable right now. Try again shortly.");
+const UNAVAILABLE: No = (
+    503,
+    "unavailable",
+    "Code folders are unavailable right now. Try again shortly.",
+);
 const NAME: No = (400, "name", "That name cannot be used.");
 const NAME_TAKEN: No = (409, "name_taken", "Another folder has that name.");
-const CHANGED: No = (409, "preview_changed", "This is no longer what was shown. Look at it again.");
-const ALREADY: No = (409, "already_imported", "This project already has a Code folder.");
-const LOCAL_ONLY: No = (409, "local_only", "This work stays on this server, and the coding assistant or a site would take it outside.");
-const CLOUD_YES: No = (409, "cloud_needs_yes", "The coding assistant runs outside this server, and nobody has agreed to that for this folder.");
+const CHANGED: No = (
+    409,
+    "preview_changed",
+    "This is no longer what was shown. Look at it again.",
+);
+const ALREADY: No = (
+    409,
+    "already_imported",
+    "This project already has a Code folder.",
+);
+const LOCAL_ONLY: No = (
+    409,
+    "local_only",
+    "This work stays on this server, and the coding assistant or a site would take it outside.",
+);
+const CLOUD_YES: No = (
+    409,
+    "cloud_needs_yes",
+    "The coding assistant runs outside this server, and nobody has agreed to that for this folder.",
+);
 const EMPTY: No = (409, "empty", "Nothing of this project can go in.");
-const TOO_LARGE: No = (409, "too_large", "This is more than a Code folder can hold.");
-const TOO_MANY: No = (409, "too_many", "These are more files than a Code folder can hold.");
-const FOLDERS_FULL: No = (409, "too_many_folders", "There is no room for another Code folder.");
-const DISK_FULL: No = (507, "disk_full", "There is not enough free space on this server.");
-const CLOSED: No = (409, "protected", "A file in this folder is protected now, so it can no longer be opened.");
-const NO_PLANNER: No = (409, "planner_unavailable", "The Planner cannot work in this folder yet.");
+const TOO_LARGE: No = (
+    409,
+    "too_large",
+    "This is more than a Code folder can hold.",
+);
+const TOO_MANY: No = (
+    409,
+    "too_many",
+    "These are more files than a Code folder can hold.",
+);
+const FOLDERS_FULL: No = (
+    409,
+    "too_many_folders",
+    "There is no room for another Code folder.",
+);
+const DISK_FULL: No = (
+    507,
+    "disk_full",
+    "There is not enough free space on this server.",
+);
+const CLOSED: No = (
+    409,
+    "protected",
+    "A file in this folder is protected now, so it can no longer be opened.",
+);
+const NO_PLANNER: No = (
+    409,
+    "planner_unavailable",
+    "The Planner cannot work in this folder yet.",
+);
 const BAD: No = (400, "invalid", "This request cannot be read.");
 /// All a start's own check may refuse with: it goes through the service as its sentence.
 const OF_A_START: [No; 5] = [LOCAL_ONLY, CLOUD_YES, CLOSED, UNAVAILABLE, GONE];
@@ -181,7 +233,11 @@ impl Mine {
 
     /// Whether the folder can't be opened any more, or not now: a file of it is the Diary's, or its storage can't be asked.
     fn closed(&self, id: &str, facts: &JValue) -> bool {
-        let mark = self.dir.join(folders::DIR).join(id).join(code_import::CLOSED);
+        let mark = self
+            .dir
+            .join(folders::DIR)
+            .join(id)
+            .join(code_import::CLOSED);
         // Only a mark that isn't there is none.
         !matches!(std::fs::symlink_metadata(mark), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
             || crate::project_routes::diary_folder(&self.app, &self.user)
@@ -341,14 +397,22 @@ fn named(id: &str, name: &JValue) -> JValue {
 }
 
 /// One folder as the page reads it.
-fn shown(me: &Mine, id: &str, facts: &JValue, projects: &[JValue], jobs: &[journals::Job]) -> JValue {
+fn shown(
+    me: &Mine,
+    id: &str,
+    facts: &JValue,
+    projects: &[JValue],
+    jobs: &[journals::Job],
+) -> JValue {
     let files = match facts.get("files") {
         JValue::Arr(files) => files.as_slice(),
         _ => &[],
     };
     let project = of_project(facts)
         .and_then(|p| server_projects::store::find(projects, p))
-        .map_or(JValue::Null, |p| named(p.get("id").as_str().unwrap_or(""), p.get("name")));
+        .map_or(JValue::Null, |p| {
+            named(p.get("id").as_str().unwrap_or(""), p.get("name"))
+        });
     let own = || jobs.iter().filter(|j| j.project_id.as_str() == Some(id));
     // Nothing takes a task's work over yet, so all that changed something is still apart.
     let apart = own()
@@ -367,9 +431,19 @@ fn shown(me: &Mine, id: &str, facts: &JValue, projects: &[JValue], jobs: &[journ
         ("importedAt", facts.get("importedAt").clone()),
         // Not cheap to know.
         ("newer", JValue::Null),
-        ("running", JValue::Bool(own().any(|j| !journals::terminal(&j.status)))),
+        (
+            "running",
+            JValue::Bool(own().any(|j| !journals::terminal(&j.status))),
+        ),
         ("unaccepted", JValue::Num(apart as f64)),
-        ("closed", if me.closed(id, facts) { JValue::from("protected") } else { JValue::Null }),
+        (
+            "closed",
+            if me.closed(id, facts) {
+                JValue::from("protected")
+            } else {
+                JValue::Null
+            },
+        ),
     ])
 }
 
@@ -388,7 +462,8 @@ async fn list(me: &Mine) -> Done {
         let dir = me.dir.to_str().ok_or(FAILED)?;
         let facts = service.facts(dir).map_err(|_| UNAVAILABLE)?;
         let projects = me.projects()?;
-        let jobs = journals::list(&me.data_dir, &me.user, Surface::Code, None, false).map_err(|_| FAILED)?;
+        let jobs = journals::list(&me.data_dir, &me.user, Surface::Code, None, false)
+            .map_err(|_| FAILED)?;
         let all = me.folders();
         let mut rows = Vec::new();
         for id in all.ids().map_err(|_| FAILED)? {
@@ -433,14 +508,17 @@ struct Found {
 /// Looks at the project's files with every guard. Blocking. Nothing else may change them meanwhile.
 fn look(me: &Mine, project: &str) -> Result<Found, No> {
     // Asked before anything of it is read; `select` asks again.
-    if server_projects::store::internal_project_id(project) || crate::chat_graph::is_diary_space(project) {
+    if server_projects::store::internal_project_id(project)
+        || crate::chat_graph::is_diary_space(project)
+    {
         return Err(GONE);
     }
     let lock = server_projects::project_documents::source_lock(&me.user, project);
     let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let record = task_routes::project_record(&me.data_dir, &me.user, me.app.config.rust_projects, project)
-        .map_err(|()| FAILED)?
-        .ok_or(GONE)?;
+    let record =
+        task_routes::project_record(&me.data_dir, &me.user, me.app.config.rust_projects, project)
+            .map_err(|()| FAILED)?
+            .ok_or(GONE)?;
     let diary = crate::project_routes::diary_folder(&me.app, &me.user).ok_or(UNAVAILABLE)?;
     let private = |name: &str| {
         let name = JValue::from(name);
@@ -480,7 +558,13 @@ fn token(me: &Mine, project: &str, found: &Found, place: &Place, until: i64) -> 
         all.update((part.len() as u64).to_be_bytes());
         all.update(part.as_bytes());
     };
-    for part in [secret, &me.user, project, &agreed_to(place), &until.to_string()] {
+    for part in [
+        secret,
+        &me.user,
+        project,
+        &agreed_to(place),
+        &until.to_string(),
+    ] {
         add(part);
     }
     add(if place.cloud { "cloud" } else { "local" });
@@ -510,14 +594,24 @@ fn goes_to(place: &Place) -> JValue {
     let names = Some(&place.name).filter(|n| !n.is_empty());
     JValue::obj([
         ("kind", JValue::from(kind)),
-        ("assistants", JValue::Arr(names.into_iter().map(|n| JValue::from(n.as_str())).collect())),
+        (
+            "assistants",
+            JValue::Arr(
+                names
+                    .into_iter()
+                    .map(|n| JValue::from(n.as_str()))
+                    .collect(),
+            ),
+        ),
     ])
 }
 
 async fn preview(me: &Mine, body: &JValue) -> Done {
     let project = body.get("projectId").as_str().ok_or(BAD)?.to_owned();
     let permit = places().try_acquire_owned().map_err(|_| BUSY)?;
-    let place = crate::code_facts::place(&me.app, &me.user).await.ok_or(UNAVAILABLE)?;
+    let place = crate::code_facts::place(&me.app, &me.user)
+        .await
+        .ok_or(UNAVAILABLE)?;
     let me = me.clone();
     let body = off_thread(move || {
         let _held = permit;
@@ -530,23 +624,43 @@ async fn preview(me: &Mine, body: &JValue) -> Done {
         let there = imported(&me, &project);
         let why = why
             .or_else(|| there.is_some().then_some(ALREADY))
-            .or_else(|| found.as_ref().is_some_and(|f| place.cloud && !f.leaves).then_some(LOCAL_ONLY));
+            .or_else(|| {
+                found
+                    .as_ref()
+                    .is_some_and(|f| place.cloud && !f.leaves)
+                    .then_some(LOCAL_ONLY)
+            });
         let chosen = found.as_ref().map_or(&none, |f| &f.chosen);
         let left = chosen.left.iter().map(|(why, left)| {
             JValue::obj([
                 ("reason", JValue::from(why.word())),
                 ("count", JValue::Num(left.count as f64)),
-                ("names", JValue::Arr(left.names.iter().map(|n| JValue::from(n.as_str())).collect())),
+                (
+                    "names",
+                    JValue::Arr(
+                        left.names
+                            .iter()
+                            .map(|n| JValue::from(n.as_str()))
+                            .collect(),
+                    ),
+                ),
             ])
         });
         let until = crate::identity::now_ms() + TOKEN_MS;
         let token = found
             .as_ref()
             .filter(|_| why.is_none())
-            .map_or(JValue::Null, |f| JValue::Str(token(&me, &project, f, &place, until)));
+            .map_or(JValue::Null, |f| {
+                JValue::Str(token(&me, &project, f, &place, until))
+            });
         Ok(JValue::obj([
             ("projectId", JValue::from(project.as_str())),
-            ("name", found.as_ref().map_or(JValue::Null, |f| JValue::from(f.name.as_str()))),
+            (
+                "name",
+                found
+                    .as_ref()
+                    .map_or(JValue::Null, |f| JValue::from(f.name.as_str())),
+            ),
             ("files", JValue::Num(chosen.files.len() as f64)),
             ("bytes", JValue::Num(chosen.bytes as f64)),
             ("leftOut", JValue::Arr(left.collect())),
@@ -595,7 +709,9 @@ struct Kept {
 
 fn jobs() -> std::sync::MutexGuard<'static, HashMap<String, Kept>> {
     static ALL: OnceLock<Mutex<HashMap<String, Kept>>> = OnceLock::new();
-    ALL.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+    ALL.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 fn made(folder: JValue) -> Response<Body> {
@@ -614,7 +730,9 @@ async fn make(me: &Mine, body: &JValue) -> Done {
         (Some(true), None) => None,
         (_, Some(project)) if body.get("empty").as_bool() != Some(true) => {
             let token = body.get("token").as_str().ok_or(CHANGED)?.to_owned();
-            let place = crate::code_facts::place(&me.app, &me.user).await.ok_or(UNAVAILABLE)?;
+            let place = crate::code_facts::place(&me.app, &me.user)
+                .await
+                .ok_or(UNAVAILABLE)?;
             Some(Import {
                 project: project.to_owned(),
                 token,
@@ -630,10 +748,17 @@ async fn make(me: &Mine, body: &JValue) -> Done {
     {
         let mut all = jobs();
         all.retain(|_, k| matches!(k.job, Job::Running) || k.at.elapsed() < JOB_KEPT);
-        if all.values().any(|k| k.user == me.user && matches!(k.job, Job::Running)) {
+        if all
+            .values()
+            .any(|k| k.user == me.user && matches!(k.job, Job::Running))
+        {
             return Err(BUSY);
         }
-        let kept = Kept { user: me.user.clone(), at: Instant::now(), job: Job::Running };
+        let kept = Kept {
+            user: me.user.clone(),
+            at: Instant::now(),
+            job: Job::Running,
+        };
         all.insert(job.clone(), kept);
     }
     let (id, mine) = (job.clone(), me.clone());
@@ -654,7 +779,10 @@ async fn make(me: &Mine, body: &JValue) -> Done {
             jobs().remove(&job);
             done.unwrap_or(Err(FAILED)).map(made)
         }
-        Err(_) => Ok(answer(StatusCode::ACCEPTED, &JValue::obj([("job", JValue::Str(job))]))),
+        Err(_) => Ok(answer(
+            StatusCode::ACCEPTED,
+            &JValue::obj([("job", JValue::Str(job))]),
+        )),
     }
 }
 
@@ -666,7 +794,11 @@ fn job_of(me: &Mine, job: &str) -> Done {
         Job::Done(Ok(folder)) => ("done", folder.clone(), JValue::Null),
         Job::Done(Err(n)) => ("failed", JValue::Null, JValue::from(n.1)),
     };
-    let body = JValue::obj([("state", JValue::from(state)), ("folder", folder), ("code", code)]);
+    let body = JValue::obj([
+        ("state", JValue::from(state)),
+        ("folder", folder),
+        ("code", code),
+    ]);
     Ok(answer(StatusCode::OK, &body))
 }
 
@@ -688,7 +820,11 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
                 return Err(ALREADY);
             }
             let found = look(me, &import.project)?;
-            let until = import.token.split('.').next().and_then(|t| t.parse::<i64>().ok());
+            let until = import
+                .token
+                .split('.')
+                .next()
+                .and_then(|t| t.parse::<i64>().ok());
             let fresh = until.is_some_and(|t| {
                 t > crate::identity::now_ms()
                     && token(me, &import.project, &found, &import.place, t) == import.token
@@ -711,7 +847,11 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
     for id in &ids {
         let facts = all.facts(id).map_err(|_| FAILED)?;
         bytes += size_of(&facts);
-        if facts.get("name").as_str().is_some_and(|n| n.to_lowercase() == folded) {
+        if facts
+            .get("name")
+            .as_str()
+            .is_some_and(|n| n.to_lowercase() == folded)
+        {
             return Err(NAME_TAKEN);
         }
     }
@@ -721,7 +861,9 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
     let disk = rustix::fs::statvfs(&me.dir).map_err(|_| FAILED)?;
     let free = disk.f_bavail.saturating_mul(disk.f_frsize);
     // The files, git's own copy of them, and the one a task gets.
-    let need = found.as_ref().map_or(0, |f| f.chosen.bytes.saturating_mul(3));
+    let need = found
+        .as_ref()
+        .map_or(0, |f| f.chosen.bytes.saturating_mul(3));
     if free < KEEP_FREE.saturating_add(need) {
         return Err(DISK_FULL);
     }
@@ -730,7 +872,10 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
         JValue::obj([
             ("path", JValue::from(f.path.as_str())),
             ("name", JValue::from(f.from.as_str())),
-            ("source", f.source.as_deref().map_or(JValue::Null, JValue::from)),
+            (
+                "source",
+                f.source.as_deref().map_or(JValue::Null, JValue::from),
+            ),
             ("sha256", JValue::from(f.sha256.as_str())),
             ("size", JValue::Num(f.bytes.len() as f64)),
         ])
@@ -738,25 +883,53 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
     let agreed = from.filter(|i| i.place.cloud).map(|i| agreed_to(&i.place));
     let facts = JValue::obj([
         ("version", JValue::Num(1.0)),
-        ("kind", JValue::from(if from.is_some() { "import" } else { "empty" })),
+        (
+            "kind",
+            JValue::from(if from.is_some() { "import" } else { "empty" }),
+        ),
         ("name", JValue::from(name)),
-        ("project", from.map_or(JValue::Null, |i| JValue::from(i.project.as_str()))),
-        ("projectFolder", found.as_ref().map_or(JValue::Null, |f| f.project_folder.clone())),
+        (
+            "project",
+            from.map_or(JValue::Null, |i| JValue::from(i.project.as_str())),
+        ),
+        (
+            "projectFolder",
+            found
+                .as_ref()
+                .map_or(JValue::Null, |f| f.project_folder.clone()),
+        ),
         ("files", JValue::Arr(entries.collect())),
         ("importedAt", JValue::Num(crate::identity::now_ms() as f64)),
         ("cloudFor", agreed.map_or(JValue::Null, JValue::Str)),
     ]);
     let plain: Vec<folders::File<'_>> = files
         .iter()
-        .map(|f| folders::File { path: &f.path, bytes: &f.bytes })
+        .map(|f| folders::File {
+            path: &f.path,
+            bytes: &f.bytes,
+        })
         .collect();
     let id = format!("f_{}", new_id().replace('-', ""));
     all.create(&id, &plain, &facts).map_err(|e| {
-        eprintln!("[code] a folder of {} files could not be made: {:?}", plain.len(), e.kind());
-        if e.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error()) { DISK_FULL } else { FAILED }
+        eprintln!(
+            "[code] a folder of {} files could not be made: {:?}",
+            plain.len(),
+            e.kind()
+        );
+        if e.raw_os_error() == Some(rustix::io::Errno::NOSPC.raw_os_error()) {
+            DISK_FULL
+        } else {
+            FAILED
+        }
     })?;
     println!("[code] a folder of {} files was made", plain.len());
-    Ok(shown(me, &id, &facts, &me.projects().unwrap_or_default(), &[]))
+    Ok(shown(
+        me,
+        &id,
+        &facts,
+        &me.projects().unwrap_or_default(),
+        &[],
+    ))
 }
 
 // ── tasks ───────────────────────────────────────────────────────────────────────────────────
@@ -771,16 +944,27 @@ pub(crate) async fn checked(
     resolved: &Resolved,
 ) -> Result<(), Fail> {
     let refuse = |n: No| fail(n.0, n.2);
-    let place = crate::code_facts::place(app, user).await.ok_or_else(|| refuse(UNAVAILABLE))?;
+    let place = crate::code_facts::place(app, user)
+        .await
+        .ok_or_else(|| refuse(UNAVAILABLE))?;
     // What the start holds must be what was just looked at.
     let facts = resolved.facts.as_ref().ok_or_else(|| refuse(UNAVAILABLE))?;
     let held = facts.get("engine").get("baseUrl").as_str();
     if held.is_some_and(|at| !place.at.iter().any(|p| p == at)) {
         return Err(refuse(UNAVAILABLE));
     }
-    let data_dir = app.config.data_dir.clone().ok_or_else(|| refuse(UNAVAILABLE))?;
+    let data_dir = app
+        .config
+        .data_dir
+        .clone()
+        .ok_or_else(|| refuse(UNAVAILABLE))?;
     let dir = server_projects::store::user_dir(&data_dir, user).map_err(|_| refuse(UNAVAILABLE))?;
-    let me = Mine { app: Arc::clone(app), data_dir, dir, user: user.to_owned() };
+    let me = Mine {
+        app: Arc::clone(app),
+        data_dir,
+        dir,
+        user: user.to_owned(),
+    };
     let id = id.to_owned();
     off_thread(move || {
         let facts = me.open(&id)?;
@@ -843,17 +1027,24 @@ async fn start(me: &Mine, body: JValue) -> Done {
     server_projects::store::set(&mut body, "repository", folder);
     let dir = me.dir.to_str().ok_or(FAILED)?.to_owned();
     let service = code_routes::service(&me.app);
-    Ok(match code_routes::start(&me.app, service, dir, me.user.clone(), place, body).await {
-        Some((Ok(task), _)) => answer(StatusCode::ACCEPTED, &without_path(task)),
-        Some((Err(e), _)) => refused(&e),
-        None => Rejection::Unavailable.into_response(),
-    })
+    Ok(
+        match code_routes::start(&me.app, service, dir, me.user.clone(), place, body).await {
+            Some((Ok(task), _)) => answer(StatusCode::ACCEPTED, &without_path(task)),
+            Some((Err(e), _)) => refused(&e),
+            None => Rejection::Unavailable.into_response(),
+        },
+    )
 }
 
 /// The start's answer without the place of its tree on this machine.
 fn without_path(task: JValue) -> JValue {
     match task {
-        JValue::Obj(items) => JValue::Obj(items.into_iter().filter(|(k, _)| k != "workspace").collect()),
+        JValue::Obj(items) => JValue::Obj(
+            items
+                .into_iter()
+                .filter(|(k, _)| k != "workspace")
+                .collect(),
+        ),
         other => other,
     }
 }
@@ -861,7 +1052,8 @@ fn without_path(task: JValue) -> JValue {
 /// The task of this account, by its id alone: the project, folder or repository it belongs to. Another account's, one of a
 /// project that is gone or kept from him, and none at all are the same.
 fn owner(me: &Mine, task: &str, stopping: bool) -> Result<(String, journals::Job), No> {
-    let jobs = journals::list(&me.data_dir, &me.user, Surface::Code, None, false).map_err(|_| FAILED)?;
+    let jobs =
+        journals::list(&me.data_dir, &me.user, Surface::Code, None, false).map_err(|_| FAILED)?;
     let job = jobs
         .into_iter()
         .find(|j| j.id.as_str() == Some(task))
@@ -875,7 +1067,9 @@ fn owner(me: &Mine, task: &str, stopping: bool) -> Result<(String, journals::Job
             Err(n) => return Err(n),
         }
     } else if !project.starts_with(REPO) {
-        if server_projects::store::internal_project_id(&project) || crate::chat_graph::is_diary_space(&project) {
+        if server_projects::store::internal_project_id(&project)
+            || crate::chat_graph::is_diary_space(&project)
+        {
             return Err(GONE);
         }
         server_projects::store::find(&me.projects()?, &project).ok_or(GONE)?;
@@ -887,7 +1081,9 @@ async fn view(me: &Mine, task: String) -> Done {
     let service = code_routes::service(&me.app);
     let me = me.clone();
     let body = off_thread(move || {
-        let facts = service.facts(me.dir.to_str().ok_or(FAILED)?).map_err(|_| UNAVAILABLE)?;
+        let facts = service
+            .facts(me.dir.to_str().ok_or(FAILED)?)
+            .map_err(|_| UNAVAILABLE)?;
         let (project, job) = owner(&me, &task, false)?;
         let mut view = journals::code_view(&job, &task_routes::card_of(&facts, &job));
         server_projects::store::set(&mut view, "work", journals::work_view(&job));
@@ -904,7 +1100,9 @@ async fn with_task(
     me: &Mine,
     task: String,
     stopping: bool,
-    call: impl FnOnce(&code_harness::service::Service, &str, &str, &str) -> Result<JValue, Fail> + Send + 'static,
+    call: impl FnOnce(&code_harness::service::Service, &str, &str, &str) -> Result<JValue, Fail>
+        + Send
+        + 'static,
 ) -> Done {
     let service = code_routes::service(&me.app);
     let me = me.clone();
@@ -931,7 +1129,10 @@ async fn changes(me: &Mine, task: String) -> Done {
 }
 
 async fn decide(me: &Mine, task: String, body: &JValue) -> Done {
-    let (decision, approval) = (text_of(body.get("decision")), text_of(body.get("approvalId")));
+    let (decision, approval) = (
+        text_of(body.get("decision")),
+        text_of(body.get("approvalId")),
+    );
     with_task(me, task, false, move |service, dir, project, task| {
         service.decide(dir, project, task, &decision, &approval)
     })
@@ -939,16 +1140,21 @@ async fn decide(me: &Mine, task: String, body: &JValue) -> Done {
 }
 
 async fn cancel(me: &Mine, task: String) -> Done {
-    with_task(me, task, true, |service, dir, project, task| service.cancel(dir, project, task)).await
+    with_task(me, task, true, |service, dir, project, task| {
+        service.cancel(dir, project, task)
+    })
+    .await
 }
 
 /// Stops the tasks in folders of this account that are closed now. Called when copies of the Diary were taken out of the
 /// projects. Blocking.
 pub(crate) fn stop_closed(app: &App, user: &str, dir: &Path) {
     // Nothing has run in this process without it.
-    let (Some(service), Some(dir), Some(data_dir)) =
-        (app.code_service.get(), dir.to_str(), app.config.data_dir.as_deref())
-    else {
+    let (Some(service), Some(dir), Some(data_dir)) = (
+        app.code_service.get(),
+        dir.to_str(),
+        app.config.data_dir.as_deref(),
+    ) else {
         return;
     };
     let Ok(jobs) = journals::list(data_dir, user, Surface::Code, None, true) else {
@@ -958,7 +1164,10 @@ pub(crate) fn stop_closed(app: &App, user: &str, dir: &Path) {
         let (Some(task), Some(folder)) = (job.id.as_str(), job.project_id.as_str()) else {
             continue;
         };
-        let mark = Path::new(dir).join(folders::DIR).join(folder).join(code_import::CLOSED);
+        let mark = Path::new(dir)
+            .join(folders::DIR)
+            .join(folder)
+            .join(code_import::CLOSED);
         if folders::valid_id(folder) && std::fs::symlink_metadata(mark).is_ok() {
             let _ = service.cancel(dir, folder, task);
         }
@@ -979,10 +1188,26 @@ mod tests {
             ("GET", "/api/code/folders".to_owned(), Some(Ask::List)),
             ("POST", "/api/code/folders".to_owned(), Some(Ask::Make)),
             ("PUT", "/api/code/folders".to_owned(), Some(Ask::NotAllowed)),
-            ("POST", "/api/code/folders/preview".to_owned(), Some(Ask::Preview)),
-            ("GET", "/api/code/folders/preview".to_owned(), Some(Ask::NotAllowed)),
-            ("GET", "/api/code/folders/jobs/j".to_owned(), Some(Ask::Job("j".into()))),
-            ("DELETE", "/api/code/folders/f_x".to_owned(), Some(Ask::Unknown)),
+            (
+                "POST",
+                "/api/code/folders/preview".to_owned(),
+                Some(Ask::Preview),
+            ),
+            (
+                "GET",
+                "/api/code/folders/preview".to_owned(),
+                Some(Ask::NotAllowed),
+            ),
+            (
+                "GET",
+                "/api/code/folders/jobs/j".to_owned(),
+                Some(Ask::Job("j".into())),
+            ),
+            (
+                "DELETE",
+                "/api/code/folders/f_x".to_owned(),
+                Some(Ask::Unknown),
+            ),
             ("GET", "/api/code/tasks".to_owned(), None),
             ("POST", "/api/code/tasks".to_owned(), Some(Ask::Start)),
             ("GET", task(""), Some(Ask::Task(T.into()))),
@@ -1004,7 +1229,16 @@ mod tests {
         for ok in ["Garden plan", "a", "Küche 2", &"x".repeat(MAX_NAME)] {
             assert!(name_ok(ok), "{ok}");
         }
-        for bad in ["", " a", "a ", "a/b", "a\nb", "a\u{202e}b", "a\u{200b}", &"x".repeat(MAX_NAME + 1)] {
+        for bad in [
+            "",
+            " a",
+            "a ",
+            "a/b",
+            "a\nb",
+            "a\u{202e}b",
+            "a\u{200b}",
+            &"x".repeat(MAX_NAME + 1),
+        ] {
             assert!(!name_ok(bad), "{bad:?}");
         }
     }

@@ -1440,6 +1440,11 @@ impl Workspaces {
                         let _ = remove_all(&tree);
                         return Err(raw(e));
                     }
+                    // git notes there where it cloned from.
+                    if let Err(e) = remove_all(&format!("{tree}/.git/logs")) {
+                        let _ = remove_all(&tree);
+                        return Err(os(&e));
+                    }
                 }
                 if let Err(e) = self.run(&args(&["checkout", "--quiet", "-B", &name]), Some(&tree))
                 {
