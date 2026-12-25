@@ -79,7 +79,7 @@ export function StepSlider({ title, steps, now, apart: sign, closed = [], busy: 
       onPointerDown={(e) => { if (busy || e.button !== 0) return; window.clearTimeout(later.current); owed.current = null; settle.current = null; e.currentTarget.setPointerCapture?.(e.pointerId); const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
       onPointerMove={(e) => { if (!drag) return; const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
       onPointerUp={(e) => { if (!drag) return; const { to } = where(e); setDrag(null); choose(to); }}
-      onPointerCancel={() => { setDrag(null); onOver?.(null); }}
+      onPointerCancel={() => { setDrag(null); setWant(null); onOver?.(null); }}
     >
       {apart && <span aria-hidden data-on={shown === 0 ? '' : undefined} className="step-apart" />}
       <span aria-hidden className="step-track"><span className="step-fill" /></span>
