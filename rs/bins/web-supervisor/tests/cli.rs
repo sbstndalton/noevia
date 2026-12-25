@@ -105,6 +105,29 @@ fn a_front_that_answers_after_eleven_seconds_still_starts() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("pair ok"));
 }
 
+/// A flag that lets a debugger in is refused before any start check runs `node` with it: such a `node` waits for its
+/// debugger, and the start would end minutes later as "too slow" (noevia#2702).
+#[test]
+fn a_forbidden_node_flag_is_refused_before_node_runs() {
+    let w = work();
+    let ran = w.path().join("ran");
+    for program in ["bin/node", "noevia-server"] {
+        write_exec(
+            &w.path().join(program),
+            &format!("#!/usr/bin/env bash\ntouch \"{}\"\n", ran.display()),
+        );
+    }
+    let out = supervisor(w.path())
+        .arg("--check")
+        .env("NODE_OPTIONS", "--inspect-brk=9230")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("NODE_OPTIONS carries --inspect-brk"), "{stderr}");
+    assert!(!ran.exists(), "nothing ran");
+}
+
 #[test]
 fn check_prints_the_plan_without_secrets_and_starts_nothing() {
     let w = work();

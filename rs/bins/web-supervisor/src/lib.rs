@@ -199,6 +199,7 @@ pub fn prepare(
     if !executable(Path::new(&bin)) {
         return Err(Refusal("web-supervisor: NOEVIA_FRONT=rust but this image has no noevia-server (its NOEVIA_RS_REF predates bins/noevia-server); update the image".to_owned()));
     }
+    plan::node_args(env)?;
     let mut cmd = Command::new(&bin);
     cmd.arg("--features");
     let features = pairing::front_features(&run_bounded(cmd, env, cwd, PROBE_TIMEOUT))?;
