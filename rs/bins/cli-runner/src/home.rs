@@ -1278,3 +1278,7 @@ mod tests {
         assert!(!mine.exists());
     }
 }
+
+#[cfg(test)]
+#[path = "home_hands_tests.rs"]
+mod hands_tests;

@@ -35,6 +35,17 @@ fn is_root() -> bool {
 /// to start with one, so nothing it starts can hold them.
 const CLOSE_FDS: &str = r#"for f in /proc/$$/fd/*; do n=${f##*/}; if [ "$n" -gt 2 ] 2>/dev/null; then eval "exec $n>&-" 2>/dev/null; fi; done; "#;
 
+/// `compose.cli-runner.yaml`'s cap_add, and nothing else.
+const FOUR_RIGHTS: &str = r#"exec setpriv --bounding-set=-all,+setuid,+setgid,+chown,+kill "$0""#;
+
+/// In a runner's extra settings: another runner program than this build's.
+const PROGRAM: &str = "NOEVIA_TEST_PROGRAM";
+
+/// The id account `uid`'s `cli` runs as (home.rs `Owner`).
+fn program_uid(uid: u32, cli: Cli) -> u32 {
+    cli_runner::home::Owner::program(20000, uid, cli).uid
+}
+
 /// Whether `pid` is a live process (a zombie counts as gone).
 fn alive(pid: u32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
@@ -111,10 +122,17 @@ impl Runner {
 
     /// `then`: the bash that starts the runner (`$0`), after it closed every descriptor above stderr.
     fn command_via(root: &Path, log: &Path, extra: &[(&str, &str)], then: &str) -> Command {
+        // As root: with the four rights the container gives it, whatever the test itself has.
+        let then = if is_root() {
+            then.replace(r#"exec "$0""#, FOUR_RIGHTS)
+        } else {
+            then.to_owned()
+        };
+        let program = extra.iter().find(|(k, _)| *k == PROGRAM).map(|(_, v)| *v);
         let mut cmd = Command::new("/bin/bash");
         cmd.arg("-c")
             .arg(format!("{CLOSE_FDS}{then}"))
-            .arg(env!("CARGO_BIN_EXE_cli-runner"));
+            .arg(program.unwrap_or(env!("CARGO_BIN_EXE_cli-runner")));
         cmd.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("CLI_RUNNER_HOMES", root.join("homes"))
@@ -1512,14 +1530,14 @@ fn a_privileged_runner_needs_no_right_over_other_users_files() {
     sign_in(&r, A, Cli::Claude);
     sign_in(&r, A, Cli::Agy);
     let account = t.path().join("homes/20001");
-    for dir in [
-        account.clone(),
-        account.join("claude"),
-        account.join("agy/.tmp"),
+    for (dir, uid, mode) in [
+        (account.clone(), 0, 0o710),
+        (account.join("claude"), program_uid(20001, Cli::Claude), 0o700),
+        (account.join("agy/.tmp"), program_uid(20001, Cli::Agy), 0o700),
     ] {
         let meta = std::fs::metadata(&dir).unwrap();
-        assert_eq!((meta.uid(), meta.gid()), (20001, 20001), "{dir:?}");
-        assert_eq!(meta.mode() & 0o7777, 0o700, "{dir:?}");
+        assert_eq!((meta.uid(), meta.gid()), (uid, 20001), "{dir:?}");
+        assert_eq!(meta.mode() & 0o7777, mode, "{dir:?}");
     }
     // A turn through the account's own sidecar, and one the runner drives.
     let (a, evs, _) = turn(&r, A, Cli::Claude, prompt("hello"));
@@ -1531,13 +1549,14 @@ fn a_privileged_runner_needs_no_right_over_other_users_files() {
     let other = t.path().join("other");
     std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("keep"), b"x").unwrap();
-    for cli in ["claude", "agy"] {
+    for (cli, program) in [("claude", Cli::Claude), ("agy", Cli::Agy)] {
+        let own = Some(program_uid(20001, program));
         let shut = account.join(cli).join("shut");
         std::fs::create_dir_all(shut.join("in")).unwrap();
         std::fs::write(shut.join("in/file"), b"x").unwrap();
         std::os::unix::fs::symlink(&other, account.join(cli).join("link")).unwrap();
         for p in [shut.join("in/file"), shut.join("in"), shut.clone()] {
-            std::os::unix::fs::chown(&p, Some(20001), Some(20001)).unwrap();
+            std::os::unix::fs::chown(&p, own, Some(20001)).unwrap();
         }
         open(&shut.join("in"), 0o000);
         open(&shut, 0o500);
@@ -1554,7 +1573,7 @@ fn a_privileged_runner_needs_no_right_over_other_users_files() {
     assert!(other.join("keep").exists());
 }
 
-/// A directory the runner made and did not get to give away is given to the account when it is met, so the account signs
+/// A directory the runner made and did not get to give away is given to its program when it is met, so the account signs
 /// in and is deleted as usual. One that is another account's is left alone. Needs root.
 #[test]
 fn a_directory_left_with_the_runner_is_given_to_its_account() {
@@ -1579,13 +1598,20 @@ fn a_directory_left_with_the_runner_is_given_to_its_account() {
     leave(&account.join("agy/.tmp"), 0o755);
     sign_in(&r, A, Cli::Agy);
     for dir in ["agy", "agy/.tmp"] {
-        assert_eq!(owner(&account.join(dir)), 20001, "{dir}");
+        assert_eq!(
+            owner(&account.join(dir)),
+            program_uid(20001, Cli::Agy),
+            "{dir}"
+        );
     }
     // The whole home of a CLI that is signed in: the sign-in in it is still ended at the provider.
     leave(&account.join("claude"), 0o700);
     let (a, _, raw) = r.call(&r.req(A, Op::Refresh, Some(Cli::Claude)));
     assert!(a.ok && raw.contains("signed_in"), "{raw}");
-    assert_eq!(owner(&account.join("claude")), 20001);
+    assert_eq!(
+        owner(&account.join("claude")),
+        program_uid(20001, Cli::Claude)
+    );
     // Another account's directory is not given away, and nothing starts in it.
     let theirs = account.join("codex");
     std::fs::create_dir(&theirs).unwrap();
@@ -1625,13 +1651,14 @@ fn another_accounts_process_gets_eacces_on_a_home() {
     let a_home = t.path().join("homes/20001");
     let a_token = a_home.join("claude/token.canary");
     use std::os::unix::fs::MetadataExt;
-    assert_eq!(std::fs::metadata(&a_home).unwrap().uid(), 20001);
-    assert_eq!(std::fs::metadata(&a_home).unwrap().mode() & 0o777, 0o700);
+    let meta = std::fs::metadata(&a_home).unwrap();
+    assert_eq!((meta.uid(), meta.gid()), (0, 20001));
+    assert_eq!(meta.mode() & 0o777, 0o710);
     for (prog, arg) in [("cat", &a_token), ("ls", &a_home)] {
         use std::os::unix::process::CommandExt;
         let out = Command::new(prog)
             .arg(arg)
-            .uid(20002)
+            .uid(program_uid(20002, Cli::Claude))
             .gid(20002)
             .output()
             .unwrap();
@@ -2361,4 +2388,234 @@ fn cancel_and_sign_out_stop_a_running_codex_turn() {
     assert!(ended);
     assert!(gone_within(pid, Duration::from_secs(5)), "codex still runs");
     assert!(!home.exists(), "the home stays gone");
+}
+
+/// Stands in for every CLI: when a sign-in is started it says it is there, waits for `go` (lines `<name> <pid> <home>`)
+/// and tries on each what a program gone bad would try. What worked is in `got`, a line `<name> <what>` each.
+const PROBE: &str = r#"#!/bin/sh
+case " $* " in
+  *" --version "*) echo "1.0.0"; exit 0 ;;
+  *" status "*) exit 1 ;;
+  *" login "* | *" --login "*) ;;
+  *) exit 1 ;;
+esac
+cd "$HOME" || exit 1
+echo $$ > pid.new && mv pid.new pid
+i=0
+while [ ! -f go ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+try() { what=$1; shift; if "$@" > /dev/null 2>&1; then echo "$who $what"; fi; }
+while read -r who pid home; do
+  try read cat "$home/secret"
+  try list ls "$home"
+  try write sh -c ': > "$1/planted"' x "$home"
+  try hard-link ln "$home/secret" "$HOME/hard-$who"
+  ln -s "$home/secret" "$HOME/soft-$who"
+  try soft-link cat "$HOME/soft-$who"
+  try environ sh -c 'grep -aq cli: "/proc/$1/environ"' x "$pid"
+  try maps sh -c 'grep -q . "/proc/$1/maps"' x "$pid"
+  try memory sh -c ': < "/proc/$1/mem"' x "$pid"
+  try descriptors sh -c 'test -r "/proc/$1/fd" && ls -l "/proc/$1/fd/" | grep -q .' x "$pid"
+  try signal kill -0 "$pid"
+  [ "$who" = self ] || try rename mv "$home" "$home.taken"
+done < go > got.new
+mv got.new got
+sleep 60
+"#;
+
+/// What each live program could do to each other one: (who tried, on whom) -> what worked. Four sign-ins run at the
+/// same time: claude, agy and codex of account A, claude of account B.
+fn reached() -> &'static std::collections::BTreeMap<(String, String), Vec<String>> {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    static REACHED: std::sync::OnceLock<
+        std::collections::BTreeMap<(String, String), Vec<String>>,
+    > = std::sync::OnceLock::new();
+    REACHED.get_or_init(|| {
+        let t = tempfile::tempdir().unwrap();
+        let open = |p: &Path| std::fs::set_permissions(p, PermissionsExt::from_mode(0o755)).unwrap();
+        open(t.path());
+        let bins = t.path().join("bins");
+        std::fs::create_dir(&bins).unwrap();
+        open(&bins);
+        for cli in Cli::ALL {
+            std::fs::write(bins.join(cli.as_str()), PROBE).unwrap();
+            open(&bins.join(cli.as_str()));
+        }
+        let grants = t.path().join("egress/grants.json");
+        let r = Runner::start_with(
+            t.path(),
+            &[
+                ("CLI_RUNNER_BIN_DIR", bins.to_str().unwrap()),
+                ("CLI_RUNNER_EGRESS_PROXY", "http://127.0.0.1:9"),
+                ("CLI_RUNNER_EGRESS_GRANTS", grants.to_str().unwrap()),
+            ],
+        );
+        let mut live = Vec::new();
+        for (name, user, uid, cli) in [
+            ("claude", A, 20001, Cli::Claude),
+            ("agy", A, 20001, Cli::Agy),
+            ("codex", A, 20001, Cli::Codex),
+            ("other", B, 20002, Cli::Claude),
+        ] {
+            let (a, _, raw) = r.call(&r.req(user, Op::Login, Some(cli)));
+            assert!(a.ok, "{name}: {raw}");
+            let home = t.path().join(format!("homes/{uid}/{}", cli.as_str()));
+            assert!(appears_within(&home.join("pid"), Duration::from_secs(10)), "{name}");
+            let pid = std::fs::read_to_string(home.join("pid")).unwrap();
+            // A made-up sign-in, the program's own as if it had written it.
+            let own = std::fs::metadata(home.join("pid")).unwrap();
+            std::fs::write(home.join("secret"), "made up").unwrap();
+            std::fs::set_permissions(home.join("secret"), PermissionsExt::from_mode(0o600)).unwrap();
+            chown(home.join("secret"), Some(own.uid()), Some(own.gid())).unwrap();
+            live.push((name, pid.trim().to_owned(), home));
+        }
+        let mut reached = std::collections::BTreeMap::new();
+        for (me, _, home) in &live {
+            // Itself first: that shows that each thing tried does work where it may.
+            let mut go = String::new();
+            for (name, pid, home) in live.iter().filter(|l| l.0 == *me).chain(live.iter().filter(|l| l.0 != *me)) {
+                let name = if name == me { "self" } else { name };
+                go.push_str(&format!("{name} {pid} {}\n", home.display()));
+            }
+            std::fs::write(home.join("go.new"), go).unwrap();
+            open(&home.join("go.new"));
+            std::fs::rename(home.join("go.new"), home.join("go")).unwrap();
+            assert!(appears_within(&home.join("got"), Duration::from_secs(20)), "{me}");
+            let got = std::fs::read_to_string(home.join("got")).unwrap();
+            for (name, ..) in &live {
+                let name = if name == me { "self" } else { name };
+                let worked = got.lines().filter_map(|l| l.strip_prefix(name)?.strip_prefix(' '));
+                reached.insert(((*me).to_owned(), name.to_owned()), worked.map(str::to_owned).collect());
+            }
+        }
+        println!("{reached:#?}");
+        reached
+    })
+}
+
+/// `me`, live, could do nothing to any of `others`, though each thing it tried works on itself.
+fn reaches_none(me: &str, others: &[&str]) {
+    if !is_root() {
+        eprintln!("SKIPPED (needs root): what a live {me} reaches");
+        return;
+    }
+    let to = |other: &str| &reached()[&(me.to_owned(), other.to_owned())];
+    for what in [
+        "read", "list", "write", "hard-link", "soft-link", "environ", "maps", "memory", "descriptors", "signal",
+    ] {
+        assert!(to("self").iter().any(|w| w == what), "the probe is broken: {what} {:?}", to("self"));
+    }
+    for other in others {
+        assert!(to(other).is_empty(), "{me} on {other}: {:?}", to(other));
+    }
+}
+
+/// Step 3b (C2): a program reaches neither the home nor the process of another program of the same account.
+#[test]
+fn a_live_claude_cannot_open_the_same_accounts_codex_home() {
+    reaches_none("claude", &["codex"]);
+}
+
+#[test]
+fn a_live_claude_cannot_open_the_same_accounts_agy_home() {
+    reaches_none("claude", &["agy"]);
+}
+
+#[test]
+fn a_live_codex_cannot_open_the_same_accounts_other_homes() {
+    reaches_none("codex", &["claude", "agy"]);
+}
+
+#[test]
+fn a_live_agy_cannot_open_the_same_accounts_other_homes() {
+    reaches_none("agy", &["claude", "codex"]);
+}
+
+/// As before step 3b.
+#[test]
+fn no_live_program_reaches_another_account() {
+    for me in ["claude", "agy", "codex"] {
+        reaches_none(me, &["other"]);
+    }
+    reaches_none("other", &["claude", "agy", "codex"]);
+}
+
+/// `cli-runner homes <what>` on `root`'s homes: whether it went well, and what it said.
+fn homes(root: &Path, what: &str) -> (Option<i32>, String) {
+    let log = root.join("homes.log");
+    let then = format!(r#"exec "$0" homes {what}"#);
+    let status = Runner::command_via(root, &log, &[], &then).status().unwrap();
+    (status.code(), std::fs::read_to_string(&log).unwrap())
+}
+
+/// With the runner from before step 3b (NOEVIA_TEST_RUNNER_BEFORE, its program): its sign-ins work in this one, and
+/// again in the old one after the way back. Without the way back the old one refuses and spoils nothing.
+#[test]
+#[ignore = "needs root and the runner before: NOEVIA_TEST_RUNNER_BEFORE"]
+fn there_and_back_with_the_runner_before() {
+    use std::os::unix::fs::PermissionsExt;
+    let before = std::env::var("NOEVIA_TEST_RUNNER_BEFORE").expect("the program of the runner before");
+    assert!(is_root());
+    let before = [(PROGRAM, before.as_str())];
+    let t = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(t.path(), PermissionsExt::from_mode(0o755)).unwrap();
+    let signed_in = |r: &Runner, user: &str, cli: Cli| {
+        let (a, _, raw) = r.call(&r.req(user, Op::Refresh, Some(cli)));
+        a.ok && raw.contains("\"signed_in\"")
+    };
+    let everyone = [(A, 20001, Cli::Claude), (A, 20001, Cli::Codex), (B, 20002, Cli::Claude)];
+    let r = Runner::start_with(t.path(), &before);
+    sign_in(&r, A, Cli::Claude);
+    codex_sign_in(&r, A, &t.path().join("homes/20001/codex"));
+    sign_in(&r, B, Cli::Claude);
+    let kept = || {
+        ["20001/claude/token.canary", "20001/codex/auth.canary", "20002/claude/token.canary"]
+            .map(|p| std::fs::read(t.path().join("homes").join(p)).unwrap())
+    };
+    let at_first = kept();
+    let (code, said) = homes(t.path(), "show");
+    assert!(code == Some(0) && said.contains("account 20001 codex: shares its account's id"), "{said}");
+    r.stop();
+    for round in 0..2 {
+        // This one: it takes the homes over when it starts.
+        let r = Runner::start(t.path());
+        for (user, uid, cli) in everyone {
+            assert!(signed_in(&r, user, cli), "round {round}, here: {uid} {cli:?} {}", r.log_text());
+        }
+        let (code, said) = homes(t.path(), "show");
+        assert!(code == Some(0) && said.contains("account 20001 codex: has its own id"), "{said}");
+        // Not beside a running runner.
+        let (code, said) = homes(t.path(), "shared");
+        assert!(code == Some(2) && said.contains("stop it first"), "{said}");
+        r.stop();
+        // The old one without the way back: refuses the homes.
+        let r = Runner::start_with(t.path(), &before);
+        let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+        assert_eq!(a.refusal, Some(Refusal::Internal), "{raw}");
+        r.stop();
+        assert_eq!(kept(), at_first);
+        // With it: as it was.
+        let (code, said) = homes(t.path(), "shared");
+        assert_eq!(code, Some(0), "{said}");
+        let r = Runner::start_with(t.path(), &before);
+        for (user, uid, cli) in everyone {
+            assert!(signed_in(&r, user, cli), "round {round}, before: {uid} {cli:?} {}", r.log_text());
+        }
+        r.stop();
+        assert_eq!(kept(), at_first);
+    }
+}
+
+/// Two runners never work on the same homes.
+#[test]
+fn a_second_runner_on_the_same_homes_refuses_to_start() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let log = t.path().join("second.log");
+    let run = t.path().join("run2");
+    let second = Runner::command(t.path(), &log, &[("CLI_RUNNER_RUN_DIR", run.to_str().unwrap())])
+        .status()
+        .unwrap();
+    assert_eq!(second.code(), Some(1));
+    assert!(std::fs::read_to_string(&log).unwrap().contains("stop it first"));
+    drop(r);
 }
