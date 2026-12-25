@@ -53,6 +53,8 @@ export const PT_BR: Catalogue = {
   'chat.failure.engineSwitchStuck': "O mecanismo de modelos local ainda está liberando o modelo anterior. Tente novamente em instantes.",
   'chat.failure.engineUnavailable': "O mecanismo de modelos local não está respondendo. Tente novamente em instantes.",
   'chat.failure.engineBusy': "O mecanismo de modelos local está ocupado. Tente novamente em instantes.",
+  'chat.failure.signInLimit': "{name} atingiu o limite de uso do seu plano. Tente novamente mais tarde.",
+  'chat.failure.signInTurnedDown': "{name} recusou esta mensagem por enquanto. Isso pode ser o limite do seu plano. Tente novamente mais tarde ou escolha outro modelo.",
   'chat.failure.modelDeferred': "A escolha de modelo deste chat não pode ser usada agora. Volte para Auto e tente de novo.",
   'chat.failure.modelInvalid': "Essa escolha de modelo não é válida. Volte para Auto e tente de novo.",
   'chat.failure.modelRefused': "Este modelo não pode responder aqui. Volte para Auto ou escolha outro modelo.",
