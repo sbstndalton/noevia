@@ -238,7 +238,7 @@ test('a question that sleeps says so, and holds nothing: the next task is starte
   await code({ s, hash: '#/code/task/o1' }, async (d) => assert.ok(d.q('[data-asleep]')));
   await code({ s, active: true }, async (d) => { assert.equal(d.q('.code-box-busy'), null, 'nothing to wait for'); await d.write('Sort the beds'); await d.send(); assert.equal(s.starts.length, 1); });
   const h = world(); h.tasks.push(asleep({ holds: true }));
-  await code({ s: h, active: true }, async (d) => { await d.write('Sort the beds'); await d.send(); assert.equal(h.starts.length, 0, 'its program still stands behind it'); });
+  await code({ s: h, active: true }, async (d) => { await d.write('Sort the beds'); await d.send(); assert.equal(h.starts.length, 0, 'its program still stands behind it'); assert.match(d.q('.code-box-busy').textContent, /runs on its own/); });
 });
 
 test('an answer that wakes a task is refused like a start: each reason has its sentence, and the question stays', async () => {

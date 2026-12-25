@@ -43,7 +43,7 @@ function standInView(d, inView = true) {
 }
 /** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `folder` is the one used last (of the fixture's two; empty: none yet).
  *  `button` finds a button by its words or by its name: the box's Start and Stop are pictures. */
-async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, folder = 'api', inView = true, seed = () => undefined, hash, projects = [PROJECT] } = {}, fn) {
+async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, folder = 'api', inView = true, seed = () => undefined, hash, projects = [PROJECT], active = false } = {}, fn) {
   const world = { flags };
   const handler = (rel, method, body, requests) => {
     if (rel === '/api/features') return { flags: world.flags };
@@ -63,7 +63,10 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     const { reveal, restore } = standInView(d, inView);
     const { CodeSurface } = await d.ssr('/src/v2/surfaces/Code.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
-    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(CodeSurface)));
+    // `active`: with the list of all tasks at work, which the shell has around every page.
+    const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+    const surface = d.React.createElement(CodeSurface);
+    await d.mount(d.React.createElement(WorkspaceProvider, null, active ? d.React.createElement(ActiveTasksProvider, null, surface) : surface));
     await d.settle(250);
     const button = (label) => d.qa('button').find((b) => b.textContent.trim() === label || b.getAttribute('aria-label') === label);
     const dialogButton = (label) => d.qa('[role="alertdialog"] button').find((b) => b.textContent.trim() === label);
