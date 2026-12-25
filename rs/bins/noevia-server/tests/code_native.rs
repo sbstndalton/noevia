@@ -695,6 +695,8 @@ struct Rig {
     sandbox: Arc<Mutex<Sandbox>>,
     relay_logs: Arc<Mutex<Vec<Value>>>,
     env: HashMap<&'static str, String>,
+    /// The server that runs now, ended by a restart.
+    server: tokio::task::AbortHandle,
 }
 
 fn seed(data: &Path) {
@@ -854,12 +856,13 @@ async fn rig(o: Opts) -> Rig {
         log_sink,
     )
     .await;
-    tokio::spawn(serve(
+    let server = tokio::spawn(serve(
         listener,
         Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
-    ));
+    ))
+    .abort_handle();
     Rig {
         _dir: dir,
         app,
@@ -874,6 +877,7 @@ async fn rig(o: Opts) -> Rig {
         sandbox: sandbox_state,
         relay_logs,
         env,
+        server,
     }
 }
 
@@ -893,6 +897,9 @@ fn dechunk(mut rest: &[u8]) -> Vec<u8> {
 impl Rig {
     /// A new server over the same data, as after a restart: nothing the old one held in memory.
     async fn restart(&mut self) {
+        // The old one is gone first: two never work on the same data.
+        self.server.abort();
+        tokio::task::yield_now().await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         self.addr = listener.local_addr().unwrap();
         self.env
@@ -901,12 +908,13 @@ impl Rig {
         self.app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
         // What main.rs does to the stored tasks at every start.
         noevia_server::before_serving(&self.app).await;
-        tokio::spawn(serve(
+        let server = tokio::spawn(serve(
             listener,
             Arc::clone(&self.app),
             Limits::default(),
             std::future::pending(),
         ));
+        self.server = server.abort_handle();
     }
 
     /// Open leases currently held in the front's Code engine relay.
@@ -1876,6 +1884,87 @@ async fn a_finished_task_goes_on_and_the_page_reads_the_chain() {
         r.restart().await;
         let (status, refused) = r.start(json!({"repository": "qa-repo", "prompt": GREET, "continues": two})).await;
         assert_eq!((status, &refused["code"]), (403, &json!("diary_tainted_external_refused")), "{refused}");
+    })
+    .await;
+}
+
+/// The queue as a deployment runs it: nobody asks anything while the message waits, the Diary lock and a
+/// restart come in between, and it runs by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_waits_over_a_lock_and_a_restart_and_runs_by_itself() {
+    use std::os::unix::fs::MetadataExt;
+    within(async {
+        let mut r = rig(Opts {
+            env: &[("NOEVIA_CODE_CONTINUES", "1"), ("NOEVIA_CODE_QUEUE", "1")],
+            ..Opts::default()
+        })
+        .await;
+        let me = std::fs::metadata(&r.data).unwrap();
+        r.env.insert("CODE_HARNESS_USER", format!("{}:{}", me.uid(), me.gid()));
+        r.restart().await;
+        *r.agent.lock().unwrap() = Agent::Ask;
+        let (_, started) = r.start(json!({"repository": "qa-repo", "prompt": GREET})).await;
+        let one = started["taskId"].as_str().unwrap().to_string();
+        r.card(&one, "execute_command").await;
+        let add = |n: u8| json!({"queue": "add", "repository": "qa-repo", "prompt": format!("QA: message {n}."), "continues": one, "messageId": format!("qa-number-{n}")});
+        let (status, added) = r.start(add(1)).await;
+        assert_eq!((status, &added["position"]), (202, &json!(1)), "{added}");
+        r.start(add(2)).await;
+        let (_, view) = r.view(OWNER, &one).await;
+        assert_eq!(view["queue"]["messages"][0]["text"], "QA: message 1.");
+        assert_eq!(view["queue"]["held"], "question");
+        let (_, panel) = r.call(OWNER, "GET", &r.code(""), None).await;
+        assert_eq!((&panel["queue"], &panel["tasks"][0]["queued"]), (&json!(true), &json!(2)));
+        assert_eq!(panel.get("queuedByChain"), None);
+        let theirs = r.call(OTHER, "POST", &r.code(""), Some(add(3))).await;
+        assert_eq!(theirs.0, 404, "another account's");
+
+        // Stopped, and the lock is on when he says to go on: it waits for the lock, over a restart.
+        r.call(OWNER, "POST", &r.code(&format!("/{one}/cancel")), None).await;
+        r.ended(&one).await;
+        let held = r.until(&one, "the hold", |v| v["queue"]["held"] == "stopped").await;
+        assert_eq!(held["queue"]["messages"][0]["state"], "held");
+        *r.agent.lock().unwrap() = Agent::Commit;
+        let lock = r.data.join("users").join(OWNER).join("hermes-diary-tainted.json");
+        let go_on = json!({"queue": "go_on", "continues": one});
+        let (status, _) = r.start(go_on).await;
+        assert_eq!(status, 200);
+        // Both run by themselves; the first one's end calls the second.
+        let last = r.until(&one, "an empty queue", |v| v["queue"]["messages"] == json!([])).await;
+        assert_eq!(last["queue"]["held"], Value::Null);
+        let chain = |r: &Rig| r.code(&format!("/{one}?chain=1"));
+        let deadline = Instant::now() + DEADLINE;
+        let ids = loop {
+            let (_, all) = r.call(OWNER, "GET", &chain(&r), None).await;
+            let tasks = all["tasks"].as_array().unwrap().clone();
+            if tasks.len() == 3 && tasks[2]["status"] == "completed" {
+                break tasks;
+            }
+            assert!(Instant::now() < deadline, "{all}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let three = ids[2]["id"].as_str().unwrap().to_string();
+
+        let now = noevia_server::identity::now_ms();
+        let on = json!({"version": 3, "taint": {"tainted": true, "firstTaintedAtMs": now - 60_000,
+            "lastReadAtMs": now - 60_000, "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null}});
+        // Written while the server is down, with a message waiting in the file.
+        let file = r.data.join("users").join(OWNER).join("code-queue").join(format!("{one}.json"));
+        std::fs::write(&file, json!({"projectId": PROJECT, "messages": [{"repository": "qa-repo", "prompt": "QA: message 4.", "messageId": "qa-number-4", "at": 1}],
+            "goOn": null, "startFresh": false, "refused": null, "locked": false}).to_string()).unwrap();
+        std::fs::write(&lock, on.to_string()).unwrap();
+        let prompts = r.sandbox.lock().unwrap().prompts;
+        r.restart().await;
+        let deadline = Instant::now() + DEADLINE;
+        while !std::fs::read_to_string(&file).unwrap().contains("\"locked\":true") {
+            assert!(Instant::now() < deadline, "it never noticed the lock");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(r.sandbox.lock().unwrap().prompts, prompts, "nothing ran");
+        std::fs::remove_file(&lock).unwrap();
+        r.restart().await;
+        let four = r.until(&three, "the next one", |v| v["queue"]["messages"] == json!([])).await;
+        assert_eq!(four["queue"]["held"], Value::Null);
     })
     .await;
 }

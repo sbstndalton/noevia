@@ -9,6 +9,7 @@ mod goes_on;
 mod pipeline_host;
 mod pipeline_service;
 mod policy;
+mod queue;
 mod review_gate;
 mod review_service;
 mod session;

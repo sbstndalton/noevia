@@ -81,6 +81,7 @@ pub mod cli_wipe_pending;
 pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
+pub mod code_queue;
 pub mod code_relay;
 pub mod code_routes;
 pub mod code_worktree_helper;
@@ -2521,6 +2522,8 @@ pub async fn before_serving(app: &std::sync::Arc<App>) {
     source_startup::run(app).await;
     // Reconcile stale/restored agent runs and task journals before serving.
     restore_reconcile::run(app).await;
+    // What waited in Code's queues when the last server ended waits on.
+    code_queue::spawn(app);
 }
 pub mod source_startup;
 

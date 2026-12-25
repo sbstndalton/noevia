@@ -59,6 +59,9 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+mod queue;
+pub use queue::{Due, Ran, MAX_QUEUED};
+
 /// `APPROVAL_TIMEOUT_MS`: how long a question may hold an agent program. A task that can sleep does so
 /// after four fifths of it, before the sandbox's bridge refuses for itself at the same five minutes.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_millis(5 * 60 * 1000);
@@ -271,9 +274,24 @@ struct Registry {
     now: Arc<dyn Fn() -> f64 + Send + Sync>,
     new_id: Arc<dyn Fn() -> String + Send + Sync>,
     timeout: Duration,
+    changed: Mutex<Option<Hook>>,
 }
 
+type Hook = Arc<dyn Fn() + Send + Sync>;
+
 impl Registry {
+    /// A task may have ended ([`Service::on_change`]).
+    fn tell(&self) {
+        let hook = self
+            .changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
     fn holds(&self, id: &str, task_id: &str) -> bool {
         self.pending
             .lock()
@@ -392,6 +410,7 @@ impl Approvals for Asker {
     }
     fn done(&self, task_id: &str) {
         self.0.forget(task_id);
+        self.0.tell();
     }
 }
 
@@ -662,6 +681,10 @@ pub struct Service {
     worktree_helper: Option<Arc<dyn WorktreeHelper>>,
     registry: Arc<Registry>,
     stores: Mutex<HashMap<String, Arc<Tenant>>>,
+    /// One change of the queues at a time, and the messages that are being started:
+    /// `(tenant, chain) -> message`.
+    queues: Mutex<()>,
+    starts: Mutex<HashMap<(String, String), String>>,
 }
 
 /// The start of `patch` that fits in `max` bytes, in whole lines, and whether something was left out.
@@ -861,13 +884,59 @@ impl Service {
             now: options.now.clone(),
             new_id: options.new_id.clone(),
             timeout: options.timeout,
+            changed: Mutex::new(None),
         });
         Arc::new(Service {
             options,
             worktree_helper,
             registry,
             stores: Mutex::new(HashMap::new()),
+            queues: Mutex::new(()),
+            starts: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Calls `hook` whenever a task may have ended or a queue has changed: the host then looks at
+    /// [`Service::queue_next`]. It is called under this service's locks, so it only signals.
+    pub fn on_change(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .registry
+            .changed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+    }
+
+    fn changed(&self) {
+        self.registry.tell();
+    }
+
+    fn queue_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.queues.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn queue_starts(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), String>> {
+        self.starts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn queue_runs(&self, dir: &str, chain: &str, id: &str) -> bool {
+        let key = (dir.to_string(), chain.to_string());
+        self.queue_starts().get(&key).is_some_and(|m| m == id)
+    }
+
+    /// False: a message of this chain is being started already.
+    fn queue_begin(&self, dir: &str, chain: &str, id: &str) -> bool {
+        let key = (dir.to_string(), chain.to_string());
+        let mut starts = self.queue_starts();
+        if starts.contains_key(&key) {
+            return false;
+        }
+        starts.insert(key, id.to_string());
+        true
+    }
+
+    fn queue_end(&self, dir: &str, chain: &str) {
+        self.queue_starts()
+            .remove(&(dir.to_string(), chain.to_string()));
     }
 
     /// `storeFor`: the tenant's store, recovered from a previous process the first time.
@@ -1919,6 +1988,7 @@ impl Service {
                 resolve,
             );
             if let Some(answered) = parked {
+                self.changed();
                 return answered.map(|()| JValue::obj([("ok", JValue::Bool(true))]));
             }
         } else if !self.registry.finish(approval_id, decision) {
@@ -2006,6 +2076,7 @@ impl Service {
             });
         if let Some(closed) = closed.flatten() {
             closed?;
+            self.changed();
             return view_now();
         }
         let mut before: Option<Result<JValue, Fail>> = None;

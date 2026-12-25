@@ -389,6 +389,7 @@ _kit_bad_values() {
 #   startEngineRelayFromEnv); a port-only state lands on "Node relay ON" instead of today's "no relay". Both keys must flip and roll back
 #   together in one recreate via switch.sh --pair / rollback-switch.sh <K1> <K2> (PB24).
 #   NOEVIA_RUST_CODE_RELAY_LOCAL (noevia#2122) sends Code on this machine through that relay: without it the front refuses those tasks.
+#   NOEVIA_CODE_QUEUE lets messages wait in a chain of Code tasks: without chains there is nothing to wait in, and the front reads it as off.
 #   NOEVIA_RUST_ADMISSION_AUTHORITY (rs#732, #3295) decides admission on the Rust latch: it is only proven with NOEVIA_RUST_ADMISSION_LATCH=rust
 #   already on (flip the latch first; roll the authority back first).
 #   NOEVIA_RUST_CHAT_FENCE (rs#727 + core#430) moves fence ownership: only with NOEVIA_RUST_TURN_FENCE=1 (web-switches.txt PB23 note).
@@ -400,6 +401,7 @@ kit_switch_requires() {
     "NOEVIA_RUST_CHAT_BRIDGES NOEVIA_RUST_USAGE_WRITES" \
     "CODE_ENGINE_RELAY_PORT NOEVIA_RUST_CODE_RELAY" \
     "NOEVIA_RUST_CODE_RELAY_LOCAL NOEVIA_RUST_CODE_RELAY" \
+    "NOEVIA_CODE_QUEUE NOEVIA_CODE_CONTINUES" \
     "NOEVIA_RUST_ADMISSION_AUTHORITY NOEVIA_RUST_ADMISSION_LATCH rust" \
     "NOEVIA_RUST_CHAT_FENCE NOEVIA_RUST_TURN_FENCE" \
     "NOEVIA_RUST_BUDGET_AUTO NOEVIA_RUST_INFERENCE_BUDGET" \

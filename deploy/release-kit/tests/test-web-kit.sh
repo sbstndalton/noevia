@@ -500,6 +500,12 @@ check "#4726: NOEVIA_CODE_CONTINUES=1 is allowed by itself" '[ $rc = 0 ] && grep
 printf 'NOEVIA_CODE_CONTINUES=true\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
 check "#4726: any other value of NOEVIA_CODE_CONTINUES is refused by name" '[ $rc = 1 ] && grep -q "keys=\[NOEVIA_CODE_CONTINUES\]" <<<"$out"'; cp "$S/env.keep" "$A/config/.env"
 
+check "Code queue: the shipped table carries its row once, front only" '[ "$(grep -c "^NOEVIA_CODE_QUEUE " "$kit/web-switches.txt")" = 1 ] && grep -qxF "NOEVIA_CODE_QUEUE ^1\$ front" "$kit/web-switches.txt"'
+cp "$A/config/.env" "$S/env.keep"; printf 'NOEVIA_CODE_QUEUE=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "Code queue: NOEVIA_CODE_QUEUE without NOEVIA_CODE_CONTINUES=1 is refused" '[ $rc = 1 ] && grep -qF "dependencies=[NOEVIA_CODE_QUEUE>NOEVIA_CODE_CONTINUES]" <<<"$out"'
+printf 'NOEVIA_CODE_CONTINUES=1\n' >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+check "Code queue: with NOEVIA_CODE_CONTINUES=1 it is allowed" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'; cp "$S/env.keep" "$A/config/.env"
+
 check "PB22 area rows: CHAT_PREPARE_IMAGES (^1$ front), MODEL_FACTS (^1$ front), LOAD_REFUSAL (^rust$ front) once each, none held, two switch-code rows" '[ "$(grep -c "^NOEVIA_RUST_CHAT_PREPARE_IMAGES " "$kit/web-switches.txt")" = 1 ] && grep -qxF "NOEVIA_RUST_CHAT_PREPARE_IMAGES ^1\$ front" "$kit/web-switches.txt" && grep -qxF "NOEVIA_RUST_MODEL_FACTS ^1\$ front" "$kit/web-switches.txt" && grep -qxF "NOEVIA_RUST_LOAD_REFUSAL ^rust\$ front" "$kit/web-switches.txt" && ! grep -qE "PREPARE_IMAGES|MODEL_FACTS|LOAD_REFUSAL" "$kit/held-switches.txt" && [ "$(grep -cE "^NOEVIA_RUST_(CHAT_PREPARE_IMAGES|MODEL_FACTS) " "$kit/switch-code.txt")" = 2 ]'
 run bash "$kit/check-switch-rows.sh" "$work/none"
 check "#2808: an unreadable tree is refused (exit 64)" '[ $rc = 64 ] && grep -q rows_error=tree_unreadable <<<"$out"'

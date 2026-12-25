@@ -365,12 +365,58 @@ pub async fn serve(
     {
         items.push((GOES_ON.to_owned(), JValue::Bool(true)));
     }
+    let queues = (surface == Surface::Code && app.config.code.queue).then(|| {
+        let dir = server_projects::store::user_dir(&data_dir, &user).ok();
+        let dir = dir.and_then(|d| d.to_str().map(str::to_owned));
+        (crate::code_routes::service(app), dir.unwrap_or_default())
+    });
+    if let (Some(_), JValue::Obj(items)) = (&queues, &mut facts) {
+        items.push(("queue".to_owned(), JValue::Bool(true)));
+    }
     if let Target::Chain(raw, task) = target {
         return chain(app, data_dir, user, raw, task, facts, admin).await;
     }
-    let work = tokio::task::spawn_blocking(move || match target {
-        Target::Active => list(&data_dir, &user, &facts, true),
-        Target::All => list(&data_dir, &user, &facts, false),
+    let work = tokio::task::spawn_blocking(move || {
+        let facts = match &queues {
+            Some((service, dir)) => with_counts(facts, service.queue_counts(dir)),
+            None => facts,
+        };
+        read(target, &data_dir, &user, switch, &facts, queues.as_ref())
+    })
+    .await;
+    work.unwrap_or_else(|_| Rejection::Unavailable.into_response())
+}
+
+/// The service and the account's folder, where messages wait on the server.
+type Queues = (Arc<code_harness::service::Service>, String);
+
+/// How many messages wait in each chain, beside the facts for the rows ([`with_last`]).
+fn with_counts(mut facts: JValue, counts: Vec<(String, usize)>) -> JValue {
+    if let JValue::Obj(items) = &mut facts {
+        let counts = counts
+            .into_iter()
+            .map(|(chain, n)| (chain, JValue::Num(n as f64)))
+            .collect();
+        items.push((QUEUED.to_owned(), JValue::Obj(counts)));
+    }
+    facts
+}
+
+/// The counts' place in the facts; no page gets it as such.
+const QUEUED: &str = "queuedByChain";
+
+/// One read of the journals.
+fn read(
+    target: Target,
+    data_dir: &std::path::Path,
+    user: &str,
+    switch: server_store::RustProjects,
+    facts: &JValue,
+    queues: Option<&Queues>,
+) -> Response<Body> {
+    match target {
+        Target::Active => list(data_dir, user, facts, true),
+        Target::All => list(data_dir, user, facts, false),
         // Answered above.
         Target::Changes(..) | Target::Chain(..) => failed(Surface::Code),
         Target::State(surface, raw) => {
@@ -380,8 +426,8 @@ pub async fn serve(
             if surface == Surface::Code && no_code_for(&id) {
                 return reply::error(StatusCode::NOT_FOUND, "project not found", true);
             }
-            match project_exists(&data_dir, &user, switch, &id) {
-                Ok(true) => state(&data_dir, &user, surface, &id, &facts),
+            match project_exists(data_dir, user, switch, &id) {
+                Ok(true) => state(data_dir, user, surface, &id, facts),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
                 Err(()) => failed(surface),
             }
@@ -393,15 +439,13 @@ pub async fn serve(
             if surface == Surface::Code && no_code_for(&id) {
                 return reply::error(StatusCode::NOT_FOUND, "project not found", true);
             }
-            match project_exists(&data_dir, &user, switch, &id) {
-                Ok(true) => task_view(&data_dir, &user, surface, &id, &task, &facts),
+            match project_exists(data_dir, user, switch, &id) {
+                Ok(true) => task_view(data_dir, user, surface, &id, &task, facts, queues),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
                 Err(()) => failed(surface),
             }
         }
-    })
-    .await;
-    work.unwrap_or_else(|_| Rejection::Unavailable.into_response())
+    }
 }
 
 /// A member may read a project's Code panel and its tasks, read-only (noevia-web#218, noevia-rs#865):
@@ -538,6 +582,11 @@ fn with_last(
             .iter()
             .any(|j| j.continues.as_deref() == job.id.as_str());
         items.push(("last".to_owned(), JValue::Bool(last)));
+        if facts.get(QUEUED).is_object() {
+            let chain = job.chain.as_deref().or(job.id.as_str()).unwrap_or("");
+            let waits = facts.get(QUEUED).get(chain).as_num().unwrap_or(0.0);
+            items.push(("queued".to_owned(), JValue::Num(waits)));
+        }
     }
     row
 }
@@ -560,6 +609,7 @@ async fn chain(
     };
     let service = crate::code_routes::service(app);
     let switch = app.config.rust_projects;
+    let queued = app.config.code.queue;
     let work = tokio::task::spawn_blocking(move || {
         let _held = permit;
         let Some(id) = server_projects::js::decode_uri_component(&raw) else {
@@ -620,14 +670,17 @@ async fn chain(
                 view
             })
             .collect();
-        answer(
-            StatusCode::OK,
-            &JValue::Obj(vec![
-                ("chain".to_owned(), first),
-                ("tasks".to_owned(), JValue::Arr(tasks)),
-                ("workspace".to_owned(), workspace),
-            ]),
-        )
+        let queue = queued.then(|| {
+            let queue = service.queue_view(dir, &id, first.as_str().unwrap_or(""));
+            ("queue".to_owned(), queue)
+        });
+        let mut body = vec![
+            ("chain".to_owned(), first),
+            ("tasks".to_owned(), JValue::Arr(tasks)),
+            ("workspace".to_owned(), workspace),
+        ];
+        body.extend(queue);
+        answer(StatusCode::OK, &JValue::Obj(body))
     });
     work.await
         .unwrap_or_else(|_| Rejection::Unavailable.into_response())
@@ -711,7 +764,7 @@ fn state(
     };
     let mut body: Vec<(String, JValue)> = items
         .iter()
-        .filter(|(k, _)| k != "approvals")
+        .filter(|(k, _)| k != "approvals" && k != QUEUED)
         .cloned()
         .collect();
     body.push(("tasks".to_owned(), JValue::Arr(tasks)));
@@ -726,12 +779,19 @@ fn task_view(
     project: &str,
     task: &str,
     facts: &JValue,
+    queues: Option<&Queues>,
 ) -> Response<Body> {
     match journals::get(data_dir, user, surface, project, task) {
         Ok(Found::Task(job)) => {
             let mut view = view_of(surface, &job, &card_of(facts, &job));
             if surface == Surface::Code {
                 view = with_chain(view, &job, facts);
+            }
+            if let (Surface::Code, Some((service, dir)), JValue::Obj(items)) =
+                (surface, queues, &mut view)
+            {
+                let chain = job.chain.as_deref().or(job.id.as_str()).unwrap_or("");
+                items.push(("queue".to_owned(), service.queue_view(dir, project, chain)));
             }
             // Only here, not in the lists.
             if let (Surface::Code, JValue::Obj(items)) = (surface, &mut view) {
