@@ -359,13 +359,25 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
     return () => window.clearInterval(timer);
   }, [state.cardEnds]);
   useEffect(() => {
-    if (!end.current || typeof IntersectionObserver === 'undefined') return undefined;
-    // What lies under the row of buttons is not in view yet.
-    const under = Math.ceil(foot.current?.getBoundingClientRect().height ?? 0);
-    const look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting)) setSeen(true); }, { root: scroller?.current ?? null, rootMargin: `0px 0px -${under}px 0px` });
-    look.observe(end.current);
-    return () => look.disconnect();
-  }, [scroller]);
+    const mark = end.current, row = foot.current;
+    if (seen || !mark || !row || typeof IntersectionObserver === 'undefined') return undefined;
+    // What lies under the row of buttons is not in view yet. How high that row is changes with the phone: turned, with its keyboard, with a larger text.
+    let look: IntersectionObserver | null = null, under = -1;
+    const measure = () => {
+      const now = Math.ceil(row.getBoundingClientRect().height);
+      if (now === under) return;
+      under = now;
+      look?.disconnect();
+      // Measured once more at that very moment: nothing is allowed on an old measure.
+      look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting) && mark.getBoundingClientRect().bottom <= row.getBoundingClientRect().top + 2) setSeen(true); }, { root: scroller?.current ?? null, rootMargin: `0px 0px -${under}px 0px` });
+      look.observe(mark);
+    };
+    measure();
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { measure(); });
+    sizes?.observe(row, { box: 'border-box' });
+    if (scroller?.current) sizes?.observe(scroller.current);
+    return () => { sizes?.disconnect(); look?.disconnect(); };
+  }, [scroller, seen]);
   const over = left === 0;
   const command = showDirectionControls(card.command);
   const count = card.command.split('\n').length;
