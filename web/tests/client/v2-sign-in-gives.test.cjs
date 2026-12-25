@@ -169,6 +169,21 @@ test('ChatGPT stands once in the picker; the old connection only where this proj
   });
 });
 
+test('an account whose models the server does not know says so and looks quieter; not where the server lists none at all', async () => {
+  const models = [{ id: 'm1', name: 'M 1' }];
+  for (const [accounts, want] of [
+    [[account('claude', { models }), account('codex', { models }), account('agy', { models: null })], ['gemini-cli']],
+    [[account('claude'), account('codex'), account('agy')], []],
+  ]) {
+    await withDom(server, { hash: '#/chat', handler: world({ accounts }) }, async (d) => {
+      await picker(d, { chatModel: { choice: null, onChoose() {} } });
+      const quiet = d.qa('[data-subscription-row]').filter((r) => r.querySelector('[data-models-unknown]'));
+      assert.deepEqual(quiet.map((r) => r.getAttribute('data-subscription-row')), want);
+      for (const r of quiet) { assert.match(r.textContent, /Its models aren’t known yet/); assert.equal(r.disabled, false, 'it can still be picked'); }
+    });
+  }
+});
+
 test('a failed request is a failed request, with Try again, on the card and in the picker', async () => {
   const st = { fail: true };
   await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {

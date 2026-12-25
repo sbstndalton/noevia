@@ -412,6 +412,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.earlier.readNone": "{name} så bare denne meldingen.",
   "chat.model.knowsShort": "Kan lese tidligere svar fra kontoene dine",
   "chat.model.knowsNote": "Kontoene dine ser meldingen du skriver nå, og i samme chat tidligere spørsmål som en av kontoene dine har svart på. Andre svar, filer, prosjektinstruksjoner og minner sendes ikke til dem. Hver konto bruker sitt eget abonnement.",
+  "chat.model.modelsUnknown": "Modellene er ikke kjent ennå",
   "chat.overflow.busyUsing": "Opptatt, bruker {label}",
   "chat.scope.skill": "Ferdighet: {name}",
   "chat.scope.allTools": "alle verktøy",

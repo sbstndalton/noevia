@@ -412,6 +412,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.earlier.readNone": "{name} zag alleen dit bericht.",
   "chat.model.knowsShort": "Kan eerdere antwoorden van je accounts lezen",
   "chat.model.knowsNote": "Je accounts zien het bericht dat je nu typt en, in dezelfde chat, eerdere vragen die een van je accounts heeft beantwoord. Andere antwoorden, bestanden, projectinstructies en herinneringen worden niet meegestuurd. Elk account gebruikt zijn eigen abonnement.",
+  "chat.model.modelsUnknown": "De modellen zijn nog niet bekend",
   "chat.overflow.busyUsing": "Bezet, gebruikt {label}",
   "chat.scope.skill": "Skill: {name}",
   "chat.scope.allTools": "alle tools",

@@ -412,6 +412,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.earlier.readNone": "{name} såg bara det här meddelandet.",
   "chat.model.knowsShort": "Kan läsa tidigare svar från dina konton",
   "chat.model.knowsNote": "Dina konton ser meddelandet du skriver nu och, i samma chatt, tidigare frågor som ett av dina konton har svarat på. Andra svar, filer, projektinstruktioner och minnen skickas inte till dem. Varje konto använder sin egen plan.",
+  "chat.model.modelsUnknown": "Modellerna är inte kända än",
   "chat.overflow.busyUsing": "Upptagen, använder {label}",
   "chat.scope.skill": "Färdighet: {name}",
   "chat.scope.allTools": "alla verktyg",

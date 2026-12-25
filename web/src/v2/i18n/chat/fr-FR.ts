@@ -412,6 +412,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.earlier.readNone": "{name} n’a vu que ce message.",
   "chat.model.knowsShort": "Peut lire les réponses précédentes de vos comptes",
   "chat.model.knowsNote": "Vos comptes voient le message que vous écrivez maintenant et, dans la même discussion, les questions précédentes auxquelles un de vos comptes a répondu. Les autres réponses, les fichiers, les instructions du projet et les souvenirs ne leur sont pas envoyés. Chaque compte utilise son propre forfait.",
+  "chat.model.modelsUnknown": "Ses modèles ne sont pas encore connus",
   "chat.overflow.busyUsing": "Occupé, utilisation de {label}",
   "chat.scope.skill": "Compétence : {name}",
   "chat.scope.allTools": "tous les outils",

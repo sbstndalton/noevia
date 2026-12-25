@@ -26,6 +26,7 @@ import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
 import {
   buildRailProviders,
   clampEffort,
+  cliProviderRowId,
   collectUnavailableModels,
   effortAllowed,
   isLocalProviderRow,
@@ -1048,7 +1049,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const isFav = favorites.includes(m.id);
     const standard = m.wireModel === g.providerId;
     // Short on the account's first line; the whole sentence stands once above all of them (data-accounts-note).
-    const subNote = g.subscription && standard ? t(remembers ? 'chat.model.knowsShort' : 'chat.model.freshShort') : null;
+    // The server lists models for another account and none for this one (a sign-in that has not answered yet): the row says so, and is quieter than the others.
+    const unknown = !!g.subscription && standard && cliProviders.some((c) => c.models?.length) && cliProviders.some((c) => cliProviderRowId(c.cli) === g.providerId && !c.models?.length);
+    const subNote = g.subscription && standard ? [t(remembers ? 'chat.model.knowsShort' : 'chat.model.freshShort'), unknown ? t('chat.model.modelsUnknown') : null].filter(Boolean).join(' · ') : null;
     const markLabel = cliName(g.providerId, g.label) ?? g.label;
     // No model is named to the account's program then, so it answers with its standard one: said as a model, not as an account.
     const name = g.subscription && standard ? t('chat.model.standard', { name: m.name }) : m.name;
@@ -1072,7 +1075,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           {!hideRowIconOnMobile && <ProviderMark icon={icon} label={markLabel} compact />}
           {subNote ? (
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="break-words font-medium text-fg">{name}</span>
+              <span data-models-unknown={unknown ? '' : undefined} className={cn('break-words font-medium', unknown ? 'text-fg-muted' : 'text-fg')}>{name}</span>
               <span data-cli-note={g.subscription} className="text-xs leading-tight text-fg-subtle">{subNote}</span>
             </span>
           ) : (

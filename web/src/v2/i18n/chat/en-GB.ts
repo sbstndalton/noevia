@@ -411,6 +411,7 @@ export const EN_GB_CHAT = {
   "chat.earlier.readNone": "{name} saw only this message.",
   "chat.model.knowsShort": "Can read earlier answers from your accounts",
   "chat.model.knowsNote": "Your accounts see the message you type now and, in the same chat, earlier questions that one of your accounts answered. Other answers, files, project instructions and memories are not sent to them. Each account uses its own plan.",
+  "chat.model.modelsUnknown": "Its models aren’t known yet",
   "chat.overflow.busyUsing": "Busy, using {label}",
   "chat.scope.skill": "Skill: {name}",
   "chat.scope.allTools": "all tools",
