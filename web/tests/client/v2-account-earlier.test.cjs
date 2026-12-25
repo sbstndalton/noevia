@@ -132,6 +132,7 @@ test('"New chat with Claude": the first message goes to Claude, in a project and
     const handler = (rel, method, body) => {
       const p = rel.split('?')[0];
       if (p === '/api/workspace') return projectId ? { projects: [{ ...project, chats: [chat] }], freeChats: [] } : { projects: [project], freeChats: [chat] };
+      if (p === '/api/providers') return { providers: ROWS }; // a project may hold a chat's own pick only where the server lists such sources
       if (p === '/api/chat') { sent.push(body); return new Response('data: {"type":"delta","text":"ok"}\n\ndata: {"type":"done","model":"m"}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }); }
       return base(rel, method, body);
     };
