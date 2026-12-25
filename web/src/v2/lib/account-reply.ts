@@ -27,9 +27,15 @@ export function accountReplyName(by: AnsweredBy): string {
   return name.toLowerCase().startsWith(by.label.toLowerCase()) ? name : `${by.label} · ${name}`;
 }
 
+/** The sign-in the next message goes to, by its short name, or null: the chat's own pick, else its project's provider. */
+export function pickedAccount(choice: ChatModelChoice | null, project: Pick<Project, 'provider'> | null | undefined): string | null {
+  if (choice) return choice.routing === 'manual' && choice.source?.startsWith('cli:') ? cliName(choice.source.slice(4)) : null;
+  return cliName(project?.provider);
+}
+
 /** Whether the home model's memory says nothing here: a sign-in is picked for the next message, or wrote the newest reply. */
 export function answersElsewhere(messages: readonly Message[], choice: ChatModelChoice | null, project: Pick<Project, 'provider'> | null | undefined): boolean {
-  if (choice ? choice.routing === 'manual' && !!choice.source?.startsWith('cli:') : isCliProviderId(project?.provider)) return true;
+  if (pickedAccount(choice, project) !== null) return true;
   const newest = [...messages].reverse().find((m) => m.role === 'assistant');
   return !!newest && accountOfReply(newest) !== null;
 }
