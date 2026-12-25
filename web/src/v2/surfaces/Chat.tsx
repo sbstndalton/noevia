@@ -28,7 +28,7 @@ import { AllowMoreButton, ApprovalCard, ApproveButton, CallArguments, DenyButton
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
 const StoppedPageSaveNote = lazyNamed(() => import('../components/PageSaveCard'), 'StoppedPageSaveNote');
 import { senderLabelText } from '../lib/sender-label';
-import { transcriptCopy } from '../lib/transcript-copy';
+import { answerCopy, transcriptCopy } from '../lib/transcript-copy';
 import { isEmptyAnswer } from '../lib/reply-retry';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { FrameChips } from '../components/FrameChips';
@@ -449,7 +449,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
         });
         return (
           <div data-reply-actions="" className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
-            {m.content && <CopyButton text={m.content} />}
+            {answerCopy(m) && <CopyButton text={answerCopy(m)} />}
             {last && !m.error && !m.coworkTask && <Button variant="ghost" size="icon-sm" aria-label={t('chat.regenerate')} onClick={() => chat.regenerate(m.id)}><RotateCcw /></Button>}
             {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
             {fullInfo && (

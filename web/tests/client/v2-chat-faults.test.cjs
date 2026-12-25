@@ -1,6 +1,6 @@
 'use strict';
-// Six faults found live in Chat on 24 Dec 2026: a sent file's name gone after a reload, a file on an unsent new chat out of reach, Rename without the cursor,
-// queue notes that outlive what they say, Copy chat without files and stops, and an explanation of numbers where none are. Synthetic data; jsdom through Vite SSR
+// Seven faults found live in Chat on 24 Dec 2026: a sent file's name gone after a reload, a file on an unsent new chat out of reach, Rename without the cursor,
+// queue notes that outlive what they say, copies without files, stops and cards, and an explanation of numbers where none are. Synthetic data; jsdom through Vite SSR
 // (the cursor in a real browser: qa/v2-chat-faults.cjs).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,6 +10,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 const load = (p) => server.ssrLoadModule(p);
+const chatRow = (id, title) => ({ id, title, updatedAt: Date.now(), createdAt: 1, preview: '' });
 
 // ── A sent file stays named ─────────────────────────────────────────────────────────────────
 test('the names of the files a message was sent with are saved with it and come back; anything else in their place is none', async () => {
@@ -35,6 +36,42 @@ test('Copy chat names the files of a message and says that an answer was stopped
     { id: '3', role: 'user', content: 'Go on' }, { id: '4', role: 'assistant', content: '', stopped: true }, { id: '5', role: 'assistant', content: 'Potatoes.' },
   ]);
   assert.equal(text, '**You**\n\nAttached files: soup.txt, plan.png\n\nWhat is in it?\n\n**Noevia**\n\nLeeks and\n\n*Stopped.*\n\n**You**\n\nGo on\n\n**Noevia**\n\n*Stopped before answering.*\n\n**Noevia**\n\nPotatoes.');
+});
+
+test('a card in an answer is copied as its text, in its place: after the words, before "Stopped", and alone where there are no words', async () => {
+  await load('/src/v2/i18n/chat/index.ts');
+  const { answerCopy, transcriptCopy } = await load('/src/v2/lib/transcript-copy.ts');
+  const { t } = await load('/src/v2/i18n/index.ts');
+  const ui = { v: 1, uiId: 'ui_1', spec: { v: 1, nodes: [] }, fallback: 'Shopping\n- Leeks\n- Potatoes' };
+  const words = { id: '1', role: 'assistant', content: 'Here is the list.', ui };
+  assert.equal(answerCopy(words), 'Here is the list.\n\nShopping\n- Leeks\n- Potatoes');
+  assert.equal(answerCopy({ ...words, content: '' }), ui.fallback);
+  assert.equal(answerCopy({ ...words, ui: undefined }), 'Here is the list.');
+  assert.equal(answerCopy({ ...words, error: true }), 'Here is the list.', 'the page shows no card there');
+  assert.equal(answerCopy({ ...words, ui: { ...ui, fallback: '' } }), 'Here is the list.');
+  assert.equal(transcriptCopy(t, [{ ...words, stopped: true }, { ...words, content: '', stopped: true }]), '**Noevia**\n\nHere is the list.\n\nShopping\n- Leeks\n- Potatoes\n\n*Stopped.*\n\n**Noevia**\n\nShopping\n- Leeks\n- Potatoes\n\n*Stopped.*');
+});
+
+test('the Copy button under an answer takes the card along, and is there for an answer that is only a card', async () => {
+  const card = { v: 1, uiId: 'ui_1', fallback: 'Shopping\n- Leeks' };
+  const history = [{ role: 'user', content: 'A list' }, { role: 'assistant', content: 'Here it is.', ui: card }, { role: 'user', content: 'Again' }, { role: 'assistant', content: '', ui: { ...card, uiId: 'ui_2' } }];
+  const handler = (rel) => (rel === '/api/workspace' ? { projects: [], freeChats: [chatRow('c1', 'Lists')] } : rel === '/api/features' ? { flags: {} } : rel.endsWith('/history') ? { history, revision: 'r' } : rel === '/api/models/installed' ? [{ id: 's', name: 'S' }] : rel.startsWith('/api/tool-approvals') ? { pending: [] } : undefined);
+  await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
+    const copied = [];
+    Object.defineProperty(d.w.navigator, 'clipboard', { value: { writeText: async (x) => { copied.push(x); } }, configurable: true });
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    (await d.ssr('/src/v2/data/chat-streams.ts')).clearChatStreams();
+    const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
+    await d.waitFor(() => /Leeks/.test(d.text()), { what: 'the chat' });
+    const buttons = d.qa('button').filter((b) => /^Copy( chat)?$/.test(b.getAttribute('aria-label') ?? b.textContent.trim()));
+    for (const b of buttons) await d.click(b);
+    await d.settle(50);
+    assert.ok(copied.includes('Here it is.\n\nShopping\n- Leeks'), JSON.stringify(copied));
+    assert.ok(copied.includes('Shopping\n- Leeks'), 'the answer that is only a card');
+    assert.ok(copied.some((x) => x.startsWith('**You**') && x.split('- Leeks').length === 3), 'Copy chat has both');
+  });
 });
 
 // ── Why this model? ─────────────────────────────────────────────────────────────────────────
@@ -93,7 +130,6 @@ test('a queue note goes when the item is taken off and when the reply has ended;
 });
 
 // ── Rename ──────────────────────────────────────────────────────────────────────────────────
-const chatRow = (id, title) => ({ id, title, updatedAt: Date.now(), createdAt: 1, preview: '' });
 test('Rename puts the cursor into the name with all of it marked; what is typed is the new name', async () => {
   const handler = (rel) => (rel === '/api/workspace' ? { projects: [], freeChats: [chatRow('c1', 'Soup for tonight')] } : rel === '/api/features' ? { flags: {} } : undefined);
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
