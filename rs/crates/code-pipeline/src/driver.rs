@@ -113,6 +113,26 @@ struct SignalInner {
     woken: Condvar,
     /// The next hook id, and the hooks still waiting.
     hooks: Mutex<(u64, Vec<(u64, Hook)>)>,
+    /// How long the work under this signal has only waited for its turn ([`Signal::hold`]).
+    held: Mutex<Held>,
+    /// The signal this one stands under ([`Deadline`]): a hold counts there too.
+    up: Option<Signal>,
+}
+
+#[derive(Default)]
+struct Held {
+    holds: usize,
+    since: Option<Instant>,
+    total: Duration,
+}
+
+/// While this lives, no [`Deadline`] over its signal runs down.
+pub struct Hold(Signal);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.count_hold(false);
+    }
 }
 
 /// An `AbortSignal`: aborted once, for good; hooks run once when it is.
@@ -122,6 +142,42 @@ pub struct Signal(Arc<SignalInner>);
 impl Signal {
     pub fn new() -> Signal {
         Signal::default()
+    }
+    fn under(up: &Signal) -> Signal {
+        Signal(Arc::new(SignalInner {
+            up: Some(up.clone()),
+            ..SignalInner::default()
+        }))
+    }
+    /// The work stands in a queue for the model and does nothing (noevia#4659): its deadlines, and those
+    /// of the signals above, stand still until the answer is dropped. An abort works as always.
+    pub fn hold(&self) -> Hold {
+        self.count_hold(true);
+        Hold(self.clone())
+    }
+    fn count_hold(&self, begin: bool) {
+        let mut at = Some(self);
+        while let Some(s) = at {
+            let mut h = s.0.held.lock().unwrap_or_else(PoisonError::into_inner);
+            if begin {
+                h.holds = h.holds.saturating_add(1);
+                h.since.get_or_insert_with(Instant::now);
+            } else {
+                h.holds = h.holds.saturating_sub(1);
+                if h.holds == 0 {
+                    let more = h.since.take().map_or(Duration::ZERO, |t| t.elapsed());
+                    h.total = h.total.saturating_add(more);
+                }
+            }
+            drop(h);
+            at = s.0.up.as_ref();
+        }
+    }
+    /// How long it was held so far, and whether it is held now.
+    fn held(&self) -> (Duration, bool) {
+        let h = self.0.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = h.since.map_or(Duration::ZERO, |t| t.elapsed());
+        (h.total.saturating_add(now), h.since.is_some())
     }
     pub fn is_aborted(&self) -> bool {
         *self
@@ -212,6 +268,9 @@ fn timer_ms(ms: u64) -> u64 {
     }
 }
 
+/// How often a held deadline looks whether it is still held.
+const HELD_LOOK: Duration = Duration::from_millis(250);
+
 /// Whether the stage's work has returned, and whether the timer fired first.
 #[derive(Default)]
 struct Fire {
@@ -223,6 +282,7 @@ struct Fire {
 /// fires when the parent does or when `ms` pass (Node's `setTimeout` clamp: over `2^31 - 1` or
 /// under 1 is 1 ms). [`Deadline::finish`] marks the work returned: a timer that had not fired by
 /// then never counts, as in Node, where nothing runs between an awaited answer and the check.
+/// Time the work spent held ([`Signal::hold`]) does not count.
 /// If no timer thread can be started the deadline counts as passed at once (the stage is
 /// blocked, never run without a deadline). Dropping it takes its hook off the parent and stops
 /// (and joins) the timer thread.
@@ -237,7 +297,7 @@ pub struct Deadline {
 
 impl Deadline {
     pub fn start(parent: &Signal, ms: u64) -> Deadline {
-        let (signal, done) = (Signal::new(), Signal::new());
+        let (signal, done) = (Signal::under(parent), Signal::new());
         let fire = Arc::new(Mutex::new(Fire::default()));
         let s2 = signal.clone();
         let hook = parent.on_abort(Box::new(move || s2.abort()));
@@ -246,7 +306,20 @@ impl Deadline {
         let thread = std::thread::Builder::new()
             .name("code-pipeline-deadline".into())
             .spawn(move || {
-                if !d.wait(Duration::from_millis(ms)) {
+                let (began, ms) = (Instant::now(), Duration::from_millis(ms));
+                let ended = loop {
+                    let (held, now) = s3.held();
+                    let left = ms.saturating_sub(began.elapsed().saturating_sub(held));
+                    if left.is_zero() && !now {
+                        break false;
+                    }
+                    // Held: look again soon, its end is not announced.
+                    let nap = if now { HELD_LOOK } else { left };
+                    if d.wait(nap) {
+                        break true;
+                    }
+                };
+                if !ended {
                     let mut st = f.lock().unwrap_or_else(PoisonError::into_inner);
                     if !st.finished {
                         st.fired = true;

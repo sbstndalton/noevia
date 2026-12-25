@@ -3589,6 +3589,133 @@ async fn a_person_s_task_goes_to_the_engine_in_the_person_s_lane() {
     .await;
 }
 
+/// What [`gate_like`] was sent: the role asked for, and the `x-noevia-` headers it came with.
+type Asked = Arc<Mutex<Vec<(&'static str, std::collections::BTreeMap<String, String>)>>>;
+
+/// The engine behind a stand-in of the inference gate that is busy: a call without a lane's secret is told
+/// "not now" once per role, one with it is let in.
+async fn gate_like(roles: Arc<Mutex<Vec<&'static str>>>, asked: Asked) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handler = model_handler(Arc::clone(&roles));
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = listener.accept().await {
+            let (handler, asked) = (Arc::clone(&handler), Arc::clone(&asked));
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let (head, body) = loop {
+                    let n = c.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let want = head
+                        .lines()
+                        .filter_map(|l| l.split_once(':'))
+                        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                        .map_or(0, |(_, v)| v.trim().parse::<usize>().unwrap());
+                    if body.len() >= want {
+                        break (head.to_string(), body.to_string());
+                    }
+                };
+                let (status, more, kind, text) = if head.starts_with("GET /models ") {
+                    let (status, kind, text) = handler("GET", "/models", &Value::Null);
+                    (status, "", kind, text)
+                } else if head.starts_with("POST /v1/chat/completions ") {
+                    let role = if body.contains("You are the Auditor.") {
+                        "auditor"
+                    } else if body.contains("reviewing a finished code change") {
+                        "reviewer"
+                    } else {
+                        "planner"
+                    };
+                    let lane = lane_of(&head);
+                    let first = !asked.lock().unwrap().iter().any(|(r, _)| *r == role);
+                    let person = lane.contains_key("x-noevia-class-token");
+                    asked.lock().unwrap().push((role, lane));
+                    if first && !person {
+                        let no = json!({"error": {"code": "engine_busy", "type": "gate_error", "retryable": true, "message": "QA raw words"}});
+                        (
+                            409,
+                            "x-noevia-gate-refusal: engine_busy\r\nretry-after: 1\r\n",
+                            "application/json",
+                            no.to_string(),
+                        )
+                    } else {
+                        let sent = serde_json::from_str(&body).unwrap();
+                        let (status, kind, text) = handler("POST", "/v1/chat/completions", &sent);
+                        (status, "", kind, text)
+                    }
+                } else {
+                    (404, "", "application/json", "{}".into())
+                };
+                let out = format!("HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\n{more}content-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
+                let _ = c.write_all(out.as_bytes()).await;
+            });
+        }
+    });
+    addr
+}
+
+/// noevia#4659: the Planner, its reviewer and the auditor of a person's task wait in the person's lane too;
+/// without that lane's secret they ask again until the gate lets them in. Neither ends the task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_planner_and_its_reviewer_wait_for_a_busy_engine() {
+    const LANE: &[(&str, &str)] = &[
+        ("MODEL_MANAGER_KIND", "llamacpp"),
+        ("INFERENCE_GATE_USER_TOKEN", USER_LANE),
+    ];
+    within(async {
+        for (env, lane) in [(LANE, true), (&LANE[..1], false)] {
+            let (roles, asked) = (Arc::default(), Asked::default());
+            let router = gate_like(Arc::clone(&roles), Arc::clone(&asked)).await;
+            let held = free_port();
+            let r = rig(Opts {
+                pipeline: true,
+                review: true,
+                relay: true,
+                local_relay: true,
+                relay_port: Some(held.port),
+                router: Some(router),
+                env,
+                ..Opts::default()
+            })
+            .await;
+            let (status, started) = r
+                .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": false}))
+                .await;
+            assert_eq!(status, 202, "{started}");
+            let task = started["taskId"].as_str().unwrap().to_string();
+            let _ = r.card(&task, "review_change").await;
+            assert_eq!(*roles.lock().unwrap(), ["planner", "reviewer", "auditor"]);
+            let asked = asked.lock().unwrap().clone();
+            if lane {
+                assert_eq!(asked.len(), 3, "{asked:?}");
+                let mut tickets = std::collections::BTreeSet::new();
+                for (_, h) in &asked {
+                    assert_eq!(h["x-noevia-class"], "user");
+                    assert_eq!(h["x-noevia-class-token"], USER_LANE);
+                    tickets.insert(h["x-noevia-ticket"].clone());
+                }
+                assert_eq!(tickets.len(), 3, "a new ticket for each call");
+            } else {
+                assert_eq!(asked.len(), 6, "each one asked again: {asked:?}");
+                assert!(asked.iter().all(|(_, h)| !h.contains_key("x-noevia-class-token")));
+            }
+            let mut found = Vec::new();
+            holding(r._dir.path(), USER_LANE, &mut found);
+            holding(r._dir.path(), "QA raw words", &mut found);
+            assert!(found.is_empty(), "{found:?}");
+        }
+    })
+    .await;
+}
+
 /// The start is refused with `words`, and nothing reached the sandbox.
 async fn refused_start(o: Opts, words: &str) {
     let r = rig(o).await;

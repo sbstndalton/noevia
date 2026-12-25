@@ -720,7 +720,16 @@ struct EngineSession<D: role_engine::Deps + 'static> {
 }
 
 fn role_cancel(signal: &Signal) -> (role_engine::Cancel, Option<u64>) {
-    let cancel = role_engine::Cancel::new();
+    // While the call stands in the queue for the model, the stage's deadlines stand still.
+    let (over, holds) = (signal.clone(), Mutex::new(Vec::new()));
+    let cancel = role_engine::Cancel::new().on_waiting(Arc::new(move |waits| {
+        let mut holds = holds.lock().unwrap_or_else(PoisonError::into_inner);
+        if waits {
+            holds.push(over.hold());
+        } else {
+            holds.pop();
+        }
+    }));
     let c = cancel.clone();
     (cancel, signal.on_abort(Box::new(move || c.cancel())))
 }
