@@ -2513,6 +2513,15 @@ pub fn router(app: Arc<App>) -> Router {
 
 mod machine_json;
 pub mod restore_reconcile;
+
+/// What a start does to the stored tasks, in this order, before the first request is served. main.rs
+/// calls it, and so does every test that restarts a server: one that left it out would prove nothing.
+pub async fn before_serving(app: &std::sync::Arc<App>) {
+    // Complete the source-text sweep before the project store or public requests can run.
+    source_startup::run(app).await;
+    // Reconcile stale/restored agent runs and task journals before serving.
+    restore_reconcile::run(app).await;
+}
 pub mod source_startup;
 
 pub mod dav;
