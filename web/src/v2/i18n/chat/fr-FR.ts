@@ -506,7 +506,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.model.unavailableNotServable": "Ne peut pas être utilisé maintenant",
   "chat.model.unavailableProvider": "Le fournisseur n’est pas prêt",
   "chat.model.searchPlaceholder": "Rechercher des modèles…",
-  "chat.model.projectChatsOnly": "Seulement comme modèle d'un projet",
+  "chat.model.projectChatsOnly": "Seulement comme modèle propre à un projet",
   "chat.model.oldConnection": "{name} (ancienne connexion)",
   "chat.model.standard": "{name}, son modèle standard",
   "chat.model.programModels": "{program} propose ces modèles. Votre forfait décide lesquels répondent.",

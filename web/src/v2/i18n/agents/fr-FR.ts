@@ -284,7 +284,7 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.off.chat": "Retour au chat",
   "agents.codeOff.title": "Code n’est pas disponible pour ce compte",
   "agents.codeOff.body": "Les tâches de code sont réservées aux administrateurs. Les vôtres s’afficheraient ici, en lecture, s’il y en avait.",
-  "agents.codeOff.adminTitle": "Le code est désactivé",
+  "agents.codeOff.adminTitle": "Code est désactivé",
   "agents.codeOff.adminBody": "Activez-le dans les réglages pour lancer et suivre ici des tâches de code.",
   "agents.workflowsOff.title": "Workflows n’est pas activé pour ce compte",
   "agents.workflowsOff.body": "Demandez à un administrateur d’activer Workflows pour vous. Le chat et le reste de Noevia fonctionnent comme d’habitude.",

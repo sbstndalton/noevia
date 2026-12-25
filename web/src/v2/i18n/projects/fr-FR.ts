@@ -458,7 +458,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.nothingHere": "Il n’y a ni tâche ni projet à cette adresse.",
   "projects.code.toTasks": "Aller aux tâches",
   "projects.code.taskGone": "Cette tâche n’existe plus.",
-  "projects.code.notHere": "Le code n’est pas disponible pour ce projet.",
+  "projects.code.notHere": "Code n’est pas disponible pour ce projet.",
   "projects.code.listFailed": "Impossible de charger les tâches.",
   "projects.code.listEmpty": "Aucune tâche pour l’instant.",
   "projects.code.listNoneOpen": "Aucune tâche en cours. Les tâches terminées se trouvent sous Nouvelle tâche, dans leur projet.",
