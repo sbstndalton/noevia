@@ -656,7 +656,7 @@ export async function setAutoRoles(roles: AutoRoles): Promise<{ configured: bool
   return v;
 }
 
-/** A whole-list chat save; `skipped` lists ids another list holds, which were not saved (#765). */
+/** A chat-list save: `chats` are merged into the stored list, every other chat stays; `skipped` lists ids another list holds, which were not saved (#765). */
 export type ListSaveResult = { ok: true; skipped?: string[] };
 
 export function saveProjectChats(projectId: string, chats: ChatMeta[]): Promise<ListSaveResult> {
@@ -977,6 +977,8 @@ export async function* streamChat(
   timeToFirstToken?: number | null;
   drafted?: number | null;
   accepted?: number | null;
+  /** 'usage': how long the turn has taken since its request arrived; the saved reply holds the same (#4713). */
+  elapsedMs?: number;
   /** 'error' on the Diary stream (#1422): a stable cause the screen words itself, `saved: false` when the
    *  server knows nothing was written, and `retryAfter` seconds for a storage throttle. */
   code?: string;
