@@ -97,7 +97,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           const ctx = await context(browser, false, mode, { appearance: { preset: theme, trueBlack, glass } }); const p = await ctx.newPage();
           for (const [name, sel, open] of FLOATS) {
             try {
-              await p.goto('about:blank'); await stand(p, '#/chat/qa-c1'); // nothing left open from before if (open) await open(p); const el = p.locator(sel).last(); await el.waitFor({ state: 'visible', timeout: 8000 }); await p.waitForTimeout(500); const box = await el.boundingBox();
+              await p.goto('about:blank'); /* nothing left open from before */ await stand(p, '#/chat/qa-c1'); if (open) await open(p); const el = p.locator(sel).last(); await el.waitFor({ state: 'visible', timeout: 8000 }); await p.waitForTimeout(500); const box = await el.boundingBox();
               seen[`${name} ${glass}`] = { box, pic: await p.screenshot({ clip: box }), whole: SHOTS && open ? await p.screenshot() : null, css: await el.evaluate((e) => { const c = getComputedStyle(e); return { bg: c.backgroundColor, blur: c.backdropFilter || c.webkitBackdropFilter || 'none' }; }) };
             } catch (e) { check(false, `${at} ${name} ${glass}: ${e.message.split('\n')[0]}`); }
           }
