@@ -918,6 +918,38 @@ test('found again after a reload: the next message is refused, and her answer, h
   });
 });
 
+test('on a low view one line in the box stands for what waits: it says how many, opens the list and closes it, and goes with the last one', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), line = () => d.q('[data-novie-waits-line]'), list = () => d.q('[data-novie-queue]');
+    const write = async (text) => { await d.act(async () => { tab.type(text); void tab.send(); await tick(); }); };
+    await write('One');
+    await d.act(async () => { m.on(1).say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }); await tick(); });
+    assert.equal(line(), null, 'she is at it, and nothing waits');
+    await write('Two');
+    assert.deepEqual([line().textContent.trim(), line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['1 message waits', 'false', false]);
+    assert.equal(line().getAttribute('aria-controls'), list().id);
+    assert.ok(line().closest('.composer'), 'in the box, beside his words');
+    await write('Three');
+    assert.equal(line().textContent.trim(), '2 messages wait');
+    await d.click(line());
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['true', true]);
+    assert.equal(d.qa('[data-novie-waits]').length, 2);
+    await d.click(line());
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['false', false]);
+    // He takes one back from the open list. What became of it is said, also when he has closed the list or nothing waits any more.
+    await d.act(async () => { m.on(2).say({ event: 'accepted', run: 'r_2' }); m.on(3).say({ event: 'accepted', run: 'r_3' }); await tick(); });
+    await d.click(line());
+    for (const n of [2, 3]) { await d.click(d.q('[data-novie-take-back]')); await d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); }); }
+    assert.deepEqual([line(), d.qa('[data-novie-waits]').length], [null, 0]);
+    assert.match(d.q('[data-novie-took-back]').textContent, /Taken back/);
+    assert.ok(list().hasAttribute('data-open'), 'and it is in view');
+    // The next one that waits is one line again, not an open list.
+    await write('Four');
+    assert.equal(line().getAttribute('aria-expanded'), 'false');
+    tab.close();
+  });
+});
+
 test('while she works the button says that it waits; what waits stands above the box, can be changed or taken back, and what Stop does is said', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();

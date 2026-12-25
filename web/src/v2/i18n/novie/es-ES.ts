@@ -137,6 +137,8 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.hear.broken": "No se pudo escribir. Lo que dijiste no se guardó.",
   "novie.send.later": "Enviar cuando Novie termine",
   "novie.waits.label": "En espera de Novie",
+  "novie.waits.short.one": "1 mensaje en espera",
+  "novie.waits.short.other": "{count} mensajes en espera",
   "novie.waits.head": "Esto espera hasta que Novie termine. Detener solo acaba su respuesta; después lee lo siguiente.",
   "novie.waits.change": "Cambiar",
   "novie.waits.changeThis": "Cambiar: {text}",

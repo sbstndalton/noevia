@@ -137,6 +137,8 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.hear.broken": "Det kunne ikke skrives ned. Det du sa, ble ikke beholdt.",
   "novie.send.later": "Send når Novie er ferdig",
   "novie.waits.label": "Venter på Novie",
+  "novie.waits.short.one": "1 melding venter",
+  "novie.waits.short.other": "{count} meldinger venter",
   "novie.waits.head": "Dette venter til Novie er ferdig. Stopp avslutter bare svaret hennes; så leser hun det neste.",
   "novie.waits.change": "Endre",
   "novie.waits.changeThis": "Endre: {text}",
