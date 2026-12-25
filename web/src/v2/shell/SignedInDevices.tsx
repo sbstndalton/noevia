@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
 import { Button, buttonVariants } from '../components/ui/button';
@@ -72,7 +72,8 @@ function DeviceRow({ session, isThis = false, onSignOut }: { session: SessionInf
 }
 
 export function SignedInDevices({ sessions, onSignOut, onEnd, reload }: {
-  sessions: SessionInfo[]; onSignOut: () => void; onEnd: (id: string) => void; reload: () => Promise<SessionInfo[]>;
+  sessions: SessionInfo[]; onSignOut: () => void; /** Signs one device out; answers what went wrong, or null. */
+  onEnd: (id: string) => Promise<string | null>; reload: () => Promise<SessionInfo[]>;
 }) {
   const t = useT();
   const [othersShown, setOthersShown] = useState(OTHERS_FIRST);
@@ -80,6 +81,21 @@ export function SignedInDevices({ sessions, onSignOut, onEnd, reload }: {
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const resultRef = useRef<HTMLParagraphElement>(null);
   const { thisDevice, others } = splitSessions(sessions);
+  // What became of one device is said where its row was: the end of a long list is out of sight.
+  const [ended, setEnded] = useState<{ at: number; error: string | null } | null>(null);
+  const endedRef = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!ended) return;
+    if (!document.activeElement || document.activeElement === document.body) endedRef.current?.focus({ preventScroll: true });
+    endedRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [ended, sessions]);
+  const endOne = async (id: string, at: number) => { setResult(null); setEnded(null); setEnded({ at, error: await onEnd(id) }); };
+  const note = ended && (
+    <li ref={endedRef} tabIndex={-1} data-device-ended="" className="outline-none">
+      <p role={ended.error ? 'alert' : 'status'} className={cn('rounded-lg px-3 py-2 text-xs', ended.error ? 'text-danger' : 'text-fg-muted')}>{ended.error ?? t('settings.devices.signedOut')}</p>
+    </li>
+  );
+  const list = others.slice(0, othersShown);
   const total = others.length + (thisDevice ? 1 : 0);
   const shownCount = Math.min(othersShown, others.length) + (thisDevice ? 1 : 0);
 
@@ -91,7 +107,7 @@ export function SignedInDevices({ sessions, onSignOut, onEnd, reload }: {
   /** What is said comes from the list read again afterwards, never from the click or the answer alone. */
   const endOthers = async () => {
     if (busy) return;
-    setBusy(true); setResult(null);
+    setBusy(true); setResult(null); setEnded(null);
     const asked = await revokeOtherSessions().then(() => true, () => false);
     try {
       const left = splitSessions(await reload()).others.length;
@@ -105,7 +121,8 @@ export function SignedInDevices({ sessions, onSignOut, onEnd, reload }: {
     <Section title={t('settings.devices.title')}>
       <ul className="flex flex-col gap-3">
         {thisDevice && <DeviceRow key={thisDevice.id} session={thisDevice} isThis onSignOut={onSignOut} />}
-        {others.slice(0, othersShown).map((s) => <DeviceRow key={s.id} session={s} onSignOut={() => { setResult(null); onEnd(s.id); }} />)}
+        {list.map((s, i) => <Fragment key={s.id}>{ended?.at === i && note}<DeviceRow session={s} onSignOut={() => void endOne(s.id, i)} /></Fragment>)}
+        {ended && ended.at >= list.length && note}
       </ul>
       {others.length > OTHERS_FIRST && (
         <>

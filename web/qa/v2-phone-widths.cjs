@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Small things that broke on a real phone's width (live check, 24 Dec 2026), measured in the built app against the synthetic stub at 320, 375 and 390 px with a
 // finger, and at 1280 with a mouse: the build in Settings > System, the periods under "Delete old chats automatically", rows of the search, Copy on a code block,
-// the search field in Projects, and the bar at the bottom of a low screen.
+// the search field in Projects, two-factor sign-in, and the bar at the bottom of a low screen.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-phone-widths.cjs
 'use strict';
 const path = require('node:path');
@@ -61,6 +61,38 @@ async function periods(browser, base, w, locale) {
   check(all.every((a) => a.tw <= a.w + 0.5 && a.right <= track.right + 0.5), `${w} ${locale} periods: each label fits its button and the track (${all.map((a) => `${n(a.tw)}/${n(a.w)}`).join(' ')})`);
   check(all.every((a) => a.h >= 44), `${w} ${locale} periods: 44 px tall (${all.map((a) => n(a.h)).join(' ')})`);
   await shot(p, `${w}-${locale}-periods`);
+  await p.context().close();
+}
+
+async function twoFactor(browser, base, w) {
+  const p = await page(browser, base, { w }, '#/settings/account');
+  const button = p.getByRole('button', { name: 'Set up', exact: true }).first();
+  await button.waitFor({ timeout: 10000 });
+  await button.scrollIntoViewIfNeeded();
+  const words = await box(button.locator('xpath=..').locator('> span').first());
+  const b = await box(button);
+  const apart = words.tr <= b.x || words.y + words.h <= b.y;
+  check(apart && words.w >= 140 && b.right <= w, `${w} two-factor: the sentence has ${n(words.w)} px and does not touch its button`);
+  await shot(p, `${w}-two-factor`);
+  await p.context().close();
+}
+
+async function keepChats(browser, base) {
+  const p = await page(browser, base, { w: 1280, touch: false }, '#/settings/your-data');
+  const period = p.getByRole('radio', { name: 'After 30 days' });
+  await period.waitFor({ timeout: 10000 });
+  for (const how of ['Escape', 'Keep my chats']) {
+    await period.focus();
+    await p.keyboard.press('Space');
+    const ask = p.getByRole('alertdialog');
+    await ask.waitFor();
+    await p.waitForTimeout(300);
+    if (how === 'Escape') await p.keyboard.press('Escape'); else { await ask.getByRole('button', { name: how }).focus(); await p.keyboard.press('Enter'); }
+    await ask.waitFor({ state: 'detached' });
+    await p.waitForTimeout(400);
+    const now = await p.evaluate(() => document.activeElement === document.body ? 'BODY' : document.activeElement.textContent.trim());
+    check(now === 'Never', `1280 periods, ${how}: the focus is on the choice that stays (${now})`);
+  }
   await p.context().close();
 }
 
@@ -131,6 +163,8 @@ async function low(browser, base, w, h) {
       ...[320, 375, 390].map((w) => ['system', () => system(browser, base, w)]),
       ...[[320, 'en-GB'], [320, 'de-DE'], [390, 'en-GB']].map(([w, l]) => ['periods', () => periods(browser, base, w, l)]),
       ...[{ w: 320 }, { w: 390 }, mouse].flatMap((s) => [['search', () => search(browser, base, s)], ['code', () => code(browser, base, s)]]),
+      ...[320, 390].map((w) => ['two-factor', () => twoFactor(browser, base, w)]),
+      ['periods by keyboard', () => keepChats(browser, base)],
       ...[320, 360, 390].map((w) => ['projects', () => projects(browser, base, w)]),
       ...[[320, 450], [360, 360], [390, 450], [640, 360]].map(([w, h]) => ['low', () => low(browser, base, w, h)]),
     ];
