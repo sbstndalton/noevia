@@ -381,6 +381,7 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.projectChatsOnly',
     'chat.model.freshShort',
     'chat.model.freshNote',
+    'chat.model.freshMore',
     'chat.model.scopeAria',
     'chat.model.scopeProjectDefault',
     'chat.model.subscriptions',
@@ -1434,7 +1435,13 @@ test('r2 MED #5-#10 + LOW #11-#12: disclosures, single Default badge on non-loca
     assert.ok(cliNote, 'CLI subscription note renders');
     assert.ok(!cliNote.className.includes('sr-only'), 'CLI subscription note is visible (not sr-only)');
     assert.equal(cliNote.textContent, 'Starts fresh with every message');
-    assert.match(d.q('[data-accounts-note]').textContent, /Earlier messages, files, project instructions and memories are not sent to them/);
+    const note = () => d.q('[data-accounts-note]');
+    assert.equal(note().textContent, 'Your accounts see only the message you type now.', 'one line, always in view');
+    assert.equal(note().getAttribute('aria-expanded'), 'false');
+    await d.click(note());
+    assert.equal(note().textContent, 'Your accounts see only the message you type now. Earlier messages, files, project instructions and memories are not sent to them. Each account uses its own plan.');
+    assert.equal(note().getAttribute('aria-expanded'), 'true');
+    assert.ok(d.q('[data-slot="popover-content"]'), 'and the menu stays open');
     assert.ok(!/truncate/.test(cliNote.className + d.q('[data-accounts-note]').className), 'said whole');
 
     // Every rail button has aria-label
