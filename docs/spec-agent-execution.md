@@ -486,7 +486,9 @@ card marked "Not reviewed", with the reason. The production reviewer calls the d
 provider and refuses an external one. Flag off, the journal and task view are unchanged (tested).
 Since #4687 a task whose agent turn failed is offered for review too when its branch has a new commit;
 it still ends as failed, with the same sentence. A failed task without a commit, a stopped one, and one
-the rules ended or that was not given back cleanly get no review.
+the rules ended or that was not given back cleanly get no review. A task that goes on after a question
+and cannot ask its agent again is reviewed on its earlier turns only where the sleeping question's record
+proves them (`made`) and the branch is still at that commit.
 Live evaluation on the real engine needs owner authorisation.
 
 ---
