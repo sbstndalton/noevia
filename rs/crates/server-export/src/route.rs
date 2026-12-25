@@ -52,7 +52,7 @@
 //! - a metadata file with a value this port cannot hold (js-json `Refusal::Unsupported`), over
 //!   [`META_READ_CAP`] or the value / depth bounds, symlinked or not regular: 500.
 use crate::assemble::{self, Hole, Limits, Messages};
-use crate::Spool;
+use crate::disk::{Disk, Space, Spool};
 use js_json::wtf16;
 use js_json::JValue;
 use std::fs::File;
@@ -88,6 +88,8 @@ pub enum Outcome {
     Zip { zip: Spool, len: u64, day: String },
     /// 413 `{"error": message}`; nothing is audited or sent.
     TooLarge(String),
+    /// The server's drive is too full for it ([`crate::disk`]); nothing is left behind, audited or sent.
+    NoSpace,
     /// 500 `{"error":"Internal error"}` (core http.cjs errorResponse for a thrown error).
     Internal,
 }
@@ -107,6 +109,17 @@ pub fn export(data_dir: &Path, user_id: &str, now_ms: i64) -> Outcome {
 
 /// [`export`] within other limits (tests).
 pub fn export_within(data_dir: &Path, user_id: &str, now_ms: i64, limits: Limits) -> Outcome {
+    export_on(data_dir, user_id, now_ms, limits, crate::disk::space())
+}
+
+/// [`export_within`] on a drive whose room `space` tells.
+pub fn export_on(
+    data_dir: &Path,
+    user_id: &str,
+    now_ms: i64,
+    limits: Limits,
+    space: Space,
+) -> Outcome {
     let Ok(dir) = server_projects::store::user_dir(data_dir, user_id) else {
         return Outcome::Internal; // workspace.cjs userDir throws
     };
@@ -127,11 +140,15 @@ pub fn export_within(data_dir: &Path, user_id: &str, now_ms: i64, limits: Limits
         |id| messages(&dir, id),
         now_ms,
         limits,
-        data_dir,
+        &Disk::new(data_dir, space),
     ) {
         Ok((zip, len)) => Outcome::Zip { zip, len, day },
         Err(assemble::Error::TooLarge | assemble::Error::Zip(crate::Error::Limit)) => {
             Outcome::TooLarge(assemble::too_large_message(limits))
+        }
+        Err(assemble::Error::Zip(crate::Error::Io(std::io::ErrorKind::StorageFull))) => {
+            eprintln!("noevia-server: an export was stopped, the drive of the data folder is almost full");
+            Outcome::NoSpace
         }
         Err(e) => {
             if let assemble::Error::Zip(crate::Error::Io(kind)) = &e {

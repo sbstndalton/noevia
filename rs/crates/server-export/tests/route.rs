@@ -576,3 +576,75 @@ fn archived_entries_are_exported_first_in_order_and_once() {
     assert_eq!(said(&files["conversations.json"], "c-long"), texts[7..]);
     assert!(files["README.md"].contains("- Long: its older messages could not be read"));
 }
+
+/// noevia#4507: the drive is asked before the first byte goes to it and again while the export is written, and what was
+/// written is gone when the reserve is reached.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_export_stops_while_the_drive_still_has_its_reserve() {
+    use server_export::assemble::Limits;
+    use server_export::disk::{Room, Space, RESERVE};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    const MIB: u64 = 1024 * 1024;
+    let (root, dir, user) = tenant();
+    std::fs::write(dir.join("free-chats.json"), r#"[{"id":"a","title":"A"}]"#).unwrap();
+    let text = "a ".repeat(512 * 1024);
+    let line = format!("{}\n", message(&text));
+    std::fs::write(dir.join("history-a.archive.jsonl"), line.repeat(40)).unwrap();
+    // The files are unnamed, so what they hold is counted at this process's open ones.
+    fn open(root: &Path) -> u64 {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|e| {
+                let path = e.unwrap().path();
+                let to = std::fs::read_link(&path).ok()?;
+                (to.starts_with(root) && to.to_string_lossy().ends_with("(deleted)"))
+                    .then(|| std::fs::metadata(&path).map_or(0, |m| m.len()))
+            })
+            .sum()
+    }
+    let run = |free: u64, total: u64, counts: bool| {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let space: Space = {
+            let (asked, root) = (Arc::clone(&asked), root.path().to_owned());
+            Arc::new(move |_: &Path| -> std::io::Result<Room> {
+                asked.fetch_add(1, Ordering::Relaxed);
+                let used = if counts { open(&root) } else { 0 };
+                Ok(Room {
+                    free: free.saturating_sub(used),
+                    total,
+                })
+            })
+        };
+        let got = server_export::route::export_on(root.path(), user, 0, Limits::default(), space);
+        let on_disk = open(root.path());
+        (got, on_disk, asked.load(Ordering::Relaxed))
+    };
+    let large = 1024 * 1024 * MIB;
+    // Full before anything is written.
+    let (got, on_disk, asked) = run(RESERVE + MIB, large, true);
+    assert!(matches!(got, Outcome::NoSpace), "{got:?}");
+    assert_eq!((on_disk, asked), (0, 1));
+    // Full after a while; also on a drive that tells nothing of what was just written.
+    for counts in [true, false] {
+        let (got, on_disk, asked) = run(RESERVE + 60 * MIB, large, counts);
+        assert!(matches!(got, Outcome::NoSpace), "{got:?}");
+        assert_eq!(on_disk, 0);
+        assert!(asked > 2, "asked {asked} times");
+    }
+    // Enough room: about 80 MiB of ZIP and 40 MiB beside it.
+    let (got, _, _) = run(RESERVE + 160 * MIB, large, true);
+    assert!(matches!(got, Outcome::Zip { .. }), "{got:?}");
+    drop(got);
+    // A small drive keeps a twentieth.
+    let (got, _, _) = run(100 * MIB + 160 * MIB, 2000 * MIB, true);
+    assert!(matches!(got, Outcome::Zip { .. }), "{got:?}");
+    let (got, _, _) = run(100 * MIB + 60 * MIB, 2000 * MIB, true);
+    assert!(matches!(got, Outcome::NoSpace), "{got:?}");
+    // An export that fits in memory needs no room on the drive.
+    std::fs::remove_file(dir.join("history-a.archive.jsonl")).unwrap();
+    let (got, _, asked) = run(0, large, true);
+    assert!(matches!(got, Outcome::Zip { .. }), "{got:?}");
+    assert_eq!(asked, 0);
+}

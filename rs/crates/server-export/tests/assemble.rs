@@ -18,9 +18,9 @@ fn build_export<'a>(
     now: i64,
     limits: Limits,
 ) -> Result<Vec<u8>, Error> {
-    let dir = std::env::temp_dir();
+    let disk = server_export::disk::Disk::new(&std::env::temp_dir(), server_export::disk::space());
     let (mut zip, len) =
-        server_export::assemble::build_export(free, projects, read, now, limits, &dir)?;
+        server_export::assemble::build_export(free, projects, read, now, limits, &disk)?;
     let mut bytes = Vec::new();
     zip.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes.len() as u64, len);

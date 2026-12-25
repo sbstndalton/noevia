@@ -22,17 +22,18 @@
 //!   in its place say so. The chats after it still go in when they fit;
 //! - `conversations.json` ([`PART_BYTES`], what an import takes): past it the next chats go to
 //!   `conversations-2.json`, …, each a whole file of the same format, imported on its own;
+//! - the server's drive ([`crate::disk`]): an export that would use up its reserve is stopped;
 //! - the number of chats: more than a ZIP of this form holds is still refused, as in Node.
 //!
 //! Narrower admission, as refusals ([`Error::Unsupported`]), never as different bytes: a list
 //! (free chats, projects, a project's chats) that is truthy but not an array; and a `now` outside
 //! years 0..=9999.
 use crate::markdown;
-use crate::Spool;
+use crate::disk::{Disk, Spool};
 use js_json::JValue;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
 
 pub const FORMAT: &str = "noevia-conversations-v1";
@@ -42,8 +43,6 @@ const VARIANT_FIELDS: [&str; 4] = ["answers", "answer", "branches", "branch"];
 pub const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// One `conversations.json`: what an import accepts (server-projects `import::MAX_BYTES`, the same in older versions).
 pub const PART_BYTES: u64 = server_projects::import::MAX_BYTES as u64;
-/// A [`Spool`] stays in memory up to this size.
-const SPOOL_MEMORY: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -358,8 +357,7 @@ impl Builder {
             Err(Stop::Failed(e)) => Err(e),
             Err(Stop::Full) => {
                 self.zip.undo()?;
-                self.json.set_len(start)?;
-                self.json.seek(SeekFrom::Start(start))?;
+                self.json.cut_to(start)?;
                 self.total = total;
                 let why = format!(
                     "the whole chat is missing, because there was no more room (an export holds {} MB)",
@@ -489,14 +487,15 @@ fn part_name(i: usize) -> String {
 }
 
 /// Node's `buildExport({ freeChats, projects, readHistory, now, maxBytes, maxEntries })` (see the module for what
-/// differs): the ZIP at its start, and its length. `dir` is where the temporary files go once they are over a few MiB.
+/// differs): the ZIP at its start, and its length. `disk` is where the temporary files go once they are over a few MiB; when its reserve is
+/// reached the error is an [`std::io::ErrorKind::StorageFull`].
 pub fn build_export<'a>(
     free_chats: &JValue,
     projects: &JValue,
     mut read_history: impl FnMut(&JValue) -> Messages<'a>,
     now_ms: i64,
     limits: Limits,
-    dir: &Path,
+    disk: &Arc<Disk>,
 ) -> Result<(Spool, u64), Error> {
     let free = list(free_chats)?;
     let projects = list(projects)?;
@@ -513,12 +512,11 @@ pub fn build_export<'a>(
         return Err(Error::TooLarge);
     }
     let at = iso(now_ms)?;
-    let spool = || tempfile::spooled_tempfile_in(SPOOL_MEMORY, dir);
     let mut b = Builder {
         limits,
         total: 0,
-        zip: crate::ZipWriter::new(spool(), now_ms)?,
-        json: spool(),
+        zip: crate::ZipWriter::new(Spool::new(disk), now_ms)?,
+        json: Spool::new(disk),
         records: Vec::new(),
         missing: Vec::new(),
         taken: HashSet::new(),

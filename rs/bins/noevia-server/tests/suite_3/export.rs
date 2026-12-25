@@ -12,13 +12,17 @@
 )]
 
 use noevia_server::config::Config;
+use noevia_server::export_routes::{Exports, PLACES};
 use noevia_server::serve::{serve, Limits};
+use server_export::disk::{Room, Space};
 use server_store::rusqlite::Connection;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 const SCHEMA: &str = include_str!("../../../../crates/server-store/tests/fixtures/node-schema.sql");
 const CODE: &str = "synthetic-export-code";
@@ -81,6 +85,10 @@ async fn call(
 }
 
 async fn front() -> Front {
+    front_with(Limits::default(), server_export::disk::space()).await
+}
+
+async fn front_with(limits: Limits, space: Space) -> Front {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
     let c = Connection::open(server_store::db_path(&data)).unwrap();
@@ -100,13 +108,14 @@ async fn front() -> Front {
     // #1071: the retired switch, left over with an "off" value, changes nothing: the export is
     // still the front's (every test below is answered natively; Node is not running).
     env.insert("NOEVIA_RUST_PROJECTS", "0".into());
-    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let mut app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    Arc::get_mut(&mut app).unwrap().export = Exports::new(space);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
         listener,
         app,
-        Limits::default(),
+        limits,
         std::future::pending(),
     ));
     let setup = format!(
@@ -347,4 +356,219 @@ async fn other_methods_and_paths_stay_nodes() {
         assert!(!head.contains("application/zip"), "{m} {p}: {head}");
     }
     assert!(f.audits().is_empty());
+}
+
+// noevia#4507: an export's file is on the drive everybody's chats are on until it is sent.
+
+#[cfg(target_os = "linux")]
+impl Front {
+    /// A user whose export is a file of about 10 MiB, and their cookie.
+    fn user_with_a_large_export(&self, n: usize) -> String {
+        let id = format!("cccccccc-3333-4333-8333-{n:012}");
+        let now = noevia_server::identity::now_ms();
+        let db = self.db();
+        db.execute("INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic','member','x',?1,1,1)", [&id]).unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+            (
+                server_auth::js::digest(&format!("session-{n}")),
+                &id,
+                server_auth::js::digest("csrf"),
+                now,
+                now + 86_400_000,
+            ),
+        )
+        .unwrap();
+        self.large(&id);
+        format!("cowork_session=session-{n}; cowork_csrf=csrf")
+    }
+
+    fn large(&self, user: &str) {
+        let line = format!(
+            "{{\"role\":\"user\",\"content\":\"{}\"}}\n",
+            "x".repeat(1024 * 1024)
+        );
+        self.write(user, "free-chats.json", r#"[{"id":"c1","title":"Long"}]"#);
+        self.write(user, "history-c1.archive.jsonl", &line.repeat(5));
+        self.write(user, "history-c1.json", r#"{"history":[]}"#);
+    }
+
+    /// The exports' files that are still open: they have no name.
+    fn open_files(&self) -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|e| std::fs::read_link(e.unwrap().path()).ok())
+            .map(|to| to.to_string_lossy().into_owned())
+            .filter(|to| to.starts_with(&*self.data.to_string_lossy()) && to.ends_with("(deleted)"))
+            .count()
+    }
+
+    /// Asks for an export with a small receive buffer and reads the head of the answer.
+    async fn begin(&self, jar: &str) -> (u16, String, TcpStream) {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(64 * 1024).unwrap();
+        let mut s = socket.connect(self.addr).await.unwrap();
+        let req = format!(
+            "GET /api/export/conversations HTTP/1.1\r\nhost: front.test\r\ncookie: {jar}\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(s.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+        (head[9..12].parse().unwrap(), head, s)
+    }
+
+    /// Whether the user can export again, within a few seconds.
+    async fn free_again(&self, jar: &str) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if get(self.addr, "/api/export/conversations", Some(jar)).await.0 == 200 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn length(head: &str) -> usize {
+    let line = head.lines().find_map(|l| l.strip_prefix("content-length: "));
+    line.unwrap().parse().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+const SHORT: Duration = Duration::from_secs(1);
+
+#[cfg(target_os = "linux")]
+fn short_stall() -> Limits {
+    Limits {
+        keep_alive_idle: Duration::from_millis(400),
+        download_stall: SHORT,
+        ..Limits::default()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn readers_that_take_only_the_head_hold_no_more_files_than_there_are_places() {
+    let f = front().await;
+    let jars: Vec<String> = (0..PLACES + 2)
+        .map(|n| f.user_with_a_large_export(n))
+        .collect();
+    let mut open = Vec::new();
+    let mut got = Vec::new();
+    for jar in jars.iter().chain(&jars) {
+        let (status, head, s) = f.begin(jar).await;
+        let retry = head.lines().any(|l| l == "retry-after: 30");
+        assert_eq!(retry, status != 200, "{head}");
+        got.push(status);
+        open.push(s);
+    }
+    let mut want = vec![200; PLACES];
+    want.extend([503, 503]);
+    want.extend(vec![429; PLACES]);
+    want.extend([503, 503]);
+    assert_eq!(got, want);
+    assert_eq!(f.open_files(), PLACES);
+    // They hang up: the files are gone and the places free.
+    drop(open);
+    assert!(f.free_again(&jars[PLACES]).await);
+    let until = Instant::now() + Duration::from_secs(5);
+    while f.open_files() > 0 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(f.open_files(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_export_of_the_same_user_waits_for_the_first_to_be_sent_or_dropped() {
+    let f = front().await;
+    f.large(&f.user);
+    let (status, head, mut first) = f.begin(&f.jar).await;
+    assert_eq!(status, 200, "{head}");
+    let len = length(&head);
+    let (status, head, body) = get(f.addr, "/api/export/conversations", Some(&f.jar)).await;
+    assert_eq!(status, 429, "{head}");
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "exportRunning");
+    assert!(body["error"].as_str().unwrap().contains("still running"));
+    assert_eq!(f.audits().len(), 1);
+    // Sent: at once.
+    let mut whole = vec![0u8; len];
+    first.read_exact(&mut whole).await.unwrap();
+    let (status, _, second) = f.begin(&f.jar).await;
+    assert_eq!(status, 200);
+    // Dropped.
+    drop(second);
+    assert!(f.free_again(&f.jar).await);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_that_takes_nothing_loses_the_connection_the_file_and_the_place() {
+    let f = front_with(short_stall(), server_export::disk::space()).await;
+    f.large(&f.user);
+    let (status, head, mut s) = f.begin(&f.jar).await;
+    assert_eq!((status, f.open_files()), (200, 1), "{head}");
+    tokio::time::sleep(SHORT * 2).await;
+    assert_eq!(f.open_files(), 0);
+    let (status, head2, _) = get(f.addr, "/api/export/conversations", Some(&f.jar)).await;
+    assert_eq!(status, 200, "{head2}");
+    // What was on its way still comes, never the whole.
+    let mut rest = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut rest))
+        .await
+        .expect("the connection was kept");
+    assert!(rest.len() < length(&head), "{} bytes", rest.len());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_but_steady_reader_gets_everything() {
+    let f = front_with(short_stall(), server_export::disk::space()).await;
+    f.large(&f.user);
+    let (status, head, mut s) = f.begin(&f.jar).await;
+    assert_eq!(status, 200, "{head}");
+    let (begun, len) = (Instant::now(), length(&head));
+    let mut block = vec![0u8; 64 * 1024];
+    let mut got = 0;
+    while got < len {
+        let n = s.read(&mut block).await.unwrap();
+        assert!(n > 0, "cut after {got} of {len} bytes");
+        got += n;
+        // About 640 KB/s, however the bytes arrive.
+        let due = Duration::from_micros(got as u64 * 100_000 / (64 * 1024));
+        tokio::time::sleep(due.saturating_sub(begun.elapsed())).await;
+    }
+    assert_eq!(got, len);
+    assert!(begun.elapsed() > SHORT * 8, "too fast to show anything");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_on_an_almost_full_drive_is_a_507_and_leaves_nothing() {
+    let room = |free: u64| -> Space {
+        Arc::new(move |_: &std::path::Path| -> std::io::Result<Room> {
+            Ok(Room {
+                free,
+                total: 1 << 40,
+            })
+        })
+    };
+    let f = front_with(Limits::default(), room(server_export::disk::RESERVE)).await;
+    f.large(&f.user);
+    for _ in 0..2 {
+        // Twice: the place is free again after a refusal.
+        let (status, head, body) = get(f.addr, "/api/export/conversations", Some(&f.jar)).await;
+        assert_eq!(status, 507, "{head}");
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], "exportNoSpace");
+        assert!(body["error"].as_str().unwrap().contains("almost full"));
+    }
+    assert!(f.audits().is_empty());
+    assert_eq!(f.open_files(), 0);
 }

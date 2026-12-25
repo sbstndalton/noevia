@@ -4416,6 +4416,7 @@ dependencies = [
  "mem-return",
  "policy-leaves",
  "proptest",
+ "rustix",
  "serde_json",
  "server-projects",
  "server-store",

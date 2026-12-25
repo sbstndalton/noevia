@@ -636,10 +636,10 @@ fn already_archived(file: &Path, next: &[JValue], stored: &JValue) -> usize {
     let Ok(Some(bytes)) = read_archive(file) else {
         return 0;
     };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return 0;
-    };
-    let old: Vec<&str> = text.lines().collect();
+    // The last lines as bytes: an older one may be cut short inside a character.
+    let lines = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let mut old: Vec<&[u8]> = lines.rsplit(|b| *b == b'\n').take(next.len()).collect();
+    old.reverse();
     let count = |next: &[JValue]| {
         (1..next.len())
             .filter(|k| *k <= old.len() && next.get(*k) == Some(first))
@@ -647,7 +647,9 @@ fn already_archived(file: &Path, next: &[JValue], stored: &JValue) -> usize {
                 let tail = old.get(old.len() - k..).unwrap_or(&[]);
                 tail.iter()
                     .zip(next)
-                    .all(|(line, entry)| wtf16::stringify(entry).as_deref() == Some(*line))
+                    .all(|(line, entry)| {
+                        wtf16::stringify(entry).is_some_and(|text| text.as_bytes() == *line)
+                    })
             })
     };
     count(next)
@@ -1983,6 +1985,30 @@ mod tests {
             panic!("not a list")
         };
         assert_eq!(kept, own);
+    }
+
+    /// An archive line cut short inside a character (a power failure) does not hide the whole lines after it.
+    #[test]
+    fn an_archive_line_cut_inside_a_character_does_not_archive_twice() {
+        let (root, dir) = setup();
+        let file = archive_file(&dir, "c1");
+        std::fs::write(&file, b"{\"role\":\"user\",\"content\":\"caf\xc3").unwrap();
+        let mut shown = long_turns().clone();
+        let save = |entries: &[JValue]| {
+            let saved = write(root.path(), USER, "c1", entries, &Base::Any, None).unwrap();
+            assert!(matches!(saved, Saved::Saved { .. }));
+            let bytes = std::fs::read(&file).unwrap();
+            archived_entries(&String::from_utf8_lossy(&bytes))
+                .unwrap()
+                .iter()
+                .map(lead)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(save(&shown), ["00", "01"]);
+        assert_eq!(save(&shown), ["00", "01"]);
+        shown.push(turn(31));
+        assert_eq!(save(&shown), ["00", "01", "02"]);
     }
 
     #[test]

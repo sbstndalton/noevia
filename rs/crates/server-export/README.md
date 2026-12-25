@@ -149,6 +149,7 @@ as `zip_store`), so memory does not grow with the export. Its limits:
 | one message: 20 MiB (the app stores about 16), 500,000 values, depth 40, not counting its other versions and thinking, which are never exported | the server's memory | that message is left out, and named |
 | one export: 1 GiB | the server's disk, the browser that holds the download | the chat that no longer fits is left out, and named; later ones that fit go in |
 | one `conversations.json`: 64 MiB, what an import takes | importing it again | the next chats go to `conversations-2.json`, … |
+| 2 GiB of the drive stay free, or a twentieth of it where that is less (`disk`), asked before the first byte goes to the drive and every 16 MiB | everybody's saves | the export is stopped and its files are gone (507) |
 | 20,000 chats | the ZIP's own format | 413, as in Node (`too_large_message`) |
 
 What is missing is said in the chat's own Markdown file and under "Not in this export" in `README.md`.
@@ -177,7 +178,9 @@ chats, the projects without the Diary-internal ones, and each chat's history fil
 coercions and fallbacks (see the module docs). bins/noevia-server `export_routes.rs` runs Node's
 gate first, writes the `export.conversations` audit row before sending, and answers with Node's
 headers; the switch was `NOEVIA_RUST_EXPORT=1` (it is retired, as is `NOEVIA_RUST_PROJECTS`, #1071; a build needs
-`rust-export` and `rust-free-chats`).
+`rust-export` and `rust-free-chats`). There an export has a place from before it is built until its
+last byte is handed to the connection or the connection is gone: one a user (429 `exportRunning`),
+three in all (503 `exportsBusy`). A reader that takes nothing for 60 seconds is cut off.
 
 A chat's archived entries (the ones the size or entry cap moved to `history-<id>.archive.jsonl`,
 sbstndalton/noevia#4507) come first in its history; Node had none.

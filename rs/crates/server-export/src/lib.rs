@@ -176,8 +176,7 @@ struct Open {
     size: u64,
 }
 
-/// In memory while small, then a file without a name: gone when it is closed, however the process ends.
-pub type Spool = tempfile::SpooledTempFile;
+pub use disk::Spool;
 pub use tempfile::SpooledData;
 
 fn local_header(time: u16, date: u16, record: &Record, name: &str) -> Vec<u8> {
@@ -268,8 +267,7 @@ impl ZipWriter {
     pub fn undo(&mut self) -> Result<(), Error> {
         if let Some(open) = self.open.take() {
             self.names = self.names.saturating_sub(open.name.len());
-            self.out.set_len(self.offset)?;
-            self.out.seek(SeekFrom::Start(self.offset))?;
+            self.out.cut_to(self.offset)?;
         }
         Ok(())
     }
@@ -319,6 +317,8 @@ mod tests {
 
 /// Bounded native conversation Markdown policy (#1317); no HTTP ownership.
 pub mod assemble;
+/// The room an export may take on the server's drive (sbstndalton/noevia#4507).
+pub mod disk;
 /// `new Date(x).toISOString()` as Node computes it (the single-chat download's date line).
 pub mod js_date;
 pub mod markdown;

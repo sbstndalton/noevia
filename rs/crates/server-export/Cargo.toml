@@ -15,6 +15,8 @@ crc32fast = "1"
 chat-template-caps = { path = "../chat-template-caps" }
 js-json = { path = "../js-json" }
 policy-leaves = { path = "../policy-leaves" }
+# How much room the drive has (disk.rs).
+rustix = { version = "=1.1.6", features = ["fs"] }
 server-projects = { path = "../server-projects" }
 # The export is built in an unnamed temporary file once it is over a few MiB (route.rs).
 tempfile = "3"
