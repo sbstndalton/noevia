@@ -197,7 +197,11 @@
 
 /* Diary head (prototype .diary-head) */
 .diary-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3) var(--sp-4) }
-.diary-head-t { flex: 1 1 240px; min-width: 0 }
+.diary-head-t { position: relative; flex: 1 1 240px; min-width: 0 }
+/* The moon stands here and nowhere else in the Diary: behind a day it would seem to mark it. The two lines beside it never reach it. */
+.diary-sky { --sky: 64px; position: absolute; inset: -2px 0 auto auto; width: var(--sky); height: var(--sky); pointer-events: none }
+.diary-head-t > .diary-sky ~ :is(span, h1) { width: fit-content; max-width: calc(100% - 76px) }
+@media (min-width: 768px) { .diary-sky { --sky: 72px } .diary-head-t > .diary-sky ~ :is(span, h1) { max-width: calc(100% - 88px) } }
 .diary-priv-line { margin-top: var(--sp-2); font-size: var(--fs-row); color: var(--text-muted); line-height: 1.5; max-width: 66ch }
 
 /* Diary composer card (prototype .dcomp) */
