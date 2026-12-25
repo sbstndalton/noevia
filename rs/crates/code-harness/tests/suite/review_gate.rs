@@ -962,3 +962,39 @@ fn a_long_request_is_kept_whole() {
     assert_eq!(job.request.as_str(), Some(long.as_str()));
     assert_eq!(seen.get("task").as_str(), Some(title));
 }
+
+/// noevia#4701: a failed task says why, by a fixed id and in a plain sentence.
+#[test]
+fn a_failed_task_says_what_really_happened() {
+    let empty = || ("script", JValue::Arr(Vec::new()));
+    let cases = [
+        (vec![], "model_unreachable", MODEL_FAILED),
+        (
+            vec![empty(), ("unreachable", JValue::Bool(true))],
+            "assistant_unreachable",
+            "The coding assistant could not be reached.",
+        ),
+        (
+            vec![empty(), ("badFolder", JValue::Bool(true))],
+            "folder_unreadable",
+            "The task's folder could not be read.",
+        ),
+    ];
+    for (keys, id, sentence) in cases {
+        let ran = failing("approved-and-accepted", Vec::new(), keys);
+        let (job, mut seen) = view(&ran);
+        server_projects::task_failure::tell(&job, &mut seen);
+        assert_eq!(seen.get("status").as_str(), Some("failed"));
+        assert_eq!(seen.get("failure").get("id").as_str(), Some(id));
+        assert_eq!(seen.get("error").as_str(), Some(sentence));
+    }
+    // A task that did not fail says nothing of the kind.
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let ran = run(
+        "approved-and-accepted",
+        f.get("scenarios").get("approved-and-accepted"),
+    );
+    let (job, mut seen) = view(&ran);
+    server_projects::task_failure::tell(&job, &mut seen);
+    assert!(seen.get("failure").is_nullish() && seen.get("error").is_nullish());
+}

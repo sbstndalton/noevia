@@ -315,6 +315,8 @@ struct Handle {
     /// What a run had made of itself when the agent's turn failed ([`Executor::review_failed`]).
     /// Empty for any other failure: one the rules stopped, or one before the agent was asked.
     turn_failed: Mutex<Option<JValue>>,
+    /// The agent never answered at all: its error says "stopped", which is not what happened.
+    unreachable: Mutex<bool>,
 }
 
 impl Handle {
@@ -530,6 +532,7 @@ impl Executor {
             network: Mutex::new(JValue::Undefined),
             last_engine_key: Mutex::new(None),
             turn_failed: Mutex::new(None),
+            unreachable: Mutex::new(false),
         };
         let wants_network = req
             .capabilities
@@ -937,7 +940,16 @@ impl Executor {
                 self.deps.jobs.append(
                     task_id,
                     "job.failed",
-                    JValue::obj([("error", s(&clip(&said(&e), 500))), ("result", result)]),
+                    {
+                        let mut data = vec![
+                            ("error".to_string(), s(&clip(&said(&e), 500))),
+                            ("result".to_string(), result),
+                        ];
+                        if handle.unreachable.lock().is_ok_and(|u| *u) {
+                            data.push(("cause".into(), s("assistant_unreachable")));
+                        }
+                        JValue::Obj(data)
+                    },
                 )
             };
         }
@@ -1256,6 +1268,9 @@ impl Executor {
                 Ok(a) => a,
                 Err(e) => {
                     finish(&session);
+                    if let (None, Ok(mut unreachable)) = (e.status, handle.unreachable.lock()) {
+                        *unreachable = true;
+                    }
                     return Err(Fail {
                         status: e.status,
                         message: e.message,

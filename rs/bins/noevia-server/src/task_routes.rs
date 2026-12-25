@@ -270,7 +270,11 @@ fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
 
 fn view_of(surface: Surface, job: &journals::Job, card: &JValue) -> JValue {
     match surface {
-        Surface::Code => journals::code_view(job, card),
+        Surface::Code => {
+            let mut view = journals::code_view(job, card);
+            server_projects::task_failure::tell(job, &mut view);
+            view
+        }
         Surface::Browser => journals::browser_view(job, card),
     }
 }

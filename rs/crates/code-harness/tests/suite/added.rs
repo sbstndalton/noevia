@@ -7,9 +7,10 @@
 //! - A finished change's reason says nothing about whose verdict it is (noevia#4702); Node's sentence
 //!   is put back in front here.
 //! - The row that starts a job, or fails one that never started, has the whole `request` (noevia#4703).
+//! - A failed job's row has a `cause` where its error names the wrong one (noevia#4701).
 use js_json::JValue;
 
-const ROW: &[&str] = &["request"];
+const ROW: &[&str] = &["request", "cause"];
 
 const NODES: &str = "The Planner\u{2019}s verdict is advice. ";
 const OURS: &str = "Accepting records this reviewed head as accepted; nothing is merged automatically.";

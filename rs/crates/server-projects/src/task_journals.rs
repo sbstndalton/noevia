@@ -79,6 +79,8 @@ pub struct Job {
     pub uncertain: Vec<JValue>,
     pub result: JValue,
     pub error: JValue,
+    /// The id of what made it fail, where the run knew better than `error` says ([`crate::task_failure`]).
+    pub cause: JValue,
     /// `true` when `job.interrupted` carried `needsReconcile: true`.
     pub needs_reconcile: bool,
     pub created_at: JValue,
@@ -537,6 +539,7 @@ fn empty_job() -> Job {
         uncertain: Vec::new(),
         result: JValue::Undefined,
         error: JValue::Undefined,
+        cause: JValue::Undefined,
         needs_reconcile: false,
         created_at: JValue::Undefined,
         updated_at: JValue::Undefined,
@@ -924,6 +927,7 @@ pub fn derive(rows: &[JValue]) -> Job {
             "job.failed" => {
                 job.status = s("failed");
                 job.error = nullish_or(d.get("error"), s("failed"));
+                job.cause = d.get("cause").clone();
                 job.result = nullish_or(d.get("result"), JValue::Null);
             }
             "job.cancelled" => {
