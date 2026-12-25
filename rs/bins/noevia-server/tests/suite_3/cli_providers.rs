@@ -67,6 +67,23 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../cli-runner/tests/fixtures/bin")
 }
 
+/// Writes `text` as a program to run. A child process writes it, not this one: a program somebody still has open
+/// for writing cannot be started ("Text file busy"), and a child that another test forks at that moment has every
+/// open descriptor of this process until it execs. The sign-in then answered 500.
+fn write_program(path: &Path, text: &str) {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    to.write_all(text.as_bytes()).unwrap();
+    drop(to);
+    assert!(child.wait().unwrap().success());
+}
+
 /// A test's directories: the front's data dir, the runner's homes and run dir, the fake meminfo.
 struct World {
     _t: tempfile::TempDir,
@@ -116,10 +133,9 @@ impl World {
             ("codex", "9.8.7", CODEX_VERSION),
             ("agy", "1.4.2", "1.5.31"),
         ] {
-            std::fs::copy(fixtures().join(name), bin.join(name)).unwrap();
-            let text = std::fs::read_to_string(bin.join(name)).unwrap();
+            let text = std::fs::read_to_string(fixtures().join(name)).unwrap();
             assert!(text.contains(said), "{name}");
-            std::fs::write(bin.join(name), text.replace(said, pin)).unwrap();
+            write_program(&bin.join(name), &text.replace(said, pin));
         }
         self.runner_from(true, bin).await
     }
