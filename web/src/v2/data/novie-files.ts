@@ -38,7 +38,7 @@ async function drawn(blob: Blob, most: number): Promise<HTMLCanvasElement> {
     canvas.height = Math.max(1, Math.round(bitmap.height * by));
     const pen = canvas.getContext('2d');
     if (!pen) throw new Error('no canvas');
-    pen.fillStyle = '#fff';
+    pen.fillStyle = 'white';
     pen.fillRect(0, 0, canvas.width, canvas.height);
     pen.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     return canvas;

@@ -698,7 +698,7 @@ pub enum Event {
         #[serde(default, deserialize_with = "if_good")]
         waiting: Option<Vec<Waits>>,
         #[serde(default, deserialize_with = "if_good")]
-        doing: Option<Doing>,
+        doing: Option<Box<Doing>>,
         /// Whether she can be told something in the middle of an answer. Not with an older door.
         #[serde(default, deserialize_with = "if_good")]
         steer: Option<bool>,

@@ -1759,8 +1759,6 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
     assert_eq!(code(&him.get("/status").await), (503, "lost".into()));
 }
 
-/// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
-/// same with a door that says none of it.
 /// What waits names its files. Taken back it comes whole, its files keep their ids, and what he leaves out her door may forget.
 #[tokio::test]
 async fn a_waiting_message_comes_back_whole_with_its_files() {
@@ -1770,7 +1768,15 @@ async fn a_waiting_message_comes_back_whole_with_its_files() {
     let long = format!("{} end", "word ".repeat(2000));
     let waits = json!({"message_id": uuid(), "text": long, "files": [file]});
     let _line = start_hint(&him, &waits).await;
-    let state = him.get("/status").await.json();
+    // Its line is open; that her door has it, only the status says.
+    let mut state = him.get("/status").await.json();
+    for _ in 0..200 {
+        if state["waiting"][0].is_object() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        state = him.get("/status").await.json();
+    }
     assert_eq!(state["files"], true);
     assert!(state["chat"].is_string());
     let one = &state["waiting"][0];
@@ -1855,6 +1861,8 @@ async fn her_notes_are_marked_and_an_older_door_marks_nothing() {
     }
 }
 
+/// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
+/// same with a door that says none of it.
 #[tokio::test]
 async fn an_older_door_and_a_newer_one_both_work() {
     let (_data, door, him) = tab().await;
