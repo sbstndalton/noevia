@@ -5805,7 +5805,10 @@ mod project_code_tasks_tests {
         assert_eq!(tasks[0].get("id").as_str(), Some(task_id.as_str()));
         assert_eq!(tasks[0].get("task").as_str(), Some(prompt));
         assert!(
-            tasks[0].get("branch").as_str().is_some_and(|b| !b.is_empty()),
+            tasks[0]
+                .get("branch")
+                .as_str()
+                .is_some_and(|b| !b.is_empty()),
             "real service task must carry its branch: {:?}",
             tasks[0]
         );
@@ -5828,7 +5831,8 @@ mod project_code_tasks_tests {
         let data_dir = tmp.path().join("data");
         let svc = test_service(&repo);
 
-        let own = start_service_task(Arc::clone(&svc), &data_dir, USER_A, PROJ_A, "QA own task").await;
+        let own =
+            start_service_task(Arc::clone(&svc), &data_dir, USER_A, PROJ_A, "QA own task").await;
         let _other_proj =
             start_service_task(Arc::clone(&svc), &data_dir, USER_A, PROJ_B, "QA other proj").await;
         let _other_user =
@@ -5849,9 +5853,11 @@ mod project_code_tasks_tests {
         assert_eq!(tasks[0].get("id").as_str(), Some(own.as_str()));
 
         let traversal = format!("../{USER_B}");
-        assert!(load_project_code_tasks(&data_dir, &traversal, &shared_project(PROJ_A))
-            .await
-            .is_empty());
+        assert!(
+            load_project_code_tasks(&data_dir, &traversal, &shared_project(PROJ_A))
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -5892,11 +5898,13 @@ mod project_code_tasks_tests {
             .await
             .is_empty());
         // Missing / non-string project id.
-        assert!(
-            load_project_code_tasks(&data_dir, USER_A, &JValue::obj([("name", JValue::from("QA"))]))
-                .await
-                .is_empty()
-        );
+        assert!(load_project_code_tasks(
+            &data_dir,
+            USER_A,
+            &JValue::obj([("name", JValue::from("QA"))])
+        )
+        .await
+        .is_empty());
         // `jobs` replaced by a regular file.
         let user_a_dir = server_projects::store::user_dir(&data_dir, USER_A).unwrap();
         std::fs::create_dir_all(&user_a_dir).unwrap();
@@ -5918,10 +5926,15 @@ mod project_code_tasks_tests {
             ("job.completed", None),
         );
         let corrupt_id = "99999999-9999-9999-9999-999999999999";
-        std::fs::write(user_a_dir.join("jobs").join(format!("{corrupt_id}.jsonl")), "{broken\n")
-            .unwrap();
+        std::fs::write(
+            user_a_dir.join("jobs").join(format!("{corrupt_id}.jsonl")),
+            "{broken\n",
+        )
+        .unwrap();
         let tasks = load_project_code_tasks(&data_dir, USER_A, &project).await;
-        assert!(tasks.iter().any(|t| t.get("id").as_str() == Some(valid_id.as_str())));
+        assert!(tasks
+            .iter()
+            .any(|t| t.get("id").as_str() == Some(valid_id.as_str())));
         let block = chat_prepare::shared::for_chat(&project, &tasks)
             .unwrap()
             .unwrap();
@@ -6028,8 +6041,24 @@ mod project_code_tasks_tests {
         std::fs::create_dir_all(&user_dir).unwrap();
         let long_task = format!("Fix   whitespace\n\tand {}", "x".repeat(200));
         let base = 1_700_000_000_000.0;
-        let _t1 = write_job(&user_dir, "code", PROJ_A, base + 10.0, Some("Task one"), Some("b1"), ("job.completed", None));
-        let _t2 = write_job(&user_dir, "code", PROJ_A, base + 20.0, Some("Task two"), None, ("job.cancelled", None));
+        let _t1 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 10.0,
+            Some("Task one"),
+            Some("b1"),
+            ("job.completed", None),
+        );
+        let _t2 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 20.0,
+            Some("Task two"),
+            None,
+            ("job.cancelled", None),
+        );
         let _t3 = write_job(
             &user_dir,
             "code",
@@ -6037,7 +6066,10 @@ mod project_code_tasks_tests {
             base + 30.0,
             Some("Task three"),
             Some("b3"),
-            ("job.failed", Some("The tests did not pass after three rounds.")),
+            (
+                "job.failed",
+                Some("The tests did not pass after three rounds."),
+            ),
         );
         let _t4 = write_job(
             &user_dir,
@@ -6048,10 +6080,42 @@ mod project_code_tasks_tests {
             Some("b4"),
             ("job.interrupted", Some("crash reading /srv/private/file")),
         );
-        let _t5 = write_job(&user_dir, "code", PROJ_A, base + 50.0, Some(&long_task), Some("b5"), ("job.completed", None));
-        let _t6 = write_job(&user_dir, "code", PROJ_A, base + 60.0, Some("Task six"), Some("b6"), ("job.completed", None));
-        let _t7 = write_job(&user_dir, "code", PROJ_A, base + 70.0, Some("Task seven"), Some("b7"), ("job.completed", None));
-        let _no_task = write_job(&user_dir, "code", PROJ_A, base + 80.0, None, Some("b8"), ("job.completed", None));
+        let _t5 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 50.0,
+            Some(&long_task),
+            Some("b5"),
+            ("job.completed", None),
+        );
+        let _t6 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 60.0,
+            Some("Task six"),
+            Some("b6"),
+            ("job.completed", None),
+        );
+        let _t7 = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 70.0,
+            Some("Task seven"),
+            Some("b7"),
+            ("job.completed", None),
+        );
+        let _no_task = write_job(
+            &user_dir,
+            "code",
+            PROJ_A,
+            base + 80.0,
+            None,
+            Some("b8"),
+            ("job.completed", None),
+        );
         let request_only_id = {
             let clock = Arc::new(std::sync::Mutex::new(base + 85.0));
             let c = Arc::clone(&clock);
@@ -6087,11 +6151,23 @@ mod project_code_tasks_tests {
                 )
                 .unwrap();
             store
-                .append(&id, "job.failed", JValue::obj([("error", JValue::from("The task stopped early."))]))
+                .append(
+                    &id,
+                    "job.failed",
+                    JValue::obj([("error", JValue::from("The task stopped early."))]),
+                )
                 .unwrap();
             id
         };
-        let _other_proj = write_job(&user_dir, "code", PROJ_B, base + 90.0, Some("Wrong project"), Some("bx"), ("job.completed", None));
+        let _other_proj = write_job(
+            &user_dir,
+            "code",
+            PROJ_B,
+            base + 90.0,
+            Some("Wrong project"),
+            Some("bx"),
+            ("job.completed", None),
+        );
 
         let project = shared_project(PROJ_A);
         let native_tasks = load_project_code_tasks(&data_dir, USER_A, &project).await;
@@ -6136,11 +6212,17 @@ mod project_code_tasks_tests {
         );
         let core_json = wtf16::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
         let core_block = core_json.get("block").as_str().unwrap();
-        assert_eq!(native_block, core_block, "native and core forChat blocks differ");
+        assert_eq!(
+            native_block, core_block,
+            "native and core forChat blocks differ"
+        );
         assert!(!native_block.contains("/srv/private/file"));
         assert!(!native_block.contains("Wrong project"));
         assert!(!native_block.contains("Request-only fallback text"));
-        assert!(!native_block.contains("Task one"), "oldest task beyond MAX_TASKS=6 must be excluded");
+        assert!(
+            !native_block.contains("Task one"),
+            "oldest task beyond MAX_TASKS=6 must be excluded"
+        );
 
         // Compare through chat_prepare::shadow::compare_with as well (same path as chat_prepare_shadow.rs).
         let body = JValue::obj([

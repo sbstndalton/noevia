@@ -158,9 +158,7 @@ pub(crate) fn spawn(app: Arc<App>, user_dir: PathBuf, body: Bytes, frame: JValue
                     let fake_proj = JValue::obj([("id", JValue::Str(pid.to_owned()))]);
                     Some(
                         crate::chat_prepare_native::load_project_code_tasks(
-                            data_dir,
-                            user,
-                            &fake_proj,
+                            data_dir, user, &fake_proj,
                         )
                         .await,
                     )
