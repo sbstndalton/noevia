@@ -273,6 +273,20 @@ test('after a reload he can remove it, at the server too; one that is gone there
   });
 });
 
+test('a file that came back after a reload can still be removed at the server once the chat was sent with a suggestion', async () => {
+  const w = filesWorld();
+  await onNewChat(w, async (d) => {
+    await d.attach();
+    const [id] = Object.keys(w.stores);
+    await d.reload();
+    await starter(d); await d.settle(400);
+    assert.equal(w.sent.length, 1);
+    await d.click(await d.waitFor(() => d.q('button[aria-label="Remove soup.txt"]:not([disabled])'), { what: 'the file on the message box' })); await d.settle(200);
+    assert.deepEqual(w.deleted, [[id, w.at('soup.txt')]]);
+    assert.equal(chip(d), '');
+  });
+});
+
 test('what is held is for the account that attached it, names no more than the file, and goes with a sign-out', async () => {
   const w = filesWorld();
   await onNewChat(w, async (d) => {

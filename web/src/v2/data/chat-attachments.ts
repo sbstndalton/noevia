@@ -63,6 +63,8 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
   const [busyChats, setBusyChats] = useState<ReadonlySet<string>>(() => new Set());
   const working = useRef(new Set<string>());
   const contexts = useRef(new Map<string, Project>());
+  /** The storage of a chat taken up again after a reload: known by its id alone, also once the chat was sent. */
+  const homes = useRef(new Map<string, string>());
   const extraTaken = useRef(new Map<string, { name: string }[]>());
   const next = useRef(1);
   const latest = useRef({ project, onProjectChanged, api, unsent: false, user: keep?.userId });
@@ -78,6 +80,7 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const held = user && unsent ? heldChat(user, chatId) : null;
     if (!held) return undefined;
     kept.current.add(chatId);
+    homes.current.set(chatId, held.contextId);
     setSlots((all) => (all[chatId] ? all : { ...all, ...slotHeld(chatId, { userId: user!, unsent }) }));
     let live = true;
     void Promise.resolve(latest.current.api.filesOf?.(chatId)).then((paths) => {
@@ -95,7 +98,7 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
       const items = slots[id]?.items;
       if (!items || written.current.get(id) === items) continue;
       written.current.set(id, items);
-      const contextId = contexts.current.get(id)?.id ?? heldChat(user, id)?.contextId;
+      const contextId = contexts.current.get(id)?.id ?? homes.current.get(id);
       if (contextId) holdChat(user, { chatId: id, contextId, items });
     }
   }, [slots, user]);
@@ -164,7 +167,7 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const forChat = chatId;
     const item = slotsRef.current[forChat]?.items.find((a) => a.name === name);
     if (!item) return;
-    const ctx = latest.current.project ? null : contexts.current.get(forChat) ?? (latest.current.user ? storage(heldChat(latest.current.user, forChat)?.contextId) : null);
+    const ctx = latest.current.project ? null : contexts.current.get(forChat) ?? storage(homes.current.get(forChat));
     if (ctx) {
       try { await latest.current.api.deleteFile(ctx.id, item.path); }
       catch (err) { patchSlot(forChat, (s) => ({ ...s, error: plainError(err, `${name} could not be removed. Try again.`) })); return; }
