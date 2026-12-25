@@ -267,6 +267,7 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.model.refreshEmpty": "ChatGPT no devolvió modelos, así que la lista no ha cambiado.",
   "chat.model.refreshFailed": "No se pudo actualizar la lista. Inténtalo de nuevo.",
   "chat.frame.aria": "Proyecto y etiquetas sugeridos",
+  "chat.frame.line": "Clasificar este chat:",
   "chat.frame.intro": "Noevia sugiere archivar este chat así. No cambia nada hasta que aceptes.",
   "chat.frame.accept": "Aceptar",
   "chat.frame.saveFailed": "La sugerencia no se guardó. Vuelve a pulsar Aceptar.",

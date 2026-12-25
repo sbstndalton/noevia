@@ -267,6 +267,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.model.refreshEmpty": "ChatGPT n’a renvoyé aucun modèle, la liste reste donc inchangée.",
   "chat.model.refreshFailed": "La liste n’a pas pu être actualisée. Réessayez.",
   "chat.frame.aria": "Projet et étiquettes suggérés",
+  "chat.frame.line": "Classer cette discussion :",
   "chat.frame.intro": "Noevia suggère de classer cette discussion ainsi. Rien ne change tant que vous n’acceptez pas.",
   "chat.frame.accept": "Accepter",
   "chat.frame.saveFailed": "La suggestion n’a pas été enregistrée. Appuyez de nouveau sur Accepter.",

@@ -267,6 +267,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.refreshEmpty": "ChatGPT hat keine Modelle geliefert, daher bleibt die Liste unverändert.",
   "chat.model.refreshFailed": "Die Liste konnte nicht aktualisiert werden. Versuche es noch einmal.",
   "chat.frame.aria": "Vorgeschlagenes Projekt und Tags",
+  "chat.frame.line": "Diesen Chat einordnen:",
   "chat.frame.intro": "Noevia schlägt vor, diesen Chat so abzulegen. Es ändert sich nichts, bis du zustimmst.",
   "chat.frame.accept": "Annehmen",
   "chat.frame.saveFailed": "Der Vorschlag wurde nicht gespeichert. Tippe noch einmal auf „Annehmen“.",

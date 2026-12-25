@@ -13,7 +13,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 (async () => {
-  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_FRAMING: '1' }, stdio: 'ignore' });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   try {
     for (let i = 0; i < 100; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -40,6 +40,15 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
         const chip = p.locator('[aria-label="Files attached to your message"]'); await chip.waitFor({ timeout: 15000 });
         await p.reload(); await p.locator('textarea[aria-label="Message"]').waitFor(); await p.waitForTimeout(800); await shot('kept');
         check((await chip.count()) === 1 && (await chip.innerText()).includes('soup.txt'), 'the file is still on the new chat after a reload');
+      }
+      if (how !== 'keyboard') {
+        // The filing suggestion: after the answer, on its line, all of it readable, nothing sideways.
+        await p.goto('about:blank'); await p.goto(`${BASE}/ui-v2.html#/chat`); await p.locator('textarea[aria-label="Message"]').fill('Which shares does the server have?');
+        await p.locator('button[aria-label="Send"]').click();
+        const line = p.locator('section[aria-label="Suggested project and tags"]'); await line.waitFor({ timeout: 20000 }); await p.waitForTimeout(600); await shot('filing');
+        const m = await p.evaluate(() => { const l = document.querySelector('section[aria-label="Suggested project and tags"]'); const a = document.querySelector('[data-role="assistant"]'); return { after: !!(a.compareDocumentPosition(l) & 4), h: Math.round(l.getBoundingClientRect().height), cut: [...l.querySelectorAll('p, button')].some((e) => !e.classList.contains('sr-only') && e.scrollWidth > e.clientWidth + 1), small: [...l.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height < 43.5).length, side: document.documentElement.scrollWidth - innerWidth }; });
+        check(m.after && m.h < (phone ? 90 : 40) && !m.cut && m.side <= 0 && (!phone || m.small === 0), `${how}: the suggestion is a quiet line after the answer (${JSON.stringify(m)})`);
+        await line.getByRole('button', { name: 'Edit' }).click(); await p.waitForTimeout(200); await shot('filing-edit');
       }
       await ctx.close();
     }

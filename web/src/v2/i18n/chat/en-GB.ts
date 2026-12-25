@@ -266,6 +266,7 @@ export const EN_GB_CHAT = {
   "chat.model.refreshEmpty": "ChatGPT returned no models, so the list is unchanged.",
   "chat.model.refreshFailed": "The list could not be refreshed. Try again.",
   "chat.frame.aria": "Suggested project and tags",
+  "chat.frame.line": "File this chat:",
   "chat.frame.intro": "Noevia suggests filing this chat like this. Nothing changes until you accept.",
   "chat.frame.accept": "Accept",
   "chat.frame.saveFailed": "The suggestion did not save. Try Accept again.",

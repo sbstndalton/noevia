@@ -898,22 +898,24 @@ function ChatScreen() {
                   </p>
                 )}
                 {(() => {
-                  // C17: the filing suggestion belongs to the first message, the one it was made from: it shows once, under that message, and
-                  // does not move down with every new turn (Round 1 friction). It waits while that first reply is stopped with no text.
+                  // C17: the filing suggestion was made from the first message. It stands after the first answer, once that is there, so nothing comes between the
+                  // two, and does not move down with every new turn. An answer stopped with no text gets none.
                   const firstUserIndex = messages.findIndex((x) => x.role === 'user');
                   const firstReply = messages[firstUserIndex + 1];
                   const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
-                  return messages.map((m, i) => m.role === 'user' ? (
+                  const turns = messages.map((m, i) => m.role === 'user' ? (
                     <div key={m.id} className="@container flex min-w-0 flex-col gap-3">
                       <UserMessage m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
-                      {i === firstUserIndex && !firstReplyEmptyStop && framing && frame.drafts[chatId] && (
-                        <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
-                          onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
-                      )}
                     </div>
                   ) : (
                     <AssistantMessage key={m.id} m={m} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
+                  const answered = firstReply?.role === 'assistant' && !firstReplyEmptyStop && !(chat.streaming && messages.length === firstUserIndex + 2);
+                  if (answered && framing && frame.drafts[chatId]) turns.splice(firstUserIndex + 2, 0, (
+                    <FrameChips key="filing" draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
+                      onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
+                  ));
+                  return turns;
                 })()}
                 <WaitingApproval chat={chat} />
               </div>

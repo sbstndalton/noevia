@@ -267,6 +267,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.refreshEmpty": "ChatGPT ga ingen modeller, så listen er uendret.",
   "chat.model.refreshFailed": "Listen kunne ikke oppdateres. Prøv igjen.",
   "chat.frame.aria": "Foreslått prosjekt og merkelapper",
+  "chat.frame.line": "Sorter denne chatten:",
   "chat.frame.intro": "Noevia foreslår å legge denne chatten slik. Ingenting endres før du godtar.",
   "chat.frame.accept": "Godta",
   "chat.frame.saveFailed": "Forslaget ble ikke lagret. Trykk Godta igjen.",

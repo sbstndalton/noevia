@@ -267,6 +267,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.refreshEmpty": "ChatGPT returnerade inga modeller, så listan är oförändrad.",
   "chat.model.refreshFailed": "Listan kunde inte uppdateras. Försök igen.",
   "chat.frame.aria": "Föreslaget projekt och etiketter",
+  "chat.frame.line": "Sortera den här chatten:",
   "chat.frame.intro": "Noevia föreslår att den här chatten sorteras så här. Inget ändras förrän du godkänner.",
   "chat.frame.accept": "Godkänn",
   "chat.frame.saveFailed": "Förslaget sparades inte. Tryck på Godkänn igen.",
