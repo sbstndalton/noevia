@@ -317,7 +317,7 @@ test('an assistant outside is allowed only after the end of the words was in vie
       await d.open(); await d.press('[data-project="garden"]'); await d.settle(700);
       const allow = () => d.q('[data-answer="approve"]');
       assert.equal(allow().disabled, true); assert.ok(d.q('[data-question-more]'), 'and it says that it goes on'); assert.equal(d.q('[data-answer="deny"]').disabled, false);
-      await d.act(async () => { for (const [o, el] of seers) if (el.hasAttribute('data-request-end')) o.cb([{ target: el, isIntersecting: true }]); }); await d.settle(400);
+      await d.act(async () => { for (const [o, el] of seers) if (el.hasAttribute('data-request-end') || el.hasAttribute('data-request-start')) o.cb([{ target: el, isIntersecting: true }]); }); await d.settle(400);
       assert.equal(allow().disabled, false); await d.click(allow()); await d.settle(60); assert.equal(d.calls('POST', /folders$/).length, 0, 'a press in the moment it came to life counts for nothing');
       await d.settle(600); await d.click(allow()); await d.settle(100); assert.equal(d.calls('POST', /folders$/)[0].body.cloudOk, true);
     } finally { [HOLD.ms, ARM.ms, globalThis.IntersectionObserver] = was; }
