@@ -80,6 +80,7 @@ const ONCE = [
       await p.goto(`${BASE}/ui-v2.html#/chat/qa-c2`); await look('chat, long', CHAT, 'chat-long');
       if (!BEFORE) {
         const rest = p.locator('[data-approval-show-all]').first(); await rest.evaluate((el) => el.scrollIntoView({ block: 'center' })); await shot(p, `chat-rest-${at}`);
+        await rest.evaluate((el) => el.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true }))); // he left the end: the chat doesn't follow it
         await (phone ? rest.tap() : rest.click()); check((await p.locator('[data-approval-call]').innerText()).includes('Line 120 of a long note'), `${at} chat, long: Show all shows the last line`);
         // All of it is open now and its end is far below: nothing allows until that was in view, and then not for a press that came too early.
         const allow = p.locator('[data-approval="open"] button', { hasText: /^(Approve|Allow once)$/ }).first(), way = p.locator('[data-approval="open"] [data-question-more]');

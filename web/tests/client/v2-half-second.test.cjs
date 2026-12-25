@@ -1,6 +1,6 @@
 'use strict';
 // A press counts only on an answer that has stood still for half a second (Security): on every card that asks and in Code's question. jsdom has no layout: the places
-// are said here.
+// are said here. The times are the app's own. The same in the built app, with a real layout: qa/v2-real-gate.cjs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
@@ -37,7 +37,7 @@ test('the guard: appearing, moving and coming to life start the clock again; the
 /** One card or question, whose buttons stand where `y` says. */
 async function stage(d, element) {
   const { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts');
-  ARM.ms = 300;
+  ARM.ms = 500; // the app's own time; the harness sets it to nothing for the other tests
   const w = { y: 100, got: [] };
   d.w.HTMLElement.prototype.getBoundingClientRect = function () { const y = this.tagName === 'BUTTON' ? w.y : 0; return { x: 0, y, left: 0, top: y, width: 100, height: 44, right: 100, bottom: y + 44 }; };
   w.draw = async (id) => d.mount(await element(d, id, (x) => w.got.push(x)));
@@ -61,20 +61,20 @@ for (const [name, [element, once, no, more, [yes, deny, always]]] of Object.entr
       const w = await stage(d, element);
       for (const b of [once, no, more]) await w.tap(b);
       assert.deepEqual(w.got, [], 'just appeared');
-      await d.settle(360);
+      await d.settle(560);
       await w.tap(more); assert.deepEqual(w.got, [], 'the lasting one waits twice as long');
       await w.tap(once); assert.deepEqual(w.got, [['q1', yes]]);
       w.y = 160; await w.tap(once);
       assert.equal(w.got.length, 1, 'moved, and pressed before anybody looked');
       await w.tap(no); assert.deepEqual(w.got.at(-1), ['q1', deny], 'Decline works on a page that moves');
-      await d.settle(150); await w.down(once); await d.settle(250); await w.up(once);
+      await d.settle(150); await w.down(once); await d.settle(420); await w.up(once);
       assert.equal(w.got.length, 2, 'a finger that came down too early doesn’t count, however late it is lifted');
-      await d.settle(360);
+      await d.settle(560);
       await w.tap(more); assert.deepEqual(w.got.at(-1), ['q1', always]);
       await w.draw('q2');
       for (const b of [once, no, more]) await w.tap(b);
       assert.equal(w.got.length, 3, 'the next question’s buttons are new ones');
-      await d.settle(360);
+      await d.settle(560);
       await w.tap(no); assert.deepEqual(w.got.at(-1), ['q2', deny]);
     });
   });
@@ -82,7 +82,7 @@ for (const [name, [element, once, no, more, [yes, deny, always]]] of Object.entr
     await withDom(server, { role: 'admin' }, async (d) => {
       const w = await stage(d, element);
       assert.notEqual(d.w.document.activeElement?.tagName, 'BUTTON', 'the focus is put on no answer');
-      await d.settle(360);
+      await d.settle(560);
       assert.deepEqual([await w.key(once, true), await w.key(more, true), await w.key(no, true), await w.key(once, false)], [true, true, false, false]);
       await d.click(d.qa('button').find((x) => once.test(x.textContent))); // what a browser sends for Enter: a click without a pointer
       assert.deepEqual(w.got, [['q1', yes]]);

@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// "What allows works only after its end was in view, and only on a button that stands still": the five ways around it, tried in the built app with nothing shortened and
+// nothing pretended (Security, Dec 25, 2026): its own times, the browser's own view, its own layout. The unit tests set the times to nothing; this script is the proof.
+// One check, [fold], [keyboard], … each; the runs that must fail (each rule taken out of a build of its own) name theirs with QA_ONLY.
+//   npm run build && node qa/v2-real-gate.cjs
+'use strict';
+const net = require('node:net');
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+const SHOTS = process.env.QA_SHOTS || '';
+const ONLY = process.env.QA_ONLY || '';
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+let failed = 0;
+const check = (ok, m, seen) => { if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
+const lines = (n) => Array.from({ length: n }, (_, i) => `Line ${i + 1} of the note`).join('\n');
+const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 'computer', width: 1280, height: 800 }];
+
+(async () => {
+  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
+  const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  try {
+    for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+    /** A chat whose question waits; `n` lines are to be written. `early`: a press in the very moment in which something can be pressed, sooner than any hand. */
+    const open = async (size, n, early = false) => {
+      const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: 'dark', ...(size.touch ? { isMobile: true, hasTouch: true } : {}) });
+      await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      const p = await ctx.newPage();
+      p.on('pageerror', (e) => check(false, `${size.name}: page error ${e.message}`));
+      const answers = [];
+      const pending = [{ id: 'g1', kind: 'write', card: { id: 'g1', name: 'write_file', targetKind: 'drive', target: 'Notes/long.md', args: JSON.stringify({ path: 'Notes/long.md', content: lines(n) }) } }];
+      await p.route(/\/api\/tool-approvals(\?|\/|$)/, async (route) => { if (route.request().method() === 'POST') { answers.push(route.request().postDataJSON().decision); await route.fulfill({ json: { ok: true } }); } else await route.fulfill({ json: { pending: answers.length ? [] : pending } }); });
+      await p.route(/\/api\/chats\/qa-c1\/history/, (route) => route.fulfill({ json: route.request().method() === 'GET' ? { history: [{ role: 'user', content: 'Save this for me, please.' }], revision: 'r1' } : { ok: true, revision: 'r1' } }));
+      if (early) await p.addInitScript(() => {
+        window.early = 0; const done = new WeakSet();
+        new MutationObserver(() => { for (const b of document.querySelectorAll('[data-approval="open"] button')) if (/^(Approve|Allow)/.test(b.textContent) && !b.disabled && !done.has(b)) { done.add(b); window.early += 1; b.click(); } }).observe(document, { subtree: true, childList: true, attributes: true });
+      });
+      await p.goto(`${base}/ui-v2.html#/chat/qa-c1`);
+      const card = p.locator('[data-approval="open"]').first(); await card.waitFor({ timeout: 20000 });
+      const g = {
+        p, ctx, card, answers, allow: card.locator('button', { hasText: /^Approve$/ }), end: card.locator('[data-request-end]'),
+        /** Puts the end `up` px above the lower edge of the talk. The wheel says first that he left the end, or the chat would follow it. */
+        put: async (up) => { await g.end.evaluate((e, u) => { let box = e.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; box.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true })); box.scrollTop += e.getBoundingClientRect().bottom - (box.getBoundingClientRect().bottom - u); }, up); await p.waitForTimeout(60); },
+        /** A chat opens at its end, so its question has been seen: away from there, and the page a little shorter, asks anew. */
+        unsee: async () => { await g.put(-300); await p.setViewportSize({ width: size.width, height: size.height - 80 }); check(!(await g.on(400)), `${size.name}: away from the end and the page made shorter: off`); },
+        /** What really lies on the last line, and whether the line is on the screen. */
+        live: () => g.end.evaluate((e) => { const r = e.getBoundingClientRect(); let box = e.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; const b = box.getBoundingClientRect(); const over = [0.05, 0.5, 0.95].map((x) => document.elementFromPoint(r.left + r.width * x, r.top - 4)).filter((h) => h && !h.contains(e) && e.compareDocumentPosition(h) & 4).map((h) => h.textContent.trim() || h.tagName); return { inside: r.bottom <= Math.min(b.bottom, innerHeight) + 1 && r.top >= b.top, over }; }),
+        on: async (ms = 700) => { await p.waitForTimeout(ms); return g.allow.isEnabled(); },
+        shot: async (name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `gate-${size.name}-${name}.png`) }); } },
+      };
+      return g;
+    };
+    const TESTS = {
+      tap: async (size, at) => {
+        const g = await open(size, 2, true);
+        check(await g.on(1000), `${at} a request that fits can be allowed without any scrolling`);
+        check(await g.p.evaluate(() => window.early) >= 1 && g.answers.length === 0, `${at} pressed in the moment it came on: no answer`, g.answers);
+        await (size.touch ? g.allow.tap() : g.allow.click()); await g.p.waitForTimeout(300);
+        check(g.answers.join() === 'approve', `${at} the same button half a second later: one answer`, g.answers);
+        return g;
+      },
+      fold: async (size, at) => {
+        const g = await open(size, 120);
+        await g.put(120); await g.p.waitForTimeout(600);
+        check(!(await g.on(0)) && (await g.live()).inside, `${at} folded, with its end in view: off`);
+        await g.card.locator('[data-approval-show-all]').evaluate((b) => b.click());
+        await g.p.waitForTimeout(100); const now = await g.live();
+        check(!now.inside && !(await g.on()), `${at} opened: its end is out of view, and it stays off`, now);
+        await g.shot('fold');
+        await g.put(120); check(await g.on(), `${at} its new end in view: on`);
+        return g;
+      },
+      keyboard: async (size, at) => {
+        const g = await open(size, 70);
+        await g.unsee();
+        // A keyboard that has just come up lies over the page, which hasn't got its new height yet: only the visible part says so, and tells nobody.
+        await g.p.evaluate((h) => { const real = window.visualViewport; window.under = h; Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => new Proxy(real, { get: (o, k) => (k === 'height' && window.under ? window.under : typeof o[k] === 'function' ? o[k].bind(o) : o[k]) }) }); }, Math.round(size.height * 0.45));
+        await g.put(60); const now = await g.live(); const y = await g.end.evaluate((e) => e.getBoundingClientRect().bottom);
+        check(now.inside && y > size.height * 0.45, `${at} the end stands on the page, under the keyboard`, { now, y });
+        check(!(await g.on(900)), `${at} under the keyboard is not in view: off`);
+        await g.p.evaluate(() => { window.under = 0; }); check(await g.on(), `${at} the keyboard is gone: on`);
+        return g;
+      },
+      jump: async (size, at) => {
+        const g = await open(size, 70);
+        await g.unsee(); const button = g.p.getByRole('button', { name: 'Jump to latest' }); await button.waitFor({ timeout: 5000 });
+        const up = await button.evaluate((b) => { let box = document.querySelector('[data-request-end]').parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; const r = b.getBoundingClientRect(); return box.getBoundingClientRect().bottom - (r.top + r.height / 2) - 4; });
+        await g.put(up); await g.p.waitForTimeout(150); const now = await g.live();
+        check(now.inside && now.over.length > 0, `${at} the last line is inside the page, under "Jump to latest"`, now);
+        await g.shot('jump');
+        check(!(await g.on(900)), `${at} covered by it: off`);
+        await g.put(up + 80); check(await g.on() && (await g.live()).over.length === 0, `${at} a little further, free of it: on`);
+        return g;
+      },
+      turn: async (size, at) => {
+        const g = await open(size, 70);
+        await g.put(120); check(await g.on(), `${at} its end in view: on`);
+        await g.put(-900); check(await g.on(), `${at} scrolled up again: still on`);
+        await g.p.setViewportSize({ width: size.height, height: size.width > 1000 ? 600 : size.width });
+        check(!(await g.on()) && !(await g.live()).inside, `${at} turned, with its end out of view: off`);
+        // Slowly down, and in the moment it comes on the last line really stands free.
+        let first = null;
+        for (let i = 0; i < 60 && !first; i += 1) { await g.p.evaluate(() => { let box = document.querySelector('[data-request-end]').parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; const gap = document.querySelector('[data-request-end]').getBoundingClientRect().bottom - box.getBoundingClientRect().bottom; box.scrollTop += gap > 60 ? gap - 40 : 6; }); await g.p.waitForTimeout(300); if (await g.allow.isEnabled()) first = await g.live(); }
+        check(!!first && first.inside && first.over.length === 0, `${at} scrolled down slowly: on only when the last line stands free, by its place now`, first);
+        await g.shot('turn');
+        return g;
+      },
+    };
+    const jobs = Object.entries(TESTS).filter(([k]) => !ONLY || k === ONLY).flatMap(([k, run]) => SIZES.map((size) => [k, run, size]));
+    await Promise.all(Array.from({ length: 4 }, async () => { while (jobs.length) { const [k, run, size] = jobs.shift(); try { const g = await run(size, `[${k}] ${size.name}:`); await g.ctx.close(); } catch (e) { check(false, `[${k}] ${size.name}: stopped: ${String(e.message).slice(0, 200)}`); } } }));
+  } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); server.kill(); }
+  console.log(failed ? `${failed} check(s) failed` : 'v2-real-gate: all checks passed');
+  process.exit(failed ? 1 : 0);
+})();
