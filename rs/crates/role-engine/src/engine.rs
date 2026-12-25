@@ -43,6 +43,7 @@ pub struct Cancel {
     me: Arc<watch::Sender<bool>>,
     parent: Option<Arc<watch::Sender<bool>>>,
     waits: Option<Waits>,
+    task: Option<Arc<str>>,
 }
 
 /// Told `true` when the call begins to wait for the model's turn and `false` when that ends.
@@ -72,6 +73,7 @@ impl Default for Cancel {
             me: Arc::new(watch::channel(false).0),
             parent: None,
             waits: None,
+            task: None,
         }
     }
 }
@@ -85,6 +87,15 @@ impl Cancel {
     pub fn on_waiting(mut self, told: Arc<dyn Fn(bool) + Send + Sync>) -> Cancel {
         self.waits = Some(Waits(told));
         self
+    }
+    /// The task the call is made for, for the transport.
+    #[must_use]
+    pub fn for_task(mut self, id: &str) -> Cancel {
+        self.task = Some(id.into());
+        self
+    }
+    pub fn task(&self) -> Option<&str> {
+        self.task.as_deref()
     }
     /// For the transport: the request stands in a queue and nobody works on it, until the answer is dropped.
     pub fn waiting(&self) -> Waiting {
@@ -121,6 +132,7 @@ impl Cancel {
             me: Arc::new(watch::channel(false).0),
             parent: Some(self.me.clone()),
             waits: self.waits.clone(),
+            task: self.task.clone(),
         }
     }
 }

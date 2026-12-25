@@ -122,6 +122,8 @@ pub struct LocalEngine {
     pub key: Option<Secret>,
     /// The task was started by a person: the caller may put their requests in that person's lane.
     pub person: bool,
+    /// The task the lease was opened for.
+    pub task_id: String,
 }
 
 /// One forwarded request: `POST {url}` with `Content-Type: application/json`, this `Accept` and this
@@ -813,6 +815,7 @@ impl<M: Machines> Relay<M> {
                 .filter(|k| !k.is_empty())
                 .map(|k| Secret(k.to_string())),
             person,
+            task_id: task_id.to_string(),
         };
         self.lease(
             owner,

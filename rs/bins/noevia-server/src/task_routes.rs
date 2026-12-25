@@ -260,6 +260,9 @@ pub(crate) fn unreachable() -> Response<Body> {
     reply::error(StatusCode::SERVICE_UNAVAILABLE, NODE_UNREACHABLE, true)
 }
 
+/// The Code tasks that wait for the engine now (code_waits.rs).
+type Waiting = std::collections::HashSet<String>;
+
 fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
     let id = job.id.as_str().unwrap_or("");
     match facts.get("approvals").get(id) {
@@ -268,9 +271,9 @@ fn card_of(facts: &JValue, job: &journals::Job) -> JValue {
     }
 }
 
-fn view_of(surface: Surface, job: &journals::Job, card: &JValue) -> JValue {
+fn view_of(surface: Surface, job: &journals::Job, card: &JValue, waiting: &Waiting) -> JValue {
     match surface {
-        Surface::Code => journals::code_view(job, card),
+        Surface::Code => crate::code_waits::shown(journals::code_view(job, card), waiting),
         Surface::Browser => journals::browser_view(job, card),
     }
 }
@@ -329,9 +332,13 @@ pub async fn serve(
     if let Target::Changes(raw, task) = target {
         return changes(app, data_dir, user, raw, task).await;
     }
+    let waiting = match surface {
+        Surface::Code => app.code_waits.now(app.config.maint.gate.as_deref()).await,
+        Surface::Browser => Waiting::new(),
+    };
     let work = tokio::task::spawn_blocking(move || match target {
-        Target::Active => list(&data_dir, &user, &facts, true),
-        Target::All => list(&data_dir, &user, &facts, false),
+        Target::Active => list(&data_dir, &user, &facts, &waiting, true),
+        Target::All => list(&data_dir, &user, &facts, &waiting, false),
         // Answered above.
         Target::Changes(..) => failed(Surface::Code),
         Target::State(surface, raw) => {
@@ -339,7 +346,7 @@ pub async fn serve(
                 return failed(surface);
             };
             match project_exists(&data_dir, &user, switch, &id) {
-                Ok(true) => state(&data_dir, &user, surface, &id, &facts),
+                Ok(true) => state(&data_dir, &user, surface, &id, &facts, &waiting),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
                 Err(()) => failed(surface),
             }
@@ -349,7 +356,7 @@ pub async fn serve(
                 return failed(surface);
             };
             match project_exists(&data_dir, &user, switch, &id) {
-                Ok(true) => task_view(&data_dir, &user, surface, &id, &task, &facts),
+                Ok(true) => task_view(&data_dir, &user, surface, &id, &task, &facts, &waiting),
                 Ok(false) => reply::error(StatusCode::NOT_FOUND, "project not found", true),
                 Err(()) => failed(surface),
             }
@@ -460,6 +467,7 @@ fn list(
     data_dir: &std::path::Path,
     user: &str,
     facts: &JValue,
+    waiting: &Waiting,
     unfinished: bool,
 ) -> Response<Body> {
     const FAILED: &str = "Could not load active tasks";
@@ -491,7 +499,10 @@ fn list(
     let tasks = matching
         .iter()
         .take(limit)
-        .map(|(job, name)| journals::active_row(job, name, &card_of(facts, job)))
+        .map(|(job, name)| {
+            let row = journals::active_row(job, name, &card_of(facts, job));
+            crate::code_waits::shown(row, waiting)
+        })
         .collect();
     answer(
         StatusCode::OK,
@@ -509,13 +520,14 @@ fn state(
     surface: Surface,
     project: &str,
     facts: &JValue,
+    waiting: &Waiting,
 ) -> Response<Body> {
     let Ok(jobs) = journals::list(data_dir, user, surface, Some(project), false) else {
         return failed(surface);
     };
     let tasks = jobs
         .iter()
-        .map(|job| view_of(surface, job, &card_of(facts, job)))
+        .map(|job| view_of(surface, job, &card_of(facts, job), waiting))
         .collect();
     let JValue::Obj(items) = facts else {
         return failed(surface);
@@ -537,10 +549,11 @@ fn task_view(
     project: &str,
     task: &str,
     facts: &JValue,
+    waiting: &Waiting,
 ) -> Response<Body> {
     match journals::get(data_dir, user, surface, project, task) {
         Ok(Found::Task(job)) => {
-            let mut view = view_of(surface, &job, &card_of(facts, &job));
+            let mut view = view_of(surface, &job, &card_of(facts, &job), waiting);
             // Only here, not in the lists.
             if let (Surface::Code, JValue::Obj(items)) = (surface, &mut view) {
                 items.push(("work".to_owned(), journals::work_view(&job)));

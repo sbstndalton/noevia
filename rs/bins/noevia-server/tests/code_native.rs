@@ -3340,6 +3340,31 @@ async fn a_person_s_task_goes_to_the_engine_in_the_person_s_lane() {
     .await;
 }
 
+/// One request with its head as text and its body.
+async fn read_whole(c: &mut TcpStream) -> Option<(String, String)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = c.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let want = head
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .map_or(0, |(_, v)| v.trim().parse::<usize>().unwrap());
+        if body.len() >= want {
+            return Some((head.to_string(), body.to_string()));
+        }
+    }
+}
+
 /// What [`gate_like`] was sent: the role asked for, and the `x-noevia-` headers it came with.
 type Asked = Arc<Mutex<Vec<(&'static str, std::collections::BTreeMap<String, String>)>>>;
 
@@ -3353,26 +3378,8 @@ async fn gate_like(roles: Arc<Mutex<Vec<&'static str>>>, asked: Asked) -> Socket
         while let Ok((mut c, _)) = listener.accept().await {
             let (handler, asked) = (Arc::clone(&handler), Arc::clone(&asked));
             tokio::spawn(async move {
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 8192];
-                let (head, body) = loop {
-                    let n = c.read(&mut chunk).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                    let text = String::from_utf8_lossy(&buf).to_string();
-                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
-                        continue;
-                    };
-                    let want = head
-                        .lines()
-                        .filter_map(|l| l.split_once(':'))
-                        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                        .map_or(0, |(_, v)| v.trim().parse::<usize>().unwrap());
-                    if body.len() >= want {
-                        break (head.to_string(), body.to_string());
-                    }
+                let Some((head, body)) = read_whole(&mut c).await else {
+                    return;
                 };
                 let (status, more, kind, text) = if head.starts_with("GET /models ") {
                     let (status, kind, text) = handler("GET", "/models", &Value::Null);
@@ -3463,6 +3470,224 @@ async fn the_planner_and_its_reviewer_wait_for_a_busy_engine() {
             holding(r._dir.path(), "QA raw words", &mut found);
             assert!(found.is_empty(), "{found:?}");
         }
+    })
+    .await;
+}
+
+/// A gate the test plays by hand: where the newest ticket stands, and what each waiting request is answered.
+struct Line {
+    place: Mutex<&'static str>,
+    tickets: Mutex<Vec<String>>,
+    answers: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<u16>>,
+}
+
+async fn line() -> (
+    SocketAddr,
+    Arc<Line>,
+    tokio::sync::mpsc::UnboundedSender<u16>,
+) {
+    let (say, answers) = tokio::sync::mpsc::unbounded_channel();
+    let line = Arc::new(Line {
+        place: Mutex::new("queued"),
+        tickets: Mutex::default(),
+        answers: tokio::sync::Mutex::new(answers),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handler = model_handler(Arc::default());
+    let at = Arc::clone(&line);
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = listener.accept().await {
+            let (handler, at) = (Arc::clone(&handler), Arc::clone(&at));
+            tokio::spawn(async move {
+                let Some((head, body)) = read_whole(&mut c).await else {
+                    return;
+                };
+                let (status, more, kind, text) = if head.starts_with("GET /models ") {
+                    let (status, kind, text) = handler("GET", "/models", &Value::Null);
+                    (status, "", kind, text)
+                } else if head.starts_with("GET /internal/queue?ticket=") {
+                    let place = *at.place.lock().unwrap();
+                    let newest = at.tickets.lock().unwrap().last().cloned();
+                    let asked = newest.is_some_and(|t| head.contains(&format!("ticket={t} ")));
+                    match place {
+                        "silent" => return,
+                        _ if asked && place != "gone" => (
+                            200,
+                            "",
+                            "application/json",
+                            json!({"state": place, "position": 1, "etaS": null}).to_string(),
+                        ),
+                        _ => (404, "", "application/json", "{}".into()),
+                    }
+                } else if head.starts_with("POST /v1/chat/completions ") {
+                    let mut answers = at.answers.lock().await;
+                    at.tickets
+                        .lock()
+                        .unwrap()
+                        .push(lane_of(&head)["x-noevia-ticket"].clone());
+                    match answers.recv().await {
+                        Some(503) => (
+                            503,
+                            "x-noevia-gate-refusal: queue_timeout\r\nretry-after: 1\r\n",
+                            "application/json",
+                            "{}".into(),
+                        ),
+                        Some(_) if body.contains("QA hello") => {
+                            (200, "", "application/json", "{}".into())
+                        }
+                        Some(_) => {
+                            let sent = serde_json::from_str(&body).unwrap();
+                            let (status, kind, text) =
+                                handler("POST", "/v1/chat/completions", &sent);
+                            (status, "", kind, text)
+                        }
+                        None => return,
+                    }
+                } else {
+                    (404, "", "application/json", "{}".into())
+                };
+                let out = format!("HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\n{more}content-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
+                let _ = c.write_all(out.as_bytes()).await;
+            });
+        }
+    });
+    (addr, line, say)
+}
+
+impl Rig {
+    /// Whether `task` shows `waiting_engine`: in its own answer, its project's, and both lists alike.
+    async fn waits(&self, task: &str) -> bool {
+        let row = |v: &Value| {
+            let rows = v["tasks"].as_array().unwrap();
+            let mine = rows.iter().find(|t| t["id"] == json!(task));
+            mine.map_or(Value::Null, |t| t["stage"].clone())
+        };
+        let mut said = vec![self.view(OWNER, task).await.1["stage"].clone()];
+        for path in [
+            self.code(""),
+            "/api/code/active".into(),
+            "/api/code/tasks".into(),
+        ] {
+            said.push(row(&self.call(OWNER, "GET", &path, None).await.1));
+        }
+        let n = said.iter().filter(|s| **s == "waiting_engine").count();
+        assert!(n == 0 || n == 4, "every answer says the same: {said:?}");
+        n == 4
+    }
+}
+
+impl Line {
+    fn at(&self, place: &'static str) {
+        *self.place.lock().unwrap() = place;
+    }
+    /// The `n`-th model request has arrived.
+    async fn asked(&self, n: usize) {
+        while self.tickets.lock().unwrap().len() < n {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// noevia#4659: `waiting_engine` is shown while the gate says that the task's own request waits, in every
+/// answer that shows a stage, and at no other moment: not once the engine took the request, not after a
+/// refusal, an answer or a stop, not when the gate does not say. The next request waits again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_says_that_it_waits_for_the_engine_only_while_it_does() {
+    within(async {
+        let env: &[(&str, &str)] = &[
+            ("MODEL_MANAGER_KIND", "llamacpp"),
+            ("INFERENCE_GATE_USER_TOKEN", USER_LANE),
+        ];
+        let start = |router, pipeline, port| Opts {
+            pipeline,
+            review: pipeline,
+            relay: true,
+            local_relay: true,
+            relay_port: Some(port),
+            router: Some(router),
+            env,
+            ..Opts::default()
+        };
+        let (router, line, say) = line().await;
+        let held = free_port();
+        let r = rig(start(router, true, held.port)).await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (status, v) = r
+            .start(json!({"repository": "qa-repo", "prompt": GREET, "promptPreparation": "planner", "approvePlan": false}))
+            .await;
+        assert_eq!(status, 202, "{v}");
+        let task = v["taskId"].as_str().unwrap().to_string();
+        // The Planner's request: queued, then its model is loaded for it, then read (no byte yet).
+        line.asked(1).await;
+        assert!(r.waits(&task).await);
+        line.at("switching");
+        assert!(r.waits(&task).await);
+        line.at("prefill");
+        assert!(!r.waits(&task).await, "a long prompt is work");
+        line.at("gone");
+        assert!(!r.waits(&task).await);
+        line.at("silent");
+        assert!(!r.waits(&task).await, "not said for sure");
+        // It waited too long and is asked again with a new ticket: the old one shows nothing.
+        line.at("queued");
+        say.send(503).unwrap();
+        line.asked(2).await;
+        assert!(r.waits(&task).await);
+        say.send(200).unwrap();
+        // The coding agent's request (through the relay), the reviewer's and the auditor's.
+        for n in 3..=5 {
+            line.at("prefill");
+            line.asked(n).await;
+            assert!(!r.waits(&task).await, "request {n} is taken");
+            line.at("queued");
+            assert!(r.waits(&task).await, "request {n} waits");
+            say.send(200).unwrap();
+        }
+        let _ = r.card(&task, "review_change").await;
+        assert!(!r.waits(&task).await, "it waits for its person now");
+        // Never written down: a front that starts again cannot say it.
+        let mut found = Vec::new();
+        holding(r._dir.path(), "waiting_engine", &mut found);
+        assert!(found.is_empty(), "{found:?}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_that_is_stopped_while_it_waits_no_longer_says_so() {
+    within(async {
+        let (router, line, _say) = line().await;
+        let held = free_port();
+        let r = rig(Opts {
+            relay: true,
+            local_relay: true,
+            relay_port: Some(held.port),
+            router: Some(router),
+            env: &[
+                ("MODEL_MANAGER_KIND", "llamacpp"),
+                ("INFERENCE_GATE_USER_TOKEN", USER_LANE),
+            ],
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+        let (_, v) = r
+            .start(json!({"repository": "qa-repo", "prompt": RUN}))
+            .await;
+        let task = v["taskId"].as_str().unwrap().to_string();
+        line.asked(1).await;
+        assert_eq!(r.view(OWNER, &task).await.1["stage"], json!("waiting_engine"));
+        let (status, _) = r
+            .call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None)
+            .await;
+        assert_eq!(status, 200);
+        // The gate still knows the ticket; the task does not care any more.
+        let end = r.ended(&task).await;
+        assert_eq!(end["status"], json!("cancelled"), "{end}");
+        assert_ne!(end["stage"], json!("waiting_engine"));
+        let gate = r.app.config.maint.gate.as_deref();
+        assert!(r.app.code_waits.now(gate).await.is_empty());
     })
     .await;
 }

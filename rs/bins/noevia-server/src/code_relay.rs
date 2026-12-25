@@ -89,7 +89,11 @@ pub fn parse_local_switch(raw: Option<&str>) -> Result<bool, String> {
 }
 
 /// The machine's answer, its body read chunk by chunk.
-pub struct MachineAnswer(reqwest::Response);
+pub struct MachineAnswer(
+    reqwest::Response,
+    /// Kept as long as the answer comes: its task works.
+    Option<crate::code_waits::InFlight>,
+);
 
 /// The inference gate's own refusals only (it marks each one), and of those the ones it says to try again:
 /// `retry-after` is there exactly then. An engine's 503 is an answer like any other.
@@ -149,6 +153,8 @@ pub struct FrontMachines {
     service: Option<Arc<crate::machine_service::Service>>,
     /// The front's inference gate: a person's task goes to it in the person's lane (noevia#4659).
     gate: Option<Arc<crate::model_maint::gate::Gate>>,
+    /// Where the requests of tasks on this machine's engine are kept while they are in flight.
+    waits: Arc<crate::code_waits::Waits>,
 }
 
 impl FrontMachines {
@@ -174,7 +180,14 @@ impl FrontMachines {
             roles: Mutex::new(HashMap::new()),
             service: None,
             gate: None,
+            waits: Arc::default(),
         }
+    }
+
+    /// Keep the requests in flight in the front's own table (code_waits.rs).
+    pub fn with_waits(mut self, waits: Arc<crate::code_waits::Waits>) -> Self {
+        self.waits = waits;
+        self
     }
 
     /// Attach the inference gate. Its user-lane headers go with the requests of a task a person started,
@@ -368,6 +381,7 @@ impl Machines for FrontMachines {
             let value = crate::bearer::bearer(key.expose()).ok_or(Unsent(ConnectWhy::Other))?;
             post = post.header(reqwest::header::AUTHORIZATION, value);
         }
+        let mut ticket = None;
         if request.local.as_ref().is_some_and(|l| l.person) {
             // Without them the gate takes the task for an unknown automatic caller, and those it never lets
             // wait: 409 while anybody else is being answered. A new ticket each time, also on a second try.
@@ -375,9 +389,16 @@ impl Machines for FrontMachines {
             for (name, value) in
                 crate::chat_classify_native::local_gate_user_headers(gate, &request.url)
             {
+                if name == crate::inference_queue::TICKET_HEADER {
+                    ticket = value.to_str().ok().map(str::to_string);
+                }
                 post = post.header(name, value);
             }
         }
+        let in_flight = request
+            .local
+            .as_ref()
+            .map(|l| self.waits.sent(&l.task_id, ticket));
         let sent = post.body(request.body).send().await.map_err(|e| {
             Unsent(if model_stream::net::refused_in_chain(&e) {
                 ConnectWhy::NotOnThisNetwork
@@ -393,7 +414,10 @@ impl Machines for FrontMachines {
             // `redirect: 'error'`: a redirect is a failed fetch, never followed.
             return Err(Unsent(ConnectWhy::Redirect));
         }
-        Ok(MachineAnswer(sent))
+        if let Some(f) = &in_flight {
+            f.answered();
+        }
+        Ok(MachineAnswer(sent, in_flight))
     }
 
     fn connect_error(&self, target: &Target, error: Option<&Unsent>) -> String {
@@ -622,13 +646,14 @@ pub async fn start(
     interfaces: impl FnOnce() -> Vec<String>,
 ) -> Option<Arc<State>> {
     let log: code_engine_relay::LogFn = Arc::new(|e| log_relay(&e));
-    start_with(None, None, target, get, interfaces, log).await
+    start_with(None, Arc::default(), None, target, get, interfaces, log).await
 }
 
 /// [`start`] with an optional machine service for native turn accounting (noevia#3222), the inference
 /// gate (noevia#4659) and a log sink.
 pub async fn start_with(
     gate: Option<Arc<crate::model_maint::gate::Gate>>,
+    waits: Arc<crate::code_waits::Waits>,
     service: Option<Arc<crate::machine_service::Service>>,
     target: TargetReader,
     get: &(impl Fn(&str) -> Option<String> + Sync),
@@ -641,7 +666,8 @@ pub async fn start_with(
                 Some(svc) => m.with_machines(svc),
                 None => m,
             }
-            .with_gate(gate),
+            .with_gate(gate)
+            .with_waits(waits),
         ),
         Err(e) => {
             log(failed(e));
@@ -761,6 +787,7 @@ pub async fn boot_with_log(
     let target = front_target(Arc::downgrade(app), tokio::runtime::Handle::current());
     match start_with(
         app.config.maint.gate.clone(),
+        Arc::clone(&app.code_waits),
         Some(Arc::clone(&app.machines)),
         target,
         get,
@@ -1674,7 +1701,11 @@ connection: close
             url: format!("{base}/v1/chat/completions"),
             accept: "text/event-stream".into(),
             body: "{}".into(),
-            local: Some(code_engine_relay::LocalEngine { key: None, person }),
+            local: Some(code_engine_relay::LocalEngine {
+                key: None,
+                person,
+                task_id: "qa-task".into(),
+            }),
         }
     }
 

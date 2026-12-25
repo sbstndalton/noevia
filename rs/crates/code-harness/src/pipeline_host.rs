@@ -679,10 +679,10 @@ struct EngineSession<D: role_engine::Deps + 'static> {
     blocking: Arc<role_engine::Blocking>,
 }
 
-fn role_cancel(signal: &Signal) -> (role_engine::Cancel, Option<u64>) {
+fn role_cancel(signal: &Signal, task_id: &str) -> (role_engine::Cancel, Option<u64>) {
     // While the call stands in the queue for the model, the stage's deadlines stand still.
     let (over, holds) = (signal.clone(), Mutex::new(Vec::new()));
-    let cancel = role_engine::Cancel::new().on_waiting(Arc::new(move |waits| {
+    let cancel = role_engine::Cancel::new().for_task(task_id).on_waiting(Arc::new(move |waits| {
         let mut holds = holds.lock().unwrap_or_else(PoisonError::into_inner);
         if waits {
             holds.push(over.hold());
@@ -696,7 +696,7 @@ fn role_cancel(signal: &Signal) -> (role_engine::Cancel, Option<u64>) {
 
 impl<D: role_engine::Deps + 'static> driver::Roles for EngineRoles<D> {
     fn pin_model(&self, req: &JValue, signal: &Signal) -> Result<Pin, Fail> {
-        let (cancel, hook) = role_cancel(signal);
+        let (cancel, hook) = role_cancel(signal, req.get("taskId").as_str().unwrap_or(""));
         let pin = role_engine::PinRequest {
             task_id: req.get("taskId").as_str().unwrap_or("").to_string(),
             model: req.get("model").as_str().map(str::to_string),
@@ -749,7 +749,7 @@ impl<D: role_engine::Deps + 'static> crate::review_gate::ReviewRoles for EngineR
 
 impl<D: role_engine::Deps + 'static> driver::Session for EngineSession<D> {
     fn call(&self, req: &JValue, signal: &Signal) -> Result<JValue, Fail> {
-        let (cancel, hook) = role_cancel(signal);
+        let (cancel, hook) = role_cancel(signal, self.session.task_id.as_str());
         let num = |k: &str| req.get(k).as_num();
         let call = role_engine::CallRequest {
             role: req.get("role").as_str().unwrap_or("").to_string(),

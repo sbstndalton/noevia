@@ -82,6 +82,7 @@ pub mod code_egress;
 pub mod code_facts;
 pub mod code_net;
 pub mod code_relay;
+pub mod code_waits;
 pub mod code_routes;
 pub mod code_worktree_helper;
 pub mod config;
@@ -834,6 +835,8 @@ pub struct App {
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
     /// The Code engine relay (code_relay.rs), set once at boot only with `NOEVIA_RUST_CODE_RELAY=1`.
     pub code_relay: std::sync::OnceLock<Arc<code_relay::State>>,
+    /// The model requests of Code tasks in flight, to say which tasks wait for the engine (code_waits.rs).
+    pub code_waits: Arc<code_waits::Waits>,
     pub machines: Arc<machine_service::Service>,
     pub auto_roles: auto_roles_routes::Writer,
     /// Native in-process folder-scan cache (`NOEVIA_RUST_MODEL_MANAGER_SCAN=1`).
@@ -1129,6 +1132,7 @@ impl App {
             approvals,
             turn_fences,
             code_relay: std::sync::OnceLock::new(),
+            code_waits: Arc::default(),
             machines: Arc::new(machine_service::Service::default()),
             specialist_runs: Arc::new(specialist_runs::RunRegistry::new()),
             gateway: gateway::State::default(),

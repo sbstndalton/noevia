@@ -887,6 +887,11 @@ impl role_engine::Deps for FrontRoles {
             if let Some(ms) = req.timeout_ms {
                 b = b.timeout(Duration::from_millis(ms));
             }
+            // Named to the readers of the task while it is in flight (code_waits.rs).
+            let _in_flight = gate.and(self.app.upgrade()).and_then(|app| {
+                let task = cancel.task()?;
+                Some(app.code_waits.sent(task, ticket.clone()))
+            });
             let sent = tokio::select! {
                 r = in_line(gate, ticket.as_deref(), &cancel, b.send()) => r.map_err(transport)?,
                 () = cancel.cancelled() => return Err(transport("aborted")),
