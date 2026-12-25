@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -14,6 +14,10 @@ import { ContextMeter } from '../components/ContextMeter';
 import { useSkillPinOptions } from '../../shared/skill-pin-options';
 import type { SkillPin } from '../../shared/api-contract';
 import { ChatLinks } from '../components/ChatLinks';
+import { EngineEnd, EngineLine } from '../components/EngineLine';
+import { engineEnd, engineFirst, engineSays } from '../lib/engine-line';
+import { LiveSteps, type CallParts } from '../components/LiveSteps';
+import { mayUseDiary, replySteps, usedDiary } from '../lib/live-steps';
 import { RouteWhy } from '../components/RouteWhy';
 import { RouteBadge } from '../components/RouteBadge';
 import { RouteFallbackNote } from '../components/RouteFallbackNote';
@@ -65,7 +69,7 @@ import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { useFreshInk } from '../lib/fresh-ink';
-import { serverHas } from '../data/server-copy';
+import { serverHas, serverHasMessage } from '../data/server-copy';
 import { isResident } from '../../shared/model-residency';
 import { isSystemModel } from '../../shared/model-system';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
@@ -100,12 +104,12 @@ export function greeting(t: Translate, name: string, been: boolean | null, awake
   return { hello: t('chat.greeting.hey', { name }), more: say(been, 'chat.greeting.back') };
 }
 
-function CopyButton({ text, label }: { text: string; label?: string }) {
+function CopyButton({ text, label }: { text: string | (() => string); label?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   return (
     <Button variant="ghost" size="icon-sm" aria-label={copied ? t('common.copied') : label ?? t('common.copy')} onClick={() => {
-      navigator.clipboard?.writeText(text).catch(() => {});
+      navigator.clipboard?.writeText(typeof text === 'string' ? text : text()).catch(() => {});
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     }}>
@@ -190,6 +194,24 @@ function ToolResult({ call, result }: { call: ToolCallView; result: string }) {
   );
 }
 
+const toolStatusText = (t: Translate, c: ToolCallView, ranOut: boolean): string => c.notRunReason === 'webOff' && c.status === 'stopped' ? t('chat.tool.notRunWebOff')
+  : ranOut && c.status === 'denied' ? t('chat.genui.notAnswered') : t(TOOL_STATUS[c.status ?? 'done']);
+
+/** What a tool call was asked and what came back, behind a tap on its row. */
+function ToolCallBody({ c }: { c: ToolCallView }) {
+  const t = useT();
+  return (
+    <>
+      {c.notRunReason === 'webOff' && <p data-web-off-hint className="mb-2 rounded-sm bg-field px-2.5 py-1.5 text-xs leading-snug text-fg">{t('chat.tool.notRunWebOffHint')}</p>}
+      {c.args && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg-muted">{c.args}</pre>}
+      {c.result && <ToolResult call={c} result={c.result} />}
+    </>
+  );
+}
+
+/** A page save that was under way when the reply stopped: whether it went through is not known, and its note says so. */
+const stoppedPageSave = (c: ToolCallView): boolean => c.name === 'space_page_save' && c.status === 'stopped' && !c.notRun;
+
 /** `ranOut`: nobody answered the cards of this reply in time, so its unapproved calls were not declined by anyone (#2968). */
 export function ToolCalls({ calls, ranOut = false, onDecide }: { calls: ToolCallView[]; ranOut?: boolean; onDecide?: (approvalId: string, d: 'approve' | 'deny' | 'approve_all') => void }) {
   const t = useT();
@@ -217,20 +239,18 @@ export function ToolCalls({ calls, ranOut = false, onDecide }: { calls: ToolCall
             </ApprovalCard>
           );
         }
-        const stoppedInFlightPageSave = c.name === 'space_page_save' && c.status === 'stopped' && !c.notRun;
+        const stoppedInFlightPageSave = stoppedPageSave(c);
         return (
           <li key={`${c.name}-${i}`} style={staggerStyle(i)} className="nv-list-item rounded-md bg-surface text-sm">
             <Collapsible>
               <CollapsibleTrigger className="group/tool flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-fg-muted hover:text-fg">
                 <Wrench className="size-3.5 shrink-0" strokeWidth={1.75} />
                 <span className="min-w-0 flex-1 truncate text-xs" title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${c.target}` : ''}</span>
-                <span className={cn('shrink-0 text-xs', c.status === 'pending' ? 'text-warning' : 'text-fg-subtle')}>{c.notRunReason === 'webOff' && c.status === 'stopped' ? t('chat.tool.notRunWebOff') : ranOut && c.status === 'denied' ? t('chat.genui.notAnswered') : t(TOOL_STATUS[c.status ?? 'done'])}</span>
+                <span className={cn('shrink-0 text-xs', c.status === 'pending' ? 'text-warning' : 'text-fg-subtle')}>{toolStatusText(t, c, ranOut)}</span>
                 <ChevronRight className="size-3.5 shrink-0 transition-transform duration-sm ease-standard motion-reduce:transition-none group-data-[state=open]/tool:rotate-90" />
               </CollapsibleTrigger>
               <CollapsibleContent className="border-t border-border px-2.5 py-2">
-                {c.notRunReason === 'webOff' && <p data-web-off-hint className="mb-2 rounded-sm bg-field px-2.5 py-1.5 text-xs leading-snug text-fg">{t('chat.tool.notRunWebOffHint')}</p>}
-                {c.args && <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs text-fg-muted">{c.args}</pre>}
-                {c.result && <ToolResult call={c} result={c.result} />}
+                <ToolCallBody c={c} />
               </CollapsibleContent>
             </Collapsible>
             {stoppedInFlightPageSave && (
@@ -328,8 +348,13 @@ function ReplyProse({ text, live }: { text: string; live: boolean }) {
   useFreshInk(ref, text.length, live);
   return <div ref={ref} dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={text} autolink /></div>;
 }
-export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
+/** Waits of the engine itself (PR 2 words them in the same line). */
+const ENGINE_WAITS: readonly string[] = ['loadingModel', 'waitingForModel', 'waitingEngine', 'loadingLongContext'];
+
+export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit, diaryBefore = false, firstMessage = false, shorten }: { m: Message; /** This reply answers the chat's first message. */ firstMessage?: boolean; /** Shortens the chat and sends the message again; absent where that cannot help. */ shorten?: { busy: boolean; run: () => void }; /** An earlier reply of this chat used the Diary. */ diaryBefore?: boolean; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
+  // The tools' names and the note under a reply come from the shared texts: drawn again when those arrive.
+  useSharedT();
   const shell = useContext(ShellContext);
   const openSettings = shell?.openSettings;
   const isMobile = shell?.isMobile ?? true;
@@ -341,12 +366,33 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
   const [actionError, setActionError] = useState<string | null>(null);
   const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
   const web = live ? [] : webSources(m.toolCalls);
+  const ranOut = m.paused?.reason === 'unanswered' || m.paused?.reason === 'withdrawn';
+  const steps = replySteps(m, { live, ranOut, thoughts: diaryBefore ? 'none' : mayUseDiary(m) ? 'word' : 'all', label: (name) => toolLabel(sharedT, name) });
+  // One line only: while the reply waits for the engine, that line says so instead.
+  // A question to the person goes before everything; then what only the engine can do; then the newest step.
+  const asks = steps.some((s) => s.kind === 'asking' && s.state === 'open');
+  const engineSaid = live && !m.content && !atCard && !asks && m.engine && (engineFirst(m.engine) || !steps.length) ? engineSays(m.engine, { firstMessage }) : null;
+  const waitsForEngine = !!engineSaid || (!m.engine && (!!m.queue || (!!m.processingStatus && ENGINE_WAITS.includes(m.processingStatusId ?? ''))));
+  const stepping = live && !m.content && steps.length > 0 && !waitsForEngine;
+  const ended = live ? null : engineEnd(m.engine, { failed: !!m.error, saved: serverHasMessage(chat.chatId, prev), canShorten: last && !!shorten });
+  const cards = m.toolCalls?.filter((c) => c.status === 'pending' || stoppedPageSave(c)) ?? [];
+  const callParts: CallParts = {
+    status: (c) => toolStatusText(t, c, ranOut),
+    body: (c) => <>
+      <p className="mb-1 text-xs text-fg-subtle" title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</p>
+      <ToolCallBody c={c} />
+    </>,
+  };
   const account = accountOfReply(m);
   return (
     <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {account ? <AccountBy by={account} /> : !isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
-      {m.reasoning && <ThinkingPanel m={m} live={live} />}
-      {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} ranOut={m.paused?.reason === 'unanswered' || m.paused?.reason === 'withdrawn'} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
+      {engineSaid && <EngineLine view={m.engine!} said={engineSaid} since={m.at} />}
+      {!(live && !m.content && waitsForEngine) && <LiveSteps steps={steps} live={live} last={last} alone={!live && !m.content && !!m.reasoning} running={stepping} parts={callParts}
+        thought={(text) => <div className="text-sm text-fg-muted"><MarkdownPreview text={text} /></div>}
+        note={m.toolCalls?.some((c) => c.notRunReason === 'webOff') ? t('chat.tool.notRunWebOff') : null} />}
+      {/* What asks something of the person, or says what they must know, is never folded away. */}
+      {cards.length > 0 && <ToolCalls calls={cards} ranOut={ranOut} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {!live && !m.error && m.paused && m.paused.reason !== 'stopped' && <PausedNote pause={m.paused} />}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       {m.coworkTask && <Later><TaskCard task={m.coworkTask} disabled={chat.streaming} onRetry={() => { if (prev) chat.rerunTask(prev.content, m.coworkTask!.repository); }} /></Later>}
@@ -365,7 +411,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !atCard && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} data-wait={m.queue ? undefined : m.processingStatusId} className={cn('text-sm motion-safe:animate-pulse', m.processingStatusId ? 'text-fg-muted' : 'text-fg-subtle')}>{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
+      {live && !atCard && !m.content && !stepping && !m.engine && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} data-wait={m.queue ? undefined : m.processingStatusId} className={cn('text-sm motion-safe:animate-pulse', m.processingStatusId ? 'text-fg-muted' : 'text-fg-subtle')}>{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}{live && <span aria-hidden="true" data-streaming-caret="" className="nv-caret" />}</div> : <ReplyProse text={m.content} live={live} />)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
       {live && !atCard && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle motion-safe:animate-pulse">{t('chat.keptRunning')}</p>}
@@ -390,7 +436,8 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
           <span className="min-w-0">{m.warning}</span>
         </p>
       )}
-      {m.error && (
+      {ended && (m.error || last) && <EngineEnd said={ended} busy={ended.action === 'shorten' && shorten?.busy} onAction={!last ? undefined : ended.action === 'shorten' ? shorten?.run : ended.action === 'goOn' ? chat.continueReply : () => chat.retry(m.id)} />}
+      {m.error && !ended && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm text-danger bg-danger/10">
           <span className={cn('flex-1', m.failureAction && 'basis-full')}>{m.failure || m.content || t('chat.replyFailed')}</span>
           {/* #3505: every saved Automatic role names a model that is gone: the way out is Settings, where the roles are chosen. */}
@@ -517,6 +564,19 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
   );
 }
 
+/** What the rows of a chat read of it. `approvalsElsewhere` is only read for the newest reply, which is never held back. */
+export const ROW_READS = ['chatId', 'streaming', 'genUi', 'decideTool', 'decideRouting', 'rerunTask', 'retry', 'continueReply', 'regenerate', 'chooseAnswer', 'chooseVersion', 'editAndRerun', 'answerUi'] as const satisfies readonly (keyof ChatApi)[];
+type RowProps = Parameters<typeof AssistantMessage>[0];
+/** A long chat draws only what changed: each word of an answer is one row, not three hundred. The newest reply is always drawn again. */
+export function sameRow(a: Partial<RowProps>, b: Partial<RowProps>): boolean {
+  if (a.last || b.last) return false;
+  const names = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof RowProps>;
+  for (const name of names) if (name !== 'chat' && !Object.is(a[name], b[name])) return false;
+  return ROW_READS.every((name) => a.chat?.[name] === b.chat?.[name]);
+}
+const AssistantRow = memo(AssistantMessage, sameRow);
+const UserRow = memo(UserMessage, sameRow);
+
 /** The docked box grows (a long draft, attachments, the "engine is down" line). The page keeps its real height, so a starter reached with the keyboard scrolls clear of
  *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further. */
 function homeBoxHeight(box: HTMLDivElement | null) {
@@ -579,7 +639,7 @@ function ChatScreen() {
   // #223: the model chosen for this chat. A free chat holds one; so does a project chat the project is known for (not before the lists are read, and not a
   // chat started from a project page before its first message: it has no row, so no project here yet).
   const projectLocal = useProjectIsLocal(project);
-  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal)));
+  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal)), sub ? null : { key: draftKey, userId: user.id });
   const chat = useChat(chatId, row, !!sub && !started, chatHome, modelChoice.choice);
   const chatModelProp = modelChoice.enabled ? { choice: modelChoice.choice, onChoose: modelChoice.choose, onClear: modelChoice.clear } : undefined;
   // C17: chat organising (suggested project and tags) is the server's switch; off means no request of its own.
@@ -688,6 +748,13 @@ function ChatScreen() {
     go('chat');
   };
   const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming, answersElsewhere(messages, modelChoice.choice, project));
+  // "Shorten it" is offered only where it can help: a chat long enough to have something to shorten, a message without a pinned skill (the
+  // server refuses those), and once. It shortens, then sends the same message again.
+  const shortenTried = useRef(new Set<string>());
+  const shortenFor = (ask: Message | undefined, reply: Message) => {
+    if (ask?.role !== 'user' || ask.skill || !context.compactable || chat.tooLong || chat.saveError || (shortenTried.current.has(ask.content) && !context.busy)) return undefined;
+    return { busy: context.busy, run: () => { shortenTried.current.add(ask.content); void context.compact().then((done) => { if (done) chat.retry(reply.id); }); } };
+  };
 
   const viewport = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
@@ -843,7 +910,7 @@ function ChatScreen() {
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
   const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : accountOfReply(m) ? accountReplyName(accountOfReply(m)!) : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
-  const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
+  const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
@@ -927,16 +994,17 @@ function ChatScreen() {
                   const firstUserIndex = messages.findIndex((x) => x.role === 'user');
                   const firstReply = messages[firstUserIndex + 1];
                   const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
+                  const firstDiary = messages.findIndex(usedDiary);
                   return messages.map((m, i) => m.role === 'user' ? (
                     <div key={m.id} className="@container flex min-w-0 flex-col gap-3">
-                      <UserMessage m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
+                      <UserRow m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
                       {i === firstUserIndex && !firstReplyEmptyStop && framing && frame.drafts[chatId] && (
                         <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
                           onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
                       )}
                     </div>
                   ) : (
-                    <AssistantMessage key={m.id} m={m} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
+                    <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={i === messages.length - 1 ? shortenFor(messages[i - 1], m) : undefined} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                 })()}
                 <WaitingApproval chat={chat} />

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { acceptInvitation, completeRecovery, logout, mfaLogin, passwordLogin, probeSession, type AuthUser } from '../../shared/api';
 import { plainError } from '../lib/errors';
 import '../i18n/auth';
@@ -96,12 +96,17 @@ function nextPhase(user: AuthUser, guided: boolean, offerPasskey = false): Phase
   return { kind: 'signed-in', user };
 }
 
-export function SessionGate({ signIn, guided, children }: { signIn: (props: SignInProps) => ReactNode; guided?: (props: GuidedProps) => ReactNode; children: ReactNode }) {
+export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: (props: SignInProps) => ReactNode; guided?: (props: GuidedProps) => ReactNode;
+  /** The app is about to open for this account; what it needs can be asked for. */ onSignedIn?: () => void; children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
   // Read by the effect that runs once; whether the page has guided screens does not change while it lives.
   const hasGuided = useRef(!!guided);
   const phaseKind = useRef<Phase['kind']>('checking');
   phaseKind.current = phase.kind;
+  const opensFor = phase.kind === 'signed-in' ? phase.user.id : '';
+  const tell = useRef(onSignedIn);
+  tell.current = onSignedIn;
+  useLayoutEffect(() => { if (opensFor) tell.current?.(); }, [opensFor]);
   // The challenge the code step answers, read by the callbacks above without re-creating them on every state change.
   const mfaToken = useRef('');
   if (phase.kind === 'mfa') mfaToken.current = phase.mfaToken;

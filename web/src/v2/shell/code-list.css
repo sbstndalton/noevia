@@ -33,7 +33,9 @@
 .side[data-rail-mode="code"], .side[data-rail-mode="code"] .side-label { background: var(--bg) }
 
 .code-listing { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0 }
-.code-home { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-1) calc(56px + var(--sp-8)) }
+.code-home { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: var(--sp-1) }
+/* Room for the round button under the last row. A box of its own: padding at the end of a scrolling column isn't counted by every Safari. */
+.code-home::after { content: ""; flex: none; height: calc(56px + var(--sp-8)) }
 [data-shell="phone"] :is(.code-find > label, .code-only) { min-height: 44px }
 [data-shell="phone"] .code-find input { font-size: 16px }
 [data-shell="phone"] .code-row { gap: var(--sp-3); min-height: 60px; padding: var(--sp-3); font-size: 16px }

@@ -121,6 +121,13 @@ test('a very small phone can put the line away while he types: it carries the ma
   await shell(world(), { phone: true }, async (d) => { assert.equal(line(d).closest('[data-active-tasks]') !== null, true); });
   const css = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/components/waiting.css'), 'utf8');
   assert.match(css, /main:not\(\[data-little-room\], \[data-little-room\] \*\):has\(\.waiting-line\) \.top\[data-mobile\]/);
+  // On its side: upright at the edge, and the number is told short there; the words stay for whoever listens.
+  assert.match(css, /@media \(max-height: 30rem\) \{\s*main[^{]*\{ position: relative; padding-inline-end: 44px \}/);
+  assert.doesNotMatch(css, /safe-area-inset-(left|right)/, '#root keeps clear of the notch at the side, once');
+  const her = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/surfaces/novie-computer.css'), 'utf8');
+  assert.doesNotMatch(her, /\.her-screen:not\(:first-child\)/, 'the empty place of the line is no notice');
+  await shell(world(), {}, async (d) => { assert.deepEqual([line(d).dataset.short, line(d).textContent], ['2', '2 things wait for you']); });
+  await shell(world({ total: 140 }), {}, async (d) => assert.equal(line(d).dataset.short, '2+'));
 });
 
 test('nothing waits: no line, whatever runs; the page says so, and that other places are not on it', async () => {

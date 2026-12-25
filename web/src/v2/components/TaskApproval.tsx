@@ -8,7 +8,8 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 import { isPipelineCard, isPlan, planParts } from '../lib/pipeline-model';
-import { actionLines, isToolName, isWhole } from '../lib/question-model';
+import { actionLines, isToolName, isWhole, whyNotAllowed } from '../lib/question-model';
+import { titleIsPath } from '../lib/question-path';
 import { ActionCode } from './ActionCode';
 import { AcceptSummary, AcceptWhat, PlanBody, ReviewVerdict } from './PipelineCards';
 import { showEnd, showStart, useSeen } from './use-seen';
@@ -69,9 +70,9 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
   const seen = useSeen(noChange ? '' : `${id} ${opened}`, end, false, start);
   const leads = seen === 'below' || seen === 'above';
   const shut = busy || seen !== 'seen';
-  const more = approval.title && !isToolName(approval) && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
+  const more = approval.title && !isToolName(approval) && !titleIsPath(approval) && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
-  const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? t('projects.code.q.notWhole') : !plan && !standing ? t('projects.approval.everyTime') : null;
+  const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? whyNotAllowed(approval) : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
     <ApprovalCard role="group" tabIndex={-1} which={id} start={noChange ? undefined : start} aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
       open={!noChange} onOpened={() => setOpened((n) => n + 1)} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
@@ -88,6 +89,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
       {review && !noChange && <AcceptWhat approval={approval} />}
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
+      {approval.asleep && onDecide && !noChange && <p data-asleep="" className="text-fg-muted">{t('projects.code.asleep')}</p>}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
       {/* The way to the end goes away once it was seen: the focus stays with the card, not nowhere. */}
       {/* Text too long to be shown at once keeps the answer off: then the details are open, so the way to the rest can be seen. */}
