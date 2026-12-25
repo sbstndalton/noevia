@@ -484,6 +484,9 @@ person's answer accepts; there is no standing allow, and a timeout or cancel is 
 provider, a refused context, an error, a timeout or an invalid verdict all fail closed to the same
 card marked "Not reviewed", with the reason. The production reviewer calls the default local
 provider and refuses an external one. Flag off, the journal and task view are unchanged (tested).
+Since #4687 a task whose agent turn failed is offered for review too when its branch has a new commit;
+it still ends as failed, with the same sentence. A failed task without a commit, a stopped one, and one
+the rules ended or that was not given back cleanly get no review.
 Live evaluation on the real engine needs owner authorisation.
 
 ---
