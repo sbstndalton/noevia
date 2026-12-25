@@ -24,7 +24,7 @@ Plainer and more exact texts in all nine languages, also around the Diary lock: 
 
 A chat over 5,000 messages keeps its oldest messages in the chat's archive instead of dropping them; exports hold them, and an import no longer cuts them off (#4507).
 
-A page that comes back to a running answer (a reload, a second device) can learn what the answer is doing: `POST /api/chat/running` then also answers `engine`, the newest state, to the account the chat belongs to only. What isn't known stays empty. Off unless `NOEVIA_LIVE_STATUS=1`; the page doesn't show it yet.
+A page that comes back to a running answer (a reload, a second device) can learn what the answer is doing: `POST /api/chat/running` then also answers `engine`, the newest state, to the account the chat belongs to only. What isn't known stays empty. Off unless `NOEVIA_LIVE_STATUS=1`.
 
 When an answer to a Code task's question is not taken, the page says why: another task of the project is working, the work can't be taken up again, or the question doesn't show all that it would allow. The question stays, in Code, in the chat and on the Agents page; until now it could read "already answered" or an error of its own. A question whose assistant has stopped says that the answer starts it again. "If nobody answers in time" and "a card left unanswered counts as a decline" are gone, since questions wait now.
 
