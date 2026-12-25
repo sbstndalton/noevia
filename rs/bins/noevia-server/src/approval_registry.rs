@@ -1303,10 +1303,14 @@ mod tests {
         let big = json!({"id": "w1", "args": "x".repeat(MAX_CARD_TEXT + 1)});
         assert!(!r.show(OWNER, "w1", &big), "too large to keep");
         let other = json!({"id": "w1", "name": "project_write_file", "target": "other.md"});
-        assert!(!r.show(OWNER, "w1", &other), "a second card for one question");
+        assert!(
+            !r.show(OWNER, "w1", &other),
+            "a second card for one question"
+        );
         let kept = r.open_in(OWNER, "c1").unwrap();
         let kept = kept.first().and_then(|q| q.card.clone()).unwrap();
-        assert_eq!(kept["target"], "qa.md", "the first one stays");
+        let target = kept.get("target").and_then(Value::as_str);
+        assert_eq!(target, Some("qa.md"), "the first one stays");
         let waiter = {
             let r = Arc::clone(&r);
             tokio::spawn(async move { r.wait(OWNER, "w1").await })
