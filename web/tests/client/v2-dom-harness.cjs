@@ -61,10 +61,11 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   w.HTMLElement.prototype.scrollIntoView = () => {};
   // jsdom has no layout: everything lies at 0 and has no height. The marks of a permission question stand where he would see them, the beginning at 100 and the end at
-  // `w.endAt`; a test that holds the end back puts it far below (v2-project-world.cjs, standInView).
+  // `w.endAt`; a test that holds the end back puts it far below (v2-project-world.cjs, standInView). What holds them is as high as the window.
   w.endAt = 400;
   w.HTMLElement.prototype.getBoundingClientRect = function () {
     const y = this.matches('[data-action-end], [data-request-end]') ? w.endAt : this.matches('[data-request-start]') ? 100 : null;
+    if (y === null && this.querySelector('[data-action-end], [data-request-end], [data-request-start]')) return { x: 0, y: 0, left: 0, top: 0, right: 300, bottom: w.innerHeight, width: 300, height: w.innerHeight };
     return y === null ? w.Element.prototype.getBoundingClientRect.call(this) : { x: 0, y, left: 0, top: y, right: 300, bottom: y + 1, width: 300, height: 1 };
   };
   w.HTMLElement.prototype.hasPointerCapture = () => false;
