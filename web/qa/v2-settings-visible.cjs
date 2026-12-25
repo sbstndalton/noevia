@@ -5,8 +5,9 @@
 //   npm run build && QA_SHOTS=<dir> QA_PART=measure|controls QA_ENGINES="chromium webkit" node qa/v2-settings-visible.cjs
 'use strict';
 const path = require('node:path'); const fs = require('node:fs'); const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')); const PORT = Number(process.env.QA_PORT || 31893); const BASE = `http://127.0.0.1:${PORT}`; const SHOTS = process.env.QA_SHOTS || '';
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')); const PORT = takePort(); const BASE = `http://127.0.0.1:${PORT}`; const SHOTS = process.env.QA_SHOTS || '';
 const PARTS = (process.env.QA_PART || 'measure controls').split(' ');
 let failed = 0; const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 const THEMES = process.env.QA_THEMES?.split(' ') ?? ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'];
