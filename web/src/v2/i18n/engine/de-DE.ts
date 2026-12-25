@@ -979,6 +979,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "ai.cli.old.choose": "Modell wählen",
   "ai.cli.old.noNames": "Die neue Anmeldung nennt ihre Modelle noch nicht. Bis dahin bekommen diese Projekte das Standardmodell von ChatGPT.",
   "ai.cli.old.moveLoses": "In diesen Projekten sieht ChatGPT dann nicht, was vorher gesagt wurde, und nicht die Dateien und Anweisungen des Projekts. Die alte Verbindung schickt die ganze Unterhaltung mit.",
+  "ai.cli.old.moveThen": "Nach dem Wechsel kann es frühere Fragen sehen, die deine Konten im selben Chat beantwortet haben.",
   "ai.cli.old.move.one": "{count} Projekt zur neuen Anmeldung umziehen",
   "ai.cli.old.move.other": "{count} Projekte zur neuen Anmeldung umziehen",
   "ai.cli.old.newFirst": "Melde dich zuerst oben an, dann können sie umziehen.",

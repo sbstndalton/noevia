@@ -254,7 +254,7 @@ test('old connection: names the projects, moves them on one press, each to the s
     // What moving takes away stands right above the button, before he presses.
     const loses = d.q('[data-old-loses]');
     assert.equal(loses.nextElementSibling, d.q('[data-old-move]'));
-    assert.match(loses.textContent, /only the message you type now, not what was said before, and not the project's files and instructions\. The old connection sends the whole conversation\./);
+    assert.equal(loses.textContent, "In these projects ChatGPT then won't see what was said before, or the project's files and instructions. The old connection sends the whole conversation.");
     assert.equal(d.q('[data-old-chatgpt] [class*="warning"]'), null, 'both ways work: nothing pushes');
     st.refuse = 'p2';
     await d.click(d.q('[data-old-move]'));
@@ -428,6 +428,15 @@ test('old connection: Remove looks once more first, a failed read says so, and w
   });
 });
 
+test('with earlier messages switched on, the words before a move also say what is seen after it', async () => {
+  const st = { flags: { signInHistory: true }, projects: [project('p1')], accounts: [account('codex')] };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    const loses = await d.waitFor(() => d.q('[data-old-loses]'), { what: 'the words above the button' });
+    assert.equal(loses.textContent, "In these projects ChatGPT then won't see what was said before, or the project's files and instructions. The old connection sends the whole conversation. After the move, it can see earlier questions your accounts answered in the same chat.");
+  });
+});
+
 test('what moving takes away is said in all nine languages, and no language says "still"', async () => {
   const seen = new Set();
   for (const [locale, still] of [['en-GB', /\bstill\b/], ['de-DE', /\bnoch\b/], ['es-ES', /\baún\b/], ['fr-FR', /\bencore\b/], ['it-IT', /\bancora\b/], ['nb-NO', /\bfortsatt\b/], ['nl-NL', /\bnog\b/], ['pt-BR', /\bainda\b/], ['sv-SE', /\bfortfarande\b/]]) {
@@ -437,4 +446,7 @@ test('what moving takes away is said in all nine languages, and no language says
     for (const k of ['projects.one', 'projects.other', 'both.one', 'both.other', 'defaultOnly']) assert.doesNotMatch(words[`ai.cli.old.${k}`], still, `${locale} ${k}`);
   }
   assert.equal(seen.size, 9);
+  const then = new Set();
+  for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) then.add(Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v)['ai.cli.old.moveThen']);
+  assert.ok(then.size === 9 && !then.has(undefined));
 });

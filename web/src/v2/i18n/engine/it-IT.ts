@@ -979,6 +979,7 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "ai.cli.old.choose": "Scegli un modello",
   "ai.cli.old.noNames": "Il nuovo accesso non indica ancora i suoi modelli. Fino ad allora questi progetti usano il modello standard di ChatGPT.",
   "ai.cli.old.moveLoses": "In questi progetti ChatGPT non vedrà quindi quanto detto prima, né i file e le istruzioni del progetto. La vecchia connessione invia l'intera conversazione.",
+  "ai.cli.old.moveThen": "Dopo il passaggio potrà vedere le domande precedenti a cui i tuoi account hanno risposto nella stessa chat.",
   "ai.cli.old.move.one": "Sposta {count} progetto al nuovo accesso",
   "ai.cli.old.move.other": "Sposta {count} progetti al nuovo accesso",
   "ai.cli.old.newFirst": "Prima accedi qui sopra, poi si potranno spostare.",
