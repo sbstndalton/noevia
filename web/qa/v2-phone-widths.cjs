@@ -26,6 +26,7 @@ async function page(browser, base, { w, h = 800, touch = true, locale = 'en-GB' 
   await ctx.route('**/version.json*', (r) => r.fulfill({ json: { version: COMMIT } }));
   await ctx.route('**/api/workspace', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { projects: [], freeChats: [CHAT] } }) : r.continue()));
   await ctx.route('**/api/chats/*/history', (r) => r.fulfill({ json: r.request().method() === 'GET' ? { history: HISTORY, revision: 'r1' } : { ok: true, revision: 'r2' } }));
+  await ctx.route('**/api/auth/mfa', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { enabled: false, recoveryRemaining: 0 } }) : r.continue()));
   const p = await ctx.newPage();
   await p.goto(`${base}/ui-v2.html${hash}`);
   await p.locator('main').waitFor({ timeout: 20000 });
