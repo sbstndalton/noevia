@@ -979,6 +979,8 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.cli.old.choose": "Välj en modell",
   "ai.cli.old.noNames": "Den nya inloggningen anger inte sina modeller än. Till dess får de här projekten ChatGPT:s standardmodell.",
   "ai.cli.old.moveLoses": "I de här projekten ser ChatGPT då bara meddelandet du skriver just då, inte det som sagts tidigare och inte projektets filer och instruktioner. Den gamla anslutningen skickar hela konversationen.",
+  "ai.cli.old.moveLosesBefore": "I de här projekten ser ChatGPT då inte det som sagts tidigare och inte projektets filer och instruktioner. Den gamla anslutningen skickar hela konversationen.",
+  "ai.cli.old.moveThen": "Efter flytten kan det se tidigare frågor som dina konton har svarat på i samma chatt.",
   "ai.cli.old.move.one": "Flytta {count} projekt till den nya inloggningen",
   "ai.cli.old.move.other": "Flytta {count} projekt till den nya inloggningen",
   "ai.cli.old.newFirst": "Logga in ovanför först, sedan kan de flyttas.",

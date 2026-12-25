@@ -168,6 +168,8 @@ export interface ReplyVariant {
 export interface TurnBranch {
   content: string;
   skill?: string;
+  /** The names of the files this version was sent with (Message.files). The server keeps a file that a version names. */
+  files?: string[];
   answers?: ReplyVariant[];
   answer?: number;
   tail: HistoryEntry[];

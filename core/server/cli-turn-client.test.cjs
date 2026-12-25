@@ -366,7 +366,7 @@ test('a refusal leaves the front\'s code when it is a known one', async () => {
   let answer = {};
   const store = await fakeStore((req, body, res) => { res.writeHead(answer.status, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer.body)); });
   try {
-    for (const [status, body, kind] of [[409, { code: 'not_signed_in' }, 'not_signed_in'], [409, { code: 'provider_disabled' }, 'provider_disabled'], [409, {}, 'refused'], [429, {}, 'refused'], [503, {}, 'refused']]) {
+    for (const [status, body, kind] of [[409, { code: 'not_signed_in' }, 'not_signed_in'], [409, { code: 'provider_disabled' }, 'provider_disabled'], [409, { code: 'chat_unchecked' }, 'chat_unchecked'], [409, {}, 'refused'], [429, {}, 'refused'], [503, {}, 'refused']]) {
       answer = { status, body };
       assert.deepEqual(await logged(() => shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })), [`[cli-turn] failed provider=claude-cli kind=${kind} status=${status}`]);
     }
@@ -427,7 +427,7 @@ test('an error kind this server does not know shows the fixed sentence, never th
 test('what went along is passed on in the front\'s numbers, and only when they can be read', async () => {
   const good = { state: 'ok', sent: 2, total: 5, tooOld: 1, unproven: 2, from: ['codex', 'claude', 'moon'] };
   for (const [header, want] of [
-    [JSON.stringify(good), { ...good, from: ['Claude', 'ChatGPT'] }],
+    [JSON.stringify(good), { ...good, from: ['ChatGPT', 'Claude', 'other'] }],
     ['', null], ['{', null], [JSON.stringify({ ...good, sent: -1 }), null], [JSON.stringify({ ...good, state: 'x' }), null],
   ]) {
     const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream', ...(header ? { 'x-noevia-earlier': header } : {}) }); res.end(sse(TURN)); });
@@ -438,4 +438,13 @@ test('what went along is passed on in the front\'s numbers, and only when they c
     } finally { store.server.close(); }
   }
   assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), null, good).earlier, good);
+});
+
+test('a chat that could not be checked says that, and to send it again', async () => {
+  const store = await fakeStore((req, body, res) => { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'x', code: 'chat_unchecked' })); });
+  try {
+    const r = await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
+    assert.equal(r.status, 409);
+    assert.equal((await r.json()).error.message, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment.');
+  } finally { store.server.close(); }
 });
