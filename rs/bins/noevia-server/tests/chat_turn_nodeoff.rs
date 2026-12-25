@@ -1283,6 +1283,24 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
     );
 }
 
+/// One rule for where a card is offered, on a turn prepared here too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_is_offered_by_one_rule() {
+    let mut switches = CARD_SWITCHES.to_vec();
+    switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some("true")));
+    let f = spawn_front(true, &switches).await;
+    for (chat, card) in [("qa-chat-1", true), ("diary-qa", false), ("Diary_qa", false)] {
+        let (status, body) = post(
+            &f,
+            "/api/chat",
+            &serde_json::json!({"chatId": chat, "message": CARD_ASK, "history": []}),
+        )
+        .await;
+        assert_eq!(status, 200, "{chat}: {body}");
+        assert_eq!(last_request(&f).1, card, "{chat}");
+    }
+}
+
 /// Off (the default): the tool is not offered, and an answer is only the person's line.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_card_switch_off_nothing_is_offered_or_checked() {
