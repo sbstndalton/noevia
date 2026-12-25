@@ -437,7 +437,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.switch.plannerReview": "Ist eine Code-Aufgabe fertig, liest ein zweites Modell die Änderung und sagt seine Meinung. Du entscheidest weiter selbst.",
   "settings.switch.constrainedPlanDecoding": "Pläne für Code-Aufgaben halten sich an eine feste Form, damit weniger scheitern.",
   "settings.switch.codePipeline": "Eine Code-Aufgabe kann erst geplant, dann gebaut, getestet und geprüft werden, bevor du sie annimmst.",
-  "settings.switch.codeMerge": "Nimmst du eine geplante Aufgabe an, kommt die Änderung auch in den Zweig, von dem sie ausging, außer dieser hat sich bewegt.",
+  "settings.switch.codeMerge": "Nimmst du eine geplante Aufgabe an, kommt die Änderung auch in den Branch, von dem sie ausging, außer dieser hat sich inzwischen geändert.",
   "settings.switch.executorGuard": "Eine fehlerhafte Anfrage des Code-Agenten wird abgelehnt, bevor sie bei dir ankommt. Nach drei hält die Aufgabe an.",
   "settings.general.notifyTitle": "Benachrichtigungen",
   "settings.chat.sendTitle": "Senden",

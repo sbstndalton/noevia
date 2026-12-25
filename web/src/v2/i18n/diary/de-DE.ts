@@ -422,7 +422,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.novie.waiting": "An. Novie übernimmt das, sobald sie das Tagebuch das nächste Mal nutzt.",
   "diary.novie.on": "An, bis du es ausschaltest.",
   "diary.novie.notReady": "Auf diesem Server noch nicht verfügbar.",
-  "diary.novie.needsKey": "Novie braucht zuerst einen App-Zugriffsschlüssel.",
+  "diary.novie.needsKey": "Novie braucht zuerst einen App-Schlüssel. Du erstellst ihn in den Einstellungen unter „App-Schlüssel“.",
   "diary.novie.confirm": "Novie kann dein Tagebuch lesen, bis du das ausschaltest. Der Zugriff wird auf ihrem Computer gespeichert.",
   "diary.novie.code": "Code ihres Computers: {code}",
   "diary.novie.pauses": "Sobald sie darin liest, pausieren geplante Agenten, Briefings, Suchindexierung und nach einem Neustart fortgesetzte Agentenläufe, sofern sie externe Dienste nutzen, bis du das ausschaltest. Workflows starten weiterhin, aber ein Schritt, der einen externen Dienst braucht, schlägt fehl. Backups laufen weiter. Verpasste oder fehlgeschlagene Läufe werden nicht nachgeholt.",

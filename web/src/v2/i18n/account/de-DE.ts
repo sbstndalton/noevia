@@ -516,7 +516,7 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.webdavAddress": "WebDAV-Adresse",
   "account.storage.find": "Meine Adresse finden",
   "account.storage.finding": "Wird gesucht …",
-  "account.storage.findDone": "Adresse eingetragen. Zum Behalten auf Speichern klicken.",
+  "account.storage.findDone": "Adresse eingetragen. Drücke Speichern, um sie zu behalten.",
   "account.storage.findSame": "Das ist schon deine Adresse.",
   "account.storage.findNone": "Dieser Server nennt deine Adresse nicht. Behalte die, die du eingegeben hast.",
   "account.storage.findFailed": "Deine Adresse wurde nicht gefunden. Prüfe die Angaben und versuche es noch einmal.",
