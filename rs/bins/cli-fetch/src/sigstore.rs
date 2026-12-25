@@ -85,21 +85,7 @@ pub fn verify(file: &[u8], who: &Signer, version: Version) -> Result<String, Ref
     let pem = STANDARD.decode(&bundle.cert).map_err(|_| BAD)?;
     let der = CertificateDer::from_pem_slice(&pem).map_err(|_| BAD)?;
     let cert = EndEntityCert::try_from(&der).map_err(|_| BAD)?;
-    let built_in = |_| Refused("built_in_key_unreadable");
-    let root = CertificateDer::from_pem_slice(ROOT).map_err(built_in)?;
-    let anchors =
-        [anchor_from_trusted_cert(&root).map_err(|_| Refused("built_in_key_unreadable"))?];
-    let between = [CertificateDer::from_pem_slice(INTERMEDIATE).map_err(built_in)?];
-    cert.verify_for_usage(
-        &[webpki::ring::ECDSA_P384_SHA384],
-        &anchors,
-        &between,
-        UnixTime::since_unix_epoch(Duration::from_secs(time)),
-        KeyUsage::required(CODE_SIGNING),
-        None,
-        None,
-    )
-    .map_err(|_| Refused("certificate_not_trusted"))?;
+    trusted(&cert, time)?;
 
     let tag = format!("refs/tags/{}{version}", who.tag);
     let workflow = format!("{}/{}@{tag}", who.repository, who.workflow);
@@ -120,6 +106,26 @@ pub fn verify(file: &[u8], who: &Signer, version: Version) -> Result<String, Ref
     let key = VerifyingKey::from_public_key_der(&spki).map_err(|_| BAD)?;
     signed(&key, &sha256, &bundle.base64_signature).ok_or(Refused("signature_wrong"))?;
     Ok(hex(&sha256))
+}
+
+/// Whether sigstore's authority gave out this certificate, for signing code, and it was valid at `time` (seconds).
+fn trusted(cert: &EndEntityCert<'_>, time: u64) -> Result<(), Refused> {
+    let built_in = |_| Refused("built_in_key_unreadable");
+    let root = CertificateDer::from_pem_slice(ROOT).map_err(built_in)?;
+    let anchors =
+        [anchor_from_trusted_cert(&root).map_err(|_| Refused("built_in_key_unreadable"))?];
+    let between = [CertificateDer::from_pem_slice(INTERMEDIATE).map_err(built_in)?];
+    cert.verify_for_usage(
+        &[webpki::ring::ECDSA_P384_SHA384],
+        &anchors,
+        &between,
+        UnixTime::since_unix_epoch(Duration::from_secs(time)),
+        KeyUsage::required(CODE_SIGNING),
+        None,
+        None,
+    )
+    .map_err(|_| Refused("certificate_not_trusted"))
+    .map(|_| ())
 }
 
 /// Checks the log's stamp and gives the time in it, in seconds.
@@ -297,6 +303,27 @@ mod tests {
             with(&|f| payload(f, "body", STANDARD.encode(&body).into())),
             "log_stamp_wrong"
         );
+    }
+
+    #[test]
+    fn the_certificate_counts_only_for_its_own_minutes() {
+        let b: Bundle = serde_json::from_slice(FILE).unwrap();
+        let der = CertificateDer::from_pem_slice(&STANDARD.decode(&b.cert).unwrap()).unwrap();
+        let cert = EndEntityCert::try_from(&der).unwrap();
+        let at = b.rekor_bundle.payload.time;
+        assert_eq!(trusted(&cert, at), Ok(()));
+        for wrong in [at - 3600, at + 3600] {
+            assert_eq!(
+                trusted(&cert, wrong),
+                Err(Refused("certificate_not_trusted"))
+            );
+        }
+        // One of the right shape and time whose signature is not the authority's.
+        let mut forged = der.to_vec();
+        *forged.last_mut().unwrap() ^= 1;
+        let forged = CertificateDer::from(forged);
+        let cert = EndEntityCert::try_from(&forged).unwrap();
+        assert_eq!(trusted(&cert, at), Err(Refused("certificate_not_trusted")));
     }
 
     /// The links the log's stamp hides in the test above, one by one.
