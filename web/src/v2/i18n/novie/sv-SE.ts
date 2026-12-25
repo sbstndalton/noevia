@@ -143,6 +143,8 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.waits.long": "Det här långa meddelandet väntar fortfarande. Novie läser det härnäst.",
   "novie.waits.stopAnyway": "Stoppa det ändå, resten av texten försvinner",
   "novie.send.now": "Säg det till Novie nu",
+  "novie.send.nowShort": "Säg nu",
+  "novie.send.laterShort": "Skicka sedan",
   "novie.send.long": "Det här är för långt för att säga till Novie nu. Hon kan läsa det när hon är klar.",
   "novie.told.step": "Novie läser det här vid nästa steg.",
   "novie.told.thought": "Novie är mitt i en lång tanke. Det här väntar till nästa steg eller slutet.",
