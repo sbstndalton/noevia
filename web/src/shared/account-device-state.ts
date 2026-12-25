@@ -6,7 +6,7 @@
 import { accountChangedElsewhere, bindTabAccount, releaseTabAccount } from './account-session';
 import { safeLocal, safeSession } from './safe-storage';
 import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
-import { clearNewChatFiles, guardNewChatFiles } from './new-chat-files';
+import { claimNewChatFiles, clearNewChatFiles, guardNewChatFiles } from './new-chat-files';
 import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view';
 import { claimPreferences, clearPreferences } from './user-preferences';
 import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
@@ -61,6 +61,7 @@ export function claimDeviceState(userId: string): void {
   claimPreferences(userId);
   claimQueuedMessages(userId);
   claimNovieHints(userId);
+  claimNewChatFiles(userId);
 }
 
 /** Sign-out: nothing typed or opened by this account stays behind on the device. */

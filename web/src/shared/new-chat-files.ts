@@ -1,6 +1,7 @@
 // The files of a new chat that has not been sent. They are at the server already, in the storage of a chat id no list knows, so this browser remembers which
 // id that was and what is on it: after a reload, or back from another chat, the new chat is that one again, with its files, and he can send or remove them.
-// Names and places only, never a file or a picture. For the account that attached them; gone with a sign-out (chat-drafts.ts does the same for text).
+// Names and places only, never a file or a picture. For the account that attached them; gone with a sign-out, and when another
+// account signs in after a session that ended by itself (chat-drafts.ts does the same for text).
 import { safeLocal } from './safe-storage';
 
 export const NEW_CHAT_FILES_KEY = 'noevia:new-chat-files';
@@ -45,5 +46,13 @@ export function holdChat(userId: string, held: HeldChat): void {
 export function letGoOfChat(userId: string, chatId: string): void {
   const all = read(userId);
   if (all.some((c) => c.chatId === chatId)) write(userId, all.filter((c) => c.chatId !== chatId));
+}
+/** Sign-in, before anything is drawn: what is held for another account, or for nobody that can be read, goes. */
+export function claimNewChatFiles(userId: string): void {
+  const kept = safeLocal.get(NEW_CHAT_FILES_KEY);
+  if (kept === null) return;
+  let owner: unknown;
+  try { owner = (JSON.parse(kept) as { user?: unknown } | null)?.user; } catch { /* not readable: nobody's */ }
+  if (owner !== userId) safeLocal.remove(NEW_CHAT_FILES_KEY);
 }
 export function clearNewChatFiles(): void { safeLocal.remove(NEW_CHAT_FILES_KEY); }
