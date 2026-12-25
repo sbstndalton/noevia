@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+A chat whose file tools touch the Diary folder counts as one that used the Diary, as with the Diary's own tools (#4670). The place decides, not the tool. The mark is set before the tool runs, and if it can't be set, the tool isn't run. Files in other folders set no mark.
+
 Every card that asks for a yes, in Chat, Agents, Code, the browser's task and on Novie's page, can be allowed only after its request was really in view: from its beginning to its end, and on Novie's page its end. A part that is opened, other words, a turned phone or a keyboard over it ask for it anew. A line says where it goes on, or that it begins further up, and leads there. A press counts only on a button that has stood still for half a second, so a card that appears under a thumb is not answered by accident. Decline is always within reach.
 
 Novie's page says what she is doing while she is elsewhere: beside her name that she is busy in T3, in another chat or with something of her own, and below it what is known of it and since when. It shows nothing it doesn't know, and nothing older than a few seconds. "It goes on below" under a long command now also works on a phone held sideways, and earlier messages that don't come no longer look like the beginning of the talk.
