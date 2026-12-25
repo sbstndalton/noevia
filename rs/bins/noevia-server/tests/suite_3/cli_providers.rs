@@ -1794,6 +1794,12 @@ async fn a_chat_s_turn_on_a_sign_in_leaves_its_receipt_and_no_other_turn_does() 
         }
     }
     let member = w.data.join("users").join(B);
+    // Stored with this very question, but in no list of the member's.
+    std::fs::copy(
+        member.join("history-c1.json"),
+        member.join("history-not-mine.json"),
+    )
+    .unwrap();
     let run = |body: Value| {
         let router = &router;
         async move {
