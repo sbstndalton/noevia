@@ -1679,7 +1679,7 @@ impl Inner {
             return;
         };
         codex_turn::run(w, command, &mut turn, cancel).await;
-        if let Some(tries) = turn.refusals().summary() {
+        if let Some(tries) = turn.heard().await.summary() {
             eprintln!("cli-runner: a gemini turn ended after {tries}");
         }
     }

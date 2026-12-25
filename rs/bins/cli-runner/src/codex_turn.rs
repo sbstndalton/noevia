@@ -31,7 +31,7 @@ const TURN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const QUIET_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// The longest a turn may take to its first sign of the model ([`Conversation::alive`]), start of the program included.
 /// A first word usually comes within 10 seconds; a model that thinks for long says so earlier than this.
-const FIRST_SIGN: Duration = Duration::from_secs(90);
+pub(crate) const FIRST_SIGN: Duration = Duration::from_secs(90);
 /// Retries in a row (with nothing answered between them) before the turn is given up.
 const MAX_RETRIES: u32 = 12;
 /// The longest line read from codex (the last one repeats the whole answer).
@@ -141,6 +141,10 @@ pub trait Conversation {
     fn alive(&self) -> bool;
     /// The one event for a turn that never got there.
     fn silent(&self) -> Value;
+    /// How long to wait for the first sign, start of the program included; asked again when that time is over.
+    fn patience(&self) -> Duration {
+        FIRST_SIGN
+    }
     /// Where the program's stderr goes.
     fn stderr(&mut self) -> Stdio {
         Stdio::null()
@@ -167,6 +171,9 @@ impl<T: Conversation> Conversation for &mut T {
     }
     fn silent(&self) -> Value {
         (**self).silent()
+    }
+    fn patience(&self) -> Duration {
+        (**self).patience()
     }
     fn stderr(&mut self) -> Stdio {
         (**self).stderr()
@@ -480,8 +487,11 @@ impl Conversation for Turn {
     }
 }
 
+/// `false` too when the program does not take its input in time (it is in no hurry of its own then).
 async fn send(w: &mut (impl AsyncWriteExt + Unpin), v: &Value) -> bool {
-    crate::write_line(w, v).await
+    tokio::time::timeout(FIRST_SIGN, crate::write_line(w, v))
+        .await
+        .unwrap_or(false)
 }
 
 /// The conversation, until the turn ends or the caller goes away.
@@ -492,34 +502,44 @@ async fn drive(
     mut turn: impl Conversation,
 ) {
     let fail = TurnLine::Turn { ev: turn.failed() };
+    let begun = Instant::now();
     if !send(stdin, &turn.hello()).await {
         crate::write_line(out, &fail).await;
         return;
     }
     // Set while the conversation is in a hurry, from when it began to be.
     let mut due: Option<Instant> = None;
-    let first_sign = Instant::now() + FIRST_SIGN;
+    let mut patience = FIRST_SIGN;
     loop {
         let (quick, late) = turn.hurry().unzip();
         due = quick.map(|d| due.unwrap_or_else(|| Instant::now() + d));
         let quiet = Instant::now() + QUIET_TIMEOUT;
-        let sign = (!turn.alive()).then_some(first_sign);
-        let until = [Some(quiet), sign, due].into_iter().flatten().min();
-        let line = tokio::time::timeout_at(
-            until.unwrap_or(quiet),
-            sidecar::next_line_max(stdout, MAX_CODEX_LINE),
-        )
-        .await;
-        let Ok(Ok(Some(line))) = line else {
-            // Asked now, not before the wait: what the turn heard meanwhile decides the words.
-            let ev = match (line, late) {
-                (Err(_), Some(late)) if due == until => Some(late),
-                (Err(_), _) if sign == until => Some(turn.silent()),
-                _ => None,
-            };
-            let last = ev.map_or(fail, |ev| TurnLine::Turn { ev });
-            crate::write_line(out, &last).await;
-            return;
+        // One read, however often the wait is prolonged: a line that came half is not lost.
+        let reading = sidecar::next_line_max(stdout, MAX_CODEX_LINE);
+        tokio::pin!(reading);
+        let line = loop {
+            let sign = (!turn.alive()).then_some(begun + patience);
+            let until = [sign, due].into_iter().flatten().fold(quiet, Instant::min);
+            match tokio::time::timeout_at(until, &mut reading).await {
+                Ok(line) => break line.ok().flatten().ok_or(None),
+                Err(_) if due == Some(until) => break Err(late),
+                Err(_) if sign == Some(until) => {
+                    // Asked now, not before the wait: what the turn heard meanwhile decides.
+                    if turn.patience() <= patience {
+                        break Err(Some(turn.silent()));
+                    }
+                    patience = turn.patience();
+                }
+                Err(_) => break Err(None),
+            }
+        };
+        let line = match line {
+            Ok(line) => line,
+            Err(ev) => {
+                let last = ev.map_or(fail, |ev| TurnLine::Turn { ev });
+                crate::write_line(out, &last).await;
+                return;
+            }
         };
         let Ok(message) = serde_json::from_slice::<Value>(&line) else {
             continue;
@@ -672,7 +692,9 @@ mod tests {
             ("ChatGPT", driven(turn(), vec![]).await),
             ("Gemini", driven(gemini(), notices).await),
         ] {
-            assert_eq!(took.as_secs(), FIRST_SIGN.as_secs(), "{name}");
+            // Gemini may think long without a word, unless its log says that the service refuses.
+            let patience = if name == "Gemini" { 180 } else { 90 };
+            assert_eq!(took.as_secs(), patience, "{name}");
             assert_eq!(events, [no_answer(name)]);
         }
         // What agy's log told in the meantime decides the words at the end.
@@ -697,6 +719,48 @@ mod tests {
             assert_eq!(took.as_secs(), QUIET_TIMEOUT.as_secs() + 1);
             assert_eq!(events[0]["kind"], "failed", "{events:?}");
         }
+    }
+
+    /// A line whose first half came before the wait was prolonged is read whole.
+    #[tokio::test(start_paused = true)]
+    async fn a_longer_wait_loses_no_half_of_a_line() {
+        let (mut program, ours) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let line = format!(
+                "{}\n",
+                json!({"id": 1, "error": {"code": 1, "message": "Error 429"}})
+            );
+            let (half, rest) = line.split_at(20);
+            tokio::time::sleep(Duration::from_secs(80)).await;
+            program.write_all(half.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(40)).await;
+            program.write_all(rest.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+        let mut out: Vec<u8> = Vec::new();
+        let gemini = crate::agy_turn::Turn::new(TurnRequest::default(), Path::new("/w"));
+        let begun = Instant::now();
+        drive(
+            &mut out,
+            &mut tokio::io::sink(),
+            &mut BufReader::new(ours),
+            gemini,
+        )
+        .await;
+        assert_eq!(begun.elapsed().as_secs(), 120);
+        assert!(String::from_utf8(out).unwrap().contains("usage_limit"));
+    }
+
+    /// A program that does not read its input does not hold the turn either.
+    #[tokio::test(start_paused = true)]
+    async fn a_program_that_takes_no_input_ends_the_turn() {
+        let (mut stdin, _unread) = tokio::io::duplex(8);
+        let (_program, ours) = tokio::io::duplex(8);
+        let mut out: Vec<u8> = Vec::new();
+        let begun = Instant::now();
+        drive(&mut out, &mut stdin, &mut BufReader::new(ours), turn()).await;
+        assert_eq!(begun.elapsed(), FIRST_SIGN);
+        assert!(String::from_utf8(out).unwrap().contains("\"failed\""));
     }
 
     #[test]

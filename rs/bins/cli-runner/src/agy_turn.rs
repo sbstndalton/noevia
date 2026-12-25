@@ -15,7 +15,7 @@
 //! Its error text is never passed on (fixed sentences). When Google's service refuses, agy tries again for minutes without
 //! a word over the protocol, so its log goes to the runner ([`Refusals`]), which takes two numbers from it: the tries and the HTTP status.
 
-use crate::codex_turn::{no_answer, pieces, Conversation, Step, MAX_ANSWER};
+use crate::codex_turn::{no_answer, pieces, Conversation, Step, FIRST_SIGN, MAX_ANSWER};
 use cli_runner_proto::models::Model;
 use cli_runner_proto::TurnRequest;
 use serde_json::{json, Value};
@@ -36,6 +36,10 @@ const REFUSED: &str = "tool call denied by pre-tool hook: text only";
 
 /// Refused calls before the turn is given up (the model keeps trying).
 const MAX_REFUSED: u32 = 8;
+/// How long agy may take to a first sign while its log tells of no refusal: a model that thinks for long may send none.
+const LONG_THOUGHT: Duration = Duration::from_secs(180);
+/// How long the end of agy's log is waited for once agy is gone.
+const LOG_END: Duration = Duration::from_secs(1);
 /// How long `authenticate` may take. It answers at once, unless it waits for a sign-in in a browser there is not.
 const AUTHENTICATE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -145,19 +149,27 @@ impl Refusals {
 /// The longest piece of a log line looked at.
 const MAX_LOG_LINE: u64 = 16 * 1024;
 
-/// A line the pinned agy logs for a try that failed, `... attempt 2 failed (transport error (Unavailable, HTTP 503):
-/// ...), retrying in 4s`: the first number in it that is an HTTP error, if there is one. The words around it differ with
-/// the way agy is signed in.
+/// A line the pinned agy logs for a try that failed, and the HTTP status it gives. It stands in one of two places, by the
+/// way agy is signed in: `... attempt 2 failed (transport error (Unavailable, HTTP 503): ...` or `... attempt 2 failed
+/// (Error 503, Message: ...`. No other number in the line counts (a port, the server's own words).
 fn failed_try(line: &str) -> Option<Option<u16>> {
     let (_, tried) = line.split_once(" attempt ")?;
     let (number, why) = tried.split_once(" failed (")?;
     number.parse::<u32>().ok()?;
-    let status = why
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| word.len() == 3)
-        .filter_map(|word| word.parse().ok())
-        .find(|status| (400..600).contains(status));
-    Some(status)
+    let status = if let Some(rest) = why.strip_prefix("transport error (") {
+        rest.split_once(')')
+            .and_then(|(kind, _)| kind.rsplit_once(", HTTP "))
+            .map(|(_, status)| status)
+    } else {
+        why.strip_prefix("Error ")
+            .and_then(|rest| rest.split_once(','))
+            .map(|(status, _)| status)
+    };
+    Some(
+        status
+            .and_then(|s| s.parse().ok())
+            .filter(|s| (400..600).contains(s)),
+    )
 }
 
 fn error(kind: &str, message: &str) -> Value {
@@ -265,6 +277,8 @@ pub struct Turn {
     alive: bool,
     refusals: Refusals,
     log: Option<io::PipeWriter>,
+    /// Told when the log was read to its end.
+    log_read: Option<tokio::sync::oneshot::Receiver<()>>,
     named: Option<Named>,
 }
 
@@ -289,6 +303,7 @@ impl Turn {
             alive: false,
             refusals: Refusals::default(),
             log: None,
+            log_read: None,
             named: None,
         }
     }
@@ -307,9 +322,22 @@ impl Turn {
             rustix::fs::fchown(&end, Some(Uid::from_raw(id)), Some(Gid::from_raw(id)))?;
         }
         let refusals = self.refusals.clone();
-        std::thread::spawn(move || refusals.listen(log));
+        let (read, log_read) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            refusals.listen(log);
+            let _ = read.send(());
+        });
         self.log = Some(end);
+        self.log_read = Some(log_read);
         Ok(self)
+    }
+
+    /// What [`Turn::listening`] heard, once agy is gone and its log read to the end.
+    pub async fn heard(&mut self) -> Refusals {
+        if let Some(read) = self.log_read.take() {
+            let _ = tokio::time::timeout(LOG_END, read).await;
+        }
+        self.refusals()
     }
 
     /// What [`Turn::listening`] hears.
@@ -576,6 +604,14 @@ impl Conversation for Turn {
         match self.refusals.last() {
             Some(429) => classify("Error 429"),
             _ => no_answer("Gemini"),
+        }
+    }
+
+    fn patience(&self) -> Duration {
+        if self.refusals.summary().is_some() {
+            FIRST_SIGN
+        } else {
+            LONG_THOUGHT
         }
     }
 
@@ -959,6 +995,15 @@ mod tests {
         assert_eq!(failed_try(&unavailable), Some(Some(503)));
         assert_eq!(failed_try(&limit), Some(Some(429)));
         assert_eq!(failed_try(&nothing), Some(None));
+        // Numbers that are no status of the answer.
+        for why in [
+            "transport error (Unavailable): dial tcp 192.0.2.1:443: 429",
+            "transport error (Unavailable, HTTP 443): Error 429, x",
+            "Get \"https://example.com:443/\": Error 429, x",
+            "Error 1429, Message: 503",
+        ] {
+            assert_eq!(failed_try(&line("1", why)), Some(None), "{why}");
+        }
         for other in [
             line("two", "HTTP 503"),
             "the person wrote: attempt 1, HTTP 503".to_owned(),
