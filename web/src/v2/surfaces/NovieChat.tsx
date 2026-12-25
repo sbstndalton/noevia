@@ -58,9 +58,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     <SurfaceLayout bare ownHeading calm title={isMobile ? <span className="nt-bar"><b>Novie</b>{how}</span> : 'Novie'}>
       <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
         {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}</header>}
-        {up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}
-        {/* The quiet place under her name. */}
-        <div className="nt-sky" aria-hidden />
+        {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
+        <div className="nt-sky">{up?.more && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}</div>
         <p role="status" className="sr-only">{line}</p>
         {at === 'checking' ? null
           : at === 'locked' ? <Locked state={state} tab={tab} />
@@ -191,9 +190,15 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const touch = (e: { target: EventTarget }) => { if (e.target instanceof Element && e.target.closest('button, summary')) touched.current = performance.now(); };
   const loads = useRef(false);
   const room = useRef(0);
+  const edges = useRef<{ top: number; bottom: number } | null>(null);
   const stay = useCallback(() => {
     const el = scroll.current;
     if (!el) return;
+    // What stands above the talk took room from it, or gave some back (three lines of what she is doing, on a narrow phone): further up he goes on reading in the same place.
+    // Only while its lower edge stays: a phone that is turned is another page.
+    const { top: from, bottom } = el.getBoundingClientRect(), was = edges.current;
+    edges.current = { top: from, bottom };
+    if (!atEnd.current && was?.bottom === bottom && was.top !== from) el.scrollTop += from - was.top;
     // The keyboard of a phone, or a box that grows, takes room from the talk: Safari sends no resize of the window for it. Its end stays in view, her question's too.
     const less = el.clientHeight !== room.current;
     room.current = el.clientHeight;

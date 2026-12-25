@@ -382,6 +382,8 @@ export class NovieTab {
     this.onlyLocked = false;
     try {
       const status = await this.ask<Status>('GET', '/status');
+      // What it says is as old as this answer, however long her history takes after it.
+      const answered = this.deps.now();
       if (late()) return;
       if (!status.unlocked) { if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
       const runs = status.runs ?? [], [run] = runs;
@@ -400,9 +402,9 @@ export class NovieTab {
       const before = this.state.lines;
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
-      this.looked = this.deps.now();
-      this.drawn = `${!!status.doing} true`;
+      this.looked = answered;
       this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
+      this.drawn = `${!!this.doing()} ${this.sure()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
