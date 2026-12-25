@@ -256,3 +256,22 @@ fn a_tree_that_starts_to_borrow_is_not_taken_back() {
         "{released:?}"
     );
 }
+
+#[test]
+fn a_name_as_long_as_the_disk_allows_can_be_made() {
+    let name = format!("{}.md", "\u{6f22}".repeat(84));
+    assert_eq!(name.len(), 255);
+    made(&[("ok.md", b"ok"), (&name, b"x")]);
+}
+
+#[test]
+fn half_made_goes_at_the_start_and_otherwise_after_an_hour() {
+    let (d, f) = made(&[("a.md", b"a")]);
+    let half = d.path().join(DIR).join(format!(".new-{ID}"));
+    std::fs::create_dir(&half).unwrap();
+    f.sweep(SystemTime::now());
+    assert!(half.exists(), "somebody may be at it");
+    std::thread::sleep(Duration::from_millis(20));
+    f.sweep_at_start();
+    assert_eq!(left_over(d.path()), [ID]);
+}

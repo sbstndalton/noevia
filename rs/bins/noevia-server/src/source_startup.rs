@@ -27,6 +27,7 @@ pub async fn run(app: &Arc<App>) {
             let Ok(dir) = server_projects::store::user_dir(&data_dir, &id) else {
                 continue;
             };
+            crate::code_folder_routes::sweep_at_start(&a, &dir);
             // Copies of Diary entries that a refresh of an earlier version put into projects (#4557): before
             // the migration, whose backup would keep them.
             match crate::project_routes::diary_folder(&a, &id) {

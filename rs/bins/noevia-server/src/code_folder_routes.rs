@@ -845,6 +845,13 @@ fn job_of(me: &Mine, job: &str) -> Done {
     Ok(answer(StatusCode::OK, &body))
 }
 
+/// Takes away, as the server starts, what the last run left half made. Blocking. Off: nothing.
+pub(crate) fn sweep_at_start(app: &App, account: &std::path::Path) {
+    if app.config.code_folders {
+        Folders::new(account, code_workspace::git::Git::default()).sweep_at_start();
+    }
+}
+
 struct Import {
     project: String,
     token: String,

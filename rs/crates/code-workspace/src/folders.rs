@@ -188,7 +188,7 @@ impl Folders {
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> io::Result<String> {
-        const PLAIN: [&str; 10] = [
+        const PLAIN: [&str; 12] = [
             "-c",
             "core.autocrlf=false",
             "-c",
@@ -199,6 +199,9 @@ impl Folders {
             "core.fileMode=false",
             "-c",
             "gc.auto=0",
+            // The folder's own files and its name are synced: what git wrote must be there as well after a power cut.
+            "-c",
+            "core.fsync=all",
         ];
         let line: Vec<String> = HOSTILE_OFF
             .iter()
@@ -219,7 +222,13 @@ impl Folders {
         // git's words can hold names: only that it failed goes on.
         self.git
             .run(&line, Some(cwd), &options)
-            .map_err(|_| other("git"))
+            .map_err(|e| {
+                if e.stderr.contains("No space left on device") {
+                    rustix::io::Errno::NOSPC.into()
+                } else {
+                    other("git")
+                }
+            })
     }
 
     /// Takes a folder out: gone from the list at once, from the disk after [`KEPT_OUT`].
@@ -233,13 +242,22 @@ impl Folders {
 
     /// Removes what a process that is gone left half made, and what was taken out long enough ago.
     pub fn sweep(&self, now: SystemTime) {
+        self.sweep_older(now, STALE);
+    }
+
+    /// The same as the server starts: whoever was making a folder is gone, however short ago.
+    pub fn sweep_at_start(&self) {
+        self.sweep_older(SystemTime::now(), Duration::ZERO);
+    }
+
+    fn sweep_older(&self, now: SystemTime, half_made: Duration) {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let keep = if name.starts_with(NEW) {
-                STALE
+                half_made
             } else if name.starts_with(OUT) {
                 KEPT_OUT
             } else {

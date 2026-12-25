@@ -254,6 +254,18 @@ async fn what_a_chat_wrote_and_what_nobody_can_say_stay_out() {
         assert_eq!(files(&r.preview().await), 1);
         std::fs::remove_file(r.home(OWNER).join("deleted-chats.json")).unwrap();
         assert_eq!(files(&r.preview().await), 2);
+        // The mark of a chat that is in no list any more, and marks that can't be read.
+        let marks = r.home(OWNER).join("diary-touched");
+        std::fs::create_dir(&marks).unwrap();
+        assert_eq!(files(&r.preview().await), 2, "no mark in it");
+        std::fs::write(marks.join("0".repeat(64)), "").unwrap();
+        let v = r.preview().await;
+        assert_eq!((files(&v), &v["leftOut"][0]["reason"]), (1, &json!("origin")));
+        std::fs::remove_dir_all(&marks).unwrap();
+        std::fs::write(&marks, "").unwrap();
+        assert_eq!(files(&r.preview().await), 1);
+        std::fs::remove_file(&marks).unwrap();
+        assert_eq!(files(&r.preview().await), 2);
         // Without storage, and with one that can't be told apart, no copy goes in.
         let db = Connection::open(server_store::db_path(&r.data)).unwrap();
         for change in [

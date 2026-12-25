@@ -383,6 +383,16 @@ pub async fn history_tainted(data_dir: &Path, user: &str, chat: &str) -> bool {
 pub fn any_diary_chat(data_dir: &Path, user: &str) -> bool {
     let ask = || -> Option<bool> {
         let dir = store::user_dir(data_dir, user).ok()?;
+        // A mark outlives its chat's place in both lists below, which are cut at their ends.
+        match std::fs::read_dir(dir.join("diary-touched")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+            Ok(mut marks) => {
+                if marks.next().is_some() {
+                    return None;
+                }
+            }
+        }
         match store::read_json_strict(&dir.join(server_projects::chats::TOMBSTONES_FILE)).ok()? {
             None => {}
             Some(JValue::Arr(gone)) if gone.is_empty() => {}

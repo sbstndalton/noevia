@@ -231,33 +231,59 @@ pub fn now_private(diary: &Diary, facts: &JValue) -> bool {
 }
 
 /// Closes the account's Code folders with a file that is the Diary's now. Called wherever copies of the Diary are taken out
-/// of the projects. A folder that can't be read is closed as well.
-pub fn close_folders(dir: &Path, diary: &Diary) -> std::io::Result<usize> {
+/// of the projects. A folder that can't be read is closed as well. One that can't be closed doesn't hold up the others:
+/// `Err` names it by its id, after all were tried.
+pub fn close_folders(dir: &Path, diary: &Diary) -> Result<usize, String> {
     if *diary == Diary::Unknown {
         return Ok(0);
     }
     let entries = match std::fs::read_dir(dir.join(FOLDERS)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        entries => entries?,
+        Err(e) => return Err(format!("the Code folders can't be listed ({:?})", e.kind())),
+        Ok(entries) => entries,
     };
     let mut closed = 0;
+    let mut open = Vec::new();
     for entry in entries {
-        let entry = entry?;
-        if !entry.file_name().to_string_lossy().starts_with("f_") || !entry.file_type()?.is_dir() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                open.push(format!("one without a name ({:?})", e.kind()));
+                continue;
+            }
+        };
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !id.starts_with("f_") {
             continue;
         }
-        let mark = entry.path().join(CLOSED);
-        let facts = store::read_json(&entry.path().join("folder.json"))
-            .ok()
-            .flatten();
-        if std::fs::symlink_metadata(&mark).is_err()
-            && facts.is_none_or(|facts| now_private(diary, &facts))
-        {
-            std::fs::File::create(&mark)?.sync_all()?;
-            closed += 1;
+        match close_one(&entry, diary) {
+            Ok(true) => closed += 1,
+            Ok(false) => {}
+            Err(e) => open.push(format!("{id} ({:?})", e.kind())),
         }
     }
-    Ok(closed)
+    if open.is_empty() {
+        Ok(closed)
+    } else {
+        Err(format!("not closed: {}", open.join(", ")))
+    }
+}
+
+/// Whether the folder was closed now.
+fn close_one(entry: &std::fs::DirEntry, diary: &Diary) -> std::io::Result<bool> {
+    if !entry.file_type()?.is_dir() {
+        return Ok(false);
+    }
+    let mark = entry.path().join(CLOSED);
+    let facts = store::read_json(&entry.path().join("folder.json"))
+        .ok()
+        .flatten();
+    let close = std::fs::symlink_metadata(&mark).is_err()
+        && facts.is_none_or(|facts| now_private(diary, &facts));
+    if close {
+        std::fs::File::create(&mark)?.sync_all()?;
+    }
+    Ok(close)
 }
 
 fn text_of(dir: &Path, id: &str, file: &JValue) -> Option<String> {
@@ -324,6 +350,9 @@ fn ours(project: &JValue, path: &str) -> bool {
     })
 }
 
+/// Bytes of one name on the disk.
+const MAX_PART: usize = 255;
+
 /// The path in the Code folder: without the project's own folder and its group, a linked folder by its last name.
 fn path_in(project: &JValue, name: &str, source: &str) -> Result<String, Why> {
     let own = project.get("projectFolder").as_str().unwrap_or("");
@@ -347,7 +376,8 @@ fn path_in(project: &JValue, name: &str, source: &str) -> Result<String, Why> {
         if git_name(part) {
             return Err(Why::Git);
         }
-        if folder_import::skipped_name(part).is_some() || odd(part) {
+        // The shared rule counts letters; the disk counts bytes.
+        if part.len() > MAX_PART || folder_import::skipped_name(part).is_some() || odd(part) {
             return Err(Why::Name);
         }
     }
@@ -750,5 +780,23 @@ mod tests {
             MAX_FILES
         );
         assert_eq!(r.select(&project("")).unwrap_err(), Refused::Empty);
+    }
+
+    #[test]
+    fn a_name_the_disk_has_no_room_for_is_left_out_and_said() {
+        let r = Rig::new(webdav());
+        let long = format!("{}.md", "\u{6f22}".repeat(100));
+        let fits = format!("{}.md", "\u{6f22}".repeat(84));
+        assert_eq!(fits.len(), MAX_PART);
+        let files = [
+            text(&long, None, "x"),
+            text(&format!("{long}/a.md"), None, "x"),
+            text(&fits, None, "x"),
+        ];
+        let s = r.select(&project(&files.join(","))).unwrap();
+        let paths: Vec<&str> = s.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, [fits.as_str()]);
+        let left = &s.left[&Why::Name];
+        assert_eq!((left.count, left.names.len()), (2, 2));
     }
 }
