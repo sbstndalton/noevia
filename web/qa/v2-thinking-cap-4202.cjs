@@ -98,7 +98,7 @@ const VIEWPORTS = [
           await route.fulfill({
             status: 200,
             contentType: 'application/json',
-            body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'real', admin: false }),
+            body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'off', admin: false }),
           });
           return;
         }
@@ -126,12 +126,9 @@ const VIEWPORTS = [
         await p.waitForTimeout(200);
       }
 
-      const lowBtn = effortCol.locator('[data-effort-option="low"]');
-      const autoBtn = effortCol.locator('[data-effort-option="default"]');
-      const highBtn = effortCol.locator('[data-effort-option="high"]');
-      const lowEnabled = (await lowBtn.count()) > 0 && !(await lowBtn.isDisabled());
-      const autoEnabled = (await autoBtn.count()) > 0 && !(await autoBtn.isDisabled());
-      const highDisabled = (await highBtn.count()) > 0 && (await highBtn.isDisabled());
+      const slider = effortCol.locator('[data-step-slider]');
+      const most = Number(await slider.getAttribute('aria-valuemax')), open = (await slider.getAttribute('aria-disabled')) === null;
+      const lowEnabled = open && most === 1, autoEnabled = open && (await slider.getAttribute('aria-valuemin')) === '0', highDisabled = most < 2 && (await effortCol.locator('[data-step="high"][data-barred]').count()) === 1;
       const text = await effortCol.innerText();
       const hasAdminLock = /Only an administrator can change the default effort/.test(text);
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -147,8 +144,13 @@ const VIEWPORTS = [
       if (lowEnabled) {
         let putCalled = false;
         p.on('request', (req) => { if (req.url().includes('/api/reasoning-settings') && req.method() === 'PUT') putCalled = true; });
-        await lowBtn.click();
-        await p.waitForTimeout(200);
+        const b = await slider.boundingBox();
+        await p.mouse.click(b.x + b.width - 24, b.y + b.height / 2);
+        await p.waitForTimeout(400);
+        check((await slider.getAttribute('aria-valuenow')) === '1', `${vp.name}: a press on the closed level rests on Low, the last open one`);
+        await p.mouse.click(b.x + 24, b.y + b.height / 2);
+        await p.waitForTimeout(400);
+        check((await slider.getAttribute('aria-valuenow')) === '0' && b.height >= 44, `${vp.name}: Auto is one press`);
         check(!putCalled, `${vp.name}: member per-chat effort never calls PUT /api/reasoning-settings`);
       }
 
@@ -161,7 +163,7 @@ const VIEWPORTS = [
       const p = await ctx.newPage();
       await p.route('**/api/reasoning-settings*', async (route) => {
         if (route.request().method() === 'GET') {
-          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'real', admin: false }) });
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'off', admin: false }) });
           return;
         }
         await route.continue();
@@ -194,7 +196,7 @@ const VIEWPORTS = [
       });
       await p.route('**/api/reasoning-settings*', async (route) => {
         if (route.request().method() === 'GET') {
-          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'real', admin: false }) });
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ default: 'default', maxEffort: 'default', effort: 'default', mode: 'off', admin: false }) });
           return;
         }
         await route.continue();
@@ -210,7 +212,7 @@ const VIEWPORTS = [
       const isDisabled = await trig.isDisabled();
       const ariaExpanded = await trig.getAttribute('aria-expanded');
       const trigText = await trig.innerText();
-      const optCount = await effortCol.locator('[data-effort-option]').count();
+      const optCount = await effortCol.locator('[data-step-slider]').count();
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       check(isDisabled && ariaExpanded === 'false' && optCount === 0, `390x844-disabled: starts collapsed when disabled (disabled=${isDisabled}, expanded=${ariaExpanded}, opts=${optCount})`);
       check(/Auto/.test(trigText), `390x844-disabled: current value visible in collapsed trigger (got: ${trigText.replace(/\s+/g, ' ')})`);

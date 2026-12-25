@@ -12,17 +12,20 @@
 //! - agy is offered no files, no terminal and no MCP server, and every request it makes is refused;
 //! - the egress proxy lets agy reach Google's hosts only.
 //!
-//! Nothing agy says on stderr is read, and its error text is never passed on (fixed sentences).
+//! Its error text is never passed on (fixed sentences). When Google's service refuses, agy tries again for minutes without
+//! a word over the protocol, so its log goes to the runner ([`Refusals`]), which takes two numbers from it: the tries and the HTTP status.
 
-use crate::codex_turn::{pieces, Conversation, Step, MAX_ANSWER};
+use crate::codex_turn::{no_answer, pieces, Conversation, Step, MAX_ANSWER};
 use cli_runner_proto::models::Model;
 use cli_runner_proto::TurnRequest;
 use serde_json::{json, Value};
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, BufRead, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// `--app-data-dir`: where agy keeps the sign-in under its `--gemini-dir` (the same as sign-in and sign-out use).
@@ -94,7 +97,67 @@ pub fn args(home: &Path) -> Vec<OsString> {
         STORE.into(),
         "--disable-telemetry".into(),
         "--include-default-customizations=false".into(),
+        // Its own stderr: a pipe to the runner ([`Refusals`]), or nowhere.
+        "--log-file".into(),
+        "/proc/self/fd/2".into(),
     ]
+}
+
+/// How often agy asked Google's service in vain in a turn, and the last HTTP status it got, read from agy's log.
+#[derive(Clone, Default)]
+pub struct Refusals(Arc<(AtomicU16, AtomicU16)>);
+
+impl Refusals {
+    /// The last status, if any try got one.
+    pub fn last(&self) -> Option<u16> {
+        Some(self.0 .1.load(Ordering::Relaxed)).filter(|s| *s != 0)
+    }
+
+    /// For the runner's log: `None` when no try failed.
+    pub fn summary(&self) -> Option<String> {
+        let tries = self.0 .0.load(Ordering::Relaxed);
+        let status = self
+            .last()
+            .map_or("no status".to_owned(), |s| format!("HTTP {s}"));
+        (tries > 0).then(|| format!("tries in vain: {tries}, last {status}"))
+    }
+
+    /// Reads agy's log until it ends. Nothing of it is kept or written anywhere but these two numbers.
+    pub(crate) fn listen(&self, log: impl io::Read) {
+        let mut log = io::BufReader::new(log);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let read = log.by_ref().take(MAX_LOG_LINE).read_until(b'\n', &mut line);
+            if !matches!(read, Ok(1..)) {
+                return;
+            }
+            if let Some(status) = failed_try(&String::from_utf8_lossy(&line)) {
+                self.0 .0.fetch_add(1, Ordering::Relaxed);
+                if let Some(status) = status {
+                    self.0 .1.store(status, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+}
+
+/// The longest piece of a log line looked at.
+const MAX_LOG_LINE: u64 = 16 * 1024;
+
+/// A line the pinned agy logs for a try that failed, `... attempt 2 failed (transport error (Unavailable, HTTP 503):
+/// ...), retrying in 4s`: the first number in it that is an HTTP error, if there is one. The words around it differ with
+/// the way agy is signed in.
+fn failed_try(line: &str) -> Option<Option<u16>> {
+    let (_, tried) = line.split_once(" attempt ")?;
+    let (number, why) = tried.split_once(" failed (")?;
+    number.parse::<u32>().ok()?;
+    let status = why
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() == 3)
+        .filter_map(|word| word.parse().ok())
+        .find(|status| (400..600).contains(status));
+    Some(status)
 }
 
 fn error(kind: &str, message: &str) -> Value {
@@ -113,8 +176,10 @@ pub fn not_signed_in() -> Value {
     )
 }
 
-/// How agy starts the text it puts in the answer when the model API failed. The turn then ends as if it had worked,
-/// and the text carries the server's own words.
+/// agy puts its errors in the answer, marked like this, and ends the turn as if it had worked. What tells them from an
+/// answer is the end: it counts no output when no model answered. So a message that starts with the mark waits for it.
+const MARK: char = '\u{26a0}';
+/// How agy starts the text when the model API failed, maybe after it had answered (and counted) before: known at once.
 const REPORTED_ERROR: &str = "\u{26a0} agent executor error";
 
 /// The fixed event for a failure described by `text` (agy's words, never passed on).
@@ -193,6 +258,13 @@ pub struct Turn {
     /// A call was refused since the last text: what follows starts a new paragraph.
     gap: bool,
     written: usize,
+    /// The answer's message the last text was of (agy's `messageId`).
+    message: Option<String>,
+    /// What was not relayed yet, from a message's start on, because it may still be an error ([`MARK`]).
+    held: Option<String>,
+    alive: bool,
+    refusals: Refusals,
+    log: Option<io::PipeWriter>,
 }
 
 impl Turn {
@@ -208,7 +280,30 @@ impl Turn {
             refused: 0,
             gap: false,
             written: 0,
+            message: None,
+            held: Some(String::new()),
+            alive: false,
+            refusals: Refusals::default(),
+            log: None,
         }
+    }
+
+    /// Listens to agy's log in this turn. `account`: who agy runs as, and so opens the pipe.
+    pub fn listening(mut self, account: Option<u32>) -> io::Result<Turn> {
+        use rustix::fs::{Gid, Uid};
+        let (log, end) = io::pipe()?;
+        if let Some(id) = account {
+            rustix::fs::fchown(&end, Some(Uid::from_raw(id)), Some(Gid::from_raw(id)))?;
+        }
+        let refusals = self.refusals.clone();
+        std::thread::spawn(move || refusals.listen(log));
+        self.log = Some(end);
+        Ok(self)
+    }
+
+    /// What [`Turn::listening`] hears.
+    pub fn refusals(&self) -> Refusals {
+        self.refusals.clone()
     }
 
     /// The models agy offered the account in this turn's session; `None` when it did not say.
@@ -337,11 +432,22 @@ impl Turn {
                         .and_then(Value::as_u64)
                         .unwrap_or_default()
                 };
+                let output = n("outputTokens").saturating_add(n("thoughtTokens"));
+                let held = self.held.take().unwrap_or_default();
+                if output == 0 {
+                    // No model answered: what agy wrote, if anything, is its own error.
+                    Self::end(step, classify(&held));
+                    return;
+                }
+                self.text(&held, step);
+                if step.done {
+                    return;
+                }
                 Self::end(
                     step,
                     json!({"type": "result", "ok": true, "usage": {
                         "input": n("inputTokens"),
-                        "output": n("outputTokens").saturating_add(n("thoughtTokens")),
+                        "output": output,
                         "cacheRead": n("cachedReadTokens"),
                         "cacheCreate": n("cachedWriteTokens"),
                     }}),
@@ -371,7 +477,37 @@ impl Turn {
         }
     }
 
+    /// Text of the answer: relayed, or held back while it may be agy's error.
+    fn answered(&mut self, message: Option<&str>, delta: &str, step: &mut Step) {
+        if message.is_some() && message != self.message.as_deref() {
+            self.message = message.map(str::to_owned);
+            // Its start may be marked too. What is held already stays held, in order.
+            self.held.get_or_insert_default();
+        }
+        let Some(held) = &mut self.held else {
+            self.text(delta, step);
+            return;
+        };
+        held.push_str(delta);
+        let start = held.trim_start();
+        if held.len() <= MAX_ANSWER && (start.is_empty() || start.starts_with(MARK)) {
+            return;
+        }
+        let text = self.held.take().unwrap_or_default();
+        self.text(&text, step);
+    }
+
     fn update(&mut self, u: &Value, step: &mut Step) {
+        // The model's words, thoughts and calls, and tokens it used; not agy's own notices.
+        self.alive |= match u.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk" | "agent_thought_chunk") => u
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty()),
+            Some("usage_update") => u.get("used").and_then(Value::as_u64).unwrap_or_default() > 0,
+            Some(kind) => kind.starts_with("tool_call"),
+            None => false,
+        };
         match u.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => {
                 let text = u.pointer("/content/text").and_then(Value::as_str);
@@ -380,7 +516,8 @@ impl Turn {
                     Self::end(step, classify(text));
                     return;
                 }
-                self.text(text, step);
+                let message = u.get("messageId").and_then(Value::as_str);
+                self.answered(message, text, step);
             }
             Some("tool_call" | "tool_call_update") => {
                 match u.get("status").and_then(Value::as_str) {
@@ -415,6 +552,21 @@ impl Conversation for Turn {
 
     fn failed(&self) -> Value {
         failed_event()
+    }
+
+    fn alive(&self) -> bool {
+        self.alive
+    }
+
+    fn silent(&self) -> Value {
+        match self.refusals.last() {
+            Some(429) => classify("Error 429"),
+            _ => no_answer("Gemini"),
+        }
+    }
+
+    fn stderr(&mut self) -> Stdio {
+        self.log.take().map_or_else(Stdio::null, Stdio::from)
     }
 
     fn hurry(&self) -> Option<(Duration, Value)> {
@@ -611,6 +763,64 @@ mod tests {
         assert_eq!(s.events[0]["kind"], "failed");
     }
 
+    /// The very lines agy 1.5.31 and 1.6.4 wrote when their service was refused: an "answer" and a good end, without
+    /// counts. The same mark in a real answer stays an answer.
+    #[test]
+    fn an_error_agy_writes_as_the_answer_fails_the_turn_and_a_marked_answer_does_not() {
+        let said = "\n\u{26a0} failed to construct executor: plan model not specified; you must specify a valid model\n";
+        let chunk = |id: &str, text: &str| {
+            update(json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}, "messageId": id}))
+        };
+        let end = |usage: Value| {
+            let mut result = json!({"stopReason": "end_turn"});
+            if !usage.is_null() {
+                result["usage"] = usage;
+            }
+            ok(PROMPT, result)
+        };
+        let counted = json!({"inputTokens": 5, "outputTokens": 2, "thoughtTokens": 0});
+        for usage in [Value::Null, json!({"inputTokens": 0, "outputTokens": 0})] {
+            let mut t = turn(None, None);
+            assert!(t.on(&chunk("step-1", said)).events.is_empty());
+            let s = t.on(&end(usage));
+            assert!(s.done);
+            assert_eq!(s.events, vec![failed_event()]);
+        }
+        // Nothing said and nothing counted is no answer either; a limit is still told as one.
+        assert_eq!(
+            turn(None, None).on(&end(Value::Null)).events[0]["kind"],
+            "failed"
+        );
+        let mut t = turn(None, None);
+        t.on(&chunk("step-1", "\u{26a0} stopped: Error 429"));
+        assert_eq!(t.on(&end(Value::Null)).events[0]["kind"], "usage_limit");
+
+        let text = |events: &[Value]| -> String {
+            events.iter().filter_map(|e| e["text"].as_str()).collect()
+        };
+        let mut t = turn(None, None);
+        assert!(t.on(&chunk("step-1", "\n")).events.is_empty());
+        assert!(t
+            .on(&chunk("step-1", "\u{26a0} Mind the"))
+            .events
+            .is_empty());
+        assert!(t.on(&chunk("step-1", " gap")).events.is_empty());
+        let s = t.on(&end(counted.clone()));
+        assert_eq!(text(&s.events), "\n\u{26a0} Mind the gap");
+        assert_eq!(s.events.last().unwrap()["ok"], true);
+        // Only the start of a message is looked at, of each one: the rest streams as it comes, and what waits keeps its order.
+        let mut t = turn(None, None);
+        assert_eq!(text(&t.on(&chunk("step-1", "one")).events), "one");
+        assert_eq!(text(&t.on(&chunk("step-1", "\u{26a0}")).events), "\u{26a0}");
+        for (id, part) in [("step-2", "\u{26a0} two"), ("step-3", " three")] {
+            assert!(t.on(&chunk(id, part)).events.is_empty());
+        }
+        let s = t.on(&end(counted));
+        assert_eq!(text(&s.events), "\u{26a0} two three");
+        assert_eq!(s.events.last().unwrap()["ok"], true);
+    }
+
     #[test]
     fn a_refused_call_goes_on_and_anything_else_that_ran_stops_the_turn() {
         let call = |status: &str, output: &str| {
@@ -715,6 +925,81 @@ mod tests {
         assert!(!ended(-32603, "Error 429 SECRET")
             .to_string()
             .contains("SECRET"));
+    }
+
+    /// The lines the pinned agy wrote when a stand-in service refused it (the caged runs of Dec 25).
+    #[test]
+    fn a_refusal_of_the_service_is_read_from_the_log_as_numbers_only() {
+        let line = |n: &str, why: &str| {
+            format!("I1225 14:11:39.698832 237 machine_generate.go:598] Run: attempt {n} failed ({why}), retrying in 5.850376513s\n")
+        };
+        let unavailable = line(
+            "1",
+            "transport error (Unavailable, HTTP 503): SECRET: UNAVAILABLE (code 503): SECRET",
+        );
+        let limit = line(
+            "12",
+            "Error 429, Message: SECRET, Status: RESOURCE_EXHAUSTED",
+        );
+        let nothing = line("2", "context deadline exceeded after 60000 ms, x503y");
+        assert_eq!(failed_try(&unavailable), Some(Some(503)));
+        assert_eq!(failed_try(&limit), Some(Some(429)));
+        assert_eq!(failed_try(&nothing), Some(None));
+        for other in [
+            line("two", "HTTP 503"),
+            "the person wrote: attempt 1, HTTP 503".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(failed_try(&other), None, "{other}");
+        }
+        let heard = |log: String| {
+            let t = turn(None, None);
+            t.refusals.listen(log.as_bytes());
+            let summary = t.refusals().summary();
+            assert!(!format!("{summary:?}{}", t.silent()).contains("SECRET"));
+            (summary, t.silent()["kind"].clone())
+        };
+        let told = |s: &str| Some(s.to_owned());
+        let long = "x".repeat(40_000);
+        assert_eq!(heard(long.clone()), (None, json!("no_answer")));
+        assert_eq!(
+            heard(format!("{long}\n{unavailable}{nothing}")),
+            (told("tries in vain: 2, last HTTP 503"), json!("no_answer"))
+        );
+        assert_eq!(
+            heard(nothing),
+            (told("tries in vain: 1, last no status"), json!("no_answer"))
+        );
+        assert_eq!(
+            heard(format!("{unavailable}{limit}")),
+            (
+                told("tries in vain: 2, last HTTP 429"),
+                json!("usage_limit")
+            )
+        );
+    }
+
+    /// agy opens its log as the account, by the pipe's name, although the runner made the pipe as root.
+    #[test]
+    #[ignore = "needs root with CHOWN, SETUID and SETGID, as the runner has"]
+    fn the_account_may_open_the_pipe_its_log_goes_to() {
+        use std::os::unix::process::CommandExt;
+        let said = "echo ' attempt 1 failed (transport error (Unavailable, HTTP 503): x)' > /proc/self/fd/2";
+        let mut t = turn(None, None).listening(Some(20001)).unwrap();
+        let mut sh = std::process::Command::new("/bin/sh");
+        sh.args(["-c", said])
+            .uid(20001)
+            .gid(20001)
+            .stderr(t.stderr());
+        assert!(sh.status().unwrap().success());
+        drop(sh);
+        for _ in 0..100 {
+            if t.refusals().last().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(t.refusals().last(), Some(503));
     }
 
     #[test]

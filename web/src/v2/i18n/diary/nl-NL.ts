@@ -422,7 +422,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.novie.waiting": "Aan. Novie neemt dit over zodra ze het dagboek weer gebruikt.",
   "diary.novie.on": "Aan totdat je het uitzet.",
   "diary.novie.notReady": "Nog niet beschikbaar op deze server.",
-  "diary.novie.needsKey": "Novie heeft eerst een app-toegangssleutel nodig.",
+  "diary.novie.needsKey": "Novie heeft eerst een app-sleutel nodig die alleen voor lokale modellen geldt. Die maak je in Instellingen, onder ‘App-sleutels’: kies daar ‘Dagboek-brug (alleen inference:local)’.",
   "diary.novie.confirm": "Novie kan je dagboek lezen totdat je dit uitzet. De toegang wordt op haar computer bewaard.",
   "diary.novie.code": "Code van haar computer: {code}",
   "diary.novie.pauses": "Zodra ze erin leest, pauzeren geplande agenten, briefings, zoekindexering en na een herstart hervatte agentruns die externe diensten gebruiken totdat je dit uitzet. Workflows starten nog wel, maar een stap die een externe dienst nodig heeft, mislukt. Back-ups lopen door. Gemiste of mislukte runs worden niet herhaald.",

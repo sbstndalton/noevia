@@ -166,7 +166,7 @@ if (require.main === module) {
       const stDia1 = await stats();
       const diaNpuReqDelta = stDia1.classify_reqs - stDia0.classify_reqs;
       const diaToolUsed = (tDia.toolResults || []).length > 0 || (tDia.types.tool || 0) > 0 || (tDia.types.tool_call || 0) > 0;
-      console.log("DIARY_PRIVATE_TURN:", JSON.stringify({ st: tDia.st, ms: tDia.ms, npuReqDelta: diaNpuReqDelta, types: tDia.types, toolCount: (tDia.toolResults || []).length, toolsScopeSample: tDia.samples.tools_scope }));
+      console.log("DIARY_PRIVATE_TURN:", JSON.stringify({ st: tDia.st, ms: tDia.ms, npuReqDelta: diaNpuReqDelta, types: tDia.types, toolCount: (tDia.toolResults || []).length, toolNames: (tDia.toolResults || []).map((x) => x.name), toolsScopeSample: tDia.samples.tools_scope }));
       check(tDia.st === 200 && (tDia.types.done || 0) >= 1, `Diary/private turn completed locally (st=${tDia.st})`);
       check(diaNpuReqDelta === 0, `Diary/private turn made ZERO NPU calls (classify_reqs delta=${diaNpuReqDelta})`);
       check(!diaToolUsed, `Diary/private turn used ZERO web/external tools (toolCount=${(tDia.toolResults || []).length})`);

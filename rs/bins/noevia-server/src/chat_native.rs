@@ -63,6 +63,7 @@ use http_body::Frame;
 use js_json::{wtf16, JValue};
 use tokio::sync::mpsc;
 
+use crate::live_state::Doing;
 use crate::{chat_graph, App};
 
 /// The header core reads to hand the turn off (rust-chat-native.cjs HANDOFF_HEADER).
@@ -824,6 +825,9 @@ async fn drive(
     if let Some(c) = verified_constitution.as_deref() {
         crate::constitution_routes::prepend_to_first_system_if_absent(&mut p.messages, c);
     }
+    // noevia#4719: core offers no card, whatever the reason the turn went through it.
+    let cards = crate::chat_prepare_native::generative_ui(&app).await;
+    crate::chat_prepare_native::offer_card_to_handed_off(&mut p, cards);
     drive_prepared(
         app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p,
         shadow, detach, None,
@@ -1102,6 +1106,18 @@ async fn drive_prepared(
         crate::chat_tool_move_native::context_size(app.config.maint.router.as_ref(), &p.model)
             .await
             .unwrap_or(0);
+    let line = app.config.live_status.then(|| {
+        // Weak: the line never keeps the turn's stream open.
+        let (tx, queued) = (tx.downgrade(), Arc::clone(&queued));
+        let out = move |event: Bytes| {
+            if let Some(tx) = tx.upgrade() {
+                let _ = push(&tx, &queued, event);
+            }
+        };
+        let line = crate::engine_line::Line::new(Box::new(out), detach.clone());
+        crate::egress::spawn_in_context(crate::engine_line::keep_time(Arc::downgrade(&line)));
+        line
+    });
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -1109,7 +1125,10 @@ async fn drive_prepared(
         data_dir,
         tx,
         queued,
-        saving: Mutex::new(Saving::new(TurnRecord::new(crate::identity::now_ms))),
+        saving: Mutex::new(Saving::new(TurnRecord::since(
+            p.started_at as i64,
+            crate::identity::now_ms,
+        ))),
         partial: PartialGate::default(),
         deleted: tokio::sync::watch::Sender::new(false),
         journal: OnceLock::new(),
@@ -1131,6 +1150,7 @@ async fn drive_prepared(
         time_zone: p.time_zone.clone(),
         uses_local_engine: no_provider && (p.provider.local_engine || p.model_lease),
         detach: detach.clone(),
+        line,
         first_token: Arc::new(AtomicBool::new(false)),
         pre_request_slot: Mutex::new(None),
         emit_slot: Mutex::new(Weak::new()),
@@ -1734,6 +1754,8 @@ pub(crate) struct FrontHost {
     time_zone: Option<String>,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
+    /// What the answer is doing, for the page (engine_line.rs); `None` with the switch off.
+    line: Option<Arc<crate::engine_line::Line>>,
     /// Whether this turn targets the local inference engine (counted on `GET /api/inference/queue`, noevia#3776).
     uses_local_engine: bool,
     /// The turn's first answer token (`delta`, `reasoning` or `token` event) went out: no queue event follows.
@@ -1988,6 +2010,9 @@ impl FrontHost {
         let Some(gate) = self.app.config.maint.gate.clone() else {
             return;
         };
+        if self.line.as_ref().is_some_and(|l| l.followed()) {
+            return;
+        }
         // A weak sender: the watcher never keeps the turn's stream open. When the turn ends, with or
         // without a token (an upstream error before the first one), the stream closes with it.
         let tx = self.tx.downgrade();
@@ -2019,7 +2044,8 @@ impl FrontHost {
         let mut reporter = crate::inference_queue::Reporter::default();
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            if self.first_token.load(Ordering::Acquire) {
+            let followed = self.line.as_ref().is_some_and(|l| l.followed());
+            if followed || self.first_token.load(Ordering::Acquire) {
                 continue;
             }
             let answer = gate
@@ -2088,6 +2114,17 @@ impl FrontHost {
             && self.lease_token.lock().is_ok_and(|t| t.is_some())
     }
 
+    /// A `usage` event with how long the turn has taken (`elapsedMs`), so the page and the saved reply show one time
+    /// (noevia#4713). Any other event as it is.
+    fn with_time(&self, mut event: JValue) -> JValue {
+        if event.get("type").as_str() == Some("usage") {
+            if let (JValue::Obj(fields), Ok(mut s)) = (&mut event, self.saving.lock()) {
+                fields.push(("elapsedMs".to_owned(), s.record.elapsed_ms().into()));
+            }
+        }
+        event
+    }
+
     /// `left`: the client went away. A kept detached turn's error is not a failed reply either (its reply so far is
     /// kept, interrupted: chat-turn after.rs `Client::Detached`).
     fn observe(&self, event: &JValue, left: bool) {
@@ -2097,6 +2134,25 @@ impl FrontHost {
             // #3603: still the reply's words when nothing else is kept (a Stop's late error is not).
             if kept && !left {
                 s.note_error(event);
+            }
+        }
+    }
+
+    /// Follows the gate's feed for the lease asked for with `queued`, on a task of its own (engine_line.rs).
+    fn follow_lease(&self, queued: &crate::inference_queue::Queued) {
+        let (Some(line), Some(gate)) = (&self.line, self.app.config.maint.gate.clone()) else {
+            return;
+        };
+        let lease = line.lease();
+        let (line, ticket) = (Arc::downgrade(line), queued.ticket.clone());
+        crate::egress::spawn_in_context(crate::engine_line::follow(line, gate, ticket, lease));
+    }
+
+    /// Tells the answer's line what the turn is doing (engine_line.rs).
+    fn note_live(&self, doing: impl FnOnce() -> Option<Doing>) {
+        if let Some(line) = &self.line {
+            if let Some(doing) = doing() {
+                line.own(doing, crate::identity::now_ms());
             }
         }
     }
@@ -2544,8 +2600,10 @@ impl Host for FrontHost {
     type Body = EngineBody;
 
     fn emit(&self, event: &JValue) {
-        let enriched =
-            enrich_usage_with_context_size(event, self.context_size.load(Ordering::Relaxed));
+        let enriched = self.with_time(enrich_usage_with_context_size(
+            event,
+            self.context_size.load(Ordering::Relaxed),
+        ));
         let event = &enriched;
         let left = self.left();
         // chat.cjs `send` journals every event, the client gone or not.
@@ -2553,6 +2611,14 @@ impl Host for FrontHost {
             journal.event(event);
         }
         self.observe(event, left);
+        self.note_live(|| Doing::told_by(event));
+        if let Some(line) = &self.line {
+            match event.get("type").as_str() {
+                Some("done") => line.end("done", crate::identity::now_ms()),
+                Some("error") => line.end("failed", crate::identity::now_ms()),
+                _ => {}
+            }
+        }
         if matches!(
             event.get("type").as_str(),
             Some("delta" | "reasoning" | "token")
@@ -2696,6 +2762,7 @@ impl Host for FrontHost {
             lane,
             ticket: crate::inference_queue::new_ticket(),
         };
+        self.follow_lease(&queued);
         // Counted on the queue endpoint from lease entry through first token (noevia#3776).
         let _ = self.ensure_pending_slot();
         let entered = tokio::select! {
@@ -2727,6 +2794,7 @@ impl Host for FrontHost {
         };
         match entered {
             Ok(lease) => {
+                self.note_live(|| Some(Doing::Working));
                 let mut headers = lease.headers().to_vec();
                 // The generation names the same ticket as the lease request, so the gate keeps
                 // tracking it (`prefill`) until its first token.
@@ -3712,6 +3780,7 @@ impl Host for FrontHost {
                 call._busy = Some(crate::chat_detach::counted());
             }
         }
+        self.note_live(|| Some(Doing::Tool));
         let ran = self.run_tool(run).await;
         // No answer from the tool is no proof that it did nothing, so only a refusal counts as not run.
         if held && matches!(&ran, Ran::Done { not_run: false, .. } | Ran::Threw(_)) {
@@ -5001,6 +5070,7 @@ mod tests {
             time_zone: None,
             uses_local_engine: false,
             detach: None,
+            line: None,
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
@@ -5280,6 +5350,49 @@ mod tests {
             }
         });
         (url, paths, bodies)
+    }
+
+    /// noevia#4713: the page is told how long the turn took, and the saved reply holds the same time and name.
+    #[tokio::test]
+    async fn a_usage_event_says_the_time_that_is_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths) = core_bridge().await;
+        let (host, mut rx) = tool_host(d.path(), &core, None, false);
+        let began = crate::identity::now_ms() - 7_000;
+        host.saving.lock().unwrap().record = TurnRecord::since(began, crate::identity::now_ms);
+        for e in [
+            r#"{"type":"meta","model":"qa-model","route":"fast"}"#,
+            r#"{"type":"delta","text":"Done."}"#,
+            r#"{"type":"usage","completionTokens":3,"drafted":10,"accepted":9}"#,
+        ] {
+            host.emit(&wtf16::parse(e).unwrap());
+        }
+        let mut told = None;
+        while let Ok(line) = rx.try_recv() {
+            let line = format!("{line:?}");
+            if let Some(rest) = line.split("elapsedMs").nth(1) {
+                let digits: String = rest
+                    .chars()
+                    .skip_while(|c| !c.is_ascii_digit())
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                told = digits.parse::<f64>().ok();
+            }
+        }
+        let entry = host
+            .saving
+            .lock()
+            .unwrap()
+            .record
+            .assistant_entry()
+            .unwrap();
+        assert!(
+            told.is_some_and(|ms| (7_000.0..60_000.0).contains(&ms)),
+            "{told:?}"
+        );
+        assert_eq!(entry.get("stats").get("elapsedMs").as_num(), told);
+        assert_eq!(entry.get("stats").get("mtpRate").as_num(), Some(0.9));
+        assert_eq!(entry.get("model").as_str(), Some("Auto (fast) · qa-model"));
     }
 
     const TOOL_USER: &str = "00000000-0000-4000-8000-0000000009a7";
@@ -5764,6 +5877,7 @@ mod tests {
             time_zone: None,
             uses_local_engine: false,
             detach: None,
+            line: None,
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
@@ -6296,6 +6410,7 @@ mod tests {
                 time_zone: None,
                 uses_local_engine: true,
                 detach: None,
+                line: None,
                 first_token: Arc::new(AtomicBool::new(false)),
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
@@ -6756,6 +6871,7 @@ mod tests {
             time_zone: None,
             uses_local_engine: true,
             detach: None,
+            line: None,
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
@@ -6934,6 +7050,7 @@ mod tests {
                 time_zone: None,
                 uses_local_engine: true,
                 detach: None,
+                line: None,
                 first_token: Arc::new(AtomicBool::new(false)),
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
@@ -7214,6 +7331,7 @@ mod engine_metrics_captured_fixture_tests {
             time_zone: None,
             uses_local_engine: true,
             detach: None,
+            line: None,
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
