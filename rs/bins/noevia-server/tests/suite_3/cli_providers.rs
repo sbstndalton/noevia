@@ -1916,15 +1916,15 @@ async fn earlier_messages_go_along_only_with_a_checked_chat_and_a_receipt() {
     assert_eq!(sent().len(), before);
 }
 
-/// The look at the chat that goes with its messages asks for the Diary itself: a mark, and a Diary call that stands only in
-/// the archive. Asked through the page's route, where nothing looked before it.
+/// The look at the chat that goes with its messages asks for the Diary itself: a mark, a Diary call among the messages, and one
+/// that stands only in the archive. Asked through the page's route, where nothing looked before it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_messages() {
+async fn a_marked_chat_and_a_diary_call_in_the_messages_or_the_archive_are_seen() {
     let w = World::new();
     let _runner = Shutdown(Some(w.runner_with(true).await));
     let dir = w.data.join("users").join(B);
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-    let ids = ["plain", "marked", "archived", "damaged"];
+    let ids = ["plain", "marked", "called", "archived", "damaged"];
     let list: Vec<String> = ids
         .iter()
         .map(|id| format!(r#"{{"id":"{id}","title":"t"}}"#))
@@ -1939,6 +1939,10 @@ async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_message
     std::fs::create_dir_all(dir.join("diary-touched")).unwrap();
     write(&format!("diary-touched/{}", hex("marked")), "");
     write(
+        "history-called.json",
+        r#"{"history":[{"role":"user","content":"hi"},{"role":"assistant","content":"x","toolCalls":[{"name":"diary_read","args":"{}"}]}]}"#,
+    );
+    write(
         "history-archived.archive.jsonl",
         "{\"role\":\"assistant\",\"content\":\"x\",\"toolCalls\":[{\"name\":\"diary_read\",\"args\":\"{}\"}]}\n",
     );
@@ -1949,6 +1953,7 @@ async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_message
     for (id, state) in [
         ("plain", "ok"),
         ("marked", "diary"),
+        ("called", "diary"),
         ("archived", "diary"),
         ("damaged", "unchecked"),
     ] {

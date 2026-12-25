@@ -53,6 +53,8 @@ export const NB_NO: Catalogue = {
   'chat.failure.engineSwitchStuck': "Den lokale modellmotoren frigjør fortsatt den forrige modellen. Prøv igjen om litt.",
   'chat.failure.engineUnavailable': "Den lokale modellmotoren svarer ikke. Prøv igjen om litt.",
   'chat.failure.engineBusy': "Den lokale modellmotoren er opptatt. Prøv igjen om litt.",
+  'chat.failure.signInLimit': "{name} har nådd bruksgrensen i abonnementet ditt. Prøv igjen senere.",
+  'chat.failure.signInTurnedDown': "{name} avviste denne meldingen inntil videre. Det kan skyldes grensen i abonnementet ditt. Prøv igjen senere, eller velg en annen modell.",
   'chat.failure.modelDeferred': "Modellvalget for denne samtalen kan ikke brukes akkurat nå. Bytt tilbake til Auto og prøv igjen.",
   'chat.failure.modelInvalid': "Dette modellvalget er ikke gyldig. Bytt tilbake til Auto og prøv igjen.",
   'chat.failure.modelRefused': "Denne modellen kan ikke svare her. Bytt tilbake til Auto, eller velg en annen modell.",

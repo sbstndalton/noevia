@@ -6,6 +6,7 @@
 // Every wait is on an element that only appears after the change it checks.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-chat-cards-a9.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -79,7 +80,7 @@ async function run(browser, viewport, theme) {
     check(await p.locator('[data-kept-running]').count() === 0, `${tag} ${how}: nothing says "still writing" while the card waits`);
     if (how === 'Decline') { await fits('card after reload'); await shot('card-after-reload'); }
     if (how === 'nobody') await qa({ expireCards: true });
-    else await tap(p.locator(WAITING).getByRole('button', { name: how === 'Decline' ? /^(Decline|Deny)$/ : 'Approve', exact: how !== 'Decline' }));
+    else await tap(await steady(p.locator(WAITING).getByRole('button', { name: how === 'Decline' ? /^(Decline|Deny)$/ : 'Approve', exact: how !== 'Decline' })));
     const said = await p.locator('[data-role="assistant"]', { hasText: words }).last().waitFor({ timeout: 20000 }).then(() => true, () => false);
     check(said, `${tag} ${how}: the reply says "${words}"`);
     const text = await p.locator('main').innerText();
