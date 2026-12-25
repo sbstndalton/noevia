@@ -289,6 +289,26 @@ impl Mine {
         all.set_facts(id, &facts).map_err(|_| FAILED)
     }
 
+    /// Whether anything of the account ever touched the Diary, or that can't be ruled out. Blocking. With the Diary on, an
+    /// agent may read it without any chat.
+    fn diary_used(&self) -> bool {
+        let on = self.app.writes.writer().ok().and_then(|writer| {
+            let ask = "SELECT diary_enabled FROM user_features WHERE user_id=?1";
+            writer
+                .read(|r| r.row(ask, [&self.user], |row| row.get::<_, i64>(0)))
+                .ok()
+        });
+        // No row: never on. No answer: maybe.
+        on.is_none_or(|on| on.is_some_and(|v| v != 0))
+            || crate::chat_graph::any_diary_chat(&self.data_dir, &self.user)
+    }
+
+    /// Whether the work in this folder may leave the house. One with a file that went in on the person's word never may,
+    /// whatever the project, the mode or a yes say.
+    fn leaves(&self, facts: &JValue) -> bool {
+        !stays_home(facts) && self.may_leave(of_project(facts))
+    }
+
     /// Whether what is in this folder may leave the house: only if the routing mode in force for its project, or for the
     /// account, says so. A project that is gone can't be asked.
     fn may_leave(&self, project: Option<&str>) -> bool {
@@ -304,6 +324,11 @@ impl Mine {
         };
         crate::chat_prepare_native::may_leave_the_house(&self.app, &self.user, project.as_ref())
     }
+}
+
+/// Kept in folder.json from the import on, and never taken back. Only a plain no is one.
+fn stays_home(facts: &JValue) -> bool {
+    facts.get("staysHome") != &JValue::Bool(false)
 }
 
 fn of_project(facts: &JValue) -> Option<&str> {
@@ -470,6 +495,7 @@ fn shown(
         ("files", JValue::Num(files.len() as f64)),
         ("bytes", JValue::Num(size_of(facts))),
         ("importedAt", facts.get("importedAt").clone()),
+        ("staysHome", JValue::Bool(stays_home(facts))),
         // Not cheap to know.
         ("newer", JValue::Null),
         (
@@ -547,7 +573,7 @@ struct Found {
 }
 
 /// Looks at the project's files with every guard. Blocking. Nothing else may change them meanwhile.
-fn look(me: &Mine, project: &str) -> Result<Found, No> {
+fn look(me: &Mine, project: &str, his: &code_import::Mine) -> Result<Found, No> {
     // Asked before anything of it is read; `select` asks again.
     if server_projects::store::internal_project_id(project)
         || crate::chat_graph::is_diary_space(project)
@@ -572,7 +598,8 @@ fn look(me: &Mine, project: &str) -> Result<Found, No> {
         .collect();
     let guards = Guards {
         diary: &diary,
-        diary_chat: crate::chat_graph::any_diary_chat(&me.data_dir, &me.user),
+        diary_used: me.diary_used(),
+        mine: his,
         private: &private,
         pins: &pins,
     };
@@ -585,8 +612,8 @@ fn look(me: &Mine, project: &str) -> Result<Found, No> {
     Ok(Found {
         name: record.get("name").as_str().unwrap_or("").to_owned(),
         project_folder: record.get("projectFolder").clone(),
+        leaves: !chosen.stays_home && me.may_leave(Some(project)),
         chosen,
-        leaves: me.may_leave(Some(project)),
     })
 }
 
@@ -610,6 +637,7 @@ fn token(me: &Mine, project: &str, found: &Found, place: &Place, until: i64) -> 
     }
     add(if place.cloud { "cloud" } else { "local" });
     add(if found.leaves { "may leave" } else { "stays" });
+    add(if found.chosen.stays_home { "for good" } else { "" });
     for file in &found.chosen.files {
         add(&file.path);
         add(&file.sha256);
@@ -644,6 +672,7 @@ fn goes_to(place: &Place) -> JValue {
 
 async fn preview(me: &Mine, body: &JValue) -> Done {
     let project = body.get("projectId").as_str().ok_or(BAD)?.to_owned();
+    let his = mine_of(body)?;
     let permit = Arc::clone(&me.app.code_folder_places)
         .try_acquire_owned()
         .map_err(|_| BUSY)?;
@@ -654,14 +683,16 @@ async fn preview(me: &Mine, body: &JValue) -> Done {
     let body = off_thread(move || {
         let _held = permit;
         let none = Selection::default();
-        let (found, why) = match look(&me, &project) {
+        let (found, why) = match look(&me, &project, &his) {
             Ok(found) => (Some(found), None),
             Err(n) if [EMPTY, TOO_LARGE, TOO_MANY].contains(&n) => (None, Some(n)),
             Err(n) => return Err(n),
         };
         let there = imported(&me, &project);
+        let nothing = found.as_ref().is_some_and(|f| f.chosen.files.is_empty());
         let why = why
             .or_else(|| there.is_some().then_some(ALREADY))
+            .or_else(|| nothing.then_some(EMPTY))
             .or_else(|| {
                 found
                     .as_ref()
@@ -684,6 +715,14 @@ async fn preview(me: &Mine, body: &JValue) -> Done {
                 ),
             ])
         });
+        let unsure = chosen.unsure.iter().map(|u| {
+            JValue::obj([
+                ("name", JValue::from(u.name.as_str())),
+                ("fingerprint", JValue::from(u.sha256.as_str())),
+                ("size", JValue::Num(u.size as f64)),
+                ("taken", JValue::Bool(u.taken)),
+            ])
+        });
         let until = crate::identity::now_ms() + TOKEN_MS;
         let token = found
             .as_ref()
@@ -702,6 +741,8 @@ async fn preview(me: &Mine, body: &JValue) -> Done {
             ("files", JValue::Num(chosen.files.len() as f64)),
             ("bytes", JValue::Num(chosen.bytes as f64)),
             ("leftOut", JValue::Arr(left.collect())),
+            ("unsure", JValue::Arr(unsure.collect())),
+            ("staysHome", JValue::Bool(chosen.stays_home)),
             ("goesTo", goes_to(&place)),
             ("allowed", JValue::Bool(why.is_none())),
             ("code", why.map_or(JValue::Null, |n| JValue::from(n.1))),
@@ -712,6 +753,23 @@ async fn preview(me: &Mine, body: &JValue) -> Done {
     })
     .await?;
     Ok(answer(StatusCode::OK, &body))
+}
+
+/// The files the person says are theirs, as the last preview named them. Any other than one it asks about counts for
+/// nothing (`code_import`).
+fn mine_of(body: &JValue) -> Result<code_import::Mine, No> {
+    let all = match body.get("mine") {
+        JValue::Undefined | JValue::Null => &[],
+        JValue::Arr(all) if all.len() <= code_import::MAX_FILES => all.as_slice(),
+        _ => return Err(BAD),
+    };
+    all.iter()
+        .map(|f| {
+            let (name, print) = (f.get("name").as_str()?, f.get("fingerprint").as_str()?);
+            Some((name.to_owned(), print.to_owned()))
+        })
+        .collect::<Option<_>>()
+        .ok_or(BAD)
 }
 
 /// The folder this project was brought into. One that can't be read counts for none; its name stays taken by its id only.
@@ -777,6 +835,7 @@ async fn make(me: &Mine, body: &JValue) -> Done {
             Some(Import {
                 project: project.to_owned(),
                 token,
+                mine: mine_of(body)?,
                 place,
                 cloud_ok: body.get("cloudOk") == &JValue::Bool(true),
             })
@@ -855,6 +914,7 @@ pub(crate) fn sweep_at_start(app: &App, account: &std::path::Path) {
 struct Import {
     project: String,
     token: String,
+    mine: code_import::Mine,
     place: Place,
     cloud_ok: bool,
 }
@@ -869,7 +929,7 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
             if imported(me, &import.project).is_some() {
                 return Err(ALREADY);
             }
-            let found = look(me, &import.project)?;
+            let found = look(me, &import.project, &import.mine)?;
             let until = import
                 .token
                 .split('.')
@@ -881,6 +941,9 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
             });
             if !fresh {
                 return Err(CHANGED);
+            }
+            if found.chosen.files.is_empty() {
+                return Err(EMPTY);
             }
             if import.place.cloud && !found.leaves {
                 return Err(LOCAL_ONLY);
@@ -951,6 +1014,10 @@ fn build(me: &Mine, name: &str, from: Option<&Import>) -> Result<JValue, No> {
         ("files", JValue::Arr(entries.collect())),
         ("importedAt", JValue::Num(crate::identity::now_ms() as f64)),
         ("cloudFor", agreed.map_or(JValue::Null, JValue::Str)),
+        (
+            "staysHome",
+            JValue::Bool(found.as_ref().is_some_and(|f| f.chosen.stays_home)),
+        ),
     ]);
     let plain: Vec<folders::File<'_>> = files
         .iter()
@@ -993,7 +1060,7 @@ async fn assistant(me: &Mine, id: String) -> Done {
     let body = off_thread(move || {
         let facts = me.open(&id)?;
         let agreed = me.agreed(&id, &facts, &place);
-        let stays = place.cloud && !me.may_leave(of_project(&facts));
+        let stays = place.cloud && !me.leaves(&facts);
         let named = if place.cloud {
             JValue::Str(agreed_to(&place))
         } else {
@@ -1034,7 +1101,7 @@ async fn agree(me: &Mine, id: String, body: &JValue) -> Done {
         if !place.cloud || shown != agreed_to(&place) {
             return Err(OTHER_ASSISTANT);
         }
-        if !me.may_leave(of_project(&facts)) {
+        if !me.leaves(&facts) {
             return Err(LOCAL_ONLY);
         }
         me.agree_to(&id, Some(shown))
@@ -1083,7 +1150,7 @@ pub(crate) async fn checked(
     off_thread(move || {
         let facts = me.open(&id)?;
         // A site is a way out too, whatever the model.
-        if (place.cloud || sites) && !me.may_leave(of_project(&facts)) {
+        if (place.cloud || sites) && !me.leaves(&facts) {
             return Err(LOCAL_ONLY);
         }
         if !me.agreed(&id, &facts, &place) && place.cloud {

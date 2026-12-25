@@ -411,9 +411,11 @@ pub(crate) fn prune_if_changed(dir: &Path, ctx: Ctx<'_>, id: &str) {
     }
 }
 
-/// The person's own file (crate::origins). One that couldn't be kept has no origin, which says less and never more.
-fn uploaded(dir: &Path, id: &str, name: &str) {
-    let _ = crate::origins::note(dir, id, name, "", crate::origins::Writer::Person, None);
+/// The person's own file (crate::origins), as the list has it now. One that couldn't be kept has no origin, which says less
+/// and never more.
+fn uploaded(dir: &Path, id: &str, file: &JValue) {
+    let text = file.get("content").as_str();
+    let _ = crate::origins::person(dir, id, file, text);
 }
 
 /// `withSourceLock`'s end: the stored originals and images no source points at go (#1914).
@@ -497,6 +499,7 @@ fn organized(env: &Env<'_>, dir: &Path, id: &str, body: &JValue, input_name_raw:
         &input_bytes,
         &folder_path,
         importing.then_some(import_rel.as_str()),
+        true,
     );
     prune(dir, ctx, id);
     drop(op);
@@ -513,6 +516,8 @@ pub(crate) fn organized_locked(
     input_bytes: &[u8],
     folder_path: &str,
     import_rel: Option<&str>,
+    // The person sent it; a tool's file was noted by the caller (crate::origins).
+    his: bool,
 ) -> Reply {
     let ctx = env.ctx;
     let (_, project) = match crate::originals::project(ctx, id) {
@@ -792,7 +797,9 @@ pub(crate) fn organized_locked(
             return r;
         }
         recorded = true;
-        uploaded(dir, id, &file_name);
+        if his {
+            uploaded(dir, id, &file);
+        }
         if !ingested.queued && extract_queue::pending(dir, id, &file_name).is_some() {
             let _ = extract_queue::clear(dir, id, &file_name);
         }
@@ -989,7 +996,7 @@ fn legacy_locked(
                 return chats::store_failure(&e);
             }
         }
-        uploaded(dir, id, raw_name);
+        uploaded(dir, id, &file);
         if !queued && extract_queue::pending(dir, id, raw_name).is_some() {
             let _ = extract_queue::clear(dir, id, raw_name);
         }
@@ -1215,7 +1222,7 @@ fn legacy_locked(
             discard_after(storage, replace, &name, &written);
             return r;
         }
-        uploaded(dir, id, &name);
+        uploaded(dir, id, &f);
         if !queued && extract_queue::pending(dir, id, &name).is_some() {
             let _ = extract_queue::clear(dir, id, &name);
         }

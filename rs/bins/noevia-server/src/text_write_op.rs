@@ -97,7 +97,6 @@ pub(crate) fn write_as(
     name: &str,
     text: &str,
     edit: &Edit,
-    no_diary: bool,
 ) -> Option<Result<JValue, String>> {
     let engine = app.extraction.clone()?;
     let identity = Identity {
@@ -134,7 +133,6 @@ pub(crate) fn write_as(
                     limits: &limits,
                     project_root: &root,
                     lock_wait: server_projects::project_documents::FOREGROUND_LOCK_WAIT,
-                    no_diary,
                 },
                 project,
                 name,
@@ -202,8 +200,6 @@ async fn serve(
             &name,
             &text,
             &edit,
-            // Core doesn't say which chat asked, and it gets every call of one that used the Diary.
-            false,
         ) {
             None => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
             Some(Ok(file)) => answer(StatusCode::OK, &JValue::obj([("file", file)])),

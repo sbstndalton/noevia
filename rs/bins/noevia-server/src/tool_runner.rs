@@ -380,16 +380,6 @@ fn diary_scope(chat: &str, project_id: Option<&str>) -> bool {
         })
 }
 
-tokio::task_local! {
-    /// Set around a tool call of a chat that is known not to have touched the Diary ([`diary_restricted`]). A write that finds it unset counts as one that may hold Diary text.
-    pub(crate) static NO_DIARY: ();
-}
-
-/// Whether the running call was shown not to have touched the Diary.
-pub(crate) fn no_diary() -> bool {
-    NO_DIARY.try_with(|()| ()).is_ok()
-}
-
 /// noevia#4159: whether a call that sends its request off this server must be core's, because the Diary is in play: the
 /// turn is in a Diary scope or ran a Diary tool already ([`Call::diary_turn`]), the call names no chat, the chat's
 /// sticky mark is set (or cannot be read), or its stored transcript holds a Diary call (or cannot be read).
@@ -674,12 +664,7 @@ pub async fn run(call: Call) -> Option<Ended> {
     if plan == Plan::Core {
         return None;
     }
-    let run = run_planned(call, plan, mcp_ctx);
-    Some(if asked {
-        NO_DIARY.scope((), run).await
-    } else {
-        run.await
-    })
+    Some(run_planned(call, plan, mcp_ctx).await)
 }
 
 async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {

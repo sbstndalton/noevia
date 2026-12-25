@@ -379,7 +379,7 @@ pub async fn history_tainted(data_dir: &Path, user: &str, chat: &str) -> bool {
 
 /// Whether any chat of the account ever used the Diary, or can't be asked any more (blocking). A chat can have been in
 /// another project when it wrote something there, and which one a deleted chat was in nobody knows: so all are asked, and
-/// one deleted chat is a yes.
+/// one deleted chat is a yes. A mark of a chat that is in no list any more is one too.
 pub fn any_diary_chat(data_dir: &Path, user: &str) -> bool {
     let ask = || -> Option<bool> {
         let dir = store::user_dir(data_dir, user).ok()?;

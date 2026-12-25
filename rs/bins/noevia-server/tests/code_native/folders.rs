@@ -49,13 +49,25 @@ impl Rig {
             .unwrap();
     }
 
+    /// A chat of the user's touched the Diary once; it is in no list any more.
+    fn touched(&self, user: &str) {
+        let marks = self.home(user).join("diary-touched");
+        std::fs::create_dir_all(&marks).unwrap();
+        std::fs::write(marks.join("0".repeat(64)), "").unwrap();
+    }
+
     fn mode(&self, user: &str, mode: &str) {
         let text = json!({"mode": mode}).to_string();
         std::fs::write(self.home(user).join("routing-mode.json"), text).unwrap();
     }
 
     async fn preview(&self) -> Value {
-        let ask = json!({"projectId": PROJECT});
+        self.preview_with(json!([])).await
+    }
+
+    /// With the files he says are his.
+    async fn preview_with(&self, mine: Value) -> Value {
+        let ask = json!({"projectId": PROJECT, "mine": mine});
         let (status, v) = self
             .call(OWNER, "POST", "/api/code/folders/preview", Some(ask))
             .await;
@@ -655,6 +667,147 @@ async fn his_yes_is_for_this_folder_and_this_assistant_alone() {
     .await;
 }
 
+/// A file nothing says the origin of goes in on his word, and from then on nothing takes the folder out of the house: no
+/// model or assistant elsewhere, no site, no yes, no second import, nor the file's leaving the project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn his_word_takes_a_file_along_and_the_folder_stays_home_for_good() {
+    within(async {
+        let r = rig(opts(&[ON, MODES])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.mode(OWNER, "cloud");
+        r.touched(OWNER);
+        let home = r.home(OWNER);
+        server_projects::origins::tool(&home, PROJECT, "told.md", Some("told")).unwrap();
+        let mut files = garden().as_array().unwrap().clone();
+        files.push(file("told.md", "", "told"));
+        files.push(file("Life/Journal/day.md", "Life", MARK));
+        r.project(OWNER, json!(files), &json!({}));
+        let shown = r.preview().await;
+        assert_eq!((&shown["files"], &shown["staysHome"]), (&json!(1), &json!(false)));
+        let asked = shown["unsure"].as_array().unwrap();
+        assert_eq!(asked.len(), 1, "{shown}");
+        let one = &asked[0];
+        assert_eq!((&one["name"], &one["taken"]), (&json!("src/qa.js"), &json!(false)));
+        // Only counted, never named.
+        assert_eq!(shown["leftOut"], json!([
+            {"reason": "protected", "count": 1, "names": []},
+            {"reason": "origin", "count": 1, "names": []},
+            {"reason": "tool", "count": 1, "names": []},
+        ]));
+        for bad in [json!("all"), json!([1]), json!([{"name": "src/qa.js"}]), json!([{"fingerprint": one["fingerprint"]}])] {
+            let ask = json!({"projectId": PROJECT, "mine": bad});
+            let (status, v) = r.call(OWNER, "POST", "/api/code/folders/preview", Some(ask)).await;
+            assert_eq!((status, &v["code"]), (400, &json!("invalid")));
+        }
+
+        let mine = json!([{"name": one["name"], "fingerprint": one["fingerprint"]}]);
+        let with = r.preview_with(mine.clone()).await;
+        assert_eq!((&with["files"], &with["staysHome"], &with["unsure"][0]["taken"]), (&json!(2), &json!(true), &json!(true)));
+        let ask = |token: &Value, mine: &Value| json!({"projectId": PROJECT, "name": "Garden", "token": token, "mine": mine, "cloudOk": true});
+        let code = |(status, v): (u16, Value)| (status, v["code"].as_str().unwrap_or("").to_owned());
+        // His word and the token belong together, and both to this content.
+        assert_eq!(code(r.make(ask(&with["token"], &json!([]))).await), (409, "preview_changed".into()));
+        assert_eq!(code(r.make(ask(&shown["token"], &mine)).await), (409, "preview_changed".into()));
+        let mut changed = files.clone();
+        changed[0] = file("src/qa.js", "", "other");
+        r.project(OWNER, json!(changed), &json!({}));
+        assert_eq!(code(r.make(ask(&with["token"], &mine)).await), (409, "preview_changed".into()));
+        let again = r.preview_with(mine.clone()).await;
+        assert_eq!((&again["files"], &again["unsure"][0]["taken"]), (&json!(1), &json!(false)), "asked again");
+        r.project(OWNER, json!(files), &json!({}));
+
+        let (status, v) = r.make(ask(&with["token"], &mine)).await;
+        assert_eq!((status, &v["folder"]["staysHome"]), (201, &json!(true)), "{v}");
+        let id = v["folder"]["id"].as_str().unwrap().to_owned();
+        let facts = home.join("code-folders").join(&id).join("folder.json");
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&facts).unwrap()).unwrap();
+        assert_eq!(kept["staysHome"], true, "kept by the server");
+
+        // Sites and the network, though the mode would allow them, and whatever the page says.
+        for way in ["network", "install_dependency", "git_push"] {
+            let ask = json!({"folder": id, "prompt": "QA", "capabilities": ["read_repository", way], "staysHome": false, "cloudOk": true});
+            assert_eq!(code(r.call(OWNER, "POST", "/api/code/tasks", Some(ask)).await), (409, "local_only".into()), "{way}");
+        }
+        // Another account, and a second import.
+        assert_eq!(r.begin(OTHER, &id).await.0, 404);
+        assert_eq!(r.preview().await["code"], "already_imported");
+        assert_eq!(code(r.make(ask(&with["token"], &json!([]))).await), (409, "already_imported".into()));
+        // The file leaves the project: the folder's history has it all the same.
+        r.project(OWNER, json!(&files[1..]), &json!({}));
+        assert_eq!(r.folder(&id).await["staysHome"], true);
+        // A task at home works.
+        let (status, v) = r.begin(OWNER, &id).await;
+        assert_eq!(status, 202, "{v}");
+        r.task_until(v["taskId"].as_str().unwrap(), |v| v["status"] == "completed").await;
+        r.quiet().await;
+        // Taken out and brought in again: asked again, nothing is remembered.
+        r.project(OWNER, json!(files), &json!({}));
+        std::fs::rename(home.join("code-folders").join(&id), home.join("code-folders").join(format!(".out-{id}"))).unwrap();
+        let again = r.preview().await;
+        assert_eq!((&again["files"], &again["unsure"][0]["taken"], &again["staysHome"]), (&json!(1), &json!(false), &json!(false)));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_yes_takes_a_folder_that_stays_home_to_another_assistant() {
+    within(async {
+        let r = rig(opts(&[ON, MODES, AWAY])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, garden(), &json!({}));
+        r.mode(OWNER, "cloud");
+        let id = r.bring_in(true).await;
+        let at = format!("/api/code/folders/{id}/assistant");
+        let (_, there) = r.call(OWNER, "GET", &at, None).await;
+        assert_eq!((&there["agreed"], &there["allowed"]), (&json!(true), &json!(true)));
+        let facts = r.home(OWNER).join("code-folders").join(&id).join("folder.json");
+        let was: Value = serde_json::from_str(&std::fs::read_to_string(&facts).unwrap()).unwrap();
+        // As if the assistant had been at home when he gave his word. Anything but a plain no counts.
+        for stays in [json!(true), json!("no"), Value::Null] {
+            let mut now = was.clone();
+            now["staysHome"] = stays;
+            std::fs::write(&facts, now.to_string()).unwrap();
+            let (status, v) = r.begin(OWNER, &id).await;
+            assert_eq!((status, &v["code"]), (409, &json!("local_only")), "{v}");
+            let (_, v) = r.call(OWNER, "GET", &at, None).await;
+            assert_eq!((&v["allowed"], &v["code"]), (&json!(false), &json!("local_only")));
+            let yes = json!({"assistant": there["assistant"], "cloudOk": true});
+            let (status, v) = r.call(OWNER, "POST", &at, Some(yes)).await;
+            assert_eq!((status, &v["code"]), (409, &json!("local_only")));
+        }
+        assert_eq!(r.sandbox.lock().unwrap().cleans, 0, "no agent was started");
+
+        // Before the import: his word and an assistant elsewhere don't go together.
+        r.touched(OWNER);
+        std::fs::remove_dir_all(r.home(OWNER).join("code-folders").join(&id)).unwrap();
+        let shown = r.preview().await;
+        assert_eq!(shown["allowed"], true, "{shown}");
+        let one = &shown["unsure"][0];
+        let with = r.preview_with(json!([{"name": one["name"], "fingerprint": one["fingerprint"]}])).await;
+        assert_eq!((&with["code"], &with["token"], &with["staysHome"]), (&json!("local_only"), &Value::Null, &json!(true)));
+    })
+    .await;
+}
+
+/// With nothing but such files the page still learns which they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_of_files_without_a_record_can_be_asked_about() {
+    within(async {
+        let r = rig(opts(&[ON])).await;
+        r.diary_at(OWNER, "Life/Journal");
+        r.project(OWNER, json!([garden()[0]]), &json!({}));
+        assert_eq!(r.preview().await["files"], 1, "the Diary was never on");
+        let db = Connection::open(server_store::db_path(&r.data)).unwrap();
+        db.execute("INSERT INTO user_features(user_id,diary_enabled,updated_at) VALUES(?1,1,1)", [OWNER]).unwrap();
+        let v = r.preview().await;
+        assert_eq!((&v["files"], &v["code"], &v["token"], &v["name"]), (&json!(0), &json!("empty"), &Value::Null, &json!("QA project")));
+        assert_eq!(v["unsure"][0]["name"], "src/qa.js");
+        let ask = json!({"projectId": PROJECT, "name": "Garden", "token": "1.0"});
+        assert_eq!(r.make(ask).await.0, 409);
+    })
+    .await;
+}
+
 /// Set for the run of this test inside itself, whose whole output is then searched.
 const INSIDE: &str = "NOEVIA_QA_MARK_INSIDE";
 
@@ -685,9 +838,12 @@ async fn search_all_but_the_log() {
         let r = rig(opts(&[ON])).await;
         r.diary_at(OWNER, "Life/Journal");
         let home = r.home(OWNER);
-        // Written by a chat that had read the Diary.
-        let writer = server_projects::origins::Writer::Tool { clean: false, adds: false };
-        server_projects::origins::note(&home, PROJECT, "told.md", MARK, writer, None).unwrap();
+        // Written by a chat that had read the Diary, beside a file he uploaded.
+        r.touched(OWNER);
+        server_projects::origins::tool(&home, PROJECT, "told.md", Some(MARK)).unwrap();
+        let his = js_json::parse(&garden()[0].to_string()).unwrap();
+        let text = his.get("content").as_str();
+        server_projects::origins::person(&home, PROJECT, &his, text).unwrap();
         // A clean chat, but for its title.
         let clean = r#"{"history":[{"role":"assistant","content":"ok"}]}"#;
         std::fs::write(home.join("history-qa-chat.json"), clean).unwrap();
@@ -705,7 +861,12 @@ async fn search_all_but_the_log() {
         }));
         *r.agent.lock().unwrap() = Agent::Ask;
         let mut answers = vec![r.preview().await];
-        assert_eq!((&answers[0]["files"], &answers[0]["leftOut"][0]["count"]), (&json!(2), &json!(5)));
+        assert_eq!(answers[0]["files"], 2);
+        assert_eq!(answers[0]["leftOut"], json!([
+            {"reason": "protected", "count": 3, "names": []},
+            {"reason": "tool", "count": 2, "names": []},
+        ]));
+        assert_eq!(answers[0]["unsure"], json!([]));
         let id = r.bring_in(false).await;
         let (_, started) = r.begin(OWNER, &id).await;
         let task = started["taskId"].as_str().unwrap().to_owned();

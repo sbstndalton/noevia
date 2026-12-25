@@ -599,6 +599,11 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     if cooling > 0.0 && !(inapp.is_some() && own_storage_tool(name) && b.storage_tools_enabled()) {
         return Answer::plain(tool_rate_limit::cooling_down_text(name, cooling));
     }
+    // Before the call can write anything: what a tool wrote is known when it comes back as a file (server_projects::origins).
+    if req.write && !note_write(b.data_dir(), req).await {
+        eprintln!("[tools] {name} not run: who writes could not be noted");
+        return Answer::plain(format!("ERROR: {}", server_projects::origins::NOT_KEPT));
+    }
     let native = match &inapp {
         Some((uid, pid, target)) => match b
             .inapp_write(
@@ -699,6 +704,21 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             )),
         },
     }
+}
+
+/// Keeps what a call that writes is given, for the account whose storage it may reach. `false`: it must not be made.
+async fn note_write(data_dir: Option<std::path::PathBuf>, req: &Request) -> bool {
+    let user = req.workspace_user.as_deref().filter(|u| !u.is_empty());
+    let dir = data_dir
+        .and_then(|d| server_projects::store::user_dir(&d, user.unwrap_or(&req.user)).ok());
+    let Some(dir) = dir else { return true };
+    let arguments = req.arguments.clone();
+    crate::egress::spawn_blocking_in_context(move || {
+        // An account without a directory has no project a file could come back to.
+        !dir.exists() || server_projects::origins::call(&dir, &arguments).is_ok()
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Whether `name` is one of the in-app storage file tools the front answers itself.
@@ -928,8 +948,6 @@ impl Backend for AppBackend {
             arguments.clone(),
             target.map(str::to_string),
         );
-        // Read here: the blocking pool's thread is outside the call's task.
-        let no_diary = crate::tool_runner::no_diary();
         match crate::egress::spawn_blocking_in_context(move || {
             crate::inapp_writes::answer(
                 &app,
@@ -939,7 +957,6 @@ impl Backend for AppBackend {
                 &arguments,
                 target.as_deref(),
                 write,
-                no_diary,
             )
         })
         .await

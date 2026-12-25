@@ -5,14 +5,15 @@
 //! 1. the project: none the app keeps for itself, none whose id names the Diary (the caller asks too, before reading);
 //! 2. where the file came from: the Diary's folder in the storage ([`Diary`]);
 //! 3. its names, the stored one, its folder's and the new one (the caller's `private`: brain_path_deny.rs);
-//! 4. who wrote it ([`origins`]): never what a chat wrote after it had read the Diary, and nothing of unknown origin once a
-//!    chat of the project used the Diary (`diary_chat`).
+//! 4. who wrote it ([`origins`]): once anything of the account touched the Diary (`diary_used`), nothing a tool of
+//!    noevia's wrote, and nothing without a record unless the person said of this very content that it is theirs (`mine`).
+//!    A folder with one such file never leaves the house ([`Selection::stays_home`]).
 //!
 //! A doubt or an error is a no. What stays out is counted, and named only where a name gives nothing away. Only the
 //! project's list of files is read, from four places on this server; chats, memories, goal and instructions never.
 use crate::diary_folder::Diary;
 use crate::originals::read_below_at_most;
-use crate::origins::{self, Origin};
+use crate::origins::{Known, Origin};
 use crate::uploads_ingest::{sha_hex, GROUPS};
 use crate::{folder_import, lifecycle, sources, store};
 use js_json::JValue;
@@ -33,8 +34,10 @@ const MAX_NAMES: usize = 20;
 pub enum Why {
     /// The Diary's, the memory's, or not to be told from them.
     Protected,
-    /// Written before origins were kept, in a project where a chat used the Diary.
+    /// Without a record of who wrote it, in an account that touched the Diary: the person may say it is theirs.
     Origin,
+    /// Written by a tool of noevia's, in an account that touched the Diary.
+    Tool,
     Git,
     TooLarge,
     Name,
@@ -47,6 +50,7 @@ impl Why {
         match self {
             Why::Protected => "protected",
             Why::Origin => "origin",
+            Why::Tool => "tool",
             Why::Git => "git",
             Why::TooLarge => "too_large",
             Why::Name => "name",
@@ -57,7 +61,7 @@ impl Why {
 
     /// Whether the file's name may be told.
     fn names(self) -> bool {
-        !matches!(self, Why::Protected | Why::Origin)
+        !matches!(self, Why::Protected | Why::Origin | Why::Tool)
     }
 }
 
@@ -79,12 +83,29 @@ pub struct Picked {
     pub bytes: Vec<u8>,
 }
 
+/// A file nothing says the origin of. Only the person's own page is told its name.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unsure {
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
+    /// The person said it is theirs, and it goes in.
+    pub taken: bool,
+}
+
+/// Names and contents (sha256) the person said are theirs.
+pub type Mine = BTreeSet<(String, String)>;
+
 #[derive(Debug, Default)]
 pub struct Selection {
     /// By path.
     pub files: Vec<Picked>,
     pub left: BTreeMap<Why, Left>,
     pub bytes: u64,
+    /// At most [`MAX_FILES`].
+    pub unsure: Vec<Unsure>,
+    /// A file goes in on the person's word alone: the folder never leaves the house, whatever becomes of the file.
+    pub stays_home: bool,
 }
 
 /// Why nothing at all goes in.
@@ -100,8 +121,9 @@ pub enum Refused {
 /// What the caller knows of the account.
 pub struct Guards<'a> {
     pub diary: &'a Diary,
-    /// A chat of the project used the Diary, was deleted, or can't be asked.
-    pub diary_chat: bool,
+    /// Anything of the account touched the Diary, or that can't be ruled out.
+    pub diary_used: bool,
+    pub mine: &'a Mine,
     /// Whether a name is the Diary's or the memory's.
     pub private: &'a dyn Fn(&str) -> bool,
     /// Paths the coding assistants' own settings are written to.
@@ -121,10 +143,34 @@ pub fn select(dir: &Path, project: &JValue, guards: &Guards<'_>) -> Result<Selec
         JValue::Arr(files) => files.as_slice(),
         _ => &[],
     };
+    let known = Known::read(dir, id);
     let mut out = Selection::default();
     let mut taken = Taken::default();
     for file in files {
-        match one(dir, id, project, file, guards, &mut taken) {
+        let picked = one(dir, project, file, guards, &known).and_then(|(picked, unsure)| {
+            let said = unsure
+                && guards
+                    .mine
+                    .contains(&(picked.from.clone(), picked.sha256.clone()));
+            let goes = (said || !unsure) && taken.take(&picked.path);
+            if unsure && out.unsure.len() < MAX_FILES {
+                out.unsure.push(Unsure {
+                    name: picked.from.clone(),
+                    sha256: picked.sha256.clone(),
+                    size: picked.bytes.len() as u64,
+                    taken: goes,
+                });
+            }
+            match (goes, unsure && !said) {
+                (true, _) => {
+                    out.stays_home |= unsure;
+                    Ok(picked)
+                }
+                (false, true) => Err(Why::Origin),
+                (false, false) => Err(Why::Duplicate),
+            }
+        });
+        match picked {
             Ok(picked) => {
                 out.bytes += picked.bytes.len() as u64;
                 if out.bytes > MAX_BYTES {
@@ -148,21 +194,23 @@ pub fn select(dir: &Path, project: &JValue, guards: &Guards<'_>) -> Result<Selec
             }
         }
     }
-    if out.files.is_empty() {
+    // With something to ask about, the caller says that nothing goes in as yet.
+    if out.files.is_empty() && out.unsure.is_empty() {
         return Err(Refused::Empty);
     }
     out.files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
 
+/// The file as it would go in, and whether only the person can say that it may.
 fn one(
     dir: &Path,
-    id: &str,
     project: &JValue,
     file: &JValue,
     guards: &Guards<'_>,
-    taken: &mut Taken,
-) -> Result<Picked, Why> {
+    known: &Known,
+) -> Result<(Picked, bool), Why> {
+    let id = project.get("id").as_str().unwrap_or("");
     let name = file.get("name").as_str().ok_or(Why::Protected)?;
     let source = file.get("source").as_str().unwrap_or("");
     if guards.diary.hides(file)
@@ -175,16 +223,15 @@ fn one(
     // A document whose text is still being read, or was read badly, has a list entry all the same.
     let text = text_of(dir, id, file);
     let said = text.as_deref().unwrap_or("");
-    let origin = match origins::of(dir, id, file, said) {
+    let origin = match known.of(file, said) {
         // Noevia's own folders in the storage hold what its tools wrote.
         Origin::Folder if ours(project, name) || ours(project, source) => Origin::Unknown,
         other => other,
     };
-    match origin {
-        Origin::Diary => return Err(Why::Protected),
-        Origin::Unknown if guards.diary_chat => return Err(Why::Origin),
-        _ => {}
-    }
+    let unsure = match origin {
+        Origin::Tool if guards.diary_used => return Err(Why::Tool),
+        origin => origin == Origin::Unknown && guards.diary_used,
+    };
     let path = path_in(project, name, source)?;
     if (guards.private)(&path) {
         return Err(Why::Protected);
@@ -193,16 +240,14 @@ fn one(
         return Err(Why::Name);
     }
     let bytes = bytes_of(dir, id, file, text)?;
-    if !taken.take(&path) {
-        return Err(Why::Duplicate);
-    }
-    Ok(Picked {
+    let picked = Picked {
         path,
         from: name.to_owned(),
         source: Some(source).filter(|s| !s.is_empty()).map(str::to_owned),
         sha256: sha_hex(&bytes),
         bytes,
-    })
+    };
+    Ok((picked, unsure))
 }
 
 /// Whether the file's name is a path of the Diary's folder. Where the whole storage counts as the Diary's, the name of an
@@ -443,13 +488,8 @@ impl Taken {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use crate::origins::{note, Writer};
+    use crate::origins::{person, tool};
     use js_json::wtf16;
-
-    const NOBODY: Writer = Writer::Tool {
-        clean: false,
-        adds: false,
-    };
 
     fn project(files: &str) -> JValue {
         wtf16::parse(&format!(r#"{{"id":"proj-qa","name":"Garden","projectFolder":"noevia projects/Garden","goal":"SECRET","memories":["SECRET"],"files":[{files}]}}"#)).unwrap()
@@ -463,7 +503,8 @@ mod tests {
     struct Rig {
         dir: tempfile::TempDir,
         diary: Diary,
-        diary_chat: bool,
+        diary_used: bool,
+        mine: Mine,
     }
 
     impl Rig {
@@ -471,7 +512,8 @@ mod tests {
             Rig {
                 dir: tempfile::tempdir().unwrap(),
                 diary,
-                diary_chat: false,
+                diary_used: false,
+                mine: Mine::new(),
             }
         }
         fn select(&self, p: &JValue) -> Result<Selection, Refused> {
@@ -484,7 +526,8 @@ mod tests {
                 p,
                 &Guards {
                     diary: &self.diary,
-                    diary_chat: self.diary_chat,
+                    diary_used: self.diary_used,
+                    mine: &self.mine,
                     private: &private,
                     pins: &["opencode.json".to_owned()],
                 },
@@ -553,68 +596,116 @@ mod tests {
         }
     }
 
+    /// `<name> <goes in>` of all that can be asked about.
+    fn asked(s: &Selection) -> Vec<String> {
+        s.unsure
+            .iter()
+            .map(|u| format!("{} {}", u.name, u.taken))
+            .collect()
+    }
+
+    const OWN: &str = "noevia projects/Garden";
+
     #[test]
-    fn what_a_chat_wrote_after_the_diary_stays_out_by_text_and_by_name() {
-        let r = Rig::new(webdav());
-        let dir = r.dir.path();
-        note(dir, "proj-qa", "t.md", "a day", NOBODY, None).unwrap();
+    fn what_a_tool_wrote_is_only_counted_once_the_diary_was_touched() {
+        let mut r = Rig::new(webdav());
+        let dir = r.dir.path().to_owned();
+        tool(&dir, "proj-qa", "t.md", Some("a day")).unwrap();
         let p = project(
             &[
                 text("t.md", None, "a day"),
+                text("t.md", None, "a day, changed by hand"),
                 text("renamed.md", None, "a day"),
                 text("Work/c.md", Some("Work"), "a day"),
-                text("ok.md", None, "ok"),
+                text("Work/ok.md", Some("Work"), "ok"),
             ]
             .join(","),
         );
+        assert!(r.select(&p).unwrap().unsure.is_empty());
+        r.diary_used = true;
+        // His word changes nothing: these are not asked about.
+        for name in ["t.md", "renamed.md", "Work/c.md"] {
+            for body in ["a day", "a day, changed by hand"] {
+                r.mine.insert((name.into(), sha_hex(body.as_bytes())));
+            }
+        }
         let s = r.select(&p).unwrap();
-        assert_eq!((paths(&s), left(&s, Why::Protected)), (vec!["ok.md"], 3));
+        assert_eq!((paths(&s), left(&s, Why::Tool)), (vec!["Work/ok.md"], 4));
+        assert!(s.left[&Why::Tool].names.is_empty() && s.unsure.is_empty() && !s.stays_home);
     }
 
     #[test]
-    fn unknown_origin_stays_out_once_a_chat_used_the_diary() {
+    fn a_file_without_a_record_goes_in_on_his_word_for_that_content_alone() {
         let mut r = Rig::new(webdav());
         let dir = r.dir.path().to_owned();
-        note(&dir, "proj-qa", "up.md", "", Writer::Person, None).unwrap();
-        note(
-            &dir,
-            "proj-qa",
-            "tool.md",
-            "t",
-            Writer::Tool {
-                clean: true,
-                adds: false,
-            },
-            None,
-        )
-        .unwrap();
-        let p = project(
-            &[
-                text("up.md", None, "u"),
-                text("tool.md", None, "t"),
-                text("old.md", None, "o"),
-                text(
-                    "noevia projects/Garden/Text/old2.md",
-                    Some("noevia projects/Garden"),
-                    "o2",
-                ),
-                text(
-                    "noevia projects/Other/Text/o3.md",
-                    Some("noevia projects/Other"),
-                    "o3",
-                ),
-                text("Work/w.md", Some("Work"), "w"),
-            ]
-            .join(","),
-        );
-        assert_eq!(r.select(&p).unwrap().files.len(), 6);
-        r.diary_chat = true;
-        let s = r.select(&p).unwrap();
+        let up = wtf16::parse(&text("up.md", None, "u")).unwrap();
+        person(&dir, "proj-qa", &up, Some("u")).unwrap();
+        let old2 = format!("{OWN}/Text/old2.md");
+        let files = |body: &str| {
+            project(
+                &[
+                    text("up.md", None, "u"),
+                    text("old.md", None, body),
+                    text(&old2, Some(OWN), "o2"),
+                    text("Work/w.md", Some("Work"), "w"),
+                ]
+                .join(","),
+            )
+        };
+        assert_eq!(r.select(&files("o")).unwrap().files.len(), 4, "nothing touched the Diary");
+        r.diary_used = true;
+        let s = r.select(&files("o")).unwrap();
+        assert_eq!((paths(&s), left(&s, Why::Origin)), (vec!["Work/w.md", "up.md"], 2));
+        assert_eq!(asked(&s), ["old.md false".to_owned(), format!("{old2} false")]);
+        assert!(s.left[&Why::Origin].names.is_empty() && !s.stays_home);
+        assert_eq!((s.unsure[0].size, &s.unsure[0].sha256), (1, &sha_hex(b"o")));
+
+        r.mine.insert(("old.md".into(), sha_hex(b"o")));
+        let s = r.select(&files("o")).unwrap();
         assert_eq!(
-            (paths(&s), left(&s, Why::Origin)),
-            (vec!["Work/w.md", "tool.md", "up.md"], 3)
+            (paths(&s), left(&s, Why::Origin), s.stays_home),
+            (vec!["Work/w.md", "old.md", "up.md"], 1, true)
         );
-        assert!(s.left[&Why::Origin].names.is_empty());
+        assert_eq!(asked(&s), ["old.md true".to_owned(), format!("{old2} false")]);
+        // Another content under the name: asked again. The same content under another name too.
+        let s = r.select(&files("o, more")).unwrap();
+        assert_eq!((asked(&s)[0].as_str(), s.stays_home), ("old.md false", false));
+        r.mine = Mine::from([("up.md".into(), sha_hex(b"o"))]);
+        assert!(!r.select(&files("o")).unwrap().stays_home);
+    }
+
+    #[test]
+    fn what_is_known_to_be_private_is_never_asked_about() {
+        let mut r = Rig::new(webdav());
+        r.diary_used = true;
+        let dir = r.dir.path().to_owned();
+        tool(&dir, "other", "x.md", Some("told")).unwrap();
+        let all = [
+            text("Life/Journal/a.md", Some("Life"), "x"),
+            text("Life/Journal/b.md", Some("Life/Journal"), "x"),
+            text("diary/c.md", None, "x"),
+            text("Noevia Brain/d.md", None, "x"),
+            text("e.md", None, "told"),
+            text(&format!("{OWN}/Text/x.md"), Some(OWN), "told"),
+            text(".git/config", None, "x"),
+        ];
+        for f in &all {
+            let v = wtf16::parse(f).unwrap();
+            let body = v.get("content").as_str().unwrap();
+            r.mine.insert((v.get("name").as_str().unwrap().into(), sha_hex(body.as_bytes())));
+        }
+        assert_eq!(r.select(&project(&all.join(","))).unwrap_err(), Refused::Empty);
+        // Nor anything when the records can't be read.
+        std::fs::write(dir.join("project-origins/written"), "?\n").unwrap();
+        let p = project(&text("old.md", None, "o"));
+        assert_eq!(r.select(&p).unwrap_err(), Refused::Empty);
+        std::fs::remove_file(dir.join("project-origins/written")).unwrap();
+        assert_eq!(asked(&r.select(&p).unwrap()), ["old.md false"]);
+        for id in ["cowork-diary-extras", "cowork-chat-context-qa", "diary-qa"] {
+            let mut p = project(&text("old.md", None, "o"));
+            store::set(&mut p, "id", JValue::from(id));
+            assert_eq!(r.select(&p).unwrap_err(), Refused::Gone, "{id}");
+        }
     }
 
     #[test]
