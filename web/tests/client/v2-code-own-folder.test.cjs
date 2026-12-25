@@ -25,7 +25,7 @@ async function code({ s = world(), c = codeServer(), hash = '#/code/new', folder
 
 test('a start goes to the folder’s own address, and the task has a page without a project', async () => {
   await code({}, async (d) => {
-    assert.equal(d.q('.code-where').textContent, 'Garden plan'); await d.open('may'); assert.equal(d.q('[data-under]'), null, 'it is listed under no project'); await d.shut('may');
+    assert.equal(d.q('.code-where').textContent, 'Garden plan'); await d.open('may'); assert.ok(!d.q('[data-under]'), 'it is listed under no project'); await d.shut('may');
     await d.write('Sort the beds'); await d.send();
     assert.deepEqual(d.s.starts, [{ folder: OWN, prompt: 'Sort the beds', capabilities: ['read_repository', 'edit_file'], domains: [], harness: 'pi' }]);
     assert.equal(d.c.starts.length, 0, 'nothing went to the project');
@@ -43,7 +43,7 @@ test('opened by its address alone, as after a reload or on another device, it is
   await code({ s, hash: '#/code/task/o1', folder: 'api' }, async (d) => {
     assert.equal(d.question().title, 'Run this command?'); assert.equal(d.asked(/\/api\/projects\/p1\/code\/o1/), 0);
     await d.click(d.button('Allow once')); await d.settle(120);
-    assert.deepEqual(s.decisions, [{ task: 'o1', decision: 'approve', approvalId: 'a1' }]); assert.equal(d.question(), null);
+    assert.deepEqual(s.decisions, [{ task: 'o1', decision: 'approve', approvalId: 'a1' }]); assert.ok(!d.question());
     assert.match(d.q('[data-code-box] textarea').placeholder, /in Garden plan$/, 'the next task is meant for the same folder');
     assert.match(d.q('.code-box-busy').textContent, /A task is working\. A task in one of your own folders runs on its own\./);
     await d.click(d.button('Stop this task…')); await d.settle(60); await d.click(d.dialogButton('Stop task')); await d.settle(120);
@@ -71,12 +71,12 @@ test('its changes are read there too, and where the work lies is said', async ()
 });
 
 test('gone, closed, or no answer: each says what it is, and nothing of a closed folder stays', async () => {
-  await code({ hash: '#/code/task/nope' }, async (d) => { assert.match(d.page(), /This task isn't there any more/); assert.equal(d.q('[data-code-box]'), null); });
+  await code({ hash: '#/code/task/nope' }, async (d) => { assert.match(d.page(), /This task isn't there any more/); assert.ok(!d.q('[data-code-box]')); });
   const s = world(); s.tasks.push(mine({ status: 'running' }));
   await code({ s, hash: '#/code/task/o1' }, async (d) => {
     assert.match(d.page(), /Looking at the code/);
     s.folders[0].closed = 'protected'; await d.settle(150);
-    assert.ok(d.q('[data-code-closed]')); assert.doesNotMatch(d.page(), /Looking at the code/); assert.equal(d.q('[data-code-box]'), null);
+    assert.ok(d.q('[data-code-closed]')); assert.doesNotMatch(d.page(), /Looking at the code/); assert.ok(!d.q('[data-code-box]'));
   });
   const off = world(); off.tasks.push(mine()); const answers = off.taskRoutes; let broken = true;
   off.taskRoutes = (rel, ...rest) => (broken && /tasks\/o1$/.test(rel) ? { status: 500, body: { error: 'x' } } : answers(rel, ...rest));
@@ -100,7 +100,7 @@ test('every refusal of a start has its own sentence, and the words stay in the b
 
 test('no Planner is offered in a folder of his own, also when it was chosen before', async () => {
   await code({ seed: (d) => d.w.localStorage.setItem('noevia.v2.codeChoices.u1.p1', JSON.stringify({ preparation: 'planner' })) }, async (d) => {
-    await d.open('may'); assert.equal(d.q('[data-prepares]'), null); await d.shut('may');
+    await d.open('may'); assert.ok(!d.q('[data-prepares]')); await d.shut('may');
     await d.write('x'); await d.send(); assert.equal(d.s.starts.length, 1); assert.ok(!('promptPreparation' in d.s.starts[0]) && !('approvePlan' in d.s.starts[0]));
   });
 });
@@ -179,7 +179,7 @@ test('another assistant outside: he is asked before he writes, with its name; a 
     assert.match(d.question().title, /^Example Cloud would see the files in this folder\. Allow it for this folder\?$/); assert.match(d.question().detail, /Example Cloud runs outside your machines/);
     assert.deepEqual(d.question().answers, ['Decline', 'Allow']); assert.equal(box(d), null, 'one thing at a time');
     await d.click(d.button('Allow')); await d.settle(120);
-    assert.deepEqual(yeses(d), [{ assistant: FIRST.id, cloudOk: true }]); assert.equal(d.question(), null); assert.equal(d.s.starts.length, 0);
+    assert.deepEqual(yeses(d), [{ assistant: FIRST.id, cloudOk: true }]); assert.ok(!d.question()); assert.equal(d.s.starts.length, 0);
     await d.write('Sort the beds'); await d.send(); assert.equal(d.s.starts.length, 1); assert.match(d.w.location.hash, /#\/code\/task\//);
   });
 });
@@ -187,7 +187,7 @@ test('another assistant outside: he is asked before he writes, with its name; a 
 test('with words in the box he is asked when he presses Start, and after the yes the start goes on with them', async () => {
   const seed = (d) => { d.w.localStorage.setItem('noevia:chat-drafts-owner', 'u1'); d.w.localStorage.setItem('noevia:chat-drafts', JSON.stringify({ 'code-new': { text: 'Sort the beds', updatedAt: Date.now() } })); };
   await code({ s: world({ assistant: FIRST }), seed }, async (d) => {
-    assert.equal(d.question(), null); assert.equal(box(d).value, 'Sort the beds');
+    assert.ok(!d.question()); assert.equal(box(d).value, 'Sort the beds');
     await d.send(); assert.ok(d.question()); assert.equal(d.s.starts.length, 0, 'nothing starts before the yes');
     await d.click(d.button('Allow')); await d.settle(200);
     assert.deepEqual(d.s.starts.map((x) => x.prompt), ['Sort the beds']); assert.match(d.w.location.hash, /#\/code\/task\//);
@@ -196,7 +196,7 @@ test('with words in the box he is asked when he presses Start, and after the yes
 
 test('a no starts nothing and loses no word; he is asked again only when he presses Start', async () => {
   await code({ s: world({ assistant: FIRST }) }, async (d) => {
-    await d.click(d.button('Decline')); await d.settle(60); assert.equal(d.question(), null);
+    await d.click(d.button('Decline')); await d.settle(60); assert.ok(!d.question());
     await d.write('Sort the beds'); await d.send(); assert.ok(d.question());
     await d.click(d.button('Decline')); await d.settle(60);
     assert.equal(box(d).value, 'Sort the beds'); assert.equal(d.s.starts.length + yeses(d).length, 0);
@@ -206,7 +206,7 @@ test('a no starts nothing and loses no word; he is asked again only when he pres
 test('the assistant changes on the way: at the start he is asked then, and a yes to one is none to another', async () => {
   await code({}, async (d) => {
     await d.write('Sort the beds'); d.s.assistant = FIRST; await d.send(); await d.settle(100);
-    assert.match(d.question().title, /Example Cloud/); assert.equal(d.s.tasks.length, 0); assert.equal(d.q('.code-problem'), null, 'the question says it, and nothing else');
+    assert.match(d.question().title, /Example Cloud/); assert.equal(d.s.tasks.length, 0); assert.ok(!d.q('.code-problem'), 'the question says it, and nothing else');
     d.s.assistant = OTHER; await d.click(d.button('Allow')); await d.settle(150);
     assert.equal(d.s.agreed, null); assert.equal(d.s.tasks.length, 0); assert.match(d.question().title, /Other Cloud/); assert.match(d.page(), /Something changed in the meantime/);
     await d.click(d.button('Allow')); await d.settle(200);
@@ -216,7 +216,7 @@ test('the assistant changes on the way: at the start he is asked then, and a yes
 
 test('work that stays here is offered no yes, and an older server neither', async () => {
   await code({ s: world({ assistant: { ...FIRST, allowed: false } }) }, async (d) => {
-    assert.equal(d.question(), null); await d.write('x'); await d.send(); assert.equal(d.question(), null); assert.match(d.q('.code-problem').textContent, /stays on your own machines/);
+    assert.ok(!d.question()); await d.write('x'); await d.send(); assert.ok(!d.question()); assert.match(d.q('.code-problem').textContent, /stays on your own machines/);
   });
 });
 
@@ -229,14 +229,14 @@ test('a folder that stays on his machines has its sign wherever it is named, and
     await d.shut('may'); await d.write('x'); await d.send(); assert.deepEqual(s.starts[0].capabilities, ['read_repository', 'edit_file']);
     await d.goTo('#/code/task/o1'); assert.ok(d.q('[data-code-folder] [data-home]'));
   });
-  await code({ s: world() }, async (d) => assert.equal(d.q('[data-home]'), null));
+  await code({ s: world() }, async (d) => assert.ok(!d.q('[data-home]')));
 });
 
 const asleep = (over = {}) => mine({ status: 'waiting_approval', holds: false, approval: { ...APPROVAL, asleep: true }, ...over });
 test('a question that sleeps says so, and holds nothing: the next task is started beside it', async () => {
   const s = world(); s.tasks.push(asleep());
   await code({ s, hash: '#/code/task/o1' }, async (d) => assert.ok(d.q('[data-asleep]')));
-  await code({ s, active: true }, async (d) => { assert.equal(d.q('.code-box-busy'), null, 'nothing to wait for'); await d.write('Sort the beds'); await d.send(); assert.equal(s.starts.length, 1); });
+  await code({ s, active: true }, async (d) => { assert.ok(!d.q('.code-box-busy'), 'nothing to wait for'); await d.write('Sort the beds'); await d.send(); assert.equal(s.starts.length, 1); });
   const h = world(); h.tasks.push(asleep({ holds: true }));
   await code({ s: h, active: true }, async (d) => { await d.write('Sort the beds'); await d.send(); assert.equal(h.starts.length, 0, 'its program still stands behind it'); assert.match(d.q('.code-box-busy').textContent, /runs on its own/); });
 });
@@ -247,7 +247,7 @@ test('an answer that wakes a task is refused like a start: each reason has its s
     await code({ s, hash: '#/code/task/o1' }, async (d) => {
       await d.click(d.button('Allow once')); await d.settle(150);
       assert.match(d.q('.code-problem').textContent, re, codeOf); assert.doesNotMatch(d.page(), /Made-up|of this project/); assert.equal(d.question()?.title, 'Run this command?', `${codeOf}: the question waits on`); assert.equal(s.decisions.length, 0);
-      await d.click(d.button('Allow once')); await d.settle(150); assert.equal(s.decisions.length, 1, 'and is answered later'); assert.equal(d.q('.code-problem'), null);
+      await d.click(d.button('Allow once')); await d.settle(150); assert.equal(s.decisions.length, 1, 'and is answered later'); assert.ok(!d.q('.code-problem'));
     });
   }
 });
@@ -255,12 +255,12 @@ test('an answer that wakes a task is refused like a start: each reason has its s
 test('answered elsewhere, or ended: the question goes; closed: nothing of the folder stays, and the reason is said once', async () => {
   for (const [codeOf, status, re] of [['answered', 'running', /already answered/], ['ended', 'cancelled', /has ended/]]) {
     const s = world({ refuse: { approve: { status: 409, body: { error: 'x', code: codeOf } } } }); s.tasks.push(asleep());
-    await code({ s, hash: '#/code/task/o1' }, async (d) => { const allow = d.button('Allow once'); Object.assign(s.tasks[0], { status, approval: null }); await d.click(allow); await d.settle(150); assert.equal(d.question(), null, codeOf); assert.match(d.q('.code-problem').textContent, re); });
+    await code({ s, hash: '#/code/task/o1' }, async (d) => { const allow = d.button('Allow once'); Object.assign(s.tasks[0], { status, approval: null }); await d.click(allow); await d.settle(150); assert.ok(!d.question(), codeOf); assert.match(d.q('.code-problem').textContent, re); });
   }
   const s = world(); s.tasks.push(asleep());
   await code({ s, hash: '#/code/task/o1' }, async (d) => {
     const allow = d.button('Allow once'); s.folders[0].closed = 'protected'; await d.click(allow); await d.settle(150);
-    assert.ok(d.q('[data-code-closed]')); assert.equal(d.question(), null); assert.equal((d.page().match(/is protected now/g) ?? []).length, 1);
+    assert.ok(d.q('[data-code-closed]')); assert.ok(!d.question()); assert.equal((d.page().match(/is protected now/g) ?? []).length, 1);
   });
 });
 
