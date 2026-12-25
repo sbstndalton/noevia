@@ -71,6 +71,31 @@ test('Phone layout on a wide window: the list or the page is the one child that 
   assert.match(css, /\.settings > \.snav-list, \.settings > \.sbody-only \{ grid-column: 1 \/ -1 \}/, 'the single child spans the grid, whatever the window width');
 });
 
+test('on a phone a group opens at its top, however far down the list was, and Back returns to that place in the list', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings', handler: () => json({}, 404) }, async (d) => {
+    phone(d);
+    await mountPage(d);
+    // jsdom has no layout: the box the page sits in is named the scrolling one here.
+    const pane = d.q('[data-settings-page]').parentElement;
+    pane.style.overflowY = 'auto';
+    const scrollTo = async (top) => { await d.act(async () => { pane.scrollTop = top; pane.dispatchEvent(new d.w.Event('scroll')); }); };
+    const back = async () => { await d.act(async () => { d.w.location.replace('#/settings'); }); await d.settle(60); };
+    await scrollTo(180);
+    await d.click(d.q('[data-settings-group-btn="system"]'));
+    await d.settle(60);
+    assert.ok(d.q('[data-settings-page] .sbody'), 'the group is open');
+    assert.equal(d.q('[data-settings-page]').parentElement === pane, true, 'in the same scroll box');
+    assert.equal(pane.scrollTop, 0, 'the group opens at its top');
+    await scrollTo(420);
+    await back();
+    assert.ok(d.q('[data-settings-group-btn="system"]'), 'the list again');
+    assert.equal(pane.scrollTop, 180, 'where it was left, not where the group was');
+    await d.click(d.q('[data-settings-page-btn="layout"]'));
+    await d.settle(60);
+    assert.equal(pane.scrollTop, 0, 'a page of its own opens at its top too');
+  });
+});
+
 test('after a direct load of #/settings/<page>, Esc goes to chat by replacing the entry, and a second Esc does nothing', async () => {
   await withDom(server, { role: 'member', hash: '#/settings/memory', handler }, async (d) => {
     await shell(d);

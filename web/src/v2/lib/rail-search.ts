@@ -38,7 +38,9 @@ export function destinationHits(query: string, visible: readonly Place[], pages:
   const places: DestinationHit[] = PLACES.filter((p) => visible.includes(p.id) && (p.label.toLowerCase().includes(q) || names.place(p.id).toLowerCase().includes(q) || p.words.includes(q))).map((p) => ({ kind: 'place', id: p.id, label: names.place(p.id) }));
   const byTask = searchSettings(pages, q);
   const byName = pages.filter((id) => names.page(id).toLowerCase().includes(q) && !byTask.some((m) => m.id === id)).map<{ id: string; via: string | null }>((id) => ({ id, via: null }));
-  const matched = pages.flatMap((id) => [...byTask, ...byName].filter((m) => m.id === id));
+  // Only a few fit: the page called exactly this comes first ("Om" is About in Norwegian), then names that hold the text, then pages that are about it.
+  const rank = (id: string) => { const own = [id.toLowerCase(), names.page(id).toLowerCase()]; return own.includes(q) ? 0 : own.some((n) => n.includes(q)) ? 1 : 2; };
+  const matched = pages.flatMap((id) => [...byTask, ...byName].filter((m) => m.id === id)).sort((a, b) => rank(a.id) - rank(b.id));
   const settings: DestinationHit[] = matched.filter((m) => SLUG_FOR[m.id]).map((m) => ({ kind: 'settings', id: m.id, label: names.settings(m.id), slug: SLUG_FOR[m.id], via: m.via ?? (names.page(m.id).toLowerCase().includes(q) ? null : m.id) }));
   return [...places, ...settings].slice(0, MAX_DESTINATIONS);
 }

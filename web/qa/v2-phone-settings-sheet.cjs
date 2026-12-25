@@ -46,6 +46,21 @@ const PAGE = '[data-settings-page]';
       await shot(p, `group-${at}`);
       await p.locator('[data-settings-back]').tap(); await p.waitForTimeout(400);
       check(await p.locator(`${PAGE} [data-settings-group-btn]`).count() === 6, `${at}: Back goes to the groups`);
+      // A group opens at its top however far down the list was; Back returns to that place.
+      const pos = () => p.evaluate(() => { let e = document.querySelector('[data-settings-page]').parentElement; while (e && !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e ? { top: Math.round(e.scrollTop), room: e.scrollHeight - e.clientHeight } : null; });
+      for (const id of ['system', 'privacy-data']) {
+        await p.locator(`[data-settings-group-btn="${id}"]`).evaluate((b) => { let e = b.parentElement; while (e && !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) e = e.parentElement; if (e) e.scrollTop = 9999; }); await p.waitForTimeout(200);
+        const list = await pos();
+        await p.locator(`[data-settings-group-btn="${id}"]`).tap(); await p.locator('[data-settings-back]').waitFor(); await p.waitForTimeout(700);
+        const group = await pos();
+        check(group?.top === 0, `${at}: ${id} opens at its top (the list was at ${JSON.stringify(list)}, the group is at ${JSON.stringify(group)})`);
+        if (id === 'system') await shot(p, `opened-from-below-${at}`);
+        await p.evaluate(() => { let e = document.querySelector('[data-settings-page]').parentElement; while (e && !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) e = e.parentElement; if (e) e.scrollTop = 9999; }); await p.waitForTimeout(200);
+        await p.locator('[data-settings-back]').tap(); await p.waitForTimeout(500);
+        const again = await pos();
+        check(Math.abs(again.top - list.top) <= 1, `${at}: Back returns to the same place in the list (${JSON.stringify(again)})`);
+      }
+      if (h === 568) check((await pos()).room > 0, `${at}: the list is long enough here to scroll at all`);
       await p.locator('[data-settings-search]').first().fill('backup'); await p.waitForTimeout(300);
       await p.setViewportSize({ width: w, height: Math.min(h, 460) }); await p.waitForTimeout(300);
       check(await p.locator('[data-settings-search]').first().isVisible(), `${at}: a keyboard leaves the search in view`); await shot(p, `search-short-${at}`);

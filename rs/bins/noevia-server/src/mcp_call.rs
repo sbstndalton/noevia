@@ -573,7 +573,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
                 .iter()
                 .map(|(k, v)| (k.clone(), (**v).clone()))
                 .collect(),
-            _ => return Answer::plain("ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools.".into()),
+            _ => return Answer::plain("ERROR: this tool needs your storage account. Connect it in Settings → Connected apps → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools.".into()),
         },
         _ => Vec::new(),
     });

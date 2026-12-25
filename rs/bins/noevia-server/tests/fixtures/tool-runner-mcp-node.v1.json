@@ -852,7 +852,7 @@
       "args": {},
       "route": "nextcloud",
       "editTarget": null,
-      "text": "ERROR: this tool needs your storage account. Connect it in Settings → Integrations → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools.",
+      "text": "ERROR: this tool needs your storage account. Connect it in Settings → Connected apps → Storage, then try again. If it is already connected, ask your administrator to allow your storage address for these tools.",
       "failed": true,
       "notRun": false
     },

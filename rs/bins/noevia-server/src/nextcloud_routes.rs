@@ -138,7 +138,7 @@ fn nextcloud_view(
                     "disconnected",
                     None,
                     None,
-                    "Connect your storage in Settings → Integrations → Storage; these tools then use that same connection.".into(),
+                    "Connect your storage in Settings → Connected apps → Storage; these tools then use that same connection.".into(),
                 ),
                 Storage::Connected { username, base_url } => {
                     if origin_allowed(&cat.nextcloud_origins, &base_url) {

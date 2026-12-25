@@ -38,6 +38,27 @@ test('search rules: places and Settings pages that match (a task word says why),
   assert.equal(m.fileHits(many, 'note').length, m.MAX_FILES);
 });
 
+test('the sidebar search offers every Settings page, by its English name and its name in all nine languages', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/rail-search.ts');
+  const { SETTINGS_PAGES } = await server.ssrLoadModule('/src/v2/lib/entry-routes.ts');
+  const { SETTINGS_PAGE_LIST } = await server.ssrLoadModule('/src/v2/lib/settings-search.ts');
+  assert.deepEqual(Object.values(SETTINGS_PAGES).sort(), [...SETTINGS_PAGE_LIST].sort(), 'the two lists hold the same pages');
+  const { settingsPageLabel } = await server.ssrLoadModule('/src/v2/i18n/labels.ts');
+  const every = [...ALL, 'spaces', 'assistants'];
+  for (const lang of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const words = (await server.ssrLoadModule(`/src/v2/i18n/shell/${lang}.ts`))[`${lang.replace('-', '_').toUpperCase()}_SHELL`];
+    const page = (id) => settingsPageLabel((key) => words[key], id);
+    const names = { place: (id) => words[`shell.nav.${id}`] ?? id, settings: page, page };
+    for (const id of SETTINGS_PAGE_LIST) {
+      assert.ok(page(id), `${lang}: ${id} has a name`);
+      for (const typed of [page(id), id]) {
+        const hit = m.destinationHits(typed, every, SETTINGS_PAGE_LIST, names).find((h) => h.kind === 'settings' && h.id === id);
+        assert.equal(hit?.slug, id.toLowerCase().replace(/ /g, '-'), `${lang}: "${typed}" finds ${id}`);
+      }
+    }
+  }
+});
+
 const PROJECT = { id: 'p1', name: 'Kitchen', goal: '', instructions: '', memories: [], files: [{ name: 'dinner-plan.md' }, { name: 'shopping.csv' }], chats: [], createdAt: 1, updatedAt: 1 };
 const CHATS = [{ id: 'c1', title: 'Dinner ideas', updatedAt: 3, createdAt: 1 }, { id: 'c2', title: 'Budget', updatedAt: 2, createdAt: 1 }];
 const opened = [];
@@ -81,6 +102,14 @@ test('typing in the ⌘K palette also lists places, Settings pages and project f
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'backup');
     await d.settle(60);
     assert.equal(d.q('[role="group"][aria-label="Go to"]'), null, 'Backups is an administrator page: a member never finds it');
+    await d.setValue(d.q('input[aria-label^="Search chats"]'), 'agent');
+    await d.settle(60);
+    assert.doesNotMatch(d.text(), /Settings · Agent/, 'nor the Agent page');
+    await d.setValue(d.q('input[aria-label^="Search chats"]'), 'archived chats');
+    await d.settle(60);
+    await d.click(d.byText('[role="group"][aria-label="Go to"] button', 'Settings · Archived chats'));
+    assert.deepEqual(opened, ['Your data', 'Archive'], 'a page the search used to leave out opens');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event(PALETTE_EVENT)); });
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'dinner');
     await d.settle(60);
     await d.click(d.q('[role="group"][aria-label="Files in your projects"] button'));

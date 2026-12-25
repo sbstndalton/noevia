@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
   MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,
@@ -69,6 +69,8 @@ import {
   resolveSettingsRoute,
   searchConsolidatedSettings,
   searchSettingsPages,
+  SETTINGS_PAGE_LIST,
+  type PageLabels,
   type SettingsGroupId,
   type SettingsPageName,
 } from '../lib/settings-search';
@@ -85,7 +87,7 @@ import '../i18n/shell';
 import '../i18n/settings';
 import { useT, type V2Key } from '../i18n';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
-import { scrollPaneTo } from '../lib/scroll-pane';
+import { scrollPaneOf, scrollPaneTo } from '../lib/scroll-pane';
 
 /** Only an administrator is offered these (the panes also render nothing for anyone else). */
 const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;
@@ -301,11 +303,11 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
 type PageProps = {
   themeState: ReturnType<typeof useTheme>;
   layoutState: ReturnType<typeof useLayout>; modsState?: ReturnType<typeof useMods>; onResetUi: () => void;
-  /** Desktop and tablet: drawn in a dialog over the page the person came from. */
+  /** Desktop and tablet: drawn in a dialog over the page the person came from. A phone has it as a page of its own. */
   modal?: boolean;
 };
 
-/** Settings has addresses (`#/settings` and `#/settings/<page>`), so Back, reload and deep links all work. The app always shows it as a dialog, on a phone as a sheet; without `modal` (tests that mount the page alone) it draws its own frame. Its words for the interface language
+/** Settings has addresses (`#/settings` and `#/settings/<page>`), so Back, reload and deep links all work. Wider screens show it as a dialog (`modal`); on a phone it is a tab, a page in the app's own frame. Its words for the interface language
  *  are fetched with the page code, so the page waits for them the first time (a moment, never English-then-German). */
 export function SettingsPage(props: PageProps) {
   const ready = useT().ready;
@@ -487,25 +489,45 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     ? adminKeywords((page) => [...switchWords(page), ...(page === 'Layout' && unfinishedOn ? [t('settings.unfinished.title'), t('settingsPage.advanced')] : [])])
     : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: t('settings.words.motion') });
   queryNow.current = { q: query, words: localWords };
-  const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords);
+  // Every control is found by its own label. The list and the words of all pages are fetched when the search is first used; until then the task words answer.
+  const [labelKeys, setLabelKeys] = useState<typeof import('../lib/settings-labels') | null>(null);
+  const labelsAsked = useRef(false);
+  const fetchLabels = () => {
+    if (labelsAsked.current) return;
+    labelsAsked.current = true;
+    import('../lib/settings-labels').then(setLabelKeys, () => { labelsAsked.current = false; });
+  };
+  const labels = useMemo((): PageLabels => Object.fromEntries(SETTINGS_PAGE_LIST.map((p) => {
+    const everyday = p === 'Appearance' ? [] : t(`settings.words.page.${p.charAt(0).toLowerCase()}${p.slice(1).replace(/ (\w)/g, (_, c: string) => c.toUpperCase())}` as V2Key).split(', ');
+    const own = labelKeys ? [...(labelKeys.SETTINGS_LABELS[p] ?? []), ...(isAdmin ? labelKeys.SETTINGS_ADMIN_LABELS[p] ?? [] : [])].map((k) => t(k)) : [];
+    return [p, [...own, ...everyday]];
+  })), [t, labelKeys, isAdmin]);
+  const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords, labels);
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
-  const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords);
+  const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords, labels);
   const searching = Boolean(query.trim());
   const values = useSettingsValues(themeState, !isMobile || onList, view.page);
   const noMatch = Boolean(query.trim()) && (isMobile ? matches.length : pageMatches.length) === 0;
   // Two pages answer to "sign out": Enter opens the one that signs you out of Noevia, not of an AI account.
-  const bestPage = (found: typeof pageMatches, typed: string) => (found.find((m) => m.byName) ?? (/^(sign|log) ?out$/i.test(typed.trim()) ? found.find((m) => m.page === 'Account') : undefined) ?? found[0])?.page;
+  const bestPage = (found: typeof pageMatches, typed: string) => {
+    const exact = found.filter((m) => m.exact); // "Name" is on many pages and says nothing, "Two-factor sign-in" is on one
+    return (found.find((m) => m.byName) ?? (/^(sign|log) ?out$/i.test(typed.trim()) ? found.find((m) => m.page === 'Account') : undefined) ?? (exact.length === 1 ? exact[0] : found[0]))?.page;
+  };
 
   // Typing switches groups on desktop when the current group is filtered out, without leaving collapsible sub-sections expanded mid-typing.
   const searchFor = (next: string) => {
     setQuery(next);
+    fetchLabels();
     if (isMobile || !next.trim()) return;
     // The page on screen stays while it still matches, unless it is only about the word and another page is called so ("back": Backups, not the background colour).
-    const found = searchSettingsPages(sidebarPages, next, pageLabel, keywords);
+    const found = searchSettingsPages(sidebarPages, next, pageLabel, keywords, labels);
     const best = bestPage(found, next);
     const here = found.find((m) => m.page === view.page);
     if (best && (!here || (!here.byName && found.some((m) => m.byName)))) openPage(best);
   };
+
+  // The labels arrived while something is typed: the page follows as if it had been typed now.
+  useEffect(() => { if (labelKeys && query.trim()) searchFor(query); }, [labels]);
 
   // "/" jumps to the search box (as long as the person is not already typing somewhere).
   useEffect(() => {
@@ -554,11 +576,26 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // A page opens at its top, not at the last page's scroll position.
   useEffect(() => {
     if (isMobile || pendingScroll) return;
-    let pane = heading.current?.parentElement ?? null;
-    while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+    const pane = scrollPaneOf(heading.current);
     if (pane) pane.scrollTop = 0;
     // Only a change of page does this: the end of a jump must not undo where it landed.
   }, [view.page, isMobile]);
+
+  // On a phone the list and its groups share one scroll box: a group opens at its top (a jump to a section starts after this),
+  // and Back returns to the row it was opened from. Remembered while the list is drawn, because a shorter group cuts the position off.
+  const page = useRef<HTMLDivElement>(null);
+  const listTop = useRef(0);
+  useLayoutEffect(() => {
+    if (!isMobile) return;
+    const pane = scrollPaneOf(page.current);
+    if (pane) pane.scrollTop = onList ? listTop.current : 0;
+    if (!onList) return;
+    const remember = (e: Event) => {
+      if (e.target instanceof Element && e.target.contains(page.current)) listTop.current = e.target.scrollTop;
+    };
+    document.addEventListener('scroll', remember, { capture: true, passive: true });
+    return () => document.removeEventListener('scroll', remember, true);
+  }, [viewKey, onList, isMobile]);
 
   const noMatchNote = (
     <div role="status" data-testid="settings-no-match" className="flex flex-col items-start gap-3 text-sm text-fg-muted">
@@ -578,6 +615,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           value={query}
           data-settings-search=""
           className="h-10 pl-9"
+          onFocus={fetchLabels}
           onChange={(e) => searchFor(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== 'Enter') return;
@@ -757,7 +795,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   );
 
   const body = (
-    <div className="settings" data-settings-page="">
+    <div ref={page} className="settings" data-settings-page="">
       {isMobile ? searchBar : sidebar}
       {onList && (
         <nav aria-label={t('settings.pagesNav')} className="snav snav-list">

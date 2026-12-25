@@ -109,6 +109,18 @@ async function phone(browser, base) {
   });
   check(flat.capsule === 'none' && flat.fills === 0 && flat.h === 56 && flat.small === 0 && flat.lit === 1 && flat.lines.length === 1 && flat.lines[0].w === '24px' && flat.lines[0].h === '2px', `390: flat tabs with one short line on the lit one (${JSON.stringify(flat)})`);
 
+  // The compact density has a lower bar; a tab keeps its 44 px there by itself, also with a smaller label.
+  const compact = await bar(p).evaluate((nav) => {
+    const root = document.documentElement; const was = root.dataset.density; root.dataset.density = 'compact';
+    const tabs = [...nav.querySelectorAll('button')]; const low = () => Math.min(...tabs.map((b) => b.getBoundingClientRect().height));
+    const asIs = low(); tabs.forEach((b) => { b.style.fontSize = '8px'; b.style.lineHeight = '8px'; }); const small = low();
+    tabs.forEach((b) => { b.style.fontSize = ''; b.style.lineHeight = ''; });
+    const out = { h: Math.round(nav.getBoundingClientRect().height), asIs, small, bottom: Math.max(...tabs.map((b) => b.getBoundingClientRect().bottom)) <= nav.getBoundingClientRect().bottom };
+    if (was === undefined) delete root.dataset.density; else root.dataset.density = was;
+    return out;
+  });
+  check(compact.h === 54 && compact.asIs >= 44 && compact.small >= 44 && compact.bottom, `390 compact: every tab is 44 px, whatever its label (${JSON.stringify(compact)})`);
+
   // Settings is a tab: the account, the models and the apps first; leaving it goes back to where you were.
   await goTo(p, base, '#/agents/tasks');
   await bar(p).locator('button[data-phone-tab="settings"]').tap();

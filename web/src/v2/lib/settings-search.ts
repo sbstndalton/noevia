@@ -43,7 +43,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Appearance: Object.values(APPEARANCE_WORDS).join(' '),
   Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace screen phone desktop tablet',
   Mods: 'mods mod theme tokens json import custom colour color radius font override',
-  Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
+  Account: 'account profile name display password passkey fingerprint two-factor 2fa authenticator code sign out sessions login security devices notifications enter send key diary',
   Devices: 'app password passwords obsidian webdav sync connect device native apps phone files hermes',
   // The page's id stays "Assistant" (its address, `#/settings/assistant`); its visible name is "Response style" (#187), so "assistant" stays a task word.
   Assistant: 'response style assistant answer style tone length custom instructions emoji headings lists language reply personalisation personalization',
@@ -90,6 +90,30 @@ function otherWord(page: string, q: string, keywords: Record<string, string> = S
   const old = SETTINGS_OLD_NAMES[page] ?? [];
   return old.find((n) => n.toLowerCase() === q)
     ?? (words.includes(q) ? words.split(/\s+/).find((w) => w.includes(q)) ?? q : old.find((n) => n.toLowerCase().includes(q)) ?? null);
+}
+
+/** What the controls of each page are called on screen, and everyday words for them, in the interface language. */
+export type PageLabels = Readonly<Partial<Record<string, readonly string[]>>>;
+
+/** Text as a person types it: no capitals, accents, hyphens or other marks ("Two-factor sign-in" is "two factor sign in"). */
+const plain = (text: string) => text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/** Why a page is about the typed text, best reason first: a label or phrase that is just that (1), an old name or task word (2), a label that holds it (3), or
+ *  every typed word somewhere among the page's names, labels and words (4). `names` are the page's names. */
+function reason(page: string, q: string, names: readonly string[], keywords: Record<string, string>, labels: PageLabels): { via: string; score: number } | null {
+  const word = otherWord(page, q, keywords);
+  const typed = plain(q);
+  if (!typed) return word === null ? null : { via: word, score: 2 };
+  const own = (labels[page] ?? []).map((text) => ({ text, plain: plain(text) }));
+  const same = own.find((l) => l.plain === typed);
+  if (same) return { via: same.text, score: 1 };
+  if (word !== null) return { via: word, score: 2 };
+  const holds = own.find((l) => l.plain.includes(typed));
+  if (holds) return { via: holds.text, score: 3 };
+  const parts = typed.split(' ');
+  const all = plain([...names, keywords[page] ?? '', ...(SETTINGS_OLD_NAMES[page] ?? [])].join(' '));
+  if (!parts.every((p) => all.includes(p) || own.some((l) => l.plain.includes(p)))) return null;
+  return { via: own.find((l) => parts.every((p) => l.plain.includes(p)))?.text ?? parts.join(' '), score: 4 };
 }
 
 export type SettingsGroupId =
@@ -308,17 +332,19 @@ export interface SettingsPageMatch {
   byName: boolean;
   /** The word that put this page in the list when the name on screen does not hold the text: its English name, an old name or a task word. */
   via: string | null;
+  /** True when a control on the page is called exactly what was typed. */
+  exact?: boolean;
 }
 
 /** Sidebar search: the pages, in the order given, whose name (interface language or English), old name or task words hold the text. */
-export function searchSettingsPages(pages: readonly SettingsPageName[], query: string, pageLabel: (page: SettingsPageName) => string, keywords: Record<string, string> = SETTINGS_KEYWORDS): SettingsPageMatch[] {
+export function searchSettingsPages(pages: readonly SettingsPageName[], query: string, pageLabel: (page: SettingsPageName) => string, keywords: Record<string, string> = SETTINGS_KEYWORDS, labels: PageLabels = {}): SettingsPageMatch[] {
   const q = query.trim().toLowerCase();
   return pages.flatMap<SettingsPageMatch>((page) => {
     if (!q || pageLabel(page).toLowerCase().includes(q)) return [{ page, byName: true, via: null }];
     // The English name is not on screen here (another language, or a page that got a new name), so the result says it.
     if (page.toLowerCase().includes(q)) return [{ page, byName: true, via: page }];
-    const via = otherWord(page, q, keywords);
-    return via === null ? [] : [{ page, byName: false, via }];
+    const why = reason(page, q, [page, pageLabel(page)], keywords, labels);
+    return why === null ? [] : [{ page, byName: false, via: why.via, ...(why.score === 1 ? { exact: true } : {}) }];
   });
 }
 
@@ -337,6 +363,7 @@ export function searchConsolidatedSettings(
   groupLabel: (id: SettingsGroupId) => string,
   pageLabel: (page: SettingsPageName) => string,
   keywords: Record<string, string> = SETTINGS_KEYWORDS,
+  labels: PageLabels = {},
 ): ConsolidatedSearchMatch[] {
   const q = query.trim().toLowerCase();
   if (!q) {
@@ -370,23 +397,21 @@ export function searchConsolidatedSettings(
       continue;
     }
 
-    let kwHit: { slug: string; via: string } | null = null;
+    // The page of the group with the best reason, the first one when two are equally good.
+    let best: { slug: string; via: string; score: number } | null = null;
     for (const s of visibleSections) {
-      const word = otherWord(s.page, q, keywords);
-      if (word !== null) {
-        kwHit = { slug: s.slug, via: `${pageLabel(s.page)} · ${word}` };
-        break;
-      }
+      const why = reason(s.page, q, [s.page, pageLabel(s.page)], keywords, labels);
+      if (why !== null && (best === null || why.score < best.score)) best = { slug: s.slug, via: `${pageLabel(s.page)} · ${why.via}`, score: why.score };
     }
-    if (kwHit) {
-      ranked.push({ score: 1, match: { groupId: g.id, sectionId: kwHit.slug, via: kwHit.via } });
+    if (best) {
+      ranked.push({ score: best.score, match: { groupId: g.id, sectionId: best.slug, via: best.via } });
       continue;
     }
 
     const gWords = g.keywords.toLowerCase();
     if (gWords.includes(q)) {
       const word = gWords.split(/\s+/).find((w) => w.includes(q)) ?? q;
-      ranked.push({ score: 1, match: { groupId: g.id, sectionId: null, via: word } });
+      ranked.push({ score: 2, match: { groupId: g.id, sectionId: null, via: word } });
     }
   }
   return ranked.sort((a, b) => a.score - b.score).map((r) => r.match);
@@ -400,7 +425,7 @@ export function searchSettings(pages: readonly string[], query: string, keywords
   if (!q) return pages.map((id) => ({ id, via: null }));
   return pages.flatMap<SettingsMatch>((id) => {
     if (id.toLowerCase().includes(q)) return [{ id, via: null }];
-    const via = otherWord(id, q, keywords);
-    return via === null ? [] : [{ id, via }];
+    const why = reason(id, q, [id], keywords, {});
+    return why === null ? [] : [{ id, via: why.via }];
   });
 }
