@@ -98,13 +98,12 @@ pub fn read(
     if chat.is_empty() || safe_chat_id(chat) != chat {
         return Earlier::none(State::Alone);
     }
-    locked(data_dir, user, chat, now, diary_project, diary_chat)
-        .unwrap_or_else(|e| {
-            Earlier::none(match e {
-                StoreError::Busy => State::Busy,
-                _ => State::Diary,
-            })
+    locked(data_dir, user, chat, now, diary_project, diary_chat).unwrap_or_else(|e| {
+        Earlier::none(match e {
+            StoreError::Busy => State::Busy,
+            _ => State::Diary,
         })
+    })
 }
 
 fn locked(

@@ -1322,7 +1322,8 @@ struct InternalTurnBody {
 const DIARY_CHAT: &str = "This chat has used your Diary, so it stays on this server. Nothing was sent. Start a new chat to use that model.";
 
 /// The chat could not be looked at in time (cli-turn-client.cjs says the same).
-const BUSY_CHAT: &str = "This chat could not be checked just now, so nothing was sent. Send it again in a moment.";
+const BUSY_CHAT: &str =
+    "This chat could not be checked just now, so nothing was sent. Send it again in a moment.";
 
 /// Whether the chat ever used the Diary, from what is on disk, its archive included. What cannot be read counts as yes.
 async fn diary_chat(app: &App, user: &str, chat: &str) -> bool {
@@ -2127,10 +2128,11 @@ mod tests {
             .exists());
     }
 
-    /// The reader is there for the whole answer and gone when the program says it has ended.
+    /// The reader is there for the whole answer and gone when the program says it has ended. The relay then has both before
+    /// it and takes either first, by chance: forty times, so that neither order is left untried.
     #[tokio::test]
     async fn a_reader_who_left_before_the_end_leaves_no_receipt() {
-        for left in [true, false] {
+        for left in std::iter::repeat_n(true, 40).chain([false]) {
             let data = tempfile::tempdir().unwrap();
             let r = listening(data.path());
             let (mut runner, ours) = tokio::io::duplex(1 << 16);

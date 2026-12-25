@@ -1966,7 +1966,8 @@ async fn a_chat_that_cannot_be_looked_at_in_time_is_busy() {
     )
     .unwrap();
     let body = serde_json::json!({"userId": B, "prompt": "hi", "chatId": "c1"}).to_string();
-    let held = server_projects::lock::acquire(&dir.join(server_projects::transcript::LOCK_NAME)).unwrap();
+    let held =
+        server_projects::lock::acquire(&dir.join(server_projects::transcript::LOCK_NAME)).unwrap();
     let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &body).await;
     assert_eq!(status, 409, "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
