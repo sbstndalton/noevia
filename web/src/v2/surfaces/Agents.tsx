@@ -423,8 +423,9 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   }, [task.id, task.projectId, t]);
   useEffect(() => { void read(); }, [read, task.updatedAt]);
   const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
+    if (!approval) return;
     setBusy(true); setError(null); now.current.open = false;
-    try { await decideTask(task.projectId, task.id, approvalId, decision); }
+    try { if ((await decideTask(task.projectId, task.id, { id: approvalId, noted: approval.noted }, decision)).noted) { now.current.open = true; setApproval({ ...approval, noted: 'deny' }); } }
     catch (e) { if (live.current) setError(answerRefused(e)); }
     onDone();
     await read();

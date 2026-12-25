@@ -716,4 +716,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.notWhole": "Deze vraag toont niet alles wat die zou toestaan, dus toestaan kan niet. Weiger die, of stop de taak.",
   "projects.code.answer.later": "De taak kan je antwoord nu niet aannemen. De vraag wacht nog; probeer het zo opnieuw.",
   "projects.code.q.emptyNot": "Dit zou het bestand leeg maken, en dat kan hier nog niet worden toegestaan. Je kunt alleen weigeren; de assistent gaat dan verder.",
+  "projects.code.noted.title": "Het antwoord is nee.",
+  "projects.code.noted.detail": "Het is genoteerd. De taak gaat hier zonder verder als je op ‘Doorgaan’ drukt.",
+  "projects.code.noted.go": "Doorgaan",
 };

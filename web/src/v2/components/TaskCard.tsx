@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Ban } from 'lucide-react';
 import { Button } from './ui/button';
-import { cancelTask, decideTask, fetchTask, type CodeTask, type UnreadableTask } from '../../shared/code/api';
+import { cancelTask, decideTask, fetchTask, withNoted, type CodeTask, type UnreadableTask } from '../../shared/code/api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import { TASK_FINAL } from '../../shared/chat-mode';
 import type { CodeTaskRef } from '../../shared/types';
@@ -43,9 +43,14 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
   }, [load]);
   const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.
-    if (isDecisionStale(live.current?.approval?.id ?? null, approvalId)) { setError(staleDecision()); void load(); return; }
+    const asked = live.current?.approval;
+    if (!asked || isDecisionStale(asked.id, approvalId)) { setError(staleDecision()); void load(); return; }
     setBusy(true); setSaid(null);
-    try { await decideTask(ref.projectId, ref.taskId, approvalId, decision); setError(''); }
+    try {
+      const done = await decideTask(ref.projectId, ref.taskId, asked, decision);
+      if (done.noted && live.current && live.current.status !== 'unreadable') { live.current = withNoted(live.current as CodeTask, approvalId); setTask(live.current); }
+      setError('');
+    }
     catch (e) { setSaid({ to: approvalId, words: answerRefused(e) }); }
     finally { setBusy(false); void load(); }
   };

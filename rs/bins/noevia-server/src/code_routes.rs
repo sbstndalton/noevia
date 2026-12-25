@@ -1362,14 +1362,13 @@ pub async fn serve(
             let caller = crate::egress::current_context().map(|c| c.detached_clone());
             let asker = caller.as_ref().map(|c| c.detached_clone());
             let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
-            let shut = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let seen = Arc::clone(&shut);
             let work = tokio::task::spawn_blocking(move || {
+                let shut = std::cell::Cell::new(false);
                 let resolve = |named: Option<&str>| {
                     // Only a sleeping task asks, before anything of it has changed: any answer would wake it, a "no" too.
-                    // While the account is locked it sleeps on, and its question waits.
+                    // While the account is locked it sleeps on, and a "no" is written down below.
                     if rt.block_on(crate::plain_no::is_locked(&app, &user, asker.as_ref())) {
-                        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                        shut.set(true);
                         return Err(fail(403, "locked"));
                     }
                     rt.block_on(resolve(
@@ -1386,7 +1385,7 @@ pub async fn serve(
                         ..resolved
                     })
                 };
-                service.decide_with(
+                let done = service.decide_with(
                     &dir,
                     Some(&user),
                     &project_id,
@@ -1394,15 +1393,28 @@ pub async fn serve(
                     &decision,
                     &approval,
                     &resolve,
-                )
+                );
+                if !shut.get() {
+                    return Some(done);
+                }
+                // `None`: refused by the lock, like every other answer.
+                if decision != "deny" {
+                    return None;
+                }
+                match service.note_no(&dir, &project_id, &task, &approval) {
+                    Ok(true) => {
+                        let yes = JValue::Bool(true);
+                        Some(Ok(JValue::obj([("ok", yes.clone()), ("noted", yes)])))
+                    }
+                    Ok(false) => None,
+                    Err(e) => Some(Err(e)),
+                }
             })
             .await;
-            if shut.load(std::sync::atomic::Ordering::SeqCst) {
-                return crate::hermes_diary_bridge::diary_tainted_refused_response();
-            }
             match work {
-                Ok(Ok(v)) => answer(StatusCode::OK, &v),
-                Ok(Err(e)) => refused(&e),
+                Ok(None) => crate::hermes_diary_bridge::diary_tainted_refused_response(),
+                Ok(Some(Ok(v))) => answer(StatusCode::OK, &v),
+                Ok(Some(Err(e))) => refused(&e),
                 Err(_) => Rejection::Unavailable.into_response(),
             }
         }

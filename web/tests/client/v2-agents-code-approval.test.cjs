@@ -211,6 +211,13 @@ test('an answer that is not taken says why, and a question that still waits stay
     }, { status: 409, code, next: ask({ asleep: true }) });
   }
 });
+test('a no that is only written down stands on the card, with nothing left to allow', async () => {
+  await page(ask({ asleep: true, noted: 'deny' }), async (d, w, { card, answers, press }) => {
+    assert.match(card().querySelector('[data-noted]').textContent, /The answer is no\. .*when you press Go on/);
+    assert.equal(card().querySelector('[data-asleep]'), null); assert.deepEqual(answers(), []);
+    await press('Go on'); assert.deepEqual(w.sent, [['deny', 'a1']]);
+  });
+});
 test('the other cards: while part of the text is folded away nothing is allowed, Deny works; opened, it is allowed', async () => {
   const long = `start${'\n'.repeat(300)}last line`;
   await withDom(server, { handler: () => undefined }, async (d) => {

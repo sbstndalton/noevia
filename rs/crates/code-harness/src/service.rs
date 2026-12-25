@@ -1409,8 +1409,16 @@ impl Service {
             Ok(Some(job)) if job.waits().is_some_and(|p| p.id() == approval_id) => Some(job),
             _ => None,
         };
+        // A "no" that is written down is never a yes later, also when it came in just now.
+        let may = |job: &Job| decision == "deny" || job.waits().is_some_and(|p| !p.noted);
         let job = waits()?;
         let parked = job.waits()?;
+        if !may(&job) {
+            return Some(Err(coded(
+                "answered",
+                "You already said no to this. The task can go on without it, or you stop it.",
+            )));
+        }
         if parked.kind() != PARKED_ASLEEP {
             // Under the lock a run ends with, so two answers, or an answer and a stop, are one.
             let closed = tenant.executor.idle(task_id, || {
@@ -1443,8 +1451,42 @@ impl Service {
             parked,
             decision,
             resolve,
-            &|| waits().is_some(),
+            &|| waits().is_some_and(|job| may(&job)),
         ))
+    }
+
+    /// Writes the "no" to a sleeping task's question down and does nothing else: no program, no request,
+    /// no workspace. The task sleeps on until a person has it go on ([`Service::decide_with`] with the
+    /// same "deny") or stops it. `false`: this question does not wait asleep (any more).
+    pub fn note_no(
+        &self,
+        dir: &str,
+        project_id: &str,
+        task_id: &str,
+        approval_id: &str,
+    ) -> Result<bool, Fail> {
+        let tenant = self.tenant(dir)?;
+        self.owned(&tenant, project_id, task_id)?;
+        // Under the lock a run starts with, so it is written before a start or not at all.
+        let noted = tenant.executor.idle(task_id, || -> Result<bool, Fail> {
+            let Ok(Some(job)) = tenant.store.get(task_id) else {
+                return Ok(false);
+            };
+            let Some(p) = job
+                .waits()
+                .filter(|p| p.asleep() && p.id() == approval_id)
+            else {
+                return Ok(false);
+            };
+            if !p.noted {
+                tenant
+                    .store
+                    .append(task_id, "approval.noted", decided_row(p, "deny"))
+                    .map_err(refused)?;
+            }
+            Ok(true)
+        });
+        noted.unwrap_or(Ok(false))
     }
 
     /// Whether the open question holds all that a yes would allow ([`crate::whole::whole`]). One that is
@@ -1482,12 +1524,6 @@ impl Service {
         resolve: &dyn Fn(Option<&str>) -> Result<Resolved, Fail>,
         still: &dyn Fn() -> bool,
     ) -> Result<(), Fail> {
-        if self.active(tenant, project_id) {
-            return Err(coded(
-                "busy",
-                "Another task of this project is working right now. Your question still waits; answer it when that task has finished.",
-            ));
-        }
         let note = parked.note();
         let list = |v: &JValue| -> Vec<String> {
             match v {
@@ -1500,7 +1536,14 @@ impl Service {
         };
         let text = |k: &str| note.get(k).as_str().unwrap_or("").to_string();
         let model = note.get("model").as_str().map(str::to_string);
+        // First of all, for it asks whether anything may start now.
         let resolved = resolve(model.as_deref())?;
+        if self.active(tenant, project_id) {
+            return Err(coded(
+                "busy",
+                "Another task of this project is working right now. Your question still waits; answer it when that task has finished.",
+            ));
+        }
         let gate = resolved
             .inference
             .clone()

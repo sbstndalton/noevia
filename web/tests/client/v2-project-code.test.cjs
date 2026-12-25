@@ -492,6 +492,31 @@ test('a question whose assistant has stopped says that the answer starts it agai
   }
 });
 
+test('a no that is only written down: the question says so and offers to go on, also when the task cannot be read; refused, it says why; taken, the task goes on', async () => {
+  const c = codeServer({ tasks: [task({ status: 'waiting_approval', holds: false, approval: { ...APPROVAL, asleep: true } })] });
+  let locked = true;
+  const told = [];
+  const routes = (rel, method, body) => {
+    if (locked && method === 'POST' && rel.endsWith('/approve')) { c.decisions.push(body); return { ok: true, noted: true }; }
+    if (locked && c.decisions.length && rel.startsWith('/api/projects/p1/code')) return json({ error: 'diary_tainted_external_refused' }, 403);
+    return c.routes(rel, method, body);
+  };
+  await openCode(server, { flags: FLAGS, task: 't1', routes }, async (d) => {
+    d.w.addEventListener('noevia:code-task-answered', (e) => told.push(e.detail.answer));
+    await d.settle(400);
+    await d.click(d.button('Decline')); await d.settle(700);
+    assert.deepEqual([d.question().title, d.question().answers], ['The answer is no.', ['Go on']]);
+    assert.match(d.question().detail, /goes on without this when you press Go on/);
+    assert.equal(d.q('[data-asleep]'), null); assert.deepEqual(told, [], 'nobody hears that it goes on');
+    await d.click(d.button('Go on')); await d.settle(700);
+    assert.match(d.text(), /Code is locked after a Diary read/); assert.deepEqual(d.question().answers, ['Go on'], 'it still waits');
+    locked = false;
+    await d.click(d.button('Go on')); await d.settle(400);
+    assert.deepEqual(c.decisions.map((x) => [x.decision, x.approvalId]), Array(3).fill(['deny', 'a1']));
+    assert.deepEqual(told, ['deny']); assert.equal(d.question(), null);
+  });
+});
+
 test('a delete or a push is asked every time: no "Allow for this task", in the answers or in what they do', async () => {
   const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'delete', title: 'Remove notes.md', command: '', arguments: null, paths: ['notes.md'] } })] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {

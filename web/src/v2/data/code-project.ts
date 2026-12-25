@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { cancelTask, decideTask, fetchCode, isUnreadableTask, startTask, type CodeState, type CodeTask, type StartTask } from '../../shared/code/api';
+import { cancelTask, decideTask, fetchCode, isUnreadableTask, startTask, withNoted, type CodeState, type CodeTask, type StartTask } from '../../shared/code/api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import { AGAIN, useActivePoll, useVisibleInterval } from '../lib/poll';
 import { cancelFailed, codePaused, holdsNext, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
@@ -102,9 +102,12 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
     decide: (task, decision, approvalId) => {
       // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.
       if (!canAct) return;
-      const current = now.current.state?.tasks.find((x) => x.id === task.id)?.approval?.id;
-      if (isDecisionStale(current, approvalId)) { setActionError(staleDecision()); void load(); return; }
-      void act(`decide:${task.id}`, () => decideTask(projectId, task.id, approvalId, decision), answerRefused);
+      const current = now.current.state?.tasks.find((x) => x.id === task.id)?.approval;
+      if (!current || isDecisionStale(current.id, approvalId)) { setActionError(staleDecision()); void load(); return; }
+      void act(`decide:${task.id}`, async () => {
+        const done = await decideTask(projectId, task.id, current, decision);
+        if (done.noted && here()) setRead((r) => (r.state ? { ...r, state: { ...r.state, tasks: r.state.tasks.map((x) => (x.id === task.id && !isUnreadableTask(x) ? withNoted(x, approvalId) : x)) } } : r));
+      }, answerRefused);
     },
     stop: (task) => void act(`cancel:${task.id}`, () => cancelTask(projectId, task.id), (e) => plainError(e, cancelFailed())),
   };

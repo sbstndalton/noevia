@@ -773,6 +773,111 @@ fn a_stop_ends_a_sleeping_task_and_a_late_yes_starts_nothing() {
     assert_eq!(w.seen.lock().unwrap().prompts.len(), 1);
 }
 
+/// A "no" that is only written down: nothing starts, not at once, not later and not after a restart. It
+/// is never a yes. The task goes on with it when the person says so, and that is a start like any other.
+#[test]
+fn a_no_that_is_written_down_waits_for_go_on_and_is_never_a_yes() {
+    let w = World::new(false, 250, vec![asks("npm test"), vec![Act::Write("B.md")]]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = id_of(&w.parked(&task));
+    let prompts = || w.seen.lock().unwrap().prompts.len();
+    for _ in 0..2 {
+        assert!(server
+            .note_no(&w.tenant, PROJECT, &task, &card)
+            .unwrap());
+    }
+    assert_eq!(w.count(&task, "approval.noted"), 1, "written once");
+    assert_eq!(w.count(&task, "approval.decided"), 0);
+    assert_eq!(w.parked(&task).get("noted").as_str(), Some("deny"));
+
+    let server = w.server();
+    server.facts(&w.tenant).unwrap();
+    w.pass(9);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(w.status(&task), "waiting_approval", "a restart wakes nothing");
+    assert_eq!((prompts(), w.held()), (1, 0));
+    assert_eq!(w.parked(&task).get("noted").as_str(), Some("deny"));
+
+    for yes in ["approve", "approve_all"] {
+        let late = w.answer(&server, &task, yes, &card).unwrap_err();
+        assert_eq!(late.status, Some(409), "{yes}");
+        assert_eq!(late.result.get("code").as_str(), Some("answered"), "{yes}");
+    }
+    let shut = |_: Option<&str>| Err(Fail::new(Some(403), "locked"));
+    let refused = server.decide_with(
+        &w.tenant,
+        Some("qa-user"),
+        PROJECT,
+        &task,
+        "deny",
+        &card,
+        &shut,
+    );
+    assert_eq!(refused.unwrap_err().status, Some(403), "asked like a start");
+    assert_eq!((w.status(&task).as_str(), prompts()), ("waiting_approval", 1));
+
+    w.answer(&server, &task, "deny", &card).unwrap();
+    assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+    assert_eq!(prompts(), 2);
+    assert!(w.seen.lock().unwrap().prompts[1].contains("The person declined it."));
+}
+
+#[test]
+fn a_no_written_down_while_a_yes_is_on_its_way_wins() {
+    let w = World::new(false, 250, vec![asks("npm test"), asks("npm test")]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = id_of(&w.parked(&task));
+    let meanwhile = |_: Option<&str>| {
+        assert!(server
+            .note_no(&w.tenant, PROJECT, &task, &card)
+            .unwrap());
+        Ok(resolved())
+    };
+    let yes = server.decide_with(
+        &w.tenant,
+        Some("qa-user"),
+        PROJECT,
+        &task,
+        "approve",
+        &card,
+        &meanwhile,
+    );
+    assert_eq!(yes.unwrap_err().status, Some(409));
+    until("the lease is back", || w.held() == 0);
+    assert_eq!(w.status(&task), "waiting_approval");
+    assert_eq!(w.seen.lock().unwrap().prompts.len(), 1);
+}
+
+#[test]
+fn a_stop_ends_a_task_with_a_written_no_and_only_a_sleeping_question_takes_one() {
+    let w = World::new(true, 250, vec![finished_change()]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = id_of(&w.parked(&task));
+    let note = |server: &Service, task: &str, card: &str| {
+        server.note_no(&w.tenant, PROJECT, task, card).unwrap()
+    };
+    assert!(!note(&server, &task, &card), "a finished change is answered");
+    assert_eq!(w.count(&task, "approval.noted"), 0);
+
+    let w = World::new(false, 250, vec![asks("npm test"), vec![]]);
+    let server = w.server();
+    let task = w.start(&server).unwrap();
+    let card = id_of(&w.parked(&task));
+    assert!(!server
+        .note_no(&w.tenant, PROJECT, &task, "another")
+        .unwrap());
+    assert!(server.note_no(&w.tenant, PROJECT, &task, &card).unwrap());
+    server.cancel(&w.tenant, PROJECT, &task).unwrap();
+    assert_eq!(w.status(&task), "cancelled");
+    assert!(!server.note_no(&w.tenant, PROJECT, &task, &card).unwrap());
+    let late = w.answer(&server, &task, "deny", &card);
+    assert_eq!(late.unwrap_err().status, Some(409), "nothing to go on with");
+    assert_eq!(w.seen.lock().unwrap().prompts.len(), 1);
+}
+
 /// He answers in the moment the task is being put aside.
 #[test]
 fn an_answer_while_the_task_falls_asleep_is_not_lost() {

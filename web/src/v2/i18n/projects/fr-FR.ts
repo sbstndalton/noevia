@@ -716,4 +716,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.answer.notWhole": "Cette question ne montre pas tout ce qu’elle autoriserait ; elle ne peut donc pas être autorisée. Refusez-la ou arrêtez la tâche.",
   "projects.code.answer.later": "La tâche ne peut pas recevoir votre réponse pour le moment. La question attend toujours ; réessayez dans un instant.",
   "projects.code.q.emptyNot": "Cela viderait le fichier, ce qui ne peut pas encore être autorisé ici. Vous pouvez seulement refuser ; l’assistant continuera.",
+  "projects.code.noted.title": "La réponse est non.",
+  "projects.code.noted.detail": "C’est noté. La tâche continuera sans cela quand vous appuierez sur « Continuer ».",
+  "projects.code.noted.go": "Continuer",
 };

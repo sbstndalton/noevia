@@ -61,13 +61,14 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
   const pipeline = review && isPipelineCard(approval);
   const permission = !review && !plan;
   // A finished change is named here by its commits; its lines stand only in Code, so only there it is accepted (Security, #4628). A plan stands here whole.
-  const allow = isWhole(approval) && !review;
+  const allow = isWhole(approval) && !review && !approval.noted;
   const end = useRef<HTMLSpanElement>(null);
   const seen = useSeen(noChange ? '' : id, end);
   const shut = busy || seen !== 'seen';
+  const noted = !!approval.noted;
   const more = approval.title && !isToolName(approval) && !titleIsPath(approval) && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
-  const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? whyNotAllowed(approval) : !plan && !standing ? t('projects.approval.everyTime') : null;
+  const note = !onDecide || noChange || noted ? null : review ? t('projects.approval.acceptInCode') : !allow ? whyNotAllowed(approval) : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
     <ApprovalCard role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
       open={!noChange} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
@@ -75,16 +76,17 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
         ? <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button>
         : <>
             {allow && <ApproveButton disabled={shut} onClick={() => onDecide('approve', id)}>{plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce')}</ApproveButton>}
-            <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</DenyButton>
+            <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t(noted ? 'projects.code.noted.go' : 'projects.approval.decline')}</DenyButton>
             {allow && standing && <AllowMoreButton disabled={shut} onClick={() => onDecide('approve_all', id)}>{t('projects.approval.allowTask')}</AllowMoreButton>}
-            {onOpen && !allow && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={onOpen}>{t('projects.code.openInCode')}</Button>}
+            {onOpen && !allow && !noted && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={onOpen}>{t('projects.code.openInCode')}</Button>}
           </>}>
       {review && !noChange && approval.review && <ReviewVerdict review={approval.review} />}
       {review && !noChange && !approval.review && !pipeline && <p className="text-fg-muted">{t('projects.pipe.notReviewed')}</p>}
       {review && !noChange && <AcceptWhat approval={approval} />}
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
-      {approval.asleep && onDecide && !noChange && <p data-asleep="" className="text-fg-muted">{t('projects.code.asleep')}</p>}
+      {noted && <p data-noted="">{t('projects.code.noted.title')} {t('projects.code.noted.detail')}</p>}
+      {approval.asleep && onDecide && !noChange && !noted && <p data-asleep="" className="text-fg-muted">{t('projects.code.asleep')}</p>}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
       {/* Text too long to be shown at once keeps the answer off: then the details are open, so the way to the rest can be seen. */}
       {permission ? <ActionCode approval={approval} explain /> : <>
