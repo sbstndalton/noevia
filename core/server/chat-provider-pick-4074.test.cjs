@@ -254,9 +254,8 @@ const STORED_DIARY_TRANSCRIPT = () => ({ history: [{ role: 'user', content: 'wha
 
 test('a chat that read the Diary refuses a pick, whatever shape its history comes back in', async (t) => {
   const seen = await fakeStore(t);
-  // The request holds only plain text: the stored transcript, the chat's mark or an unreadable transcript each refuse.
-  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }],
-    ['unreadable transcript', { stored: () => { throw new Error('store down'); } }]]) {
+  // The request holds only plain text: the stored transcript or the chat's mark each refuse.
+  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }]]) {
     for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, body: { history: PLAIN_HISTORY }, ...extra }), `${label} ${source}`, choice.PICK_DIARY_CHAT_TEXT);
   }
   // A history that carries the call itself (a client replaying its tool rows or toolCalls) refuses too.
@@ -280,6 +279,22 @@ test('a chat that read the Diary refuses a pick, whatever shape its history come
   assert.ok(completions(clean).length >= 1);
 });
 
+test('a chat that cannot be read is refused a pick and a project\'s own provider too, but is not said to have used the Diary', async (t) => {
+  const seen = await fakeStore(t);
+  const project = { id: 'p1', name: 'P', files: [], chats: [], provider: 'alice-api', model: 'm' };
+  const down = { stored: () => { throw new Error('store down'); } };
+  const ways = PICKS.map(([source, model]) => [source, { source, model, body: { history: PLAIN_HISTORY }, ...down }]);
+  ways.push(['project', { body: { projectId: 'p1', routing: undefined, history: PLAIN_HISTORY }, deps: { getProject: (id) => (id === 'p1' ? project : null) }, ...down }]);
+  for (const [label, turn] of ways) {
+    const r = await send(t, turn);
+    assertDiaryRefused(r, label, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment, or start a new chat.');
+    assert.equal(r.refusal.body.code, 'chat_unchecked', label);
+  }
+  // A Diary call the request itself holds is known, whatever the store says.
+  assertDiaryRefused(await send(t, { source: 'cli:claude-cli', model: 'claude-cli', body: { history: [...PLAIN_HISTORY, { role: 'tool', name: 'diary_search', content: 'x' }] }, ...down }), 'a call in the request', choice.PICK_DIARY_CHAT_TEXT);
+  assert.equal(seen.length, 0, 'nothing reached a program');
+});
+
 test('Cloud routing keeps a chat that read the Diary on this box, and a Diary chat id too', async (t) => {
   const roles = { fast: 'synthetic-fast', smart: 'synthetic-smart' };
   const routingModes = { enabled: () => true, settings: () => ({ mode: 'cloud', whenSensitive: 'local', cloud: { providerId: 'alice-ext', fast: 'cloud-fast', smart: 'cloud-smart' } }),
@@ -289,7 +304,7 @@ test('Cloud routing keeps a chat that read the Diary on this box, and a Diary ch
   const control = await turn({ stored: () => ({ history: PLAIN_HISTORY }) });
   assert.equal(control.refusal, undefined, JSON.stringify(control.replies).slice(0, 600));
   assert.ok(where(control).includes('ext.invalid'), `control: Cloud routing reaches the cloud provider: ${where(control)}`);
-  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }], ['Diary chat id', { body: { chatId: 'diary-abc' } }]]) {
+  for (const [label, extra] of [['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['sticky mark', { marked: true }], ['unreadable transcript', { stored: () => { throw new Error('store down'); } }], ['Diary chat id', { body: { chatId: 'diary-abc' } }]]) {
     const r = await turn(extra);
     assert.equal(r.refusal, undefined, `${label}: ${JSON.stringify(r.replies).slice(0, 600)}`);
     assert.ok(r.sse.includes('"routing":{"route":"local","reason":"sensitive-rule"}'), `${label}: held local by the Diary rule: ${r.sse.slice(0, 300)}`);
@@ -457,7 +472,7 @@ test('a chat that has read the Diary is refused on its project\'s custom cloud r
   const control = await send(t, { body: { projectId: 'p1', routing: undefined, history: PLAIN_HISTORY }, deps, stored: () => ({ history: PLAIN_HISTORY }) });
   assert.equal(control.refusal, undefined, JSON.stringify(control.replies).slice(0, 300));
   assert.deepEqual(hosts(control), ['alice.invalid'], 'a clean chat still uses its project\'s provider');
-  for (const [label, extra] of [['mark', { marked: true }], ['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }], ['unreadable transcript', { stored: () => { throw new Error('store down'); } }]]) {
+  for (const [label, extra] of [['mark', { marked: true }], ['stored transcript', { stored: STORED_DIARY_TRANSCRIPT }]]) {
     const r = await send(t, { body: { projectId: 'p1', routing: undefined, history: PLAIN_HISTORY }, deps, ...extra });
     assert.equal(r.refusal?.status, 409, `${label}: ${JSON.stringify(r.replies).slice(0, 300)}`);
     assert.match(r.refusal.body.error, /Diary chats only use the built-in model or your Inference machines/, label);
