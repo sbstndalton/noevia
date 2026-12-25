@@ -585,9 +585,12 @@ async fn chain(
             Err(_) => return failed(Surface::Code),
         };
         let first = jobs.first().map_or(JValue::Null, |j| j.id.clone());
+        // Each one's files are a question to git: the newest few, as the assistant is told them.
+        let named = jobs.len().saturating_sub(5);
         let tasks = jobs
             .iter()
-            .map(|job| {
+            .enumerate()
+            .map(|(at, job)| {
                 let view = view_of(Surface::Code, job, &card_of(&facts, job));
                 let mut view = with_last(with_chain(view, job, &facts), job, &jobs, &facts);
                 if let JValue::Obj(items) = &mut view {
@@ -598,7 +601,7 @@ async fn chain(
                     let files = job
                         .id
                         .as_str()
-                        .filter(|_| admin && journals::terminal(&job.status))
+                        .filter(|_| admin && at >= named && journals::terminal(&job.status))
                         .and_then(|id| service.changed_files(dir, id));
                     let files = files.map_or(JValue::Null, |names| {
                         JValue::Arr(names.into_iter().map(JValue::Str).collect())

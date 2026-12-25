@@ -306,8 +306,8 @@ impl std::fmt::Debug for StartRequest {
 /// What a message says of itself beside the task, for the job's first row.
 #[derive(Clone, Debug)]
 pub struct Next {
-    /// The finished task it goes on from.
-    pub earlier: Option<String>,
+    /// The finished tasks it goes on from, newest first; none for a task of its own.
+    pub before: Vec<String>,
     /// The person agreed to go on although earlier work is missing.
     pub start_fresh: bool,
     /// `{ messages, leftOut }`: how much of the earlier tasks the agent is told.
@@ -341,8 +341,9 @@ pub struct ClaimRequest<'a> {
     pub domains: &'a [String],
     /// [`StartRequest::grants`].
     pub grants: Option<&'a dyn Egress>,
-    /// The finished task whose work the new one goes on with, and whether missing work is agreed to.
-    pub go_on: Option<(&'a str, bool)>,
+    /// The finished tasks whose work the new one goes on with, newest first, and whether missing work is
+    /// agreed to.
+    pub go_on: Option<(&'a [String], bool)>,
 }
 
 /// A claimed run a host drives itself (`claimRun`'s handle): given back once, by
@@ -389,6 +390,18 @@ struct Handle {
     network: Mutex<JValue>,
     last_engine_key: Mutex<Option<String>>,
     asleep: Mutex<Option<Asleep>>,
+}
+
+impl Handle {
+    /// The branch the task's work is on: the released record's, which may be another than the one that
+    /// was claimed.
+    fn branch(&self) -> JValue {
+        let released = self.released.lock().ok().and_then(|r| r.clone());
+        released
+            .map(|r| r.get("branch").clone())
+            .filter(|b| b.as_str().is_some())
+            .unwrap_or_else(|| self.workspace.get("branch").clone())
+    }
 }
 
 struct TaskHost {
@@ -573,10 +586,10 @@ impl Executor {
                     pinned: &pinned,
                 };
                 match req.go_on {
-                    Some((earlier, fresh)) => self
+                    Some((before, fresh)) => self
                         .deps
                         .workspaces
-                        .go_on(claim, earlier, fresh)
+                        .go_on(claim, before, fresh)
                         .map(|(record, _)| record),
                     None => self.deps.workspaces.claim(claim),
                 }
@@ -584,8 +597,11 @@ impl Executor {
             None => self.deps.workspaces.reclaim(task_id, &pinned),
         }
         .map_err(|e| {
-            let status = e.status.or(e.code.map(|_| 409));
-            (Fail::new(status, e.message), false)
+            let fail = match e.code {
+                Some(code) => coded(code, &e.message),
+                None => Fail::new(e.status, e.message),
+            };
+            (fail, false)
         })?;
         let mut handle = Handle {
             task_id: task_id.to_string(),
@@ -746,7 +762,8 @@ impl Executor {
             go_on: req
                 .next
                 .as_ref()
-                .and_then(|n| Some((n.earlier.as_deref()?, n.start_fresh))),
+                .filter(|n| !n.before.is_empty())
+                .map(|n| (n.before.as_slice(), n.start_fresh)),
         };
         let handle = match self.claim(&task_id, &claim) {
             Ok(h) => h,
@@ -853,6 +870,11 @@ impl Executor {
             );
             coded("work_missing", BRANCH_NOT_TAKEN)
         })?;
+        // Its branch holds the work from before the sleep; a turn may rewrite that.
+        if let Err(e) = self.deps.workspaces.may_save_beside(task_id) {
+            self.release(&handle, None);
+            return Err(Fail::new(e.status, e.message));
+        }
         let entered = match &req.inference {
             Some(gate) => Some(gate()),
             None => self.deps.inference.as_ref().map(|enter| enter()),
@@ -1217,7 +1239,7 @@ impl Executor {
             prompt: &req.prompt,
             tenant_id: req.tenant_id.as_deref(),
             capabilities: &req.capabilities,
-            branch: handle.workspace.get("branch").clone(),
+            branch: handle.branch(),
             base_sha: nullish(handle.workspace.get("baseSha")),
             head_sha: nullish(released.get("headSha")),
             engine_key,
@@ -1586,6 +1608,10 @@ impl Executor {
         }
         let released = self.release(handle, Some(()));
         let mut outcome = outcome;
+        let branch = handle.branch();
+        if let Ok(JValue::Obj(items)) = &mut outcome {
+            wtf16::set(items, "branch", branch.clone());
+        }
         if let (Ok(JValue::Obj(items)), Some(_)) = (&mut outcome, handle.grant.as_ref()) {
             let network = handle
                 .network

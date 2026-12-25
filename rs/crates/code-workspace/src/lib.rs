@@ -1450,8 +1450,14 @@ impl Workspaces {
                 }
             }
             Mode::Worktree => {
-                let mut add = args(&["worktree", "add", "-B", &name, &tree]);
-                add.extend(start.map(str::to_string));
+                let there = start.is_some() && claim.branch.is_some();
+                let mut add = if there {
+                    // The branch as it is now: `-B` would set it back if he committed a moment ago.
+                    args(&["worktree", "add", &tree, &name])
+                } else {
+                    args(&["worktree", "add", "-B", &name, &tree])
+                };
+                add.extend(start.filter(|_| !there).map(str::to_string));
                 self.run(&add, Some(&repo)).map_err(raw)?;
             }
         }
@@ -1974,6 +1980,45 @@ impl Workspaces {
         None
     }
 
+    /// Lets the next release save work that no longer fits its branch on a new one beside it. For a task
+    /// that takes up a branch with work on it, whose host reads the branch from the released record.
+    pub fn may_save_beside(&self, task_id: &str) -> Result<(), Error> {
+        let _held = self.guard();
+        if let Some(record) = self.read(task_id)? {
+            self.write(with(&record, vec![("beside", JValue::Bool(true))]))?;
+        }
+        Ok(())
+    }
+
+    /// Saves `branch` of the clone at `path` in the source under the first name of the task's that is
+    /// free there, and says which.
+    fn save_beside(&self, path: &str, repo: &str, branch: &str, task_id: &str) -> Option<String> {
+        let own = format!("{BRANCH_PREFIX}{task_id}");
+        let names = std::iter::once(own.clone()).chain((2..100).map(|n| format!("{own}-{n}")));
+        let free = |name: &String| {
+            let rev = format!("refs/heads/{name}");
+            self.run(
+                &hostile(&["rev-parse", "--verify", "--quiet", &rev]),
+                Some(repo),
+            )
+            .is_err()
+        };
+        let name = names.into_iter().find(free)?;
+        self.run(
+            &hostile(&[
+                "-c",
+                "protocol.ext.allow=never",
+                "fetch",
+                "--quiet",
+                path,
+                &format!("{branch}:{name}"),
+            ]),
+            Some(repo),
+        )
+        .ok()
+        .map(|_| name)
+    }
+
     /// Gives the workspace back; the branch survives unless `remove_branch`. A clone's work is
     /// committed (as noevia) and fetched into the source first; anything that fails keeps the
     /// tree and marks the claim stuck. [`JValue::Null`] when the task has no record.
@@ -2073,26 +2118,13 @@ impl Workspaces {
                 Some(&repo),
             ) {
                 let lower = e.message.to_lowercase();
-                // The task went on from an earlier one and rewrote its commits, or somebody added to
-                // that branch meanwhile. Nothing is forced: the work goes on a branch of its own.
-                let own = format!("{BRANCH_PREFIX}{task_id}");
-                let beside = record.get("continues").as_str().is_some()
-                    && branch != own
-                    && self
-                        .run(
-                            &hostile(&[
-                                "-c",
-                                "protocol.ext.allow=never",
-                                "fetch",
-                                "--quiet",
-                                &path,
-                                &format!("{branch}:{own}"),
-                            ]),
-                            Some(&repo),
-                        )
-                        .is_ok();
-                if beside {
-                    record = with(&record, vec![("branch", s(&own))]);
+                // The branch was there before this turn, and the turn rewrote its commits (or somebody
+                // added to it meanwhile). Nothing is forced: the work goes on a new branch beside it.
+                let beside = (*record.get("beside") == JValue::Bool(true))
+                    .then(|| self.save_beside(&path, &repo, &branch, task_id))
+                    .flatten();
+                if let Some(beside) = beside {
+                    record = with(&record, vec![("branch", s(&beside))]);
                 } else if !(lower.contains("couldn't find remote ref")
                     || lower.contains("not found in upstream"))
                 {

@@ -71,6 +71,8 @@ impl Standing {
 
     pub fn from(&self) -> From {
         match self.tip {
+            // The folder every task starts from has the branch itself open: his tip is "main" then.
+            Some(_) if self.base.as_deref() == Some(self.branch.as_str()) => From::Beside,
             Some(_) if self.in_main => From::Main,
             // A claim that was cut off still holds its branch, and git adds nothing to an open one.
             Some(_) if self.unsaved || self.open => From::Beside,
@@ -186,18 +188,35 @@ impl Workspaces {
         matches!((tree, merged), (Some(a), Some(b)) if !a.is_empty() && a == b.trim())
     }
 
-    /// The workspace of a new task that goes on from the finished task `earlier`
-    /// ([`Standing::from`]). Without `without`, work that is missing refuses it: it never starts
-    /// from main in silence. `claim.repo_path` must be the earlier task's repository.
+    /// [`Workspaces::standing`] of the nearest task of `before` (newest first) that has a workspace: one
+    /// whose start failed left none, and the work is still where the task before it put it.
+    pub fn nearest(&self, before: &[String]) -> Result<Option<Standing>, Error> {
+        let _held = self.guard();
+        Ok(self.nearest_record(before)?.map(|r| self.stands(&r)))
+    }
+
+    fn nearest_record(&self, before: &[String]) -> Result<Option<JValue>, Error> {
+        for id in before {
+            if let Some(record) = self.read(id)? {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The workspace of a new task that goes on with the work of the finished tasks `before`, newest
+    /// first ([`Standing::from`] of the nearest that has one). Without `without`, work that is missing
+    /// refuses it: it never starts from main in silence. `claim.repo_path` must be their repository.
     pub fn go_on(
         &self,
         claim: Claim<'_>,
-        earlier: &str,
+        before: &[String],
         without: bool,
     ) -> Result<(JValue, From), Error> {
         let _held = self.guard();
-        let Some(record) = self.read(earlier)? else {
-            // It ended before it had a workspace: nothing is missing.
+        let earlier = before.first().map_or("", String::as_str);
+        let Some(record) = self.nearest_record(before)? else {
+            // None of them ever had a workspace: nothing is missing.
             let made = self.claim_at(&claim, None)?;
             return Ok((self.next_of(&made, earlier, None, From::Main)?, From::Main));
         };
@@ -241,6 +260,8 @@ impl Workspaces {
                 ("continues", s(earlier)),
                 ("rootSha", root),
                 ("from", s(from.name())),
+                // A turn may rewrite the commits that were there before it.
+                ("beside", JValue::Bool(true)),
             ],
         ))
     }

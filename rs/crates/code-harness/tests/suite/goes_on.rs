@@ -249,7 +249,12 @@ fn a_rewritten_branch_is_saved_beside_the_old_one() {
     let one = first(&w, &server);
     let tip = git(&w.repo(), &["rev-parse", &branch(&one)]);
     let two = task_of(&next(&w, &server, &one, "").unwrap());
-    assert_eq!(w.ended(&two).status.as_str(), Some("completed"));
+    let job = w.ended(&two);
+    assert_eq!(job.status.as_str(), Some("completed"));
+    // The result and the row name the branch the work is on.
+    let own = branch(&two);
+    assert_eq!(job.result.get("branch").as_str(), Some(own.as_str()));
+    assert_eq!(job.checkpoint.get("branch").as_str(), Some(own.as_str()));
     assert_eq!(git(&w.repo(), &["rev-parse", &branch(&one)]), tip);
     let files = git(&w.repo(), &["ls-tree", "--name-only", &branch(&two)]);
     assert!(files.contains("B.md") && files.contains("NEW.md"));
@@ -281,9 +286,9 @@ fn a_claim_never_starts_from_main_in_silence() {
         repo_path: repo.to_str().unwrap(),
         ..Default::default()
     };
-    let refused = spaces.go_on(claim(), &one, false).unwrap_err();
+    let refused = spaces.go_on(claim(), std::slice::from_ref(&one), false).unwrap_err();
     assert_eq!(refused.code, Some("branch_gone"));
-    let (_, from) = spaces.go_on(claim(), &one, true).unwrap();
+    let (_, from) = spaces.go_on(claim(), &[one], true).unwrap();
     assert_eq!(from.name(), "main");
 }
 
@@ -450,4 +455,120 @@ fn a_sleeping_task_whose_branch_is_gone_says_so_and_starts_nothing() {
     assert_eq!(w.seen.lock().unwrap().prompts.len(), 1);
     server.cancel(&w.tenant, PROJECT, &one).unwrap();
     assert_eq!(w.status(&one), "cancelled");
+}
+
+const FAILS: &str = "00000000-0000-4000-8000-00000000000f";
+
+/// A message whose start failed left no workspace. The next one goes on from the work before it, and
+/// says so: `again` names the failed task or the one before it.
+fn goes_on_past(w: &World, server: &Service, one: &str, again: &str) {
+    let tip = git(&w.repo(), &["rev-parse", &branch(one)]);
+    let made = next(w, server, again, "").unwrap();
+    assert_eq!(made.get("from").as_str(), Some("branch"));
+    assert_eq!(made.get("branch").as_str(), Some(branch(one).as_str()));
+    let three = task_of(&made);
+    assert_eq!(w.ended(&three).status.as_str(), Some("completed"));
+    let parent = git(&w.repo(), &["rev-parse", &format!("{}^", branch(one))]);
+    assert_eq!(parent, tip, "on top of the first task's work");
+    let prompt = w.seen.lock().unwrap().prompts.last().unwrap().clone();
+    assert!(prompt.contains("holds the work as it was left"), "{prompt}");
+    assert!(!prompt.contains("Nothing was changed then"), "{prompt}");
+}
+
+fn harness_home(w: &World) -> std::path::PathBuf {
+    std::path::Path::new(&w.tenant).join("code-workspaces/.harness-home")
+}
+
+/// The disk takes no new folder. He may also go on from the task he sees, the one before the failure.
+#[test]
+fn a_start_that_found_no_room_does_not_lose_the_work_before_it() {
+    for from_failed in [true, false] {
+        let w = World::new(false, 60_000, vec![finished_change(), adds_b()]);
+        let server = w.server();
+        let one = first(&w, &server);
+        let home = harness_home(&w);
+        std::fs::remove_dir_all(&home).unwrap();
+        std::fs::write(&home, "in the way").unwrap();
+        w.ids.lock().unwrap().push(FAILS.into());
+        next(&w, &server, &one, "").unwrap_err();
+        assert_eq!(w.status(FAILS), "failed");
+        std::fs::remove_file(&home).unwrap();
+        let again = if from_failed { FAILS } else { one.as_str() };
+        goes_on_past(&w, &server, &one, again);
+    }
+}
+
+/// git cannot make the copy.
+#[test]
+fn a_start_whose_copy_failed_does_not_lose_the_work_before_it() {
+    let w = World::new(false, 60_000, vec![finished_change(), adds_b()]);
+    let server = w.server();
+    let one = first(&w, &server);
+    let tree = std::path::Path::new(&w.tenant)
+        .join("code-workspaces")
+        .join(FAILS);
+    std::fs::create_dir_all(tree.join("in the way")).unwrap();
+    w.ids.lock().unwrap().push(FAILS.into());
+    next(&w, &server, &one, "").unwrap_err();
+    assert_eq!(w.status(FAILS), "failed");
+    goes_on_past(&w, &server, &one, FAILS);
+}
+
+/// The server ended while the copy was made: the task is there, its workspace is not.
+#[test]
+fn a_start_cut_off_by_a_restart_does_not_lose_the_work_before_it() {
+    let w = World::new(false, 60_000, vec![finished_change(), adds_b()]);
+    let one = first(&w, &w.server());
+    let store = server_projects::task_store::Store::new(
+        std::path::Path::new(&w.tenant),
+        server_projects::task_store::Options::default(),
+    );
+    let job = server_projects::task_store::NewJob {
+        kind: "code",
+        project_id: Some(PROJECT),
+        parent_id: None,
+        capabilities: &[],
+    };
+    let two = store.create_next(job, Some(&one), &[]).unwrap();
+    let server = w.server();
+    server.facts(&w.tenant).unwrap();
+    assert_eq!(w.status(&two), "interrupted");
+    goes_on_past(&w, &server, &one, &two);
+}
+
+/// The same, and the branch is gone: said before anything exists, as without the failed start.
+#[test]
+fn a_missing_branch_is_said_past_a_failed_start_too() {
+    let w = World::new(false, 60_000, vec![finished_change()]);
+    let server = w.server();
+    let one = first(&w, &server);
+    let home = harness_home(&w);
+    std::fs::remove_dir_all(&home).unwrap();
+    std::fs::write(&home, "in the way").unwrap();
+    w.ids.lock().unwrap().push(FAILS.into());
+    next(&w, &server, &one, "").unwrap_err();
+    std::fs::remove_file(&home).unwrap();
+    git(&w.repo(), &["branch", "-q", "-D", &branch(&one)]);
+    assert_eq!(code(next(&w, &server, FAILS, "")), "branch_gone");
+    assert_eq!(tasks(&w), 2);
+}
+
+/// He looks at the work: its branch is the one open in the registered folder.
+#[test]
+fn with_its_branch_open_in_the_registered_folder_the_work_is_not_denied() {
+    let w = World::new(false, 60_000, vec![finished_change(), adds_b()]);
+    let server = w.server();
+    let one = first(&w, &server);
+    git(&w.repo(), &["checkout", "-q", &branch(&one)]);
+    let tip = git(&w.repo(), &["rev-parse", "HEAD"]);
+    let made = next(&w, &server, &one, "").unwrap();
+    assert_eq!(made.get("from").as_str(), Some("beside"));
+    let two = task_of(&made);
+    w.ended(&two);
+    assert_eq!(git(&w.repo(), &["rev-parse", "HEAD"]), tip, "his folder stays");
+    let parent = git(&w.repo(), &["rev-parse", &format!("{}^", branch(&two))]);
+    assert_eq!(parent, tip);
+    let prompt = w.seen.lock().unwrap().prompts[1].clone();
+    assert!(prompt.contains("holds the work as it was left"), "{prompt}");
+    assert!(!prompt.contains("Nothing was changed then"), "{prompt}");
 }

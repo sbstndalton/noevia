@@ -563,7 +563,7 @@ impl Jobs for StoreJobs {
             capabilities,
         };
         self.0
-            .create_next(job, next.earlier.as_deref(), &notes)
+            .create_next(job, next.before.first().map(String::as_str), &notes)
             .map_err(refused)
     }
     fn append(&self, id: &str, kind: &str, data: JValue) -> Result<(), Fail> {
@@ -714,6 +714,18 @@ fn fail(status: u16, message: &str) -> Fail {
         public_message: Some(message.to_string()),
         result: JValue::Undefined,
     }
+}
+
+/// The ids of `chain` (oldest first) up to and with `last`, newest first.
+fn before(chain: &[Job], last: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in chain.iter().filter_map(|j| j.id.as_str()) {
+        ids.insert(0, id.to_string());
+        if id == last {
+            break;
+        }
+    }
+    ids
 }
 
 /// `body.messageId`: the page's own number of the message.
@@ -1213,7 +1225,15 @@ impl Service {
             JValue::Str(id) if server_projects::task_journals::valid_id(id) => Some(id.clone()),
             _ => return Err(fail(404, "Task not found")),
         };
+        let earlier = match earlier {
+            Some(id) => Some(self.last_with_failed_starts(&tenant, project.id, id)?),
+            None => None,
+        };
         let start_fresh = *body.get("startFresh") == JValue::Bool(true);
+        let before = match &earlier {
+            Some(id) => before(&tenant.store.chain(id).map_err(refused)?, id),
+            None => Vec::new(),
+        };
         let so_far = match &earlier {
             None => None,
             Some(_) if *prep_id == PLANNER_PREPARATION.0 => {
@@ -1292,7 +1312,7 @@ impl Service {
                 prompt_preparation: prep_id.to_string(),
                 context: joined(resolved.context, so_far.as_ref()),
                 next: (earlier.is_some() || message_id.is_some()).then(|| Next {
-                    earlier: earlier.clone(),
+                    before: before.clone(),
                     start_fresh,
                     told: so_far.as_ref().map_or(JValue::Null, so_far::Told::view),
                     message_id: message_id.clone(),
@@ -1343,6 +1363,34 @@ impl Service {
         Ok(JValue::Obj(out))
     }
 
+    /// The task a message after `earlier` goes on from: itself, or the last of its chain when all that came
+    /// after it failed to start (no workspace, so no work): those must not lock him out of his own.
+    fn last_with_failed_starts(
+        &self,
+        tenant: &Tenant,
+        project_id: &str,
+        earlier: String,
+    ) -> Result<String, Fail> {
+        let chain = tenant.store.chain(&earlier).map_err(refused)?;
+        let at = chain
+            .iter()
+            .position(|j| j.id.as_str() == Some(earlier.as_str()))
+            .map_or(chain.len(), |at| at + 1);
+        let after = chain.get(at..).unwrap_or(&[]);
+        let failed = |j: &Job| {
+            j.project_id.as_str() == Some(project_id)
+                && server_projects::task_journals::terminal(&j.status)
+                && j.id
+                    .as_str()
+                    .is_some_and(|id| matches!(tenant.workspaces.get(id), Ok(JValue::Null)))
+        };
+        let last = after.last().and_then(|j| j.id.as_str());
+        Ok(match last {
+            Some(last) if after.iter().all(failed) => last.to_string(),
+            _ => earlier,
+        })
+    }
+
     /// What the task after `earlier` is told of the tasks before it. For a new message (`start`: its
     /// folder, and whether missing work is agreed to) every refusal comes from here, before anything
     /// exists of it.
@@ -1363,10 +1411,12 @@ impl Service {
         let Some(at) = at else {
             return Err(fail(404, "Task not found"));
         };
+        let before = before(&chain, earlier);
+        // One whose start failed has no workspace: the work is where the task before it left it.
         let stands = || {
             tenant
                 .workspaces
-                .standing(earlier)
+                .nearest(&before)
                 .map_err(|e| Fail::new(e.status, e.message))
         };
         let mut folder = NOTHING_SAVED;
@@ -1438,7 +1488,7 @@ impl Service {
         let stands = match last {
             Some(id) => tenant
                 .workspaces
-                .standing(id)
+                .nearest(&before(&chain, id))
                 .map_err(|e| Fail::new(e.status, e.message))?,
             None => None,
         };

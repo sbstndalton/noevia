@@ -1453,3 +1453,45 @@ fn a_start_leaves_a_resting_question_alone_and_interrupts_the_others() {
     assert_eq!(status(&program), s("interrupted"));
     assert_eq!(status(&woken), s("interrupted"), "its program is gone");
 }
+
+/// One journal of a chain is damaged: which of its jobs may go cannot be told, so none does.
+#[test]
+fn clean_up_leaves_a_chain_with_a_damaged_journal_alone() {
+    for damaged in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(AtomicU64::new(1000));
+        let now = clock.clone();
+        let store = Store::with(
+            dir.path(),
+            Options {
+                kinds: Some(vec!["code".into()]),
+                retain_ms: 1000.0,
+                ..Options::default()
+            },
+            Box::new(move || now.load(Ordering::SeqCst) as f64),
+            Box::new(server_projects::source_jobs::new_id),
+        );
+        let mut chain: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let id = chained(&store, chain.last().map(String::as_str)).unwrap();
+            done(&store, &id);
+            chain.push(id);
+        }
+        let single = chained(&store, None).unwrap();
+        done(&store, &single);
+        let file = dir
+            .path()
+            .join("jobs")
+            .join(format!("{}.jsonl", chain[damaged]));
+        let text = fs::read_to_string(&file).unwrap();
+        let (first, rest) = text.split_once('\n').unwrap();
+        fs::write(&file, format!("{first}\nnot a row\n{rest}")).unwrap();
+        assert!(store.get(&chain[damaged]).is_err());
+        clock.fetch_add(5000, Ordering::SeqCst);
+        store.prune().unwrap();
+        let mut left = store.ids();
+        left.sort();
+        chain.sort();
+        assert_eq!(left, chain, "damaged {damaged}: the single one is gone");
+    }
+}

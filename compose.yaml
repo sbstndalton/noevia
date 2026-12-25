@@ -301,7 +301,7 @@ services:
       # NOEVIA_NOVIE_TAB_DOOR: "<user>@<private address>:<port>"
       # NOEVIA_NOVIE_TAB_KEY_FILE: /run/novie-door/key
       # NOEVIA_NOVIE_TAB_HOST_KEY_FILE: /run/novie-door/host
-      # Code: a finished task takes another message, on the same branch and with what was said before (off until the page has it):
+      # Code: a finished task takes another message, on the same branch and with what was said before (off until #4697 and the page are in):
       # NOEVIA_CODE_CONTINUES: "1"
       # Speaking into her box, too (needs a listening service on your own machine; without this, no microphone anywhere):
       # NOEVIA_NOVIE_HEAR: "1"

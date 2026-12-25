@@ -880,6 +880,15 @@ impl Store {
         }
     }
 
+    /// The chain that the first line of a journal names, for one that cannot be read whole.
+    fn chain_of_unreadable(&self, id: &str) -> Option<String> {
+        let raw = read_plain(&self.file(id).ok()?).ok()??;
+        let first = raw.split(|b| *b == b'\n').next()?;
+        let row = wtf16::parse(&String::from_utf8_lossy(first)).ok()?;
+        let chain = row.get("data").get("chain").as_str()?;
+        Some(chain.to_string())
+    }
+
     /// jobs.cjs `prune`: finished jobs of this store's kinds older than `retain_ms`, and all but the
     /// newest `max_jobs` of them, are removed. Unreadable journals are never removed.
     ///
@@ -893,9 +902,16 @@ impl Store {
     /// `going_on`: a job somebody goes on from at this moment. Its chain stays, however old it is.
     fn prune_unlocked(&self, going_on: Option<&str>) -> Result<(), Refusal> {
         let mut jobs = Vec::new();
+        // The chains that hold a journal nobody can read whole: nothing of them is removed.
+        let mut unread: Vec<String> = Vec::new();
         for id in self.ids() {
-            if let Some(job) = self.readable(&id)?.filter(|job| self.of_kind(job)) {
-                jobs.push((id, job));
+            match self.readable(&id)? {
+                Some(job) if self.of_kind(&job) => jobs.push((id, job)),
+                Some(_) => {}
+                None => {
+                    unread.extend(self.chain_of_unreadable(&id));
+                    unread.push(id);
+                }
             }
         }
         let before: std::collections::HashMap<&str, &str> = jobs
@@ -911,12 +927,18 @@ impl Store {
             (at.to_string(), steps)
         };
         let mut done: Vec<(f64, Vec<(usize, String)>)> = Vec::new();
+        // By the id every later job carries, also where a journal between them cannot be read.
+        let of_unread = |job: &Job, id: &str| {
+            unread.iter().any(|u| {
+                job.chain.as_deref().unwrap_or(id) == u || job.continues.as_deref() == Some(u)
+            })
+        };
         let mut place: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut working: std::collections::HashSet<String> =
             going_on.map(|id| first(id).0).into_iter().collect();
         for (id, job) in &jobs {
             let (chain, steps) = first(id);
-            if !finished(job) {
+            if !finished(job) || of_unread(job, id) {
                 working.insert(chain);
                 continue;
             }
