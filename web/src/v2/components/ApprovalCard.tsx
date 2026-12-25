@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useState, type ComponentProps, type ElementType, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ComponentProps, type ElementType, type ReactNode } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -24,15 +24,19 @@ type CardProps = {
   children?: ReactNode;
   /** The buttons, in one order everywhere: Approve, Deny, then the wider permission. */
   actions?: ReactNode;
+  /** A folded part was opened: the card got longer, and its end must be seen anew. */
+  onOpened?: () => void;
   /** A short line under the buttons. */
   note?: ReactNode;
   className?: string;
 } & Omit<ComponentProps<'div'>, 'title' | 'children'>;
 
-export function ApprovalCard({ as: Tag = 'div', title, open = true, children, actions, note, className, ...rest }: CardProps) {
+export function ApprovalCard({ as: Tag = 'div', title, open = true, children, actions, onOpened, note, className, ...rest }: CardProps) {
   const t = useT();
   const [folded, setFolded] = useState(0);
-  const count = useCallback((by: 1 | -1) => setFolded((n) => n + by), []);
+  const opened = useRef(onOpened);
+  opened.current = onOpened;
+  const count = useCallback((by: 1 | -1) => { setFolded((n) => n + by); if (by < 0) opened.current?.(); }, []);
   return (
     <Folding.Provider value={count}><Folded.Provider value={folded > 0}>
     <Tag {...rest} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)}>
