@@ -51,9 +51,6 @@ export function useWorkspace(): WorkspaceState {
   return ctx;
 }
 
-/** One change to one chat: which fields, and how to save it again. */
-interface Change { id: string; fields: string[]; save: () => Promise<void> }
-
 const listKey = (projectId: string | null) => (projectId === null ? 'free' : `project:${projectId}`);
 
 /** Only a sentence written for a person goes on the screen, never the request that failed. */
@@ -68,8 +65,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [again, setAgain] = useState<(() => void) | null>(null);
-  /** The change `again` would save. */
-  const unsaved = useRef<Change | null>(null);
+  /** The chat whose change `again` would save, and how often each chat was changed here. */
+  const unsaved = useRef<string | null>(null);
+  const changes = useRef(new Map<string, number>());
   const projectsRef = useRef(projects);
   const freeRef = useRef(freeChats);
   projectsRef.current = projects;
@@ -133,24 +131,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (saved.length !== next.length) await refresh();
   };
 
-  /** The same thing was changed anew: the earlier change must not come back by Try again. */
-  const outdate = (change?: Change) => {
-    const old = unsaved.current;
-    if (!change || old?.id !== change.id || !old.fields.some((f) => change.fields.includes(f))) return;
-    unsaved.current = null; setAgain(null); setError(null);
-  };
-
-  const run = (projectId: string | null, task: () => Promise<void>, describe: (e: unknown) => string = changeFailed, change?: Change) => {
-    outdate(change);
+  /** Runs one change to one chat. `retry` is offered beside the sentence only while nothing at all has changed in that chat since: it must never write over something newer. */
+  const run = (projectId: string | null, chatId: string, task: () => Promise<void>, retry?: () => Promise<void>, describe: (e: unknown) => string = changeFailed) => {
+    const mine = (changes.current.get(chatId) ?? 0) + 1;
+    changes.current.set(chatId, mine);
+    if (unsaved.current === chatId) { unsaved.current = null; setAgain(null); }
     return enqueueKeyed(queue.current, listKey(projectId), async () => {
       try { await task(); } catch (e) {
-        const retry = change && !tooLong(e) ? change : null;
-        unsaved.current = retry;
+        const offer = !tooLong(e) && changes.current.get(chatId) === mine ? retry : undefined;
+        unsaved.current = offer ? chatId : null;
         setError(describe(e));
-        setAgain(retry ? () => () => void retry.save().catch(() => undefined) : listsReady.current ? null : () => () => void refresh());
+        setAgain(offer ? () => () => { setError(null); void offer().catch(() => undefined); } : listsReady.current ? null : () => () => void refresh());
         throw e;
       }
-      outdate(change);
     });
   };
 
@@ -163,15 +156,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!listsReady.current) throw new Error(t('shell.workspace.listsNotLoaded'));
   };
 
-  const patchChat = useCallback((chat: ChatRow, patch: Partial<ChatMeta>): Promise<void> => run(chat.projectId, async () => {
+  const patchChat = useCallback((chat: ChatRow, patch: Partial<ChatMeta>): Promise<void> => run(chat.projectId, chat.id, async () => {
     await readyLists();
     const list = listOf(chat.projectId);
     if (!list?.some((c) => c.id === chat.id)) return;
     const saved = typeof patch.title === 'string' ? { ...patch, title: patch.title.slice(0, 120) } : patch;
     await writeList(chat.projectId, list.map((c) => (c.id === chat.id ? { ...c, ...saved } : c)), chat.id);
-  }, changeFailed, { id: chat.id, fields: Object.keys(patch), save: () => patchChat(findChat(chat.id) ?? chat, patch) }), []);
+  }, () => patchChat(chat, patch)), []);
 
-  const upsertChat = useCallback((projectId: string | null, chatId: string, make: (existing: ChatMeta | undefined) => ChatMeta) => run(projectId, async () => {
+  const upsertChat = useCallback((projectId: string | null, chatId: string, make: (existing: ChatMeta | undefined) => ChatMeta) => run(projectId, chatId, async () => {
     await readyLists();
     const list = listOf(projectId);
     if (!list) return;
@@ -180,7 +173,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const deleteChat = useCallback((chat: ChatRow) => {
     cancelChatStream(chat.id);
-    return run(chat.projectId, async () => {
+    return run(chat.projectId, chat.id, async () => {
       await (chat.projectId ? deleteProjectChat(chat.projectId, chat.id) : deleteFreeChat(chat.id));
       // Before the first successful read, bumping would drop the read that waiting writers depend on (a pre-load read may still show the chat until the next read).
       if (listsReady.current) request.current += 1;
@@ -189,15 +182,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         projectsRef.current = projectsRef.current.map((p) => (p.id === chat.projectId ? { ...p, chats: (p.chats || []).filter((c) => c.id !== chat.id) } : p));
         setProjects(projectsRef.current);
       }
-      if (unsaved.current) outdate({ ...unsaved.current, id: chat.id }); // nothing left to save
     });
   }, []);
 
   // Nothing moves on screen until the server agrees, so a refused move leaves the chat where it was.
-  const moveChat = useCallback((chat: ChatRow, projectId: string | null): Promise<void> => run(chat.projectId, async () => {
+  const moveChat = useCallback((chat: ChatRow, projectId: string | null): Promise<void> => run(chat.projectId, chat.id, async () => {
     await moveChatToProject(chat.id, projectId);
     await refresh();
-  }, moveFailed, { id: chat.id, fields: ['projectId'], save: () => moveChat(findChat(chat.id) ?? chat, projectId) }), [refresh]);
+  }, () => moveChat(chat, projectId), moveFailed), [refresh]);
 
   const acceptFrame = useCallback((chat: { id: string; projectId: string | null }, frame: ChatFrame, targetProjectId: string | null) => enqueueKeyed(queue.current, listKey(chat.projectId), async () => {
     await moveChatToProject(chat.id, targetProjectId, frame);

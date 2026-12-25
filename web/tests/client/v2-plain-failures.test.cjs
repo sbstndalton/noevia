@@ -34,7 +34,7 @@ test('the chats could not be read: a sentence with Try again, which reads them',
     down = false;
     await d.click(d.q('[data-chats-again]'));
     await d.waitFor(() => d.q('[data-chat-row="c1"]'), { what: 'the chats' });
-    assert.equal(list().querySelector('[role="alert"]'), null);
+    assert.ok(!list().querySelector('[role="alert"]'));
     // A change that does not save says so, again without the request; its Try again saves that change, it does not read the list.
     const server502 = global.fetch;
     const asked = [];
@@ -54,14 +54,26 @@ test('the chats could not be read: a sentence with Try again, which reads them',
     await d.click(d.q('[data-chats-again]'));
     await d.waitFor(() => ws.chats[0].title === 'Other' && !list().querySelector('[role="alert"]'), { timeout: 4000, what: 'the change saved' });
     assert.ok(asked.length > 0 && asked.every((r) => !r.startsWith('GET /api/workspace')), asked.join());
-    // Changed anew since: the older change must not come back.
-    refuse = true;
-    await rename('Old idea');
-    refuse = false;
-    await rename('New idea');
-    assert.equal(d.q('[data-chats-again]'), null);
-    assert.equal(list().querySelector('[role="alert"]'), null);
-    assert.equal(ws.chats[0].title, 'New idea');
+    // Anything changed in that chat since, a message sent too: the older change must not come back. The sentence stands, it is still true.
+    const said = () => list().querySelector('[role="alert"]')?.textContent ?? '';
+    const send = (title) => d.act(async () => { await ws.upsertChat(null, 'c1', (c) => ({ ...c, title, updatedAt: Date.now() })); });
+    for (const newer of [() => send('New idea'), () => rename('New idea'), () => d.act(async () => { await ws.patchChat(ws.chats[0], { title: 'New idea', pinned: true }); })]) {
+      refuse = true;
+      await rename('Old idea');
+      assert.ok(d.q('[data-chats-again]'));
+      refuse = false;
+      await newer();
+      assert.ok(!d.q('[data-chats-again]'), 'no Try again beside it');
+      assert.match(said(), /Change did not save\./);
+      assert.equal(ws.chats[0].title, 'New idea');
+    }
+    // Also when the newer change was already waiting behind the one that failed.
+    let first = true;
+    const inner = global.fetch;
+    global.fetch = async (input, init = {}) => { if ((init.method || 'GET') === 'GET' || !first) return inner(input, init); first = false; return json({}, 502); };
+    await d.act(async () => { await Promise.allSettled([ws.patchChat(ws.chats[0], { title: 'Older' }), ws.patchChat(ws.chats[0], { title: 'Newer' })]); });
+    assert.equal(ws.chats[0].title, 'Newer');
+    assert.ok(!d.q('[data-chats-again]'), 'no Try again beside it');
   });
 });
 
