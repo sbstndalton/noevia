@@ -107,11 +107,11 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.why.notRead": "A Novie foi parada antes de ler isto.",
   "novie.think.title": "Modelo e raciocínio",
   "novie.think.thinking": "Raciocínio",
-  "novie.think.off": "Desligado",
+  "novie.think.off": "Desativado",
   "novie.think.low": "Baixo",
   "novie.think.high": "Alto",
   "novie.think.next": "A partir da sua próxima mensagem.",
   "novie.think.everywhere": "A partir da sua próxima mensagem, para a Novie em todo lugar.",
   "novie.think.rereads": "A Novie relê esta conversa uma vez. Se for longa, isso pode levar minutos.",
-  "novie.think.refused": "Não alterado. O lado dela recusou ou não respondeu.",
+  "novie.think.refused": "Não alterado. A Novie recusou ou não respondeu.",
 };

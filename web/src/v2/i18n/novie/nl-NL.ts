@@ -113,5 +113,5 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.think.next": "Vanaf je volgende bericht.",
   "novie.think.everywhere": "Vanaf je volgende bericht, voor Novie overal.",
   "novie.think.rereads": "Novie leest dit gesprek één keer opnieuw. Bij een lang gesprek kan dat minuten duren.",
-  "novie.think.refused": "Niet gewijzigd. Haar kant weigerde of antwoordde niet.",
+  "novie.think.refused": "Niet gewijzigd. Novie weigerde of antwoordde niet.",
 };

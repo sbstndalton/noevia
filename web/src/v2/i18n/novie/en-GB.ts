@@ -112,6 +112,6 @@ export const EN_GB_NOVIE = {
   "novie.think.next": "From your next message.",
   "novie.think.everywhere": "From your next message, for Novie everywhere.",
   "novie.think.rereads": "Novie reads this talk again once. In a long one that can take minutes.",
-  "novie.think.refused": "Not changed. Her side refused or didn’t answer.",
+  "novie.think.refused": "Not changed. Novie refused or didn’t answer.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

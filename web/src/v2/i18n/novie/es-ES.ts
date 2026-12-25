@@ -113,5 +113,5 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.think.next": "Desde tu próximo mensaje.",
   "novie.think.everywhere": "Desde tu próximo mensaje, para Novie en todas partes.",
   "novie.think.rereads": "Novie relee esta charla una vez. Si es larga, puede tardar minutos.",
-  "novie.think.refused": "No se cambió. Su lado lo rechazó o no respondió.",
+  "novie.think.refused": "No se cambió. Novie lo rechazó o no respondió.",
 };
