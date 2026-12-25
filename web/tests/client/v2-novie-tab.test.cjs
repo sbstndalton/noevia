@@ -1055,8 +1055,8 @@ test('while she works her newest note is the one line; opened they stand in thei
     await act(...aside('Let me look.'), { event: 'tool', name: 'search_files', state: 'started' });
     const her = d.q('[data-novie-live]');
     assert.deepEqual([her.textContent.trim(), button().hasAttribute('data-novie-now'), d.q('.nt-doing')], ['Let me look.', true, null], 'one line, and nothing beside it');
-    await act({ event: 'tool', name: 'search_files', state: 'completed' }, ...aside('**Two** lists <img src=x onerror=1>.'));
-    assert.equal(button().textContent, '**Two** lists <img src=x onerror=1>.');
+    await act({ event: 'tool', name: 'search_files', state: 'completed' }, ...aside('**Two** lists in `a_b` <img src=x onerror=1>.'));
+    assert.equal(button().textContent, 'Two lists in a_b <img src=x onerror=1>.', 'plain words, and nothing of it runs');
     assert.deepEqual([button().getAttribute('aria-expanded'), all()], ['false', []]);
     await d.click(button());
     assert.deepEqual([button().getAttribute('aria-expanded'), all()[0], all().length, d.q('[data-novie-notes] strong').textContent, d.q('[data-novie-notes] img')], ['true', 'Let me look.', 2, 'Two', null]);

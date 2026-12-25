@@ -348,6 +348,7 @@ async function walk(browser, size, scheme) {
     await say('#notes please');
     await page.locator('[data-novie-now]').waitFor({ timeout: 8000 });
     await fits('a note');
+    check(!/\*\*/.test(await page.locator('[data-novie-now]').innerText()), `${at}: a note in the line is plain words`);
     await shot('27-note');
     await page.locator('[data-novie-live] [data-novie-notes="2"]').waitFor({ timeout: 8000 });
     check(await page.locator('[data-novie-live] .nt-doing').count() === 0 || await page.locator('[data-novie-live] [data-novie-now]').count() === 0, `${at}: her newest note is the only line of what she is doing`);

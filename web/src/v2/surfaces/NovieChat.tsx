@@ -216,6 +216,9 @@ function Hello({ name }: { name: string }) {
 /** Her newest note is what she is doing, unless she writes, or something else is to be said first. */
 const tellsWhat = ({ live, card }: NovieState): boolean => !!live?.notes.length && live.attached && !live.text && !live.aside && !live.lost && !live.stopping && !live.asleepUntil && !card;
 
+/** As plain words: a line has no bold and no code. */
+const plainly = (note: string): string => note.replace(/(\*\*|__)(?=\S)(.+?\S)\1/g, '$2').replace(/`([^`\n]+)`/g, '$1');
+
 /** Her small notes about her work: one line, and opened all of them in their order. `now`: the line is the newest one. */
 function Notes({ notes, now = false }: { notes: string[]; now?: boolean }) {
   const t = useT();
@@ -225,7 +228,7 @@ function Notes({ notes, now = false }: { notes: string[]; now?: boolean }) {
     <div className="nt-notes" data-novie-notes={notes.length}>
       <button type="button" aria-expanded={open} aria-controls={open ? id : undefined} data-novie-now={now ? '' : undefined} onClick={() => setOpen(!open)}>
         {now && <i aria-hidden />}
-        <span dir="auto">{now ? notes.at(-1) : t('novie.notes', { n: String(notes.length) })}</span>
+        <span dir="auto">{now ? plainly(notes.at(-1)!) : t('novie.notes', { n: String(notes.length) })}</span>
         <ChevronDown aria-hidden className="size-4" />
       </button>
       {open && <ol id={id}>{notes.map((note, i) => <li key={i} dir="auto" className="break-words"><MarkdownPreview text={note} autolink /></li>)}</ol>}
