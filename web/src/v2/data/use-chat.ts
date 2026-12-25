@@ -399,14 +399,16 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   }, [chatId, upsertChat]);
 
   /** Retry a failed, cut-off or empty last reply: re-run the same user turn. */
-  const retry = useCallback((messageId: string) => {
+  /** False when nothing was sent: another chat is open, or something else came after it. */
+  const retry = useCallback((messageId: string): boolean => {
     const msgs = currentMessages();
     const index = msgs.findIndex((m) => m.id === messageId && canRetry(m));
-    if (isChatStreaming(chatId) || index !== msgs.length - 1 || index < 1 || msgs[index - 1].role !== 'user') return;
+    if (isChatStreaming(chatId) || index !== msgs.length - 1 || index < 1 || msgs[index - 1].role !== 'user') return false;
     const prompt = msgs[index - 1];
     // A task that did not start is retried as a task, never as a chat turn.
-    if (msgs[index].coworkRepository && home) { void sendTask(prompt.content, msgs[index].coworkRepository!, home, rerunBase(msgs, index), prompt); return; }
+    if (msgs[index].coworkRepository && home) { void sendTask(prompt.content, msgs[index].coworkRepository!, home, rerunBase(msgs, index), prompt); return true; }
     void send(prompt.content, rerunBase(msgs, index), { again: prompt, resend: resendOutcome('retry', msgs[index]), files: prompt.files, turnImageIds: prompt.turnImageIds, ...pinOf(prompt) });
+    return true;
   }, [chatId, currentMessages, home, send, sendTask]);
 
   /** "Retry as a new task" on a task card: the same message, the same repository, a new task. */

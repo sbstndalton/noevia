@@ -356,7 +356,7 @@ function ReplyProse({ text, live }: { text: string; live: boolean }) {
 /** Waits of the engine itself (PR 2 words them in the same line). */
 const ENGINE_WAITS: readonly string[] = ['loadingModel', 'waitingForModel', 'waitingEngine', 'loadingLongContext'];
 
-export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit, diaryBefore = false, firstMessage = false, shorten }: { m: Message; /** This reply answers the chat's first message. */ firstMessage?: boolean; /** Shortens the chat and sends the message again; absent where that cannot help. */ shorten?: { busy: boolean; run: () => void }; /** An earlier reply of this chat used the Diary. */ diaryBefore?: boolean; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
+export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit, diaryBefore = false, firstMessage = false, saved = false, shorten }: { /** The server has the very message this reply answers. */ saved?: boolean; m: Message; /** This reply answers the chat's first message. */ firstMessage?: boolean; /** Shortens the chat and sends the message again; absent where that cannot help. */ shorten?: { busy: boolean; run: () => void }; /** An earlier reply of this chat used the Diary. */ diaryBefore?: boolean; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
   // The tools' names and the note under a reply come from the shared texts: drawn again when those arrive.
   useSharedT();
@@ -379,7 +379,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
   const engineSaid = live && !m.content && !atCard && !asks && m.engine && (engineFirst(m.engine) || !steps.length) ? engineSays(m.engine, { firstMessage }) : null;
   const waitsForEngine = !!engineSaid || (!m.engine && (!!m.queue || (!!m.processingStatus && ENGINE_WAITS.includes(m.processingStatusId ?? ''))));
   const stepping = live && !m.content && steps.length > 0 && !waitsForEngine;
-  const ended = live ? null : engineEnd(m.engine, { failed: !!m.error, saved: serverHasMessage(chat.chatId, prev), canShorten: last && !!shorten });
+  const ended = live ? null : engineEnd(m.engine, { failed: !!m.error, saved, canShorten: last && !!shorten });
   const cards = m.toolCalls?.filter((c) => c.status === 'pending' || stoppedPageSave(c)) ?? [];
   const callParts: CallParts = {
     status: (c) => toolStatusText(t, c, ranOut),
@@ -777,9 +777,13 @@ function ChatScreen() {
   // "Shorten it" is offered only where it can help: a chat long enough to have something to shorten, a message without a pinned skill (the
   // server refuses those), and once. It shortens, then sends the same message again.
   const shortenTried = useRef(new Set<string>());
-  const shortenFor = (ask: Message | undefined, reply: Message) => {
-    if (ask?.role !== 'user' || ask.skill || !context.compactable || chat.tooLong || chat.saveError || (shortenTried.current.has(ask.content) && !context.busy)) return undefined;
-    return { busy: context.busy, run: () => { shortenTried.current.add(ask.content); void context.compact().then((done) => { if (done) chat.retry(reply.id); }); } };
+  const askNumber = (i: number) => messages.slice(0, i).filter((m) => m.role === 'user').length;
+  const shortenFor = (ask: Message | undefined, reply: Message, nth: number) => {
+    // By its place in the chat: the same words somewhere else are another message.
+    const key = `${chatId} ${nth}`;
+    if (ask?.role !== 'user' || ask.skill || !context.compactable || chat.tooLong || chat.saveError || shortenTried.current.has(key)) return undefined;
+    // Tried only once the message went out again: when shortening fails, or another chat was opened meanwhile, the button stays.
+    return { busy: context.busy, run: () => { void context.compact().then((done) => { if (done && chat.retry(reply.id)) shortenTried.current.add(key); }); } };
   };
 
   const viewport = useRef<HTMLDivElement>(null);
@@ -1028,7 +1032,7 @@ function ChatScreen() {
                       <UserRow m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
                     </div>
                   ) : (
-                    <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={i === messages.length - 1 ? shortenFor(messages[i - 1], m) : undefined} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
+                    <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={i === messages.length - 1 ? shortenFor(messages[i - 1], m, askNumber(i)) : undefined} saved={!!m.error && !chat.saveError && !!m.engine && serverHasMessage(chatId, messages[i - 1], askNumber(i))} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                   const answered = firstReply?.role === 'assistant' && !firstReplyEmptyStop && !(chat.streaming && messages.length === firstUserIndex + 2);
                   if (answered && framing && frame.drafts[chatId]) turns.splice(firstUserIndex + 2, 0, (
