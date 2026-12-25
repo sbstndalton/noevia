@@ -187,7 +187,8 @@ export const deleteUser = (id: string, username: string): Promise<DeleteUserResu
   if (!r.ok) throw new Error(result.error || `Delete failed: ${r.status}`);
   return result as DeleteUserResult;
 });
-export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean }
+export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean; /** #4540: places that were the Diary folder before, as private as it; `name` is empty for the top of the storage, `all`: it closes everything there. */ formerFolders?: FormerFolder[] }
+export interface FormerFolder { id: string; name: string; all: boolean }
 export const fetchStorage = () => getJson<StorageConnection>('/api/integrations/storage');
 export interface StorageBrowseEntry { name: string; path: string; isDir: boolean; size: number | null; ext: string }
 /** Browse folders/files in the account's connected storage (GET /api/integrations/storage/files[/<path>]). */
@@ -213,6 +214,8 @@ export const testStorage = (body: Partial<StorageConnection> & { secret?: string
 /** #2768: the WebDAV address of the account's own space, as the storage server's own list names it, asked with the typed login (or the
  *  saved password, under Test's rule). Nothing is saved. `storageSpaceNotOffered`: this server names none. */
 export const findStorageSpace = (body: Partial<StorageConnection> & { secret?: string; useSavedSecret?: boolean }) => postJson<{ webDavUrl: string }>('/api/integrations/storage/space', body);
+/** #4540: that former Diary folder is an ordinary one from now on. Answers the connection. */
+export const releaseFormerFolder = (id: string) => postJson<StorageConnection>('/api/integrations/storage/former-folder', { id });
 /** #1427: a Nextcloud sign-in failure keeps the server's `code` (nextcloudUnreachable, nextcloudNotFound,
  *  nextcloudThrottled, nextcloudHttpsRequired, nextcloudFlowExpired, storageLoginRejected) plus
  *  `reason` and `retryAfter`, so the screen can say what actually happened. */
@@ -347,7 +350,12 @@ export const deleteProjectFile = (id: string, path: string) =>
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path }),
-  }).then(async (r) => { if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error || 'could not delete'); });
+  }).then(async (r) => {
+    if (r.ok) return;
+    const said = (await r.json().catch(() => ({}))) as { error?: string; code?: string };
+    // `code`: why a chat's file was kept (`fileInMessage`, `messagesUnreadable`).
+    throw Object.assign(new Error(said.error || 'could not delete'), { code: said.code });
+  });
 
 /** Re-read every attached folder and refresh the project's sources from it. `storageRetry` is set only
  *  by the person's own "Refresh from storage" press (#1428/#1429, the Diary's storage-retry header
@@ -654,7 +662,7 @@ export async function setAutoRoles(roles: AutoRoles): Promise<{ configured: bool
   return v;
 }
 
-/** A whole-list chat save; `skipped` lists ids another list holds, which were not saved (#765). */
+/** A chat-list save: `chats` are merged into the stored list, every other chat stays; `skipped` lists ids another list holds, which were not saved (#765). */
 export type ListSaveResult = { ok: true; skipped?: string[] };
 
 export function saveProjectChats(projectId: string, chats: ChatMeta[]): Promise<ListSaveResult> {
@@ -975,12 +983,16 @@ export async function* streamChat(
   timeToFirstToken?: number | null;
   drafted?: number | null;
   accepted?: number | null;
+  /** 'usage': how long the turn has taken since its request arrived; the saved reply holds the same (#4713). */
+  elapsedMs?: number;
   /** 'error' on the Diary stream (#1422): a stable cause the screen words itself, `saved: false` when the
    *  server knows nothing was written, and `retryAfter` seconds for a storage throttle. */
   code?: string;
   /** #4160 'error' with code 'repetition_loop': the server's tail-trimmed answer text so live view matches reload. */
   trimmedContent?: string;
   repetitionSource?: string;
+  /** With an `error` whose code says that a sign-in did not take the message: its short name (failure-copy.ts). */
+  account?: string;
   saved?: boolean;
   retryAfter?: number;
   /** #778 'meta': where the reply went and why. */
@@ -1092,11 +1104,11 @@ export async function stopChatTurn(chatId: string, turn?: string): Promise<{ sto
 }
 
 /** noevia-rs#1034: whether the server is still preparing or running that turn. Without `turn` (web#364), any turn of the chat. */
-export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean }> {
+export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean; /** The engine's state for that turn, as the server has it; absent on an older one. */ engine?: unknown }> {
   const res = await apiFetch('/api/chat/running', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, ...(turn ? { turn } : {}) }) });
   if (!res.ok) throw new Error(await describeFailure(res, 'Check failed'));
-  const body = await res.json() as { running?: unknown };
-  return { running: body.running === true };
+  const body = await res.json() as { running?: unknown; engine?: unknown };
+  return { running: body.running === true, ...(body.engine ? { engine: body.engine } : {}) };
 }
 
 /** #237: the tools this account could use this turn, with permission state. Cached server-side ~30s. */

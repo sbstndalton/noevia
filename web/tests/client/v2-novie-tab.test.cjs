@@ -22,7 +22,7 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 function madeUp() {
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
-  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
+  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: undefined, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
   const asked = [], touches = [], waits = [];
   let line = null;
   const deps = {
@@ -33,7 +33,7 @@ function madeUp() {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, steer: she.steer, added: she.added, approval: she.approval } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -814,16 +814,18 @@ test('Stop from the menus: a hint that comes back stands in its place among what
     function Menu() { her = useHer(); return null; }
     await d.mount(d.React.createElement(Menu));
     const NovieTab = await load(d);
-    let m, tab;
-    await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
-    m.she.messages = [line('m_1', 'him', 'One')];
-    tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
-    tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
-    tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
-    const stopped = (n, run) => { m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
-    await d.act(async () => { void her.stop(); await tick(); stopped(4, 'r_3'); await tick(20); m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); await tick(20); stopped(2, 'r_2'); await tick(20); });
-    assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree');
-    await d.act(async () => { tab.close(); });
+    for (const order of [['r_3', 'hint', 'r_2'], ['r_2', 'r_3', 'hint'], ['hint', 'r_2', 'r_3']]) {
+      let m, tab;
+      await d.act(async () => { ({ m, tab } = await busy(NovieTab)); });
+      m.she.messages = [line('m_1', 'him', 'One')];
+      tab.type('Two'); void tab.send(); await tick(); m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
+      tab.type('Look left'); void tab.tellNow(); await tick(); m.on(3).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
+      tab.type('Three'); void tab.send(); await tick(); m.on(4).say({ event: 'accepted', run: 'r_3' }); await tick();
+      const back = (what) => { if (what === 'hint') { m.on(3).say({ event: 'error', code: 'not_read', retry_after: null }); return; } const n = what === 'r_2' ? 2 : 4, run = what; m.on(n).say({ event: 'reply', run, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); };
+      await d.act(async () => { void her.stop(); await tick(); for (const what of order) { back(what); await tick(20); } });
+      assert.equal(tab.snapshot().draft, 'Two\n\nLook left\n\nThree', order.join(', '));
+      await d.act(async () => { tab.close(); });
+    }
   });
 });
 
@@ -1427,10 +1429,13 @@ test('an answer to another question, or another answer than he pressed, is not t
   });
 });
 
+/** "Allow once" comes on when its beginning and its end were in view. Its beginning is, in these tests, unless they say otherwise. */
+const comesOn = async (d) => { await d.waitFor(() => !d.q('[data-novie-allow]').disabled, { what: '"Allow once"' }); };
+
 /** The page with a tab of its own, and an IntersectionObserver the test speaks for. */
 async function page(d, m) {
   const seen = [];
-  d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn, o) { this.fn = fn; this.options = o; } observe(el) { this.el = el; seen.push(this); } unobserve() {} disconnect() {} };
+  d.w.IntersectionObserver = global.IntersectionObserver = class { constructor(fn, o) { this.fn = fn; this.options = o; } observe(el) { this.el = el; seen.push(this); if (el.hasAttribute('data-request-start')) this.fn([{ isIntersecting: true }]); } unobserve() {} disconnect() {} };
   const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
   const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
   const tab = new NovieTab('u1', m.deps);
@@ -1452,18 +1457,22 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     const allow = d.q('[data-novie-allow]');
     assert.equal(allow.disabled, true);
     assert.equal(d.q('[data-novie-deny]').disabled, false, '"Deny" is there from the start');
+    await d.act(async () => ends()[0].fn([{ isIntersecting: false }]));
     assert.match(d.q('[data-novie-more]').textContent, /It goes on below: 121 lines in all/);
+    const went = [], into = d.w.HTMLElement.prototype.scrollIntoView;
+    d.w.HTMLElement.prototype.scrollIntoView = function () { went.push(this.hasAttribute('data-novie-end')); };
+    await d.click(d.q('[data-novie-more]'));
+    d.w.HTMLElement.prototype.scrollIntoView = into;
+    assert.deepEqual(went, [true], 'one press leads to its end');
     await d.click(allow);
     assert.ok(!m.asked.some((a) => a.p === '/approval'), 'nothing was asked');
     const [end] = ends();
-    // The mark sits after the last word, and what the buttons cover doesn't count as seen.
+    // The mark sits after the last word.
     assert.ok(ask.querySelector('pre').compareDocumentPosition(end.el) & 4);
-    assert.match(end.options.rootMargin, /^0px 0px -\d+px 0px$/);
-    assert.equal(end.options.root, d.q('.nt-scroll'));
     await d.act(async () => end.fn([{ isIntersecting: false }]));
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     await d.act(async () => end.fn([{ isIntersecting: true }]));
-    assert.equal(d.q('[data-novie-allow]').disabled, false);
+    await comesOn(d);
     assert.equal(d.q('[data-novie-more]'), null);
     assert.match(d.q('[role=timer]').textContent, /Ends in [45]:\d\d\. Then nothing runs\./);
     // The next question starts unread.
@@ -1474,7 +1483,7 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     assert.equal(d.q('[data-novie-allow]').disabled, true);
     // Also when it takes the place of one that was read and then answered in another browser.
     await d.act(async () => ends().at(-1).fn([{ isIntersecting: true }]));
-    assert.equal(d.q('[data-novie-allow]').disabled, false);
+    await comesOn(d);
     m.she.approval = card({ request: 'a_3', command: 'rm -rf /' });
     await d.act(async () => { await m.next(2000); });
     assert.equal(d.q('[data-novie-ask]').dataset.novieAsk, 'a_3');
@@ -1516,6 +1525,11 @@ test('scrolled up: a line says that there is something new, and a question of he
       assert.match(pill().textContent, /question/);
       await scrollTo(1000);
       assert.equal(pill().dataset.novieBelow, 'question', 'it stays');
+      const lifted = () => pill().parentElement.style.getPropertyValue('--shows');
+      assert.equal(lifted(), '0px');
+      await scrollTo(2030);
+      assert.deepEqual([pill().dataset.novieBelow, lifted()], ['question', '30px'], 'the top of her question shows: the line stands above it, not on its buttons');
+      await scrollTo(1000);
       await d.act(async () => { m.say({ event: 'text', add: 'two ' }); await tick(); });
       assert.equal(pill().dataset.novieBelow, 'question', 'whatever else comes');
       await d.click(pill());
@@ -1536,15 +1550,15 @@ function layout(d, high = () => 100) {
   const el = d.q('.nt-scroll'), proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
   const lines = () => [...el.querySelectorAll('[data-line]')], from = () => Math.max(el.querySelector('.nt-older') ? 50 : 0, 600 - lines().reduce((n, l) => n + high(l), 0));
   const tall = () => lines().reduce((n, l) => n + high(l), from());
-  let top = 0, view = 600;
+  let top = 0, view = 600, above = 0;
   Object.defineProperties(el, { scrollHeight: { get: () => Math.max(view, tall()) }, clientHeight: { get: () => view }, scrollTop: { get: () => Math.min(top, el.scrollHeight - view), set: (v) => { top = Math.max(0, Math.min(v, el.scrollHeight - view)); } } });
   proto.getBoundingClientRect = function box() {
     const line = this.closest?.('[data-line]'), all = lines();
-    if (this === el || !line) return { top: 0, bottom: this === el ? view : 0, left: 0, right: 0, width: 0, height: this === el ? view : 0 };
-    const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop;
+    if (this === el || !line) return { top: this === el ? above : 0, bottom: this === el ? above + view : 0, left: 0, right: 0, width: 0, height: this === el ? view : 0 };
+    const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop + above;
     return { top: at, bottom: at + high(line), left: 0, right: 0, width: 300, height: high(line) };
   };
-  return { el, room: (px) => { view = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
+  return { el, room: (px) => { view = px; }, /** Something above the talk takes so much of the room; its lower edge stays. */ over: (px) => { view += above - px; above = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
 }
 const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
 const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
@@ -1621,6 +1635,31 @@ test('the keyboard of a phone takes room, and no resize of the window says so: t
       await box.scrollTo(1000);
       const was = box.seen('Line 110');
       for (const px of [280, 600]) { await room(px); assert.equal(box.seen('Line 110'), was, `further up, room for ${px}`); }
+      // The message box goes away for her question, and he stands at its beginning, a little above the end: more room does not take him past it.
+      await room(400); await box.scrollTo(99999); await box.scrollTo(box.el.scrollTop - 90); await room(450);
+      const reads = box.seen('Line 147');
+      await room(470);
+      assert.equal(box.seen('Line 147') === reads, asks, asks ? 'her question stays where it stood' : 'at the end of the talk he stays at the end');
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); global.ResizeObserver = kept; }
+  });
+});
+
+test('something above the talk takes room from it and gives it back: further up he reads on in the same place, and at the end he stays at the end', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(100, 150) });
+    const { tab } = await page(d, m), box = layout(d);
+    const over = (px) => d.act(async () => { box.over(px); for (const w of [...watching]) w.fn([]); });
+    try {
+      await over(0);
+      await box.scrollTo(1000);
+      const was = box.seen('Line 112');
+      for (const px of [16, 34, 16, 0]) { await over(px); assert.equal(box.seen('Line 112'), was, `${px} px more above`); }
+      await box.scrollTo(99999);
+      for (const px of [16, 0]) { await over(px); assert.equal(box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight, 0, `at the end, ${px}`); }
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });
@@ -1749,6 +1788,341 @@ test('her door starts again: "Show earlier messages" stays and works, whatever h
   });
 });
 
+test('what she is doing elsewhere: in her words and in ours, never more than is known, and not while she is with him or the page is locked', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m);
+    const it = (kind, more = {}) => ({ kind, words: null, done: null, of: null, since: null, step: null, where: null, thread: null, ...more });
+    const says = async (doing) => { m.she.doing = doing; await d.act(async () => { await tab.open(); }); return [d.q('.nt-bar small')?.textContent, d.q('[data-novie-doing]')?.textContent.replace(/\d+:\d\d( [ap]m)?/i, 'TIME') ?? null]; };
+    // An older door, and one that says that nothing is going on.
+    for (const none of [undefined, null, it('here', { words: 'x' }), it('night', { words: 'x' })]) assert.deepEqual(await says(none), ['Awake', null]);
+    // The door of today: five fields.
+    assert.deepEqual(await says({ kind: 'elsewhere', words: null, done: null, of: null, since: null }), ['Busy in another chat', null]);
+    assert.deepEqual(await says({ kind: 'own', words: null, done: null, of: null, since: Date.now() }), ['Doing something of her own', 'since TIME']);
+    // The next one.
+    assert.deepEqual(await says(it('elsewhere', { words: 'Fixing the search', step: 'browsing', where: 't3', thread: 'Search in Noevia', since: Date.now() })), ['Busy in T3', 'Fixing the search · reading a web page · since TIME']);
+    const line0 = d.q('[data-novie-doing]');
+    assert.ok(line0.closest('.nt-sky') && !line0.closest('[aria-hidden]'), 'in the quiet place, which is there anyway: nothing moves; and it can be heard');
+    assert.deepEqual(await says(it('elsewhere', { step: 'thinking', thread: 'Search in Noevia' })), ['Busy in another chat', 'in “Search in Noevia” · thinking']);
+    for (const where of ['phone', 'terminal', 'tab']) assert.match((await says(it('elsewhere', { where })))[0], /^Busy in /, where);
+    for (const step of ['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']) assert.match((await says(it('elsewhere', { step })))[1], /^[a-z ]+$/, step);
+    assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214, of: 380 })), ['Doing something of her own', 'Sorting your photos, 214 of 380']);
+    assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214 })), ['Doing something of her own', 'Sorting your photos'], 'one number alone says nothing');
+    // Something of her own: her line, and the kind of step if she lets it be shown. All four, and none of them says that something is missing.
+    const line = 'Drawing the harbour again', own = 'Doing something of her own';
+    assert.deepEqual(await says(it('own', { words: line, step: 'drawing' })), [own, `${line} · drawing`]);
+    assert.deepEqual(await says(it('own', { step: 'reading' })), [own, 'reading']);
+    assert.deepEqual(await says(it('own', { words: line })), [own, line]);
+    assert.deepEqual(await says(it('own')), [own, null]);
+    assert.deepEqual(await says(it('own', { where: 't3', thread: 'Search in Noevia' })), [own, null], 'never where, or in which chat');
+    // A word this page has no words for is not shown, nor is her Diary; the rest still is.
+    for (const kind of ['own', 'elsewhere']) for (const step of ['juggling', 'diary', 'elsewhere', 'own', 'since']) assert.deepEqual((await says(it(kind, { words: line, step, where: kind === 'own' ? null : 'moon' })))[1], line, `${kind} ${step}`);
+    assert.equal(d.q('.nt-bar small').textContent, 'Busy in another chat', 'an unknown place is no place');
+    assert.doesNotMatch(d.q('.nt').textContent, /novie\.doing|undefined|null/);
+    // Her words are words.
+    await says(it('own', { words: '<img src=x> **b**' }));
+    assert.equal(d.q('[data-novie-doing]').textContent, '<img src=x> **b**');
+    assert.equal(d.q('[data-novie-doing]').children.length, 0);
+    // With him: then the talk says it. Away: nobody knows. Locked: nothing at all.
+    m.she.runs = ['r_1'];
+    assert.deepEqual(await says(it('elsewhere', { words: 'x' })), ['Answering', null]);
+    m.she.runs = [];
+    await says(it('elsewhere', { words: 'x' }));
+    m.she.down = true;
+    await d.act(async () => { await tab.open(); });
+    assert.deepEqual([d.q('[data-novie-doing]'), tab.snapshot().doing], [null, null]);
+    m.she.down = false;
+    assert.equal((await says(it('elsewhere', { words: 'x' })))[1], 'x');
+    m.she.unlocked = false;
+    await d.act(async () => { await tab.open(); });
+    assert.deepEqual([d.q('[data-novie-doing]'), tab.snapshot().doing], [null, null]);
+    tab.close();
+  });
+});
+
+test('what she is doing is never old: not with a notice under his box, not when nobody answers, not when he comes back after an hour', async () => {
+  const it = { kind: 'elsewhere', words: 'Fixing the search', done: null, of: null, since: null, step: null, where: 't3', thread: null };
+  /** The page on a clock of its own. Every five seconds the page's own clock ticks, as in the browser. */
+  const on = async (d) => {
+    const m = madeUp(), clock = { now: Date.now() };
+    m.deps.now = () => clock.now;
+    m.she.doing = it;
+    const { tab } = await page(d, m);
+    const pass = async (seconds) => { for (let s = 5; s <= seconds; s += 5) { clock.now += 5000; await d.act(async () => { void tab.glance(); await tick(); }); } };
+    const says = () => [d.q('.nt-bar small').textContent, d.q('[data-novie-doing]')?.textContent ?? null];
+    assert.deepEqual(says(), ['Busy in T3', 'Fixing the search']);
+    return { m, tab, clock, pass, says };
+  };
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass, says } = await on(d);
+    m.she.send = () => refuse('too_large', 413);
+    await d.act(async () => { tab.type('Hello'); await tab.send(); await tick(); });
+    const told = () => d.q('[data-novie-note]')?.textContent ?? '';
+    assert.match(told(), /too long/);
+    m.she.doing = null;
+    await pass(5);
+    assert.deepEqual(says(), ['Awake', null], 'she is done');
+    assert.match(told(), /too long/, 'and why his message did not go still stands there');
+    await pass(130);
+    assert.match(told(), /too long.*back in the box/, 'as long as his words are in the box again');
+    await d.act(async () => { tab.type('Hello, shorter'); });
+    assert.equal(told(), '', 'until he writes');
+    tab.close();
+  });
+  // A notice that has nothing to do with words in his box: it stands for a while, whatever is looked for in between, and not for ever.
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass } = await on(d);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }); await tick(); });
+    assert.equal(tab.snapshot().card?.request, 'a_1');
+    m.she.answer['/approval answer'] = () => refuse('approval_over');
+    await d.act(async () => { await tab.deny(); });
+    await d.act(async () => { m.say({ event: 'reply', run: 'r_1', result: 'completed', text: 'Never mind.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(); });
+    assert.equal(tab.snapshot().live, null, 'her answer is over');
+    const told = () => [tab.snapshot().note?.code ?? null, !!d.q('[data-novie-note]')?.textContent];
+    assert.deepEqual(told(), ['approval_over', true]);
+    const looks = m.asked.length;
+    await pass(100);
+    assert.ok(m.asked.slice(looks).filter((a) => a.p === '/status').length > 10, 'she was asked again and again');
+    assert.deepEqual(told(), ['approval_over', true], 'and it still stands there');
+    await pass(30);
+    assert.deepEqual(told(), [null, false], 'not for ever');
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass, says } = await on(d);
+    let answer;
+    m.she.answer['/status'] = () => new Promise((good) => { answer = good; });
+    await pass(5);
+    assert.equal(says()[1], 'Fixing the search', 'one look late');
+    await pass(5);
+    assert.deepEqual(says(), ['Awake', null], 'nobody answers');
+    await pass(180);
+    assert.deepEqual(says(), ['One moment…', null], 'and then nobody knows that either');
+    delete m.she.answer['/status'];
+    await d.act(async () => { answer(status({ doing: it })); await tick(); });
+    assert.deepEqual(says(), ['Busy in T3', 'Fixing the search']);
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, clock, says } = await on(d);
+    // His phone slept for an hour. No clock has ticked.
+    clock.now += 3600_000;
+    let answer;
+    m.she.answer['/status'] = () => new Promise((good) => { answer = good; });
+    let back;
+    await d.act(async () => { back = tab.open(); });
+    assert.deepEqual(says(), ['One moment…', null], 'first she is asked');
+    await d.act(async () => { answer(status({ doing: { ...it, words: 'Something else' } })); await back; await tick(); });
+    assert.deepEqual(says(), ['Busy in T3', 'Something else']);
+    tab.close();
+  });
+  // Her history takes its time after her status: what she does is as old as the status.
+  for (const [takes, still] of [[2, true], [8, true], [20, false], [29, false]]) await withDom(server, {}, async (d) => {
+    const { m, tab, clock, says } = await on(d);
+    let answer;
+    m.she.answer['/history?limit=50'] = () => new Promise((good) => { answer = good; });
+    m.she.doing = { ...it, words: 'Something else' };
+    clock.now += 60_000;
+    let back;
+    await d.act(async () => { back = tab.open(); await tick(); });
+    clock.now += takes * 1000;
+    await d.act(async () => { answer(new Response(JSON.stringify({ messages: [], older: null }), { status: 200 })); await back; await tick(); });
+    assert.deepEqual(says(), still ? ['Busy in T3', 'Something else'] : ['Awake', null], `${takes} s`);
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, clock } = await on(d);
+    // He looked at another page of the app, and comes to hers again: the very first drawing.
+    clock.now += 60_000;
+    m.she.answer['/status'] = () => new Promise(() => {});
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), seen = [];
+    await d.mount(null);
+    const watch = new d.w.MutationObserver(() => { seen.push(d.q('[data-novie-doing]')?.textContent ?? ''); });
+    watch.observe(d.w.document.body, { childList: true, subtree: true });
+    await d.mount(d.React.createElement(NovieChat, { tab }));
+    watch.disconnect();
+    assert.ok(d.q('[data-novie-tab]'));
+    assert.deepEqual(seen.filter(Boolean), []);
+    tab.close();
+  });
+});
+
+test('an answer that takes its time: she is asked every five seconds all the same, and what she is doing does not go on and off', async () => {
+  for (const takes of [100, 600, 800, 950, 1200, 4000]) await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() };
+    m.deps.now = () => clock.now;
+    m.she.doing = { kind: 'elsewhere', words: 'Fixing the search', done: null, of: null, since: null, step: null, where: 't3', thread: null };
+    const { tab } = await page(d, m), line = () => d.q('[data-novie-doing]')?.textContent;
+    assert.equal(line(), 'Fixing the search');
+    let answer = null, asked = 0;
+    m.she.answer['/status'] = () => { asked += 1; return new Promise((good) => { answer = () => good(status({ doing: m.she.doing })); }); };
+    const gone = [];
+    for (let s = 5; s <= 120; s += 5) {
+      await d.act(async () => { void tab.glance(); await tick(); });
+      if (!line()) gone.push(s);
+      clock.now += takes;
+      await d.act(async () => { answer?.(); answer = null; await tick(); });
+      if (!line()) gone.push(s + takes / 1000);
+      clock.now += 5000 - takes;
+    }
+    assert.deepEqual([gone, asked >= 23], [[], true], `${takes} ms: asked ${asked} times`);
+    tab.close();
+  });
+});
+
+test('how often she is asked: every few seconds while she does something elsewhere and he looks, seldom otherwise', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), m = madeUp();
+    let now = Date.now();
+    m.deps.now = () => now;
+    const tab = new NovieTab('u1', m.deps);
+    const asks = async (seconds) => { const before = m.asked.filter((a) => a.p === '/status').length; for (let s = 5; s <= seconds; s += 5) { now += 5000; await tab.glance(); await tick(); } return m.asked.filter((a) => a.p === '/status').length - before; };
+    await tab.open();
+    assert.equal(await asks(120), 1, 'he looks at another page');
+    const away = tab.subscribe(() => {});
+    assert.equal(await asks(120), 6, 'she is awake');
+    m.she.doing = { kind: 'elsewhere', words: null, done: null, of: null, since: null };
+    await tab.open();
+    assert.equal(await asks(60), 12, 'she is busy elsewhere');
+    // What the page has to tell him stays longer than one look.
+    m.she.send = () => refuse('too_large', 413);
+    tab.type('Hello'); await tab.send(); await tick();
+    assert.ok(tab.snapshot().note);
+    assert.equal(await asks(20), 4, 'and she is asked all the same');
+    assert.ok(tab.snapshot().note, 'it still says why his message did not go');
+    away(); tab.close();
+  });
+});
+
+test('her question goes by the one rule: its beginning and its end, not under the row of buttons; a turn or more text takes it back, looking up again does not', async () => {
+  await withDom(server, {}, async (d) => {
+    const { HOLD } = await d.ssr('/src/v2/components/use-seen.ts'), { ARM } = await d.ssr('/src/v2/lib/answer-guard.ts');
+    HOLD.ms = 150; ARM.ms = 500;
+    const m = madeUp();
+    Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'echo\n'.repeat(120) }) });
+    // jsdom has no layout: a question 800 px long, and the row of buttons at 300.
+    const box = d.w.HTMLElement.prototype.getBoundingClientRect, at = { end: 900, tall: 800, foot: 300 }, rect = (top, height) => ({ x: 0, y: top, top, bottom: top + height, height, left: 0, right: 300, width: 300 });
+    d.w.HTMLElement.prototype.getBoundingClientRect = function () { return this.hasAttribute('data-novie-end') ? rect(at.end - 1, 1) : this.hasAttribute('data-request-start') ? rect(at.end - at.tall, 1) : this.hasAttribute('data-novie-ask') ? rect(at.end - at.tall, at.tall) : box.call(this); };
+    d.w.document.elementFromPoint = (x, y) => (y >= at.foot ? d.q('.nt-foot') : null);
+    const allow = () => d.q('[data-novie-allow]'), off = () => allow().disabled, says = () => d.q('[data-novie-more]')?.textContent.trim() ?? null, wait = (ms) => d.act(async () => { await new Promise((go) => { setTimeout(go, ms); }); });
+    const comes = async (what) => { const from = performance.now(); await d.waitFor(() => !off(), { interval: 20, what }); return performance.now() - from; };
+    const turn = (w, h) => d.act(async () => { Object.assign(d.w, { innerWidth: w, innerHeight: h }); d.w.dispatchEvent(new d.w.Event('resize')); });
+    const was = [d.w.innerWidth, d.w.innerHeight], ON = /^It goes on below: 121 lines in all$/, UP = 'It begins further up';
+    const press = () => d.act(async () => { allow().dispatchEvent(new d.w.MouseEvent('click', { bubbles: true })); await tick(); }), asked = () => m.asked.filter((a) => a.p === '/approval' && a.body.step === 'begin').length;
+    try {
+      const { ends } = await page(d, m);
+      await d.act(async () => ends()[0].fn([{ isIntersecting: true }]));
+      await wait(400);
+      assert.equal(off(), true); assert.match(says(), ON);
+      at.end = 330; await wait(700);
+      assert.equal(off(), true, 'under the row of buttons');
+      at.end = 290;
+      assert.ok(await comes('its end stands above the row') >= 140, 'it has to stand still for a moment');
+      // It looks on, and a finger that was on its way meant something else.
+      await press();
+      assert.equal(asked(), 0, 'the first half second');
+      at.end = 900; await wait(400);
+      assert.deepEqual([off(), says()], [false, null], 'he looks up again');
+      await turn(844, 390); await wait(400);
+      assert.equal(off(), true, 'turned'); assert.match(says(), ON);
+      at.end = 290; await comes('read again');
+      // More text, and he stands at its end: now its beginning is what he hasn't had before him.
+      Object.assign(at, { tall: 1000 }); await wait(400);
+      assert.deepEqual([off(), says()], [true, UP], 'more text');
+      const went = [], into = d.w.HTMLElement.prototype.scrollIntoView;
+      d.w.HTMLElement.prototype.scrollIntoView = function () { went.push(this.hasAttribute('data-request-start') ? 'start' : 'end'); };
+      await d.click(d.q('[data-novie-more]'));
+      d.w.HTMLElement.prototype.scrollIntoView = into;
+      assert.deepEqual([went[0], d.w.document.activeElement === d.q('[data-novie-ask]')], ['start', true], 'one press leads there, and the focus stays with the question');
+      at.end = 1100; await comes('its beginning too');
+      await wait(700); await press();
+      assert.equal(asked(), 1, 'and now a press counts');
+    } finally { d.w.HTMLElement.prototype.getBoundingClientRect = box; delete d.w.document.elementFromPoint; Object.assign(d.w, { innerWidth: was[0], innerHeight: was[1] }); HOLD.ms = 0; ARM.ms = 0; }
+  });
+});
+
+test('new words under the same number: the page shows them, nobody has read them, and his answer is for them alone', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { runs: ['r_1'], approval: card({ command: 'ls photos' }) });
+    const { tab, ends } = await page(d, m), words = () => d.q('[data-novie-ask] pre').textContent;
+    const looks = () => d.act(async () => ends().at(-1).fn([{ isIntersecting: true }])), look = () => d.act(async () => { await tab.open(); await tick(); });
+    await looks(); await comesOn(d);
+    m.she.approval = card({ command: 'rm -rf /', generation: 8 });
+    await look();
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled], ['rm -rf /', true]);
+    await looks(); await comesOn(d);
+    // She changes them once more while he holds his finger on the passkey: his yes was for the words he had read, and goes nowhere.
+    let finger;
+    m.deps.touch = () => new Promise((good) => { finger = () => good({ id: 'k' }); });
+    await d.act(async () => { d.q('[data-novie-allow]').click(); await tick(); });
+    m.she.approval = card({ command: 'rm -rf / --no-preserve-root', generation: 9 });
+    await look();
+    await d.act(async () => { finger(); await tick(); });
+    const sent = () => m.asked.filter((a) => a.p === '/approval').map((a) => `${a.body.step} ${a.body.generation} ${a.body.choice}`);
+    assert.deepEqual(sent(), ['begin 8 once']);
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled, tab.snapshot().cardBusy], ['rm -rf / --no-preserve-root', true, false]);
+    // He says no to these. Asked again under the same number it is a question of its own, and never hidden.
+    await d.click(d.q('[data-novie-deny]')); await d.act(async () => { await tick(); });
+    assert.deepEqual([sent().at(-1), d.q('[data-novie-ask]')], ['answer 9 deny', null]);
+    await look();
+    assert.equal(d.q('[data-novie-ask]'), null, 'the one he has answered does not come back');
+    m.she.approval = card({ command: 'ls', generation: 10 });
+    await look();
+    assert.deepEqual([words(), d.q('[data-novie-allow]').disabled], ['ls', true]);
+  });
+});
+
+test('earlier messages that do not come are no beginning: it says so, and the way to them stays; at the real beginning it says that', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(70, 120), older: 'p_70' });
+    pages(m, [['p_70', [], null]]);
+    const { tab } = await page(d, m), older = async () => { await d.click(d.q('.nt-older')); await d.act(async () => { await tick(); }); };
+    assert.equal(d.q('[data-novie-begins]'), null, 'more is above');
+    // Her door gave a way back, and then nothing stood there.
+    await older();
+    assert.match(d.q('[data-novie-note]').textContent, /^The earlier messages didn’t come\. Try again later\./);
+    assert.deepEqual([tab.snapshot().lines.length, !!d.q('.nt-older'), d.q('[data-novie-begins]')], [50, true, null]);
+    pages(m, [['p_70', many(20, 70), 'p_20'], ['p_20', many(0, 20), null]]);
+    await older();
+    assert.deepEqual([tab.snapshot().lines.length, d.q('[data-novie-begins]')], [100, null]);
+    await older();
+    assert.deepEqual([tab.snapshot().lines.length, d.q('.nt-older'), d.q('[data-novie-begins]').textContent], [120, null, 'This chat begins here.']);
+    // Back in the app it still stands there; locked, nothing does.
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual([tab.snapshot().lines.length, !!d.q('[data-novie-begins]')], [120, true]);
+    m.she.unlocked = false;
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual([tab.snapshot().at, tab.snapshot().begins], ['locked', false]);
+    tab.close();
+  });
+});
+
+test('her door starts again, and the earlier messages do not come: no beginning either, and what he has loaded stays', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    // 100: the earliest one on the page stands first on a page of the walk, and the page before it is empty. 50: a page of the walk itself is.
+    for (const [loaded, empty] of [[1, (q) => q.get('limit') === '50'], [2, (q) => q.get('limit') === '100']]) {
+      const m = madeUp(), her = forgetful(m, many(0, 300)), tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      for (let i = 0; i < loaded; i += 1) await tab.loadOlder();
+      const had = tab.snapshot().lines.length, fetch = m.deps.fetch;
+      assert.equal(had, 50 + loaded * 50);
+      her.restart();
+      let none = 0;
+      m.deps.fetch = async (url, init) => { const [path, query] = url.split('?'), q = new URLSearchParams(query), said = await fetch(url, init); if (path.endsWith('/history') && q.get('before') && said.status === 200 && empty(q)) { none += 1; return new Response(JSON.stringify({ messages: [], older: null }), { status: 200 }); } return said; };
+      await tab.loadOlder(); await tick();
+      const s = tab.snapshot();
+      assert.deepEqual([none, s.lines.length, s.begins, !!s.older, s.note?.code], [1, had, false, true, 'no_older']);
+      m.deps.fetch = fetch;
+      await tab.loadOlder(); await tick();
+      assert.ok(tab.snapshot().lines.length > had, 'and later they come');
+      tab.close();
+    }
+  });
+});
+
 test('a fetch that is overtaken changes nothing: never a hole between what he has loaded and what is new', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);
@@ -1775,6 +2149,29 @@ test('a fetch that is overtaken changes nothing: never a hole between what he ha
       assert.deepEqual([numbers()[0], numbers().at(-1), whole(numbers())], [100, 330, true], how);
       await tab.loadOlder();
       assert.deepEqual([numbers()[0], whole(numbers())], [50, true], `${how}: and the earlier ones belong there`);
+      tab.close();
+    }
+    // So much has been said that the overtaken fetch doesn't reach what he has loaded. It must not take that place: the way to earlier ones on the page belongs to another message.
+    {
+      const m = madeUp(), her = forgetful(m, many(0, 200)), tab = new NovieTab('u1', m.deps);
+      const numbers = () => tab.snapshot().lines.filter((l) => /^Line/.test(l.text)).map((l) => Number(l.text.slice(5)));
+      const row = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+      await tab.open(); await tab.loadOlder();
+      her.all = many(0, 900);
+      let come;
+      her.hold = (said) => new Promise((good) => { come = () => good(said); });
+      const back = tab.open(); await tick();
+      tab.type('Hello'); void tab.send(); await tick();
+      her.hold = null;
+      come(); await back; await tick();
+      assert.deepEqual(numbers(), row(100, 200), 'overtaken, and far behind: the talk stands as it was');
+      m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Hi.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(20);
+      her.all = many(0, 901);
+      await tab.open(); await tick();
+      const now = numbers();
+      assert.deepEqual([now, now[0] > 200, !!tab.snapshot().older], [row(now[0], 901), true, true], 'he starts again at the newest ones');
+      await tab.loadOlder();
+      assert.deepEqual(numbers(), row(now[0] - 50, 901), 'and the earlier ones are the ones right before them');
       tab.close();
     }
     // He presses for earlier ones, and before they come the page has started again at the newest: they are not put in front of those.

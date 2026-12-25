@@ -292,8 +292,23 @@ test('a no that is only written down, on the card in chat: it says so, and names
     const card = () => d.q('section[aria-label="Task in api"]').textContent;
     const times = (re) => (card().match(re) ?? []).length;
     assert.match(card(), /The answer is no\./); assert.doesNotMatch(card(), /Approval needed|Waiting for your approval|status is not available/); assert.equal(times(/Code is locked/g), 1);
-    await d.click(d.byText('button', 'Go on')); await d.settle(2300);
-    assert.equal(times(/Code is locked/g), 1); assert.ok(d.byText('button', 'Go on'), 'it still waits');
+    const reason = () => d.q('[data-approval="open"] [data-answer-refused]');
+    const above = (b) => !!(reason().compareDocumentPosition(b) & 4);
+    assert.ok(above(d.byText('button', 'Go on')), 'above the button'); assert.equal(reason().getAttribute('role'), null, 'he pressed nothing that was refused');
+    const shown = []; const before = d.w.HTMLElement.prototype.scrollIntoView;
+    d.w.HTMLElement.prototype.scrollIntoView = function () { shown.push(this); };
+    try {
+      for (const n of [1, 2]) {
+        const was = reason();
+        await d.settle(700); await d.click(d.byText('button', 'Go on')); await d.settle(300);
+        assert.equal(times(/Code is locked/g), 1); assert.ok(above(d.byText('button', 'Go on')), 'it still waits');
+        assert.equal(reason().getAttribute('role'), 'alert'); assert.notEqual(reason(), was, 'said again for this press');
+        assert.equal(shown.filter((x) => x.hasAttribute('data-answer-refused')).length, n, 'brought into view with each press');
+      }
+    } finally { d.w.HTMLElement.prototype.scrollIntoView = before; }
+    // The lock is off: the reason goes with it, and the question stays.
+    w.state = task({ status: 'waiting_approval', approval: { ...APPROVAL, asleep: true, noted: 'deny' } }); locked = false; await d.settle(2300);
+    assert.equal(times(/Code is locked/g), 0); assert.ok(d.byText('button', 'Go on'));
   });
 });
 

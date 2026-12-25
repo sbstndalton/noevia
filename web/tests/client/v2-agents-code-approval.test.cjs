@@ -217,7 +217,8 @@ test('a no that is only written down stays in sight, though the list cannot be r
     w.locks = true; await press('Decline'); await d.settle(300);
     assert.match(card().textContent, /^The answer is no\./); assert.doesNotMatch(card().textContent, /Approval needed/); assert.ok([...card().querySelectorAll('button')].some((b) => b.textContent === 'Go on' && !b.disabled));
     await press('Go on'); await d.settle(300);
-    assert.ok(card(), 'refused: it still stands there'); assert.match(d.qa('[role="alert"]').map((x) => x.textContent).join(' '), /Code is locked after a Diary read/);
+    assert.ok(card(), 'refused: it still stands there'); const reason = card().querySelector('[data-answer-refused][role="alert"]'); assert.match(reason.textContent, /Code is locked after a Diary read/);
+    assert.ok(reason.compareDocumentPosition([...card().querySelectorAll('button')].find((b) => b.textContent === 'Go on')) & 4, 'above the button');
     // The list is read again some time later.
     d.w.dispatchEvent(new d.w.CustomEvent('noevia:code-task-answered', { detail: { taskId: 'other', answer: 'deny' } })); await d.settle(300);
     assert.match(d.q('[data-code-paused]').textContent, /Code is locked/); assert.doesNotMatch(d.text(), /No code tasks are running|0 running/);

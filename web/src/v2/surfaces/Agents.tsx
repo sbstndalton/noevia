@@ -1,5 +1,5 @@
 import { apiFetch } from '../../shared/api';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -11,7 +11,6 @@ import {
   Monitor,
   MoreHorizontal,
   RotateCw,
-  Workflow,
   Wrench,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -37,9 +36,6 @@ import { AgentHome } from './AgentHome';
 import { TasksPanel } from './TasksPanel';
 import { EverythingFeed } from './EverythingFeed';
 
-import { WorkflowsSurface } from './Workflows';
-import { MissionsPage } from './Missions';
-import { NativeWorkflowsSurface } from './NativeWorkflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 import { useNovieHome } from '../shell/novie-home';
 import { ChannelsList } from '../shell/Rail';
@@ -48,8 +44,6 @@ import { useAreas } from '../data/areas';
 import { useActiveTasks } from '../data/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { useAgentChannels } from '../data/agents-channels';
-import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
-import { SessionContext } from '../data/session';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
@@ -402,6 +396,8 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   const [empty, setEmpty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** How many of his answers were refused: each time the reason is brought into view and read out. */
+  const [refusals, setRefusals] = useState(0);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   // `at`: the latest reading, for two can cross. `open`: a question that nobody has answered yet stands here. `failed`: the sentence below is about a reading.
@@ -435,7 +431,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
       }
     }
     catch (e) {
-      if (live.current) setError(answerRefused(e));
+      if (live.current) { setError(answerRefused(e)); setRefusals((n) => n + 1); }
       // The lock took nothing and lets nothing be read: the question stays, with the reason.
       if (isPausedRefusal(e)) { now.current.open = true; if (live.current) setBusy(false); return; }
     }
@@ -447,8 +443,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <TaskApproval key={approval.id} approval={approval} empty={empty} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      <TaskApproval key={approval.id} approval={approval} empty={empty} busy={busy} refused={error ? { words: error, press: refusals } : undefined} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
     </div>
   );
 }
@@ -788,30 +783,13 @@ export function AgentsSurface() {
   const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
-  const { flags, settled: flagsSettled } = useFeatureFlagState();
-  // Missions and tools: dark until the server lists the switch (data/missions-api.ts holds the contract).
-  // Administrators only, as the routes are.
-  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
-  const missionsAvailable = isAdmin && flagsSettled && flags.agentMissions === true;
   const personasAvailable = useAreas().assistants;
-  const nativeWorkflows = flags.nativeWorkflows === true;
-  const workflowsAvailable = nativeWorkflows || flags.workspaceN8n === true;
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
 
   // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
   const onTask = (id: string) => goPath('agents', 'tasks', id);
   const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} runs={liveRuns} onSelectRun={onTask} remoteBrowser={remoteBrowser} />;
-
-  if (sub === 'workflows') {
-    return (
-      <SurfaceLayout title={t('agents.workflows.title')}>
-        {nativeWorkflows ? (flagsSettled ? <NativeWorkflowsSurface /> : null) : <WorkflowsSurface />}
-      </SurfaceLayout>
-    );
-  }
-
-  if (sub === 'missions' && missionsAvailable) return <MissionsPage tool={hashParts[1]} sha={hashParts[2]} />;
 
   // #/agents/tasks/<run>: that run in full (every point of a brief, the whole result, its links, its timeline).
   const openRunId = sub === 'tasks' ? hashParts[1] : undefined;
@@ -830,16 +808,9 @@ export function AgentsSurface() {
           <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
             <ArrowLeft /> {novie ? t('rail.hers.talk') : t('agents.home.backHome')}
           </Button>
-          {novie && sub === 'tasks' ? <h1 className="sr-only">{t('rail.hers.earlier')}</h1> : (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
-            {sub === 'tasks' && nativeWorkflows && flagsSettled && (
-              <Button variant="ghost" size="sm" data-tasks-open-workflows="" onClick={() => go('agents', 'workflows')}>
-                <Workflow className="size-4" aria-hidden /> {t('agents.workflows.title')}
-              </Button>
-            )}
-          </div>
-          )}
+          {novie && sub === 'tasks'
+            ? <h1 className="sr-only">{t('rail.hers.earlier')}</h1>
+            : <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>}
           {backend.error && <p role="alert" className="text-sm text-danger">{backend.error}</p>}
           {sub === 'tasks' ? (
             <TasksTab
@@ -939,8 +910,6 @@ export function AgentsSurface() {
           onTask={onTask}
           renderDiff={(diff) => <WholeDiff {...diff} />}
           personasAvailable={personasAvailable}
-          workflowsAvailable={workflowsAvailable}
-          missionsAvailable={missionsAvailable}
           activeChannel={activeChannel}
           channels={channelState.channels}
         />
@@ -955,7 +924,6 @@ export function AgentsSurface() {
           renderDiff={(diff) => <WholeDiff {...diff} />}
           renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
           personasAvailable={personasAvailable}
-          workflowsAvailable={workflowsAvailable}
         />
       )}
     </SurfaceLayout>
