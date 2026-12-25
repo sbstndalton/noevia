@@ -1043,13 +1043,16 @@ async fn a_working_connector_is_never_locked_out_by_unknown_credentials_and_has_
 
 #[tokio::test]
 async fn moved_proxy_headers_survive_the_front_response_adapter() {
-    for (upstream, expected, delay) in [(200, 200, 0), (503, 503, 0), (200, 503, 300)] {
+    // Only the sidecar that never answers meets the short limit: on a busy machine a healthy answer can take
+    // longer than 100 ms too, and was then a 503 (noevia#4512).
+    for (upstream, expected, answers) in [(200, 200, true), (503, 503, true), (200, 503, false)] {
+        let delay = std::time::Duration::from_secs(if answers { 0 } else { 24 * 60 * 60 });
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path(), true);
         let base = fixed_sidecar_delay(
             upstream,
             r#"{"detail":"synthetic failure"}"#,
-            std::time::Duration::from_millis(delay),
+            delay,
         )
         .await;
         let mut app = app(dir.path(), &base);
@@ -1057,9 +1060,13 @@ async fn moved_proxy_headers_survive_the_front_response_adapter() {
         Arc::get_mut(&mut app).unwrap().diary = Some(Arc::new(
             server_diary::Diary::with_limits(
                 config,
-                server_diary::Limits {
-                    proxy_timeout: std::time::Duration::from_millis(100),
-                    ..server_diary::Limits::default()
+                if answers {
+                    server_diary::Limits::default()
+                } else {
+                    server_diary::Limits {
+                        proxy_timeout: std::time::Duration::from_millis(100),
+                        ..server_diary::Limits::default()
+                    }
                 },
             )
             .unwrap(),

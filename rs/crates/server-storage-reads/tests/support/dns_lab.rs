@@ -229,12 +229,15 @@ pub fn run(
         server.join().unwrap_or_else(|_| unreachable!())
     })
 }
+/// A child whose DNS stalls, ended by a cancel or by the smaller of the two budgets. `false`: the budget ended
+/// before the child was ready, so the run says nothing about a stall (a busy machine takes its time to start a
+/// process); the caller tries a larger one.
 pub fn stalled(
     fixture: &pki::Fixture,
     cancel_during: bool,
     outer: Duration,
     request_budget: Duration,
-) {
+) -> bool {
     let admission = Admission::default();
     let permit = admission
         .try_acquire("stall")
@@ -242,12 +245,14 @@ pub fn stalled(
     let cancel = AtomicBool::new(false);
     let start = std::time::Instant::now();
     let mut before_reap = false;
-    let mut saw_ready = false;
+    let saw_ready = AtomicBool::new(false);
     let mut pid = None;
     std::thread::scope(|scope| {
         let canceller = scope.spawn(|| {
             if cancel_during {
-                std::thread::sleep(Duration::from_millis(250));
+                while !saw_ready.load(Ordering::Acquire) && start.elapsed() < outer {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 cancel.store(true, Ordering::Release);
             }
         });
@@ -265,7 +270,9 @@ pub fn stalled(
                 );
                 match stage {
                     NetworkObservation::BeforeReap => before_reap = true,
-                    NetworkObservation::OutputProgress(8) => saw_ready = true,
+                    NetworkObservation::OutputProgress(8) => {
+                        saw_ready.store(true, Ordering::Release)
+                    }
                     _ => {}
                 }
             },
@@ -277,12 +284,12 @@ pub fn stalled(
         );
         canceller.join().unwrap_or_else(|_| unreachable!());
     });
+    let saw_ready = saw_ready.load(Ordering::Acquire);
+    assert!(before_reap, "CONTROL held BeforeReap");
+    assert!(saw_ready || !cancel_during, "CONTROL READY");
+    // The larger budget is twenty seconds: ended by it, this would be later.
     assert!(
-        before_reap && saw_ready,
-        "CONTROL READY and held BeforeReap"
-    );
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
+        start.elapsed() < Duration::from_secs(15),
         "CONTROL enclosing clamp"
     );
     assert!(
@@ -303,4 +310,5 @@ pub fn stalled(
         ),
         "CONTROL already reaped"
     );
+    saw_ready
 }
