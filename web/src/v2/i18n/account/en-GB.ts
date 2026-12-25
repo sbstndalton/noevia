@@ -661,7 +661,7 @@ export const EN_GB_ACCOUNT = {
   "account.serviceTokens.revokedStatus": "Revoked {label}.",
   "account.serviceTokens.revokeFailed": "That key could not be revoked. Try again.",
   "account.serviceTokens.createTitle": "Create an app access key",
-  "account.serviceTokens.createHint": "Choose a name, scopes, and expiry. You can hold up to 6 active keys.",
+  "account.serviceTokens.createHint": "Choose a name, what the key may do, and when it ends. You can have up to 6 active keys.",
   "account.serviceTokens.nameLabel": "Name",
   "account.serviceTokens.namePlaceholder": "hermes-gateway",
   "account.serviceTokens.nameHint": "1 to 32 characters: lowercase letters, digits, and hyphens (a-z, 0-9, -).",
