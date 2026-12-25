@@ -286,7 +286,9 @@ fn a_claim_never_starts_from_main_in_silence() {
         repo_path: repo.to_str().unwrap(),
         ..Default::default()
     };
-    let refused = spaces.go_on(claim(), std::slice::from_ref(&one), false).unwrap_err();
+    let refused = spaces
+        .go_on(claim(), std::slice::from_ref(&one), false)
+        .unwrap_err();
     assert_eq!(refused.code, Some("branch_gone"));
     let (_, from) = spaces.go_on(claim(), &[one], true).unwrap();
     assert_eq!(from.name(), "main");
@@ -565,7 +567,11 @@ fn with_its_branch_open_in_the_registered_folder_the_work_is_not_denied() {
     assert_eq!(made.get("from").as_str(), Some("beside"));
     let two = task_of(&made);
     w.ended(&two);
-    assert_eq!(git(&w.repo(), &["rev-parse", "HEAD"]), tip, "his folder stays");
+    assert_eq!(
+        git(&w.repo(), &["rev-parse", "HEAD"]),
+        tip,
+        "his folder stays"
+    );
     let parent = git(&w.repo(), &["rev-parse", &format!("{}^", branch(&two))]);
     assert_eq!(parent, tip);
     let prompt = w.seen.lock().unwrap().prompts[1].clone();
@@ -612,7 +618,11 @@ fn a_chain_with_a_wrong_link_goes_nowhere() {
         }
         let before = tasks(&w);
         for more in ["", r#","startFresh":true"#] {
-            assert_eq!(code(next(&w, &server, &last, more)), "chain_broken", "{wrong}");
+            assert_eq!(
+                code(next(&w, &server, &last, more)),
+                "chain_broken",
+                "{wrong}"
+            );
         }
         assert_eq!(tasks(&w), before, "{wrong}: no task was made");
         assert_eq!(w.seen.lock().unwrap().prompts.len(), 1, "{wrong}");
