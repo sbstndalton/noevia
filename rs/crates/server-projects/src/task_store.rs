@@ -607,13 +607,15 @@ impl Store {
         self.create_from(job, earlier, notes)
     }
 
-    /// The project's job that the page's message `message_id` made.
+    /// The project's job that the page's message `message_id` made. One that never ran took the message
+    /// nowhere: sent again, it makes a new one.
     pub fn of_message(&self, project_id: &str, message_id: &str) -> Result<Option<Job>, Refusal> {
         let _held = self.guard();
         for id in self.ids() {
             if let Some(job) = self.readable(&id)? {
                 if job.message_id.as_deref() == Some(message_id)
                     && job.project_id.as_str() == Some(project_id)
+                    && !job.never_ran()
                 {
                     return Ok(Some(job));
                 }
@@ -960,6 +962,13 @@ impl Store {
                 }
             }
         }
+        // One whose first line is gone too names no chain; the job after it does.
+        let named: Vec<String> = jobs
+            .iter()
+            .filter(|(_, j)| j.continues.as_ref().is_some_and(|c| unread.contains(c)))
+            .filter_map(|(_, j)| j.chain.clone())
+            .collect();
+        unread.extend(named);
         let before: std::collections::HashMap<&str, &str> = jobs
             .iter()
             .filter_map(|(id, job)| Some((id.as_str(), job.continues.as_deref()?)))

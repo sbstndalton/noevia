@@ -306,7 +306,9 @@ impl std::fmt::Debug for StartRequest {
 /// What a message says of itself beside the task, for the job's first row.
 #[derive(Clone, Debug)]
 pub struct Next {
-    /// The finished tasks it goes on from, newest first; none for a task of its own.
+    /// The finished task it goes on from; none for a task of its own.
+    pub earlier: Option<String>,
+    /// The tasks of its chain that ran, newest first: where the work is.
     pub before: Vec<String>,
     /// The person agreed to go on although earlier work is missing.
     pub start_fresh: bool,
@@ -798,7 +800,7 @@ impl Executor {
             go_on: req
                 .next
                 .as_ref()
-                .filter(|n| !n.before.is_empty())
+                .filter(|n| n.earlier.is_some())
                 .map(|n| (n.before.as_slice(), n.start_fresh)),
         };
         let handle = match self.claim(&task_id, &claim) {

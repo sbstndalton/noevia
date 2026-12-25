@@ -1980,6 +1980,12 @@ impl Workspaces {
         None
     }
 
+    /// Whether every task works in a copy of its own. In a worktree of the source an agent could rewrite an
+    /// earlier task's branch in place.
+    pub fn clones(&self) -> bool {
+        matches!(self.mode, Mode::Clone)
+    }
+
     /// Lets the next release save work that no longer fits its branch on a new one beside it. For a task
     /// that takes up a branch with work on it, whose host reads the branch from the released record.
     pub fn may_save_beside(&self, task_id: &str) -> Result<(), Error> {

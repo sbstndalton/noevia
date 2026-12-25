@@ -1507,7 +1507,8 @@ fn a_start_leaves_a_resting_question_alone_and_interrupts_the_others() {
 /// One journal of a chain is damaged: which of its jobs may go cannot be told, so none does.
 #[test]
 fn clean_up_leaves_a_chain_with_a_damaged_journal_alone() {
-    for damaged in 0..3 {
+    // In the middle also with its first line gone, which names its chain.
+    for (damaged, whole) in [(0, false), (1, false), (2, false), (1, true)] {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(AtomicU64::new(1000));
         let now = clock.clone();
@@ -1535,6 +1536,7 @@ fn clean_up_leaves_a_chain_with_a_damaged_journal_alone() {
             .join(format!("{}.jsonl", chain[damaged]));
         let text = fs::read_to_string(&file).unwrap();
         let (first, rest) = text.split_once('\n').unwrap();
+        let first = if whole { "not a row" } else { first };
         fs::write(&file, format!("{first}\nnot a row\n{rest}")).unwrap();
         assert!(store.get(&chain[damaged]).is_err());
         clock.fetch_add(5000, Ordering::SeqCst);

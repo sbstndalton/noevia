@@ -655,3 +655,148 @@ fn after_a_failed_run_his_answer_comes_first_and_the_work_goes_on() {
     let seen = w.seen.lock().unwrap();
     assert!(seen.prompts[1].contains("The person accepted what it had saved."));
 }
+
+/// Lets the next claim fail: no folder can be made.
+fn blocked(w: &World) {
+    let home = harness_home(w);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+    std::fs::write(&home, "in the way").unwrap();
+}
+
+const NETWORK: &str = r#","capabilities":["read_repository","edit_file","network"],"domains":["example.com"]"#;
+
+/// Its start failed and he sends the message again, with its number: he hears how it went this time, and
+/// once there is room, or the network, it runs. After that the number stands for that task.
+#[test]
+fn the_same_message_after_a_failed_start_is_tried_again() {
+    for grant in [false, true] {
+        for goes_on in [false, true] {
+            let mut turns = vec![adds_b()];
+            if goes_on {
+                turns.insert(0, finished_change());
+            }
+            let mut w = World::new(false, 60_000, turns);
+            w.slow = true;
+            let server = w.server();
+            let number = format!(r#"{NETWORK},"messageId":"qa-message-1""#);
+            let one = goes_on.then(|| first(&w, &server));
+            let say = || match &one {
+                Some(one) => next(&w, &server, one, &number),
+                None => send(&w, &server, PROJECT, "QA: add B.", &number),
+            };
+            if grant {
+                w.no_grant.store(true, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                blocked(&w);
+            }
+            for _ in 0..2 {
+                say().expect_err("it did not start, and says so each time");
+            }
+            if grant {
+                w.no_grant.store(false, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                std::fs::remove_file(harness_home(&w)).unwrap();
+            }
+            let made = say().unwrap();
+            assert!(!made.get("already").truthy(), "{made:?}");
+            let task = task_of(&made);
+            assert_eq!(w.ended(&task).status.as_str(), Some("completed"));
+            assert_eq!(task_of(&say().unwrap()), task, "now it is that task");
+        }
+    }
+}
+
+/// The server ended before the message's task had started: sent again, it runs.
+#[test]
+fn the_same_message_after_a_restart_in_its_start_is_tried_again() {
+    let w = World::new(false, 60_000, vec![finished_change(), adds_b()]);
+    let one = first(&w, &w.server());
+    let store = server_projects::task_store::Store::new(
+        std::path::Path::new(&w.tenant),
+        server_projects::task_store::Options::default(),
+    );
+    let job = server_projects::task_store::NewJob {
+        kind: "code",
+        project_id: Some(PROJECT),
+        parent_id: None,
+        capabilities: &[],
+    };
+    let number = [("messageId", JValue::Str("qa-message-1".into()))];
+    let two = store.create_next(job, Some(&one), &number).unwrap();
+    // The copy was there already, and still counts as held.
+    let repo = w.repo();
+    let me = std::fs::metadata(&repo).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    let spaces = code_workspace::Workspaces::new(code_workspace::Options {
+        dir: w.tenant.clone(),
+        tree_root: None,
+        owner: Some(code_workspace::Ids {
+            uid: me.uid(),
+            gid: me.gid(),
+        }),
+        noevia: None,
+        mode: None,
+        epoch: "the server that ended".into(),
+        change_max_buffer: None,
+    });
+    let claim = code_workspace::Claim {
+        task_id: &two,
+        repo_path: repo.to_str().unwrap(),
+        ..Default::default()
+    };
+    spaces.go_on(claim, std::slice::from_ref(&one), false).unwrap();
+    let server = w.server();
+    let made = next(&w, &server, &one, r#","messageId":"qa-message-1""#).unwrap();
+    let three = task_of(&made);
+    assert_ne!(three, two);
+    assert_eq!(made.get("from").as_str(), Some("branch"), "nothing is missing");
+    assert_eq!(w.ended(&three).status.as_str(), Some("completed"));
+}
+
+/// The network's no comes after the work copy was made. It locks him out of neither task.
+#[test]
+fn a_start_without_its_network_does_not_lock_him_out() {
+    for from_failed in [true, false] {
+        let mut w = World::new(false, 60_000, vec![finished_change(), adds_b()]);
+        w.slow = true;
+        let server = w.server();
+        let one = first(&w, &server);
+        w.no_grant.store(true, std::sync::atomic::Ordering::SeqCst);
+        w.ids.lock().unwrap().push(FAILS.into());
+        next(&w, &server, &one, NETWORK).unwrap_err();
+        assert_eq!(w.status(FAILS), "failed");
+        let again = if from_failed { FAILS } else { one.as_str() };
+        goes_on_past(&w, &server, &one, again);
+    }
+}
+
+/// Without a user of its own for the agent a task works in the project's own repository, where it could
+/// rewrite the earlier branch: said before anything exists. A task of its own starts as ever.
+#[test]
+fn without_copies_no_task_goes_on() {
+    let mut w = World::new(false, 60_000, vec![adds_b()]);
+    w.copies = false;
+    let server = w.server();
+    assert!(!server.goes_on());
+    let one = first(&w, &server);
+    let tip = git(&w.repo(), &["rev-parse", &branch(&one)]);
+    let refused = next(&w, &server, &one, "").unwrap_err();
+    assert!(refused.message.contains("Start a new task instead."));
+    assert_eq!(refused.result.get("code").as_str(), Some("off"));
+    assert_eq!(tasks(&w), 1);
+    assert_eq!(git(&w.repo(), &["rev-parse", &branch(&one)]), tip);
+}
+
+/// He looks at the work without its branch (`git checkout --detach`). It is not merged by that.
+#[test]
+fn looking_at_the_work_does_not_merge_it() {
+    let w = World::new(false, 60_000, vec![finished_change(), adds_b()]);
+    let server = w.server();
+    let one = first(&w, &server);
+    git(&w.repo(), &["checkout", "-q", "--detach", &branch(&one)]);
+    assert_eq!(workspace(&w, &server, &one).get("merged").as_bool(), Some(false));
+    let made = next(&w, &server, &one, "").unwrap();
+    assert_eq!(made.get("from").as_str(), Some("branch"));
+    w.ended(&task_of(&made));
+}

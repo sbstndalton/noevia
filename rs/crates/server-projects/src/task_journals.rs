@@ -100,6 +100,8 @@ pub struct Job {
     pub message_id: Option<String>,
     /// A Code task's question that waits in the journal itself, with no program behind it.
     pub parked: Option<Parked>,
+    /// Its program was started: `job.started` is on file, which is written before any run begins.
+    pub ran: bool,
 }
 
 /// A question written down to wait: the `approval.requested` row that carries `parked`
@@ -156,6 +158,12 @@ impl Job {
         self.parked
             .as_ref()
             .filter(|p| p.decision.is_none() && !terminal(&self.status))
+    }
+
+    /// Whether the task ended before its program was ever started: no room, no copy, no network grant, a tune, or
+    /// a restart in between. It did nothing, whatever it left behind, so it stands in nobody's way.
+    pub fn never_ran(&self) -> bool {
+        !self.ran && matches!(self.status.as_str(), Some("failed" | "cancelled" | "interrupted"))
     }
 
     /// Whether a restart leaves the task as it is: its question waits in the journal, or it is a finished
@@ -745,6 +753,7 @@ fn empty_job() -> Job {
         told: JValue::Null,
         message_id: None,
         parked: None,
+        ran: false,
     }
 }
 
@@ -999,7 +1008,10 @@ pub fn derive(rows: &[JValue]) -> Job {
                 };
                 job.created_at = at.clone();
             }
-            "job.started" => job.status = s("running"),
+            "job.started" => {
+                job.status = s("running");
+                job.ran = true;
+            }
             "progress" => job.stage = nullish_or(d.get("stage"), job.stage.clone()),
             "step.started" => job.steps.push(obj(vec![
                 ("id", d.get("id").clone()),

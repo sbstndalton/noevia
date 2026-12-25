@@ -161,8 +161,10 @@ impl Workspaces {
         };
         if let (Some(tip), Some(main)) = (&tip, &main) {
             out.base_moved = !inside(main, tip);
-            out.in_main = inside(tip, main) || self.squashed(&repo, tip, main);
             let own = Some(tip) != root.as_ref();
+            // He looks at the work itself, without a branch: that is not main, and merges nothing.
+            let looked_at = own && out.base.is_none() && tip == main;
+            out.in_main = !looked_at && (inside(tip, main) || self.squashed(&repo, tip, main));
             out.merged = out.in_main && own && out.base.as_deref() != Some(branch.as_str());
         }
         out.open = self

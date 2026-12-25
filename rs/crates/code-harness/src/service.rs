@@ -563,7 +563,7 @@ impl Jobs for StoreJobs {
             capabilities,
         };
         self.0
-            .create_next(job, next.before.first().map(String::as_str), &notes)
+            .create_next(job, next.earlier.as_deref(), &notes)
             .map_err(refused)
     }
     fn append(&self, id: &str, kind: &str, data: JValue) -> Result<(), Fail> {
@@ -737,11 +737,17 @@ fn chain_of(tenant: &Tenant, id: &str, project_id: &str) -> Result<Vec<Job>, Fai
     })
 }
 
-/// The ids of `chain` (oldest first) up to and with `last`, newest first.
+const NO_COPIES: &str = "This server cannot go on with a finished task: its Code tasks work directly in the project\u{2019}s repository, not in a copy of their own. Start a new task instead.";
+
+/// The ids of `chain` (oldest first) up to and with `last`, newest first, without the tasks that never ran:
+/// what those left behind is no work, and says nothing about where the work is.
 fn before(chain: &[Job], last: &str) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
-    for id in chain.iter().filter_map(|j| j.id.as_str()) {
-        ids.insert(0, id.to_string());
+    for job in chain {
+        let id = job.id.as_str().unwrap_or("");
+        if !job.never_ran() {
+            ids.insert(0, id.to_string());
+        }
         if id == last {
             break;
         }
@@ -1082,6 +1088,11 @@ impl Service {
         )
     }
 
+    /// Whether a finished task can take another message here: only where every task has a copy of its own.
+    pub fn goes_on(&self) -> bool {
+        self.options.harness_user.is_some()
+    }
+
     /// `facts(workspace)`: what the task reads need besides the journals. Opening the store
     /// recovers the tenant's tasks first; only this tenant's waiting cards are named.
     pub fn facts(&self, dir: &str) -> Result<JValue, Fail> {
@@ -1246,6 +1257,9 @@ impl Service {
             JValue::Str(id) if server_projects::task_journals::valid_id(id) => Some(id.clone()),
             _ => return Err(fail(404, "Task not found")),
         };
+        if earlier.is_some() && !tenant.workspaces.clones() {
+            return Err(coded("off", NO_COPIES));
+        }
         let earlier = match earlier {
             Some(id) => Some(self.last_with_failed_starts(&tenant, project.id, id)?),
             None => None,
@@ -1333,6 +1347,7 @@ impl Service {
                 prompt_preparation: prep_id.to_string(),
                 context: joined(resolved.context, so_far.as_ref()),
                 next: (earlier.is_some() || message_id.is_some()).then(|| Next {
+                    earlier: earlier.clone(),
                     before: before.clone(),
                     start_fresh,
                     told: so_far.as_ref().map_or(JValue::Null, so_far::Told::view),
@@ -1384,8 +1399,8 @@ impl Service {
         Ok(JValue::Obj(out))
     }
 
-    /// The task a message after `earlier` goes on from: itself, or the last of its chain when all that came
-    /// after it failed to start (no workspace, so no work): those must not lock him out of his own.
+    /// The task a message after `earlier` goes on from: itself, or the last of its chain when nothing that came
+    /// after it ever ran: those must not lock him out of his own.
     fn last_with_failed_starts(
         &self,
         tenant: &Tenant,
@@ -1398,15 +1413,9 @@ impl Service {
             .position(|j| j.id.as_str() == Some(earlier.as_str()))
             .map_or(chain.len(), |at| at + 1);
         let after = chain.get(at..).unwrap_or(&[]);
-        let failed = |j: &Job| {
-            server_projects::task_journals::terminal(&j.status)
-                && j.id
-                    .as_str()
-                    .is_some_and(|id| matches!(tenant.workspaces.get(id), Ok(JValue::Null)))
-        };
         let last = after.last().and_then(|j| j.id.as_str());
         Ok(match last {
-            Some(last) if after.iter().all(failed) => last.to_string(),
+            Some(last) if after.iter().all(Job::never_ran) => last.to_string(),
             _ => earlier,
         })
     }

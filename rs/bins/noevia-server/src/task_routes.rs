@@ -364,9 +364,10 @@ pub async fn serve(
         return changes(app, data_dir, user, raw, task).await;
     }
     let mut facts = facts;
-    if let (Surface::Code, true, JValue::Obj(items)) =
-        (surface, app.config.code.continues, &mut facts)
-    {
+    let goes_on = surface == Surface::Code
+        && app.config.code.continues
+        && crate::code_routes::service(app).goes_on();
+    if let (true, JValue::Obj(items)) = (goes_on, &mut facts) {
         items.push((GOES_ON.to_owned(), JValue::Bool(true)));
     }
     if let Target::Chain(raw, task) = target {

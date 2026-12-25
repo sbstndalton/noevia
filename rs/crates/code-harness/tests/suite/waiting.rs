@@ -290,13 +290,16 @@ impl Inference for Gate {
 }
 
 /// A network grant whose end takes a moment, so a task takes a moment to fall asleep.
-struct SlowEgress;
+struct SlowEgress(Arc<AtomicBool>);
 
 impl Egress for SlowEgress {
     fn endpoint(&self) -> Option<String> {
         Some("egress:3128".into())
     }
     fn grant(&self, _: &str, _: &[String]) -> Result<JValue, Fail> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(Fail::new(Some(503), "QA: no network now."));
+        }
         Ok(JValue::obj([("token", JValue::Str("qa-token".into()))]))
     }
     fn revoke(&self, _: &JValue) -> Result<JValue, Fail> {
@@ -322,7 +325,11 @@ pub(crate) struct World {
     clock: Arc<AtomicU64>,
     gate: Arc<Gate>,
     review: bool,
-    slow: bool,
+    pub(crate) slow: bool,
+    /// The network says no at the moment.
+    pub(crate) no_grant: Arc<AtomicBool>,
+    /// Each task works in a copy of its own, as on every real server.
+    pub(crate) copies: bool,
     /// How long a question may hold the program.
     pub(crate) hold: Duration,
     /// What the reviewer was given.
@@ -354,6 +361,8 @@ impl World {
             gate: Arc::default(),
             review,
             slow: false,
+            no_grant: Arc::default(),
+            copies: true,
             hold: Duration::from_millis(hold_ms),
             reviewed: Arc::default(),
             ids: Arc::default(),
@@ -386,11 +395,13 @@ impl World {
             sandboxed: true,
             transport: Some(Transport::Socket(format!("127.0.0.1:{}", self.port))),
             tree_root: None,
-            harness_user: Some(Ids {
+            harness_user: self.copies.then(|| Ids {
                 uid: me.uid(),
                 gid: me.gid(),
             }),
-            egress: self.slow.then(|| Arc::new(SlowEgress) as Arc<dyn Egress>),
+            egress: self
+                .slow
+                .then(|| Arc::new(SlowEgress(self.no_grant.clone())) as Arc<dyn Egress>),
             engine: Arc::new(Engine::default),
             inference: Some(self.gate.clone()),
             guard: Arc::new(|| false),
