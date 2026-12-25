@@ -63,8 +63,10 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
   const box = useRef<HTMLTextAreaElement>(null);
   const [dayLayout, setDayLayout] = usePref<'notes' | 'page'>('diaryDayLayout', 'notes');
   const asNotes = layout === 'notes' && dayLayout !== 'page';
-  const [editingNote, setEditingNote] = useState<number | null>(null);
-  const [noteText, setNoteText] = useState('');
+  // A note being changed: which one, what stood there when he began, and his words so far. It outlives a change of view, so it never counts by its number alone.
+  const [edit, setEdit] = useState<{ index: number; time: string | null; from: string; text: string } | null>(null);
+  // Words of an edit that was never saved and has lost its note, or was left for another one. Shown until he takes or discards them.
+  const [aside, setAside] = useState('');
   const composeKey = `noevia.v2.diary.compose:${userId}:${day}`;
   const [compose, setComposeState] = useState(() => draftStore()?.getItem(composeKey) ?? '');
   // The note being written is kept in this tab like the page draft, and dropped once it is in the text.
@@ -167,10 +169,17 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
       setCompose('');
     }
   };
-  const saveNote = (index: number) => {
-    const next = replaceNote(text, index, noteText);
+  /** The edit still has its note: the same text under the same time at the same place. Only then may it be shown there, and only then may it replace anything. */
+  const holds = (e: typeof edit, body: string): boolean => {
+    const n = e && parseNotes(body)[e.index];
+    return !!e && !!n && n.time === e.time && n.text === e.from;
+  };
+  const wordsOf = (e: typeof edit): string => (e && e.text.trim() && e.text.trim() !== e.from ? e.text.trim() : '');
+  const saveNote = () => {
+    if (!edit || !holds(edit, text)) return; // looked at again here: his words then stand above the notes, and nothing is written
+    const next = replaceNote(text, edit.index, edit.text);
     setText(next);
-    setEditingNote(null);
+    setEdit(null);
     void save(base.version, next);
   };
 
@@ -192,9 +201,12 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
 
   const title = dayTitle(day, today);
   const notes = asNotes ? parseNotes(text) : [];
+  const changing = asNotes && holds(edit, text) ? edit : null;
+  const join = (...parts: string[]) => parts.filter(Boolean).join('\n\n');
+  const kept = join(aside, changing ? '' : wordsOf(edit));
   const editButton = (i: number) => (
     <Button variant="ghost" size="sm" disabled={busy || conflict} aria-label={t('diary.notes.editAria', { n: i + 1 })}
-      onClick={() => { setEditingNote(i); setNoteText(notes[i].text); }}>{t('common.edit')}</Button>
+      onClick={() => { setAside(join(aside, wordsOf(edit))); setEdit({ index: i, time: notes[i].time, from: notes[i].text, text: notes[i].text }); }}>{t('common.edit')}</Button>
   );
   // A first note without a time would have a row for its Edit alone: that button stands beside the choice of layout instead, and his words come sooner.
   const editAbove = notes.length > 0 && !notes[0].time;
@@ -233,10 +245,10 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
           )}
           {layout === 'notes' && (
             <div className="flex flex-wrap items-center gap-2">
-            {editAbove && editingNote !== 0 && editButton(0)}
+            {editAbove && changing?.index !== 0 && editButton(0)}
             <div role="group" aria-label={t('diary.notes.layoutAria')} data-diary-layout="" className="ms-auto flex gap-1 rounded-md bg-surface p-0.5 text-xs">
               {(['notes', 'page'] as const).map((id) => (
-                <button key={id} type="button" aria-pressed={(id === 'notes') === asNotes} onClick={() => { setDayLayout(id); setEditingNote(null); }}
+                <button key={id} type="button" aria-pressed={(id === 'notes') === asNotes} onClick={() => setDayLayout(id)}
                   className={cn('min-h-touch rounded-sm px-3 text-fg-muted transition-colors duration-instant hover:text-fg', (id === 'notes') === asNotes && 'bg-selected font-medium text-fg')}>
                   {id === 'notes' ? t('diary.notes.asNotes') : t('diary.notes.wholePage')}
                 </button>
@@ -246,6 +258,16 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
           )}
           {asNotes ? (
             <div data-diary-notes="" className="flex flex-col gap-4">
+              {kept && (
+                <div role="status" data-diary-kept="" className="flex flex-col gap-2 rounded-md bg-surface p-3 text-sm">
+                  <p className="text-fg">{t('diary.notes.kept')}</p>
+                  <p dir="auto" className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-fg-muted">{kept}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" disabled={busy} onClick={() => { setCompose(join(compose.trimEnd(), kept)); setAside(''); if (!changing) setEdit(null); }}>{t('diary.notes.keptAdd')}</Button>
+                    <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setAside(''); if (!changing) setEdit(null); }}>{t('diary.discard')}</Button>
+                  </div>
+                </div>
+              )}
               {notes.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.notes.empty')}</p>}
               {notes.length > 0 && (
                 <ol aria-label={t('diary.notes.listAria')} className="flex flex-col gap-4">
@@ -254,16 +276,16 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
                       {!(i === 0 && editAbove) && (
                         <div className="flex min-h-touch items-center justify-between gap-2 text-xs text-fg-subtle">
                           {n.time ? <time aria-label={t('diary.notes.timeAria', { time: n.time })}>{n.time}</time> : <span />}
-                          {editingNote !== i && editButton(i)}
+                          {changing?.index !== i && editButton(i)}
                         </div>
                       )}
-                      {editingNote === i ? (
+                      {changing?.index === i ? (
                         <div className="flex flex-col gap-2 rounded-lg bg-elevated p-3 shadow-raised">
-                          <Textarea autoFocus value={noteText} readOnly={busy} onChange={(e) => setNoteText(e.target.value)} aria-label={t('diary.notes.editAria', { n: i + 1 })}
+                          <Textarea autoFocus value={changing.text} readOnly={busy} onChange={(e) => setEdit({ ...changing, text: e.target.value })} aria-label={t('diary.notes.editAria', { n: i + 1 })}
                             className="min-h-24 px-0 font-diary font-display-body text-prose" />
                           <div className="flex flex-wrap gap-2">
-                            <Button size="sm" disabled={busy || !noteText.trim() || noteText.trim() === n.text} onClick={() => saveNote(i)}>{t('diary.notes.saveNote')}</Button>
-                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditingNote(null)}>{t('common.cancel')}</Button>
+                            <Button size="sm" disabled={busy || !changing.text.trim() || changing.text.trim() === n.text} onClick={saveNote}>{t('diary.notes.saveNote')}</Button>
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEdit(null)}>{t('common.cancel')}</Button>
                           </div>
                         </div>
                       ) : (

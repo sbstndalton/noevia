@@ -817,3 +817,115 @@ test('a chosen day: the file name stands under the date, and Edit of a first not
     assert.equal(puts(world).length, 0);
   }, { files });
 });
+
+// ── A half-made note edit and the file (review of #4724) ────────────────────────────────────
+
+const TODAY_FILE = `Entries/${TODAY}.md`;
+const todayWith = (body) => ({ files: { [TODAY_FILE]: `# ${TODAY}\n\n${body}\n` } });
+const openToday = async (d) => { await d.click(d.q(`button[data-day="${TODAY}"]`)); await d.settle(); };
+/** Edit a note of today, leave it open, and go back to the month; `words`: what he typed into it. */
+const leaveEditOpen = async (d, n, words) => {
+  await d.mount(await d.screen()); await d.settle();
+  await openToday(d);
+  await d.click(d.q(`button[aria-label="Edit note ${n}"]`)); await d.settle();
+  if (words) await d.setValue(d.q(`textarea[aria-label="Edit note ${n}"]`), words);
+  await d.click(d.q('[data-back-month]')); await d.settle();
+};
+const writeInBox = async (d, body) => {
+  await d.setValue(d.q('#diary-entry-box'), body);
+  await d.click(d.byText('button', 'Save entry')); await d.settle();
+};
+const inFile = (d) => d.world.files[TODAY_FILE].content;
+
+test('a note left open for editing never comes back over words saved in the box since', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1);
+    await writeInBox(d, 'Made-up first words. And NEWER made-up words.');
+    await openToday(d);
+    assert.ok(!d.q('textarea[aria-label="Edit note 1"]'), 'the old edit is not open');
+    assert.ok(!d.byText('button', 'Save note'));
+    assert.ok(!d.q('[data-diary-kept]'), 'he had typed nothing, so nothing is said');
+    assert.equal(inFile(d), `# ${TODAY}\n\nMade-up first words. And NEWER made-up words.\n`);
+  }, todayWith('Made-up first words.'));
+});
+
+test('his half-made words are shown beside the newer note, and as a new note they replace nothing', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1, 'Made-up half of a thought.');
+    await writeInBox(d, 'Made-up first words. And NEWER made-up words.');
+    const before = puts(d.world).length;
+    await openToday(d);
+    assert.ok(!d.byText('button', 'Save note'), 'no way to save the old edit over it');
+    assert.match(d.q('[data-diary-note="0"]').textContent, /NEWER/, 'the note as it is now');
+    assert.match(d.q('[data-diary-kept]').textContent, /did not save it.*nothing was replaced.*Made-up half of a thought\./s);
+    await d.click(d.byText('button', 'Put into a new note')); await d.settle();
+    assert.ok(!d.q('[data-diary-kept]'));
+    assert.equal(d.q('textarea[aria-label="New note"]').value, 'Made-up half of a thought.');
+    assert.equal(puts(d.world).length, before, 'nothing is written before he adds it');
+    await d.click(d.byText('button', 'Add note')); await d.settle();
+    assert.match(inFile(d), /^# \S+\n\nMade-up first words\. And NEWER made-up words\.\n\n## \d\d:\d\d\n\nMade-up half of a thought\.\n$/);
+  }, todayWith('Made-up first words.'));
+});
+
+test('a note put in before it: the edit does not land in another note', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 2, 'Made-up second, half changed.');
+    const now = '## 08:00\n\nMade-up early note.\n\n## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.';
+    await writeInBox(d, now);
+    await openToday(d);
+    assert.ok(!d.byText('button', 'Save note'));
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up second, half changed\./);
+    await d.click(d.byText('[data-diary-kept] button', 'Discard')); await d.settle();
+    assert.ok(!d.q('[data-diary-kept]'));
+    assert.equal(inFile(d), `# ${TODAY}\n\n${now}\n`);
+  }, todayWith('## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.'));
+});
+
+test('while its note is unchanged the half-made edit is still there after a look at the month, and saves into that note only', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 2, 'Made-up second, changed.');
+    await writeInBox(d, '## 09:15\n\nMade-up first, longer.\n\n## 20:40\n\nMade-up second.');
+    await openToday(d);
+    assert.equal(d.q('textarea[aria-label="Edit note 2"]').value, 'Made-up second, changed.');
+    assert.ok(!d.q('[data-diary-kept]'));
+    await d.click(d.byText('button', 'Save note')); await d.settle();
+    assert.equal(inFile(d), `# ${TODAY}\n\n## 09:15\n\nMade-up first, longer.\n\n## 20:40\n\nMade-up second, changed.\n`);
+  }, todayWith('## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.'));
+});
+
+test('the day changed in the whole page while a note edit was open: the same rule', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1, 'Made-up old edit.');
+    await openToday(d);
+    await d.click(d.byText('button', 'Whole page'));
+    await d.setValue(d.q('textarea[aria-label="Diary entry"]'), 'Made-up whole page, NEWER.');
+    await d.click(d.byText('button', 'Save entry')); await d.settle();
+    await d.click(d.byText('[data-diary-layout] button', 'Notes')); await d.settle();
+    assert.ok(!d.byText('button', 'Save note'));
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up old edit\./);
+    assert.equal(inFile(d), `# ${TODAY}\n\nMade-up whole page, NEWER.\n`);
+  }, todayWith('Made-up first words.'));
+});
+
+test('a change made on another device while a note edit is open stops Save note, and his words stay', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1, 'Made-up edit here.');
+    await openToday(d);
+    d.world.externalEdit(TODAY_FILE, `# ${TODAY}\n\nMade-up words from ELSEWHERE.\n`);
+    await d.click(d.byText('button', 'Save note')); await d.settle();
+    assert.equal(inFile(d), `# ${TODAY}\n\nMade-up words from ELSEWHERE.\n`, 'the file is as the other device left it');
+    assert.ok(d.byText('button', 'Use the saved version') || d.byText('p', 'changed'), 'he is asked');
+    assert.match(d.q('[data-diary-notes]').textContent, /Made-up edit here\./);
+  }, todayWith('Made-up first words.'));
+});
+
+test('Edit on another note keeps the words of the first edit in sight', async () => {
+  await withDom(async (d) => {
+    await leaveEditOpen(d, 1, 'Made-up first, half changed.');
+    await openToday(d);
+    await d.click(d.q('button[aria-label="Edit note 2"]')); await d.settle();
+    assert.equal(d.q('textarea[aria-label="Edit note 2"]').value, 'Made-up second.');
+    assert.match(d.q('[data-diary-kept]').textContent, /Made-up first, half changed\./);
+    assert.equal(puts(d.world).length, 0);
+  }, todayWith('## 09:15\n\nMade-up first.\n\n## 20:40\n\nMade-up second.'));
+});
