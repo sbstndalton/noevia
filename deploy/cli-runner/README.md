@@ -171,7 +171,7 @@ proxy (`deploy/egress-proxy`, image `CLI_EGRESS_IMAGE`) on `cli` and its own `cl
   0750 directory: no account's CLI can read it) with **one grant per CLI**: a random token and that CLI's hosts
   (`bins/cli-runner/src/egress.rs`: claude = `api.anthropic.com`, `claude.ai`, `platform.claude.com`,
   `console.anthropic.com`; agy = `accounts.google.com`, `oauth2.googleapis.com`,
-  `cloudcode-pa.googleapis.com`, `daily-cloudcode-pa.googleapis.com`, `antigravity.google`; codex =
+  `daily-cloudcode-pa.googleapis.com`, `antigravity.google`; codex =
   `auth.openai.com`, `chatgpt.com`; freebuff = none, so no egress). Each grant uses `=host` rules for exact host
   matching. The runner reuses the file on restart only
   while its rules match this list, and rewrites it otherwise. Codex starts with analytics and telemetry export off.
