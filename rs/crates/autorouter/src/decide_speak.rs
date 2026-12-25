@@ -11,12 +11,8 @@
 //!   and 24h word/char 3-gram FNV-1a Jaccard similarity guard (`>= 0.70`), storing ONLY hashes,
 //!   bounded IDs, and numeric fingerprints (zero raw prose).
 //! - **Phase C (Speak grounded strictly in verified `ExecutionReceipt`):**
-//!   0-LLM deterministic alert templates (D5), bounded structured Speak request builder
-//!   (`max_tokens <= 256`, `temperature = SPEAK_TEMPERATURE_MILLI/1000`, `enable_thinking = false`),
-//!   and **structural per-move** post-generation truthfulness verification (`SpeakEnvelope` 1-to-1
-//!   claim match against every `ExecutionReceipt.move_results` entry; any non-structured,
-//!   unverifiable, non-ASCII, negated, or ungrounded text falls back cleanly to the deterministic
-//!   receipt template).
+//!   0-LLM deterministic receipt templates ([`render_deterministic_template`]) for all emissions,
+//!   so no model call is made just to echo a receipt or pick a fixed intro label.
 //!
 //! All 21 numeric constants are SHA-256 verified against `tools/decide-speak/decide_speak_parity.json`
 //! at startup (`verify_compiled_constants`) and wired directly into runtime behavior.
@@ -1092,122 +1088,7 @@ impl ExecutionReceipt {
     }
 }
 
-/// Structured Phase-C claim for one move in `ExecutionReceipt` (H2: structural per-move grounding).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SpeakClaim {
-    pub move_index: usize,
-    pub tool: String,
-    pub ok: bool,
-    #[serde(default)]
-    pub error_code: Option<String>,
-    #[serde(default)]
-    pub pending_approval_id: Option<String>,
-}
-
-/// Structured Phase-C Speak envelope required from any LLM Speak completion (H2).
-/// Every move in `ExecutionReceipt` MUST have a 1-to-1 matching `SpeakClaim`; any free-form,
-/// non-ASCII, unverifiable, negated, or ungrounded text is rejected and falls back cleanly to
-/// `render_deterministic_template`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SpeakEnvelope {
-    #[serde(default)]
-    pub claims: Vec<SpeakClaim>,
-    pub summary: String,
-}
-
-/// Closed, non-factual intro allowlist (`r2-HIGH-2`).
-///
-/// Free-form model prose is NEVER accepted as factual user-facing text: the Speak LLM emits
-/// structured 1-to-1 `claims` matching `ExecutionReceipt.move_results` plus at most one closed
-/// non-factual intro label below (or empty `""`). All factual sentences are then rendered
-/// deterministically from the verified receipt + claims. Any unverified/free-form summary text
-/// (paraphrases, synonyms, non-English prose, negations, or extra claims) fails verification and
-/// falls back directly to `render_deterministic_template`.
-pub const ALLOWED_SPEAK_INTROS: &[&str] = &[
-    "",
-    "Status update.",
-    "Quick check-in.",
-    "Heads up.",
-    "Action needed.",
-    "Approval requested.",
-    "Quiet update.",
-    "Briefing ready.",
-];
-
-/// Structural per-move Phase-C truthfulness verifier (`r2-HIGH-2`):
-/// - Requires valid JSON `SpeakEnvelope` (`#[serde(deny_unknown_fields)]`).
-/// - Enforces exact 1-to-1 per-move claim bijection (`move_index`, `tool`, `ok`, `error_code`,
-///   `pending_approval_id`) against `receipt.move_results`.
-/// - Rejects ANY free-form model text in `summary` — only the closed non-factual
-///   [`ALLOWED_SPEAK_INTROS`] labels (or `""`) are accepted.
-/// - Returns the verified intro header on success; callers ALWAYS combine it with
-///   [`render_deterministic_template`] so zero unverified model prose reaches the user feed.
-pub fn verify_speak_truthfulness(
-    raw_candidate: &str,
-    receipt: &ExecutionReceipt,
-) -> Result<String, &'static str> {
-    let trimmed = raw_candidate.trim();
-    if trimmed.is_empty() {
-        return Err("empty_text");
-    }
-    if contains_non_ws_control_chars(trimmed) {
-        return Err("control_chars");
-    }
-    if contains_diary_marker(trimmed) || contains_diary_marker_json(trimmed) {
-        return Err("diary_marker");
-    }
-
-    let env: SpeakEnvelope = serde_json::from_str(strip_optional_code_fence(trimmed))
-        .map_err(|_| "unverifiable_speak_format")?;
-
-    // 1. Exact 1-to-1 per-move claim bijection against `receipt.move_results`.
-    if env.claims.len() != receipt.move_results.len() {
-        return Err("receipt_claim_count_mismatch");
-    }
-    for (idx, mv) in receipt.move_results.iter().enumerate() {
-        let Some(claim) = env.claims.get(idx) else {
-            return Err("receipt_claim_missing");
-        };
-        if claim.move_index != idx {
-            return Err("receipt_claim_index_mismatch");
-        }
-        if claim.tool != mv.tool {
-            return Err("receipt_claim_tool_mismatch");
-        }
-        if claim.ok != mv.ok {
-            return Err("receipt_claim_ok_mismatch");
-        }
-        if claim.error_code != mv.error_code {
-            return Err("receipt_claim_error_code_mismatch");
-        }
-        if mv.error_code.as_deref() == Some("approval_required")
-            && claim.pending_approval_id != receipt.pending_approval_id
-        {
-            return Err("receipt_claim_approval_id_mismatch");
-        }
-    }
-
-    // 2. Reject ALL free-form model prose in `summary`: only closed non-factual intro headers
-    //    (or empty string) are permitted; factual text is ALWAYS built deterministically from
-    //    the verified receipt + claims.
-    let summary = env.summary.trim();
-    if contains_non_ws_control_chars(summary) {
-        return Err("control_chars");
-    }
-    if contains_diary_marker(summary) {
-        return Err("diary_marker");
-    }
-    if !ALLOWED_SPEAK_INTROS.contains(&summary) {
-        return Err("unverified_free_text_summary");
-    }
-
-    Ok(summary.to_owned())
-}
-
-/// Deterministic 0-LLM template strictly grounded in `ExecutionReceipt` (used for routine alerts
-/// under D5, truthfulness fallbacks, and 3-strike repetition fallbacks).
+/// Deterministic 0-LLM template strictly grounded in `ExecutionReceipt`.
 #[must_use]
 pub fn render_deterministic_template(
     receipt: &ExecutionReceipt,
@@ -1271,69 +1152,6 @@ pub fn render_deterministic_template(
     clamp_chars(&lines.join("\n"), max_chars)
 }
 
-/// Build the strictly bounded Phase-C Speak LLM request body using fixture constants
-/// (`SPEAK_MAX_TOKENS`, `SPEAK_TEMPERATURE_MILLI`, `FORBIDDEN_PHRASES_PROMPT_LIMIT`) and
-/// demanding a structured `SpeakEnvelope` JSON object (`response_format: json_object`).
-pub fn build_speak_request_body(
-    loaded_model: &str,
-    receipt: &ExecutionReceipt,
-    feeling_words: &str,
-    top_need: &str,
-    mind_summary: &str,
-    forbidden_phrases: &[String],
-    is_brief: bool,
-) -> Result<serde_json::Value, DecideSpeakError> {
-    if loaded_model.trim().is_empty() || contains_control_chars(loaded_model) {
-        return Err(DecideSpeakError::InvalidEnvelope("invalid_loaded_model"));
-    }
-    if contains_diary_marker(loaded_model)
-        || contains_diary_marker(feeling_words)
-        || contains_diary_marker(top_need)
-        || contains_diary_marker_json(mind_summary)
-    {
-        return Err(DecideSpeakError::DiaryForbiddenInBrain);
-    }
-    receipt.validate()?;
-
-    let mut safe_forbidden = Vec::new();
-    for phrase in forbidden_phrases
-        .iter()
-        .take(FORBIDDEN_PHRASES_PROMPT_LIMIT)
-    {
-        if contains_non_ws_control_chars(phrase) {
-            return Err(DecideSpeakError::ControlCharsForbidden);
-        }
-        if contains_diary_marker(phrase) {
-            return Err(DecideSpeakError::DiaryForbiddenInBrain);
-        }
-        safe_forbidden.push(clamp_chars(phrase.trim(), TIER1_RATIONALE_MAX_CHARS));
-    }
-    let payload = serde_json::json!({
-        "execution_receipt": receipt,
-        "feeling_words": clamp_chars(feeling_words, 160),
-        "top_need": clamp_chars(top_need, 64),
-        "mind_summary": clamp_chars(mind_summary, 600),
-        "forbidden_phrases": safe_forbidden,
-        "is_brief": is_brief,
-    });
-    let system = "You are Novie's Speak step inside Noevia. Output ONLY a JSON object {\"claims\":[{\"move_index\":0,\"tool\":\"...\",\"ok\":true|false,\"error_code\":null|\"...\",\"pending_approval_id\":null|\"...\"}],\"summary\":\"\"} matching execution_receipt.move_results 1-to-1. Set summary ONLY to empty string or one of: Status update., Quick check-in., Heads up., Action needed., Approval requested., Quiet update., Briefing ready.";
-    let temp = f64::from(SPEAK_TEMPERATURE_MILLI) / 1000.0;
-    Ok(serde_json::json!({
-        "model": loaded_model,
-        "temperature": temp,
-        "max_tokens": SPEAK_MAX_TOKENS,
-        "enable_thinking": false,
-        "reasoning_effort": "none",
-        "chat_template_kwargs": { "enable_thinking": false },
-        "response_format": { "type": "json_object" },
-        "stream": false,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": serde_json::to_string(&payload).unwrap_or_default() }
-        ]
-    }))
-}
-
 /// Convert an 8-char hex prefix into pure letters (`a..=p`) so `normalize_rationale` never strips
 /// all-digit prefixes like `00000000` (fixes L2).
 fn hex_prefix_to_alpha_tag(hex: &str) -> String {
@@ -1364,13 +1182,10 @@ pub struct SpeakOutcome {
 
 /// Phase-C post-check & finalization: requires a verified `&ExecutionReceipt` (impossible to speak
 /// without first running Phase B).
-/// - When `used_llm` is `true`, verifies `candidate_text` structurally via `verify_speak_truthfulness`
-///   (`SpeakEnvelope` 1-to-1 per-move match); on any mismatch/paraphrase/non-ASCII, falls back to
-///   `render_deterministic_template`.
-/// - When `used_llm` is `false` (D5 deterministic template), uses the already-grounded template text.
+/// - Always uses the deterministic receipt template (`used_llm` is always `false`).
 /// - Checks 3-strike & 24h Jaccard anti-repetition against `ring`; on block, routes to a compact
-///   distinct alpha-tagged delta template (L2), or sets `should_emit = false` if a D5 template alert
-///   hit 3-strike with an identical body!
+///   distinct alpha-tagged delta template (L2), or sets `should_emit = false` if the delta matches
+///   the rendered text.
 #[allow(clippy::too_many_arguments)]
 pub fn finalize_speak_output(
     candidate_text: &str,
@@ -1381,7 +1196,6 @@ pub fn finalize_speak_output(
     world_state_hash: &str,
     urgency: DecisionUrgency,
     is_brief: bool,
-    used_llm: bool,
     now_ms: i64,
     ring: &[RepetitionRingEntry],
 ) -> Result<SpeakOutcome, DecideSpeakError> {
@@ -1399,47 +1213,21 @@ pub fn finalize_speak_output(
         SPEAK_NUDGE_MAX_CHARS
     };
 
-    let mut truthfulness_fallback = false;
     let mut repetition_fallback = false;
     let mut should_emit = true;
     let mut suppressed_by: Option<&'static str> = None;
 
-    let mut text = if used_llm {
-        let deterministic_body = render_deterministic_template(
+    let trimmed = candidate_text.trim();
+    let mut text = if trimmed.is_empty() || contains_non_ws_control_chars(trimmed) {
+        render_deterministic_template(
             receipt,
             reason_code,
             summary_facts,
             world_state_hash,
             is_brief,
-        );
-        match verify_speak_truthfulness(candidate_text, receipt) {
-            Ok(verified_intro) => {
-                let combined = if verified_intro.is_empty() {
-                    deterministic_body
-                } else {
-                    format!("{verified_intro}\n{deterministic_body}")
-                };
-                clamp_chars(&combined, max_chars)
-            }
-            Err(reason) => {
-                truthfulness_fallback = true;
-                suppressed_by = Some(reason);
-                deterministic_body
-            }
-        }
+        )
     } else {
-        let trimmed = candidate_text.trim();
-        if trimmed.is_empty() || contains_non_ws_control_chars(trimmed) {
-            render_deterministic_template(
-                receipt,
-                reason_code,
-                summary_facts,
-                world_state_hash,
-                is_brief,
-            )
-        } else {
-            clamp_chars(trimmed, max_chars)
-        }
+        clamp_chars(trimmed, max_chars)
     };
 
     let (rationale_hash, ngram_fp) =
@@ -1461,9 +1249,9 @@ pub fn finalize_speak_output(
                     world_state_hash,
                     is_brief,
                 );
-                // L2: If a D5 template-only alert already rendered the identical template text
-                // and hit 3-strike, suppress duplicate emission unless a distinct delta is rendered.
-                if !used_llm && fallback == text {
+                // L2: If the template already rendered the identical text and hit 3-strike,
+                // suppress duplicate emission unless a distinct delta is rendered.
+                if fallback == text {
                     let compact_delta = format!(
                         "Delta (`{}`, state `{}`): {}",
                         reason_code.as_str(),
@@ -1489,8 +1277,8 @@ pub fn finalize_speak_output(
 
     Ok(SpeakOutcome {
         text: clamp_chars(&text, max_chars),
-        used_llm: used_llm && !truthfulness_fallback && !repetition_fallback,
-        truthfulness_fallback,
+        used_llm: false,
+        truthfulness_fallback: false,
         repetition_fallback,
         should_emit,
         suppressed_by,
@@ -1745,13 +1533,15 @@ mod tests {
             let digit_char = char::from(b'0' + (i as u8));
             let hash = std::iter::repeat_n(digit_char, 64).collect::<String>();
             let now = t0 + i64::from(i) * (RING_JACCARD_WINDOW_MS + 60_000);
-            let speak_json = serde_json::json!({
-                "claims": [],
-                "summary": format!("Release tracker status snapshot {i}.")
-            })
-            .to_string();
+            let template = render_deterministic_template(
+                &receipt,
+                DecisionReasonCode::Maintenance,
+                &format!("Release tracker status snapshot {i}."),
+                &hash,
+                false,
+            );
             let out = finalize_speak_output(
-                &speak_json,
+                &template,
                 &format!(
                     "Everything looks good, just checking in on 2026-12-{}!",
                     18 + i
@@ -1762,11 +1552,12 @@ mod tests {
                 &hash,
                 DecisionUrgency::Normal,
                 false,
-                true,
                 now,
                 &ring,
             )
             .expect("finalize succeeds");
+            assert!(!out.used_llm);
+            assert!(!out.truthfulness_fallback);
 
             if i < 2 {
                 assert!(!out.repetition_fallback);
@@ -1844,7 +1635,7 @@ mod tests {
     }
 
     #[test]
-    fn test_h2_structural_truthfulness_blocks_all_bypasses_and_allows_verified_mixed_receipt() {
+    fn test_deterministic_speak_template_for_ok_failed_approval_mixed_and_empty() {
         let empty_receipt = ExecutionReceipt {
             run_id: None,
             move_results: vec![],
@@ -1889,14 +1680,15 @@ mod tests {
             pending_approval_id: Some("aid-1234".to_owned()),
         };
 
-        // r2-HIGH-2 exact counter-example #1 (empty receipt with unverified synonym "looked"):
-        let ce1 = r#"{"claims":[],"summary":"I looked through your project; there are three stale TODOs in notes.md."}"#;
-        assert_eq!(
-            verify_speak_truthfulness(ce1, &empty_receipt),
-            Err("unverified_free_text_summary")
+        let empty_text = render_deterministic_template(
+            &empty_receipt,
+            DecisionReasonCode::AgingThread,
+            "1 open thread",
+            &"a".repeat(64),
+            false,
         );
-        let ce1_out = finalize_speak_output(
-            ce1,
+        let empty_out = finalize_speak_output(
+            &empty_text,
             "Check open threads",
             &empty_receipt,
             DecisionReasonCode::AgingThread,
@@ -1904,101 +1696,42 @@ mod tests {
             &"a".repeat(64),
             DecisionUrgency::Normal,
             false,
-            true,
             1_766_000_000_000,
             &[],
         )
-        .expect("ce1 fallback");
-        assert!(ce1_out.truthfulness_fallback);
-        assert!(!ce1_out.used_llm);
-        assert!(!ce1_out.text.contains("looked through"));
+        .expect("empty finalize");
+        assert!(!empty_out.used_llm);
+        assert!(!empty_out.truthfulness_fallback);
+        assert!(empty_out.text.contains("Status update (`aging_thread`"));
+        assert!(empty_out.text.contains("1 open thread"));
 
-        // r2-HIGH-2 exact counter-example #2 (read-only receipt with unverified "removed"/"emailed"):
-        let ce2 = r#"{"claims":[{"move_index":0,"tool":"get_current_time","ok":true,"error_code":null,"pending_approval_id":null}],"summary":"I removed the old drafts and emailed the summary."}"#;
-        assert_eq!(
-            verify_speak_truthfulness(ce2, &readonly_receipt),
-            Err("unverified_free_text_summary")
-        );
-        let ce2_out = finalize_speak_output(
-            ce2,
-            "Time check",
+        let ok_text = render_deterministic_template(
             &readonly_receipt,
             DecisionReasonCode::Maintenance,
             "clock checked",
             &"b".repeat(64),
-            DecisionUrgency::Normal,
             false,
-            true,
-            1_766_000_000_000,
-            &[],
-        )
-        .expect("ce2 fallback");
-        assert!(ce2_out.truthfulness_fallback);
-        assert!(!ce2_out.used_llm);
-        assert!(!ce2_out.text.contains("removed"));
-        assert!(!ce2_out.text.contains("emailed"));
-
-        // r2-HIGH-2 exact counter-example #3 (failed receipt claiming "already located 3 matches"):
-        let ce3 = r#"{"claims":[{"move_index":0,"tool":"project_search","ok":false,"error_code":"tool_failed","pending_approval_id":null}],"summary":"project_search tool_failed, but I already located 3 matches in notes.md."}"#;
-        assert_eq!(
-            verify_speak_truthfulness(ce3, &failed_receipt),
-            Err("unverified_free_text_summary")
         );
-        let ce3_out = finalize_speak_output(
-            ce3,
-            "Project search status",
+        assert_eq!(ok_text, "Verified get current time: 2026-12-18T14:00:00Z");
+
+        let failed_text = render_deterministic_template(
             &failed_receipt,
             DecisionReasonCode::AgingThread,
             "1 open thread",
             &"c".repeat(64),
-            DecisionUrgency::Normal,
             false,
-            true,
-            1_766_000_000_000,
-            &[],
-        )
-        .expect("ce3 fallback");
-        assert!(ce3_out.truthfulness_fallback);
-        assert!(!ce3_out.used_llm);
-        assert_eq!(
-            ce3_out.text,
-            "Could not run project search (`tool_failed`)."
         );
+        assert_eq!(failed_text, "Could not run project search (`tool_failed`).");
 
-        // Free-form prose & non-English prose fail closed as unverifiable_speak_format.
-        assert_eq!(
-            verify_speak_truthfulness("I searched your project files.", &empty_receipt),
-            Err("unverifiable_speak_format")
-        );
-        assert_eq!(
-            verify_speak_truthfulness(
-                "Ich habe deine Projektdateien durchsucht und 3 Treffer gefunden.",
-                &empty_receipt
-            ),
-            Err("unverifiable_speak_format")
-        );
-
-        // Claim-vs-receipt mismatches fail closed.
-        let wrong_ok = r#"{"claims":[{"move_index":0,"tool":"project_search","ok":true,"error_code":null,"pending_approval_id":null}],"summary":"Status update."}"#;
-        assert_eq!(
-            verify_speak_truthfulness(wrong_ok, &failed_receipt),
-            Err("receipt_claim_ok_mismatch")
-        );
-        let wrong_aid = r#"{"claims":[{"move_index":0,"tool":"read_project_file","ok":true,"error_code":null,"pending_approval_id":null},{"move_index":1,"tool":"tavily_search","ok":false,"error_code":"approval_required","pending_approval_id":"wrong-aid"}],"summary":"Approval requested."}"#;
-        assert_eq!(
-            verify_speak_truthfulness(wrong_aid, &mixed_receipt),
-            Err("receipt_claim_approval_id_mismatch")
-        );
-
-        // Valid mixed SpeakEnvelope with closed intro passes with used_llm=true and renders
-        // deterministically from verified receipt + claims!
-        let valid_mixed = r#"{"claims":[{"move_index":0,"tool":"read_project_file","ok":true,"error_code":null,"pending_approval_id":null},{"move_index":1,"tool":"tavily_search","ok":false,"error_code":"approval_required","pending_approval_id":"aid-1234"}],"summary":"Approval requested."}"#;
-        assert_eq!(
-            verify_speak_truthfulness(valid_mixed, &mixed_receipt),
-            Ok("Approval requested.".to_owned())
+        let mixed_text = render_deterministic_template(
+            &mixed_receipt,
+            DecisionReasonCode::Maintenance,
+            "notes checked",
+            &"d".repeat(64),
+            false,
         );
         let mixed_out = finalize_speak_output(
-            valid_mixed,
+            &mixed_text,
             "Verify notes and request search",
             &mixed_receipt,
             DecisionReasonCode::Maintenance,
@@ -2006,18 +1739,18 @@ mod tests {
             &"d".repeat(64),
             DecisionUrgency::Normal,
             false,
-            true,
             1_766_000_000_000,
             &[],
         )
-        .expect("verified mixed");
-        assert!(mixed_out.used_llm);
+        .expect("mixed finalize");
+        assert!(!mixed_out.used_llm);
         assert!(!mixed_out.truthfulness_fallback);
-        assert!(mixed_out.text.starts_with("Approval requested.\n"));
         assert!(mixed_out
             .text
-            .contains("tavily search (`approval_required`)"));
-        assert!(mixed_out.text.contains("aid-1234"));
+            .contains("Could not run tavily search (`approval_required`)."));
+        assert!(mixed_out
+            .text
+            .contains("Action is waiting for your approval (`aid-1234`)."));
         assert!(mixed_out
             .text
             .contains("Verified read project file: notes ok"));
@@ -2048,25 +1781,6 @@ mod tests {
         assert!(
             decide_sys.contains("Novie") && decide_sys.contains("Noevia"),
             "{decide_sys}"
-        );
-        let speak_req = build_speak_request_body(
-            "qwen-35b-loaded",
-            &ExecutionReceipt {
-                run_id: Some("r1".to_owned()),
-                move_results: vec![],
-                pending_approval_id: None,
-            },
-            "calm",
-            "connection",
-            "quiet",
-            &[],
-            false,
-        )
-        .expect("speak request builds");
-        let speak_sys = speak_req["messages"][0]["content"].as_str().unwrap_or("");
-        assert!(
-            speak_sys.contains("Novie") && speak_sys.contains("Noevia"),
-            "{speak_sys}"
         );
 
         // H3: JSON-escaped control char `\u0007` inside mv.args MUST be rejected AFTER decode!

@@ -2698,11 +2698,6 @@ pub(crate) mod tests {
             }
         }
 
-        let speak_json = serde_json::to_string(&serde_json::json!({
-            "summary": "Heads up.",
-            "claims": []
-        }))
-        .unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let eng: Arc<dyn crate::agents_runner::Engine> = Arc::new(TickDecideEngine {
             replies: std::sync::Mutex::new(std::collections::VecDeque::from([
@@ -2714,11 +2709,6 @@ pub(crate) mod tests {
                             "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"aging_thread\",\"rationale\":\"Synthetic thread waiting.\",\"urgency\":\"normal\"}"
                         }
                     }]
-                }),
-                serde_json::json!({
-                    "model": "synth-model",
-                    "usage": { "prompt_tokens": 20, "completion_tokens": 18 },
-                    "choices": [{ "message": { "content": speak_json } }]
                 }),
                 serde_json::json!({
                     "model": "synth-model",
@@ -2829,7 +2819,7 @@ pub(crate) mod tests {
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
         let calls_after_1 = calls.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(calls_after_1 >= 2, "Tick #1 runs Tier 1 + Speak");
+        assert!(calls_after_1 >= 1, "Tick #1 runs Tier 1 (Speak is 0-LLM)");
 
         // Tick #2: unchanged workspace, persisted `last_failure_signature` STILL present in state.
         // Force TickState so the tick runner proposes again on the exact same unchanged workspace hash,
@@ -3116,11 +3106,6 @@ pub(crate) mod tests {
             })
             .unwrap();
 
-        let speak_json = serde_json::to_string(&serde_json::json!({
-            "summary": "Synthetic note.",
-            "claims": []
-        }))
-        .unwrap();
         let eng: Arc<dyn crate::agents_runner::Engine> = Arc::new(DualFlagEngine {
             replies: std::sync::Mutex::new(std::collections::VecDeque::from([
                 serde_json::json!({
@@ -3131,11 +3116,6 @@ pub(crate) mod tests {
                             "content": "{\"decision\":\"notify_owner\",\"moves\":[],\"reason_code\":\"aging_thread\",\"rationale\":\"Synthetic thread waiting.\",\"urgency\":\"normal\"}"
                         }
                     }]
-                }),
-                serde_json::json!({
-                    "model": "synth-model",
-                    "usage": { "prompt_tokens": 20, "completion_tokens": 18 },
-                    "choices": [{ "message": { "content": speak_json } }]
                 }),
             ])),
         });

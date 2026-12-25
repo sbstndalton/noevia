@@ -590,9 +590,10 @@ async fn test_wave4_multiday_all_four_flags_on_synthetic_staging() {
         "slot 1/3 must deliver to feed"
     );
     assert!(!out_1.parked_in_waiting_room);
-    assert!(
-        mock_engine.speak_calls.load(Ordering::SeqCst) >= 1,
-        "non-routine Phase-C Speak must have exercised the hostile mock engine"
+    assert_eq!(
+        mock_engine.speak_calls.load(Ordering::SeqCst),
+        0,
+        "Phase-C Speak must use the deterministic template with zero model calls"
     );
     assert_eq!(store.feed_since(SYNTH_USER, 0).unwrap().len(), 1);
 

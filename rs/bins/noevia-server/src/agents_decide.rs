@@ -28,11 +28,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use autorouter::decide_speak::{
-    build_speak_request_body, build_tier1_request_body, finalize_speak_output,
-    parse_tier1_envelope_or_silent, render_deterministic_template, retention_limits, tier0_decide,
-    DecideCandidate, DecideSpeakError, DecisionEnvelope, DecisionKind, DecisionReasonCode,
-    DecisionTier, DecisionUrgency, ExecutionReceipt, MoveResult, RepetitionRingEntry, SpeakOutcome,
-    Tier0Outcome,
+    build_tier1_request_body, finalize_speak_output, parse_tier1_envelope_or_silent,
+    render_deterministic_template, retention_limits, tier0_decide, DecideCandidate,
+    DecideSpeakError, DecisionEnvelope, DecisionKind, DecisionReasonCode, DecisionTier,
+    DecisionUrgency, ExecutionReceipt, MoveResult, RepetitionRingEntry, SpeakOutcome, Tier0Outcome,
 };
 use autorouter::handover::SessionPrivacy;
 use autorouter::tick::TickActionFamily;
@@ -47,7 +46,6 @@ use crate::agents_tools::{decide_tool_call, ToolDecision};
 use crate::brain_harness::BrainHarnessState;
 
 const TIER1_TIMEOUT: Duration = Duration::from_secs(15);
-const SPEAK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Convert canonical fixture retention constants from `autorouter::decide_speak` into
 /// `server_agents::DecideSpeakRetentionLimits` (`M5`: zero hardcoded driftable literals).
@@ -1289,11 +1287,11 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
     };
 
     // 7..9. r3-LOW-1: Wrap ALL post-Phase-B steps in a single Result block so EVERY error path
-    //       (Diary checks, build_speak_request_body, finalize_speak_output, governance revocation,
+    //       (Diary checks, finalize_speak_output, governance revocation,
     //       and final commit/join errors) deterministically cancels any opened Phase-B Ask run.
     let ask_run_id_guard = receipt.run_id.clone();
     let post_phase_b_res: Result<DecideSpeakFlightOutcome, DecidePipelineError> = async {
-        // 7. H4 + r2-HIGH-1: Pre-Phase-C governance + CAS staleness check BEFORE Speak LLM call!
+        // 7. H4 + r2-HIGH-1: Pre-Phase-C governance + CAS staleness check.
         check_decide_governance_async(svc, user, false).await?;
         if harness.current_decide_gen() != snap_gen {
             if let Some(ref rid) = receipt.run_id {
@@ -1318,104 +1316,14 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
             .await);
         }
 
-        // 8. Phase C — Speak (deterministic template for routine alerts or when busy/no model;
-        //    structured SpeakEnvelope JSON LLM call verified 1-to-1 against `&receipt` otherwise).
-        let speak_model = if candidate.is_routine_alert {
-            None
-        } else if let Some(ref m) = resolved_model {
-            if svc.busy(now_ms) {
-                None
-            } else {
-                Some(m.clone())
-            }
-        } else {
-            match resolve_loaded_local_model_if_idle(svc, now_ms).await {
-                IdleModelCheck::Ready(m) => Some(m),
-                IdleModelCheck::OwnerActive | IdleModelCheck::NoModelLoaded => None,
-            }
-        };
-
-        let (candidate_text, used_llm) = if candidate.is_routine_alert || speak_model.is_none() {
-            (
-                render_deterministic_template(
-                    &receipt,
-                    envelope.reason_code,
-                    &candidate.summary_facts,
-                    &candidate.world_state_hash,
-                    candidate.is_brief,
-                ),
-                false,
-            )
-        } else {
-            let loaded_model = speak_model.as_deref().unwrap_or("");
-            let tick_now = harness.readout_tick_now(u64::try_from(now_ms.max(0)).unwrap_or(0));
-            let feeling_words = tick_now
-                .as_ref()
-                .map(|t| t.feeling.words.as_str())
-                .unwrap_or("steady");
-            let top_need = tick_now
-                .as_ref()
-                .map(|t| {
-                    let n = &t.needs;
-                    let pairs = [
-                        ("maintenance", n.maintenance),
-                        ("curiosity", n.curiosity),
-                        ("follow_through", n.follow_through),
-                        ("creation", n.creation),
-                        ("quiet", n.quiet),
-                    ];
-                    pairs
-                        .into_iter()
-                        .max_by(|a, b| a.1.total_cmp(&b.1))
-                        .map_or("maintenance", |(k, _)| k)
-                        .to_owned()
-                })
-                .unwrap_or_else(|| "maintenance".to_owned());
-
-            // H3: Run canonical Diary + control-char guard on EVERY Speak prompt input!
-            if let Err(err) = verify_str_canonical_diary(feeling_words)
-                .and_then(|()| verify_str_canonical_diary(&top_need))
-            {
-                audit_decide_denied(svc, user, now_ms, "diary_speak_prompt");
-                return Err(err);
-            }
-
-            let speak_req = build_speak_request_body(
-                loaded_model,
-                &receipt,
-                feeling_words,
-                &top_need,
-                &candidate.summary_facts,
-                forbidden_phrases,
-                candidate.is_brief,
-            )?;
-            let speak_res = if let Some(engine) = svc.engine_arc() {
-                engine.complete(speak_req, SPEAK_TIMEOUT).await
-            } else {
-                Err(())
-            };
-            match speak_res {
-                Ok(resp) => {
-                    let (txt, tok) = extract_completion_text_and_tokens(&resp);
-                    tokens_total = tokens_total.saturating_add(tok);
-                    if let Err(err) = verify_str_canonical_diary(&txt) {
-                        audit_decide_denied(svc, user, now_ms, "diary_speak_output");
-                        return Err(err);
-                    }
-                    (txt, true)
-                }
-                Err(()) => (
-                    render_deterministic_template(
-                        &receipt,
-                        envelope.reason_code,
-                        &candidate.summary_facts,
-                        &candidate.world_state_hash,
-                        candidate.is_brief,
-                    ),
-                    false,
-                ),
-            }
-        };
+        // 8. Phase C — Speak always uses the deterministic 0-LLM receipt template (no model call).
+        let candidate_text = render_deterministic_template(
+            &receipt,
+            envelope.reason_code,
+            &candidate.summary_facts,
+            &candidate.world_state_hash,
+            candidate.is_brief,
+        );
 
         let spoken = finalize_speak_output(
             &candidate_text,
@@ -1426,7 +1334,6 @@ pub(crate) async fn run_decide_execute_speak_with_opts(
             &candidate.world_state_hash,
             envelope.urgency,
             candidate.is_brief,
-            used_llm,
             now_ms,
             &ring,
         )?;
