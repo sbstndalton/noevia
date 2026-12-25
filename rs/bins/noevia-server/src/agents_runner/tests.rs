@@ -670,7 +670,12 @@ async fn with_no_model_the_model_list_is_asked_with_backoff_then_the_run_fails()
     // second look at all, fails here. How many looks fit into a fixed time would depend on the machine.
     let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
     let id = start(&svc);
-    until("five looks", || looks.lock().unwrap().len() >= 5).await;
+    until("five looks", || {
+        let run = svc.store.run(A, &id).unwrap().unwrap();
+        assert!(run.active(), "the run ended: {:?}", run.error_code);
+        looks.lock().unwrap().len() >= 5
+    })
+    .await;
     let at = looks.lock().unwrap().clone();
     for (n, least) in [10u64, 20, 40, 40].into_iter().enumerate() {
         let gap = at[n + 1].duration_since(at[n]);
