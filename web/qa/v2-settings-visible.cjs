@@ -75,7 +75,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
         if (SHOTS && ['burgundy', 'cobalt'].includes(theme)) { fs.mkdirSync(SHOTS, { recursive: true }); for (const [k, v] of Object.entries(pic)) fs.writeFileSync(path.join(SHOTS, `${engine}-${mode}-${theme}-${k.replace(' ', '-')}.png`), v); }
       }
       // The end of a talk stands above the message box, not under it: chat, Code and the start of a chat, on a phone and on a computer.
-      if (PARTS.includes('floats')) for (const phone of [true, false]) {
+      if (PARTS.includes('floats') && process.env.QA_FLOAT_THEMES !== 'cobalt') for (const phone of [true, false]) {
         const ctx = await context(browser, phone, 'dark', { appearance: { preset: 'cobalt', trueBlack: false, glass: 'more' } }); const p = await ctx.newPage();
         for (const [name, hash] of [['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['code', '#/code']]) {
           await stand(p, hash);
@@ -89,7 +89,7 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
         await ctx.close();
       }
       // On a computer: everything that floats, the side list and the message box, over a chat that has been scrolled.
-      if (PARTS.includes('floats')) for (const mode of ['dark', 'light']) for (const theme of ['burgundy', 'cobalt']) for (const trueBlack of mode === 'dark' ? [true, false] : [false]) {
+      if (PARTS.includes('floats')) for (const mode of ['dark', 'light']) for (const theme of (process.env.QA_FLOAT_THEMES || 'burgundy cobalt').split(' ')) for (const trueBlack of mode === 'dark' ? [true, false] : [false]) {
         const at = `${engine} computer ${mode} ${theme}${trueBlack ? ' on True black' : ''}`; const seen = {};
         const FLOATS = [['side list', '.second-menu .side', null], ['message box', '.composer', null], ['Search', '[data-slot="dialog-content"].palette', async (p) => { await p.keyboard.press('Control+k'); }], ['Tools', '.nv-popover', async (p) => { await p.locator('[data-control="tools"]').first().click(); }],
           ['models', '[data-model-picker="desktop"]', async (p) => { await p.locator('[data-control="model"] button').first().click(); }], ['account menu', '.nv-dropdown', async (p) => { await p.locator('[data-profile-button]').first().click(); }], ['menu of a chat', '.nv-dropdown', async (p) => { await p.locator('.side [data-row-menu]').first().click({ force: true }); }], ['Settings', '[data-settings-modal]', async (p) => { await p.evaluate(() => { location.hash = '#/settings/appearance'; }); }]];
