@@ -11,11 +11,20 @@
 //! `review.failed`, and puts the `review_change` card in front of the person; only `approve` or
 //! `approve_all` accepts, and a `timeout` or `aborted` card is "not accepted". The task's result
 //! carries `review: { reviewed, verdict, accepted, decision, headSha }`. A run cancelled before or
-//! during the review returns its result without one; a run that failed is never reviewed.
+//! during the review returns its result without one.
+//!
+//! A run that failed was never reviewed until noevia#4687. Now the review is offered when the agent's
+//! turn failed (the model did not answer its last call, say) and the task's branch has a new commit:
+//! the work may be done although the closing words are missing. The task still ends as `job.failed` with
+//! the same sentence; the card and the reviewer are told of it (`Gate::failed`), and the answer is in
+//! the failure's result. Never reviewed: a failed run without a commit, a stopped one, one the rules
+//! ended, and one whose workspace or network was not given back cleanly (`Executor::review_failed`).
+//! Accepting merges nothing here either.
 //!
 //! Where the host keeps questions in the journal ([`Approvals::park`], the service does), the card
 //! waits there without a limit and without this run: the run ends, everything it held is given back,
-//! and the answer, tomorrow or after a restart, writes the task's end ([`answered`]).
+//! and the answer, tomorrow or after a restart, writes the task's end ([`answered`]). For a run that
+//! failed that end is still its failure, whose sentence waits with the card ([`failed`]).
 //!
 //! Pinned by `tests/fixtures/review-gate-node.v1.json`, recorded from core's own
 //! `createCodeHarness` and `createPlannerReview` by `tools/gen-review-gate-fixtures.cjs` (the
@@ -23,6 +32,9 @@
 //! [`CODE_REVIEW_SHA256`]).
 //!
 //! Named differences from Node:
+//! - The card's reason no longer says "The Planner’s verdict is advice." (noevia#4702): the page names one
+//!   reviewer and says itself that the verdict is advice.
+//! - The review of a failed run with a new commit, above. Node reviews no failed run.
 //! - A task that left no change ends by itself as completed, with `review.failed` `no_change` and
 //!   `review.decision` `none` in its result. Node puts a card with nothing on it in front of the person.
 //! - A request that asks for its code to be run ([`asks_to_run`]) is checked against the runs the
@@ -261,7 +273,17 @@ pub(crate) struct Gate<'a> {
     pub head_sha: JValue,
     pub engine_key: Option<String>,
     pub grant_token: JValue,
+    /// What the run failed with, when it did not finish.
+    pub failed: Option<Failure<'a>>,
     pub cancel: &'a Arc<Cancel>,
+}
+
+/// What a run failed with: the recorded error, which can be raw text, and the id of its cause where the run
+/// knew better. The error itself goes nowhere but into the journal's own note and the task's end.
+#[derive(Clone, Copy)]
+pub(crate) struct Failure<'a> {
+    pub error: &'a str,
+    pub cause: Option<&'a str>,
 }
 
 /// What the gate leaves the run with.
@@ -317,6 +339,11 @@ pub(crate) fn answered(note: &JValue, answer: &str) -> JValue {
     )
 }
 
+/// The sentence the run of a parked card failed with: whatever the answer, the task then ends as failed.
+pub(crate) fn failed(note: &JValue) -> Option<&str> {
+    note.get("failed").as_str()
+}
+
 /// `runSummary(result)`.
 fn run_summary(result: &JValue) -> String {
     let n = |k: &str| match result.get(k) {
@@ -357,6 +384,10 @@ impl Gate<'_> {
         };
         // Whether `files` is not all of them (noevia#4607): the list ends at 200, and a change that
         // could not be read has none. A task that committed nothing really changed none.
+        // Only this is said of the failure, to the person and to the reviewer (noevia#4701).
+        let told = self
+            .failed
+            .map(|f| server_projects::task_failure::told(f.error, f.cause));
         let files_cut;
         let (change, mut outcome) = match self.workspaces.change(self.task_id, 200) {
             Ok(c) => {
@@ -366,8 +397,10 @@ impl Gate<'_> {
             Err(e) => {
                 files_cut = e.code != Some(NO_CHANGE);
                 // One that says nothing of itself is not taken for "no change": then he is asked.
-                let code = e.code.filter(|c| !c.is_empty()).unwrap_or("unreadable");
-                let reason = if e.message.is_empty() {
+                // Without a code it is the system's own text, which nobody is shown.
+                let coded = e.code.filter(|c| !c.is_empty());
+                let code = coded.unwrap_or("unreadable");
+                let reason = if coded.is_none() || e.message.is_empty() {
                     "The change could not be read."
                 } else {
                     &e.message
@@ -423,10 +456,14 @@ impl Gate<'_> {
                 _ => JValue::Undefined,
             };
             let changed = JValue::Arr(files.clone().unwrap_or_default());
+            let mut summary = run_summary(&result);
+            if let Some((why, _)) = &told {
+                summary.push_str(&format!(" The run did not finish: {why}"));
+            }
             let mut execution = vec![
                 ("headSha".to_string(), self.head_sha.clone()),
                 ("changedFiles".to_string(), changed),
-                ("summary".to_string(), s(&run_summary(&result))),
+                ("summary".to_string(), s(&summary)),
             ];
             if asked {
                 // What the reviewer needs to judge a request to run the code (#3490).
@@ -511,7 +548,8 @@ impl Gate<'_> {
                 }
                 wtf16::set(&mut data, "corrected", JValue::Bool(*corrected));
                 self.event("review.completed", JValue::Obj(data))?;
-                "The Planner\u{2019}s verdict is advice. Accepting records this reviewed head as accepted; nothing is merged automatically.".to_string()
+                "Accepting records this reviewed head as accepted; nothing is merged automatically."
+                    .to_string()
             }
             Err(f) => {
                 let mut data = shas();
@@ -523,6 +561,12 @@ impl Gate<'_> {
                     to_js_string(&f.reason).unwrap_or_default()
                 )
             }
+        };
+        let reason = match &told {
+            Some((why, _)) => format!(
+                "The task did not finish: {why} What it saved before that is on its branch. {reason}"
+            ),
+            None => reason,
         };
         if nothing {
             // Nothing was changed (he declined it all, say): there is nothing to ask, so the task ends
@@ -546,7 +590,7 @@ impl Gate<'_> {
             JValue::Arr(f) => f.iter().take(50).cloned().collect(),
             _ => Vec::new(),
         };
-        let request = JValue::obj([
+        let mut request = vec![
             ("taskId", s(self.task_id)),
             ("action", s(REVIEW_ACTION)),
             ("title", s("Accept this change")),
@@ -566,7 +610,10 @@ impl Gate<'_> {
             ("diff", JValue::Null),
             ("review", recorded),
             ("filesCut", JValue::Bool(files_cut)),
-        ]);
+        ];
+        // The same as in the task's own answer once it has ended.
+        request.extend(told.map(|(_, failure)| ("failure", failure)));
+        let request = JValue::obj(request);
         let verdict = match &outcome {
             Ok((v, _)) => s(v.verdict),
             Err(_) => JValue::Null,
@@ -576,6 +623,11 @@ impl Gate<'_> {
             let note = JValue::obj([
                 ("id", s(&id)),
                 ("kind", s(PARKED_REVIEW)),
+                ("failed", self.failed.map_or(JValue::Null, |f| s(f.error))),
+                (
+                    "cause",
+                    self.failed.and_then(|f| f.cause).map_or(JValue::Null, s),
+                ),
                 ("reviewed", JValue::Bool(reviewed)),
                 ("verdict", verdict),
                 ("headSha", self.head_sha.clone()),
