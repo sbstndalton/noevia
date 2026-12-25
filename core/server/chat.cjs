@@ -1273,9 +1273,9 @@ function createChatHandler({
       if (authn?.device || serviceTurn) {
         return json(res, 403, { error: `Your ${subscription} answers only messages you send yourself in the browser.` });
       }
-      // Each message starts fresh, so there is no history to compact (and a summary request never goes to the CLI, H2).
+      // Earlier messages go along as they are, if at all, so there is nothing to compact (and a summary request never goes to the CLI, H2).
       if (body.compactOnly === true) {
-        return json(res, 409, { error: `A chat on your ${subscription} starts fresh with each message, so there is nothing to compact.` });
+        return json(res, 409, { error: `A chat on your ${subscription} has nothing to compact.` });
       }
       // Diary hard hold: a subscription never sees a Diary chat, its extras or the Diary project, whatever else allows.
       if (diaryScope) {
@@ -1287,8 +1287,10 @@ function createChatHandler({
       }
       // H2: only the text the person typed, bound here before anything is built (RAG, attached files, tool notes,
       // summaries): the wire chat.cjs sends to the shim is never the prompt.
+      let cliEarlier = null;
       providerFetch = cliTurn.fetchFor(ownerId, { providerId: cliTurn.cliTurnId(provider), model: pick ? chatChoice.model : routeTarget?.row ? null : project?.model || null, chatId, prompt: message, cookie: typeof req?.headers?.cookie === 'string' ? req.headers.cookie : '',
-        onModel: (name) => send({ type: 'answered_by', answeredBy: cliTurn.answeredBy(provider, name) }) });
+        onEarlier: (numbers) => { cliEarlier = numbers; send({ type: 'answered_by', answeredBy: cliTurn.answeredBy(provider, null, cliEarlier) }); },
+        onModel: (name) => send({ type: 'answered_by', answeredBy: cliTurn.answeredBy(provider, name, cliEarlier) }) });
     }
 
     // #1816/#1840: whether a creative turn moves to the Creative role. On this machine: only when it costs no model swap.
@@ -2493,6 +2495,8 @@ function createChatHandler({
         timeToFirstToken: exchangeFirstTokenMs === null ? null : exchangeFirstTokenMs / 1000,
         drafted: exchangeUsage.hasMtp ? exchangeUsage.drafted : null,
         accepted: exchangeUsage.hasMtp ? exchangeUsage.accepted : null,
+        // The page and the saved reply show this one time (#4713).
+        elapsedMs: Math.max(0, Date.now() - exchangeStartedAt),
       });
     };
     // Track final-answer content separately for each round. Reasoning may contain

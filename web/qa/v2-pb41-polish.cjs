@@ -229,7 +229,7 @@ async function runViewport(browser, opts) {
     if (tag.endsWith('390')) check(chip.hitH >= 44, `${tag}: R5-3 a source chip's hit area is at least 44px on a phone (${chip.hitH}px)`);
     await notice.scrollIntoViewIfNeeded();
     await shot(p, `r5-1-r5-3-notice-sources-${tag}`);
-    // The filing suggestion for this new chat sits under its first message.
+    // The filing suggestion for this new chat stands after its first answer.
     const card = p.locator('section[aria-label="Suggested project and tags"]');
     if (await card.count()) await shot(p, `r1-filing-card-first-message-${tag}`);
     await tap(p.locator('[data-role="assistant"] button[aria-label="Regenerate"]').last());
