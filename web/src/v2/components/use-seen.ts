@@ -27,9 +27,8 @@ export function endIsFree(end: HTMLElement): boolean {
   const top = vv && !zoomed ? vv.offsetTop : 0;
   const bottom = top + (vv ? vv.height * (zoomed ? vv.scale : 1) : window.innerHeight);
   if (r.top < top - 1 || r.bottom > bottom + 1) return false;
-  // Something without a height shows nothing, and the browser itself says that the end is not in view.
-  const b = scrollerOf(end)?.getBoundingClientRect();
-  if (b && b.height > 0 && r.top - b.top < UP[1]) return false;
+  const box = scrollerOf(end);
+  if (box && r.top - box.getBoundingClientRect().top < UP[1]) return false;
   const over = (x: number, y: number): boolean => y > top && !!overIt(end, x, y);
   return !ACROSS.some((a) => UP.some((up) => over(r.left + r.width * a, r.top - up)));
 }
