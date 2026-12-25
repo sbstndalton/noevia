@@ -332,7 +332,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "rail.hers.olderDays": "Les plus anciens sont plus haut dans la conversation.",
   "rail.hers.stopEverything": "Arrêter tout ce que fait Novie",
   "rail.hers.stopEverythingTitle": "Arrêter tout ce que fait Novie ?",
-  "rail.hers.stopEverythingBody": "Novie arrête ce qu’elle fait, ici et dans ses autres discussions. Ce que vous avez écrit et qu’elle n’a pas lu revient dans le champ. Chaque tâche antérieure en cours se termine, et aucune ne commence avant que vous les repreniez. Code continue.",
+  "rail.hers.stopEverythingBody": "Novie arrête ce qu’elle fait, ici et dans ses autres discussions. Plus tard, elle peut recommencer quelque chose. Ce que vous avez écrit et qu’elle n’a pas lu revient dans le champ. Chaque tâche antérieure en cours se termine, et aucune ne commence avant que vous les repreniez. Code continue.",
   "rail.hers.allStopped": "Plus rien d’elle n’est en cours.",
   "rail.hers.goesOn": "Toujours en cours : {list}.",
   "rail.hers.notKnown": "L’app ne sait pas si autre chose d’elle est en cours.",

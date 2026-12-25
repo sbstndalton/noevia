@@ -331,7 +331,7 @@ export const EN_GB_SHELL = {
   "rail.hers.olderDays": "Even older ones are further up in the talk.",
   "rail.hers.stopEverything": "Stop all of Novie’s work",
   "rail.hers.stopEverythingTitle": "Stop all of Novie’s work?",
-  "rail.hers.stopEverythingBody": "Novie stops what she is doing now, here and in her other chats. What you wrote and she hasn’t read comes back into the box. Every earlier task that is running ends, and none starts until you resume them. Code goes on.",
+  "rail.hers.stopEverythingBody": "Novie stops what she is doing now, here and in her other chats. Later she can begin something again. What you wrote and she hasn’t read comes back into the box. Every earlier task that is running ends, and none starts until you resume them. Code goes on.",
   "rail.hers.allStopped": "Nothing of hers runs any more.",
   "rail.hers.goesOn": "Still going on: {list}.",
   "rail.hers.notKnown": "Whether something else of hers goes on, the app doesn’t know.",

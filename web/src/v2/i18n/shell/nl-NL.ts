@@ -332,7 +332,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.hers.olderDays": "Nog oudere staan verder naar boven in het gesprek.",
   "rail.hers.stopEverything": "Alles van Novie stoppen",
   "rail.hers.stopEverythingTitle": "Alles van Novie stoppen?",
-  "rail.hers.stopEverythingBody": "Novie stopt met wat ze doet, hier en in haar andere chats. Wat je hebt geschreven en zij nog niet heeft gelezen, komt terug in het veld. Elke eerdere taak die loopt eindigt, en er start er geen tot je ze hervat. Code gaat door.",
+  "rail.hers.stopEverythingBody": "Novie stopt met wat ze doet, hier en in haar andere chats. Later kan ze weer iets beginnen. Wat je hebt geschreven en zij nog niet heeft gelezen, komt terug in het veld. Elke eerdere taak die loopt eindigt, en er start er geen tot je ze hervat. Code gaat door.",
   "rail.hers.allStopped": "Er loopt niets meer van haar.",
   "rail.hers.goesOn": "Loopt nog: {list}.",
   "rail.hers.notKnown": "Of er nog iets anders van haar loopt, weet de app niet.",

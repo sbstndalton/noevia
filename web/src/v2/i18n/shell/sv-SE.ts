@@ -332,7 +332,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.hers.olderDays": "Ännu äldre finns längre upp i samtalet.",
   "rail.hers.stopEverything": "Stoppa allt Novie gör",
   "rail.hers.stopEverythingTitle": "Stoppa allt Novie gör?",
-  "rail.hers.stopEverythingBody": "Novie slutar med det hon gör, här och i sina andra chattar. Det du har skrivit och hon inte har läst kommer tillbaka i rutan. Varje tidigare uppgift som körs avslutas, och ingen startar förrän du återupptar dem. Kod fortsätter.",
+  "rail.hers.stopEverythingBody": "Novie slutar med det hon gör, här och i sina andra chattar. Senare kan hon börja med något igen. Det du har skrivit och hon inte har läst kommer tillbaka i rutan. Varje tidigare uppgift som körs avslutas, och ingen startar förrän du återupptar dem. Kod fortsätter.",
   "rail.hers.allStopped": "Inget av hennes körs längre.",
   "rail.hers.goesOn": "Pågår fortfarande: {list}.",
   "rail.hers.notKnown": "Appen vet inte om något annat av hennes pågår.",
