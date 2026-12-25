@@ -797,7 +797,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.switchName.constrainedPlanDecoding": "Décodage contraint du plan",
   "settings.switchName.codePipeline": "Pipeline du planificateur (mode Code)",
   "settings.switchName.codeMerge": "Fusionner les modifications relues (mode Code)",
-  "settings.switchName.executorGuard": "Gardez de l’exécuteur (mode Code)",
+  "settings.switchName.executorGuard": "Garde de l’exécuteur (mode Code)",
   "settings.switchWhy.browserPlaywright": "Pas encore disponible sur ce serveur : ses outils de navigateur ne sont pas installés ici.",
   "settings.switchWhy.browserChromium": "Pas encore disponible sur ce serveur : aucun navigateur n’est configuré pour cela.",
   "settings.switchWhy.notUsed": "Pas encore utilisé : aucune tâche n’exécute encore l’étape de plan du Planificateur.",

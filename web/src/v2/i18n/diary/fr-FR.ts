@@ -422,7 +422,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.novie.waiting": "Activé. Novie en tiendra compte la prochaine fois qu'elle utilisera le journal.",
   "diary.novie.on": "Activé jusqu'à ce que vous le désactiviez.",
   "diary.novie.notReady": "Pas encore disponible sur ce serveur.",
-  "diary.novie.needsKey": "Novie a d'abord besoin d'une clé pour les apps. Elle se crée dans Réglages, sous « Clés pour les apps ».",
+  "diary.novie.needsKey": "Novie a d'abord besoin d'une clé pour les apps réservée aux modèles locaux. Elle se crée dans Réglages, sous « Clés pour les apps » : choisissez-y « Passerelle Journal (inference:local uniquement) ».",
   "diary.novie.confirm": "Novie pourra lire votre journal jusqu'à ce que vous le désactiviez. L'accès est conservé sur son ordinateur.",
   "diary.novie.code": "Code de son ordinateur : {code}",
   "diary.novie.pauses": "Dès qu'elle le lit, les agents programmés, les briefings, l'indexation de recherche et les exécutions d'agents reprises après un redémarrage qui utilisent des services externes sont en pause jusqu'à ce que vous le désactiviez. Les workflows démarrent toujours, mais une étape qui a besoin d'un service externe échoue. Les sauvegardes continuent. Les exécutions manquées ou échouées ne sont pas rejouées.",

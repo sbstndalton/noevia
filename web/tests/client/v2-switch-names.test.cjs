@@ -22,6 +22,14 @@ test('every switch has a name in all nine languages', async () => {
   }
 });
 
+test('the key Novie needs is named by the button that makes it, in all nine languages', async () => {
+  for (const l of LANGS) {
+    const [diary, account] = await Promise.all(['diary', 'account'].map(async (a) => Object.values(await server.ssrLoadModule(`/src/v2/i18n/${a}/${l}.ts`))[0]));
+    const button = account['account.serviceTokens.presetDiaryBridge'];
+    assert.ok(button && diary['diary.novie.needsKey'].includes(button), `${l}: ${diary['diary.novie.needsKey']}`);
+  }
+});
+
 test('on the page they are in his language, and so is why one cannot be used', async () => {
   const feature = (name, more = {}) => ({ name, id: name, label: `Server ${name}`, description: 'Server words.', enabled: true, locked: false, unavailable: null, pendingRestart: false, ...more });
   const list = [feature('codeMerge'), feature('executorGuard'), feature('codePipeline', { enabled: true, unavailable: 'Server reason.', unavailableId: 'codeSandbox' }), feature('plannerReview', { unavailable: 'Something new.', unavailableId: 'newReason' })];
