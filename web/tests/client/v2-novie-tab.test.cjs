@@ -1772,7 +1772,7 @@ test('what she is doing elsewhere: in her words and in ours, never more than is 
     // The next one.
     assert.deepEqual(await says(it('elsewhere', { words: 'Fixing the search', step: 'browsing', where: 't3', thread: 'Search in Noevia', since: Date.now() })), ['Busy in T3', 'Fixing the search · reading a web page · since TIME']);
     assert.deepEqual(await says(it('elsewhere', { step: 'thinking', thread: 'Search in Noevia' })), ['Busy in another chat', 'in “Search in Noevia” · thinking']);
-    for (const where of ['phone', 'terminal', 'tab']) assert.match((await says(it('elsewhere', { where })))[0], /^Busy (on|in) /, where);
+    for (const where of ['phone', 'terminal', 'tab']) assert.match((await says(it('elsewhere', { where })))[0], /^Busy in /, where);
     for (const step of ['planning', 'memory', 'reading', 'looking', 'listening', 'searching', 'browsing', 'writing', 'drawing', 'terminal', 'screen', 'helping', 'asking', 'tool', 'thinking']) assert.match((await says(it('elsewhere', { step })))[1], /^[a-z ]+$/, step);
     assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214, of: 380 })), ['Doing something of her own', 'Sorting your photos, 214 of 380']);
     assert.deepEqual(await says(it('own', { words: 'Sorting your photos', done: 214 })), ['Doing something of her own', 'Sorting your photos'], 'one number alone says nothing');
@@ -1797,6 +1797,78 @@ test('what she is doing elsewhere: in her words and in ours, never more than is 
   });
 });
 
+test('what she is doing is never old: not with a notice under his box, not when nobody answers, not when he comes back after an hour', async () => {
+  const it = { kind: 'elsewhere', words: 'Fixing the search', done: null, of: null, since: null, step: null, where: 't3', thread: null };
+  /** The page on a clock of its own. Every five seconds the page's own clock ticks, as in the browser. */
+  const on = async (d) => {
+    const m = madeUp(), clock = { now: Date.now() };
+    m.deps.now = () => clock.now;
+    m.she.doing = it;
+    const { tab } = await page(d, m);
+    const pass = async (seconds) => { for (let s = 5; s <= seconds; s += 5) { clock.now += 5000; await d.act(async () => { void tab.glance(); await tick(); }); } };
+    const says = () => [d.q('.nt-bar small').textContent, d.q('[data-novie-doing]')?.textContent ?? null];
+    assert.deepEqual(says(), ['Busy in T3', 'Fixing the search']);
+    return { m, tab, clock, pass, says };
+  };
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass, says } = await on(d);
+    m.she.send = () => refuse('too_large', 413);
+    await d.act(async () => { tab.type('Hello'); await tab.send(); await tick(); });
+    const told = () => d.q('[data-novie-note]').textContent;
+    assert.match(told(), /too long/);
+    m.she.doing = null;
+    await pass(5);
+    assert.deepEqual(says(), ['Awake', null], 'she is done');
+    assert.match(told(), /too long/, 'and why his message did not go still stands there');
+    await pass(130);
+    assert.equal(told(), '', 'not for ever');
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, pass, says } = await on(d);
+    let answer;
+    m.she.answer['/status'] = () => new Promise((good) => { answer = good; });
+    await pass(5);
+    assert.equal(says()[1], 'Fixing the search', 'one look late');
+    await pass(5);
+    assert.deepEqual(says(), ['Awake', null], 'nobody answers');
+    await pass(180);
+    assert.deepEqual(says(), ['One moment…', null], 'and then nobody knows that either');
+    delete m.she.answer['/status'];
+    await d.act(async () => { answer(status({ doing: it })); await tick(); });
+    assert.deepEqual(says(), ['Busy in T3', 'Fixing the search']);
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, clock, says } = await on(d);
+    // His phone slept for an hour. No clock has ticked.
+    clock.now += 3600_000;
+    let answer;
+    m.she.answer['/status'] = () => new Promise((good) => { answer = good; });
+    let back;
+    await d.act(async () => { back = tab.open(); });
+    assert.deepEqual(says(), ['One moment…', null], 'first she is asked');
+    await d.act(async () => { answer(status({ doing: { ...it, words: 'Something else' } })); await back; await tick(); });
+    assert.deepEqual(says(), ['Busy in T3', 'Something else']);
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    const { m, tab, clock } = await on(d);
+    // He looked at another page of the app, and comes to hers again: the very first drawing.
+    clock.now += 60_000;
+    m.she.answer['/status'] = () => new Promise(() => {});
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx'), seen = [];
+    await d.mount(null);
+    const watch = new d.w.MutationObserver(() => { seen.push(d.q('[data-novie-doing]')?.textContent ?? ''); });
+    watch.observe(d.w.document.body, { childList: true, subtree: true });
+    await d.mount(d.React.createElement(NovieChat, { tab }));
+    watch.disconnect();
+    assert.ok(d.q('[data-novie-tab]'));
+    assert.deepEqual(seen.filter(Boolean), []);
+    tab.close();
+  });
+});
+
 test('how often she is asked: every few seconds while she does something elsewhere and he looks, seldom otherwise', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d), m = madeUp();
@@ -1815,7 +1887,7 @@ test('how often she is asked: every few seconds while she does something elsewhe
     m.she.send = () => refuse('too_large', 413);
     tab.type('Hello'); await tab.send(); await tick();
     assert.ok(tab.snapshot().note);
-    await asks(20);
+    assert.equal(await asks(20), 4, 'and she is asked all the same');
     assert.ok(tab.snapshot().note, 'it still says why his message did not go');
     away(); tab.close();
   });

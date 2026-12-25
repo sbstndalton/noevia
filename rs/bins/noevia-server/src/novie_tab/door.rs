@@ -261,7 +261,7 @@ pub enum Mood {
     Away,
 }
 
-/// What she is up to. `Own` is something of her own: only what she writes about it herself is told, never where it is or that it is a certain kind of thing.
+/// What she is up to. `Own` is something of her own: what she writes about it herself is told, and a step if her door says one; never where it is or in which chat.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpTo {

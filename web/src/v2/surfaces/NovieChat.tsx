@@ -43,12 +43,13 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const [state, tab] = useNovieTab(user?.id ?? '', given);
   const isMobile = useIsMobile();
   const { at } = state;
-  const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(state.doing, t) : null;
+  const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' || state.mood === 'away' ? t('novie.away')
     : state.live?.lost ? t('novie.noLine') : state.card ? t('novie.waitsForYou')
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
+    : !tab.known() ? t('novie.checking')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : state.mood === 'asleep' ? t('novie.asleep') : up?.says ?? t('novie.here');
   // Locked, the page says it itself.

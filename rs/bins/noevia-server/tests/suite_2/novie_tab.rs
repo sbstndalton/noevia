@@ -1471,8 +1471,6 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
     assert_eq!(code(&him.get("/status").await), (503, "lost".into()));
 }
 
-/// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
-/// same with a door that says none of it.
 /// What she is up to elsewhere, and what of it he may see. Locked, and with an older door, nothing.
 #[tokio::test]
 async fn her_status_says_what_she_is_doing_elsewhere() {
@@ -1497,6 +1495,8 @@ async fn her_status_says_what_she_is_doing_elsewhere() {
     assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
 }
 
+/// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
+/// same with a door that says none of it.
 #[tokio::test]
 async fn an_older_door_and_a_newer_one_both_work() {
     let (_data, door, him) = tab().await;

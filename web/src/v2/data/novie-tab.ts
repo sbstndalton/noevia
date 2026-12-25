@@ -52,6 +52,8 @@ export const tooLongForNow = (text: string): boolean => text.length > HINT_BYTES
 const LOOK_MS = 120_000;
 /** And while he looks at her page: what she does elsewhere is never older than that. So many looks go by when she isn't at anything. */
 const GLANCE_MS = 5_000, AWAKE_MS = 20_000;
+/** What she does elsewhere is not shown any more when the last look that got an answer is older than this, and how she is when nothing was heard for that long. */
+const DOING_MS = 9_000, KNOWN_MS = 180_000;
 /** How often the page looks for an answer that she keeps (an hour), or may still give (about four minutes). */
 const LOOKS = { kept: 120, away: 12 } as const;
 const HEARD = 'noevia.v2.novieTab.heard.';
@@ -264,6 +266,7 @@ export class NovieTab {
   snapshot = (): NovieState => this.state;
   private set(next: Partial<NovieState>): void {
     if (this.closed) return;
+    if (next.note) this.noted = this.deps.now();
     this.state = { ...this.state, ...next };
     this.tell();
     for (const fn of [...this.listeners]) fn();
@@ -273,7 +276,7 @@ export class NovieTab {
     const { at, mood, live, card } = this.state;
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
-    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ at, mood: at !== 'open' || mood === 'away' || !this.known() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
@@ -311,6 +314,7 @@ export class NovieTab {
     // Her line is still being read, unless this device slept through it.
     if (lines.length && this.deps.now() - this.lastHeard > QUIET_MS) { for (const t of lines) t.stream?.abort(); return; }
     if (this.now?.stream) { this.sendRest(); this.lookAfterHints(0); return; }
+    this.age();
     this.polls = 0;
     this.fails = 0;
     const opening = this.deps.opening.take() && this.asks === 'opening';
@@ -334,20 +338,35 @@ export class NovieTab {
   private hush(): void { this.turn += 1; this.asking = false; this.waiting?.(); this.waiting = null; }
 
   /** How she is, now and then: "Awake" must not stand there from hours ago. Not while something else asks or waits; the wait until she wakes doesn't count, she may wake sooner. */
-  look(): Promise<void> {
-    return this.state.at === 'open' && !this.closed && !this.now?.stream && !this.asking && (!this.waiting || this.state.mood === 'asleep') && this.deps.visible() ? this.refresh(false) : Promise.resolve();
+  look(quiet = false): Promise<void> {
+    return this.state.at === 'open' && !this.closed && !this.now?.stream && !this.asking && (!this.waiting || this.state.mood === 'asleep') && this.deps.visible() ? this.refresh(false, quiet) : Promise.resolve();
   }
 
+  /** When a look got an answer, and when the page told him something under his box. */
   private looked = 0;
+  private noted = 0;
+  /** What she does elsewhere, as long as that is not old. By the clock: an answer that never comes, a phone that slept or a page he comes back to doesn't keep it. */
+  doing(): Doing | null { return Math.abs(this.deps.now() - this.looked) <= DOING_MS ? this.state.doing : null; }
+  /** Whether anybody knows how she is: a look got an answer, or her line spoke, not too long ago. */
+  known(): boolean { return Math.abs(this.deps.now() - Math.max(this.looked, this.lastHeard)) <= KNOWN_MS; }
+  private drawn = '';
+  /** Draws again when something has become too old to stand there. */
+  private age(): void {
+    const now = `${!!this.doing()} ${this.known()}`;
+    if (this.state.at !== 'open' || now === this.drawn) return;
+    this.drawn = now;
+    this.set({});
+  }
   /** The same, more often while her page is in view: every few seconds while she does something elsewhere. What it says about his last message stays for a while. */
   glance(): Promise<void> {
-    const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own';
-    const every = !this.listeners.size || mood === 'asleep' || note ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
-    return this.deps.now() - this.looked >= every - 500 ? this.look() : Promise.resolve();
+    this.age();
+    const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own', now = this.deps.now();
+    const every = !this.listeners.size || mood === 'asleep' ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
+    return now - this.looked >= every - 500 ? this.look(!!note && now - this.noted < LOOK_MS) : Promise.resolve();
   }
 
   /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
-  private async refresh(whole: boolean): Promise<void> {
+  private async refresh(whole: boolean, quiet = false): Promise<void> {
     if (this.closed || this.now?.stream) return;
     this.hush();
     const turn = this.turn;
@@ -376,7 +395,8 @@ export class NovieTab {
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = this.deps.now();
-      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
+      this.drawn = `${!!status.doing} true`;
+      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
