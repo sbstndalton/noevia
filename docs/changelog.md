@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+A starter of a new chat that is reached with the keyboard stays in view when the bottom bar comes back at that moment or the message box grows.
+
 What is typed into a project's memory and not saved yet is no longer lost on a visit to another page: the box opens again with the words, as the instructions' box did already. They are kept in the open page only, not on the device, so the browser asks before a reload where it can. "You have changes that are not saved yet." has a line of its own, a long project name ends with "…", and a file's name is shown whole.
 
 On an iPhone the bottom bar goes while the keyboard is open, as it was meant to. Safari shrinks `innerHeight` together with the visible part while the keyboard opens and sends no second resize, so the page never knew about the keyboard: the bar stayed above it, and in Chat not one line of the talk was left in view. The page now goes by its own height; Android, where the page itself gets shorter, is recognised too. While a phone's keyboard is open the chat's memory line is gone as well, or is one line when the memory is full. A chat that stood at its end stays there when the keyboard opens.
