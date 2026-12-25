@@ -11,7 +11,15 @@
 //! `review.failed`, and puts the `review_change` card in front of the person; only `approve` or
 //! `approve_all` accepts, and a `timeout` or `aborted` card is "not accepted". The task's result
 //! carries `review: { reviewed, verdict, accepted, decision, headSha }`. A run cancelled before or
-//! during the review returns its result without one; a run that failed is never reviewed.
+//! during the review returns its result without one.
+//!
+//! A run that failed was never reviewed until noevia#4687. Now the review is offered when the agent's
+//! turn failed (the model did not answer its last call, say) and the task's branch has a new commit:
+//! the work may be done although the closing words are missing. The task still ends as `job.failed` with
+//! the same sentence; the card and the reviewer are told of it (`Gate::failed`), and the answer is in
+//! the failure's result. Never reviewed: a failed run without a commit, a stopped one, one the rules
+//! ended, and one whose workspace or network was not given back cleanly (`Executor::review_failed`).
+//! Accepting merges nothing here either.
 //!
 //! Pinned by `tests/fixtures/review-gate-node.v1.json`, recorded from core's own
 //! `createCodeHarness` and `createPlannerReview` by `tools/gen-review-gate-fixtures.cjs` (the
@@ -19,6 +27,7 @@
 //! [`CODE_REVIEW_SHA256`]).
 //!
 //! Named differences from Node:
+//! - The review of a failed run with a new commit, above. Node reviews no failed run.
 //! - A request that asks for its code to be run ([`asks_to_run`]) is checked against the runs the
 //!   task reported (#3490): the reviewer is told them (`execution.runs`), and when no command ran
 //!   successfully, a verdict of `approve` becomes `request_changes` with a finding that says the
@@ -255,6 +264,8 @@ pub(crate) struct Gate<'a> {
     pub head_sha: JValue,
     pub engine_key: Option<String>,
     pub grant_token: JValue,
+    /// The sentence the run failed with, when it did not finish.
+    pub failed: Option<&'a str>,
     pub cancel: &'a Arc<Cancel>,
 }
 
@@ -353,10 +364,14 @@ impl Gate<'_> {
                 _ => JValue::Undefined,
             };
             let changed = JValue::Arr(files.clone().unwrap_or_default());
+            let mut summary = run_summary(&result);
+            if let Some(why) = self.failed {
+                summary.push_str(&format!(" The run did not finish: {why}"));
+            }
             let mut execution = vec![
                 ("headSha".to_string(), self.head_sha.clone()),
                 ("changedFiles".to_string(), changed),
-                ("summary".to_string(), s(&run_summary(&result))),
+                ("summary".to_string(), s(&summary)),
             ];
             if asked {
                 // What the reviewer needs to judge a request to run the code (#3490).
@@ -453,6 +468,12 @@ impl Gate<'_> {
                     to_js_string(&f.reason).unwrap_or_default()
                 )
             }
+        };
+        let reason = match self.failed {
+            Some(why) => format!(
+                "The task did not finish: {why} What it saved before that is on its branch. {reason}"
+            ),
+            None => reason,
         };
         let recorded = self
             .jobs

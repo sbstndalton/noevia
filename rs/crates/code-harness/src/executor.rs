@@ -312,6 +312,37 @@ struct Handle {
     cleanup_confirmed: Mutex<bool>,
     network: Mutex<JValue>,
     last_engine_key: Mutex<Option<String>>,
+    /// What a run had made of itself when the agent's turn failed ([`Executor::review_failed`]).
+    /// Empty for any other failure: one the rules stopped, or one before the agent was asked.
+    turn_failed: Mutex<Option<JValue>>,
+}
+
+impl Handle {
+    /// Whether the workspace came back cleanly with a commit on the task's branch that was not there before.
+    fn has_new_commit(&self) -> bool {
+        let released = self.released.lock().ok().and_then(|r| r.clone());
+        released.is_some_and(|r| {
+            let sha = |k: &str| r.get(k).as_str().filter(|v| !v.is_empty());
+            r.get("status").as_str() == Some("released")
+                && sha("baseSha").is_some()
+                && sha("headSha").is_some()
+                && sha("headSha") != sha("baseSha")
+        })
+    }
+}
+
+/// What a failure tells the person.
+fn said(e: &Fail) -> String {
+    let m = e
+        .public_message
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| e.message.clone());
+    if m.is_empty() {
+        "failed".to_string()
+    } else {
+        m
+    }
 }
 
 struct TaskHost {
@@ -498,6 +529,7 @@ impl Executor {
             cleanup_confirmed: Mutex::new(true),
             network: Mutex::new(JValue::Undefined),
             last_engine_key: Mutex::new(None),
+            turn_failed: Mutex::new(None),
         };
         let wants_network = req
             .capabilities
@@ -845,11 +877,14 @@ impl Executor {
         cancel: &Arc<Cancel>,
     ) {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let result = self.execute(task_id, handle, req, &req.prompt, guarded, cancel)?;
+            let result = match self.execute(task_id, handle, req, &req.prompt, guarded, cancel) {
+                Ok(result) => result,
+                Err(e) => return Err(self.review_failed(task_id, handle, req, cancel, e)),
+            };
             // A cancelled run is recorded as cancelled below; there is nothing to accept.
             match &req.review {
                 Some(reviewer) if !cancel.is_cancelled() => {
-                    self.review_gate(task_id, handle, req, &**reviewer, cancel, result)
+                    self.review_gate(task_id, handle, req, &**reviewer, cancel, result, None)
                 }
                 _ => Ok(result),
             }
@@ -861,18 +896,6 @@ impl Executor {
         // ends or finds the job finished.
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         let aborted = cancel.is_cancelled();
-        let message = |e: &Fail| {
-            let m = e
-                .public_message
-                .clone()
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| e.message.clone());
-            if m.is_empty() {
-                "failed".to_string()
-            } else {
-                m
-            }
-        };
         // The try: the terminal row for what the work answered.
         let caught = match outcome {
             Ok(result) => {
@@ -903,14 +926,57 @@ impl Executor {
                 self.deps.jobs.append(
                     task_id,
                     "job.failed",
-                    JValue::obj([("error", s(&clip(&message(&e), 500))), ("result", result)]),
+                    JValue::obj([("error", s(&clip(&said(&e), 500))), ("result", result)]),
                 )
             };
         }
         live.remove(task_id);
     }
 
-    /// `reviewGate(ctx, result)` over this run's released handle.
+    /// A run whose agent turn failed (the model did not answer the last call, say) may have done its work
+    /// by then (noevia#4687): a new commit on the task's branch is still put in front of the person, and
+    /// the answer goes into the failure's result. The failure itself stays what it was, whatever the
+    /// review does. No review: nothing committed, a stopped task, one the rules ended, a workspace that
+    /// did not come back cleanly, or a network whose end could not be confirmed.
+    fn review_failed(
+        &self,
+        task_id: &str,
+        handle: &Arc<Handle>,
+        req: &StartRequest,
+        cancel: &Arc<Cancel>,
+        mut e: Fail,
+    ) -> Fail {
+        let made = handle.turn_failed.lock().ok().and_then(|mut m| m.take());
+        let (Some(reviewer), Some(made)) = (&req.review, made) else {
+            return e;
+        };
+        let confirmed = handle.cleanup_confirmed.lock().map(|c| *c).unwrap_or(false);
+        if cancel.is_cancelled() || !confirmed || !handle.has_new_commit() {
+            return e;
+        }
+        let why = clip(&said(&e), 300);
+        let gate = catch_unwind(AssertUnwindSafe(|| {
+            self.review_gate(
+                task_id,
+                handle,
+                req,
+                &**reviewer,
+                cancel,
+                made,
+                Some(&why),
+            )
+        }));
+        if let Ok(Ok(result)) = gate {
+            if result.get("review").is_object() {
+                e.result = result;
+            }
+        }
+        e
+    }
+
+    /// `reviewGate(ctx, result)` over this run's released handle; `failed` is what ended the run, if
+    /// it did not finish.
+    #[allow(clippy::too_many_arguments)]
     fn review_gate(
         &self,
         task_id: &str,
@@ -919,6 +985,7 @@ impl Executor {
         reviewer: &dyn Reviewer,
         cancel: &Arc<Cancel>,
         result: JValue,
+        failed: Option<&str>,
     ) -> Result<JValue, Fail> {
         let nullish = |v: &JValue| match v {
             JValue::Undefined => JValue::Null,
@@ -960,6 +1027,7 @@ impl Executor {
                 .grant
                 .as_ref()
                 .map_or(JValue::Undefined, |g| g.get("token").clone()),
+            failed,
             cancel,
         }
         .run(result)
@@ -1218,6 +1286,17 @@ impl Executor {
                             public_message: Some(blocked.public_message),
                             result: blocked.result,
                         });
+                    }
+                    if let Ok(mut made) = handle.turn_failed.lock() {
+                        let meta = session.meta(agent.agent(), &JValue::Null);
+                        let mut so_far = vec![
+                            ("branch".to_string(), branch.clone()),
+                            ("meta".to_string(), meta),
+                        ];
+                        if let JValue::Obj(items) = session.summary() {
+                            so_far.extend(items);
+                        }
+                        *made = Some(JValue::Obj(so_far));
                     }
                     return Err(Fail {
                         status: e.status,

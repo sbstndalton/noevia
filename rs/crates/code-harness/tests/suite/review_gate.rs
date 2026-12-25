@@ -13,7 +13,8 @@
 
 use crate::added::without_added;
 use code_acp::Transport;
-use code_harness::executor::StartRequest;
+use code_actions::policy::{Known, Profile};
+use code_harness::executor::{PolicyLookup, StartRequest};
 use code_harness::executor::{Approvals, Deps, Egress, Engine, Executor, Fail, Jobs};
 use code_harness::review_gate::{self, PlannerReview, ReviewRoles, Reviewer};
 use code_harness::session::Ended;
@@ -461,6 +462,13 @@ fn run(name: &str, sc: &JValue) -> Ran {
             prompt_preparation: "direct".into(),
             tenant_id: Some("qa-tenant".into()),
             review,
+            // `never`: categories the person set to Never.
+            policy: sc.get("never").as_str().map(|row| -> PolicyLookup {
+                let row = row.to_string();
+                Arc::new(move || {
+                    Known::Profile(Profile::from_rows([(row.as_str(), "block")]))
+                })
+            }),
             ..StartRequest::default()
         })
         .unwrap();
@@ -727,5 +735,147 @@ fn which_requests_ask_for_a_run() {
         "Add a running total column",
     ] {
         assert!(!review_gate::asks_to_run(no), "{no}");
+    }
+}
+
+/// noevia#4687: what the sandbox answers to the prompt when the model did not answer its last call.
+const MODEL_FAILED: &str =
+    "The model did not answer, so the task stopped. Try again in a moment.";
+
+/// The fixture's scenario `name`, but the agent's turn ends with [`MODEL_FAILED`]; `extra` steps come
+/// just before that, and `keys` are set on the scenario.
+fn failing(name: &str, extra: Vec<JValue>, keys: Vec<(&str, JValue)>) -> Ran {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let mut sc = f.get("scenarios").get(name).clone();
+    let JValue::Obj(items) = &mut sc else {
+        panic!()
+    };
+    for (k, v) in keys {
+        wtf16::set(items, k, v);
+    }
+    let Some((_, JValue::Arr(script))) = items.iter_mut().find(|(k, _)| k == "script") else {
+        panic!()
+    };
+    let at = script
+        .iter()
+        .position(|st| st.get("send").as_str().is_some_and(|l| l.contains("stopReason")))
+        .unwrap();
+    let failure = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{{\"code\":-32010,\"message\":\"{MODEL_FAILED}\"}}}}\n"
+    );
+    script[at] = JValue::obj([("send", s(&failure))]);
+    for (i, step) in extra.into_iter().enumerate() {
+        script.insert(at + i, step);
+    }
+    run(name, &sc)
+}
+
+fn kinds(ran: &Ran) -> Vec<&str> {
+    ran.journal
+        .iter()
+        .filter_map(|r| r.get("type").as_str())
+        .collect()
+}
+
+#[test]
+fn a_failed_run_with_a_new_commit_is_still_reviewed_and_still_failed() {
+    let ran = failing("approved-and-accepted", Vec::new(), Vec::new());
+    let end = ran.journal.last().unwrap();
+    assert_eq!(end.get("type").as_str(), Some("job.failed"));
+    assert_eq!(end.get("data").get("error").as_str(), Some(MODEL_FAILED));
+    // The answer is in the failure's result, with the head he accepted.
+    let result = end.get("data").get("result");
+    let review = result.get("review");
+    assert_eq!(*review.get("accepted"), JValue::Bool(true), "{}", text(end));
+    assert_eq!(review.get("verdict").as_str(), Some("approve"));
+    let card = row(&ran, "approval.requested").get("data");
+    assert_eq!(card.get("action").as_str(), Some("review_change"));
+    assert_eq!(text(card.get("paths")), r#"["NEW.md"]"#);
+    let head = card.get("arguments").get("headSha");
+    assert!(head.as_str().is_some_and(|h| h.len() == 40));
+    assert_eq!(review.get("headSha"), head);
+    assert_ne!(head, card.get("arguments").get("baseSha"));
+    // The person and the reviewer are told that the run did not finish.
+    let reason = card.get("reason").as_str().unwrap();
+    let said = format!("The task did not finish: {MODEL_FAILED} ");
+    assert!(reason.starts_with(&said), "{reason}");
+    assert!(reason.ends_with("nothing is merged automatically."), "{reason}");
+    let told = format!("The run did not finish: {MODEL_FAILED}");
+    assert!(text(&ran.calls).contains(&told), "{}", text(&ran.calls));
+}
+
+#[test]
+fn a_review_that_is_declined_or_fails_leaves_the_failure_as_it_was() {
+    for (name, reviewed) in [
+        ("reviewed-and-denied", true),
+        ("pin-refused", false),
+        ("engine-throws-at-review", true),
+    ] {
+        let ran = failing(name, Vec::new(), Vec::new());
+        let end = ran.journal.last().unwrap();
+        assert_eq!(end.get("type").as_str(), Some("job.failed"), "{name}");
+        let data = end.get("data");
+        assert_eq!(data.get("error").as_str(), Some(MODEL_FAILED), "{name}");
+        let review = data.get("result").get("review");
+        assert_eq!(*review.get("reviewed"), JValue::Bool(reviewed), "{name}");
+    }
+}
+
+/// Nothing to accept, stopped by the person, or ended in a way that isn't safe to offer: no review.
+#[test]
+fn a_failed_run_without_a_commit_a_stopped_one_and_an_unsafe_one_get_no_review() {
+    let commit = || JValue::obj([("files", JValue::Num(1.0))]);
+    let step = |k: &str| JValue::obj([(k, JValue::Bool(true))]);
+    let never = JValue::obj([(
+        "send",
+        s("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"m1\",\"kind\":\"other\",\"title\":\"github_create_issue\",\"status\":\"completed\",\"rawInput\":{\"title\":\"x\"}}}}\n"),
+    )]);
+    let unconfirmed = wtf16::parse(
+        r#"{"confirmed":false,"report":{"available":true,"state":"open","final":false,"partial":true,"requests":1}}"#,
+    )
+    .unwrap();
+    let cases = [
+        // It changed nothing.
+        ("nothing-changed-card-timeout", vec![], vec![], "job.failed"),
+        (
+            "approved-and-accepted",
+            vec![step("cancel")],
+            vec![],
+            "job.cancelled",
+        ),
+        // The workspace could not be given back.
+        (
+            "approved-and-accepted",
+            vec![step("lock")],
+            vec![],
+            "job.failed",
+        ),
+        // The rules ended it.
+        (
+            "approved-and-accepted",
+            vec![never],
+            vec![("never", s("code:mcp_tools"))],
+            "job.failed",
+        ),
+        // Its way out to the network may still be open.
+        (
+            "changes-requested-on-a-network-task",
+            vec![],
+            vec![("egress", unconfirmed)],
+            "job.failed",
+        ),
+    ];
+    for (i, (name, extra, keys, end)) in cases.into_iter().enumerate() {
+        let mut extra = extra;
+        if i > 0 {
+            extra.insert(0, commit());
+        }
+        let ran = failing(name, extra, keys);
+        let all = kinds(&ran);
+        assert_eq!(all.last(), Some(&end), "case {i}");
+        assert!(!all.contains(&"review.requested"), "case {i}: {all:?}");
+        assert!(!all.contains(&"approval.requested"), "case {i}: {all:?}");
+        let last = ran.journal.last().unwrap().get("data");
+        assert!(last.get("result").get("review").is_nullish(), "case {i}");
     }
 }
