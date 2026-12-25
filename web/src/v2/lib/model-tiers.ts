@@ -107,12 +107,12 @@ export function groupModels(models: readonly InstalledModel[]): TierGroup[] {
   return MODEL_TIERS.map((tier) => ({ tier, rows: sortTier(tiered.filter((r) => r.tier === tier)) })).filter((g) => g.rows.length > 0);
 }
 
-/** Whether a row matches what was typed in the picker's search box (case-insensitive, over the id and its tidy name). */
 /** Every word of the search counts by itself, in any order: "35b think" finds "Think-35B". */
 export function everyWord(text: string, query: string): boolean {
   const hay = text.toLowerCase();
   return query.trim().toLowerCase().split(/\s+/).every((word) => hay.includes(word));
 }
+/** Whether a row matches what was typed in the picker's search box (case-insensitive, over the id and its tidy name). */
 export function matchesQuery(model: InstalledModel, tidyName: string, query: string): boolean {
   return everyWord(`${model.name} ${tidyName}`, query);
 }

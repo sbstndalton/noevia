@@ -36,8 +36,9 @@ function fresh() {
   const lastView = load('last-view.ts', {});
   const pageDrafts = load('page-drafts.ts', {});
   const favoriteModels = load('favorite-models.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}) });
-  return { drafts, lastView, device, pageDrafts, storage: global.localStorage };
+  const newChatFiles = load('new-chat-files.ts', {});
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': pageDrafts, './favorite-models': favoriteModels, './novie-hints': load('novie-hints.ts', {}), './new-chat-files': newChatFiles });
+  return { drafts, lastView, device, pageDrafts, newChatFiles, storage: global.localStorage };
 }
 const place = (user, chatId = 'chat-of-a') => ({ user, view: { kind: 'chat', chatId, projectId: null }, settings: null });
 
@@ -106,7 +107,7 @@ test('drafts saved before owners were recorded are kept only for the account the
 test('storage being unavailable never throws out of sign-in or sign-out', () => {
   global.localStorage = { getItem: () => { throw Error('blocked'); }, setItem: () => { throw Error('blocked'); }, removeItem: () => { throw Error('blocked'); } };
   const drafts = load('chat-drafts.ts', {}), lastView = load('last-view.ts', {});
-  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}), './favorite-models': load('favorite-models.ts', {}), './novie-hints': load('novie-hints.ts', {}) });
+  const device = load('account-device-state.ts', { './account-session': session(), './chat-drafts': drafts, './last-view': lastView, './user-preferences': preferences(), './page-drafts': load('page-drafts.ts', {}), './favorite-models': load('favorite-models.ts', {}), './novie-hints': load('novie-hints.ts', {}), './new-chat-files': load('new-chat-files.ts', {}) });
   assert.doesNotThrow(() => device.claimDeviceState('user-a'));
   assert.doesNotThrow(() => device.clearDeviceState());
 });
@@ -135,4 +136,29 @@ test('the ticks on checklist cards go at sign-out and when another account signs
   storage.setItem(KEY, '[["ui_x:0","101"]]');
   device.claimDeviceState('user-a');
   assert.equal(storage.getItem(KEY), null, 'ticks nobody owns are nobody\'s');
+});
+
+test('files on an unsent new chat: a session that ended by itself keeps them for the same account, another account finds nothing', () => {
+  const held = { chatId: 'n1', contextId: 'ctx-n1', items: [{ name: 'synthetic.txt', path: 'Chats/Text/synthetic.txt', image: false }] };
+  const { device, newChatFiles, storage } = fresh();
+  device.claimDeviceState('user-a');
+  newChatFiles.holdChat('user-a', held);
+  // The session ends: no sign-out ran. The same account comes back.
+  device.claimDeviceState('user-a');
+  assert.equal(newChatFiles.heldChat('user-a').chatId, 'n1');
+  // It ends again, and somebody else signs in: gone from the device, not only not shown.
+  device.claimDeviceState('user-b');
+  assert.equal(storage.getItem('noevia:new-chat-files'), null);
+  assert.equal(storage.keys().some((k) => /synthetic\.txt/.test(storage.getItem(k))), false);
+  device.claimDeviceState('user-a');
+  assert.equal(newChatFiles.heldChat('user-a'), null, 'and it does not come back');
+});
+
+test('files on an unsent new chat that nobody can be named for go at the next sign-in', () => {
+  for (const kept of ['not json', 'null', '{}', '{"chats":[{"chatId":"n1"}]}']) {
+    const { device, storage } = fresh();
+    storage.setItem('noevia:new-chat-files', kept);
+    device.claimDeviceState('user-a');
+    assert.equal(storage.getItem('noevia:new-chat-files'), null, kept);
+  }
 });
