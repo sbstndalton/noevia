@@ -140,8 +140,34 @@ pub(crate) fn spawn(app: Arc<App>, user_dir: PathBuf, body: Bytes, frame: JValue
             .as_ref()
             .map(crate::chat_prepare_native::EngineCatalogue::long_pairs);
         let code_tasks = if let Some(pid) = frame.get("turn").get("projectId").as_str() {
-            let fake_proj = JValue::obj([("id", JValue::Str(pid.to_owned()))]);
-            crate::chat_prepare_native::load_project_code_tasks(&app, &user_dir, &fake_proj).await
+            let diary_space = frame
+                .get("turn")
+                .get("spaceId")
+                .as_str()
+                .is_some_and(crate::chat_graph::is_diary_space);
+            if diary_space {
+                Some(Vec::new())
+            } else {
+                let resolved = app.config.data_dir.as_deref().and_then(|dd| {
+                    let user = user_dir.file_name().and_then(|n| n.to_str())?;
+                    (server_projects::store::user_dir(dd, user).ok().as_deref()
+                        == Some(user_dir.as_path()))
+                    .then_some((dd, user))
+                });
+                if let Some((data_dir, user)) = resolved {
+                    let fake_proj = JValue::obj([("id", JValue::Str(pid.to_owned()))]);
+                    Some(
+                        crate::chat_prepare_native::load_project_code_tasks(
+                            data_dir,
+                            user,
+                            &fake_proj,
+                        )
+                        .await,
+                    )
+                } else {
+                    None
+                }
+            }
         } else {
             None
         };
