@@ -1488,6 +1488,12 @@ async fn her_status_says_what_she_is_doing_elsewhere() {
         him.get("/status").await.json()["doing"],
         json!({"kind": "own", "words": null, "done": null, "of": null, "since": 7, "step": null, "where": null, "thread": null})
     );
+    // A door that says more than belongs to something of her own: no place and no thread go on to his page.
+    door.set(json!({"doing": {"kind": "own", "words": "Drawing", "done": null, "of": null, "since": 7, "step": "drawing", "where": "t3", "thread": "Search in Noevia"}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "own", "words": "Drawing", "done": null, "of": null, "since": 7, "step": "drawing", "where": null, "thread": null})
+    );
     assert_eq!(
         Him::new(him.at).get("/status").await.json(),
         json!({"unlocked": false})
