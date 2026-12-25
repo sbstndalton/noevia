@@ -56,17 +56,18 @@ test('a file is found by its text, once, with its project and the words around t
   });
 });
 
-test('one question for a pause in typing, none for one character or an over-long text, and an old answer is never shown', async () => {
+test('one question for a pause in typing, none for one character, the beginning of an over-long text, and an old answer is never shown', async () => {
   const waiting = {};
   const search = (q) => new Promise((resolve) => { waiting[q] = (files) => resolve(json({ files, truncated: false })); });
   await withDom(server, { handler: handler(search) }, async (d) => {
     const box = await open(d);
     await box.type('b'); await d.settle(400);
-    await box.type('x'.repeat(201)); await d.settle(400);
     assert.deepEqual(box.asked(), []);
+    await box.type('x'.repeat(201)); await d.settle(400);
+    assert.deepEqual(box.asked().splice(0), ['x'.repeat(200)], 'the server takes 200 characters');
     await box.type('be'); await d.settle(60); await box.type('bean');
     await d.waitFor(() => waiting.bean, { what: 'the first question' });
-    assert.deepEqual(box.asked(), ['bean'], 'only the text the person paused on');
+    assert.deepEqual(box.asked().slice(1), ['bean'], 'only the text the person paused on');
     assert.match(d.text(), /Searching…/);
     assert.doesNotMatch(d.text(), /Nothing matches/, 'nothing is ruled out while the files are still read');
     await box.type('beans and');
