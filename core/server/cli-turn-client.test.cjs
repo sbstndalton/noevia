@@ -366,7 +366,7 @@ test('a refusal leaves the front\'s code when it is a known one', async () => {
   let answer = {};
   const store = await fakeStore((req, body, res) => { res.writeHead(answer.status, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer.body)); });
   try {
-    for (const [status, body, kind] of [[409, { code: 'not_signed_in' }, 'not_signed_in'], [409, { code: 'provider_disabled' }, 'provider_disabled'], [409, { code: 'chat_busy' }, 'chat_busy'], [409, {}, 'refused'], [429, {}, 'refused'], [503, {}, 'refused']]) {
+    for (const [status, body, kind] of [[409, { code: 'not_signed_in' }, 'not_signed_in'], [409, { code: 'provider_disabled' }, 'provider_disabled'], [409, { code: 'chat_unchecked' }, 'chat_unchecked'], [409, {}, 'refused'], [429, {}, 'refused'], [503, {}, 'refused']]) {
       answer = { status, body };
       assert.deepEqual(await logged(() => shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })), [`[cli-turn] failed provider=claude-cli kind=${kind} status=${status}`]);
     }
@@ -440,8 +440,8 @@ test('what went along is passed on in the front\'s numbers, and only when they c
   assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), null, good).earlier, good);
 });
 
-test('a chat that could not be checked in time says that, and to send it again', async () => {
-  const store = await fakeStore((req, body, res) => { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'x', code: 'chat_busy' })); });
+test('a chat that could not be checked says that, and to send it again', async () => {
+  const store = await fakeStore((req, body, res) => { res.writeHead(409, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'x', code: 'chat_unchecked' })); });
   try {
     const r = await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
     assert.equal(r.status, 409);

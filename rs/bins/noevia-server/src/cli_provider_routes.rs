@@ -1322,8 +1322,21 @@ struct InternalTurnBody {
 const DIARY_CHAT: &str = "This chat has used your Diary, so it stays on this server. Nothing was sent. Start a new chat to use that model.";
 
 /// The chat could not be looked at in time (cli-turn-client.cjs says the same).
-const BUSY_CHAT: &str =
+const UNCHECKED_CHAT: &str =
     "This chat could not be checked just now, so nothing was sent. Send it again in a moment.";
+
+/// The answer for a chat whose message must not go, by why.
+fn not_sent(state: State) -> Option<Response<Body>> {
+    match state {
+        State::Ok | State::Alone => None,
+        State::Diary => Some(coded(StatusCode::CONFLICT, DIARY_CHAT, "diary_chat")),
+        State::Unchecked => Some(coded(
+            StatusCode::CONFLICT,
+            UNCHECKED_CHAT,
+            "chat_unchecked",
+        )),
+    }
+}
 
 /// Whether the chat ever used the Diary, from what is on disk, its archive included. What cannot be read counts as yes.
 async fn diary_chat(app: &App, user: &str, chat: &str) -> bool {
@@ -1334,10 +1347,10 @@ async fn diary_chat(app: &App, user: &str, chat: &str) -> bool {
 }
 
 /// What of the chat may go along with `now` (server_projects::sign_in_history), read off the async runtime. Whatever goes
-/// wrong reads as a Diary chat: nothing is sent.
+/// wrong reads as not checked: nothing is sent.
 async fn earlier(app: &App, user: &str, chat: &str, now: Option<&str>) -> Earlier {
     let none = || Earlier {
-        state: State::Diary,
+        state: State::Unchecked,
         pairs: Vec::new(),
         total: 0,
         too_old: 0,
@@ -1370,7 +1383,7 @@ fn in_numbers(e: &Earlier) -> Value {
             State::Ok => "ok",
             State::Alone => "alone",
             State::Diary => "diary",
-            State::Busy => "busy",
+            State::Unchecked => "unchecked",
         },
         "sent": e.pairs.len(),
         "total": e.total,
@@ -1463,7 +1476,14 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     };
     if let Some(chat) = &b.chat_id {
         if diary_chat(app, &b.user_id, chat).await {
-            return coded(StatusCode::CONFLICT, DIARY_CHAT, "diary_chat");
+            // Refused either way. This first look cannot tell a Diary chat from one it could not read; the closer one can.
+            let why = if app.config.sign_in_history {
+                earlier(app, &b.user_id, chat, None).await.state
+            } else {
+                State::Diary
+            };
+            return not_sent(why)
+                .unwrap_or_else(|| coded(StatusCode::CONFLICT, DIARY_CHAT, "diary_chat"));
         }
     }
     let cli = match b.cli.as_deref() {
@@ -1504,10 +1524,8 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     let mut along = None;
     if let (true, Some(chat)) = (app.config.sign_in_history, &b.chat_id) {
         let mut e = earlier(app, &b.user_id, chat, Some(&question)).await;
-        match e.state {
-            State::Ok | State::Alone => {}
-            State::Diary => return coded(StatusCode::CONFLICT, DIARY_CHAT, "diary_chat"),
-            State::Busy => return coded(StatusCode::CONFLICT, BUSY_CHAT, "chat_busy"),
+        if let Some(refused) = not_sent(e.state) {
+            return refused;
         }
         turn.prompt = with_earlier(&mut e, &question);
         along = HeaderValue::from_str(&in_numbers(&e).to_string()).ok();

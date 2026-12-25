@@ -1924,7 +1924,7 @@ async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_message
     let _runner = Shutdown(Some(w.runner_with(true).await));
     let dir = w.data.join("users").join(B);
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-    let ids = ["plain", "marked", "archived"];
+    let ids = ["plain", "marked", "archived", "damaged"];
     let list: Vec<String> = ids
         .iter()
         .map(|id| format!(r#"{{"id":"{id}","title":"t"}}"#))
@@ -1944,7 +1944,14 @@ async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_message
     );
     let switch = [("NOEVIA_FEATURE_SIGN_IN_HISTORY", "1".to_string())];
     let on = front_env(&w, true, true, &switch).await;
-    for (id, state) in [("plain", "ok"), ("marked", "diary"), ("archived", "diary")] {
+    // An archive that cannot be read says nothing about the Diary.
+    write("history-damaged.archive.jsonl", "{\"role\":\n");
+    for (id, state) in [
+        ("plain", "ok"),
+        ("marked", "diary"),
+        ("archived", "diary"),
+        ("damaged", "unchecked"),
+    ] {
         let path = format!("/api/cli-providers/earlier/{id}");
         let r = call(on, "GET", &path, MEMBER, "").await;
         assert_eq!(r.json()["state"], state, "{id}: {}", r.body);
@@ -1954,7 +1961,7 @@ async fn a_marked_chat_and_a_diary_call_in_the_archive_are_seen_with_the_message
 /// While others write in the account's chats for longer than a reader waits, the message is refused with a reason of its
 /// own; it is not called a Diary chat.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_chat_that_cannot_be_looked_at_in_time_is_busy() {
+async fn a_chat_that_cannot_be_looked_at_is_not_called_a_diary_chat() {
     let w = World::new();
     let _runner = Shutdown(Some(w.runner_with(true).await));
     let on = store_router_with(&w, true, true);
@@ -1971,12 +1978,22 @@ async fn a_chat_that_cannot_be_looked_at_in_time_is_busy() {
     let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &body).await;
     assert_eq!(status, 409, "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["code"], "chat_busy");
+    assert_eq!(v["code"], "chat_unchecked");
     assert!(!text.contains("Diary"), "{text}");
     assert!(!sidecar_home(&w).join("turns.jsonl").exists());
     drop(held);
     let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &body).await;
     assert_eq!(status, 200, "{text}");
+    // The same for a stored chat that is damaged; with the switch off the older answer stands.
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    std::fs::write(dir.join("history-c1.json"), "{\"history\":[").unwrap();
+    for (router, code) in [(&on, "chat_unchecked"), (&store_router(&w, true), "diary_chat")] {
+        let (status, text) = internal_turn(router, Some(STORE_TOKEN), &body).await;
+        assert_eq!(status, 409, "{text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["code"], code);
+    }
+    let after = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    assert_eq!(sent, after, "nothing more reached the program");
 }
 
 /// The page asks before a message is written: numbers only, only its own account's chat, and only with the switch on.
