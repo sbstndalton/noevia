@@ -48,10 +48,8 @@ export function CodeResult({ task, projectId, result, changes, lines, seen, file
   const why = result.state !== 'apart' ? '' : !result.canTake ? (result.code === 'not_allowed' ? '' : takeRefused(result.code ?? undefined)) : lines === 'cut' ? t('folders.take.cut') : lines === 'none' ? t('folders.take.unread') : '';
   const unsized = result.canTake && lines === 'all' && !!changes && changes.files.some(needsSize);
   const rest = () => restRef.current();
-  const ends = task.status === 'completed' || result.state !== 'apart' ? '' : t('folders.take.unfinished');
   return (
     <div data-code-result={result.state} className="code-result">
-      {ends && <p data-result-unfinished="">{ends}</p>}
       {why && <p className="code-quiet">{why}</p>}
       {problem && <p role="alert" className="code-problem">{problem}</p>}
       {result.canTake && (lines === 'cut' || (unsized && !!problem)) && <button type="button" data-result-rest="" className="code-result-more" disabled={!!busy} onClick={rest}>{t(busy === 'lines' ? 'folders.take.restComing' : unsized ? 'common.tryAgain' : 'folders.take.rest')}</button>}
@@ -61,7 +59,7 @@ export function CodeResult({ task, projectId, result, changes, lines, seen, file
       {download.note}
       <div>
         {download.button}
-        {offered && <Button data-result-take="" className="h-auto whitespace-normal phone:min-h-touch" disabled={!!busy || seen !== 'seen' || !filesSeen} {...armed}>{t(busy === 'take' ? 'folders.take.taking' : 'folders.take.take')}</Button>}
+        {offered && <Button data-result-take="" className="phone:min-h-touch" disabled={!!busy || seen !== 'seen' || !filesSeen} {...armed}>{t(busy === 'take' ? 'folders.take.taking' : 'folders.take.take')}</Button>}
       </div>
     </div>
   );

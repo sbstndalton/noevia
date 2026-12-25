@@ -131,4 +131,5 @@ export const DE_DE_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.gone": "Gelöscht, war {size}.",
   "folders.binary.changed": "Geändert: vorher {before}, jetzt {after}.",
   "folders.files.none": "Nichts darin lässt sich herunterladen.",
+  "folders.fileGone": "Die Aufgabe hat diese Datei gelöscht. Wird ihre Arbeit in den Ordner übernommen, ist sie auch dort weg.",
 };

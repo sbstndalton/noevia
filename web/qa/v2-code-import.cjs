@@ -110,12 +110,12 @@ const contrast = () => {
         await p.locator('[data-question]').waitFor(); await p.waitForTimeout(900);
         const buttons = p.locator('[data-question] button'); await buttons.last().click(); await p.waitForTimeout(300); check(s.decisions.length === 1 && s.decisions[0].approvalId === 'q1', `${at}: his answer goes to this task (${JSON.stringify(s.decisions)})`);
         s.about = { files: 1, bytes: 214, leftOut: [{ reason: 'link', count: 1, names: ['photos/latest'] }], deleted: { count: 1, names: ['old-beds.md'] } };
-        s.changes = { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'beds.md', patch: 'diff --git a/beds.md b/beds.md\n@@ -1,2 +1,2 @@\n-- Beans, May\n - Peas, March\n+- Beans, May', truncated: false }] };
+        s.changes = { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'beds.md', patch: 'diff --git a/beds.md b/beds.md\n@@ -1,2 +1,2 @@\n-- Beans, May\n - Peas, March\n+- Beans, May', truncated: false }, { path: 'old-beds.md', patch: 'diff --git a/old-beds.md b/old-beds.md\ndeleted file mode 100644\nindex 1..0\n--- a/old-beds.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-- Leeks, June', truncated: false }] };
         Object.assign(t1, { status: 'completed', result: { tools: 3 }, lies: { state: 'apart', canTake: true, code: null, head: 'b' }, updatedAt: Date.now() }); await p.locator('[data-work-lies]').waitFor({ timeout: 8000 }); await p.waitForTimeout(300); await shot('24-done'); check((await side()) <= 0, `${at}: nothing sideways when it is done`);
         await p.waitForTimeout(900); await p.locator('[data-result-take]').click(); await p.waitForTimeout(400); await shot('24b-taken'); check(s.taken.length === 1 && s.taken[0].head === 'b', `${at}: the version he saw is taken into the folder (${JSON.stringify(s.taken)})`);
         // One that was stopped half way, with a picture among its files: the button wakes only once the picture's place was in view.
         const png = 'diff --git a/plan.png b/plan.png\nBinary files a/plan.png and b/plan.png differ';
-        s.pieces = [{ path: 'plan.png', patch: png, binary: { before: 48200, after: 51900 } }]; s.step = 1000; s.about = { files: 2, bytes: 52114 };
+        s.pieces = [{ path: 'plan.png', patch: png, binary: { before: 48200, after: 51900 } }]; s.step = 1000; s.about = { files: 2, bytes: 52114, deleted: { count: 1, names: ['old-beds.md'] } };
         s.changes = { ...s.changes, files: [{ path: 'plan.png', patch: png, truncated: false }, ...s.changes.files] };
         s.tasks.push({ ...t1, id: 'half', status: 'cancelled', result: null, lies: { state: 'apart', canTake: true, code: null, head: 'b' } });
         await go('#/code/task/half', '[data-result-unfinished]'); await p.locator('[data-must-see]').waitFor(); await p.waitForTimeout(900); await shot('26-half'); check((await side()) <= 0, `${at}: nothing sideways with a file without lines`);

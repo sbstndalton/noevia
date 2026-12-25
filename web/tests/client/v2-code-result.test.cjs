@@ -24,7 +24,7 @@ test('a server that says nothing about it, a task that changed nothing, and a me
 });
 test('taken into the folder: exactly the version whose lines he saw; then it says so and the button is gone', async () => {
   await done({}, async (d) => {
-    assert.match(d.lies(), /kept on its own copy/); assert.match(d.files().textContent, /^Download · 1 file, 1\.8 ?kB$/i); assert.equal(d.take().textContent, 'Take into the folder');
+    assert.match(d.lies(), /kept on its own copy/); assert.equal(d.files().textContent, 'Download'); assert.match(d.q('[data-result-size]').textContent, /^Download: 1 file, 1\.8 ?kB$/i); assert.equal(d.take().textContent, 'Take into the folder');
     await d.click(d.take()); await d.settle(150);
     assert.deepEqual(d.s.taken, [{ task: 'o1', head: 'b' }]); assert.equal(d.lies(), 'This work is in the folder. The next task starts with it.'); assert.ok(!d.take()); assert.ok(d.files(), 'the files are still his');
   });
@@ -92,7 +92,7 @@ test('a file that is no text: its name and sizes, and that this is all there is 
 });
 test('a task that failed or was stopped: the same, and it says that it didn’t finish; work that could not be put away has a sentence and no button', async () => {
   for (const status of ['failed', 'cancelled']) await done({ task: { status, result: null } }, async (d) => {
-    const told = d.q('[data-result-unfinished]'); assert.match(told.textContent, /didn’t finish/); assert.ok(told.compareDocumentPosition(d.take()) & 4, 'above the button'); await d.click(d.take()); await d.settle(120); assert.equal(d.s.taken.length, 1);
+    const told = d.q('[data-result-unfinished]'); assert.match(told.textContent, /didn’t finish/); assert.ok(told.compareDocumentPosition(d.q('[data-work-lies]')) & 4, 'before anything else about the work'); assert.ok(told.compareDocumentPosition(d.take()) & 4, 'above the button'); await d.click(d.take()); await d.settle(120); assert.equal(d.s.taken.length, 1);
   });
   await done({}, async (d) => assert.ok(!d.q('[data-result-unfinished]')));
   await done({ task: { status: 'failed', result: null }, lies: { ...APART, canTake: false, code: 'not_released' } }, async (d) => { assert.ok(!d.take()); assert.match(d.q('[data-code-result]').textContent, /could be put away cleanly, so it can’t be taken in/); });
@@ -108,5 +108,15 @@ test('the end of the lines alone is not enough: their beginning must have been i
       assert.equal(d.take().disabled, true); assert.equal(d.q('[data-question-more]').textContent, 'It begins further up');
       await d.act(async () => { for (const [o, el] of seers) if (el.hasAttribute('data-request-start')) o.cb([{ target: el, isIntersecting: true }]); }); await d.settle(60); assert.equal(d.take().disabled, false);
     } finally { globalThis.IntersectionObserver = was; }
+  });
+});
+
+test('a file the task deleted is said to be, on the change itself: also an empty one, and only by git’s own words', async () => {
+  const gone = { path: 'old.md', patch: 'diff --git a/old.md b/old.md\ndeleted file mode 100644\nindex 1..0\n--- a/old.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-Beans', truncated: false };
+  const empty = { path: 'empty.md', patch: 'diff --git a/empty.md b/empty.md\ndeleted file mode 100644\nindex e69de29..0000000', truncated: false };
+  const says = { path: 'says.md', patch: 'diff --git a/says.md b/says.md\n@@ -1 +1 @@\n-a\n+deleted file mode 100644', truncated: false };
+  await done({ changes: { ...LINES, files: [gone, empty, says] } }, async (d) => {
+    const told = d.qa('[data-changes] > section').map((x) => [x.querySelector('.code-head > span').textContent, !!x.querySelector('[data-file-gone]')]); assert.deepEqual(told, [['old.md', true], ['empty.md', true], ['says.md', false]]);
+    assert.match(d.q('[data-file-gone]').textContent, /deletes it there too/); assert.doesNotMatch(d.q('[data-changes]').textContent, /No line changed/);
   });
 });

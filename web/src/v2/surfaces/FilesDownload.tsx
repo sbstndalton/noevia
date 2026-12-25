@@ -32,7 +32,7 @@ function useAbout(at: string, version: string, wanted: boolean): FilesAbout | 'r
   return about;
 }
 
-/** One zip of the files at `at`: what it leaves out and what isn't in it any more, said before he presses (`note`), and the button with how many and how large (`button`), or why there is none.
+/** One zip of the files at `at`: how many and how large, what it leaves out and what isn't in it any more, said before he presses (`note`), and the button (`button`), or why there is none.
  *  `version`: another one is looked at anew. */
 export function useDownload(at: string, name: string, version: string, wanted: boolean): { note: ReactNode; button: ReactNode; problem: string } {
   const t = useT();
@@ -51,6 +51,7 @@ export function useDownload(at: string, name: string, version: string, wanted: b
     problem,
     note: zip && (
       <>
+        {zip.allowed && <p data-result-size="" className="code-quiet">{t('folders.take.files')}: {t.plural('folders.files', zip.files)}, {formatSize(zip.bytes, t.locale)}</p>}
         {zip.leftOut.length + zip.deleted.count > 0 && (
           <div data-result-about="" className="code-quiet"><p>{t('folders.files.without')}</p>
             <ul>{zip.leftOut.map((l) => <Names key={l.reason} label={t(pick(REASONS, l.reason) ?? 'folders.why.unknown')} count={l.count} names={l.names} />)}{zip.deleted.count > 0 && <Names label={t('folders.files.deleted')} count={zip.deleted.count} names={zip.deleted.names} />}</ul></div>
@@ -58,6 +59,6 @@ export function useDownload(at: string, name: string, version: string, wanted: b
         {!zip.allowed && <p className="code-quiet">{t(pick(NO_ZIP, zip.code) ?? 'folders.take.noFiles')}</p>}
       </>
     ),
-    button: (!zip || zip.allowed) && <Button variant="secondary" data-result-files="" className="h-auto whitespace-normal phone:min-h-touch" disabled={busy || about === 'reading'} onClick={() => void load()}><Download aria-hidden />{t(busy ? 'folders.take.loading' : 'folders.take.files')}{zip && ` · ${t.plural('folders.files', zip.files)}, ${formatSize(zip.bytes, t.locale)}`}</Button>,
+    button: (!zip || zip.allowed) && <Button variant="secondary" data-result-files="" className="phone:min-h-touch" disabled={busy || about === 'reading'} onClick={() => void load()}><Download aria-hidden />{t(busy ? 'folders.take.loading' : 'folders.take.files')}</Button>,
   };
 }

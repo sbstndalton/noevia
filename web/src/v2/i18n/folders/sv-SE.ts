@@ -131,4 +131,5 @@ export const SV_SE_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.gone": "Raderad, var {size}.",
   "folders.binary.changed": "Ändrad: {before} före, {after} nu.",
   "folders.files.none": "Inget i den kan laddas ner.",
+  "folders.fileGone": "Uppgiften raderade den här filen. Tas arbetet in i mappen raderas den där också.",
 };

@@ -131,4 +131,5 @@ export const FR_FR_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.gone": "Supprimé, faisait {size}.",
   "folders.binary.changed": "Modifié : {before} avant, {after} maintenant.",
   "folders.files.none": "Rien ne peut en être téléchargé.",
+  "folders.fileGone": "La tâche a supprimé ce fichier. Reprendre son travail dans le dossier l’y supprime aussi.",
 };

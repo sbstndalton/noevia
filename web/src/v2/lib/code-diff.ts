@@ -84,3 +84,6 @@ export const countRows = (rows: readonly DiffRow[]): { added: number; removed: n
 
 /** A change git shows no lines of: the file is no text. */
 export const isBinary = (patch: string): boolean => patchRows(patch).some((r) => r.kind === 'note' && r.text === 'binary');
+
+/** The change takes the file away. Git says so before the first line of it, so nothing written in the file can say it. */
+export const isDeletion = (patch: string): boolean => /^deleted file mode /m.test(patch.split(/^@@ /m, 1)[0]);

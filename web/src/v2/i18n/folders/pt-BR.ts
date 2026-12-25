@@ -131,4 +131,5 @@ export const PT_BR_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.gone": "Excluído, tinha {size}.",
   "folders.binary.changed": "Alterado: antes {before}, agora {after}.",
   "folders.files.none": "Não há nada que possa ser baixado.",
+  "folders.fileGone": "A tarefa excluiu este arquivo. Levar o trabalho para a pasta também o exclui de lá.",
 };

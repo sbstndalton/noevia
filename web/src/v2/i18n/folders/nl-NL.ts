@@ -131,4 +131,5 @@ export const NL_NL_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.gone": "Verwijderd, was {size}.",
   "folders.binary.changed": "Gewijzigd: eerst {before}, nu {after}.",
   "folders.files.none": "Er is niets dat kan worden gedownload.",
+  "folders.fileGone": "De taak heeft dit bestand verwijderd. Neem je het werk over in de map, dan verdwijnt het daar ook.",
 };

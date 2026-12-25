@@ -5,7 +5,7 @@ import { Button } from '../components/ui/button';
 import { CodeHead, CodeLines, LineCount } from '../components/CodeLines';
 import { AcceptSummary, AcceptWhat, ReviewVerdict } from '../components/PipelineCards';
 import { AnswerScope, PlanApproval } from '../components/TaskApproval';
-import { patchRows } from '../lib/code-diff';
+import { isDeletion, patchRows } from '../lib/code-diff';
 import { changesMissing } from '../lib/code-tab-model';
 import { isPipelineCard } from '../lib/pipeline-model';
 import { questionWords, isToolName } from '../lib/question-model';
@@ -102,13 +102,13 @@ export function ChangedCode({ changes, waiting = false }: { changes: Extract<Cod
   const open = files.length === 1 || files.reduce((n, f) => n + f.rows.length, 0) <= OPEN_LINES;
   return (
     <section aria-label={t('projects.code.changes')} className="code-parts" data-changes="">
-      {files.map((f) => <ChangedFile key={f.path} path={f.path} rows={f.rows} binary={f.binary} cut={f.truncated} open={open} waiting={waiting} />)}
+      {files.map((f) => <ChangedFile key={f.path} path={f.path} rows={f.rows} gone={isDeletion(f.patch)} binary={f.binary} cut={f.truncated} open={open} waiting={waiting} />)}
       {changes.truncated && <p>{t('projects.code.filesCut')}</p>}
     </section>
   );
 }
 
-function ChangedFile({ path, rows, binary, cut, open, waiting }: { path: string; rows: ReturnType<typeof patchRows>; binary?: { before: number | null; after: number | null }; cut: boolean; open: boolean; waiting: boolean }) {
+function ChangedFile({ path, rows, gone, binary, cut, open, waiting }: { path: string; rows: ReturnType<typeof patchRows>; /** The task deleted it. */ gone: boolean; binary?: { before: number | null; after: number | null }; cut: boolean; open: boolean; waiting: boolean }) {
   const t = useT();
   const [unfolded, setShown] = useState(open);
   const shown = waiting || unfolded;
@@ -120,8 +120,9 @@ function ChangedFile({ path, rows, binary, cut, open, waiting }: { path: string;
   return (
     <section>
       {waiting ? head : <button type="button" className="code-file" aria-expanded={shown} onClick={() => setShown(!shown)}>{head}</button>}
+      {gone && <p data-file-gone="">{t('folders.fileGone')}</p>}
       {shown && rows.length > 0 && <CodeLines label={t('projects.approval.changesTo', { path })} rows={rows} />}
-      {shown && rows.length === 0 && !cut && <p className="code-quiet">{t('projects.code.noLines')}</p>}
+      {shown && rows.length === 0 && !cut && !gone && <p className="code-quiet">{t('projects.code.noLines')}</p>}
       {shown && cut && <p>{t('projects.code.diffCut')}</p>}
     </section>
   );

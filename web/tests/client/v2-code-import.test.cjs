@@ -330,7 +330,7 @@ test('a folder’s own files: the button only where that folder says that it can
   const s = foldersServer({ can: none, folders: [folder({ can: { download: true } })], zip: { leftOut: [{ reason: 'link', count: 1, names: ['photos/latest'] }] } });
   await sheet({ s }, async (d) => {
     await d.open(); await d.press('[data-more="f_1"]'); await d.settle(60);
-    const box = d.q('[data-folder-files]'); assert.match(box.textContent, /^Not in the download:A link to somewhere else: photos\/latestDownload · 42 files, 17\d(\.\d)? ?kB$/i); assert.equal(d.calls('GET', /files$/).length, 0);
+    const box = d.q('[data-folder-files]'); assert.match(box.textContent, /^Download: 42 files, 17\d(\.\d)? ?kBNot in the download:A link to somewhere else: photos\/latestDownload$/i); assert.equal(d.calls('GET', /files$/).length, 0);
     s.refuse.zip = { status: 409, body: { error: 'Made-up words.', code: 'busy' } }; await d.press('[data-result-files]'); await d.settle(60); assert.match(d.q('[data-folder-files] [role="alert"]').textContent, /Something else is at work right now/);
     const names = []; const was = [URL.createObjectURL, URL.revokeObjectURL, d.w.HTMLAnchorElement.prototype.click]; URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => undefined; d.w.HTMLAnchorElement.prototype.click = function () { names.push(this.download); };
     try { await d.press('[data-result-files]'); await d.settle(60); } finally { [URL.createObjectURL, URL.revokeObjectURL, d.w.HTMLAnchorElement.prototype.click] = was; }

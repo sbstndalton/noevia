@@ -131,4 +131,5 @@ export const ES_ES_FOLDERS: Record<FoldersKey, string> = {
   "folders.binary.gone": "Eliminado, ocupaba {size}.",
   "folders.binary.changed": "Cambiado: antes {before}, ahora {after}.",
   "folders.files.none": "No hay nada que se pueda descargar.",
+  "folders.fileGone": "La tarea eliminó este archivo. Si pasas su trabajo a la carpeta, también se elimina allí.",
 };

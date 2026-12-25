@@ -39,11 +39,12 @@
 .code-file:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
 
 /* Two quiet words under the talk that open: no marks, a small arrow after each. */
-.code-result { display: flex; flex-direction: column; gap: var(--sp-2) }
+.code-result { container-type: inline-size; display: flex; flex-direction: column; gap: var(--sp-2) }
 .code-result p { margin: 0 }
-.code-result > div:last-child { display: flex; flex-wrap: wrap; gap: var(--sp-2) }
+/* One row: what he can have, and what he does. Where they don't fit beside each other, under each other. */
+.code-result > div:last-child { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2) }
+@container (max-width: 335px) { .code-result > div:last-child { flex-direction: column; align-items: stretch } }
 .code-result ul { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere }
-.code-result > div:last-child > :last-child:not(:first-child) { margin-inline-start: auto }
 .code-result-more { align-self: start; min-height: 32px; color: var(--text); font-size: 14px; text-decoration: underline; text-underline-offset: 3px }
 .code-result-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
 @media (pointer: coarse) { .code-result-more { min-height: 44px } }
