@@ -176,6 +176,7 @@ function filesWorld() {
   w.handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags: {} };
     if (rel === '/api/workspace') return { projects: [], freeChats: [chatRow('old', 'An older chat')] };
+    if (w.sentElsewhere && rel === `/api/chats/${w.sentElsewhere}/history` && method === 'GET') return { history: [{ role: 'user', content: 'What is in it?', files: ['soup.txt'] }, { role: 'assistant', content: 'Leeks.' }], revision: 'r' };
     if (rel === '/api/models/installed') return [{ id: 's', name: 'S' }];
     if (rel === '/api/health') return { ok: true, inferenceUp: true };
     let m = /^\/api\/chats\/([^/]+)\/context$/.exec(rel);
@@ -284,6 +285,54 @@ test('a file that came back after a reload can still be removed at the server on
     await d.click(await d.waitFor(() => d.q('button[aria-label="Remove soup.txt"]:not([disabled])'), { what: 'the file on the message box' })); await d.settle(200);
     assert.deepEqual(w.deleted, [[id, w.at('soup.txt')]]);
     assert.equal(chip(d), '');
+  });
+});
+
+// What another tab does: it takes the chat out of what the browser holds. A tab that is awake hears of it, one that is asleep does not.
+for (const [who, reload] of [['the tab that attached them', false], ['a tab that took them up after a reload', true]]) {
+  for (const asleep of [false, true]) {
+    test(`two files, sent in another tab: ${who}${asleep ? ', asleep meanwhile,' : ''} can neither delete them nor make the chat new again`, async () => {
+      const w = filesWorld();
+      await onNewChat(w, async (d) => {
+        await d.attach(); await d.attach();
+        const [id] = Object.keys(w.stores);
+        if (reload) await d.reload();
+        assert.equal(d.qa('[aria-label="Files attached to your message"] li').length, 2);
+        await d.goTo('#/chat/old');
+        w.sentElsewhere = id;
+        const before = d.w.localStorage.getItem(HELD);
+        await d.act(async () => {
+          d.w.localStorage.removeItem(HELD);
+          if (!asleep) d.w.dispatchEvent(new d.w.StorageEvent('storage', { key: HELD, oldValue: before, newValue: null }));
+        });
+        await d.goTo(`#/chat/${id}`);
+        await d.waitFor(() => /Leeks/.test(d.text()), { what: 'the chat as the other tab sent it' });
+        const x = d.q('button[aria-label="Remove soup.txt"]');
+        if (!asleep) assert.equal(x, null, 'the file is not on the message box any more');
+        // Asleep and without a sign of life since: the very first thing he does is ×.
+        if (x) { await d.click(x); await d.settle(200); }
+        assert.deepEqual(w.deleted, [], 'nothing is deleted');
+        assert.equal(chip(d), '');
+        assert.deepEqual(heldIds(d), [], 'not a new chat again');
+        await newChat(d);
+        await type(d, 'Another matter'); await pressEnter(d); await d.settle(300);
+        assert.notEqual(w.sent.at(-1).chatId, id);
+      });
+    });
+  }
+}
+
+test('a tab that wakes up on a new chat another tab has sent begins another one', async () => {
+  const w = filesWorld();
+  await onNewChat(w, async (d) => {
+    await d.attach();
+    const [id] = Object.keys(w.stores);
+    await d.act(async () => { d.w.localStorage.removeItem(HELD); });
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('focus')); }); await d.settle(200);
+    assert.equal(chip(d), '');
+    await type(d, 'Another matter'); await pressEnter(d); await d.settle(300);
+    assert.notEqual(w.sent[0].chatId, id);
+    assert.deepEqual(w.deleted, []);
   });
 });
 

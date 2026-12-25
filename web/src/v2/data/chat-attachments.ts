@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
-import { heldChat, holdChat } from '../../shared/new-chat-files';
+import { heldChat, holdChat, lookForLetGo, onLetGoElsewhere } from '../../shared/new-chat-files';
 import { apiFetch, deleteProjectFile, uploadProjectFile } from '../../shared/api';
 import { fileToBase64 } from '../../shared/sources';
 import { uploadTakenNames, uploadUnderFreeName } from '../../shared/project-files';
@@ -103,6 +103,12 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     }
   }, [slots, user]);
 
+  // Another tab sent it: the files belong to that message now. This one shows them no longer, holds nothing, and has no way left to delete them.
+  useEffect(() => onLetGoElsewhere((ids) => {
+    for (const id of ids) { kept.current.delete(id); homes.current.delete(id); contexts.current.delete(id); written.current.delete(id); }
+    setSlots((all) => (ids.some((id) => all[id]?.items.length) ? { ...all, ...Object.fromEntries(ids.filter((id) => all[id]).map((id) => [id, { ...all[id], items: [] }])) } : all));
+  }), []);
+
   const patchSlot = useCallback((id: string, fn: (s: Slot) => Slot) => setSlots((all) => ({ ...all, [id]: fn(all[id] ?? EMPTY) })), []);
   const setBusy = (id: string, on: boolean) => setBusyChats((cur) => { const n = new Set(cur); if (on) n.add(id); else n.delete(id); return n; });
 
@@ -165,6 +171,7 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
   /** Take one file off the next message. In a free chat its own storage is cleared too; a project's file stays in the project. */
   const remove = useCallback(async (name: string): Promise<void> => {
     const forChat = chatId;
+    lookForLetGo();
     const item = slotsRef.current[forChat]?.items.find((a) => a.name === name);
     if (!item) return;
     const ctx = latest.current.project ? null : contexts.current.get(forChat) ?? storage(homes.current.get(forChat));
