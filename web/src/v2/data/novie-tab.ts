@@ -276,7 +276,7 @@ export class NovieTab {
     const { at, mood, live, card } = this.state;
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
-    tellHer({ at, mood: at !== 'open' || mood === 'away' || !this.known() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
@@ -342,17 +342,18 @@ export class NovieTab {
     return this.state.at === 'open' && !this.closed && !this.now?.stream && !this.asking && (!this.waiting || this.state.mood === 'asleep') && this.deps.visible() ? this.refresh(false, quiet) : Promise.resolve();
   }
 
-  /** When a look got an answer, and when the page told him something under his box. */
+  /** When she was last asked, when a look got an answer, and when the page told him something under his box. */
+  private askedAt = 0;
   private looked = 0;
   private noted = 0;
   /** What she does elsewhere, as long as that is not old. By the clock: an answer that never comes, a phone that slept or a page he comes back to doesn't keep it. */
   doing(): Doing | null { return Math.abs(this.deps.now() - this.looked) <= DOING_MS ? this.state.doing : null; }
   /** Whether anybody knows how she is: a look got an answer, or her line spoke, not too long ago. */
-  known(): boolean { return Math.abs(this.deps.now() - Math.max(this.looked, this.lastHeard)) <= KNOWN_MS; }
+  sure(): boolean { return Math.abs(this.deps.now() - Math.max(this.looked, this.lastHeard)) <= KNOWN_MS; }
   private drawn = '';
   /** Draws again when something has become too old to stand there. */
   private age(): void {
-    const now = `${!!this.doing()} ${this.known()}`;
+    const now = `${!!this.doing()} ${this.sure()}`;
     if (this.state.at !== 'open' || now === this.drawn) return;
     this.drawn = now;
     this.set({});
@@ -362,7 +363,8 @@ export class NovieTab {
     this.age();
     const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own', now = this.deps.now();
     const every = !this.listeners.size || mood === 'asleep' ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
-    return now - this.looked >= every - 500 ? this.look(!!note && now - this.noted < LOOK_MS) : Promise.resolve();
+    // From the asking, not from the answer: one that takes a second would let every other look go by.
+    return now - this.askedAt >= every - 500 ? this.look(!!note && now - this.noted < LOOK_MS) : Promise.resolve();
   }
 
   /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
@@ -372,6 +374,7 @@ export class NovieTab {
     const turn = this.turn;
     const late = () => this.closed || this.turn !== turn;
     this.asking = true;
+    this.askedAt = this.deps.now();
     for (const t of this.talks) t.fresh = false;
     this.onlyLocked = false;
     try {

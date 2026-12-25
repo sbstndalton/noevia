@@ -9,7 +9,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.doing.elsewhere": "Bezig in een andere chat",
   "novie.doing.own": "Doet iets voor zichzelf",
   "novie.doing.in.t3": "Bezig in T3",
-  "novie.doing.in.phone": "Bezig in de telefoonapp",
+  "novie.doing.in.phone": "Bezig in de mobiele app",
   "novie.doing.in.terminal": "Bezig in een terminal",
   "novie.doing.in.tab": "Bezig in een andere chat",
   "novie.doing.thread": "in “{thread}”",

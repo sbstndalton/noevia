@@ -9,7 +9,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.doing.elsewhere": "Upptagen i en annan chatt",
   "novie.doing.own": "Gör något eget",
   "novie.doing.in.t3": "Upptagen i T3",
-  "novie.doing.in.phone": "Upptagen i telefonappen",
+  "novie.doing.in.phone": "Upptagen i mobilappen",
   "novie.doing.in.terminal": "Upptagen i en terminal",
   "novie.doing.in.tab": "Upptagen i en annan chatt",
   "novie.doing.thread": "i ”{thread}”",

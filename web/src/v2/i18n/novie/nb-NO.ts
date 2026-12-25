@@ -9,7 +9,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.doing.elsewhere": "Opptatt i en annen samtale",
   "novie.doing.own": "Gjør noe eget",
   "novie.doing.in.t3": "Opptatt i T3",
-  "novie.doing.in.phone": "Opptatt i telefonappen",
+  "novie.doing.in.phone": "Opptatt i mobilappen",
   "novie.doing.in.terminal": "Opptatt i en terminal",
   "novie.doing.in.tab": "Opptatt i en annen samtale",
   "novie.doing.thread": "i «{thread}»",

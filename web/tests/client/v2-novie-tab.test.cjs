@@ -1869,6 +1869,29 @@ test('what she is doing is never old: not with a notice under his box, not when 
   });
 });
 
+test('an answer that takes its time: she is asked every five seconds all the same, and what she is doing does not go on and off', async () => {
+  for (const takes of [100, 600, 800, 950, 1200, 4000]) await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() };
+    m.deps.now = () => clock.now;
+    m.she.doing = { kind: 'elsewhere', words: 'Fixing the search', done: null, of: null, since: null, step: null, where: 't3', thread: null };
+    const { tab } = await page(d, m), line = () => d.q('[data-novie-doing]')?.textContent;
+    assert.equal(line(), 'Fixing the search');
+    let answer = null, asked = 0;
+    m.she.answer['/status'] = () => { asked += 1; return new Promise((good) => { answer = () => good(status({ doing: m.she.doing })); }); };
+    const gone = [];
+    for (let s = 5; s <= 120; s += 5) {
+      await d.act(async () => { void tab.glance(); await tick(); });
+      if (!line()) gone.push(s);
+      clock.now += takes;
+      await d.act(async () => { answer?.(); answer = null; await tick(); });
+      if (!line()) gone.push(s + takes / 1000);
+      clock.now += 5000 - takes;
+    }
+    assert.deepEqual([gone, asked >= 23], [[], true], `${takes} ms: asked ${asked} times`);
+    tab.close();
+  });
+});
+
 test('how often she is asked: every few seconds while she does something elsewhere and he looks, seldom otherwise', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d), m = madeUp();
