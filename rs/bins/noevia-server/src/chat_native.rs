@@ -824,6 +824,9 @@ async fn drive(
     if let Some(c) = verified_constitution.as_deref() {
         crate::constitution_routes::prepend_to_first_system_if_absent(&mut p.messages, c);
     }
+    // noevia#4719: core offers no card, whatever the reason the turn went through it.
+    let cards = crate::chat_prepare_native::generative_ui(&app).await;
+    crate::chat_prepare_native::offer_card_to_handed_off(&mut p, cards);
     drive_prepared(
         app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p,
         shadow, detach, None,
