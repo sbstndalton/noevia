@@ -18,6 +18,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.hello.titleNoName": "Hallo.",
   "novie.hello.body": "Dit is je gesprek met Novie. Er is nog niets gezegd.",
   "novie.older": "Eerdere berichten tonen",
+  "novie.begins": "Deze chat begint hier.",
+  "novie.why.noOlder": "De eerdere berichten zijn niet binnengekomen. Probeer het later opnieuw.",
   "novie.sending": "Versturen…",
   "novie.thinking": "Ze heeft je bericht.",
   "novie.uses": "Gebruikt: {name}",
