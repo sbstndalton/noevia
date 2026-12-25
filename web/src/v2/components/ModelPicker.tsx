@@ -281,6 +281,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const [roles, setRoles] = useState<Awaited<ReturnType<typeof fetchAutoRoles>> | null>(null);
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** A project's level on its way. It locks no row: he may press a model meanwhile, and that is saved after it. */
+  const levelSave = useRef<Promise<unknown> | null>(null);
   const aiPane = useAiAvailable();
   const aiSettled = useAiProbeSettled();
   const signInsOn = useFeature('cliSignIn').on;
@@ -345,6 +347,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (!project || busy) return;
     setError(''); setBusy(true);
     try {
+      await levelSave.current;
       await saveProjectConfig(project.id, patch);
       await refresh();
       if (close) onDone();
@@ -401,13 +404,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       }
       if (project) {
         if (busy) return;
-        setBusy(true);
-        try {
-          await saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value });
-          await refresh();
-        } finally {
-          setBusy(false);
-        }
+        const saving = saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value }).then(() => refresh());
+        levelSave.current = saving.catch(() => undefined);
+        await saving;
         invalidateReasoningSettings();
         setEffort((cur) => (cur ? { ...cur, value } : { value, maxEffort: 'high', mode: 'real', admin: true }));
         return;
@@ -1304,7 +1303,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         <AccountModels
           key={focusedProvider.id}
           project={project}
-          selectedModel={effectiveScope === 'chat' ? (activeChoice?.routing === 'manual' ? activeChoice.model : null) : (project?.model ?? null)}
+          selectedModel={effectiveScope === 'chat' && !followsProject ? (activeChoice?.routing === 'manual' ? activeChoice.model : null) : (project?.model ?? null)}
           busy={busy}
           onPick={(m) => {
             if (effectiveScope === 'chat' && chatModel && focusedChatSource) {

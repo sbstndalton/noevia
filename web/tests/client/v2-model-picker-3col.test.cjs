@@ -1844,3 +1844,41 @@ test('on Auto the thinking level stays in the menu, on every size and in every k
     assert.ok(!d.q('[data-step-slider]'), `${mobile ? 'phone' : 'computer'}, ${effort}, ${JSON.stringify(choice)}`);
   });
 });
+
+test('a project\'s default: a level with the keys and a press on a model right after it are both saved, in that order', async () => {
+  const project = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: 'low', createdAt: 1, updatedAt: 1 };
+  const w = world({ project });
+  let letGo;
+  const held = new Promise((r) => { letGo = r; });
+  const handler = async (p, method, body) => { const out = w.handler(p, method, body); if (method === 'POST' && body?.reasoningEffort) await held; return out; };
+  await withDom(server, { hash: '#/projects/p1', handler }, async (d) => {
+    await openPicker(d, { project, onChoose: null });
+    const slider = d.q('[data-step-slider]');
+    await d.act(async () => { slider.focus(); slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    const row = d.qa('[role="option"]').find((r) => r.textContent.includes('Synth-Plain-8B'));
+    await d.act(async () => { row.focus(); });
+    assert.equal(row.disabled, false, 'the level on its way locks no row');
+    await d.act(async () => { row.click(); });
+    assert.deepEqual(w.puts, [{ reasoningEffort: 'high' }], 'one after the other');
+    await d.act(async () => { letGo(); });
+    await d.waitFor(() => w.puts.length === 2, { what: 'the model' });
+    assert.deepEqual(w.puts[1], { routing: 'manual', model: 'Synth-Plain-8B' });
+  });
+});
+
+test('small things of the menu: a touch that is taken away leaves the level as it was, and Firefox\'s own words are no message', async () => {
+  const { plainError } = await server.ssrLoadModule('/src/v2/lib/errors.ts');
+  assert.equal(plainError(new TypeError('NetworkError when attempting to fetch resource.'), 'Plain.'), 'Plain.');
+  const w = world();
+  await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+    const slider = d.q('[data-step-slider]');
+    const fire = (type, init) => d.act(async () => { slider.dispatchEvent(new d.w.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init })); });
+    await d.act(async () => { slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    assert.equal(levelNow(slider), 'high');
+    await fire('pointerdown'); await fire('pointercancel');
+    await d.settle(600);
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'low', 'what is set');
+    assert.deepEqual(w.puts, []);
+  });
+});
