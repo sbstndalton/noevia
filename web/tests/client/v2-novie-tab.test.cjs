@@ -363,6 +363,7 @@ test('opened after he sent them: the page says how many wait, not which, and nev
     Object.assign(m.she, { runs: ['r_1', 'r_2', 'r_3'], novie: 'answering', messages: [line('m_1', 'him', 'One')] });
     const { tab } = await page(d, m);
     assert.match(d.q('[data-novie-more-wait]').textContent, /^2 more of your messages wait for her\.$/);
+    assert.equal(d.q('[data-novie-waits-line]').textContent.trim(), '2 messages wait', 'the line for a low view counts them too');
     // An asking that began before this message left can't know of it.
     const slow = held(() => status({ runs: ['r_1', 'r_2'], novie: 'answering' }));
     m.she.answer['/status'] = slow.answer;
