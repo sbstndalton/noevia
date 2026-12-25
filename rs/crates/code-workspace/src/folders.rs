@@ -178,12 +178,9 @@ impl Folders {
         ])?;
         let _ = fs::remove_file(repo.join("index"));
         let listing = run(&[
-            "ls-tree",
-            "-r",
-            "-z",
+            "ls-tree", "-r", "-z",
             // Not `--format`: that quotes every name that isn't plain ASCII, also with `-z`.
-            "--long",
-            MAIN,
+            "--long", MAIN,
         ])?;
         same(&listing, files)?;
         remove_all(&tree_at)?;
