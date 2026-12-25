@@ -1,6 +1,7 @@
 'use strict';
 // "Its end was in view" (Security's rule: what allows works only after that), and four ways in which it was not so: something drawn over the last line, a phone's
-// keyboard over the page, a page that is just being rearranged, and a folded part that he opened. jsdom has no layout: the places are said here.
+// keyboard over the page, a page that is just being rearranged, and a folded part that he opened. jsdom has no layout: the places are said here. The same with the
+// browser's own view, the app's own times and a real layout: qa/v2-real-gate.cjs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');

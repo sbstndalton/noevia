@@ -5,6 +5,7 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
 import { useT } from '../i18n';
 import { Button } from './ui/button';
+import { useArmed } from './use-armed';
 import { showEnd, useSeen } from './use-seen';
 
 // The one look for "the app is asking you before it acts": amber edge, amber shield, the full action, then Approve and Deny. Only the app draws
@@ -16,6 +17,8 @@ const Folding = createContext<(by: 1 | -1) => void>(() => undefined);
 const Folded = createContext(false);
 /** A card that says which question it is (`asks`): whether the end of its request was in view, and the line that leads there. null: a card with a rule of its own. */
 const Reading = createContext<{ seen: boolean; way?: string } | null>(null);
+/** Which question the buttons answer. */
+const Asked = createContext('');
 
 type CardProps = {
   as?: ElementType;
@@ -25,6 +28,8 @@ type CardProps = {
   open?: boolean;
   /** The id of the question. What allows on this card then works only after the end of the request was in view (use-seen.ts); a card without it has that rule itself. */
   asks?: string;
+  /** The id of the question for a card with a rule of its own, so that the next question's buttons are new ones (use-armed.ts). */
+  which?: string;
   /** Who asks, why, what it touches. */
   children?: ReactNode;
   /** The buttons, in one order everywhere: Approve, Deny, then the wider permission. */
@@ -36,7 +41,7 @@ type CardProps = {
   className?: string;
 } & Omit<ComponentProps<'div'>, 'title' | 'children'>;
 
-export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', children, actions, onOpened, note, className, ...rest }: CardProps) {
+export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', which = asks, children, actions, onOpened, note, className, ...rest }: CardProps) {
   const t = useT();
   const [folded, setFolded] = useState(0);
   /** How many folded parts he opened: each makes the card longer, and its end another one. */
@@ -50,7 +55,7 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', c
   const seen = useSeen(reads && folded === 0 ? `${asks} ${times}` : '', end);
   const goesOn = reads && folded === 0 && seen === 'below';
   return (
-    <Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>
+    <Asked.Provider value={which}><Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>
     <Tag {...rest} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)}>
       <div className="flex min-w-0 flex-col gap-2">
         {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
@@ -64,7 +69,7 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', c
       {open && folded > 0 && <p data-approval-folded="" className="text-xs text-fg-muted">{t('common.foldedFirst')}</p>}
       {note && <p className="text-xs text-fg-muted">{note}</p>}
     </Tag>
-    </Reading.Provider></Folded.Provider></Folding.Provider>
+    </Reading.Provider></Folded.Provider></Folding.Provider></Asked.Provider>
   );
 }
 
@@ -77,10 +82,22 @@ function useShut(): { shut: boolean; way?: string } {
   const reading = useContext(Reading);
   return { shut: folded || reading?.seen === false, way: reading?.way };
 }
-export const ApproveButton = (props: Press) => { const { shut, way } = useShut(); return <Button type="button" size="sm" aria-describedby={way} {...props} disabled={shut || props.disabled} className={cn(TOUCH, props.className)} variant="brand" />; };
-export const DenyButton = (props: Press) => <Button type="button" size="sm" {...props} className={cn(TOUCH, props.className)} variant="secondary" />;
+/** The buttons. A press counts only after they stood still for a moment. */
+export function ApproveButton({ onClick, ...props }: Press) {
+  const { shut, way } = useShut();
+  const armed = useArmed('once', useContext(Asked), onClick);
+  return <Button type="button" size="sm" aria-describedby={way} {...props} {...armed} disabled={shut || props.disabled} className={cn(TOUCH, props.className)} variant="brand" />;
+}
+export function DenyButton({ onClick, ...props }: Press) {
+  const armed = useArmed('decline', useContext(Asked), onClick);
+  return <Button type="button" size="sm" {...props} {...armed} className={cn(TOUCH, props.className)} variant="secondary" />;
+}
 /** The wider permission ("Allow for this chat"): there when it applies, never the loudest. */
-export const AllowMoreButton = (props: Press) => { const { shut, way } = useShut(); return <Button type="button" size="sm" aria-describedby={way} {...props} disabled={shut || props.disabled} className={cn(TOUCH, props.className)} variant="ghost" />; };
+export function AllowMoreButton({ onClick, ...props }: Press) {
+  const { shut, way } = useShut();
+  const armed = useArmed('always', useContext(Asked), onClick);
+  return <Button type="button" size="sm" aria-describedby={way} {...props} {...armed} disabled={shut || props.disabled} className={cn(TOUCH, props.className)} variant="ghost" />;
+}
 
 const MAX_LINES = 80;
 const MAX_CHARS = 6000;
