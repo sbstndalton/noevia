@@ -197,7 +197,7 @@ function matchTurns(theirs: Turn[], ours: Turn[]): number[] {
   const marks = (t: Turn): (string | undefined)[] => (t.user ? versionsOf(t.user, []).list.map(markOf) : []);
   const places = (list: Turn[]) => {
     const at = new Map<string, number[]>();
-    list.forEach((t, i) => { for (const m of new Set(marks(t))) if (m) at.set(m, [...(at.get(m) ?? []), i]); });
+    list.forEach((t, i) => marks(t).forEach((m, n, all) => { if (m && all.indexOf(m) === n) at.set(m, [...(at.get(m) ?? []), i]); }));
     return at;
   };
   const inTheirs = places(theirs), inOurs = places(ours);

@@ -414,7 +414,10 @@ fn the_mark_of_a_message_is_not_exported() {
     assert_eq!(said(&files["conversations.json"], "m"), ["a", "b"]);
     assert!(files["conversations.json"].contains("1700000000001"));
     for (name, text) in &files {
-        assert!(!text.contains("QA-MARK") && !text.contains("\"mid\""), "{name}");
+        assert!(
+            !text.contains("QA-MARK") && !text.contains("\"mid\""),
+            "{name}"
+        );
     }
 }
 
