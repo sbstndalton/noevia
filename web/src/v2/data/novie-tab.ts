@@ -450,7 +450,7 @@ export class NovieTab {
       if (l.who === 'him' && !hints.some((h) => isIt(l, h))) break;
       there += l.notes?.length ?? 0;
     }
-    const last = lines.at(-1), running = last && onlyNotes(last) ? last.notes ?? [] : [];
+    const last = lines.at(-1), running = last && onlyNotes(last) ? last.notes : [];
     if (running.length) this.set({ lines: lines.slice(0, -1) });
     return [...running, ...heard.slice(there)];
   }
@@ -1191,11 +1191,11 @@ const said = (m: HistoryPage['messages'][number]): Said => {
   return m.note === true && m.who === 'novie' ? { ...line, text: '', cut: false, notes: [m.cut ? `${m.text}\u2026` : m.text] } : line;
 };
 /** Notes of hers and no answer with them. */
-const onlyNotes = (l: Line): l is Said => l.kind === 'said' && l.who === 'novie' && !!l.notes && !l.text && !l.pictures && !l.result;
+const onlyNotes = (l: Line): l is Said & { notes: string[] } => l.kind === 'said' && l.who === 'novie' && !!l.notes && !l.text && !l.pictures && !l.result;
 /** Notes go to what she says next. Not past a message of his: it may be another answer that they belong to. */
 const folded = <L extends Line>(lines: L[]): L[] => lines.reduce<L[]>((all, l) => {
   const before = all.at(-1);
-  if (before && onlyNotes(before) && (l as Line).kind === 'said' && (l as Said).who === 'novie') all[all.length - 1] = { ...l, notes: [...before.notes!, ...((l as Said).notes ?? [])] };
+  if (before && onlyNotes(before) && (l as Line).kind === 'said' && (l as Said).who === 'novie') all[all.length - 1] = { ...l, notes: [...before.notes, ...((l as Said).notes ?? [])] };
   else all.push(l);
   return all;
 }, []);
