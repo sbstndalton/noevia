@@ -71,11 +71,17 @@ fn named_by_content(url_path: &str) -> bool {
     if name.contains('/') || ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return false;
     }
+    // The last `len` bytes, where a name and a dash stand before them.
     let ending = |len: usize| {
-        let at = stem.len().checked_sub(len + 1)?;
-        (at > 0 && stem.as_bytes()[at] == b'-').then(|| &stem.as_bytes()[at + 1..])
+        let at = stem.len().checked_sub(len)?;
+        let front = stem.get(..at)?.strip_suffix('-')?;
+        let hash = stem.get(at..)?;
+        (!front.is_empty()).then_some(hash.as_bytes())
     };
-    let telling = |hash: &[u8]| hash.iter().any(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
+    let telling = |hash: &[u8]| {
+        hash.iter()
+            .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+    };
     ending(8).is_some_and(|h| {
         telling(h)
             && h.iter()

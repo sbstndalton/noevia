@@ -217,12 +217,19 @@ async fn only_files_named_by_their_content_are_kept_for_good() {
         ("/", "no-store"),
     ] {
         let r = get(addr, "GET", p, &[]).await;
-        assert_eq!((r.status, r.headers["cache-control"].as_str()), (200, want), "{p}");
+        assert_eq!(
+            (r.status, r.headers["cache-control"].as_str()),
+            (200, want),
+            "{p}"
+        );
     }
     // A name that is not in the build is never kept: a release may still be on its way.
     let r = get(addr, "GET", "/v2-assets/v2-GoneGone.js", &[]).await;
     assert_eq!(r.status, 404);
-    assert!(!r.headers.get("cache-control").is_some_and(|c| c.contains("immutable")));
+    assert!(!r
+        .headers
+        .get("cache-control")
+        .is_some_and(|c| c.contains("immutable")));
 }
 
 #[tokio::test]
