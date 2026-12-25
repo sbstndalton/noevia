@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+The Diary opens with the place to write: the box for today stands first, the month under it, then the date box and "On this day". A day opened from the month still takes the page, with the way back above it. The box is one and the same in the month and the list, so changing between them no longer reads the day again; a long day scrolls inside it. Only the order and the room changed: no new request, nothing new is stored.
+
 On an iPhone the bottom bar goes while the keyboard is open, as it was meant to. Safari shrinks `innerHeight` together with the visible part while the keyboard opens and sends no second resize, so the page never knew about the keyboard: the bar stayed above it, and in Chat not one line of the talk was left in view. The page now goes by its own height; Android, where the page itself gets shorter, is recognised too. While a phone's keyboard is open the chat's memory line is gone as well, or is one line when the memory is full. A chat that stood at its end stays there when the keyboard opens.
 
 Speaking into Novie's box (off unless `NOEVIA_NOVIE_HEAR=1`): in her open chat a microphone stands in the empty box. What is said goes to a listening service on your own machine and comes back as text in the box, to read and send yourself. Two minutes at most; nothing of it is stored or logged. The microphone stays forbidden on every page but that one account's. Setup: [novie-tab.md](novie-tab.md).

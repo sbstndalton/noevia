@@ -104,5 +104,9 @@
 @media (hover: hover) { .journal-summary-days button:hover { background: var(--hover); } }
 .journal-column.journal-wide [data-diary-section="journal"] > :not(.journal-calendar):not(.journal-view) { width: 100%; max-width: var(--diary-max); }
 .journal-legend .journal-keys { margin-inline-start: auto; color: var(--text-subtle); font-size: 12px }
-.journal-body { display: flex; flex-direction: column; gap: var(--sp-6); margin-top: var(--sp-4) }
+/* Writing comes first, the month under it. In the month and the list the box has room for a few lines at once, and a long day scrolls inside it, so the month
+   is never far. While the day is being read its room is kept, so the month does not jump. */
+.journal-write { display: flex; flex-direction: column; gap: var(--sp-4) }
+.journal-write-first .dcomp textarea { min-height: 7.5rem; max-height: 45dvh; overflow-y: auto }
+.journal-write-first [data-diary-phase="loading"] { min-height: 18rem }
 .journal-main { min-width: 0 }

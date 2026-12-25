@@ -194,7 +194,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
   const notes = asNotes ? parseNotes(text) : [];
 
   return (
-    <section aria-label={t('diary.ed.aria')} className="flex flex-col gap-3">
+    <section aria-label={t('diary.ed.aria')} data-diary-phase={load.phase} className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h2 className="font-diary font-display-greeting text-xl">{title}</h2>

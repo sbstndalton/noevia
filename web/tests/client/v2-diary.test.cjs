@@ -714,3 +714,77 @@ test('month search: the List view filters the loaded days with no new request, c
     assert.equal(puts(world).length, 0, 'and writes nothing');
   }, { files: SEARCH_FILES });
 });
+
+// ── The order of the page: writing first, the month under it ────────────────────────────────
+
+test('the page opens with the box for today, then the month, then "On this day"; the reading and focus order is the same', async () => {
+  await withDom(async ({ mount, screen, settle, click, q, qa, w, world }) => {
+    await mount(await screen());
+    await settle();
+    const order = (...sels) => { const all = sels.map((s) => { const e = q(s); assert.ok(e, s); return e; }); for (let i = 1; i < all.length; i += 1) assert.ok(all[i - 1].compareDocumentPosition(all[i]) & w.Node.DOCUMENT_POSITION_FOLLOWING, `${sels[i - 1]} stands before ${sels[i]}`); };
+    order('h1', '#diary-entry-box', '[data-journal-list]', '.journal-days', '#diary-other-day', '[data-diary-on-this-day]');
+    assert.equal(qa('[data-diary-section="journal"] [tabindex]').filter((e) => e.tabIndex > 0).length, 0, 'nothing jumps the order');
+    await click(q('[data-journal-list]'));
+    await settle();
+    order('h1', '#diary-entry-box', '[data-journal-list]', '[data-diary-search]', '[data-diary-on-this-day]');
+    const reads = world.requests.filter((r) => r.url === '/api/diary/file').length;
+    assert.equal(reads, 1, 'another view of the same day reads nothing again');
+  }, { files: PAST_FILE });
+});
+
+test('unsaved words stay in the box, the same box, when the view changes between month and list', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    const box = q('#diary-entry-box');
+    await setValue(box, 'Made-up words, not saved.');
+    await click(q('[data-journal-list]'));
+    await settle();
+    assert.equal(q('#diary-entry-box'), box, 'the box was not built again');
+    assert.equal(box.value, 'Made-up words, not saved.');
+    await click(byText('.journal-view button', 'Calendar'));
+    await settle();
+    assert.equal(q('#diary-entry-box'), box);
+    assert.equal(box.value, 'Made-up words, not saved.');
+    assert.equal(puts(world).length, 0, 'nothing was written');
+  });
+});
+
+test('a day chosen in the month stands first, with the way back above it; back in the month the day has the focus and today its unsaved words', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, w, world, act }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-entry-box'), 'Made-up words for today.');
+    await act(async () => q(`button[data-day="${TODAY}"]`).dispatchEvent(new w.KeyboardEvent('keydown', { key: 'PageUp', bubbles: true })));
+    await settle();
+    const chosen = q('button[data-day][tabindex="0"]').dataset.day;
+    await click(q(`button[data-day="${chosen}"]`));
+    await settle();
+    assert.equal(q('.journal-filename').textContent, `${chosen}.md`);
+    const follows = (a, b) => !!(q(a).compareDocumentPosition(q(b)) & w.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.ok(follows('[data-back-month]', '[data-diary-notes]') && follows('[data-diary-notes]', '[data-diary-on-this-day]'), 'way back, the day, then the rest');
+    assert.equal(w.document.activeElement, q('[data-back-month]'));
+    assert.ok(byText('button', 'Back to today'), 'and a way to today');
+    const seen = [];
+    w.Element.prototype.scrollIntoView = function () { seen.push(this.dataset.day); };
+    await click(q('[data-back-month]'));
+    await settle();
+    assert.equal(w.document.activeElement.dataset.day, chosen);
+    assert.deepEqual(seen, [chosen], 'the day he came from stays in view when the box above it has grown');
+    assert.equal(q('#diary-entry-box').value, 'Made-up words for today.');
+    assert.equal(puts(world).length, 0);
+  });
+});
+
+test('when the day cannot be read the reason stands first, the month stays usable, and no box is offered', async () => {
+  await withDom(async ({ mount, screen, settle, q, w }) => {
+    const real = global.fetch;
+    global.fetch = async (input, init) => (String(input).endsWith('/api/diary/file') ? json({ error: 'The Diary is locked.', code: 'diaryUnavailable' }, 503) : real(input, init));
+    await mount(await screen());
+    await settle();
+    const alert = q('[data-diary-writing] [role=alert]');
+    assert.ok(alert, 'said where the box would be');
+    assert.equal(q('#diary-entry-box'), null);
+    assert.ok(alert.compareDocumentPosition(q('.journal-days')) & w.Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+});
