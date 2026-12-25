@@ -47,6 +47,18 @@ function claimCardTicks(userId: string): void {
   safeLocal.set(CARD_TICKS_OWNER_KEY, userId);
 }
 
+/** The feature switches as this account last had them (features/useFeatureFlags.ts). Until the server answers they are on screen, and while
+ *  it is still starting (#4585) for up to 45 seconds, so they never pass on to another account. */
+export const FEATURE_FLAGS_KEY = 'noevia:feature-flags';
+/** Whose switches they are, written at every sign-in like the ticks' owner. */
+const FEATURE_FLAGS_OWNER_KEY = 'noevia:feature-flags-owner';
+function claimFeatureFlags(userId: string): void {
+  if (safeLocal.get(FEATURE_FLAGS_OWNER_KEY) === userId) return;
+  safeLocal.remove(FEATURE_FLAGS_KEY);
+  safeLocal.remove(FEATURE_FLAGS_OWNER_KEY); // first: when the storage is full, no owner may stay rather than the one before
+  safeLocal.set(FEATURE_FLAGS_OWNER_KEY, userId);
+}
+
 /** Sign-in: called by AuthGate with the session's account before the app renders, so a different
  *  account's draft or last chat never shows, not even until the profile loads. */
 export function claimDeviceState(userId: string): void {
@@ -58,6 +70,7 @@ export function claimDeviceState(userId: string): void {
   claimFavoriteModels(userId, place?.user ?? null);
   if (place && place.user !== userId) clearLastPlace();
   claimCardTicks(userId);
+  claimFeatureFlags(userId);
   claimPreferences(userId);
   claimQueuedMessages(userId);
   claimNovieHints(userId);
@@ -77,4 +90,6 @@ export function clearDeviceState(): void {
   clearNovieHints();
   safeLocal.remove(CARD_TICKS_KEY);
   safeLocal.remove(CARD_TICKS_OWNER_KEY);
+  safeLocal.remove(FEATURE_FLAGS_KEY);
+  safeLocal.remove(FEATURE_FLAGS_OWNER_KEY);
 }
