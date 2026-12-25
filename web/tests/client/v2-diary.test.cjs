@@ -740,11 +740,11 @@ test('unsaved words stay in the box, the same box, when the view changes between
     await setValue(box, 'Made-up words, not saved.');
     await click(q('[data-journal-list]'));
     await settle();
-    assert.equal(q('#diary-entry-box'), box, 'the box was not built again');
+    assert.ok(q('#diary-entry-box') === box, 'the box was not built again');
     assert.equal(box.value, 'Made-up words, not saved.');
     await click(byText('.journal-view button', 'Calendar'));
     await settle();
-    assert.equal(q('#diary-entry-box'), box);
+    assert.ok(q('#diary-entry-box') === box);
     assert.equal(box.value, 'Made-up words, not saved.');
     assert.equal(puts(world).length, 0, 'nothing was written');
   });
@@ -763,7 +763,7 @@ test('a day chosen in the month stands first, with the way back above it; back i
     assert.equal(q('.journal-filename').textContent, `${chosen}.md`);
     const follows = (a, b) => !!(q(a).compareDocumentPosition(q(b)) & w.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.ok(follows('[data-back-month]', '[data-diary-notes]') && follows('[data-diary-notes]', '[data-diary-on-this-day]'), 'way back, the day, then the rest');
-    assert.equal(w.document.activeElement, q('[data-back-month]'));
+    assert.ok(w.document.activeElement === q('[data-back-month]'), 'the way back has the focus');
     assert.ok(byText('button', 'Back to today'), 'and a way to today');
     const seen = [];
     w.Element.prototype.scrollIntoView = function () { seen.push(this.dataset.day); };
@@ -784,7 +784,7 @@ test('when the day cannot be read the reason stands first, the month stays usabl
     await settle();
     const alert = q('[data-diary-writing] [role=alert]');
     assert.ok(alert, 'said where the box would be');
-    assert.equal(q('#diary-entry-box'), null);
+    assert.ok(!q('#diary-entry-box'));
     assert.ok(alert.compareDocumentPosition(q('.journal-days')) & w.Node.DOCUMENT_POSITION_FOLLOWING);
   });
 });

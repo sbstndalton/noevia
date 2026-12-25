@@ -86,8 +86,9 @@ const BOX = '#diary-entry-box';
       await p.evaluate(() => sessionStorage.clear()); slow = 0;
       long = `# ${today}\n\n${Array.from({ length: 60 }, (_, i) => `Made-up line ${i + 1} about a quiet garden.`).join('\n')}\n`;
       p.on('dialog', (d) => d.accept()); await open(); await p.locator(BOX).waitFor(); await p.waitForTimeout(400); await shot('5-long');
-      const l = await p.locator(BOX).evaluate((e) => ({ inside: e.scrollHeight > e.clientHeight + 4, tall: e.clientHeight, page: innerHeight }));
+      const l = await p.locator(BOX).evaluate((e) => ({ inside: e.scrollHeight > e.clientHeight + 4, tall: e.clientHeight, page: innerHeight, save: Math.round(e.closest('.dcomp').querySelector('.btn.ink').getBoundingClientRect().bottom), floor: Math.round(document.querySelector('[data-phone-tabs]')?.getBoundingClientRect().top ?? innerHeight) }));
       check(l.inside && l.tall <= l.page * 0.46, `${at}: a long day scrolls inside its box (${JSON.stringify(l)})`);
+      if (h > 600) check(l.save <= l.floor, `${at}: and Save stays in view under it (${l.save} of ${l.floor})`);
       await ctx.close();
     }));
   } catch (e) { failed += 1; console.log(`FAIL: ${e && e.message}`); } finally { await browser.close(); server.kill(); }
