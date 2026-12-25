@@ -1,5 +1,5 @@
 import { formatClock } from '../i18n/format';
-import { Bot, Code2, TriangleAlert, Workflow } from 'lucide-react';
+import { Bot, Code2, TriangleAlert } from 'lucide-react';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useNavFacts } from '../shell/nav-facts';
 import { useAgentsProbeError } from '../data/agents-availability';
@@ -80,25 +80,6 @@ export function CodeUnreachable() {
         <TriangleAlert className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
         <p className="text-sm text-fg-muted">{t('projects.task.readFailed')}</p>
         <Button onClick={() => void refreshCodeTasks()}>{t('common.tryAgain')}</Button>
-      </div>
-    </SurfaceLayout>
-  );
-}
-
-/** #4036: #/workflows explains itself instead of silently redirecting to #/chat (native workflows UI is separate). */
-export function WorkflowsRouteOff() {
-  const t = useT();
-  const { isAdmin, agentsAvailable } = useNavFacts();
-  return (
-    <SurfaceLayout title={t('shell.nav.workflows')}>
-      <div role="status" data-workflows-off="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-        <Workflow className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
-        <h2 className="text-lg font-semibold text-fg">{t(isAdmin ? 'agents.workflowsOff.adminTitle' : 'agents.workflowsOff.title')}</h2>
-        <p className="text-sm text-fg-muted">{t(isAdmin ? 'agents.workflowsOff.adminBody' : 'agents.workflowsOff.body')}</p>
-        <div className="mt-2 flex flex-wrap justify-center gap-2">
-          {agentsAvailable && <Button variant="outline" onClick={() => go('agents')}>{t('agents.workflowsOff.agents')}</Button>}
-          <Button onClick={() => go('chat')}>{t('agents.off.chat')}</Button>
-        </div>
       </div>
     </SurfaceLayout>
   );

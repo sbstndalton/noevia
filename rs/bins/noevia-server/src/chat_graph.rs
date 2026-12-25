@@ -360,6 +360,20 @@ pub fn used_diary(data_dir: &Path, user: &str, chat: &str) -> bool {
     }
 }
 
+/// [`used_diary`] for stored messages the caller has just read and is about to use (blocking): the mark is read after
+/// them, and it is set before a Diary tool runs, so none of them can rest on a call this misses. `None`: it cannot be told,
+/// and the caller must not go on either.
+pub fn used_diary_in(data_dir: &Path, user: &str, chat: &str, history: &JValue) -> Option<bool> {
+    let user_dir = store::user_dir(data_dir, user).ok()?;
+    if is_diary_space(chat) || diary_tool_in(history) {
+        return Some(true);
+    }
+    if crate::tool_runner::diary_mark_seen(&user_dir, chat)? {
+        return Some(true);
+    }
+    server_projects::transcript::archive_any(data_dir, user, chat, diary_tool_in).ok()
+}
+
 /// Whether another chat may be named or quoted where a model reads it (blocking): its stored transcript was looked at and it
 /// never used the Diary. One with a title and no transcript cannot be checked. The turn's own chat, which may not be stored
 /// yet, is asked with [`used_diary`].

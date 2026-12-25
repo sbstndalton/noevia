@@ -4,18 +4,21 @@
 .nt-bar { display: block; min-width: 0; text-align: center }
 .nt-bar :is(b, h1) { display: block; font-size: 17px; font-weight: 600; line-height: 1.2 }
 .nt-bar small { display: block; overflow: hidden; color: var(--text-muted); font-size: 13px; font-weight: 400; line-height: 1.3; letter-spacing: 0; text-overflow: ellipsis }
+.nt-up { max-width: var(--prose-max); margin: 0 auto; padding: 2px var(--sp-5) 0; color: var(--text-muted); font-size: 13px; line-height: 18px; text-align: center; text-wrap: balance; overflow-wrap: anywhere }
 header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 /* As wide on both sides as the menu button, so the middle is the middle. */
 .phone-page .top[data-mobile] > .title:has(.nt-bar) { padding-inline: 0 }
 .phone-page .top[data-mobile] > [data-menu-button] + .title:has(.nt-bar) { padding-inline-end: var(--tap) }
 /* No line under it: the talk fades out below the quiet place. */
 .top[data-mobile]:has(.nt-bar) { border-bottom-color: transparent }
-.nt-sky { flex: none; height: 40px }
+/* Room for two lines. */
+.nt-sky { flex: none; min-height: 40px }
 .nt-scroll { mask-image: linear-gradient(to bottom, transparent, #000 var(--sp-5)) }
 /* The page holds his place by itself (lib/held-place.ts), in every browser: the browser's own way would do it twice. */
 .nt-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; outline: none }
 .nt-col { position: relative; display: flex; flex-direction: column; gap: var(--sp-6); width: 100%; max-width: var(--prose-max); min-height: 100%; margin-inline: auto; padding: var(--sp-4) var(--sp-5) var(--sp-6) }
 .nt-older { align-self: center }
+.nt-under.nt-begins { align-self: center; margin-top: 0; text-align: center }
 .nt-day { color: var(--text-subtle); font-size: 13px; text-align: center }
 .nt-col > .msg-u { align-self: flex-end; max-width: 80% }
 .nt-her { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0 }

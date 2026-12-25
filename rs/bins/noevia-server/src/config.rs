@@ -36,6 +36,8 @@ pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
 /// The `cliTurns` flag (sign-in slice 3b, see [`Config::cli_turns`]): owner-started turns through the account's own
 /// signed-in CLI. An operator switch only, default off; it needs `cliSignIn` too.
 pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
+/// The `signInHistory` flag (see [`Config::sign_in_history`]). An operator switch only, default off; it needs `cliTurns`.
+pub const SIGN_IN_HISTORY: &str = "NOEVIA_FEATURE_SIGN_IN_HISTORY";
 /// Owner-explicit read-only Hermes Diary bridge (default OFF, held in release-kit).
 pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
 /// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
@@ -210,6 +212,10 @@ pub struct Config {
     /// `NOEVIA_FEATURE_CLI_TURNS` (the `cliTurns` flag, default off): `POST /api/cli-providers/claude/turn` and
     /// `…/turn/cancel`; off (or `cliSignIn` off), both are 404 after the session gate.
     pub cli_turns: bool,
+    /// `NOEVIA_FEATURE_SIGN_IN_HISTORY` (the `signInHistory` flag, default off): a chat's turn on a sign-in is given the
+    /// chat's earlier questions and answers that have a receipt (server_projects::sign_in_history); off, only the new
+    /// message goes and `GET /api/cli-providers/earlier/{chat}` is 404.
+    pub sign_in_history: bool,
     /// `NOEVIA_HERMES_DIARY_BRIDGE` (default off, held): owner-explicit local-only read-only
     /// Hermes Diary bridge (`hermes_diary_bridge.rs`, `docs/spec-hermes-diary-bridge.md`).
     pub hermes_diary_bridge: Option<crate::hermes_diary_bridge::BridgeConfig>,
@@ -229,8 +235,6 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
     /// behind `/app/n8n/` (workspace_proxy.rs). Unset, the subpath is not proxied. A bad value refuses startup.
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
-    /// Optional `NOEVIA_N8N_API_KEY` sent server-side as `X-N8N-API-KEY` to `workspace_n8n` (never exposed to clients).
-    pub n8n_api_key: Option<zeroize::Zeroizing<String>>,
     /// Optional `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` (absolute path, 0600 JSON file holding n8n's owner
     /// `{"email":"...","password":"..."}`): signs the authenticated Noevia administrator in to n8n
     /// automatically server-side (workspace_proxy.rs). Neither the password nor n8n's session cookie
@@ -265,12 +269,6 @@ pub struct Config {
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
     /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
     pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
-    /// The sandbox-keeper behind `/api/missions/*` (`NOEVIA_MISSIONS_KEEPER_URL`,
-    /// `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; 503 unless both are set): missions_routes.rs.
-    pub missions: Option<std::sync::Arc<crate::missions_routes::Keeper>>,
-    /// The one account `/api/missions/*` answers (`NOEVIA_MISSIONS_OWNER`, a user id). Unset:
-    /// nobody.
-    pub missions_owner: Option<String>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -301,7 +299,7 @@ pub struct Config {
     pub rust_routing_mode: Option<server_store::RustRoutingMode>,
     pub routing_feature_env: Option<bool>,
     /// Immutable native operator selections, in the canonical full catalog order.
-    pub feature_context_env: [Option<bool>; 27],
+    pub feature_context_env: [Option<bool>; 26],
     /// GET /api/routing-default (M6, #1305).
     pub rust_routing_default: bool,
     /// GET /api/stats (M6, #1650): the engine it reads, configured from the keys core index.cjs
@@ -873,7 +871,7 @@ impl Config {
         } else {
             None
         };
-        let mut feature_context_env = [None; 27];
+        let mut feature_context_env = [None; 26];
         for (feature, slot) in server_features::Feature::ALL
             .into_iter()
             .zip(&mut feature_context_env)
@@ -1300,6 +1298,9 @@ impl Config {
         let cli_turns = server_features::parse_env(get(CLI_TURNS).as_deref())
             .map_err(|e| format!("{CLI_TURNS}: {e}"))?
             .unwrap_or(false);
+        let sign_in_history = server_features::parse_env(get(SIGN_IN_HISTORY).as_deref())
+            .map_err(|e| format!("{SIGN_IN_HISTORY}: {e}"))?
+            .unwrap_or(false);
         let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
         let diary_persistent_grant = match get(DIARY_PERSISTENT_GRANT).as_deref() {
             None | Some("") | Some("0") => false,
@@ -1327,10 +1328,6 @@ impl Config {
             None => None,
             Some(v) => Some(crate::workspace_proxy::Target::parse(&v)?),
         };
-        let n8n_api_key = get("NOEVIA_N8N_API_KEY")
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-            .map(zeroize::Zeroizing::new);
         let workspace_n8n_login = match get(crate::workspace_proxy::N8N_LOGIN_FILE_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -1434,22 +1431,7 @@ impl Config {
             get(crate::quota_hub_routes::URL_ENV),
             get(crate::quota_hub_routes::TOKEN_FILE_ENV),
         );
-        let missions = crate::missions_routes::Keeper::from_env(
-            get(crate::missions_routes::URL_ENV),
-            get(crate::missions_routes::TOKEN_FILE_ENV),
-        );
-        let missions_owner = get(crate::missions_routes::OWNER_ENV)
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
-        if missions.is_some() && missions_owner.is_none() {
-            eprintln!(
-                "missions: {} is not set, so no account can use it",
-                crate::missions_routes::OWNER_ENV
-            );
-        }
         Ok(Config {
-            missions,
-            missions_owner,
             quota_hub,
             system_one_deadline_ms,
             front_only,
@@ -1469,6 +1451,7 @@ impl Config {
             cli_sign_in,
             native_workflows,
             cli_turns,
+            sign_in_history,
             hermes_diary_bridge,
             diary_persistent_grant,
             diary_taint_scope,
@@ -1477,7 +1460,6 @@ impl Config {
             default_provider_row,
             cli_runner,
             workspace_n8n,
-            n8n_api_key,
             workspace_n8n_login,
             workspace_hermes,
             workspace_hermes_token,
