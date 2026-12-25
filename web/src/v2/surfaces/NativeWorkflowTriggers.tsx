@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { t } from '../i18n';
 import { formatDateTime, formatWeekday } from '../i18n/format';
+import { plainError } from '../lib/errors';
 import '../i18n/agents';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -141,7 +142,7 @@ export function FlowScheduleFields({
   );
 }
 
-const sentence = (err: unknown) => (err instanceof Error && err.message ? err.message : t('agents.workflows.error.generic'));
+const sentence = (err: unknown) => plainError(err, t('agents.workflows.error.generic'));
 
 export function FlowTriggers({ flow, onClose, onChanged }: { flow: Flow; onClose: () => void; onChanged: () => void }) {
   const [timing, setTiming] = useState(() => readCron(flow.schedule?.cron ?? null));

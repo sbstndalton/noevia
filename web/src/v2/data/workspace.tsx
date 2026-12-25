@@ -6,6 +6,7 @@ import { invalidateCached } from '../../shared/request-cache';
 import { enqueueKeyed, upsertChatMeta } from '../../shared/chat-save';
 import { skippedChatIds, withoutSkipped } from '../../shared/list-save';
 import type { ChatFrame, ChatMeta, Project } from '../../shared/types';
+import { plainError } from '../lib/errors';
 import { cancelChatStream } from './chat-streams';
 import '../i18n/shell';
 import { t } from '../i18n';
@@ -20,6 +21,8 @@ export type ChatRow = ChatMeta & { projectId: string | null };
 interface WorkspaceState {
   loaded: boolean;
   error: string | null;
+  /** The lists could not be read the last time: `error` says so, and asking again (`refresh`) may help. */
+  unread: boolean;
   projects: Project[];
   /** Every chat the person can open: free chats and each project's chats, newest first. */
   chats: ChatRow[];
@@ -49,7 +52,8 @@ export function useWorkspace(): WorkspaceState {
 
 const listKey = (projectId: string | null) => (projectId === null ? 'free' : `project:${projectId}`);
 
-const changeFailed = (e: unknown) => (e instanceof Error ? `${t('shell.workspace.changeFailed')} ${e.message}` : t('shell.workspace.changeFailed'));
+/** Only a sentence written for a person goes on the screen, never the request that failed. */
+const changeFailed = (e: unknown) => [t('shell.workspace.changeFailed'), plainError(e, '')].filter(Boolean).join(' ');
 /** 413 (noevia-rs#941): the chat's transcript is over the size cap, so the server will not move it. Trying again will not help. */
 const moveFailed = (e: unknown) => ((e as { status?: unknown } | null)?.status === 413 ? t('shell.workspace.moveTooLong') : changeFailed(e));
 
@@ -58,6 +62,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [freeChats, setFreeChats] = useState<ChatMeta[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unread, setUnread] = useState(false);
   const projectsRef = useRef(projects);
   const freeRef = useRef(freeChats);
   projectsRef.current = projects;
@@ -86,10 +91,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setProjects(projectsRef.current);
       setFreeChats(freeRef.current);
       setError(null);
+      setUnread(false);
       listsReady.current = true;
       settleReady(true);
     } catch (e) {
-      if (mine === request.current) { setError(e instanceof Error ? e.message : t('shell.workspace.loadFailed')); settleReady(false); }
+      if (mine === request.current) { setError(plainError(e, t('shell.workspace.loadFailed'))); setUnread(true); settleReady(false); }
     } finally {
       if (mine === request.current) setLoaded(true);
     }
@@ -189,8 +195,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return null;
   }, []);
 
-  const value = useMemo(() => ({ loaded, error, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame }),
-    [loaded, error, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame]);
+  const value = useMemo(() => ({ loaded, error, unread, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame }),
+    [loaded, error, unread, projects, chats, findChat, refresh, patchChat, upsertChat, deleteChat, moveChat, acceptFrame]);
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }
 

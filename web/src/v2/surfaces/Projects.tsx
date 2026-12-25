@@ -195,7 +195,7 @@ function DeleteProjectDialog({ project, onClose, onDelete }: { project: Project 
 
 export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew: () => void }) {
   const t = useT();
-  const { projects, loaded, error, refresh } = useWorkspace();
+  const { projects, loaded, error, unread, refresh } = useWorkspace();
   const [query, setQuery] = useState('');
   const [doomed, setDoomed] = useState<Project | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -250,6 +250,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
         </select>
       </div>
       {(error || failure || archive.error) && <p role="alert" className="text-sm text-danger">{failure || archive.error || error}</p>}
+      {error && unread && !failure && !archive.error && <Button size="sm" variant="secondary" className="self-start" onClick={() => void refresh()}>{t('common.tryAgain')}</Button>}
       <div className="pgrid">
         {filtered.map((p) => {
           const Icon = PROJECT_ICON[p.icon ?? ''] ?? Folder;

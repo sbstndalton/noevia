@@ -13,6 +13,7 @@ import {
 import { Column } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
 import { t } from '../i18n';
+import { plainError } from '../lib/errors';
 import '../i18n/agents';
 import {
   WorkflowsApiError,
@@ -91,11 +92,11 @@ export function WorkflowsSurface() {
           if (err.editorUrl) setEditorUrl(err.editorUrl);
           setState('key_missing');
         } else {
-          setErrorMsg(err.message);
+          setErrorMsg(plainError(err, t('agents.workflows.error.generic')));
           setState('error');
         }
       } else {
-        setErrorMsg(err instanceof Error ? err.message : t('agents.workflows.error.generic'));
+        setErrorMsg(plainError(err, t('agents.workflows.error.generic')));
         setState('error');
       }
     } finally {
@@ -141,7 +142,7 @@ export function WorkflowsSurface() {
     } catch (err) {
       setActionNotice({
         tone: 'error',
-        text: err instanceof Error ? err.message : t('agents.workflows.error.toggle'),
+        text: plainError(err, t('agents.workflows.error.toggle')),
       });
     } finally {
       setBusyToggle((prev) => ({ ...prev, [wf.id]: false }));
@@ -164,7 +165,7 @@ export function WorkflowsSurface() {
       if (err instanceof WorkflowsApiError && (err.status === 501 || err.code === 'RUN_UNAVAILABLE')) {
         setActionNotice({
           tone: 'error',
-          text: err.message,
+          text: plainError(err, t('agents.workflows.error.run')),
           editorHref: err.editorUrl || editorUrl,
         });
       } else if (err instanceof WorkflowsApiError && (err.status === 409 || err.code === 'WORKFLOW_INACTIVE')) {
@@ -175,7 +176,7 @@ export function WorkflowsSurface() {
       } else {
         setActionNotice({
           tone: 'error',
-          text: err instanceof Error ? err.message : t('agents.workflows.error.run'),
+          text: plainError(err, t('agents.workflows.error.run')),
         });
       }
     } finally {

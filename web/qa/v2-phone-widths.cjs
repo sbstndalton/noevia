@@ -46,6 +46,8 @@ async function system(browser, base, w) {
   await code.scrollIntoViewIfNeeded();
   const row = await code.evaluate((el) => { const r = el.parentElement.getBoundingClientRect(); const words = el.parentElement.firstElementChild.getBoundingClientRect(); const c = el.getBoundingClientRect(); return { h: r.height, words: words.width, right: c.right, edge: r.right }; });
   check(row.words >= 140 && row.h <= 140 && row.right <= row.edge, `${w} System: the words have ${n(row.words)} px, the row is ${n(row.h)} px tall, the build ends inside it`);
+  const own = await p.locator('[data-about-build]').evaluate((el, id) => { el.textContent = id.slice(0, 9); const r = el.parentElement.getBoundingClientRect(); return { h: r.height, words: el.parentElement.firstElementChild.getBoundingClientRect().width, right: el.getBoundingClientRect().right, edge: r.right }; }, COMMIT);
+  check(own.words >= 140 && own.h <= 140 && own.right <= own.edge, `${w} System, this page's build: the words have ${n(own.words)} px, the row is ${n(own.h)} px tall`);
   await shot(p, `${w}-system`);
   await p.context().close();
 }

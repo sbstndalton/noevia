@@ -418,14 +418,14 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
     } catch (e) {
       if (!last() || now.current.open) return; // a reading that fails takes away no question that still waits
       now.current.failed = true;
-      setApproval(null); setError(e instanceof Error ? e.message : t('agents.code.readFailed'));
+      setApproval(null); setError(plainError(e, t('agents.code.readFailed')));
     }
   }, [task.id, task.projectId, t]);
   useEffect(() => { void read(); }, [read, task.updatedAt]);
   const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     setBusy(true); setError(null); now.current.open = false;
     try { await decideTask(task.projectId, task.id, approvalId, decision); }
-    catch (e) { if (live.current) setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : e instanceof Error ? e.message : t('agents.code.sendFailed')); }
+    catch (e) { if (live.current) setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : plainError(e, t('agents.code.sendFailed'))); }
     onDone();
     await read();
     if (live.current) setBusy(false);
@@ -530,7 +530,7 @@ export function TasksTab({
       const i = ids.indexOf(rowId);
       focusAfterRef.current = ids[i + 1] ?? ids[i - 1] ?? '__list';
     }
-    try { await fn(); } catch (e) { focusAfterRef.current = null; setActionError(e instanceof Error ? e.message : t('agents.tasks.actionFailed')); }
+    try { await fn(); } catch (e) { focusAfterRef.current = null; setActionError(plainError(e, t('agents.tasks.actionFailed'))); }
     // The row stayed (action refused, or it did not leave this filter): keep focus on its button.
     if (rowId && focusAfterRef.current) {
       const keep = rowId;
@@ -624,7 +624,7 @@ function LiveTools() {
         timer = window.setTimeout(load, delay);
         return;
       }
-      setError(e instanceof Error ? e.message : t('agents.tools.readFailed'));
+      setError(plainError(e, t('agents.tools.readFailed')));
     });
     void load();
     return () => { live = false; window.clearTimeout(timer); };

@@ -15,7 +15,11 @@ test('a commit is shown by its first nine characters, whole in the title; any ot
   await withDom(server, { hash: '#/settings/about', handler }, async (d) => {
     const { AboutPane } = await d.ssr('/src/v2/shell/MorePanes.tsx');
     const E = d.React.createElement;
-    await d.mount(E(AboutPane, { key: 'a' }));
+    // Both rows: this page's own build and the server's.
+    global.__NOEVIA_BUILD__ = commit;
+    try { await d.mount(E(AboutPane, { key: 'a' })); } finally { delete global.__NOEVIA_BUILD__; }
+    assert.equal(d.q('[data-about-build]').textContent, commit.slice(0, 9));
+    assert.equal(d.q('[data-about-build]').getAttribute('title'), commit);
     const shown = () => d.q('[data-about-served]');
     await d.waitFor(() => shown()?.textContent !== '…', { what: 'the server\'s answer' });
     assert.equal(shown().textContent, commit.slice(0, 9));
