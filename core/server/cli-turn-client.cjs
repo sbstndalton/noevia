@@ -60,7 +60,7 @@ const refusals = ({ name, app }) => ({
   503: `${name} cannot be reached from this server right now.`,
 });
 
-/** The runner's error events that name something the person can act on; any other kind is shown as it is. */
+/** What the person reads for the runner's error events; any other kind reads as `failed`, never as it came. */
 const STOPPED = {
   usage_limit: ({ name }) => `${name} has reached your plan's usage limit. Try again later.`,
   not_signed_in: ({ name }) => `${name} is signed out. Sign in again in Settings → Providers.`,
@@ -112,7 +112,7 @@ async function* turnParts(body, row, onModel) {
       yield { finish: 'stop', usage: { prompt_tokens: Number(u.input ?? u.input_tokens) || 0, completion_tokens: Number(u.output ?? u.output_tokens) || 0 } };
     } else if (ev.type === 'error') {
       const kind = String(ev.kind || 'error').slice(0, 80);
-      yield { error: Object.hasOwn(STOPPED, kind) ? STOPPED[kind](row) : `${row.name} stopped: ${kind}` };
+      yield { error: (Object.hasOwn(STOPPED, kind) ? STOPPED[kind] : STOPPED.failed)(row) };
     }
   }
   // The front's stream ended with no end frame (it restarted, or the connection dropped): an error, never a silent end.
