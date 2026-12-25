@@ -413,3 +413,19 @@ test('an error kind this server does not know shows the fixed sentence, never th
     }
   } finally { store.server.close(); }
 });
+
+test('what went along is passed on in the front\'s numbers, and only when they can be read', async () => {
+  const good = { state: 'ok', sent: 2, total: 5, tooOld: 1, unproven: 2, from: ['codex', 'claude', 'moon'] };
+  for (const [header, want] of [
+    [JSON.stringify(good), { ...good, from: ['Claude', 'ChatGPT'] }],
+    ['', null], ['{', null], [JSON.stringify({ ...good, sent: -1 }), null], [JSON.stringify({ ...good, state: 'x' }), null],
+  ]) {
+    const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream', ...(header ? { 'x-noevia-earlier': header } : {}) }); res.end(sse(TURN)); });
+    try {
+      const heard = [];
+      await (await shim(store.env, { onEarlier: (n) => heard.push(n), onModel: () => heard.push('model') })(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })).text();
+      assert.deepEqual(heard, want ? [want, 'model'] : ['model'], header);
+    } finally { store.server.close(); }
+  }
+  assert.deepEqual(cliTurn.answeredBy(cliTurn.providerRow('claude-cli'), null, good).earlier, good);
+});

@@ -106,6 +106,7 @@ pub mod provider_rows;
 pub mod research_jobs;
 pub mod research_report;
 pub mod retention;
+pub mod sign_in_history;
 pub mod sign_in_receipts;
 pub mod skill_routes;
 pub mod skills;
