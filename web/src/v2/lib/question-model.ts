@@ -3,6 +3,7 @@
 import type { CodeApproval } from '../../shared/code/api';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { acceptLabel, isPlan, planParts } from './pipeline-model';
+import { pathsIn, shownPath } from './question-path';
 import { hasStandingAnswer, isNoChange } from './task-model';
 import { SERVER_TEXT, approvalRows, countRows, lineDiff, plainRows, type DiffRow } from './code-diff';
 import '../i18n/projects';
@@ -199,7 +200,7 @@ function titleOf(a: CodeApproval): string {
   const paths = named ? [...new Set([...changes.map((c) => c.path as string), ...(Array.isArray(a.paths) ? a.paths.filter(Boolean) : [])])] : [];
   const one = paths.length === 1 ? paths[0] : '';
   const files = (single: 'projects.code.q.change' | 'projects.code.q.delete', many: 'projects.code.q.changeMany' | 'projects.code.q.deleteMany') =>
-    (one ? t(single, { path: showDirectionControls(one) }) : paths.length > 1 ? t(many, { count: paths.length }) : '');
+    (one ? t(single, { path: showDirectionControls(shownPath(a, one).text) }) : paths.length > 1 ? t(many, { count: paths.length }) : '');
   switch (a.action) {
     case 'edit_file': return files('projects.code.q.change', 'projects.code.q.changeMany') || t('projects.code.q.edit');
     case 'delete': return files('projects.code.q.delete', 'projects.code.q.deleteMany') || t('projects.code.q.remove');
@@ -226,7 +227,7 @@ export function questionWords(a: CodeApproval, empty = false): QuestionWords {
   const standing = !review && !plan && hasStandingAnswer(a);
   const lines = changes.length > 0 && changes.every((c) => c.known) ? countRows(changes.flatMap((c) => c.rows)) : null;
   const detail = !whole ? t('projects.code.q.notWhole') : review ? t(a.merge ? 'projects.approval.advice' : 'projects.code.q.noted')
-    : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : changes.length > 0 ? t(changes.filter((c) => !c.known).every((c) => c.empty) ? 'projects.code.q.empty' : 'projects.code.q.newText') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
+    : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : changes.length > 0 ? t(changes.filter((c) => !c.known).every((c) => c.empty) ? 'projects.code.q.empty' : 'projects.code.q.newText') : '', !review && !plan && pathsIn(a).some((p) => shownPath(a, p).outside) ? t('projects.code.q.outsideNote') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
   return {
     title: titleOf(a), detail, whole, decline: t('projects.approval.decline'),
     approve: !whole ? null : review ? acceptLabel(a) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce'),
