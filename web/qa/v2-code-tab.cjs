@@ -83,6 +83,33 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
   await p.route(/\/novie-switch$/, (route) => j(route, { available: true, enabled: true, state: 'on', candidateTokens: [], jobsPaused: true }));
 }
 
+/** Where a finished task stands once nothing moves any more: two measurements in a row are the same, five seconds at most. */
+async function settled(p) {
+  const stands = () => p.evaluate(() => { const at = (q) => { const r = document.querySelector(q)?.getBoundingClientRect(); return r ? [Math.round(r.top), Math.round(r.bottom)] : null; }; const e = document.querySelector('.code-scroll');
+    return { lies: at('[data-work-lies]'), box: at('[data-code-box]'), short: Math.round(e.scrollHeight - e.scrollTop - e.clientHeight), long: e.scrollHeight }; });
+  const first = await stands(); let rests = first; let still = false;
+  for (let i = 0; i < 25 && !still; i++) { await p.waitForTimeout(200); const again = await stands(); still = JSON.stringify(again) === JSON.stringify(rests); rests = again; }
+  return { rests, first, still };
+}
+
+/** A finished task is opened 20 times, on a small phone, a slowed one, with its lines coming at another moment each time: it stands at its end every time. One that he moves
+ *  meanwhile stays where he put it. */
+async function opens(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 320, height: 640 }, locale: 'de-DE', colorScheme: 'dark', deviceScaleFactor: 2, reducedMotion: 'reduce', isMobile: true, hasTouch: true });
+  await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+  const short = []; const one = async (n, his) => {
+    const p = await ctx.newPage(); await mock(p); await (await ctx.newCDPSession(p)).send('Emulation.setCPUThrottlingRate', { rate: 1 + (n % 4) });
+    await p.route(/\/api\/projects\/garden\/code\/g2\/changes$/, async (route) => { await new Promise((r) => setTimeout(r, his ? 1200 : (n * 37) % 400)); await route.fallback(); });
+    await p.goto(`${BASE}/ui-v2.html#/code/garden/g2`);
+    if (his) { await p.locator('[data-task-id="g2"]').waitFor(); await p.waitForTimeout(300); await p.locator('.code-scroll').hover(); await p.mouse.wheel(0, -2000); }
+    await p.locator('[data-changes] .code-lines').first().waitFor({ state: 'visible', timeout: 20000 }); const { rests, still } = await settled(p); await p.close(); return { ...rests, still };
+  };
+  for (let n = 0; n < 20; n += 5) for (const r of await Promise.all([0, 1, 2, 3, 4].map((k) => one(n + k)))) if (!r.still || r.short > 8) short.push(r.short);
+  check(short.length === 0, `a finished task opens at its end, 20 of 20 (${20 - short.length}${short.length ? `; short of it by ${short.join(', ')} px` : ''})`);
+  const his = await one(0, true); check(his.short > 100, `one that he scrolled up while it opened stays there (${his.short} px above its end)`);
+  await ctx.close();
+}
+
 (async () => {
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
@@ -92,8 +119,8 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       { w: 393, h: 852, phone: true, theme: 'black' }, { w: 390, h: 844, phone: true, theme: 'light' }, { w: 320, h: 640, phone: true, theme: 'dark', lang: 'de-DE' },
       { w: 1440, h: 900, theme: 'black' }, { w: 1280, h: 800, theme: 'light' }, { w: 1280, h: 800, theme: 'dark', lang: 'de-DE' },
     ];
-    // Each view is a browser context of its own, so they run side by side.
-    await Promise.all(VIEWS.map(async ({ w, h, phone = false, theme, lang = 'en-GB' }) => {
+    // Each view is a browser context of its own, so they run side by side. QA_ONLY=opens leaves them out.
+    if (process.env.QA_ONLY !== 'opens') await Promise.all(VIEWS.map(async ({ w, h, phone = false, theme, lang = 'en-GB' }) => {
       const at = `${w}-${theme}${lang === 'en-GB' ? '' : `-${lang.slice(0, 2)}`}`;
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, locale: lang, colorScheme: theme === 'light' ? 'light' : 'dark', deviceScaleFactor: phone ? 2 : 1, reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
       await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
@@ -169,8 +196,8 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await p.locator('[data-question-more]').click(); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 });
       check(await approve.isEnabled() && await endAt(), `${at}: at the end of its lines it can`); await shot('finished-end');
       await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
-      const lies = await p.locator('[data-work-lies]').boundingBox(); const act = await p.locator('[data-code-box]').boundingBox();
-      check(lies && lies.y > 0 && lies.y + lies.height <= act.y + 1, `${at}: where the work of a finished task lies is said in view, over the box`);
+      const { rests, first, still } = await settled(p);
+      check(still && rests.lies && rests.lies[0] > 0 && rests.lies[1] <= rests.box[0] + 1, `${at}: where the work of a finished task lies is said in view, over the box (${JSON.stringify(rests)}${JSON.stringify(first) === JSON.stringify(rests) ? '' : `, at first ${JSON.stringify(first)}`})`);
       const next = await p.evaluate(() => { const may = document.querySelector('[data-code-may]'); const lines = Math.round(may.querySelector('span').getBoundingClientRect().height / parseFloat(getComputedStyle(may).lineHeight)); const row = document.querySelector('[data-code-box] .comp-row').getBoundingClientRect(); const send = document.querySelector('[data-code-box] .send').getBoundingClientRect(); return { lines, right: Math.round(row.right - send.right), below: send.top >= may.getBoundingClientRect().bottom }; });
       check(next.lines <= (w < 360 ? 2 : 1) && next.right <= 12 && !next.below, `${at}: what the next task may do is on one line (two at 320), Send in its corner (${JSON.stringify(next)})`);
       await go('#/code/bikes/b2', '[data-again] button'); await shot('never-began'); await measure('a task that never began');
@@ -225,6 +252,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       check((await p.evaluate(() => location.hash)) === '#/code/recipes', `${at}: the old address opens here`);
       await ctx.close();
     }));
+    await opens(browser);
   } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); server.kill(); }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
