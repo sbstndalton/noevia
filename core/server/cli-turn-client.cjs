@@ -9,7 +9,7 @@
 // fetchFor(ownerId, {providerId}) returns a fetch-shaped function that takes the /chat/completions body the chat loop builds and
 // answers in /chat/completions shape (streamed SSE chunks or one JSON completion), as chatgpt-oauth.cjs does.
 // Only the last message the person typed is sent: no system prompt, memory, earlier messages, tool definitions or
-// Diary text reach the CLI (each turn starts fresh for now). The caller's abort signal reaches the Rust front, which
+// Diary text reach the CLI from here (earlier questions and answers are the front's to add, sign_in_history.rs). The caller's abort signal reaches the Rust front, which
 // cancels the turn in the runner. Owner-started only: chat.cjs calls this for the signed-in person's own chat.
 
 const { readCappedJson } = require('./http.cjs');
@@ -205,7 +205,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, cha
       logFailure(providerId, code || 'refused', r.status);
       if (r.status === 409) {
         if (code === 'provider_disabled') return errorResponse(409, `${row.name} is turned off in Settings. Turn it on in Settings > Providers, or choose another provider in the model popup.`);
-        if (code === 'chat_unchecked') return errorResponse(409, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment.');
+        if (code === 'chat_unchecked') return errorResponse(409, require('./chat-model-choice.cjs').PICK_UNCHECKED_CHAT_TEXT);
         if (code === 'diary_chat') return errorResponse(409, require('./chat-model-choice.cjs').PICK_DIARY_CHAT_TEXT);
         if (code === 'not_signed_in') return errorResponse(409, STOPPED.not_signed_in(row));
         if (code === 'chat_model_unavailable') return errorResponse(409, `${row.name} does not offer the model picked for this chat. Nothing was sent. Pick another model.`);

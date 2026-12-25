@@ -445,6 +445,6 @@ test('a chat that could not be checked says that, and to send it again', async (
   try {
     const r = await shim(store.env)(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
     assert.equal(r.status, 409);
-    assert.equal((await r.json()).error.message, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment.');
+    assert.equal((await r.json()).error.message, 'This chat could not be checked just now, so nothing was sent. Send it again in a moment, or start a new chat.');
   } finally { store.server.close(); }
 });
