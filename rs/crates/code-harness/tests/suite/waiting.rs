@@ -962,13 +962,24 @@ fn a_task_that_slept_and_rewrote_its_commits_is_saved_beside() {
     assert_eq!(git(&w.repo(), &["rev-parse", &old]), tip, "left as it was");
     let new = format!("{old}-2");
     let files = git(&w.repo(), &["ls-tree", "--name-only", &new]);
-    assert!(files.contains("B.md") && files.contains("WORK.md"), "{files}");
+    assert!(
+        files.contains("B.md") && files.contains("WORK.md"),
+        "{files}"
+    );
     let job = w.job(&task);
     let card = job.waits().unwrap().card();
     let named = card.get("arguments").get("branch").as_str();
     assert_eq!(named, Some(new.as_str()), "the card");
-    assert_eq!(job.checkpoint.get("branch").as_str(), Some(new.as_str()), "the row");
+    assert_eq!(
+        job.checkpoint.get("branch").as_str(),
+        Some(new.as_str()),
+        "the row"
+    );
     w.answer(&server, &task, "approve", &id_of(&card)).unwrap();
     let result = w.ended(&task).result;
-    assert_eq!(result.get("branch").as_str(), Some(new.as_str()), "the result");
+    assert_eq!(
+        result.get("branch").as_str(),
+        Some(new.as_str()),
+        "the result"
+    );
 }
