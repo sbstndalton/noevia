@@ -8,7 +8,7 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
-The old Agents area loses three parts that were switched off or had nothing behind them: Noevia's own workflows (with their ready-made templates and web addresses), the page for n8n workflows, and Missions and tools. An old bookmark of one opens the Agents tab: Novie, where it is hers. Nothing is deleted: `workflows.db`, `missions-replies.json` and the saved switch stay where they are, and an older version reads them again. `NOEVIA_FEATURE_NATIVE_WORKFLOWS`, `NOEVIA_FEATURE_AGENT_MISSIONS`, `NOEVIA_MISSIONS_*` and `NOEVIA_N8N_API_KEY` do nothing any more and can stay set. n8n itself is still an app inside Noevia (`/app/n8n/`), with its service token.
+The old Agents area loses what was switched off or had nothing behind it: the page for n8n workflows (`/api/workflows`), Missions and tools (`/api/missions`), and the page of Noevia's own workflows. An old bookmark of one opens the Agents tab: Novie, where it is hers. The engine of Noevia's own workflows stays, off as before (`NOEVIA_FEATURE_NATIVE_WORKFLOWS`, `/api/flows`), and has no page for now. Nothing is deleted: `workflows.db`, `missions-replies.json` and the saved switch stay where they are. `NOEVIA_FEATURE_AGENT_MISSIONS`, `NOEVIA_MISSIONS_*` and `NOEVIA_N8N_API_KEY` do nothing any more and can stay set. n8n itself is still an app inside Noevia (`/app/n8n/`), with its service token.
 
 The card for the work of a failed Code task says why in the same plain sentence as the task itself, with the same `failure: {"id", "detail"}`; raw text of a broken connection, a path or an address is not on it, and is sent to no reviewer model. A project's chat that is told about recent Code tasks gets a plain sentence too (#4701).
 

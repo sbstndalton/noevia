@@ -66,6 +66,7 @@ pub enum Native {
     /// `assets` (a project's images), `chats` (its chat list) and `free_chats` (the free-chat list).
     Projects,
     Usage,
+    Flows,
     Constitution,
     SamplingSettings,
     ReasoningSettings,
@@ -554,6 +555,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         "/api/reasoning-settings" if auth => return Some(Native::ReasoningSettings),
         "/api/sampling-settings" if auth => return Some(Native::SamplingSettings),
         "/api/usage" | "/api/usage/aggregate" if auth => return Some(Native::Usage),
+        p if auth && crate::flows_routes::owns(p) => return Some(Native::Flows),
         p if auth && crate::constitution_routes::owns(p) => return Some(Native::Constitution),
         EXPORT if auth => return Some(Native::Export),
         p if auth && DIARY_ROUTES.contains(&p) => return Some(Native::Diary),

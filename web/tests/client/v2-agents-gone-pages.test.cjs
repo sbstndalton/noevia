@@ -83,3 +83,12 @@ test('the menu has no row for the old pages, also when an older server still sen
     assert.doesNotMatch(d.q('[data-phone-menu]').textContent, /workflow|mission/i);
   });
 });
+
+test('nobody is offered a switch for the workflows or the missions: neither has a page', async () => {
+  const { FEATURE_HOMES } = await server.ssrLoadModule('/src/v2/lib/feature-places.ts');
+  const catalogue = require('../../../rs/contracts/features/catalog.json').features.map((f) => f.id);
+  for (const id of ['nativeWorkflows', 'agentMissions']) {
+    assert.ok(!(id in FEATURE_HOMES), `${id} has no place in Settings`);
+    assert.ok(!catalogue.includes(id), `${id} is not in the server's list of switches`);
+  }
+});

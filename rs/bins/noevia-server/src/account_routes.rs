@@ -368,6 +368,14 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 crate::novie_hand::FLAG,
                 r,
             );
+            // Noevia's own workflows are admin only. The page has nothing for them yet and does not read this.
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_open_workspaces && app.config.native_workflows,
+                &request.method,
+                &request.path,
+                "nativeWorkflows",
+                r,
+            );
             let r = crate::chat_model::with_flag_named(
                 app.config.ai_providers,
                 &request.method,
@@ -857,7 +865,7 @@ mod tests {
                 now + 60_000,
             ),
         )?;
-        // What an older version saved and set for the parts that are gone changes nothing here.
+        // What an older version saved and set for the part that is gone changes nothing here.
         db.execute(
             "INSERT INTO settings(key,value) VALUES('feature:agentMissions','true')",
             [],
@@ -916,14 +924,23 @@ mod tests {
             "{admin_flags}"
         );
 
-        for gone in ["nativeWorkflows", "agentMissions"] {
-            assert!(admin_flags.get(gone).is_none(), "{gone}: {admin_flags}");
-        }
+        assert_eq!(
+            admin_flags
+                .get("nativeWorkflows")
+                .and_then(serde_json::Value::as_bool),
+            Some(true),
+            "{admin_flags}"
+        );
+        assert!(admin_flags.get("agentMissions").is_none(), "{admin_flags}");
 
         // 2. Member browser session: neither workspace is offered (even though n8n is configured).
         db.execute("UPDATE users SET role='member'", [])?;
         let member_flags = fetch_flags(&app).await?;
         assert!(member_flags.get("workspaceN8n").is_none(), "{member_flags}");
+        assert!(
+            member_flags.get("nativeWorkflows").is_none(),
+            "{member_flags}"
+        );
         assert!(
             member_flags.get("workspaceHermes").is_none(),
             "{member_flags}"
