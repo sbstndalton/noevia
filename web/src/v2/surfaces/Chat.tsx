@@ -360,7 +360,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
   const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
   const web = live ? [] : webSources(m.toolCalls);
   const ranOut = m.paused?.reason === 'unanswered' || m.paused?.reason === 'withdrawn';
-  const steps = replySteps(m, { live, thoughts: diaryBefore ? 'none' : mayUseDiary(m) ? 'word' : 'all', label: (name) => toolLabel(sharedT, name) });
+  const steps = replySteps(m, { live, ranOut, thoughts: diaryBefore ? 'none' : mayUseDiary(m) ? 'word' : 'all', label: (name) => toolLabel(sharedT, name) });
   // One line only: while the reply waits for the engine, that line says so instead.
   const waitsForEngine = !!m.queue || (!!m.processingStatus && ENGINE_WAITS.includes(m.processingStatusId ?? ''));
   const stepping = live && !m.content && steps.length > 0 && !waitsForEngine;

@@ -126,6 +126,76 @@ test('an answer that used the Diary keeps only the kinds: no words, no times, no
   }
 });
 
+const diaryOf = (name, over, opts = {}) => m.replySteps({ toolCalls: [call(name, { text: 'harbour October' }, over)] }, { live: false, label, ...opts })[0];
+
+test('a Diary step is worded by what happened: read, wrote, declined, not finished, and "used" where nothing is known', () => {
+  const now = { live: true };
+  for (const [name, over, opts, word] of [
+    ['diary_read_month', { status: 'done' }, {}, 'read'],
+    ['mcp__noevia_diary__diary_search', { status: 'done' }, {}, 'read'],
+    ['diary_append', { status: 'done', applied: true }, {}, 'wrote'],
+    ['diary_write', { status: 'done', applied: true }, {}, 'wrote'],
+    ['diary_append', { status: 'done' }, {}, 'used'], // the server did not say that it was applied
+    ['diary', { status: 'done' }, {}, 'used'],
+    ['diary_read_month', { status: undefined }, {}, 'used'], // saved before calls kept a state
+    ['diary_append', { status: undefined }, {}, 'used'],
+    ['diary_read_month', { status: 'denied' }, {}, 'declined'],
+    ['diary_append', { status: 'denied' }, {}, 'declined'],
+    ['diary_append', { status: 'denied' }, { ranOut: true }, 'unfinished'], // nobody answered, so nobody declined
+    ['diary_read_month', { status: 'stopped' }, {}, 'unfinished'],
+    ['diary_read_month', { status: 'stopped', notRun: true }, {}, 'unfinished'],
+    ['diary_append', { status: 'stopped', notRun: true }, {}, 'unfinished'],
+    ['diary_read_month', { status: 'error' }, {}, 'unfinished'],
+    ['diary_read_month', { status: 'running' }, {}, 'unfinished'],
+    ['diary_append', { status: 'pending' }, {}, 'unfinished'],
+    ['diary_read_month', { status: 'running' }, now, 'reading'],
+    ['diary_append', { status: 'running' }, now, 'writing'],
+    ['diary', { status: 'running' }, now, 'using'],
+    ['diary_append', { status: 'pending' }, now, 'asking'],
+  ]) {
+    const step = diaryOf(name, over, opts);
+    assert.equal(step.diary, word, `${name} ${JSON.stringify(over)} ${JSON.stringify(opts)}`);
+    assert.ok(!/harbour|October/.test(JSON.stringify(step)) && !step.call && step.detail === null, 'the word brings nothing else with it');
+  }
+});
+
+test('a whole answer has the word its Diary steps share, "used" when they differ, and never more than happened', () => {
+  const sum = (...calls) => m.diarySum(m.replySteps({ toolCalls: calls.map(([n, o]) => call(n, {}, o)) }, { live: false, label }));
+  const read = ['diary_read_month', { status: 'done' }]; const wrote = ['diary_append', { status: 'done', applied: true }];
+  const no = ['diary_append', { status: 'denied' }]; const cut = ['diary_read_month', { status: 'stopped' }];
+  assert.equal(sum(read, read), 'read'); assert.equal(sum(wrote), 'wrote'); assert.equal(sum(no, no), 'declined'); assert.equal(sum(cut), 'unfinished');
+  assert.equal(sum(read, wrote), 'used'); assert.equal(sum(read, no), 'used');
+  assert.equal(sum(no, cut), 'unfinished', 'nothing happened, so nothing is said to have');
+});
+
+test('every other kind: declined, stopped, failed and never run are marked as that, also in a Diary answer, and only a done step is not', () => {
+  const tools = ['todo_write', 'memory_recall', 'project_read_file', 'vision', 'tavily_search', 'fetch_url', 'project_create_file', 'generate_image', 'execute_command', 'computer', 'delegate_task', 'acme_thing'];
+  const kinds = new Set();
+  for (const name of tools) for (const [status, ended] of [['denied', 'declined'], ['stopped', 'unfinished'], ['running', 'unfinished'], ['pending', 'unfinished'], ['error', 'failed'], ['done', undefined], [undefined, undefined]]) {
+    const [step] = m.replySteps({ toolCalls: [call(name, {}, { status })] }, { live: false, label });
+    assert.equal(step.ended, ended, `${name} ${status}`);
+    kinds.add(step.kind);
+    const [hidden] = m.replySteps({ toolCalls: [call(name, { query: 'harbour' }, { status }), call('diary_read_month')] }, { live: false, label });
+    assert.equal(hidden.ended, ended, `${name} ${status} beside the Diary`);
+    assert.ok(!JSON.stringify(hidden).includes('harbour'));
+  }
+  // What is left has no call that could be declined or fail: thinking, shortening, and the Diary, which has its own words.
+  assert.deepEqual(m.STEP_KINDS.filter((k) => !kinds.has(k)), ['thinking', 'diary', 'shortening']);
+});
+
+test('the words themselves: no line says that something was done which was not', async () => {
+  const { stepWord } = await server.ssrLoadModule('/src/v2/components/LiveSteps.tsx');
+  const en = (await server.ssrLoadModule('/src/v2/i18n/chat/en-GB.ts')).EN_GB_CHAT;
+  const word = (name, over, opts) => stepWord((k) => en[k], diaryOf(name, over, opts));
+  assert.equal(word('diary_read_month', { status: 'done' }), 'Read the Diary');
+  assert.equal(word('diary_append', { status: 'done', applied: true }), 'Wrote in the Diary');
+  assert.equal(word('diary_append', { status: 'done' }), 'Used the Diary');
+  assert.equal(word('diary_read_month', { status: 'denied' }), 'Diary: declined');
+  assert.equal(word('diary_read_month', { status: 'stopped' }), 'Diary: not finished');
+  assert.equal(word('diary_append', { status: 'running' }, { live: true }), 'Writing in the Diary');
+  assert.equal(word('diary_append', { status: 'pending' }, { live: true }), 'Asking you');
+});
+
 test('thinking: only that there is some when the answer may use the Diary, and not even its text once the chat has', () => {
   const reply = { reasoning: 'The harbour was in October.', toolCalls: [call('tavily_search', { query: 'trains' })] };
   const [word] = m.replySteps(reply, { live: false, label, thoughts: 'word' });
@@ -151,6 +221,11 @@ test('Novie’s step events: the same step replaces the one before, and the end 
   assert.ok(s[1].detail.length <= 120 && s[1].detail.length > 60);
   s = m.endNovieSteps(s, 9000);
   assert.deepEqual([s[1].state, s[1].until, m.stepsSeconds(s)], ['done', 9000, 8]);
+  // Her Diary event says neither read nor wrote, and one without its own end claims nothing.
+  for (const [state, now, after] of [['started', 'using', 'used'], ['done', 'used', 'used'], ['failed', 'unfinished', 'unfinished']]) {
+    const one = m.applyStep([], ev(1, 'diary', state), { now: 1 });
+    assert.equal(one[0].diary, now); assert.equal(m.endNovieSteps(one, 2)[0].diary, after);
+  }
 });
 
 test('Novie’s step events: unknown kinds by their title, tool names made readable, junk refused', () => {
@@ -259,9 +334,24 @@ test('Diary: "Reading the Diary", words already shown go at once, and after it "
     w.end();
     await d.waitFor(() => box(d).dataset.liveSteps === 'over');
     assert.equal(box(d).querySelector('[data-steps-sum]').textContent, 'Read the Diary');
-    assert.deepEqual(rows(d).map((r) => r.textContent), ['Searching', 'Read the Diary', 'Thinking']);
+    assert.deepEqual(rows(d).map((r) => r.textContent), ['Searchingnot finished', 'Read the Diary', 'Thinking']);
     assert.equal(box(d).querySelectorAll('li button').length, 0, 'nothing to open');
     assert.ok(!/harbour|October|2026|found/.test(box(d).outerHTML), box(d).outerHTML);
+  });
+});
+
+test('Diary: a write that was declined says so in the line and in the list, never "Read the Diary"', async () => {
+  const w = world();
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
+    await mount(d); await send(d);
+    w.push({ type: 'tool', index: 0, name: 'project_search', args: '{"query":"trains"}' }, { type: 'tool_result', index: 0, name: 'project_search', text: 'no', notRun: true },
+      { type: 'tool', index: 1, name: 'diary_append', args: '{"text":"harbour"}' }, { type: 'tool_result', index: 1, name: 'diary_append', text: 'ERROR: harbour', declined: true }, { type: 'delta', text: 'All right.' });
+    w.end();
+    await d.waitFor(() => box(d)?.dataset.liveSteps === 'over');
+    assert.equal(box(d).querySelector('[data-steps-sum]').textContent, 'Diary: declined');
+    await d.click(toggle(d));
+    assert.deepEqual(rows(d).map((r) => r.textContent), ['Searchingnot finished', 'Diary: declined']);
+    assert.ok(!/Read the Diary|harbour|trains/.test(box(d).outerHTML));
   });
 });
 
