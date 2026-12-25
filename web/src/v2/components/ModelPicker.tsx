@@ -476,6 +476,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const canEffort = project ? !busy : Boolean(effort?.admin || memberPlainPerChat);
   // Little height left (keyboard up, or a phone on its side): the two options share one 44 px line, and the levels open only when asked for.
   const compactOptions = isMobile && (keyboardOpen || (typeof window !== 'undefined' && window.innerHeight <= 520));
+  // On a small phone "Every chat" goes under the name instead of cutting it; the one-line form has no room for that.
+  const effortNameWrap = compactOptions ? '' : 'flex-wrap';
   const [compactEffortExpanded, setCompactEffortExpanded] = useState(false);
   const mobileEffortOpen = canEffort && (compactOptions ? compactEffortExpanded : mobileEffortExpanded);
   const showCapNote = Boolean(effort && !effort.admin && canEffort && memberMaxEffort !== 'high');
@@ -634,7 +636,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     ]);
     return `${signInTitle} ${t('chat.model.signInAction')} ${extra.join(' ')}`.toLowerCase();
   }, [unsignedIds, signInTitle, t]);
-  const showSignInRow = unsignedIds.length > 0
+  // While the accounts could not be read, nobody knows who is signed in: only "Try again" is offered.
+  const showSignInRow = unsignedIds.length > 0 && accounts !== 'failed'
     && (railFilter === 'all' || (!!q && railFilter !== 'favorites'))
     && everyWord(signInHaystack, q);
 
@@ -1484,7 +1487,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                         onClick={() => (compactOptions ? setCompactEffortExpanded : setMobileEffortExpanded)((v) => !v)}
                         className="model-picker-options-row min-h-11"
                       >
-                        <span className={cn('inline-flex min-w-0 items-center gap-x-1.5', !compactOptions && 'flex-wrap')}>
+                        <span className={cn('inline-flex min-w-0 items-center gap-x-1.5', effortNameWrap)}>
                           <span className="truncate text-sm font-medium text-fg">{t('chat.model.thinkingLevel')}</span>
                           {!project && (memberPlainPerChat ? (
                             <span data-this-chat-effort-tag className="model-picker-default-badge">{t('chat.model.sectionThisChat')}</span>

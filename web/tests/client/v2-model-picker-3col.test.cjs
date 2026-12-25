@@ -1744,3 +1744,17 @@ test('"Sign in" is not offered while the accounts are still being read, only whe
     await d.waitFor(() => d.q('[data-subscription-signin]'), { what: 'the row, now that it is true' });
   });
 });
+
+test('a thinking slider that is not his to change is seen and does not move', async () => {
+  const w = world({ reasoning: { default: 'low', maxEffort: 'high', effort: 'low', mode: 'real', admin: false } });
+  await withDom(server, { role: 'member', hash: '#/chat', handler: w.handler }, async (d) => {
+    await openPicker(d, { onChoose: null });
+    const slider = d.q('[data-effort-column] [data-step-slider]');
+    assert.equal(slider.getAttribute('aria-disabled'), 'true');
+    assert.equal(levelNow(slider), 'low');
+    await d.act(async () => { slider.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+    await d.settle(550);
+    assert.equal(levelNow(d.q('[data-step-slider]')), 'low', 'the keys change nothing');
+    assert.deepEqual(w.puts, []);
+  });
+});
