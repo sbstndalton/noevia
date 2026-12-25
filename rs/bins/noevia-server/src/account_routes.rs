@@ -249,6 +249,22 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     } else {
         None
     };
+    let ending_session_hash =
+        if app.notices.is_some() && path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
+            request
+                .creds
+                .cookie("cowork_session")
+                .filter(|v| !v.is_empty())
+                .map(|raw| server_auth::js::digest(&raw))
+        } else {
+            None
+        };
+    let notices_check_dead = app.notices.is_some()
+        && ((parts.method == "PUT"
+            && path.starts_with("/api/admin/users/")
+            && path.ends_with("/disabled"))
+            || (parts.method == "POST" && path == "/api/auth/recovery/complete")
+            || (parts.method == "DELETE" && path.starts_with("/api/auth/sessions/")));
     let layer = Arc::clone(&app.accounts);
     let app2 = Arc::clone(app);
     let outcome = tokio::task::spawn_blocking(move || {
@@ -414,10 +430,28 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "cliSignIn",
                 r,
             );
+            let r = crate::chat_model::with_flag_named(
+                app.config.notices.is_some(),
+                &request.method,
+                &request.path,
+                crate::notices::FLAG,
+                r,
+            );
             let signed_out = r.status == 200;
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
                 crate::novie_tab::after_sign_out(app, pass, &mut res);
+            }
+            if signed_out {
+                if request.path == crate::novie_tab::SIGN_OUT && request.method == "POST" {
+                    if let Some(hash) = ending_session_hash {
+                        crate::notices::on_session_ended(app, &hash);
+                    }
+                } else if notices_check_dead {
+                    // Sessions ended from another device, account disabled, or password recovered:
+                    // sweep removes every subscription whose session/user is no longer live.
+                    crate::notices::sweep_dead(app, crate::identity::now_ms());
+                }
             }
             res
         }

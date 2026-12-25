@@ -96,6 +96,12 @@ impl Time {
             .map(|t| t.timestamp() - now_ms.div_euclid(1000))
             .unwrap_or(0)
     }
+
+    pub fn timestamp_ms(&self) -> Option<i64> {
+        chrono::DateTime::parse_from_rfc3339(&self.0)
+            .ok()
+            .map(|t| t.timestamp_millis())
+    }
 }
 
 /// What a touch is for.
@@ -596,6 +602,13 @@ pub enum Event {
         added: Option<Vec<Hint>>,
         approval: Option<Card>,
     },
+    /// Notice signal: she began a message herself (`{"do":"news"}`). Never sent to a browser directly.
+    News {
+        #[serde(default, deserialize_with = "if_good")]
+        mark: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        at: Option<Time>,
+    },
     Error {
         code: Code,
         #[serde(default)]
@@ -674,6 +687,7 @@ impl Event {
             | Event::Message { .. }
             | Event::Page { .. }
             | Event::State { .. }
+            | Event::News { .. }
             | Event::Unknown => return None,
         })
     }
@@ -916,6 +930,54 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
         }
     };
     timeout(SHORT, all).await.unwrap_or(Err(Refusal::Lost))
+}
+
+/// Answer to `{"do":"news"}`: the current mark and time when she began a message herself.
+#[derive(Clone)]
+pub struct News {
+    pub mark: Option<Id>,
+    pub at: Option<Time>,
+}
+
+/// Ask her door for `news`. Without `after`, the door answers at once with the present state; with
+/// `after`, it may hold the line open up to 50 s before returning the same or a newer mark.
+/// A door that does not know `news` yet yields a [`Refusal`] and is harmless.
+pub async fn news(
+    settings: &Settings,
+    after: Option<&Id>,
+    wait: Duration,
+) -> Result<News, Refusal> {
+    let fields = match after {
+        Some(m) => json!({"after": m}),
+        None => json!({}),
+    };
+    let all = async {
+        let mut answer = open(settings, Ask::new("news", fields)).await?;
+        let mut got: Option<News> = None;
+        loop {
+            match answer.next(wait).await? {
+                Event::News { mark, at } if got.is_none() => {
+                    got = Some(News { mark, at });
+                }
+                Event::End => return got.ok_or(Refusal::Odd),
+                Event::Error {
+                    code,
+                    retry_after,
+                    run,
+                } => {
+                    return Err(Refusal::Door {
+                        code,
+                        retry_after,
+                        run,
+                    });
+                }
+                _ => return Err(Refusal::Odd),
+            }
+        }
+    };
+    timeout(wait.saturating_add(SHORT), all)
+        .await
+        .unwrap_or(Err(Refusal::Lost))
 }
 
 #[derive(Deserialize)]

@@ -63,15 +63,34 @@ impl WriterLayer {
         creds: &Creds,
         now_ms: i64,
     ) -> Option<String> {
-        let auth = auth?;
+        self.upkeep_with_deleted_session_blocking(auth, creds, now_ms)
+            .0
+    }
+
+    /// Same as [`Self::upkeep_blocking`], also returning the session hash if an expired/dead
+    /// session cookie row was deleted.
+    pub fn upkeep_with_deleted_session_blocking(
+        &self,
+        auth: Option<&Authenticator>,
+        creds: &Creds,
+        now_ms: i64,
+    ) -> (Option<String>, Option<String>) {
+        let Some(auth) = auth else {
+            return (None, None);
+        };
+        let session_hash = creds
+            .cookie("cowork_session")
+            .filter(|v| !v.is_empty())
+            .map(|raw| server_auth::js::digest(&raw));
         match self
             .writer()
             .and_then(|w| auth.upkeep_seen(&w, creds, now_ms))
         {
-            Ok((_, user)) => user,
+            Ok((server_auth::upkeep::Upkept::Deleted, user)) => (user, session_hash),
+            Ok((_, user)) => (user, None),
             Err(e) => {
                 self.warn(&e);
-                None
+                (None, None)
             }
         }
     }
