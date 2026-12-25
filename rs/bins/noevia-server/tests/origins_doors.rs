@@ -43,6 +43,7 @@ const KNOWN: &[(&str, &str, usize, &str)] = &[
     ("bins/noevia-server/src/inapp_writes.rs", "text_write_op::write_as(", 1, "the project tools with NOEVIA_RUST_INAPP_WRITES=1: text_write"),
     ("bins/noevia-server/src/text_write_op.rs", "text_write::write_text(", 1, "the project tools without it, and /v1/projects/text-write: text_write"),
     ("crates/storage-tools/src/lib.rs", "writes::write_file(", 1, "storage_write_file, through mcp_call.rs"),
+    ("crates/browser-task/src/service.rs", "origins::call(", 1, "a browser task, at its start and for what it types"),
     ("crates/embedding-worker/src/media_documents.rs", ",\"files\",", 1, "reads a document again: same bytes, same record"),
     ("crates/embedding-worker/src/media_runtime.rs", ",\"files\",", 1, "no project's list"),
     ("crates/model-autoconfig/src/files.rs", ",\"files\",", 1, "no project's list"),

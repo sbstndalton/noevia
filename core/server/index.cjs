@@ -659,6 +659,7 @@ const browserService = require('./browser-service.cjs').createBrowserService({
   },
   egress: codeEgress,
   log: (entry) => console.log('[browser]', JSON.stringify(entry)),
+  noteWrite: (what) => PROJECT_STORE.originsNote(what),
 });
 const browserRoutes = require('./routes/browser.cjs').createBrowserRoutes({
   features, getProject, workspace: () => currentWorkspace(), json, readJson, service: browserService,

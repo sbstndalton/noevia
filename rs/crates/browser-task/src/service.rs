@@ -485,6 +485,13 @@ fn is_terminal(job: &Job) -> bool {
     job.status.as_str().is_some_and(|st| TERMINAL.contains(&st))
 }
 
+/// A site can be the page of the person's own storage, and what is typed there a file of theirs: from the start on no
+/// linked file is known to be the person's (server_projects::origins). Not noted: not done.
+fn note(dir: &Path, typed: &JValue) -> Result<(), Fail> {
+    use server_projects::origins;
+    origins::call(dir, typed, false).map_err(|_| Fail::public(503, origins::NOT_KEPT))
+}
+
 impl Service {
     pub fn new(options: Options) -> Arc<Service> {
         let registry = Arc::new(Registry {
@@ -658,6 +665,7 @@ impl Service {
             if self.options.egress.is_none() && !self.options.direct {
                 return Err(Fail::public(503, NEEDS_EGRESS));
             }
+            note(dir, &JValue::Null)?;
             let capabilities = vec!["open_browser".to_string()];
             tenant
                 .store
@@ -1207,6 +1215,7 @@ impl Service {
         if !action.truthy() || kind.as_str().is_none_or(str::is_empty) {
             return Err(Fail::public(400, "Name an action to run."));
         }
+        note(dir, action)?;
         let reply: Reply = Arc::new(Slot::new());
         self.enqueue(
             task_id,

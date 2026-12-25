@@ -121,6 +121,7 @@ test('every place here that can write a file is known, and the server wires its 
     }
   }
   assert.deepEqual(found, {
+    'browser-service.cjs note': 1,
     'embedding-service.cjs put': 1, // model settings, no file
     'mcp-wiring.cjs call': 1,
     'mcp-wiring.cjs note': 1,
@@ -133,5 +134,5 @@ test('every place here that can write a file is known, and the server wires its 
     'workspace.cjs list': 1, // drops broken entries as it reads
   });
   const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
-  assert.equal(index.split('noteWrite: (what) => PROJECT_STORE.originsNote(what),').length - 1, 2);
+  assert.equal(index.split('noteWrite: (what) => PROJECT_STORE.originsNote(what),').length - 1, 3);
 });
