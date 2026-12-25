@@ -1,0 +1,18 @@
+/* The answers to a permission question (Answers.tsx). Two rows that never mix, so no answer wraps into another one's place: the lasting one above, with a gap
+   nobody can press, Decline and Allow once below. The colours are those of the card or question around them. */
+.answers { display: flex; flex-direction: column-reverse; gap: var(--sp-3); width: 100% }
+.answers-main { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4) }
+.answers-apart { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3) }
+.answers button[data-answer] { min-height: 44px; min-width: 44px; padding: var(--sp-1) var(--sp-3); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; font-weight: 500; line-height: 20px; text-align: start }
+.answers button[data-answer="deny"] { background: var(--field, var(--hover)); color: var(--text) }
+.answers button[data-answer="approve"] { padding-inline: var(--sp-4); background: var(--ask, var(--accent)); color: var(--ask-fg, var(--accent-fg)); font-weight: 600 }
+.answers button[data-answer="more"] { padding-inline: 0; text-decoration: underline; text-underline-offset: 3px }
+.answers button[data-answer="more"] > span { font-weight: 400 }
+.answers button[data-answer]:disabled { opacity: .55 }
+.answers button[data-answer]:focus-visible { outline: 2px solid var(--text); outline-offset: 2px }
+@media (hover: hover) and (pointer: fine) {
+  .answers button[data-answer] { min-height: 40px; font-size: 14px }
+  .answers button[data-answer="more"]:enabled:hover { color: var(--text) }
+  .answers button:is([data-answer="deny"], [data-answer="approve"]):enabled:hover { filter: brightness(1.08) }
+}
+@media (forced-colors: active) { .answers button[data-answer] { border: 1px solid ButtonText } }

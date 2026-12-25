@@ -1,10 +1,11 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useState, type ComponentProps, type ElementType, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ElementType, type ReactNode, type RefObject } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
 import { useT } from '../i18n';
 import { Button } from './ui/button';
+import { useSeen } from './use-seen';
 
 // The one look for "the app is asking you before it acts": amber edge, amber shield, the full action, then Approve and Deny. Only the app draws
 // it. A card written by the model (src/v2/genui) must never import this file or use `nv-approval`, and the colours are fixed in tokens.css so a
@@ -12,7 +13,14 @@ import { Button } from './ui/button';
 
 /** Text on the card that is cut short with "Show all" under it. While there is any, nothing on this card allows: he has not been shown all of it (#4465 said so, and still let him). */
 const Folding = createContext<(by: 1 | -1) => void>(() => undefined);
-const Folded = createContext(false);
+export const Folded = createContext(false);
+/** Whether the end of the request was in view on this card (Answers.tsx): never while a part of it is folded, and asked anew once it was opened. */
+export const Reading = createContext<{ seen: 'unknown' | 'below' | 'seen'; end: RefObject<HTMLSpanElement | null> } | null>(null);
+/** The end of the request. The card puts it after what it holds; a card with more under the request (`endInside`) puts it there itself. */
+export function RequestEnd() {
+  const reading = useContext(Reading);
+  return reading && <span ref={reading.end} data-request-end="" aria-hidden="true" className="-mt-3 block h-px" />;
+}
 
 type CardProps = {
   as?: ElementType;
@@ -20,6 +28,10 @@ type CardProps = {
   title: ReactNode;
   /** false once it is answered: the card goes quiet, because nothing is being asked any more. */
   open?: boolean;
+  /** The id of the question, for a card whose buttons are Answers: they allow only after its end was in view. */
+  asks?: string;
+  /** The card's own content has the RequestEnd. */
+  endInside?: boolean;
   /** Who asks, why, what it touches. */
   children?: ReactNode;
   /** The buttons, in one order everywhere: Approve, Deny, then the wider permission. */
@@ -29,23 +41,28 @@ type CardProps = {
   className?: string;
 } & Omit<ComponentProps<'div'>, 'title' | 'children'>;
 
-export function ApprovalCard({ as: Tag = 'div', title, open = true, children, actions, note, className, ...rest }: CardProps) {
+export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', endInside = false, children, actions, note, className, ...rest }: CardProps) {
   const t = useT();
   const [folded, setFolded] = useState(0);
-  const count = useCallback((by: 1 | -1) => setFolded((n) => n + by), []);
+  const [opened, setOpened] = useState(0);
+  const count = useCallback((by: 1 | -1) => { setFolded((n) => n + by); if (by < 0) setOpened((n) => n + 1); }, []);
+  const end = useRef<HTMLSpanElement>(null);
+  const seen = useSeen(asks && open && folded === 0 ? `${asks} ${opened}` : '', end);
+  const reading = useMemo(() => (asks && open ? { seen, end } : null), [asks, open, seen]);
   return (
-    <Folding.Provider value={count}><Folded.Provider value={folded > 0}>
+    <Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reading}>
     <Tag {...rest} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)}>
       <div className="flex min-w-0 flex-col gap-2">
         {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
         <div className="min-w-0 break-words text-base leading-snug text-fg">{title}</div>
       </div>
       {children}
+      {!endInside && <RequestEnd />}
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       {open && folded > 0 && <p data-approval-folded="" className="text-xs text-fg-muted">{t('common.foldedFirst')}</p>}
       {note && <p className="text-xs text-fg-muted">{note}</p>}
     </Tag>
-    </Folded.Provider></Folding.Provider>
+    </Reading.Provider></Folded.Provider></Folding.Provider>
   );
 }
 
