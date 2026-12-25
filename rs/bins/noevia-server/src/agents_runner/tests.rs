@@ -563,6 +563,8 @@ fn a_run_lock_somebody_else_holds_is_respected() {
         open_lock(&path, Duration::from_millis(100)).err(),
         Some(Stop::Failed("other-front"))
     );
+    // Unlocked by hand: a program that another test is just starting may have a copy of the file.
+    rustix::fs::flock(&other, rustix::fs::FlockOperation::Unlock).unwrap();
     drop(other);
     assert!(open_lock(&path, Duration::ZERO).is_ok());
 }
