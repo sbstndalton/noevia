@@ -339,3 +339,14 @@ test('a folder’s own files: the button only where that folder says that it can
   const closed = foldersServer({ can: none, folders: [folder({ closed: 'protected', can: { download: true } })] });
   await sheet({ s: closed }, async (d) => { await d.open(); await d.press('[data-more="f_1"]'); assert.equal(d.q('[data-folder-files]'), null); });
 });
+test('an assistant outside is not allowed on the end of the words alone: their beginning must have been in view too', async () => {
+  await sheet({ s: foldersServer({ goesTo: CLOUD }) }, async (d) => {
+    const was = globalThis.IntersectionObserver; const seers = [];
+    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { seers.push([this, el]); this.cb([{ target: el, isIntersecting: el.hasAttribute('data-request-end') }]); } unobserve() {} disconnect() {} };
+    try {
+      await d.open(); await d.press('[data-project="garden"]'); await d.settle(60);
+      const allow = () => d.q('[data-answer="approve"]'); assert.equal(allow().disabled, true); assert.equal(d.q('[data-question-more]').textContent, 'It begins further up');
+      await d.act(async () => { for (const [o, el] of seers) if (el.hasAttribute('data-request-start')) o.cb([{ target: el, isIntersecting: true }]); }); await d.settle(60); assert.equal(allow().disabled, false);
+    } finally { globalThis.IntersectionObserver = was; }
+  });
+});

@@ -96,3 +96,16 @@ test('a task that failed or was stopped: the same, and it says that it didn’t 
   await done({}, async (d) => assert.equal(d.q('[data-result-unfinished]'), null));
   await done({ task: { status: 'failed', result: null }, lies: { ...APART, canTake: false, code: 'not_released' } }, async (d) => { assert.equal(d.take(), null); assert.match(d.q('[data-code-result]').textContent, /could be put away cleanly, so it can’t be taken in/); });
 });
+
+test('the end of the lines alone is not enough: their beginning must have been in view too', async () => {
+  await done({ inView: false }, async (d) => {
+    // Everything held back anew, then only the end is let in.
+    const was = globalThis.IntersectionObserver; const seers = [];
+    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { seers.push([this, el]); this.cb([{ target: el, isIntersecting: el.hasAttribute('data-action-end') }]); } unobserve() {} disconnect() {} };
+    try {
+      d.s.tasks.push({ ...d.s.tasks[0], id: 'o2' }); await d.goTo('#/code/task/o2'); await d.settle(150);
+      assert.equal(d.take().disabled, true); assert.equal(d.q('[data-question-more]').textContent, 'It begins further up');
+      await d.act(async () => { for (const [o, el] of seers) if (el.hasAttribute('data-request-start')) o.cb([{ target: el, isIntersecting: true }]); }); await d.settle(60); assert.equal(d.take().disabled, false);
+    } finally { globalThis.IntersectionObserver = was; }
+  });
+});

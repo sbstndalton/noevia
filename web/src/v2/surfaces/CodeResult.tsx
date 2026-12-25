@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { takeResult, taskFiles, type CodeChanges, type CodeTask } from '../../shared/code/api';
 import { Button } from '../components/ui/button';
 import { useArmed } from '../components/use-armed';
+import type { Seen } from '../components/use-seen';
 import { needsSize, readWhole } from '../data/code-whole';
 import { refreshCodeTasks } from '../data/code-tasks';
 import { isPausedRefusal, codePaused } from '../lib/code-tab-model';
@@ -15,10 +16,10 @@ import { pick, useDownload } from './FilesDownload';
 const NOT_WHOLE = { too_large: 'folders.take.tooLong', too_long: 'folders.take.tooLong', changed: 'folders.take.changed' } as const;
 
 /** What he can do with a finished task's work: have the files, and take it into the folder, so that the next task starts with it. Taking it is for the one version whose
- *  lines he has before him, all of them: it is asleep until their end was in view (components/use-seen.ts), names that version, and a press counts only on a button that stood
+ *  lines he has before him, all of them: it is asleep until their beginning and their end were in view (components/use-seen.ts), names that version, and a press counts only on a button that stood
  *  still. A file that is no text has no lines: it says so, with its sizes, and each of them must have been in view too (Security, Dec 25, 2026). */
 export function CodeResult({ task, projectId, result, changes, lines, seen, filesSeen, onRead, onFile, onWhole, onDone }: {
-  task: CodeTask; projectId: string | null; result: TaskResult; /** The version on the page. */ changes: Extract<CodeChanges, { available: true }> | null; lines: LinesHere; seen: 'unknown' | 'below' | 'seen'; /** Each file without lines was in view. */ filesSeen: boolean; onRead: () => void; onFile: () => void;
+  task: CodeTask; projectId: string | null; result: TaskResult; /** The version on the page. */ changes: Extract<CodeChanges, { available: true }> | null; lines: LinesHere; seen: Seen; /** Each file without lines was in view. */ filesSeen: boolean; onRead: () => void; onFile: () => void;
   /** The lines that were cut off are here. */
   onWhole: (changes: CodeChanges) => void; onDone: () => Promise<void>;
 }) {
@@ -54,7 +55,7 @@ export function CodeResult({ task, projectId, result, changes, lines, seen, file
       {why && <p className="code-quiet">{why}</p>}
       {problem && <p role="alert" className="code-problem">{problem}</p>}
       {result.canTake && (lines === 'cut' || (unsized && !!problem)) && <button type="button" data-result-rest="" className="code-result-more" disabled={!!busy} onClick={rest}>{t(busy === 'lines' ? 'folders.take.restComing' : unsized ? 'common.tryAgain' : 'folders.take.rest')}</button>}
-      {offered && seen === 'below' && <button type="button" data-question-more="" className="code-result-more" onClick={onRead}>{t('common.goesOnBelow')}</button>}
+      {offered && (seen === 'below' || seen === 'above') && <button type="button" data-question-more="" className="code-result-more" onClick={onRead}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</button>}
       {offered && seen === 'seen' && !filesSeen && <button type="button" data-result-files-unseen="" className="code-result-more" onClick={onFile}>{t('folders.take.unseen')}</button>}
       {download.problem && <p role="alert" className="code-problem">{download.problem}</p>}
       {download.note}
