@@ -1587,9 +1587,13 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
         let head = card["arguments"]["headSha"].as_str().unwrap().to_string();
         assert_eq!(head, git(&r.repo, &["rev-parse", &branch]));
         let node_card = &denied["asked"][0];
-        for k in ["action", "title", "kind", "command", "reason", "diff"] {
+        for k in ["action", "title", "kind", "command", "diff"] {
             assert_eq!(card[k], node_card[k], "{k}");
         }
+        // The page names the reviewer; the reason names nobody (noevia#4702).
+        let node_reason = node_card["reason"].as_str().unwrap();
+        let reason = node_reason.strip_prefix("The Planner\u{2019}s verdict is advice. ");
+        assert_eq!(card["reason"].as_str(), reason);
         assert_eq!(card["paths"], json!(["src/qa.js"]));
         assert_eq!(keys(&card["arguments"]), keys(&node_card["arguments"]));
         assert_eq!(card["review"]["verdict"], "approve");

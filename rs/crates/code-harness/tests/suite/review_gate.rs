@@ -879,3 +879,18 @@ fn a_failed_run_without_a_commit_a_stopped_one_and_an_unsafe_one_get_no_review()
         assert!(last.get("result").get("review").is_nullish(), "case {i}");
     }
 }
+
+/// noevia#4702: one verdict, one name for who gave it, and that name is the page's.
+#[test]
+fn the_review_card_does_not_call_the_verdict_the_planners() {
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let ran = run(
+        "approved-and-accepted",
+        f.get("scenarios").get("approved-and-accepted"),
+    );
+    let card = row(&ran, "approval.requested").get("data");
+    assert_eq!(
+        card.get("reason").as_str(),
+        Some("Accepting records this reviewed head as accepted; nothing is merged automatically.")
+    );
+}

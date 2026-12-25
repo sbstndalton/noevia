@@ -27,6 +27,8 @@
 //! [`CODE_REVIEW_SHA256`]).
 //!
 //! Named differences from Node:
+//! - The card's reason no longer says "The Planner’s verdict is advice." (noevia#4702): the page names one
+//!   reviewer and says itself that the verdict is advice.
 //! - The review of a failed run with a new commit, above. Node reviews no failed run.
 //! - A request that asks for its code to be run ([`asks_to_run`]) is checked against the runs the
 //!   task reported (#3490): the reviewer is told them (`execution.runs`), and when no command ran
@@ -456,7 +458,7 @@ impl Gate<'_> {
                 }
                 wtf16::set(&mut data, "corrected", JValue::Bool(*corrected));
                 self.event("review.completed", JValue::Obj(data))?;
-                "The Planner\u{2019}s verdict is advice. Accepting records this reviewed head as accepted; nothing is merged automatically.".to_string()
+                "Accepting records this reviewed head as accepted; nothing is merged automatically.".to_string()
             }
             Err(f) => {
                 let mut data = shas();

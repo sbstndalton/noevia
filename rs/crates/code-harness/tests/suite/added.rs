@@ -4,7 +4,12 @@
 //! - A question of the coding agent has `changes` and `changesTotal`.
 //! - The review card (`review_change`) has `filesCut`, when code-harness's review gate made it; the
 //!   pipeline's own card has not.
+//! - A finished change's reason says nothing about whose verdict it is (noevia#4702); Node's sentence
+//!   is put back in front here.
 use js_json::JValue;
+
+const NODES: &str = "The Planner\u{2019}s verdict is advice. ";
+const OURS: &str = "Accepting records this reviewed head as accepted; nothing is merged automatically.";
 
 /// `v` without those fields, wherever a question is in it. A question of the agent that lacks one
 /// of them is a failure of its own.
@@ -30,7 +35,12 @@ pub fn without_added(v: &JValue) -> JValue {
                 items
                     .iter()
                     .filter(|(k, _)| !added.contains(&k.as_str()))
-                    .map(|(k, x)| (k.clone(), without_added(x)))
+                    .map(|(k, x)| match (k.as_str(), x.as_str()) {
+                        ("reason", Some(OURS)) if question => {
+                            (k.clone(), JValue::Str(format!("{NODES}{OURS}")))
+                        }
+                        _ => (k.clone(), without_added(x)),
+                    })
                     .collect(),
             )
         }
