@@ -362,7 +362,12 @@ async function walk(browser, size, scheme) {
       await shot('13-signed-in-again');
     }
     check(wrong.length === 0, `${at}: no error, no request elsewhere, no word in the console`, wrong.slice(0, 4));
-  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
+  } catch (e) {
+    const page = ctx.pages()[0], stood = String(e.stack).split('\n').find((l) => l.includes('v2-novie-tab.cjs')) ?? '';
+    const there = await page?.evaluate(() => ({ box: document.querySelector('[data-novie-box]')?.value, note: document.querySelector('[data-novie-note]')?.textContent, end: document.querySelector('.nt-col')?.innerText.slice(-200) })).catch(() => null);
+    check(false, `${at}: ${String(e).split('\n')[0]}`, { stood: stood.trim(), there, heard: (await door(base).catch(() => null))?.heard?.slice(-5).map((h) => [h.do, h.text]) });
+    await page?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {});
+  } finally { await ctx.close(); child.kill(); }
 }
 
 /** He turns the phone while a long question is open: the row of buttons gets another height. "Allow once" comes on only with the end above it, and it does come on. */
@@ -452,12 +457,13 @@ async function turned(browser) {
       check(was.every(([x]) => x !== 'more') && was.at(-1)?.[0] === 'on' && was.at(-1)[1] - was.at(-2)[1] >= 600, `seen, then ${what}, and it fits: off until it has stood still, no flicker`, was);
     }
     await page.locator('[data-novie-deny]').tap();
-    // The question is there when the page loads, with a longer talk above it, and he turns the phone and scrolls nothing: its end lies in view for a moment that nobody sees.
+    // The question is there when the page loads, with a longer talk above it, and he turns the phone and scrolls nothing. The talk gets shorter by more than the question
+    // is long, so its end lies in view until the page has gone back to what he was reading: a moment that nobody sees.
     const words = 'she reads what stands here and goes on with it '.repeat(14);
     for (const [from, to] of [[[390, 844], [844, 390]], [[320, 568], [568, 320]], [[844, 390], [390, 844]]]) {
       const at = `there when the page loads, ${from.join('x')} to ${to.join('x')}, nothing scrolled`;
       await page.waitForFunction(() => !document.querySelector('[data-novie-live]') && !document.querySelector('[data-novie-ask]'), null, { timeout: 20000 });
-      await door(base, { history: Array.from({ length: 8 }, (_, i) => ({ message: `m_${from[0]}_${i}`, at: new Date(Date.now() - (60 - i) * 60000).toISOString(), who: i % 2 ? 'novie' : 'him', text: words, cut: false, pictures: 0 })) });
+      await door(base, { history: Array.from({ length: 40 }, (_, i) => ({ message: `m_${from[0]}_${i}`, at: new Date(Date.now() - (90 - i) * 60000).toISOString(), who: i % 2 ? 'novie' : 'him', text: words, cut: false, pictures: 0 })) });
       await page.setViewportSize({ width: 390, height: 844 });
       await box.fill('#long please'); await page.locator('[data-novie-send]').tap();
       await page.locator('[data-novie-ask]').waitFor({ timeout: 10000 });
