@@ -156,12 +156,16 @@ test('#4581: in an archived chat, a message whose save failed is never left out,
   }
 });
 
-test('#4581: a stored message without a time does not vouch for a newer one with the same text', async () => {
+test('#4581: what the server is known to have had: by mark, with every text of the turn', async () => {
   await withDom(server, {}, async (d) => {
-    const { rememberServerCopy, serverHadIn } = await d.ssr('/src/v2/data/server-copy.ts');
-    rememberServerCopy('c2', [user('ok'), user('dated', { at: 5 })]);
-    const had = serverHadIn('c2');
-    assert.deepEqual([user('ok'), user('ok', { at: 7 }), user('dated', { at: 5 }), user('dated', { at: 7 })].map(had), [true, false, true, false]);
-    assert.equal(serverHadIn('unknown chat'), undefined);
+    const { rememberServerCopy, serverHad, serverCopyAt, forgetServerCopies } = await d.ssr('/src/v2/data/server-copy.ts');
+    rememberServerCopy('c2', [user('ok'), reply('one'), user('dated', { at: 5, answers: [{ content: 'x' }] })], 'r1');
+    assert.deepEqual([user('ok'), user('ok', { at: 7 }), user('dated', { at: 5 }), user('dated', { at: 7 })].map((m) => serverHad('c2', m)), [true, false, true, false]);
+    assert.deepEqual([['one'], ['one', 'two']].map((texts) => serverHad('c2', user('ok'), texts)), [true, false], 'an answer it never had');
+    assert.equal(serverHad('c3', user('ok')), false, 'another chat');
+    assert.equal(serverCopyAt('c2', 'r1').length, 3);
+    assert.equal(serverCopyAt('c2', 'r0'), null, 'another revision');
+    forgetServerCopies();
+    assert.equal(serverHad('c2', user('ok')), false, 'signed out');
   });
 });

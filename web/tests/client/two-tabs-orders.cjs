@@ -1,0 +1,197 @@
+'use strict';
+// Every order of a few actions in two tabs of one chat. Each tab is its own copy of the page's real stream and save code; the server is a small one.
+// At the end nothing the person wrote or got may be missing, stand twice, or stand under another question.
+
+const START = 1_700_000_000_000;
+/** The chat both tabs loaded: a question with two answers, then one that was edited once. `dated` false: written before messages had a time. */
+function startChat(dated) {
+  const at = (n) => (dated ? { at: START + n } : {});
+  return [
+    { role: 'user', content: 'q1', ...at(1), answers: [{ content: 'a1' }, { content: 'a1b' }], answer: 1 },
+    { role: 'assistant', content: 'a1b', ...at(2) },
+    { role: 'user', content: 'q2', ...at(3), branches: [{ content: 'q2 old', tail: [{ role: 'assistant', content: 'a2 old', ...at(4) }] }, { content: 'q2', tail: [{ role: 'assistant', content: 'a2', ...at(5) }] }], branch: 1 },
+    { role: 'assistant', content: 'a2', ...at(5) },
+  ];
+}
+
+/** Every place in a stored chat: [question, answer] pairs, each version of each question once. */
+function places(list, out = { questions: [], answers: [] }) {
+  let user = null;
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    if (e.role === 'assistant') {
+      if (e.content && !(user?.answers ?? []).some((v) => v.content === e.content)) out.answers.push([user?.content ?? null, e.content, user]);
+      if (list[i - 1]?.role === 'assistant') out.answers.push(['two answers in a row', e.content, user]);
+      continue;
+    }
+    user = e;
+    out.questions.push([e.content, e]);
+    const seen = [];
+    for (const v of e.answers ?? []) if (v?.content) { out.answers.push([e.content, v.content, e]); seen.push(v.content); }
+    if (e.answers && list[i + 1]?.role === 'assistant' && list[i + 1].content && seen.includes(list[i + 1].content) && e.answers[e.answer ?? 0]?.content !== list[i + 1].content) out.answers.push(['switcher names another answer', list[i + 1].content, e]);
+    (e.branches ?? []).forEach((b, n) => {
+      if (n === (e.branch ?? 0) || !b) return;
+      places([{ role: 'user', content: b.content, ...(b.answers ? { answers: b.answers, answer: b.answer } : {}) }, ...(b.tail ?? [])], out);
+    });
+  }
+  return out;
+}
+
+/** What is wrong with a chat, in words. `written`: each question with its answers. A screen (`whole` false) may lack something, the stored chat may not. */
+function check(written, list, { where = 'stored', whole = true, revived = new Set(), misplaced = new Set(), old = new Set() } = {}) {
+  const problems = [];
+  const got = places(list);
+  const count = (all, x) => all.filter((y) => y === x).length;
+  // A question brought back out of the archive may be there twice, in the archive and in the chat, but never not at all.
+  const texts = got.questions.map(([c]) => c);
+  if (whole) for (const q of revived) for (const lost of [...(texts.includes(q.text) ? [] : [q.text]), ...q.answers.filter((a) => !got.answers.some(([, c]) => c === a))]) problems.push(`${where}: "${lost}" is lost`);
+  if (whole) for (const text of new Set(written.filter((q) => !revived.has(q)).map((q) => q.text))) {
+    const want = written.filter((q) => q.text === text).length, is = count(got.questions.map(([c]) => c), text);
+    if (is !== want) problems.push(`${where}: "${text}" stands ${is} times, not ${want}`);
+  } else for (const text of new Set(got.questions.map(([c]) => c))) {
+    const most = written.filter((q) => q.text === text).length, is = count(got.questions.map(([c]) => c), text);
+    if (is > most) problems.push(`${where}: "${text}" stands ${is} times, not ${most}`);
+  }
+  const known = written.filter((q) => !(whole && revived.has(q))).flatMap((q) => q.answers.map((a) => [q, a]));
+  for (const [q, a] of known) {
+    const under = got.answers.filter(([, c]) => c === a);
+    if (misplaced.has(a) ? whole && !under.length : whole ? under.length !== 1 : under.length > 1) problems.push(`${where}: answer "${a}" stands ${under.length} times`);
+    for (const [text] of under) if (text !== q.text && !(text === null && old.has(q.text))) problems.push(`${where}: "${a}" stands under "${text}", not "${q.text}"`);
+  }
+  // Two questions with the same text: their answers must not have come together under one of them.
+  for (const [, e] of got.questions) {
+    const mine = known.filter(([q, a]) => q.text === e.content && got.answers.some(([, c, u]) => c === a && u === e)).map(([q]) => q);
+    if (new Set(mine).size > 1 && !misplaced.size) problems.push(`${where}: answers of two "${e.content}" under one`);
+  }
+  return problems;
+}
+
+const KEYS = { S: 'sends', O: 'sends "ok"', E: 'reply ends', R: 'regenerates', A: 'switches the first answer', V: 'switches the version', D: 'edits the last question', X: 'edits the first question', H: 'saves are held', F: 'the next save fails', L: 'the next save arrives but its answer is lost' };
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/** mods: two copies of { streams, variants, regen, edit }. `net` is where the pages' fetch goes: net.handler is set here. */
+async function play(mods, net, order, { dated = true, kept = false, archived = 0 } = {}) {
+  let clock = START + 1000, n = 0, inFlight = 0;
+  const first = startChat(dated);
+  const server = { history: first.slice(archived), rev: 1, archive: first.slice(0, archived) };
+  // The server knows a kept reply's message by its text alone: of two "ok" sent at the same time it can take the other one. The page can't tell.
+  const misplaced = new Set();
+  const written = [['q1'], ['q2 old'], ['q2']].map(([text]) => ({ text, answers: text === 'q1' ? ['a1', 'a1b'] : text === 'q2' ? ['a2'] : ['a2 old'] }));
+  const tabs = mods.map((m, i) => ({ ...m, name: 'ab'[i], hold: null, fail: 0, lose: 0, stream: null, running: null, rev: 'r1', loaded: null }));
+  net.now = () => ++clock; net.tabs = tabs;
+  const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  net.handler = async (tab, url, init) => {
+    const method = init?.method ?? 'GET';
+    if (url === '/api/chat') {
+      const { clientSentAt } = JSON.parse(init.body); tab.sent = () => clientSentAt;
+      const enc = new TextEncoder(); let ctrl;
+      const body = new ReadableStream({ start(c) { ctrl = c; } });
+      tab.stream = { push: (ev) => ctrl.enqueue(enc.encode(`data: ${JSON.stringify(ev)}\n\n`)), close: () => ctrl.close() };
+      if (kept) tab.stream.push({ type: 'detach', kept: true });
+      return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (!url.startsWith('/api/chats/c/history')) return reply({ ok: true });
+    if (method === 'GET') return reply({ history: server.history, revision: `r${server.rev}`, ...(server.archive.length ? { archived: server.archive.length } : {}) });
+    const body = JSON.parse(init.body);
+    inFlight += 1;
+    try {
+      while (tab.hold) await tab.hold.promise;
+      if (tab.fail > 0) { tab.fail -= 1; return reply({ error: 'no' }, 500); }
+      if (body.baseRevision !== `r${server.rev}`) return reply({ history: server.history, revision: `r${server.rev}` }, 409);
+      server.history = body.history; server.rev += 1;
+      if (tab.lose > 0) { tab.lose -= 1; return reply({ error: 'gone' }, 502); }
+      return reply({ ok: true, revision: `r${server.rev}` });
+    } finally { inFlight -= 1; }
+  };
+  const idle = async () => { for (let calm = 0; calm < 4;) { const before = [net.calls, inFlight].join(); await tick(); calm = [net.calls, inFlight].join() === before ? calm + 1 : 0; } };
+  const shown = (t) => t.streams.getChatStreamMessages('c') ?? t.loaded;
+  const persist = (t, msgs) => t.streams.saveShown('c', msgs, t.rev);
+  const start = (t, text, base, turn) => {
+    const question = turn?.question ?? { text, answers: [] };
+    if (!turn?.question) written.push(question);
+    t.running = question;
+    t.done = t.streams.startChatStream({ chatId: 'c', home: null, getChat: () => null, modelChoice: null, text, base, turn: turn?.turn, fallbackMessages: t.loaded, initialRevision: t.rev, getLatestInitialRevision: () => t.rev,
+      initialSaveQueue: Promise.resolve(), upsertChat: async () => {}, patchChat: async () => {} });
+  };
+  /** Which written question a message on screen is: the marks travel with the page's own message ids, so ask by the answers under it. */
+  const questionOf = (t, m, next) => written.filter((q) => q.text === m.content).find((q) => q.answers.includes(next?.content)) ?? written.filter((q) => q.text === m.content).at(-1);
+  const end = async (t) => {
+    const text = `answer ${++n}${'.'.repeat((n * 7) % 5)}`;
+    t.running.answers.push(text);
+    const asked = t.running.text;
+    t.stream.push({ type: 'delta', text }); t.stream.push({ type: 'done', model: 'm' }); t.stream.close(); t.stream = null; t.running = null;
+    await t.done; await idle();
+    if (kept) {
+      const last = server.history.at(-1);
+      if (last?.role === 'user' && last.content === asked && !tabs.some((x) => x.hold)) {
+        if (last.at !== t.sent()) misplaced.add(text);
+        server.history = [...server.history, { role: 'assistant', content: text }]; server.rev += 1; }
+      // What use-chat.ts does: read the saved copy; its reply is there, or the wait is given up.
+      t.waiting = { asked, text };
+    }
+  };
+  const readKept = async (t) => {
+    if (!t.waiting) return;
+    const { asked, text } = t.waiting; t.waiting = null;
+    const users = server.history.filter((e) => e.role === 'user');
+    if (users.at(-1)?.content === asked && server.history.at(-1)?.role === 'assistant') { t.remember("c", server.history, `r${server.rev}`, server.archive.length); t.streams.setChatStreamRevision('c', `r${server.rev}`); }
+    else persist(t, shown(t));
+    t.streams.clearKeptTurn('c'); await idle();
+  };
+  // Acting on a question that is archived by now brings it back into the chat, as another version of it; the archive keeps its own copy.
+  const old = new Set(server.archive.filter((e) => e.role === 'user').map((e) => e.content));
+  const revived = new Set();
+  const touch = (m) => { if (old.has(m.content) || (m.branches ?? []).some((b) => old.has(b?.content))) for (const q of written.slice(0, 3)) if (q.text === m.content || (m.branches ?? []).some((b) => b?.content === q.text)) revived.add(q); };
+  const act = {
+    S: (t) => { if (t.stream || t.waiting) return false; start(t, `m${++n}`); },
+    O: (t) => { if (t.stream || t.waiting) return false; start(t, 'ok'); },
+    E: (t) => { if (!t.stream) return false; return end(t); },
+    R: (t) => {
+      const msgs = shown(t); const last = msgs.at(-1);
+      if (t.stream || t.waiting || last?.role !== 'assistant' || !last.content) return false;
+      const plan = t.regen.planRegenerate(msgs, last.id); if (!plan) return false; touch(msgs.at(-2));
+      start(t, plan.userText, plan.base, { question: questionOf(t, msgs.at(-2), last), turn: { variantOf: { kind: 'answer', user: msgs.at(-2), reply: last } } });
+    },
+    A: (t) => { if (t.stream || t.waiting) return false; const msgs = shown(t); const i = msgs.findIndex((m) => m.role === 'user' && (m.answers?.length ?? 0) > 1); const next = i < 0 ? null : t.variants.selectAnswer(msgs, i, (msgs[i].answer ?? 0) === 0 ? 1 : 0); if (!next) return false; touch(msgs[i]); persist(t, next); },
+    V: (t) => { if (t.stream || t.waiting) return false; const msgs = shown(t); const i = msgs.findIndex((m) => m.role === 'user' && (m.branches?.length ?? 0) > 1); const next = i < 0 ? null : t.variants.selectBranch(msgs, i, (msgs[i].branch ?? 0) === 0 ? 1 : 0, t.streams.uid); if (!next) return false; for (const m of msgs.slice(i)) if (m.role === 'user') touch(m); persist(t, next); },
+    D: (t) => edit(t, (msgs) => msgs.findLastIndex((m) => m.role === 'user')),
+    X: (t) => edit(t, (msgs) => msgs.findIndex((m) => m.role === 'user')),
+    H: async (t) => { if (t.hold) { t.hold.release(); t.hold = null; return; } let release; const promise = new Promise((r) => { release = r; }); t.hold = { promise, release }; },
+    F: (t) => { if (t.fail) return false; t.fail = 1; },
+    L: (t) => { if (t.lose) return false; t.lose = 1; },
+  };
+  const edit = (t, pick) => {
+    const msgs = shown(t), i = pick(msgs); if (t.stream || t.waiting || i < 0) return false;
+    for (const m of msgs.slice(i)) if (m.role === 'user') touch(m);
+    start(t, `e${++n}`, t.regen.editBase(msgs, i), { turn: { variantOf: { kind: 'branch', user: msgs[i], tail: msgs.slice(i + 1) } } });
+  };
+  for (const t of tabs) {
+    t.streams.resetChatStreams(); t.streams.retainChatViewer('c'); net.tab = t;
+    t.loaded = first.map((e, i) => t.variants.messageFromEntry(e, `m${i}`)); t.remember('c', first, 'r1');
+    if (archived) t.rev = 'r0';
+  }
+  const by = (t) => { net.tab = t; };
+  for (const step of order) {
+    const t = tabs[step[0] === 'a' ? 0 : 1]; by(t);
+    if (await act[step[1]](t) === false) { for (const x of tabs) { x.hold?.release(); x.hold = null; by(x); x.streams.resetChatStreams(); } await idle(); return null; }
+    await idle();
+  }
+  for (const t of tabs) { t.hold?.release(); t.hold = null; }
+  await idle();
+  for (const t of tabs) { if (t.stream) { by(t); await end(t); } }
+  for (const t of tabs) { by(t); await readKept(t); }
+  for (const t of [tabs[0], tabs[1], tabs[0]]) { by(t); t.fail = 0; t.lose = 0; persist(t, shown(t)); await idle(); }
+  const problems = check(written, [...server.archive, ...server.history], { revived, misplaced, old });
+  for (const t of tabs) problems.push(...check(written, shown(t), { where: `tab ${t.name}`, whole: false, misplaced, old }));
+  for (const t of tabs) { by(t); if (t.streams.isChatTooLong('c')) problems.push(`tab ${t.name}: too long`); t.streams.resetChatStreams(); }
+  return { problems: [...new Set(problems)], stored: server.history };
+}
+
+/** Every order of up to `length` actions out of `keys`; the first is always tab a's, since the tabs are alike. */
+function* orders(length, keys) {
+  const all = [...'ab'].flatMap((t) => [...keys].map((k) => t + k));
+  const grow = function* (list) { if (list.length) yield list; if (list.length < length) for (const step of all) if (list.length || step[0] === 'a') yield* grow([...list, step]); };
+  yield* grow([]);
+}
+const inWords = (order) => order.map((s) => `tab ${s[0]} ${KEYS[s[1]]}`).join(', ');
+module.exports = { play, orders, inWords, check };

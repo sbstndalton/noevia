@@ -87,6 +87,17 @@ test('messages are told apart by their mark or the time they were sent, never by
  for(const [x,y] of [[q('ok','m1'),q('ok','m1',9)],[q('ok',null,1),q('ok',null,1)],[q('ok',null,1),q('ok','t1',9)],[q('ok',null,5),q('ok','m1',5)]]) assert.deepEqual(texts(m.mergeTranscripts([x,a('one')],[y,a('one')])),['ok','one']);
  assert.equal(m.keptMark(q('ok',null,1)),'t1');assert.equal(m.keptMark(q('ok','m1',1)),'m1');assert.equal(m.markOf({...u('ok'),mid:m.keptMark(u('ok')),at:9}),undefined);
 });
+test('a version keeps the names of its files, and a long chat merges at once',()=>{
+ const q=(c,mid,x)=>({...u(c),mid,...x});
+ const out=plain(m.mergeTranscripts([q('new','b',{files:['b.txt'],branches:[{content:'old',mid:'a',files:['a.txt'],tail:[a('x')]},{content:'new',mid:'b',files:['b.txt'],tail:[]}],branch:1})],[q('old','a',{files:['a.txt']}),a('x'),q('next','n')]));
+ assert.deepEqual(out[0].branches.map(b=>[b.content,b.files]),[['old',['a.txt']],['new',['b.txt']]]);
+ for(const dated of [true,false]){
+  const long=Array.from({length:5000},(_,i)=>i%2?a(`answer ${i}`):{...u(i%10?`q ${i}`:'ok'),...(dated?{at:i+1}:{})});
+  const start=performance.now(),merged=m.mergeTranscripts([...long,q('laptop','l')],[...long,q('phone','p')]);
+  assert.deepEqual(texts(merged.slice(-2)),['laptop','phone']);assert.equal(merged.length,5002);
+  assert.ok(performance.now()-start<1000,`${Math.round(performance.now()-start)} ms for 5,000 messages`);
+ }
+});
 test('merging a copy that is in already changes nothing',()=>{
  const q=(content,mid,x)=>({...u(content),mid,...x});
  const theirs=[q('q1','1',{answers:va('a1','b1'),answer:0}),a('a1'),q('e2','2b',{branches:[{content:'q2',mid:'2',tail:[a('a2')]},{content:'e2',mid:'2b',tail:[a('x2')]}],branch:1}),a('x2')];
@@ -116,6 +127,8 @@ test('a new answer on its way: the old one does not come back in its place, so t
  const waiting={...u('q'),mid:'q',at:9,answers:va('old'),answer:1},before=[{...u('q'),mid:'q',at:1},a('old')];
  for(const out of [m.mergeTranscripts(before,[waiting]),m.mergeTranscripts([waiting],before)].map(plain)){assert.deepEqual(texts(out),['q']);assert.deepEqual(texts(out[0].answers),['old']);assert.equal(out[0].answer,1);}
  const live=a('');assert.deepEqual(texts(m.mergeTranscripts(before,[waiting,live],{live})),['q','']);
+ // Its words are still coming, so it is not taken for the server's finished copy of it either.
+ const sent={...u('q2'),mid:'q2',at:3};assert.equal(m.mergeTranscripts([sent,a('all of it')],[sent,live],{live})[1],live);
  // The same message sent once more after a reply that was cut short.
  assert.deepEqual(texts(m.mergeTranscripts([{...u('q'),mid:'q',at:1},{...a('par'),stopped:true}],[{...u('q'),mid:'q',at:9}])),['q']);
 });
