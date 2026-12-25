@@ -58,8 +58,8 @@ export interface Message {
   /** #1551: on the reply of the current turn: the context meter the server measured for it, and how many
    *  characters of its prose that measurement already counted. Kept in this session; never saved. */
   contextMeter?: { meter: ContextMeter; replyBytes: number };
-  /** C16: what the stream reported about speed beyond the token counts (seconds to the first word, how many of the model's speed-up guesses were right). This session only, except the
-   *  first word's time, which is saved as `stats.firstTokenSeconds` (noevia#4498). */
+  /** C16: what the stream reported about speed beyond the token counts (seconds to the first word, how many of the model's speed-up guesses were right). Saved
+   *  with the reply as figures of its `stats` (noevia#4498, #4713). */
   replyExtras?: { firstTokenSeconds: number | null; mtpRate: number | null; contextUsed?: number | null; contextSize?: number | null };
   content: string;
   /** Generative UI (render_ui), assistant turns: the card the reply carries. Its spec is untrusted and checked again before it is drawn. */
@@ -80,6 +80,10 @@ export interface Message {
   /** How long the model thought before its answer began, measured on this client. */
   reasoningMs?: number;
   toolCalls?: ToolCallView[];
+  /** What this reply did, in order and with times, as its stream showed it (the live line). This session only, never saved. */
+  steps?: StepMark[];
+  /** What the engine does for this reply, or how it ended, from the stream's `engine` events. This session only, never saved. */
+  engine?: EngineView;
   error?: boolean;
   /** #1547: the failure sentence for a reply that failed. Set beside `content`, which then holds only the
    *  text that had streamed in before the failure (shown as incomplete); absent on older error replies,
@@ -114,8 +118,8 @@ export interface Message {
   coworkRepository?: string;
   /** The project passages placed in this reply's prompt (#552), in prompt order. */
   sources?: SourceRef[];
-  /** On a user turn: the files attached with this message, by name (#1514). Shown as chips; this client's
-   *  session only, since the server's transcript does not carry them. */
+  /** On a user turn: the files attached with this message, by name (#1514). Shown as chips, and saved with the
+   *  transcript, so they are there after a reload. */
   files?: string[];
   /** On a user turn: the Skill pin it was sent with, `skill_<id>@<sha256>` (#571), so Retry survives a reload. */
   skill?: string;
@@ -164,6 +168,8 @@ export interface ReplyVariant {
 export interface TurnBranch {
   content: string;
   skill?: string;
+  /** The names of the files this version was sent with (Message.files). The server keeps a file that a version names. */
+  files?: string[];
   answers?: ReplyVariant[];
   answer?: number;
   tail: HistoryEntry[];
@@ -198,6 +204,50 @@ export interface MessageStats {
   elapsedMs?: number;
   /** Seconds until the first word (noevia#4498). Only on a saved reply: a live one has it in `replyExtras`. */
   firstTokenSeconds?: number;
+  /** The other figures of `replyExtras` on a saved reply (#4713). */
+  mtpRate?: number;
+  contextUsed?: number;
+  contextSize?: number;
+}
+
+/** What the engine does for one answer, as its status said it, field by field (read in v2/lib/engine-line.ts). Null: it did not say. */
+export interface EngineStatus {
+  state: string;
+  /** Which of the answer's model calls this is. */
+  call: number | null;
+  at: number | null;
+  since: number | null;
+  wait: { position: number | null; behind: string | null; leftS: number | null } | null;
+  read: { total: number | null; kept: number | null; done: number | null; pct: number | null; tokPerS: number | null; leftS: number | null; anew: string | null; why: string | null } | null;
+  write: { tokens: number | null; tokPerS: number | null; thinking: boolean | null } | null;
+  slowed: boolean;
+  end: { why: string | null; retry: boolean | null } | null;
+}
+
+/** The state as the page keeps it with the reply: what has to be remembered from one event to the next. This session only, never saved. */
+export interface EngineView {
+  status: EngineStatus;
+  /** About how long, in seconds; within one state it never grows. */
+  leftS: number | null;
+  /** In steps of 5; within one reading it never falls. */
+  pct: number | null;
+  /** The server goes on with this answer when the page is closed. */
+  keeps: boolean;
+  /** The answer had begun to write and is being started again. */
+  again: boolean;
+}
+
+/** One step as the stream showed it: when, and which part of the reply it is. This session only, never saved. */
+export interface StepMark {
+  id: string;
+  type: 'thinking' | 'tool' | 'looking' | 'shortening';
+  since: number;
+  until?: number;
+  /** 'thinking': which part of the reply's thinking. */
+  from?: number;
+  to?: number;
+  /** 'tool': which of the reply's calls. */
+  call?: number;
 }
 
 export interface ToolCallView {
@@ -486,6 +536,8 @@ export interface HistoryEntry {
   sources?: SourceRef[];
   /** User turns only (#571): the exact Skill pin the message was sent with. */
   skill?: string;
+  /** User turns: the names of the files the message was sent with (Message.files). Untrusted: read back with storedFiles. */
+  files?: unknown;
   /** Assistant turns (#658): the reply ended early after saving changes. */
   paused?: ReplyPause;
   /** #2116: assistant turns only: the reply failed. The sentence the person was shown, saved so a reload still shows

@@ -178,14 +178,22 @@ async function* oneMessage(text) {
   yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
 }
 
+/** The longest a turn may take to the first sign of the model, start of the program included (codex_turn.rs FIRST_SIGN). */
+export const FIRST_SIGN_MS = 90_000;
+/** Messages that are such a sign: the model's own stream (it opens before the first thought or word), or the end. */
+const SIGNS = new Set(["stream_event", "assistant", "result"]);
+
 /** Runs one turn; yields events; always ends with a `result` or an `error` event. */
-export async function* runTurn({ prompt, ...settings }) {
+export async function* runTurn({ prompt, firstSignMs = FIRST_SIGN_MS, ...settings }) {
   const state = { limit: undefined, stderr: 0 };
   const abort = settings.abort ?? new AbortController();
   const options = buildOptions({ ...settings, abort, stderr: () => { state.stderr += 1; } });
   let ended = false;
+  let silent = false;
+  const late = setTimeout(() => { silent = !abort.signal.aborted; abort.abort(); }, firstSignMs);
   try {
     for await (const message of query({ prompt: oneMessage(prompt), options })) {
+      if (SIGNS.has(message.type)) clearTimeout(late);
       for (const event of events(message, state)) {
         if (event.type === "result" || event.type === "error") ended = true;
         yield event;
@@ -196,6 +204,9 @@ export async function* runTurn({ prompt, ...settings }) {
       ended = true;
       yield { type: "error", ...classify(error?.message, state.limit) };
     }
+  } finally {
+    clearTimeout(late);
   }
+  if (silent && !ended) yield { type: "error", kind: "no_answer", message: "Claude did not start to answer, so the turn was stopped." };
   if (!ended && !abort.signal.aborted) yield { type: "error", ...classify("", state.limit) };
 }
