@@ -9,8 +9,12 @@ export const taskStatus = (s: CodeTask['status'] | 'unreadable'): string => t(`p
 /** What each kind of permission the task asks for means, in the words classic's approval card uses. */
 export const KNOWN_ACTIONS: ReadonlySet<string> = new Set(['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push', 'open_browser', 'external_account', 'none', 'review_change', 'approve_plan']);
 export const actionLabel = (a: CodeAction): string => t(`projects.action.${a}` as const);
+/** What the server notes for itself at the start of every task, under fixed ids (code-harness executor.rs, tool_schemas.rs). It is nothing the assistant did, and nothing he can act on. */
+const SERVER_STEPS: ReadonlySet<string> = new Set(['harness.config', 'executor.guard']);
+export const ownSteps = (task: Pick<CodeTask, 'steps'>): CodeTask['steps'] => (task.steps ?? []).filter((s) => !SERVER_STEPS.has(s.id));
+
 /** A task that did nothing at all: no step, no word of the assistant, no tool, no command. If it has ended, it did not "make no changes": it never began (noevia#4659). */
-export const neverBegan = (task: CodeTask): boolean => (task.steps ?? []).length === 0 && !task.assistantOutput?.text?.trim() && !task.result?.tools && !task.meta?.messageChunks && !task.meta?.commands
+export const neverBegan = (task: CodeTask): boolean => ownSteps(task).length === 0 && !task.assistantOutput?.text?.trim() && !task.result?.tools && !task.meta?.messageChunks && !task.meta?.commands
   && !(task.stages ?? []).some((m) => m.to !== 'planned' && m.to !== 'blocked');
 
 /** The task stands in the engine's queue, as the server's gate says it (noevia#4659). Any other `stage` is the server's own word: it is never printed. */

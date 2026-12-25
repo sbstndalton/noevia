@@ -6,7 +6,7 @@ import { isDecisionStale } from '../../shared/code/decision-guard';
 import { TASK_FINAL } from '../../shared/chat-mode';
 import type { CodeTaskRef } from '../../shared/types';
 import { plainError } from '../lib/errors';
-import { cancelFailed, decisionFailed, engineWords, neverBegan, readFailed, taskStatus, waitsForEngine } from '../lib/task-model';
+import { cancelFailed, decisionFailed, engineWords, neverBegan, ownSteps, readFailed, taskStatus, waitsForEngine } from '../lib/task-model';
 import { staleDecision } from '../lib/code-tab-model';
 import '../i18n/common';
 import '../i18n/projects';
@@ -63,16 +63,16 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
       </header>
       {full && waitsForEngine(full) && <p className="text-xs text-fg-muted">{t(neverBegan(full) ? 'projects.code.engine.starts' : 'projects.code.engine.goesOn')}</p>}
       {full && <PipelineStrip task={full} />}
-      {full && (full.steps ?? []).length > 0 && (
+      {full && ownSteps(full).length > 0 && (
         <ol aria-label={t('projects.task.latestSteps')} className="flex flex-col gap-0.5 text-xs text-fg-muted">
-          {full.steps.slice(-5).map((s) => <li key={s.id} data-status={s.status} className="min-w-0 truncate">{s.title}</li>)}
+          {ownSteps(full).slice(-5).map((s) => <li key={s.id} data-status={s.status} className="min-w-0 truncate">{s.title}</li>)}
         </ol>
       )}
       {full && <PipelineDetails task={full} />}
       {output && <pre aria-label={t('projects.task.output')} className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg p-2 font-mono text-xs">{output.length > 1200 ? `…${output.slice(-1200)}` : output}</pre>}
       {full?.approval && full.status === 'waiting_approval' && <TaskApproval approval={full.approval} empty={neverBegan(full)} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', ref.projectId, ref.taskId)} />}
       {(full?.error || full?.needsReconcile) && <p role="alert" className="text-xs text-danger">{full.error ? plainError(new Error(full.error), full.needsReconcile ? t('projects.code.needsReconcile') : t('projects.task.stopped')) : t('projects.code.needsReconcile')}</p>}
-      {full && final && !full.error && !full.needsReconcile && neverBegan(full) && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
+      {full && final && full.status !== 'cancelled' && !full.error && !full.needsReconcile && neverBegan(full) && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {task && !final && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void cancel()}><Ban /> {t('projects.task.cancel')}</Button>}

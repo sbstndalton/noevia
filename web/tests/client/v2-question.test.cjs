@@ -190,9 +190,29 @@ test('pi: the shapes above are the ones its bridge sends', { skip: !require('nod
   for (const [toolName, input] of [['bash', { command: 'npm test' }], ['edit', TWO], ['write', { path: 'a.md', content: 'one' }], ['edit', {}]]) assert.deepEqual(toolCallFor({ toolName, toolCallId: 'c1', input }), piCall(toolName, input));
 });
 
+test('a file written empty is whole: it says that the file will be empty, never that nothing changes; a title that is only a word is hidden for edits alone', async () => {
+  const { questionWords, actionParts, actionLines, isToolName } = await model();
+  const EMPTY = 'The file will be empty. What was there before isn’t known.';
+  const listed = call([one('a.md', null, '')]);
+  for (const a of [fromPi('write', { path: 'a.md', content: '' }), listed]) {
+    const w = questionWords(a);
+    assert.deepEqual([w.title, w.detail, w.approve, w.whole], ['Change a.md?', EMPTY, 'Allow once', true]);
+    assert.deepEqual([actionParts(a).changes.map((c) => [c.path, c.rows.length, c.empty]), actionParts(a).rest, actionLines(a)], [[['a.md', 0, true]], [], 1]);
+    await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval: a })] }).routes }, async (d) => {
+      assert.equal(d.q('[data-action-before]').textContent, EMPTY, 'it stands where the lines would');
+      assert.ok(d.question().answers.includes('Allow once'));
+    });
+  }
+  assert.equal(questionWords(fromPi('write', { content: '' })).approve, null, 'which file, nobody says');
+  assert.match(questionWords(call([one('a.md', null, ''), one('b.md', null, 'text')])).detail, /^This is the new text/, 'only one of two is empty');
+  const cut = questionWords(call([one('a.md', null, '', { newCut: true })]));
+  assert.deepEqual([cut.approve, cut.whole], [null, false], 'cut is not empty');
+  assert.deepEqual([ask({ action: 'edit_file', kind: 'edit', title: 'edit' }), ask({ action: 'edit_file', kind: 'edit', title: 'write' }), ask({ action: 'network', kind: 'fetch', title: 'fetch', command: '', arguments: null })].map(isToolName), [true, true, false]);
+});
+
 test('pi: an edit without its texts, all or one, has no Allow; what it did send is on the page', async () => {
   const { questionWords, actionParts } = await model();
-  for (const input of [{ path: 'a.js' }, { path: 'a.js', edits: [] }, { path: 'a.js', edits: [{ oldText: 'a' }] }, { path: 'a.js', edits: [TWO.edits[0], { newText: 'b' }] }, { path: 'a.js', edits: [TWO.edits[0], null] }, { path: 'a.js', content: '' }]) {
+  for (const input of [{ path: 'a.js' }, { path: 'a.js', edits: [] }, { path: 'a.js', edits: [{ oldText: 'a' }] }, { path: 'a.js', edits: [TWO.edits[0], { newText: 'b' }] }, { path: 'a.js', edits: [TWO.edits[0], null] }]) {
     const w = questionWords(fromPi('edit', input));
     assert.deepEqual([w.approve, w.standing, w.whole], [null, null, false], JSON.stringify(input));
     assert.doesNotMatch(w.detail, /0 lines/);

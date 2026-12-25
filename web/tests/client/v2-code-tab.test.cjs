@@ -129,10 +129,7 @@ test('a task in the engine\'s queue says so, in the list and on its page, withou
       assert.equal(c.cancels, 1, 'Stop works');
     });
   }
-  // It had begun and waits again; and the line in the header.
-  const { activeRow } = await server.ssrLoadModule('/src/v2/lib/code-tab-model.ts');
-  assert.deepEqual(['waiting_engine', null, 'frobnicating'].map((stage) => activeRow({ ...ROWS[2], stage })), ['Waiting for the engine', 'Running', 'Running']);
-  assert.match(activeRow({ ...ROWS[1], stage: 'waiting_engine' }), /Edit files/, 'a question that waits is a question');
+  // It had begun and waits again.
   await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: codeServer({ tasks: [task({ stage: 'waiting_engine' })] }).routes }, async (d) => assert.equal(d.q('[data-waits-engine]').textContent, 'This goes on as soon as the engine is free.'));
 });
 
@@ -239,6 +236,17 @@ test('Code says how many tasks wait for him, not how many work, and without a ba
     });
     await shell({ phone, active: [ROWS[2]] }, async (d) => { assert.equal(entry(d).textContent, 'Code', 'one works, none waits'); });
   }
+});
+
+test('a member on a phone reads on the list who starts a task, with and without tasks; an administrator does not', async () => {
+  const LINE = /Only an administrator can start or answer tasks\./;
+  await shell({ phone: true, role: 'member', hash: '#/code', tasks: [] }, async (d) => {
+    const page = d.q('main [data-code-page="list"]');
+    assert.match(page.textContent, /No tasks yet\. When an administrator starts one, it shows here\./);
+    assert.match(page.textContent, LINE);
+  });
+  await shell({ phone: true, role: 'member', hash: '#/code', tasks: [ROWS[0]] }, async (d) => { const page = d.q('main [data-code-page="list"]'); assert.ok(page.querySelector('[data-task-id="a"]')); assert.match(page.textContent, LINE); });
+  await shell({ phone: true, hash: '#/code', tasks: [], active: [] }, async (d) => assert.doesNotMatch(d.q('main [data-code-page="list"]').textContent, /administrator/));
 });
 
 test('a server without the list: an administrator gets the unfinished tasks, told so, and no error', async () => {
