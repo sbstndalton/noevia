@@ -290,11 +290,11 @@ const fmt = (v: number) => (Math.abs(v) >= 1000 ? formatCount(v, undefined, 1) :
 function Chart({ n }: { n: ChartNode }) {
   const [frame, room] = useRoom();
   const [asTable, setAsTable] = useState(false);
-  const W = Math.min(576, Math.max(200, room.width / room.scale)), H = 240, B = 64, T = 12, R = 8;
+  const W = Math.min(576, Math.max(200, room.width / room.scale)), H = 240, B = 64, T = 28, R = 4;
   const vals = n.points.map((p) => finiteOr(p.value)); // the validator already refuses NaN, infinities and |value| > 1e15; this keeps the drawing finite whatever arrives
   const { lo, hi } = chartRange(vals);
   const ticks = [lo, lo + (hi - lo) / 2, hi];
-  const L = 26 + Math.min(80, Math.max(...ticks.map((tk) => textWidth(fmt(tk), FLOW_TEXT))));
+  const L = 10 + Math.min(80, Math.max(...ticks.map((tk) => textWidth(fmt(tk), FLOW_TEXT))));
   const y = (v: number) => scaleY(v, lo, hi, T, H - T - B);
   const step = (W - L - R) / n.points.length;
   const x = (i: number) => L + step * (i + 0.5);
@@ -311,9 +311,10 @@ function Chart({ n }: { n: ChartNode }) {
         <line x1={L} x2={L} y1={T} y2={H - B} stroke="var(--border-strong)" /><line x1={L} x2={W - R} y1={y(Math.max(lo, 0))} y2={y(Math.max(lo, 0))} stroke="var(--border-strong)" />
         {n.kind === 'bar' ? n.points.map((p, i) => <rect key={i} x={x(i) - Math.max(1, step * 0.3)} width={Math.max(2, step * 0.6)} y={Math.min(y(p.value), y(0))} height={Math.max(1, Math.abs(y(p.value) - y(0)))} rx={Math.min(2, step * 0.2)} fill="var(--accent)" />)
           : <><polyline fill="none" stroke="var(--accent)" strokeWidth="2" points={n.points.map((p, i) => `${x(i)},${y(p.value)}`).join(' ')} />{n.points.map((p, i) => <circle key={i} cx={x(i)} cy={y(p.value)} r={Math.min(3, step * 0.4)} fill="var(--accent)" />)}</>}
-        {n.points.map((p, i) => i % every === 0 && pointLabel(p.label, step * every - 4).map((line, k) => <text key={`${i}-${k}`} data-genui-point="" x={x(i)} y={H - B + 15 + k * 15} textAnchor="middle" fill="currentColor">{line}</text>))}
+        {n.points.map((p, i) => i % every === 0 && pointLabel(p.label, step * every - 3).map((line, k) => <text key={`${i}-${k}`} data-genui-point="" x={x(i)} y={H - B + 15 + k * 15} textAnchor="middle" fill="currentColor">{line}</text>))}
         <text x={(L + W - R) / 2} y={H - 6} textAnchor="middle" fill="currentColor">{clip(n.xLabel, W - L - R, FLOW_TEXT)}</text>
-        <text transform={`translate(13 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" fill="currentColor">{clip(n.yLabel, H - B - T, FLOW_TEXT)}</text>
+        {/* What the numbers are stands above them: on its side it took room from the names under the bars. */}
+        <text x={0} y={12} fill="currentColor">{clip(n.yLabel, W, FLOW_TEXT)}</text>
       </svg>
       </div>
       <p dir="auto" className="m-0 text-xs text-fg-muted">{summary}</p>
