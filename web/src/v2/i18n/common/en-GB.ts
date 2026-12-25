@@ -29,6 +29,7 @@ export const EN_GB_COMMON = {
   "common.approvalNeeded": "Approval needed",
   "common.restNotShown": "The rest is not shown.",
   "common.foldedFirst": "Part of the text is not shown yet. Show all of it first.",
+  "common.goesOnBelow": "It goes on below",
   "common.showAll": "Show all",
   "common.details": "Details",
 };

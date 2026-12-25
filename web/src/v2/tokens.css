@@ -964,6 +964,8 @@
 @utility z-toast { z-index: var(--z-toast); }
 @utility bottom-tabbar-safe { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--sp-3)); }
 /* The visible viewport as public/viewport.js measures it (a phone keyboard shrinks it); 100dvh where that script has not run. */
+/* Room below a question for as long as something covers its end everywhere else (components/use-seen.ts). A block, no padding: a row that sticks to the bottom stands above that. */
+[data-question-room]::after { content: ""; display: block; flex: none; height: var(--question-room, 0px); }
 @utility h-dvh-shell { height: var(--visible-viewport-height, 100dvh); }
 /* The app on an iPhone's home screen. iOS 27 lays a soft blur over the top of a page there, for text that scrolls under the clock: the name of the page and its menu button were
    smeared. It leaves that out where something fixed with a colour of its own stands at the top, and gives the clock that colour. Nothing moves: the shell is as high as before.
@@ -2289,6 +2291,18 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .nv-msg-in {
   animation: nv-msg-in var(--dur-md) var(--ease-emphasized) backwards;
 }
+
+/* The live line (components/LiveSteps.tsx): one list with two heights. Folded, its window is one row high and stands at the current step
+   (--at rows down); opened, it is as high as the list. The movements are played by the component, and not at all under "Reduce motion". */
+.nv-steps { --step-row: 1.75rem; position: relative; }
+.nv-steps-window { overflow: hidden; }
+.nv-steps[data-open="false"] > .nv-steps-window { height: var(--step-row); }
+.nv-steps[data-open="false"] > .nv-steps-window > ol { translate: 0 calc(var(--at, 0) * -1 * var(--step-row)); }
+.nv-steps[data-open="false"] [data-step-inside] { display: none; }
+.nv-engine-numbers { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-1) var(--sp-6); width: fit-content; max-width: 100%; }
+.nv-step-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; height: var(--step-row); text-align: start; }
+/* To the finger, a row that opens is as high as any button; with a mouse, and for rows that do not open, it stays as drawn. */
+@media (pointer: coarse) { .nv-steps[data-open="true"] button.nv-step-row { height: var(--tap); } }
 
 .nv-route-in {
   animation: nv-route-in var(--dur-sm) var(--ease-standard) backwards;

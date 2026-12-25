@@ -147,6 +147,8 @@ Use `deploy/tools/release-idle-jobs.sh` and its companion against the selected a
 image. A malformed, unreadable, or symlinked job store, a missing strict-mode implementation,
 a timeout, or a failed container command refuses cutover. An absent job directory alone may
 count as no jobs. The gate must not mutate job state or print account identifiers.
+A task that waits for a person's answer with no program behind it does not block a release: a restart leaves
+it as it is, and the gate only counts it (`asleep=<n>`). A question whose program still runs is busy.
 
 ## Overlay releases
 

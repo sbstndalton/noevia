@@ -3,6 +3,7 @@
 // Checks: what is whole can be allowed once its end was in view, what is not can only be declined, a finished change is accepted in Code; nothing sticks out, 44 px for a finger.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-agents-code-approval.cjs
 'use strict';
+const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -16,9 +17,12 @@ let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 
 const base = { id: 'ap', kind: 'edit', command: '', paths: [], reason: '', arguments: null, diff: null };
+const TREE = '/workspaces/trees/b0143b06-2f05-4dd6-85a9-7124faf8a0de';
 const CASES = {
+  paths: { ...base, action: 'edit_file', title: `Edit ${TREE}/src/tally.py`, paths: [`${TREE}/src/tally.py`, `${TREE}/link/hosts`], workspace: TREE, placed: [{ path: `${TREE}/src/tally.py`, inside: true }, { path: `${TREE}/link/hosts`, inside: false }], changesTotal: 2, changes: [{ path: `${TREE}/src/tally.py`, oldText: 'a\n', newText: 'b\n', oldCut: false, newCut: false }, { path: `${TREE}/link/hosts`, oldText: 'c\n', newText: 'd\n', oldCut: false, newCut: false }] },
   edit: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], reason: 'The short names are hard to read.', arguments: { replace_all: true }, diff: { path: 'src/units.ts', oldText: "export const G = 'g';\nexport const ML = 'ml';\n", newText: "export const G = 'gram';\nexport const ML = 'millilitre';\n" } },
   pi: { ...base, action: 'edit_file', title: 'edit', paths: ['src/units.ts'], changes: [], changesTotal: 0, arguments: { path: 'src/units.ts', edits: [{ oldText: "export const G = 'g';\n", newText: "export const G = 'gram';\n" }, { oldText: "export const ML = 'ml';\n", newText: "export const ML = 'millilitre';\n" }] } },
+  empty: { ...base, action: 'edit_file', title: 'write', paths: ['notes/old.md'], changes: [], changesTotal: 0, arguments: { path: 'notes/old.md', content: '' } },
   twice: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], diff: { path: 'src/units.ts', oldText: 'one\n', newText: 'two\n' }, changesTotal: 2, changes: [{ path: 'src/units.ts', oldText: 'one\n', newText: 'two\n', oldCut: false, newCut: false }, { path: 'src/units.ts', oldText: 'three\n', newText: 'four\n', oldCut: false, newCut: false }] },
   hidden: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], diff: { path: 'src/units.ts', oldText: 'one\n', newText: 'two\n' }, changesTotal: 2, changes: [{ path: 'src/units.ts', oldText: 'one\n', newText: 'two\n', oldCut: false, newCut: false }] },
   long: { ...base, action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') },
@@ -58,7 +62,7 @@ const CASES = {
         }, phone);
         check(m.sideways <= 0 && m.out === 0 && m.small.length === 0, `${at} ${name}: nothing sticks out, and a finger has room (${JSON.stringify(m)})`);
       };
-      const end = async () => { await card.locator('[data-action-end]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(250); };
+      const end = async () => { await card.locator('[data-action-end]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(500); }; // it must stand still for 150 ms, and is looked at ten times a second
 
       await open('long');
       check((await card.locator('[data-line]').count()) === 160, `${at} long: all 160 lines are there`);
@@ -70,7 +74,7 @@ const CASES = {
 
       await open('edit'); await end(); await shot('edit');
       check((await card.locator('[data-line="del"]').count()) === 2 && /replace_all/.test(await card.innerText()), `${at} edit: the removed lines and the rest of the call are there`);
-      await allows.first().click(); await p.waitForTimeout(200);
+      await (await steady(allows.first())).click(); await p.waitForTimeout(200);
       check(JSON.stringify(sent) === JSON.stringify([{ decision: 'approve', approvalId: 'ap-edit' }]), `${at} edit: the answer names the question on screen (${JSON.stringify(sent)})`);
 
       await open('plan'); await end(); await shot('plan');
@@ -78,6 +82,11 @@ const CASES = {
 
       await open('pi'); await end(); await shot('pi');
       check((await card.locator('[data-action-change]').count()) === 2 && (await card.locator('[data-line="del"]').count()) === 2 && (await card.locator('[data-line="add"]').count()) === 2 && (await allows.count()) === 2 && !/oldText/.test(await card.innerText()), `${at} pi: an edit that stands only in the call is read as lines, both pieces`);
+      await open('empty'); await end(); await shot('empty');
+      check((await card.locator('[data-action-before]').count()) === 1 && (await card.locator('[data-line]').count()) === 0 && (await allows.count()) === 0 && /can’t be allowed here yet|noch nicht erlauben/.test(await card.innerText()), `${at} empty: a file written empty says so, and why it can only be declined`);
+      await open('paths'); await end(); await shot('paths');
+      const heads = await card.locator('.code-head > span:first-child').allInnerTexts();
+      check(heads[0] === 'src/tally.py' && heads[1] === `${TREE}/link/hosts` && (await card.locator('[data-unplaced]').count()) === 1 && (await card.locator('[data-full-paths]').count()) === 1, `${at} paths: inside the folder by its place in it, one not confirmed whole and marked (${heads})`);
       await open('twice'); await end(); await shot('twice');
       check((await card.locator('[data-action-change]').count()) === 2 && (await allows.count()) === 2 && await allows.first().isEnabled(), `${at} twice: both changes to the one file are there`);
       await open('hidden'); await end(); await shot('hidden');
@@ -88,7 +97,7 @@ const CASES = {
 
       await open('finished'); await end(); await shot('finished');
       check((await allows.count()) === 0, `${at} finished: it is not accepted here`);
-      await card.locator('button').last().click(); await p.waitForTimeout(200);
+      await (await steady(card.locator('button').last())).click(); await p.waitForTimeout(200);
       check((await p.evaluate(() => location.hash)) === '#/code/kitchen/qa-code', `${at} finished: the way to Code`);
       await ctx.close();
     }));

@@ -1,5 +1,5 @@
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
-import {AlertCircle, ArrowRight, Bot, Check, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
+import {AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
@@ -22,10 +22,11 @@ import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
 import { CODEX_CLI, PICK_WORDS, activeProviderId, cliName, cliProgram, contextChoiceOffered, isKnownCliRowId, programModelName, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, withLevelOf, type ChatModelChoice } from '../lib/chat-model-choice';
-import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
+import { everyWord, groupModels, tierModel } from '../lib/model-tiers';
 import {
   buildRailProviders,
   clampEffort,
+  cliProviderRowId,
   collectUnavailableModels,
   effortAllowed,
   isLocalProviderRow,
@@ -277,12 +278,22 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   /** null until the accounts' lists have been asked for and answered. */
   const [accounts, setAccounts] = useState<'read' | 'failed' | null>(null);
   const [accountsTry, setAccountsTry] = useState(0);
+  const [noteOpen, setNoteOpen] = useState(false);
   const [roles, setRoles] = useState<Awaited<ReturnType<typeof fetchAutoRoles>> | null>(null);
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** A project's level on its way. It locks no row: he may press a model meanwhile, and that is saved after it. */
+  const levelSave = useRef<Promise<unknown> | null>(null);
   const aiPane = useAiAvailable();
   const aiSettled = useAiProbeSettled();
   const signInsOn = useFeature('cliSignIn').on;
+  // What the person's accounts see of a chat, by the server's own switch. While it has not said (or could not be asked), only what holds either way is said.
+  const history = useFeature('signInHistory');
+  const sees = !history.known || history.failed ? null : history.on
+    ? { short: t('chat.model.knowsShort'), first: t('chat.model.knowsNote'), more: t('chat.model.knowsMore') }
+    : { short: t('chat.model.freshShort'), first: t('chat.model.freshNote'), more: t('chat.model.freshMore') };
+  const seesFirst = sees ? sees.first : t('chat.model.accountsNever');
+  const seesAll = sees ? `${sees.first} ${sees.more}` : seesFirst;
 
   useEffect(() => {
     setFavorites(readFavoriteModels(userId));
@@ -344,6 +355,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (!project || busy) return;
     setError(''); setBusy(true);
     try {
+      await levelSave.current;
       await saveProjectConfig(project.id, patch);
       await refresh();
       if (close) onDone();
@@ -351,7 +363,12 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   };
 
   const activeChoice = chatModel?.choice ?? null;
-  const chooseModel = (next: ChatModelChoice) => chatModel?.onChoose(withLevelOf(next, activeChoice));
+  // The newest choice, also before the page has drawn it: a level that is still on its way must not bring the model from before back.
+  const newest = useRef(activeChoice);
+  useEffect(() => { newest.current = activeChoice; }, [activeChoice]);
+  const choose = (next: ChatModelChoice) => { newest.current = next; chatModel?.onChoose(next); };
+  // An administrator's level in a plain chat is the one for every chat. An older one of the chat's own would be sent and seen nowhere, so it isn't taken along.
+  const chooseModel = (next: ChatModelChoice) => choose(!project && effort?.admin ? next : withLevelOf(next, newest.current));
   // One ChatGPT: the old connection stands on its card in Settings, and here only while this project or chat still uses it.
   const providers = useMemo(
     () => withoutOldChatGpt(listedProviders, { provider: project?.provider, source: activeChoice?.routing === 'manual' ? activeChoice.source : null, model: activeChoice?.routing === 'manual' ? activeChoice.model : null }),
@@ -375,8 +392,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     try {
       if (chatModel && ((project && effectiveScope === 'chat') || memberPlainPerChat)) {
         let next: ChatModelChoice;
-        if (activeChoice) {
-          next = { ...activeChoice, effort: value };
+        if (newest.current) {
+          next = { ...newest.current, effort: value };
         } else if (project && projectSource === 'local' && project.routing === 'manual' && project.model) {
           next = { routing: 'manual', model: project.model, effort: value };
         } else if (project) {
@@ -390,18 +407,14 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         } else {
           next = { routing: 'auto', effort: value };
         }
-        chatModel.onChoose(next);
+        choose(next);
         return;
       }
       if (project) {
         if (busy) return;
-        setBusy(true);
-        try {
-          await saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value });
-          await refresh();
-        } finally {
-          setBusy(false);
-        }
+        const saving = saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value }).then(() => refresh());
+        levelSave.current = saving.catch(() => undefined);
+        await saving;
         invalidateReasoningSettings();
         setEffort((cur) => (cur ? { ...cur, value } : { value, maxEffort: 'high', mode: 'real', admin: true }));
         return;
@@ -411,10 +424,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ default: value }),
       });
-      if (!r.ok) throw new Error(t('chat.model.effortAdminOnly'));
+      if (!r.ok) throw new Error(t(r.status === 401 || r.status === 403 ? 'chat.model.effortAdminOnly' : 'chat.model.effortFailed'));
       invalidateReasoningSettings();
       setEffort((cur) => (cur ? { ...cur, value } : cur));
-    } catch (e) { setError(e instanceof Error ? e.message : t('chat.model.effortFailed')); }
+      if (newest.current?.effort) { const { effort: _, ...rest } = newest.current; choose(rest); }
+    } catch (e) { setError(plainError(e, t('chat.model.effortFailed'))); }
   };
 
   const handleToggleFavorite = (id: string) => {
@@ -551,7 +565,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     models,
     providers,
     activeProviderId: providerId,
-    reasoningMode: effort?.mode ?? null,
   }), [activeModelSource, activeSelectedId, activeChatSource, models, providers, providerId, effort]);
 
   const validEffort = (raw: unknown): Effort => (EFFORTS.some((e) => e.id === raw) ? (raw as Effort) : 'default');
@@ -567,7 +580,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const activeEffortOption = EFFORTS.find((e) => e.id === (effortOver ?? displayedEffortValue)) ?? AUTO_EFFORT;
   const effortHeaderValue = t(activeEffortOption.label);
   // The model has no levels, so there is no slider: his own level is still there, and the menu says so.
-  const levelKept = effectiveScope === 'chat' && !showEffort && effort && activeChoice?.effort && activeChoice.effort !== 'default' ? EFFORTS.find((e) => e.id === activeChoice.effort) : undefined;
+  const ownLevel = effort && activeChoice?.effort ? clampEffort(activeChoice.effort, memberMaxEffort) : 'default';
+  const levelKept = effectiveScope === 'chat' && !showEffort && ownLevel !== 'default' ? EFFORTS.find((e) => e.id === ownLevel) : undefined;
   const effortSlider = (noteId: string) => (
     <StepSlider
       title={t('chat.model.thinkingLevel')} steps={EFFORTS.map((e) => ({ id: e.id, name: t(e.label) }))} now={displayedEffortValue}
@@ -591,29 +605,34 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
   // Unified filtered flat list — single source of truth for rendering AND Alt+1..Alt+9 shortcuts.
   const q = query.trim().toLowerCase();
-  const chosenLocalOrLegacy = effectiveScope === 'chat'
+  // A project chat without a choice of its own answers as the project says, so that row is ticked.
+  const followsProject = effectiveScope === 'chat' && !!project && !activeChoice;
+  const chosenLocalOrLegacy = effectiveScope === 'chat' && !followsProject
     ? (activeChoice?.routing === 'manual' && !activeChoice.source ? activeChoice.model : null)
     : (project && projectSource === 'local' && project.routing === 'manual' ? project.model ?? null : null);
   const chosenRole = effectiveScope === 'chat' && activeChoice?.routing === 'manual' && !activeChoice.source ? activeChoice.role ?? null : null;
-  const checkedAuto = effectiveScope === 'chat'
-    ? (activeChoice ? activeChoice.routing === 'auto' : !project)
+  const checkedAuto = effectiveScope === 'chat' && !followsProject
+    ? (activeChoice ? activeChoice.routing === 'auto' : true)
     : (projectSource === 'local' && projectAuto);
 
   const showAuto = (railFilter === 'all' || railFilter === 'local')
-    && (!q || t('chat.model.auto').toLowerCase().includes(q) || t('chat.model.autoHint').toLowerCase().includes(q));
+    && everyWord(`${t('chat.model.auto')} ${t('chat.model.autoHint')}`, q);
 
   const roleList = useMemo(() => {
     if (effectiveScope !== 'chat' || !perChat) return [];
     if (railFilter !== 'all' && railFilter !== 'local') return [];
-    return roleRows(roles?.roles ?? null, models).filter((r) => !q || `${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`.toLowerCase().includes(q));
-  }, [effectiveScope, perChat, railFilter, roles, models, q, t, labelFor]);
+    const held = roleRows(roles?.roles ?? null, models);
+    // One model for every job: the rows would only say its name again. Fast stays, the server lets it answer without thinking; and the job he chose stays in sight.
+    const oneForAll = new Set(held.map((r) => r.model)).size === 1;
+    return held.filter((r) => !oneForAll || r.id === 'fast' || r.id === chosenRole).filter((r) => everyWord(`${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`, q));
+  }, [effectiveScope, perChat, railFilter, roles, models, q, t, labelFor, chosenRole]);
   const roleOn = (r: { id: string; model: string }) => chosenRole === r.id && chosenLocalOrLegacy === r.model;
   const stopRole = roleList.find(roleOn)?.id ?? null;
 
-  // #4137: compact sign-in row under Auto when at least one of the three subscription accounts is not signed in.
+  // #4137: compact sign-in row under Auto when at least one of the three subscription accounts is not signed in. Not before their lists have been read.
   const unsignedIds = useMemo(
-    () => (includeCloud || aiPane ? unsignedSubscriptionIds({ providers, cliProviders }) : []),
-    [includeCloud, aiPane, providers, cliProviders],
+    () => (accounts === 'read' && (includeCloud || aiPane) ? unsignedSubscriptionIds({ providers, cliProviders }) : []),
+    [accounts, includeCloud, aiPane, providers, cliProviders],
   );
   const signInTitle = useMemo(() => {
     const names = unsignedIds.map((id) => cliName(id) ?? id);
@@ -637,20 +656,19 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   // While the accounts could not be read, nobody knows who is signed in: only "Try again" is offered.
   const showSignInRow = unsignedIds.length > 0 && accounts !== 'failed'
     && (railFilter === 'all' || (!!q && railFilter !== 'favorites'))
-    && (!q || signInHaystack.includes(q));
+    && everyWord(signInHaystack, q);
 
   const localProviderHaystack = `${engineHost ?? ''} ${t('chat.model.railLocal')}`.toLowerCase();
   const localVisible = useMemo(() => {
     if (!models) return [];
     if (railFilter !== 'all' && railFilter !== 'local' && railFilter !== 'favorites') return [];
-    const providerHit = !!q && localProviderHaystack.includes(q);
     return groupModels(models).flatMap((g) => g.rows.map((r) => r.model)).filter((m) => {
       if (railFilter === 'favorites' && !favorites.includes(m.name)) return false;
       const tiered = tierModel(m);
       if (tiered.tier === 'system' && !q && chosenLocalOrLegacy !== m.name) return false;
-      return providerHit || matchesQuery(m, labelFor(m.name), query);
+      return everyWord(`${m.name} ${labelFor(m.name)} ${localProviderHaystack}`, q);
     });
-  }, [models, railFilter, favorites, q, chosenLocalOrLegacy, labelFor, query, localProviderHaystack]);
+  }, [models, railFilter, favorites, q, chosenLocalOrLegacy, labelFor, localProviderHaystack]);
 
   const cloudFiltered = useMemo(() => {
     if (railFilter === 'local') return [];
@@ -660,8 +678,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         ...g,
         models: g.models.filter((m) => {
           if (railFilter === 'favorites' && !favorites.includes(m.id)) return false;
-          const hay = `${m.name} ${m.wireModel} ${g.label} ${g.providerId} ${cliName(g.providerId) ?? ''}`.toLowerCase();
-          return !q || hay.includes(q);
+          const hay = `${m.name} ${m.wireModel} ${g.label} ${g.providerId} ${cliName(g.providerId) ?? ''}`;
+          return everyWord(hay, q);
         }),
       }))
       .filter((g) => g.models.length > 0);
@@ -674,14 +692,14 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (railFilter === 'favorites') return [];
     return unavailable.filter((u) => {
       if (railFilter !== 'all' && u.providerId !== railFilter) return false;
-      const hay = `${u.name} ${u.providerLabel} ${u.providerId} ${cliName(u.providerId) ?? ''} ${u.reason}`.toLowerCase();
-      return !q || hay.includes(q);
+      const hay = `${u.name} ${u.providerLabel} ${u.providerId} ${cliName(u.providerId) ?? ''} ${u.reason}`;
+      return everyWord(hay, q);
     });
   }, [unavailable, railFilter, q]);
 
   const otherMachinesVisible = useMemo(() => {
     if (!q) return otherMachines;
-    return otherMachines.filter((m) => `${m.model} ${modelDisplayName(m.model)} ${m.machine.name} ${PICK_WORDS.machine}`.toLowerCase().includes(q));
+    return otherMachines.filter((m) => everyWord(`${m.model} ${modelDisplayName(m.model)} ${m.machine.name} ${PICK_WORDS.machine}`, q));
   }, [otherMachines, q]);
 
   const accountSearchMatches = useMemo(() => {
@@ -693,7 +711,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       if (inCloud.has(p.id) || inUnavail.has(p.id)) return false;
       const hasChatSrc = !!(p.chatSource || providerStatus.find((st) => st.id === p.id)?.chatSource);
       if (effectiveScope !== 'project' && !hasChatSrc) return false;
-      return `${p.label} ${p.id} chatgpt`.toLowerCase().includes(q);
+      return everyWord(`${p.label} ${p.id} chatgpt`, q);
     });
   }, [q, railFilter, includeCloud, cloudFiltered, unavailableVisible, providers, providerStatus, effectiveScope]);
 
@@ -760,7 +778,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   };
 
   const isCloudEntryChecked = (group: CloudGroup, entry: CloudModelEntry): boolean => {
-    if (effectiveScope === 'chat') return choiceMatchesCloudEntry(activeChoice, entry);
+    if (effectiveScope === 'chat' && !followsProject) return choiceMatchesCloudEntry(activeChoice, entry);
     if (!project) return false;
     if (group.subscription) return isProjectAccountModel(project, group, entry);
     return project.provider === group.providerId && project.routing === 'manual' && project.model === entry.wireModel;
@@ -1047,7 +1065,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const isFav = favorites.includes(m.id);
     const standard = m.wireModel === g.providerId;
     // Short on the account's first line; the whole sentence stands once above all of them (data-accounts-note).
-    const subNote = g.subscription && standard ? t('chat.model.freshShort') : null;
+    // The server lists models for another account and none for this one (a sign-in that has not answered yet): the row says so, and is quieter than the others.
+    const unknown = history.on && !!g.subscription && standard && cliProviders.some((c) => c.models?.length) && cliProviders.some((c) => cliProviderRowId(c.cli) === g.providerId && !c.models?.length);
+    const subNote = g.subscription && standard ? [sees?.short, unknown ? t('chat.model.modelsUnknown') : null].filter(Boolean).join(' · ') || null : null;
     const markLabel = cliName(g.providerId, g.label) ?? g.label;
     // No model is named to the account's program then, so it answers with its standard one: said as a model, not as an account.
     const name = g.subscription && standard ? t('chat.model.standard', { name: m.name }) : m.name;
@@ -1065,13 +1085,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           tabIndex={useMenuRoles ? (stop === m.id || firstFallbackId === m.id ? 0 : -1) : undefined}
           disabled={readOnlyFree || busy}
           onClick={() => selectCloud(g, m)}
-          title={g.subscription ? `${name} — ${t('chat.model.freshNote')}` : `${name} — ${g.label}`}
+          title={g.subscription ? `${name} — ${seesAll}` : `${name} — ${g.label}`}
           className={rowBtn}
         >
           {!hideRowIconOnMobile && <ProviderMark icon={icon} label={markLabel} compact />}
           {subNote ? (
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="break-words font-medium text-fg">{name}</span>
+              <span data-models-unknown={unknown ? '' : undefined} className={cn('break-words font-medium', unknown ? 'text-fg-muted' : 'text-fg')}>{name}</span>
               <span data-cli-note={g.subscription} className="text-xs leading-tight text-fg-subtle">{subNote}</span>
             </span>
           ) : (
@@ -1204,8 +1224,16 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
         {subCloudList.length > 0 && (
           <div role="group" aria-label={t('chat.model.subscriptions')} data-model-subscriptions className="flex flex-col gap-0.5 pt-0.5">
-            {/* What he has to know before he picks one: whole, never cut. */}
-            <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{t('chat.model.freshNote')}</p>
+            {/* What he has to know before he picks one: the first sentence always in view and never cut, the rest one press away. */}
+            {useMenuRoles ? (
+              <button
+                type="button" role="menuitem" tabIndex={-1} data-accounts-note="" aria-expanded={noteOpen} onClick={() => setNoteOpen(!noteOpen)}
+                className={cn('flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring', isMobile && 'min-h-11 items-center')}
+              >
+                <span className="min-w-0 flex-1">{noteOpen ? seesAll : seesFirst}</span>
+                <ChevronDown aria-hidden className={cn('size-4 shrink-0 transition-transform duration-instant', noteOpen && 'rotate-180')} />
+              </button>
+            ) : <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{seesAll}</p>}
             {subCloudList.map((g) => {
               const first = g.models.findIndex((m) => m.wireModel !== g.providerId);
               return g.models.map((m, i) => (
@@ -1285,7 +1313,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         <AccountModels
           key={focusedProvider.id}
           project={project}
-          selectedModel={effectiveScope === 'chat' ? (activeChoice?.routing === 'manual' ? activeChoice.model : null) : (project?.model ?? null)}
+          selectedModel={effectiveScope === 'chat' && !followsProject ? (activeChoice?.routing === 'manual' ? activeChoice.model : null) : (project?.model ?? null)}
           busy={busy}
           onPick={(m) => {
             if (effectiveScope === 'chat' && chatModel && focusedChatSource) {
