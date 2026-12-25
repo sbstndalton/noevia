@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 // - a phone's keyboard lies over the page, and the browser counts what is under it as in view;
 // - something drawn over the text (a row that stays at the bottom, a floating button) hides it.
 
-/** How long the end must stay in view: a page that is just being rearranged shows it for a moment. Tests shorten it. */
+/** How long the end must stand still in view, and be drawn there: a page that is being rearranged (turned, following an answer, going back to its place) has it there for a
+ *  moment, sometimes without ever showing it. Tests shorten it to nothing. */
 export const HOLD = { ms: 150 };
 const LOOK = 100;
 /** Where the last line is touched to see what lies there: along its width, and up its height. */
@@ -92,7 +93,16 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
     if (!id || !el) return undefined;
     if (typeof IntersectionObserver === 'undefined') { say('below'); return undefined; }
     let near: boolean | null = null;
+    /** Since when it stands still in view, where, and whether two frames were drawn with it. */
     let since: number | null = null;
+    let where = 0;
+    let drawn = false;
+    let frame = 0;
+    const start = () => {
+      since = performance.now(); where = el.getBoundingClientRect().top; drawn = false;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { drawn = true; }); });
+    };
     let shape = shapeOf(el);
     const look = () => {
       const now = shapeOf(el);
@@ -100,17 +110,20 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
       shape = at === 'seen' ? { ...shape, box: Math.max(shape.box, now.box) } : now;
       if (near === null || at === 'seen') return;
       if (!near || !endIsFree(el)) { since = null; say('below'); return; }
-      since ??= performance.now();
+      if (since === null || Math.abs(el.getBoundingClientRect().top - where) > 1) start();
       // Not said to be below meanwhile: what fits would flash "It goes on below".
-      if (performance.now() - since >= HOLD.ms) say('seen');
+      if (HOLD.ms === 0 || (drawn && performance.now() - since! >= HOLD.ms)) say('seen');
     };
     check.current = look;
     const observer = new IntersectionObserver((found) => { near = !!found[found.length - 1]?.isIntersecting; look(); });
     observer.observe(el);
+    // Also there and back again between two looks.
+    const scrolled = (e: Event) => { if (e.target instanceof Node && e.target.contains(el)) since = null; };
+    document.addEventListener('scroll', scrolled, { capture: true, passive: true });
     const timer = window.setInterval(look, LOOK);
     window.addEventListener('resize', look);
     window.visualViewport?.addEventListener('resize', look);
-    return () => { observer.disconnect(); window.clearInterval(timer); window.removeEventListener('resize', look); window.visualViewport?.removeEventListener('resize', look); };
+    return () => { observer.disconnect(); window.clearInterval(timer); cancelAnimationFrame(frame); document.removeEventListener('scroll', scrolled, true); window.removeEventListener('resize', look); window.visualViewport?.removeEventListener('resize', look); };
   }, [id, end, moved]);
   // Whatever is drawn anew may be longer: looked at before he sees it.
   useLayoutEffect(() => check.current());
