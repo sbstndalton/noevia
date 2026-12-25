@@ -146,20 +146,21 @@ const SIZES = [{ name: 'phone', width: 390, height: 844, touch: true }, { name: 
         return g;
       },
       hand: async (size, at) => {
-        // A phone's keyboard: the page has its new height already (public/viewport.js), and the visible part says so too. Small phones; and one on its side, without a keyboard: with one nothing is left of the talk there.
-        for (const [w, h, left] of size.touch ? [[390, 844, 369], [320, 568, 300], [844, 390, 390]] : [[1280, 800, 420]]) {
-          const g = await open({ ...size, width: w, height: h }, 70); const say = `${at} ${w}x${h}, ${left} left:`;
-          await g.p.evaluate((k) => {
+        // A phone's keyboard: the page has its new height already (public/viewport.js), and the visible part says so too. Small phones; and one on its side, without a keyboard: with one nothing is left of the talk there. At 286 px 46 of the talk are left, as at 330 with the line for what waits: "Jump to latest" would cover them.
+        for (const [w, h, left] of size.touch ? [[390, 844, 369], [320, 568, 300], [844, 390, 390], [844, 286, 286]] : [[1280, 800, 420]]) {
+          const g = await open({ ...size, width: w, height: h }, 70, false, 30); const say = `${at} ${w}x${h}, ${left} left:`;
+          if (left < h) await g.p.evaluate((k) => {
             const real = window.visualViewport, root = document.documentElement, set = CSSStyleDeclaration.prototype.setProperty;
             Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => new Proxy(real, { get: (o, x) => (x === 'height' ? k : typeof o[x] === 'function' ? o[x].bind(o) : o[x]) }) });
             CSSStyleDeclaration.prototype.setProperty = function (n, v, i) { return set.call(this, n, n === '--visible-viewport-height' ? `${k}px` : v, i); };
             root.style.setProperty('--visible-viewport-height', ''); root.toggleAttribute('data-short-viewport', k <= 550); real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize'));
           }, left);
-          await g.p.waitForTimeout(400);
+          await g.p.waitForTimeout(800);
           const no = g.card.locator('button', { hasText: /^Deny$/ }), way = g.card.locator('[data-question-more]'), said = [];
           // By a finger's way: each line that leads somewhere, then the answers themselves.
           for (let i = 0; i < 4 && await way.count(); i += 1) {
             said.push(await way.textContent()); await way.evaluate((b) => b.click()); await g.p.waitForTimeout(700);
+            if (h < 350) continue; // looking for Deny scrolls to the end and back, and that alone takes "Jump to latest" away
             const at2 = await no.evaluate((b) => { let box = b.parentElement; while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement; const was = box.scrollTop; b.scrollIntoView({ block: 'nearest' }); const r = b.getBoundingClientRect(), there = !!document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button')?.isSameNode(b); box.scrollTop = was; return { there, disabled: b.disabled, pad: box.style.paddingBottom + box.style.paddingTop }; });
             check(at2.there && !at2.disabled && !at2.pad, `${say} after "${said.at(-1)}" Deny can be reached and pressed`, at2);
           }
