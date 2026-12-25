@@ -265,7 +265,11 @@ pub struct Turn {
     alive: bool,
     refusals: Refusals,
     log: Option<io::PipeWriter>,
+    named: Option<Named>,
 }
+
+/// Told the models a session offers.
+type Named = Box<dyn FnMut(&[Model]) + Send>;
 
 impl Turn {
     pub fn new(request: TurnRequest, cwd: &Path) -> Turn {
@@ -285,7 +289,14 @@ impl Turn {
             alive: false,
             refusals: Refusals::default(),
             log: None,
+            named: None,
         }
+    }
+
+    /// `named` is told the models as soon as the session names them, whatever becomes of the turn.
+    pub fn telling(mut self, named: impl FnMut(&[Model]) + Send + 'static) -> Turn {
+        self.named = Some(Box::new(named));
+        self
     }
 
     /// Listens to agy's log in this turn. `account`: who agy runs as, and so opens the pipe.
@@ -375,6 +386,9 @@ impl Turn {
             .cloned()
             .unwrap_or_default();
         self.models = option.and_then(offered);
+        if let (Some(models), Some(named)) = (&self.models, &mut self.named) {
+            named(models);
+        }
         // Popped from the end: the model first, as it decides which levels there are.
         if let Some(effort) = &self.request.effort {
             self.to_set

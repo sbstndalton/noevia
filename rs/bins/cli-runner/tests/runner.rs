@@ -2249,8 +2249,8 @@ fn a_gemini_turn_whose_tool_gets_through_is_stopped() {
     }
 }
 
-/// The names a session gave are kept when the turn that opened it never answered and was stopped, and the runner's log
-/// says with which number Google's service refused, and nothing else of what agy wrote.
+/// The names a session gave are there while its turn still runs, and stay when it never answered and was stopped. The
+/// runner's log says with which number Google's service refused, and nothing else of what agy wrote.
 #[test]
 fn a_stopped_gemini_turn_leaves_the_models_its_session_named() {
     let t = tempfile::tempdir().unwrap();
@@ -2263,15 +2263,19 @@ fn a_stopped_gemini_turn_leaves_the_models_its_session_named() {
         &account.join("agy.refused"),
         Duration::from_secs(10)
     ));
+    let names = |when: &str| {
+        let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Agy)));
+        assert!(a.ok, "{raw}");
+        let names = a.providers.unwrap().remove(0).models;
+        assert_eq!(names.map(|l| l.len()), Some(2), "{when}: {raw}");
+    };
+    names("while it runs");
     let (a, _, raw) = r.call(&r.req(A, Op::TurnCancel, Some(Cli::Agy)));
     assert!(a.ok, "{raw}");
     let (a, evs, ended) = hanging.join().unwrap();
     assert!(a.ok && ended, "{a:?}");
     assert_eq!(evs.len(), 1, "only the start: {evs:?}");
-    let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Agy)));
-    assert!(a.ok, "{raw}");
-    let names = a.providers.unwrap().remove(0).models;
-    assert_eq!(names.map(|l| l.len()), Some(2), "{raw}");
+    names("after it was stopped");
     let log = r.log_text();
     assert!(log.contains("tries in vain: 1, last HTTP 503"), "{log}");
     assert!(!log.contains("its-words"), "{log}");

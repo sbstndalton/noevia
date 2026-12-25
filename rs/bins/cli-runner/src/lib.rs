@@ -1616,22 +1616,8 @@ impl Inner {
         } else if cli == Cli::Agy {
             let args = agy_turn::args(&dirs.cli_home);
             let command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
-            let models = self
-                .agy_run(
-                    w,
-                    command,
-                    turn,
-                    self.cfg.privileged.then_some(uid),
-                    &guard.cancel,
-                )
+            self.agy_run(w, command, turn, uid, &guard.cancel)
                 .await;
-            // Still under the turn's guard: a sign-out waits for it, so this never outlives the sign-in.
-            if let (Some(models), Some(mut k)) = (models, self.known(uid, cli)) {
-                if k.models.as_ref() != Some(&models) {
-                    k.models = Some(models);
-                    self.set_known(uid, cli, k);
-                }
-            }
         } else {
             let args: Vec<OsString> = codex_turn::args(&dirs.scratch)
                 .into_iter()
@@ -1658,36 +1644,44 @@ impl Inner {
         write_line(w, &cli_runner_proto::TurnLine::End).await;
     }
 
-    /// agy's turn runs in the runner's own directory, which holds the hook that refuses its tools. Answers the models
-    /// agy offered the account in it.
+    /// agy's turn runs in the runner's own directory, which holds the hook that refuses its tools. The models
+    /// agy offers the account are kept as soon as the session names them: the page may ask while the turn runs.
     async fn agy_run(
-        &self,
+        self: &Arc<Self>,
         w: &mut (impl AsyncWriteExt + Unpin),
         mut command: std::process::Command,
         turn: cli_runner_proto::TurnRequest,
-        account: Option<u32>,
+        uid: u32,
         cancel: &Notify,
-    ) -> Option<Vec<cli_runner_proto::models::Model>> {
+    ) {
         let Ok(workspace) = agy_turn::workspace(&self.cfg.homes) else {
             let ev = codex_turn::Conversation::failed(&agy_turn::Turn::new(turn, &self.cfg.homes));
             write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
-            return None;
+            return;
         };
         command.current_dir(&workspace);
-        let turn = agy_turn::Turn::new(turn, &workspace);
-        let Ok(mut turn) = turn.listening(account) else {
+        // Still under the turn's guard: a sign-out waits for it, so this never outlives the sign-in.
+        let me = Arc::clone(self);
+        let turn = agy_turn::Turn::new(turn, &workspace).telling(move |models| {
+            if let Some(mut k) = me.known(uid, Cli::Agy) {
+                if k.models.as_deref() != Some(models) {
+                    k.models = Some(models.to_vec());
+                    me.set_known(uid, Cli::Agy, k);
+                }
+            }
+        });
+        let Ok(mut turn) = turn.listening(self.cfg.privileged.then_some(uid)) else {
             let ev = codex_turn::Conversation::failed(&agy_turn::Turn::new(
                 cli_runner_proto::TurnRequest::default(),
                 &workspace,
             ));
             write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
-            return None;
+            return;
         };
         codex_turn::run(w, command, &mut turn, cancel).await;
         if let Some(tries) = turn.refusals().summary() {
             eprintln!("cli-runner: a gemini turn ended after {tries}");
         }
-        turn.take_models()
     }
 
     /// Stops the account's turn on `cli` (`None`: on any), if one runs, and waits until it is gone: its home is about
