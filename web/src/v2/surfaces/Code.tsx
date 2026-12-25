@@ -229,6 +229,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {task && !empty && <ChangesNote read={read} again={again} />}
             {approval && !canAct && <p className="code-about">{questionWords(approval, empty).title}</p>}
             {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}><ActionWords approval={approval} empty={empty} /></div>)}
+            {approval?.asleep && canAct && <p data-asleep="" className="code-quiet">{t('projects.code.asleep')}</p>}
             {approval && !inCode && !lined && endMark}
             {!split && block}
             {lies && <p data-work-lies="" className="code-lies">{lies}</p>}

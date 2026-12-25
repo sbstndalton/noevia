@@ -474,6 +474,24 @@ test('a permission question has the three answers, the command stands whole abov
   });
 });
 
+const REFUSED = [[409, 'busy', /Another task of this project is working\. Your question still waits/], [409, 'work_missing', /can’t be taken up again.*you can stop the task/], [409, 'not_whole', /doesn’t show all that it would allow/], [503, undefined, /can’t take your answer right now\. The question still waits/], [409, 'answered', /already answered/], [409, 'ended', /The task has ended/], [409, 'something_new', /Your answer did not go through\. Try again\./]];
+test('an answer the server does not take: each reason in words, the question stays while it waits, and no code or server words are shown', async () => {
+  for (const [status, code, re] of REFUSED) {
+    const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })], fail: { decide: { status, code } } });
+    await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
+      await d.click(d.button('Allow once')); await d.settle(200);
+      const said = d.q('.code-problem').textContent; assert.match(said, re, String(code)); assert.doesNotMatch(d.text(), /Made-up|work_missing|not_whole|something_new/);
+      assert.ok(d.question(), 'it still waits, for the server still has it');
+    });
+  }
+});
+test('a question whose assistant has stopped says that the answer starts it again, and only that one', async () => {
+  for (const asleep of [true, undefined]) {
+    const c = codeServer({ tasks: [task({ status: 'waiting_approval', holds: !asleep, approval: { ...APPROVAL, asleep } })] });
+    await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => assert.equal(d.q('[data-asleep]')?.textContent, asleep && 'The assistant has stopped until you answer. Your answer starts it again.'));
+  }
+});
+
 test('a delete or a push is asked every time: no "Allow for this task", in the answers or in what they do', async () => {
   const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'delete', title: 'Remove notes.md', command: '', arguments: null, paths: ['notes.md'] } })] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
@@ -494,7 +512,7 @@ test('every file it touches is listed, not the first five; "What each answer doe
     assert.ok(scope && !scope.open, 'folded until he asks');
     assert.equal(scope.querySelector('summary').textContent, 'What each answer does');
     assert.match(scope.textContent, /Later actions of the same kind in this task run without asking, until the task ends\./);
-    assert.match(scope.textContent, /If nobody answers in time, the action is not run\./);
+    assert.match(scope.textContent, /As long as nobody answers, the action is not run\./);
     assert.doesNotMatch(d.text(), /expire|until \d/i, 'no expiry is invented');
   });
 });

@@ -2,8 +2,9 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { cancelTask, decideTask, fetchCode, isUnreadableTask, startTask, type CodeState, type CodeTask, type StartTask } from '../../shared/code/api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import { AGAIN, useActivePoll, useVisibleInterval } from '../lib/poll';
-import { cancelFailed, codePaused, decisionFailed, holdsNext, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
+import { cancelFailed, codePaused, holdsNext, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
 import { plainError } from '../lib/errors';
+import { answerRefused } from '../lib/task-model';
 import { HeldHash } from '../shell/routes';
 import { refreshCodeTasks } from './code-tasks';
 
@@ -103,7 +104,7 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
       if (!canAct) return;
       const current = now.current.state?.tasks.find((x) => x.id === task.id)?.approval?.id;
       if (isDecisionStale(current, approvalId)) { setActionError(staleDecision()); void load(); return; }
-      void act(`decide:${task.id}`, () => decideTask(projectId, task.id, approvalId, decision), decisionFailed);
+      void act(`decide:${task.id}`, () => decideTask(projectId, task.id, approvalId, decision), answerRefused);
     },
     stop: (task) => void act(`cancel:${task.id}`, () => cancelTask(projectId, task.id), (e) => plainError(e, cancelFailed())),
   };

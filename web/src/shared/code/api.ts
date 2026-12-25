@@ -24,6 +24,8 @@ export interface CodeCallChange { path: string | null; oldText: string | null; n
 
 export interface CodeApproval {
   id: string; action: CodeAction; title: string; kind: string; command: string; paths: string[];
+  /** The assistant's program has ended while the question waits; his answer starts it again (noevia#4711). */
+  asleep?: boolean;
   reason: string; arguments: unknown; diff: { path: string; oldText: string | null; newText: string | null } | null;
   /** Every change of the call, in order, and how many the call holds (noevia#4626). All is here exactly when the numbers agree and nothing is cut. `oldText` null: the
    *  agent gave no old text, for a new file or for one that is written over; which, nobody says. A block that cannot be shown has no path and is cut on both sides. Neither field: a server from before them. */

@@ -39,3 +39,11 @@ export { startFailureText } from './task-start-failure';
 export const readFailed = (): string => t('projects.task.readFailed');
 export const decisionFailed = (): string => t('projects.code.decisionFailed');
 export const cancelFailed = (): string => t('projects.task.cancelFailed');
+/** Why the server did not take his answer (code-harness service.rs `decide_with`). Only `answered` and `ended` mean that the question is gone; with all the others it goes on
+ *  waiting. A code nobody knows here gets the general sentence, never itself. */
+const NOT_TAKEN = { answered: 'projects.code.answer.answered', ended: 'projects.code.answer.ended', busy: 'projects.code.answer.busy', work_missing: 'projects.code.answer.workMissing', not_whole: 'projects.code.answer.notWhole' } as const;
+export function answerRefused(err: unknown): string {
+  const { status, code = '' } = (err ?? {}) as { status?: number; code?: string };
+  if (Object.hasOwn(NOT_TAKEN, code)) return t(NOT_TAKEN[code as keyof typeof NOT_TAKEN]);
+  return status === 503 ? t('projects.code.answer.later') : decisionFailed();
+}

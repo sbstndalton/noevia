@@ -16,7 +16,7 @@ const ask = (over = {}) => ({ ...APPROVAL, ...over });
 const EDIT = { action: 'edit_file', title: 'Edit a.js', command: '', arguments: null, paths: ['a.js'], diff: { path: 'a.js', oldText: 'one\ntwo\n', newText: 'one\n2\n' } };
 
 /** The Tasks page with one waiting code task. `next` is what the task asks after an answer; `status` what the server says to an answer. */
-async function page(approval, fn, { inView = true, next = null, status = 200, read = 200 } = {}) {
+async function page(approval, fn, { inView = true, next = null, status = 200, code, read = 200 } = {}) {
   const w = { approval, sent: [], reads: 0, status, read, next, row: ROW };
   const handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags: { agents: true, codeHarness: true }, features: [] };
@@ -27,7 +27,7 @@ async function page(approval, fn, { inView = true, next = null, status = 200, re
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel.startsWith('/api/code/active')) return { tasks: [w.row], total: 1 };
     if (rel === '/api/projects/p1/code/t1' && method === 'GET') { w.reads += 1; return w.read === 200 ? { id: 't1', status: w.approval ? 'waiting_approval' : 'running', approval: w.approval } : json({ error: 'x' }, w.read); }
-    if (rel === '/api/projects/p1/code/t1/approve' && method === 'POST') { w.sent.push([body.decision, body.approvalId]); w.approval = w.next; return w.status === 200 ? { ok: true } : json({ error: 'That approval is not open.' }, w.status); }
+    if (rel === '/api/projects/p1/code/t1/approve' && method === 'POST') { w.sent.push([body.decision, body.approvalId]); w.approval = w.next; return w.status === 200 ? { ok: true } : json({ error: 'That approval is not open.', ...(code ? { code } : {}) }, w.status); }
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/agents/tasks', handler }, async (d) => {
@@ -202,6 +202,14 @@ test('an answer goes to the question on screen; then the next one is there, or t
   await page(ask(), async (d) => { assert.ok(!d.q('[data-approval="open"]')); assert.ok(d.q('[role="alert"]')); }, { read: 502 });
 });
 
+test('an answer that is not taken says why, and a question that still waits stays: never "already answered" for it', async () => {
+  for (const [code, re] of [['busy', /Another task of this project is working/], ['not_whole', /doesn’t show all that it would allow/], ['something_new', /did not go through/]]) {
+    await page(ask({ asleep: true }), async (d, w, { card, press }) => {
+      assert.match(card().querySelector('[data-asleep]').textContent, /Your answer starts it again/);
+      await press('Allow once'); assert.ok(card(), code); const said = d.qa('[role="alert"]').map((x) => x.textContent).join(' '); assert.match(said, re); assert.doesNotMatch(said, /already answered|not open|something_new/);
+    }, { status: 409, code, next: ask({ asleep: true }) });
+  }
+});
 test('the other cards: while part of the text is folded away nothing is allowed, Deny works; opened, it is allowed', async () => {
   const long = `start${'\n'.repeat(300)}last line`;
   await withDom(server, { handler: () => undefined }, async (d) => {

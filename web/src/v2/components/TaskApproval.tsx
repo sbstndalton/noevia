@@ -84,6 +84,7 @@ export function TaskApproval({ approval, empty = false, busy, onDecide, onOpen }
       {review && !noChange && <AcceptWhat approval={approval} />}
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
+      {approval.asleep && onDecide && !noChange && <p data-asleep="" className="text-fg-muted">{t('projects.code.asleep')}</p>}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
       {/* Text too long to be shown at once keeps the answer off: then the details are open, so the way to the rest can be seen. */}
       {permission ? <ActionCode approval={approval} explain /> : <>
