@@ -3,15 +3,16 @@
 // At the end nothing the person wrote or got may be missing, stand twice, or stand under another question.
 
 const START = 1_700_000_000_000;
-/** The chat both tabs loaded: a question with two answers, then one that was edited once. `dated` false: written before messages had a time. */
-function startChat(dated) {
+/** `twins`: every message has the same mark, as in a chat that was copied together or imported.
+ *  The chat both tabs loaded: a question with two answers, then one that was edited once. `dated` false: written before messages had a time. */
+function startChat(dated, twins) {
   const at = (n) => (dated ? { at: START + n } : {});
   return [
     { role: 'user', content: 'q1', ...at(1), answers: [{ content: 'a1' }, { content: 'a1b' }], answer: 1 },
     { role: 'assistant', content: 'a1b', ...at(2) },
     { role: 'user', content: 'q2', ...at(3), branches: [{ content: 'q2 old', tail: [{ role: 'assistant', content: 'a2 old', ...at(4) }] }, { content: 'q2', tail: [{ role: 'assistant', content: 'a2', ...at(5) }] }], branch: 1 },
     { role: 'assistant', content: 'a2', ...at(5) },
-  ];
+  ].map((e) => (twins && e.role === 'user' ? { ...e, mid: 'twin' } : e));
 }
 
 /** Every place in a stored chat: [question, answer] pairs, each version of each question once. */
@@ -66,13 +67,13 @@ function check(written, list, { where = 'stored', whole = true, revived = new Se
   return problems;
 }
 
-const KEYS = { S: 'sends', O: 'sends "ok"', E: 'reply ends', R: 'regenerates', A: 'switches the first answer', V: 'switches the version', D: 'edits the last question', X: 'edits the first question', H: 'saves are held', F: 'the next save fails', L: 'the next save arrives but its answer is lost' };
+const KEYS = { S: 'sends', O: 'sends "ok"', E: 'reply ends', R: 'regenerates', A: 'switches the first answer', V: 'switches the version', D: 'edits the last question', X: 'edits the first question', H: 'saves are held', F: 'the next save fails', L: 'the next save arrives but its answer is lost', T: 'sends a task that does not start' };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 /** mods: two copies of { streams, variants, regen, edit }. `net` is where the pages' fetch goes: net.handler is set here. */
-async function play(mods, net, order, { dated = true, kept = false, archived = 0, byText = false } = {}) {
+async function play(mods, net, order, { dated = true, kept = false, archived = 0, byText = false, twins = false, limit = Infinity } = {}) {
   let clock = START + 1000, n = 0, inFlight = 0;
-  const first = startChat(dated);
+  const first = startChat(dated, twins);
   const server = { history: first.slice(archived), rev: 1, archive: first.slice(0, archived) };
   // `byText`: a server from before Dec 25, 2026 knows a kept reply's message by its text alone. Of two "ok" sent at the same time it can take the other
   // one, and the page can't tell. Nothing may be lost even then.
@@ -83,6 +84,7 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
   const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   net.handler = async (tab, url, init) => {
     const method = init?.method ?? 'GET';
+    if (url === '/api/chat' && JSON.parse(init.body).repository) return reply({ error: 'no' }, 400); // the task does not start
     if (url === '/api/chat') {
       const { clientSentAt } = JSON.parse(init.body); tab.sent = () => clientSentAt;
       if (/"mid"/.test(init.body)) told.add('the mark of a message is sent to the model');
@@ -100,7 +102,15 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
       while (tab.hold) await tab.hold.promise;
       if (tab.fail > 0) { tab.fail -= 1; return reply({ error: 'no' }, 500); }
       if (body.baseRevision !== `r${server.rev}`) return reply({ history: server.history, revision: `r${server.rev}` }, 409);
-      server.history = body.history; server.rev += 1;
+      // As transcript.rs does it: entries a page still sends though they are the archive's last ones are left out, and past the limit the oldest move there.
+      let next = body.history;
+      if (limit < Infinity && server.archive.length) {
+        const text = (list) => list.map((e) => JSON.stringify(e)).join('\n');
+        const k = next.findIndex((e, n) => n > 0 && text([e]) === text(server.history.slice(0, 1)) && text(server.archive.slice(-n)) === text(next.slice(0, n)));
+        if (k > 0) next = next.slice(k);
+      }
+      if (next.length > limit) { server.archive.push(...next.slice(0, next.length - limit)); next = next.slice(-limit); }
+      server.history = next; server.rev += 1;
       if (tab.lose > 0) { tab.lose -= 1; return reply({ error: 'gone' }, 502); }
       return reply({ ok: true, revision: `r${server.rev}` });
     } finally { inFlight -= 1; }
@@ -132,18 +142,22 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
       t.waiting = { asked, text };
     }
   };
+  const unseen = [];
+  /** Once a page has read the saved copy, or saved one, all of it is on its screen. */
+  const seen = (t) => { const all = (list) => places(list).questions.map(([c]) => c), here = all(shown(t)); for (const text of new Set(all(server.history))) if (all(server.history).filter((c) => c === text).length > here.filter((c) => c === text).length) unseen.push(`tab ${t.name}: "${text}" is stored but not on its screen`); };
   const readKept = async (t) => {
     if (!t.waiting) return;
     const { asked, text } = t.waiting; t.waiting = null;
     const users = server.history.filter((e) => e.role === 'user');
-    if (users.at(-1)?.content === asked && server.history.at(-1)?.role === 'assistant') { t.remember("c", server.history, `r${server.rev}`, server.archive.length); t.streams.setChatStreamRevision('c', `r${server.rev}`); }
+    if (users.at(-1)?.content === asked && server.history.at(-1)?.role === 'assistant') { t.remember("c", server.history, `r${server.rev}`, server.archive.length); t.streams.takeSavedCopy ? t.streams.takeSavedCopy('c', server.history, `r${server.rev}`) : t.streams.setChatStreamRevision('c', `r${server.rev}`); seen(t); }
     else persist(t, shown(t));
     t.streams.clearKeptTurn('c'); await idle();
   };
   // Acting on a question that is archived by now brings it back into the chat, as another version of it; the archive keeps its own copy.
   const old = new Set(server.archive.filter((e) => e.role === 'user').map((e) => e.content));
+  const acted = new Set();
   const revived = new Set();
-  const touch = (m) => { if (old.has(m.content) || (m.branches ?? []).some((b) => old.has(b?.content))) for (const q of written.slice(0, 3)) if (q.text === m.content || (m.branches ?? []).some((b) => b?.content === q.text)) revived.add(q); };
+  const touch = (m) => { for (const q of written) if (q.text === m.content || (m.branches ?? []).some((b) => b?.content === q.text)) acted.add(q); if (old.has(m.content) || (m.branches ?? []).some((b) => old.has(b?.content))) for (const q of written.slice(0, 3)) if (q.text === m.content || (m.branches ?? []).some((b) => b?.content === q.text)) revived.add(q); };
   const act = {
     S: (t) => { if (t.stream || t.waiting) return false; start(t, `m${++n}`); },
     O: (t) => { if (t.stream || t.waiting) return false; start(t, 'ok'); },
@@ -158,6 +172,12 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
     V: (t) => { if (t.stream || t.waiting) return false; const msgs = shown(t); const i = msgs.findIndex((m) => m.role === 'user' && (m.branches?.length ?? 0) > 1); const next = i < 0 ? null : t.variants.selectBranch(msgs, i, (msgs[i].branch ?? 0) === 0 ? 1 : 0, t.streams.uid); if (!next) return false; for (const m of msgs.slice(i)) if (m.role === 'user') touch(m); persist(t, next); },
     D: (t) => edit(t, (msgs) => msgs.findLastIndex((m) => m.role === 'user')),
     X: (t) => edit(t, (msgs) => msgs.findIndex((m) => m.role === 'user')),
+    // A task that does not start: its card, with Retry, must stay with its own message.
+    T: async (t) => {
+      if (t.stream || t.waiting) return false;
+      const question = { text: `task ${++n}`, answers: [] }; written.push(question); (t.tasks ??= []).push(question.text);
+      await t.streams.startTaskTurn({ chatId: 'c', projectId: 'p', repository: 'repo', text: question.text, fallbackMessages: t.loaded ?? t.loaded, initialRevision: t.rev ?? t.rev, initialSaveQueue: Promise.resolve(), upsertChat: async () => {} });
+    },
     H: async (t) => { if (t.hold) { t.hold.release(); t.hold = null; return; } let release; const promise = new Promise((r) => { release = r; }); t.hold = { promise, release }; },
     F: (t) => { if (t.fail) return false; t.fail = 1; },
     L: (t) => { if (t.lose) return false; t.lose = 1; },
@@ -165,7 +185,9 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
   const edit = (t, pick) => {
     const msgs = shown(t), i = pick(msgs); if (t.stream || t.waiting || i < 0) return false;
     for (const m of msgs.slice(i)) if (m.role === 'user') touch(m);
-    start(t, `e${++n}`, t.regen.editBase(msgs, i), { turn: { variantOf: { kind: 'branch', user: msgs[i], tail: msgs.slice(i + 1) } } });
+    const text = `e${++n}`;
+    start(t, text, t.regen.editBase(msgs, i), { turn: { variantOf: { kind: 'branch', user: msgs[i], tail: msgs.slice(i + 1) } } });
+    acted.add(written.find((q) => q.text === text));
   };
   for (const t of tabs) {
     t.streams.resetChatStreams(); t.streams.retainChatViewer('c'); net.tab = t;
@@ -182,9 +204,14 @@ async function play(mods, net, order, { dated = true, kept = false, archived = 0
   await idle();
   for (const t of tabs) { if (t.stream) { by(t); await end(t); } }
   for (const t of tabs) { by(t); await readKept(t); }
-  for (const t of [tabs[0], tabs[1], tabs[0]]) { by(t); t.fail = 0; t.lose = 0; persist(t, shown(t)); await idle(); }
-  const problems = [...told]; problems.push(...check(written, [...server.archive, ...server.history], { revived, misplaced, old }));
+  for (const t of [tabs[0], tabs[1], tabs[0]]) { by(t); t.fail = 0; t.lose = 0; persist(t, shown(t)); await idle(); if (t === tabs[0]) seen(t); }
+  if (limit < Infinity) for (const q of acted) if (server.archive.some((e) => e.content === q.text || (e.branches ?? []).some((b) => b?.content === q.text))) revived.add(q);
+  for (const e of server.archive) if (e.role === 'user') old.add(e.content);
+  const problems = [...told, ...unseen]; problems.push(...check(written, [...server.archive, ...server.history], { revived, misplaced, old }));
   for (const t of tabs) problems.push(...check(written, shown(t), { where: `tab ${t.name}`, whole: false, misplaced, old }));
+  for (const t of tabs) shown(t).forEach((m, i, list) => { if (m.coworkRepository && list[i - 1]?.content.startsWith('task ') !== true) problems.push(`tab ${t.name}: the card of a task stands under "${list[i - 1]?.content}"`); });
+  // Switching or editing builds the chat anew from what is saved; a card is not.
+  for (const t of tabs) if (!order.some((x) => x[0] === t.name && 'VDXR'.includes(x[1]))) for (const text of t.tasks ?? []) { const list = shown(t), i = list.findIndex((m) => m.content === text); if (i >= 0 && !list[i + 1]?.coworkRepository) problems.push(`tab ${t.name}: the card of "${text}" is gone`); }
   for (const t of tabs) { by(t); if (t.streams.isChatTooLong('c')) problems.push(`tab ${t.name}: too long`); t.streams.resetChatStreams(); }
   return { problems: [...new Set(problems)], stored: server.history };
 }

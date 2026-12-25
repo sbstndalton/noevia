@@ -129,9 +129,10 @@ async function run(browser, pair) {
     b = await other.newPage(); b.phone = true; b.label = 'the phone'; await signIn(b);
   } else { b = await first.newPage(); b.label = 'the second tab'; }
   for (const p of [a, b]) p.on('pageerror', (e) => check(false, `${pair}: page error in ${p.label}: ${e.message}`));
-  const both = async (name, act, written, answers) => {
+  const both = async (name, act, written, answers, prepare = async () => {}) => {
     try {
       const id = await newChat(a);
+      await prepare(id);
       await open(b, id);
       await act();
       await shot(a, `4678-${pair}-${name.replace(/\W+/g, '-')}-a`); await shot(b, `4678-${pair}-${name.replace(/\W+/g, '-')}-b`);
@@ -144,6 +145,14 @@ async function run(browser, pair) {
   await both('one switches answers, the other writes', async () => { await regenerate(a); await send(b, 'QA meanwhile'); await step(a, 'Previous answer'); await step(a, 'Next answer'); await step(a, 'Previous answer'); }, ['QA one', 'QA two', 'QA meanwhile'], 4);
   await both('one edits the first message, the other writes', async () => { await edit(a, 'QA one', 'QA one changed'); await send(b, 'QA on the old one'); await send(a, 'QA on the new one'); }, ['QA one', 'QA two', 'QA one changed', 'QA on the old one', 'QA on the new one'], 5);
   await both('both edit the last message', async () => { await edit(a, 'QA two', 'QA two by a'); await edit(b, 'QA two', 'QA two by b'); }, ['QA one', 'QA two', 'QA two by a', 'QA two by b'], 4);
+  // A chat that was copied together: every message has the same mark and time. Saving must not double anything, not even in one page.
+  const twins = async (id) => {
+    const now = await (await fetch(`${BASE}/api/chats/${id}/history`)).json();
+    const history = now.history.map((e) => (e.role === 'user' ? { ...e, mid: 'same', at: 1700000000000 } : e));
+    await fetch(`${BASE}/api/chats/${id}/history`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ history, baseRevision: now.revision }) });
+    await open(a, id);
+  };
+  await both('every message has the same mark', async () => { await send(a, 'QA three'); await send(a, 'QA four'); await send(b, 'QA five'); }, ['QA one', 'QA two', 'QA three', 'QA four', 'QA five'], 5, twins);
   await browser.contexts().reduce((p, c) => p.then(() => c.close()), Promise.resolve());
 }
 

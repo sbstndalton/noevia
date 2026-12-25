@@ -1,6 +1,6 @@
 'use strict';
 // #4581, #4638, #4639: one chat open in two tabs. Every order of up to three actions (send, the reply ends, regenerate, switch an answer or a version, edit and
-// re-run, the same text twice, a save held back, refused or with its answer lost) is played with the page's real send and save code, and a share of the orders of four.
+// re-run, the same text twice, a save held back, refused or with its answer lost, a task that does not start) is played with the page's real send and save code, and a share of the orders of four.
 // Nothing the person wrote or got may be missing, stand twice or stand under another question. TWO_TABS_ALL=1 plays all orders of four (minutes).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -54,7 +54,7 @@ const react = new Proxy({}, { get: (_, key) => (key === '__esModule' ? true : ke
 const net = { calls: 0, now: () => Date.now(), tabs: [], handler: null };
 const shared = storage();
 const tabs = [openTab('a', net, shared), openTab('b', net, shared)];
-const ACTIONS = 'SOERAVDXHFL';
+const ACTIONS = 'SOERAVDXHFLT';
 const all = process.env.TWO_TABS_ALL === '1';
 
 for (const [what, setup] of [
@@ -65,12 +65,15 @@ for (const [what, setup] of [
   ['the same, and the server keeps the replies', { dated: false, kept: true, byText: true }],
   ['the first question is archived meanwhile', { archived: 2, kept: true }],
   ['the archive ends between a question and its answer', { archived: 3 }],
+  ['every message has the same mark', { twins: true }],
+  ['the same, and the server keeps the replies', { twins: true, kept: true }],
+  ['each save moves the oldest messages to the archive', { limit: 5 }],
 ]) {
   test(`two tabs, every order: ${what}`, { timeout: all ? 900_000 : 110_000 }, async () => {
     let played = 0, skipped = 0;
     const faults = [];
     for (const order of orders(4, ACTIONS)) {
-      if (order.length === 4 && !all && skipped++ % 60) continue;
+      if (order.length === 4 && !all && skipped++ % 100) continue;
       const result = await play(tabs, net, order, setup);
       if (!result) continue;
       played += 1;

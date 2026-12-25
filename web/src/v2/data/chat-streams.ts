@@ -18,7 +18,7 @@ import '../i18n/chat';
 import { t } from '../i18n';
 import type { ResendOutcome } from '../../shared/regenerate';
 import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from '../../shared/tool-call-state';
-import { keptMark, lacksStart, markOf, mergeTranscripts } from '../../shared/transcript-merge';
+import { keptMark, lacksStart, markOf, mergeTranscripts, sameChat } from '../../shared/transcript-merge';
 import { declineOnStop } from '../../shared/stop-approvals';
 import { contextMeterFromEvent, utf8Bytes } from '../../shared/context-meter';
 import { isRouteTarget } from '../../shared/route-target';
@@ -382,10 +382,14 @@ export function replaceChatStreamMessages(chatId: string, messages: Message[]): 
   emitEntry(entry);
 }
 
-/** web#301: the saved copy's revision, when the chat on screen already shows what it holds (a kept reply that finished here). */
-export function setChatStreamRevision(chatId: string, revision: string | null): void {
+/** web#301: the saved copy of a chat whose reply finished here. The page keeps its own copy of the reply (its speed, its sources) and shows what another
+ *  device added meanwhile. */
+export function takeSavedCopy(chatId: string, history: HistoryEntry[], revision: string | null): void {
   const entry = entries.get(chatId);
-  if (entry) entry.revision = revision;
+  if (!entry) return;
+  entry.revision = revision;
+  entry.messages = takeOver(chatId, entry.messages, history);
+  emitEntry(entry);
 }
 
 export function adoptChatStream(chatId: string, messages: Message[], revision: string | null): void {
@@ -409,9 +413,13 @@ function takeOver(chatId: string, shown: Message[], merged: HistoryEntry[], live
     const mine = entry.role === 'user' ? byMark.get(markOf(entry) ?? entry.content) : undefined;
     return mine ? { ...mine, ...messageFromEntry(entry, mine.id) } : messageFromEntry(entry, uid());
   });
-  const last = shown[shown.length - 1];
-  // A task that did not start is never saved; its card with Retry stays on screen.
-  return withStoredAnswers(last && !savable.includes(last) ? [...messages, last] : messages, uid);
+  // A task that did not start is never saved. Its card with Retry stays on screen, behind its own message; not once that message has a reply.
+  shown.forEach((m, i) => {
+    if (savable.includes(m)) return;
+    const asked = messages.findIndex((x) => x.id === shown[i - 1]?.id);
+    if (asked >= 0 && messages[asked + 1]?.role !== 'assistant') messages.splice(asked + 1, 0, m);
+  });
+  return withStoredAnswers(messages, uid);
 }
 
 /** Saves a chat, with up to three tries when another device saves in between. A chat the server called too long (413) is marked so and is not saved again:
@@ -434,8 +442,10 @@ export async function runTranscriptSave(opts: {
 }): Promise<void> {
   const { chatId } = opts;
   const known = serverCopyAt(chatId, opts.getRevision());
-  let next = entriesFor(opts.messages);
-  if (known) next = mergeTranscripts([...known], next, { gone: goneFrom(chatId) });
+  const own = entriesFor(opts.messages);
+  let next = known ? mergeTranscripts([...known], own, { gone: goneFrom(chatId) }) : own;
+  // What the server had and this page did not show yet (its copy was read for a reply only) is on screen from now on, too.
+  if (!sameChat(next, own)) opts.onMerged(withStoredAnswers(next.map((h) => messageFromEntry(h, uid())), uid), next);
   let asked = false;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (opts.isCancelled?.() || tooLong.has(chatId)) return;

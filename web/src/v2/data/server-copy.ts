@@ -1,5 +1,5 @@
 import type { HistoryEntry, Message } from '../../shared/types';
-import { markOf, textsOf, type MergeOptions } from '../../shared/transcript-merge';
+import { everyTurn, markOf, type MergeOptions } from '../../shared/transcript-merge';
 
 // What the server holds of a chat, as far as this page knows for a fact: the transcript it sent, or the one it just accepted. Asked before a sentence such as
 // "Your message and this half are safe" is shown. Nothing known means no such sentence.
@@ -11,7 +11,7 @@ const copies = new Map<string, readonly Entry[]>();
 const revisions = new Map<string, string | null>();
 /** Chats whose copy a running or queued save still needs. */
 const needed = new Set<string>();
-// Every message of the person the server is known to have had in a chat, by its mark, with the texts of its replies, answers and versions. Unlike
+// Every message of the person the server is known to have had in a chat, by its mark, with the texts of its replies and answers, in every version. Unlike
 // the copy, this never shrinks: the server moves a long chat's oldest messages to its archive.
 const had = new Map<string, Map<string, Set<string>>>();
 // Chats that have an archive.
@@ -25,12 +25,11 @@ export function rememberServerCopy(chatId: string, history: readonly Entry[], re
   revisions.set(chatId, revision);
   const turns = had.get(chatId) ?? new Map<string, Set<string>>();
   had.set(chatId, turns);
-  history.forEach((e, i) => {
-    if (e.role !== 'user') return;
-    const texts = turns.get(nameOf(e)) ?? new Set<string>();
-    turns.set(nameOf(e), texts);
-    for (const text of textsOf(e, history[i + 1]?.role === 'assistant' ? [history[i + 1]] : [])) texts.add(text);
-  });
+  for (const { user, texts } of everyTurn(history)) {
+    const known = turns.get(nameOf(user)) ?? new Set<string>();
+    turns.set(nameOf(user), known);
+    for (const text of texts) known.add(text);
+  }
   for (const id of [...copies.keys()]) { if (copies.size <= KEEP) break; if (!needed.has(id) && id !== chatId) { copies.delete(id); revisions.delete(id); had.delete(id); } }
 }
 

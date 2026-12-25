@@ -306,7 +306,8 @@ function syncTurns(messages: Message[]): Message[] {
     if (m.role !== 'user') return m;
     let next = m;
     if (m.answers !== undefined) next = { ...next, answers: syncedAnswers(m, messages[i + 1]) };
-    if (m.branches !== undefined) next = { ...next, branches: syncedBranches(next, messages.slice(i + 1)) };
+    // What followed the shown version is the chat itself; it is not saved a second time (transcript-merge.ts `synced`).
+    if (m.branches !== undefined) next = { ...next, branches: syncedBranches(next, messages.slice(i + 1, i + 2)).map((v, n) => (v && n === (m.branch ?? 0) ? { ...v, tail: [] } : v)) };
     return next;
   });
 }

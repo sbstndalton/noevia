@@ -33,7 +33,7 @@ import {
   patchChatStreamReply,
   releaseChatViewer,
   retainChatViewer,
-  setChatStreamRevision,
+  takeSavedCopy,
   saveShown,
   startChatStream,
   startTaskTurn,
@@ -229,12 +229,12 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   }, [chatId, existing, setMessages]);
 
   /** The kept turn's reply is in the saved chat: show that copy. A reply that finished here is already shown whole (with what only
-   *  this tab knows: its speed, its sources); only the saved copy's revision is taken, so the next save is not refused as stale.
+   *  this tab knows: its speed, its sources); of the saved copy it takes what another device added.
    *  Any other is shown as the server saved it. */
   const showSavedKept = useCallback((history: HistoryEntry[], rev: string | null, kept: KeptTurn, moved: number) => {
     rememberServerCopy(chatId, history, rev, moved);
     const restored = withShownIds(currentMessages(), withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
-    if (hasChatStream(chatId)) { if (kept.finished) setChatStreamRevision(chatId, rev); else adoptChatStream(chatId, restored, rev); }
+    if (hasChatStream(chatId)) { if (kept.finished) takeSavedCopy(chatId, history, rev); else adoptChatStream(chatId, restored, rev); }
     else if (loadedFor.current === chatId) { revBox.current = { chatId, rev }; setMessages(restored); }
   }, [chatId, currentMessages, setMessages]);
 
