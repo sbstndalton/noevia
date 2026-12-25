@@ -292,7 +292,12 @@ fn refused(e: &Fail) -> Response<Body> {
         .status
         .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    answer(status, &JValue::obj([("error", JValue::Str(message))]))
+    let mut body = vec![("error", JValue::Str(message))];
+    // What the page goes by; the words are for a person.
+    if let (409, code @ JValue::Str(_)) = (status.as_u16(), e.result.get("code")) {
+        body.push(("code", code.clone()));
+    }
+    answer(status, &JValue::obj(body))
 }
 
 fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
