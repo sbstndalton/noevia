@@ -55,7 +55,7 @@ const free = () => new Promise((r) => { const s = http.createServer().listen(0, 
 const READY = {
   novie: () => [...document.querySelectorAll('button, textarea')].some((e) => e.getClientRects().length && (e.tagName === 'TEXTAREA' ? !e.disabled : /passkey|unlock/i.test(e.textContent + (e.getAttribute('aria-label') || '')))),
   chat: () => { const t = document.querySelector('textarea'); return !!t && t.getClientRects().length > 0 && !t.disabled && !t.closest('[inert]'); },
-  code: () => [...document.querySelectorAll('main button, main a, [role=main] button, button')].some((e) => e.getClientRects().length && /^New task$/.test(e.textContent.trim())),
+  code: () => [...document.querySelectorAll('main [data-code-new], main [data-code-page] textarea')].some((e) => e.getClientRects().length && !e.disabled && !e.closest('[inert]')),
 };
 const HASH = { novie: '#/agents', chat: '#/chat', code: '#/code' };
 const metrics = async (cdp) => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
@@ -85,7 +85,7 @@ const metrics = async (cdp) => Object.fromEntries((await cdp.send('Performance.g
     await p.addInitScript(() => { window.__long = 0; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__long += Math.max(0, e.duration - 50); }).observe({ type: 'longtask', buffered: true }); } catch {} });
     await p.addInitScript(`window.__ready=0;(()=>{const f=${READY[page]};const tick=()=>{try{if(document.body&&f()){window.__ready=performance.now();return}}catch{}requestAnimationFrame(tick)};requestAnimationFrame(tick)})()`);
     await p.goto(`${s.base}/${HASH[page]}`, { waitUntil: 'commit' });
-    await p.waitForFunction(() => window.__ready > 0, null, { timeout: 60000, polling: 50 }).catch(() => undefined);
+    await p.waitForFunction(() => window.__ready > 0, null, { timeout: 20000, polling: 50 });
     const at = await p.evaluate(() => ({ ready: Math.round(window.__ready), fcp: Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? 0), blocked: Math.round(window.__long) }));
     const m = await metrics(cdp); const r = { build: s.name, page, kind, ...at, kB: Math.round(bytes / 1000), jsKB: Math.round(js / 1000), files, scriptMs: Math.round(m.ScriptDuration * 1000) };
     if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, `${s.name}-${page}-${kind}.png`) });
