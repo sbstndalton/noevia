@@ -174,6 +174,26 @@ test('a Diary step is worded by what happened: read, wrote, declined, not finish
   }
 });
 
+test('a result that is an error is no done step, also when the server sent no flag; its text goes nowhere', () => {
+  const refused = 'ERROR: diary_read_month was not run: harbour October is never sent to an external provider.';
+  const done = { status: 'done', result: refused };
+  for (const name of ['diary_read_month', 'mcp__noevia_diary__diary_search', 'diary_append', 'diary']) {
+    const step = diaryOf(name, done);
+    assert.deepEqual([step.diary, step.ended], ['unfinished', 'failed'], name);
+    assert.ok(!/harbour|October|ERROR/.test(JSON.stringify(step)));
+  }
+  assert.equal(diaryOf('diary_append', { ...done, applied: true }).diary, 'unfinished');
+  // Read before a refused one: something was read, and no more is said.
+  const both = m.replySteps({ toolCalls: [call('diary_read_month', {}, { result: 'x' }), call('diary_read_today', {}, done)] }, { live: false, label });
+  assert.equal(m.diarySum(both), 'used');
+  for (const name of ['tavily_search', 'project_search', 'fetch_url', 'project_read_file', 'project_create_file', 'execute_command', 'generate_image', 'memory_recall', 'todo_write', 'acme_thing']) {
+    const [step] = m.replySteps({ toolCalls: [call(name, { query: 'trains' }, done)] }, { live: true, label });
+    assert.deepEqual([step.state, step.ended], ['failed', 'failed'], name);
+    assert.ok(!/external provider/.test(`${step.detail} ${step.title}`));
+  }
+  for (const result of ['', undefined, 'No ERROR here', 'ERRORS and how to read them', 'Error in the text']) assert.equal(diaryOf('diary_read_month', { status: 'done', result }).diary, 'read', String(result));
+});
+
 test('a whole answer has the word its Diary steps share, "used" when they differ, and never more than happened', () => {
   const sum = (...calls) => m.diarySum(m.replySteps({ toolCalls: calls.map(([n, o]) => call(n, {}, o)) }, { live: false, label }));
   const read = ['diary_read_month', { status: 'done' }]; const wrote = ['diary_append', { status: 'done', applied: true }];
@@ -367,6 +387,23 @@ test('Diary: a write that was declined says so in the line and in the list, neve
     await d.click(toggle(d));
     assert.deepEqual(rows(d).map((r) => r.textContent), ['Searchingnot finished', 'Diary: declined']);
     assert.ok(!/Read the Diary|harbour|trains/.test(box(d).outerHTML));
+  });
+});
+
+test('Diary: a read that was refused without a flag never says "Read the Diary", in the line, the list or afterwards; other kinds are marked too', async () => {
+  const w = world();
+  await withDom(server, { hash: w.hash, handler: w.handler }, async (d) => {
+    await mount(d); await send(d);
+    w.push({ type: 'tool', index: 0, name: 'tavily_search', args: '{"query":"trains"}' }, { type: 'tool_result', index: 0, name: 'tavily_search', text: 'ERROR: the search service is away.' });
+    await d.waitFor(() => /didn’t work/.test(box(d)?.textContent ?? ''), { what: 'the failed search marked' });
+    w.push({ type: 'tool', index: 1, name: 'diary_read_month', args: '{"month":"2026-10"}' }, { type: 'tool_result', index: 1, name: 'diary_read_month', text: 'ERROR: harbour was not run.' });
+    await d.waitFor(() => /Diary: not finished/.test(box(d)?.textContent ?? ''), { what: 'the refused read' });
+    w.push({ type: 'delta', text: 'I could not look.' }); w.end();
+    await d.waitFor(() => box(d)?.dataset.liveSteps === 'over');
+    assert.equal(box(d).querySelector('[data-steps-sum]').textContent, 'Diary: not finished');
+    await d.click(toggle(d));
+    assert.deepEqual(rows(d).map((r) => r.textContent), ['Searchingdidn’t work', 'Diary: not finished']);
+    assert.ok(!/Read the Diary|harbour|2026-10|ERROR|trains/.test(box(d).outerHTML));
   });
 });
 
