@@ -53,6 +53,8 @@ export const IT_IT: Catalogue = {
   'chat.failure.engineSwitchStuck': "Il motore dei modelli locale sta ancora liberando il modello precedente. Riprova tra poco.",
   'chat.failure.engineUnavailable': "Il motore dei modelli locale non risponde. Riprova tra poco.",
   'chat.failure.engineBusy': "Il motore dei modelli locale è occupato. Riprova tra poco.",
+  'chat.failure.signInLimit': "{name} ha raggiunto il limite di utilizzo del tuo piano. Riprova più tardi.",
+  'chat.failure.signInTurnedDown': "{name} per ora ha rifiutato questo messaggio. Può dipendere dal limite del tuo piano. Riprova più tardi o scegli un altro modello.",
   'chat.failure.modelDeferred': "La scelta del modello di questa chat non può essere usata ora. Torna ad Auto e riprova.",
   'chat.failure.modelInvalid': "Questa scelta del modello non è valida. Torna ad Auto e riprova.",
   'chat.failure.modelRefused': "Questo modello non può rispondere qui. Torna ad Auto o scegli un altro modello.",

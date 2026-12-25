@@ -735,7 +735,7 @@ export async function startChatStream(opts: {
       else if (ev.type === 'usage') {
         const extras = replyExtrasFromUsage(ev);
         if (extras) patchEntryReply(entry, replyId, { replyExtras: extras });
-        patchEntryReply(entry, replyId, { stats: { promptTokens: ev.promptTokens ?? undefined, completionTokens: ev.completionTokens ?? undefined, totalTokens: ev.totalTokens ?? undefined, tokensPerSecond: ev.tokensPerSecond ?? undefined, elapsedMs: Date.now() - startedAt } });
+        patchEntryReply(entry, replyId, { stats: { promptTokens: ev.promptTokens ?? undefined, completionTokens: ev.completionTokens ?? undefined, totalTokens: ev.totalTokens ?? undefined, tokensPerSecond: ev.tokensPerSecond ?? undefined, elapsedMs: typeof ev.elapsedMs === 'number' ? ev.elapsedMs : Date.now() - startedAt } });
       } else if (ev.type === 'paused') {
         const applied = typeof ev.applied === 'number' && Number.isInteger(ev.applied) && ev.applied >= 0 ? ev.applied : 0;
         const pause: ReplyPause = ev.reason === 'declined' ? { reason: 'declined', applied, declined: declinedNames(ev.declined) }
@@ -775,7 +775,7 @@ export async function startChatStream(opts: {
         // web#301 review: the server ended a kept turn and said so while this tab was still connected. It may save nothing (no
         // text yet), so the short wait applies, not the long one for a turn still running elsewhere.
         else if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince);
-        throw Object.assign(new Error(ev.text || t('chat.generationFailed')), typeof ev.code === 'string' ? { code: ev.code } : {});
+        throw Object.assign(new Error(ev.text || t('chat.generationFailed')), typeof ev.code === 'string' ? { code: ev.code, ...(typeof ev.account === 'string' ? { account: ev.account } : {}) } : {});
       } else if (ev.type === 'done') {
         if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince, true);
         settle();

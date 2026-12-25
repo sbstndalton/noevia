@@ -27,6 +27,7 @@ import { everyWord, groupModels, tierModel } from '../lib/model-tiers';
 import {
   buildRailProviders,
   clampEffort,
+  cliProviderRowId,
   collectUnavailableModels,
   effortAllowed,
   isLocalProviderRow,
@@ -294,6 +295,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const aiPane = useAiAvailable();
   const aiSettled = useAiProbeSettled();
   const signInsOn = useFeature('cliSignIn').on;
+  // What the person's accounts see of a chat, by the server's own switch. While it has not said (or could not be asked), only what holds either way is said.
+  const history = useFeature('signInHistory');
+  const sees = !history.known || history.failed ? null : history.on
+    ? { short: t('chat.model.knowsShort'), first: t('chat.model.knowsNote'), more: t('chat.model.knowsMore') }
+    : { short: t('chat.model.freshShort'), first: t('chat.model.freshNote'), more: t('chat.model.freshMore') };
+  const seesFirst = sees ? sees.first : t('chat.model.accountsNever');
+  const seesAll = sees ? `${sees.first} ${sees.more}` : seesFirst;
 
   useEffect(() => {
     setFavorites(readFavoriteModels(userId));
@@ -1068,7 +1076,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const isFav = favorites.includes(m.id);
     const standard = m.wireModel === g.providerId;
     // Short on the account's first line; the whole sentence stands once above all of them (data-accounts-note).
-    const subNote = g.subscription && standard ? t('chat.model.freshShort') : null;
+    // The server lists models for another account and none for this one (a sign-in that has not answered yet): the row says so, and is quieter than the others.
+    const unknown = history.on && !!g.subscription && standard && cliProviders.some((c) => c.models?.length) && cliProviders.some((c) => cliProviderRowId(c.cli) === g.providerId && !c.models?.length);
+    const subNote = g.subscription && standard ? [sees?.short, unknown ? t('chat.model.modelsUnknown') : null].filter(Boolean).join(' · ') || null : null;
     const markLabel = cliName(g.providerId, g.label) ?? g.label;
     // No model is named to the account's program then, so it answers with its standard one: said as a model, not as an account.
     const name = g.subscription && standard ? t('chat.model.standard', { name: m.name }) : m.name;
@@ -1086,13 +1096,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           tabIndex={useMenuRoles ? (stop === m.id || firstFallbackId === m.id ? 0 : -1) : undefined}
           disabled={readOnlyFree || busy}
           onClick={() => selectCloud(g, m)}
-          title={g.subscription ? `${name} — ${t('chat.model.freshNote')} ${t('chat.model.freshMore')}` : `${name} — ${g.label}`}
+          title={g.subscription ? `${name} — ${seesAll}` : `${name} — ${g.label}`}
           className={rowBtn}
         >
           {!hideRowIconOnMobile && <ProviderMark icon={icon} label={markLabel} compact />}
           {subNote ? (
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="break-words font-medium text-fg">{name}</span>
+              <span data-models-unknown={unknown ? '' : undefined} className={cn('break-words font-medium', unknown ? 'text-fg-muted' : 'text-fg')}>{name}</span>
               <span data-cli-note={g.subscription} className="text-xs leading-tight text-fg-subtle">{subNote}</span>
             </span>
           ) : (
@@ -1231,10 +1241,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                 type="button" role="menuitem" tabIndex={-1} data-accounts-note="" aria-expanded={noteOpen} onClick={() => setNoteOpen(!noteOpen)}
                 className={cn('flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring', isMobile && 'min-h-11 items-center')}
               >
-                <span className="min-w-0 flex-1">{t('chat.model.freshNote')}{noteOpen && <> {t('chat.model.freshMore')}</>}</span>
+                <span className="min-w-0 flex-1">{noteOpen ? seesAll : seesFirst}</span>
                 <ChevronDown aria-hidden className={cn('size-4 shrink-0 transition-transform duration-instant', noteOpen && 'rotate-180')} />
               </button>
-            ) : <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{t('chat.model.freshNote')} {t('chat.model.freshMore')}</p>}
+            ) : <p role="none" data-accounts-note="" className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{seesAll}</p>}
             {subCloudList.map((g) => {
               const first = g.models.findIndex((m) => m.wireModel !== g.providerId);
               return g.models.map((m, i) => (
