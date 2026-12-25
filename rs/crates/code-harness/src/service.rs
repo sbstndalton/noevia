@@ -1216,7 +1216,7 @@ impl Service {
                     "A planned task cannot go on from an earlier one yet.",
                 ));
             }
-            Some(id) => Some(self.so_far(&tenant, project.id, id, Some((&repo.path, start_fresh)))?),
+            Some(id) => Some(self.so_far(&tenant, project.id, id, Some((repo.path.as_str(), start_fresh)))?),
         };
         if self.active(&tenant, project.id) {
             let busy = "This project already has a task running.";

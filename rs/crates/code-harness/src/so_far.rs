@@ -60,7 +60,7 @@ fn quoted(text: &str, max: usize, end: bool) -> (String, bool) {
 
 /// One quoted line cut to `room` bytes, in whole characters.
 fn cut(line: &str, room: usize, end: bool) -> String {
-    let body = line.trim_start_matches("> ").trim_end_matches('\n');
+    let body = line.strip_prefix("> ").unwrap_or(line).trim_end_matches('\n');
     let room = room.saturating_sub(6);
     let piece = if end {
         let mut from = body.len().saturating_sub(room);

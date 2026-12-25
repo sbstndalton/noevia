@@ -214,13 +214,13 @@ impl Workspaces {
         }
         let from = standing.from();
         let (branch, start, root) = match from {
-            From::Branch => (Some(standing.branch.as_str()), &standing.tip, &standing.root),
-            From::Beside => (None, &standing.tip, &standing.root),
-            From::Main => (None, &None, &None),
+            From::Branch => (Some(standing.branch.as_str()), standing.tip.as_deref(), standing.root.clone()),
+            From::Beside => (None, standing.tip.as_deref(), standing.root.clone()),
+            From::Main => (None, None, None),
         };
         let claim = Claim { branch, ..claim };
-        let made = self.claim_at(&claim, start.as_deref())?;
-        Ok((self.next_of(&made, earlier, root.clone(), from)?, from))
+        let made = self.claim_at(&claim, start)?;
+        Ok((self.next_of(&made, earlier, root, from)?, from))
     }
 
     /// Notes on a claim what it goes on from.
