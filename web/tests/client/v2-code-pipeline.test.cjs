@@ -126,6 +126,7 @@ test('a finished change is accepted only with all of its lines on the page: not 
     ['an older server', undefined, ['Decline', 'Try again'], /could not be read/],
     ['nothing to compare', { available: false, code: 'gone' }, ['Decline', 'Try again'], /could not be read/],
     ['no files', { ...LINES, files: [] }, ['Decline', 'Try again'], /could not be read/],
+    ['the lines of another commit than the question names', { ...LINES, headSha: '3333333dddd' }, ['Decline', 'Try again'], /could not be read/],
     ['more files than are listed', { ...LINES, truncated: true }, ['Decline'], /Not all of the changed lines/],
     ['a file cut short', { ...LINES, files: [file, { ...file, path: 'b.js', truncated: true }] }, ['Decline'], /Not all of the changed lines/],
     ['nobody says whether it is cut', { ...LINES, truncated: undefined }, ['Decline'], /Not all of the changed lines/],
@@ -172,19 +173,23 @@ test('a finished task says where its work lies: on its own copy, and the next ta
   await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task()], changes: LINES }).routes }, async (d) => assert.ok(!d.q('[data-work-lies]'), 'not while it works'));
 });
 
-const NOTHING = { steps: [], assistantOutput: null, meta: null, result: null };
+// What the server really writes at the start of every task (code-harness executor.rs), also of one that then does nothing.
+const CONFIG = { id: 'harness.config', title: 'Pin the harness configuration', status: 'completed' };
+const NOTHING = { steps: [CONFIG], assistantOutput: null, meta: null, result: null };
 const NEVER = 'The task ended before it began.';
 const SAID = 'The engine was busy with something else. Try again in a moment.';
 
 test('a task that ended without a step or a word never "made no changes": it ended before it began, in Code, in chat, and where a reviewer asks about nothing', async () => {
   const none = { available: false, code: 'no_change' };
   const open = (over, fn, changes = none) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...NOTHING, status: 'completed', ...over })], changes }).routes }, fn);
-  for (const [over, changes] of [[{}, none], [{}, undefined], [{ status: 'failed', error: null }, none], [{ status: 'cancelled' }, none], [{ review: { status: 'failed', reviewer: 'planner', code: 'no_change', reason: 'The task made no changes.' }, result: { review: { reviewed: false, verdict: null, accepted: false, decision: 'deny', headSha: null } } }, none]]) {
+  for (const [over, changes] of [[{}, none], [{}, undefined], [{ status: 'failed', error: null }, none], [{ review: { status: 'failed', reviewer: 'planner', code: 'no_change', reason: 'The task made no changes.' }, result: { review: { reviewed: false, verdict: null, accepted: false, decision: 'deny', headSha: null } } }, none]]) {
     await open(over, async (d) => {
       assert.equal(d.q('[data-never-began]').textContent, NEVER, JSON.stringify(over));
       assert.doesNotMatch(d.text(), /no changes|changed no files|no change to accept|Finished/, JSON.stringify(over));
     }, changes);
   }
+  // One he stopped himself may have been thinking: that it changed no files is all that is known.
+  await open({ status: 'cancelled' }, async (d) => { assert.ok(!d.q('[data-never-began]')); assert.match(d.text(), /This task changed no files\./); });
   // One that did something and changed nothing still says that, and lines that are there count as work.
   await open({ assistantOutput: { text: 'All is well.', truncated: false } }, async (d) => { assert.ok(!d.q('[data-never-began]')); assert.match(d.text(), /This task changed no files\./); });
   await open({}, async (d) => { assert.ok(!d.q('[data-never-began]')); assert.ok(d.q('[data-work-lies]')); }, LINES);
@@ -203,6 +208,38 @@ test('a task that ended without a step or a word never "made no changes": it end
       assert.doesNotMatch(d.text(), /made no changes/);
     });
   }
+});
+
+test('what the server notes for itself is no step of the assistant: not on the page, not in chat; its own steps are', async () => {
+  const mixed = task({ status: 'completed', steps: [CONFIG, { id: 'executor.guard', title: 'Tool-call guard', status: 'completed' }, { id: 's1', title: 'Read the notes', status: 'completed' }], result: { tools: 1 } });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [mixed] }).routes }, async (d) => {
+    assert.deepEqual(d.qa('.code-did li').map((x) => x.textContent), ['Read the notes']);
+    assert.doesNotMatch(d.text(), /Pin the harness|guard/);
+  });
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/projects/p1/code/t1' ? mixed : rel === '/api/features' ? { flags: FLAGS } : undefined) }, async (d) => {
+    const { TaskCard } = await d.ssr('/src/v2/components/TaskCard.tsx');
+    await d.mount(d.React.createElement(TaskCard, { task: { projectId: 'p1', taskId: 't1', repository: 'web' }, onRetry() {}, disabled: false })); await d.settle(150);
+    assert.match(d.text(), /Read the notes/); assert.doesNotMatch(d.text(), /Pin the harness|guard/);
+  });
+});
+
+test('a task whose words nobody knows has no bubble: neither "Task" nor its branch is put into his mouth', async () => {
+  for (const branch of [null, 'noevia/task-1']) await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...NOTHING, task: null, branch, status: 'failed', error: null })] }).routes }, async (d) => {
+    assert.ok(!d.q('.code-said'), String(branch));
+    assert.ok(d.q('h1').textContent, 'the page still has a name');
+  });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task()] }).routes }, async (d) => assert.equal(d.q('.code-said').textContent, 'Fix the failing test'));
+});
+
+test('he is said to have found a change all right only if there was one: an old record that holds his yes to nothing', async () => {
+  const said = { status: 'completed', review: { status: 'failed', reviewer: 'planner', code: 'no_change', reason: 'The task made no commits.' }, result: { tools: 2, review: { reviewed: false, verdict: null, accepted: true, decision: 'approve', headSha: null } } };
+  for (const [review, changes] of [[said.review, undefined], [{ ...said.review, code: undefined }, { available: false, code: 'no_change' }]]) {
+    await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...said, review })], changes }).routes }, async (d) => {
+      assert.doesNotMatch(d.text(), /all right/);
+      assert.match(d.text(), /There was no change to accept\./);
+    });
+  }
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...said, review: { status: 'completed', reviewer: 'planner', verdict: 'approve', summary: 'Good', findings: [] } })], changes: LINES }).routes }, async (d) => assert.match(d.text(), /You said this change is all right\./));
 });
 
 test('a task the server ended with a sentence: it stands there as it came, and Try again starts the same once more, in one press', async () => {
@@ -252,6 +289,17 @@ test('Try again: a way out is named on the button and never kept on the device; 
   await openCode(server, { flags: FLAGS, routes: bare({ task: 'x'.repeat(120) }), task: 'other' }, async (d) => assert.ok(!d.q('[data-again]'), 'only the start of the message is known'));
   await openCode(server, { flags: FLAGS, routes: bare({ status: 'completed', error: null, task: 'Done well', assistantOutput: { text: 'Done.', truncated: false } }), task: 'other' }, async (d) => assert.ok(!d.q('[data-again]'), 'one that worked'));
   await openCode(server, { role: 'member', flags: FLAGS, routes: bare({ task: 'Short words' }), task: 'other' }, async (d) => assert.ok(!d.q('[data-again]'), 'a member starts nothing'));
+});
+
+test('words put back in the box are listed under the task\'s own project, not the one used last', async () => {
+  const two = ['Kitchen', 'Garage'].map((name, i) => ({ id: `p${i + 1}`, name, goal: '', instructions: '', memories: [], files: [], chats: [], createdAt: 1, updatedAt: 1 }));
+  const c = codeServer({ tasks: [task({ ...NOTHING, task: 'Short words', status: 'failed', error: SAID })] });
+  const routes = (rel, m, b) => c.routes(rel.replace('/projects/p2/', '/projects/p1/'), m, b);
+  await openCode(server, { flags: FLAGS, projects: two, routes, task: 't1', seed: (d) => d.w.localStorage.setItem('noevia.v2.codeProject', '"p2"') }, async (d) => {
+    await d.click(d.q('[data-again="box"] button')); await d.settle(150);
+    assert.equal(d.q('textarea[aria-label="What the task should do"]').value, 'Short words');
+    assert.equal(d.q('[data-start-under]').textContent, 'Listed under: Kitchen');
+  });
 });
 
 test('Try again after the page was loaded anew: the last five starts are kept for the account, the words with the drafts; another account and a sign-out leave nothing of them', async () => {
@@ -394,4 +442,12 @@ test('the same cards show in the chat: a pipeline task started from Task mode sh
     await d.click(d.byText('button', 'Open in Code'));
     assert.equal(d.w.location.hash, '#/code/p1/t9', 'where the change itself can be read');
   });
+});
+
+test('a task his answer woke: the server\'s numbered notes are no steps of the assistant either; a name that only begins like them is', async () => {
+  const { ownSteps } = await server.ssrLoadModule('/src/v2/lib/task-model.ts');
+  const ids = ['harness.config', 'harness.config.2', 'harness.config.13', 'executor.guard', 'harness.config.x', 'harness.configs', 'my.harness.config.2', 's1'];
+  assert.deepEqual(ownSteps({ steps: ids.map((id) => ({ id, title: id, status: 'completed' })) }).map((s) => s.id), ['harness.config.x', 'harness.configs', 'my.harness.config.2', 's1']);
+  const woken = task({ status: 'running', steps: [CONFIG, { id: 's1', title: 'Read the repository', status: 'completed' }, { ...CONFIG, id: 'harness.config.2' }] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [woken] }).routes }, async (d) => { assert.match(d.text(), /Read the repository/); assert.doesNotMatch(d.text(), /Pin the harness/); });
 });

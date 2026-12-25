@@ -33,7 +33,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
   and CSRF checks as everywhere else.
 - Unlocking takes a passkey touch and lasts 12 hours in that browser. The unlock is an `HttpOnly`,
   `Secure`, `SameSite=Strict` cookie for `/api/novie-tab` and the sign-out only, tied to the session
-  it was made in. Signing out gives it back to the door.
+  it was made in. Signing out gives it back to the door. Only locking and signing out take the cookie away;
+  one her door no longer knows opens nothing and stays until the next unlock or its twelve hours are over.
 - The same passkey signs in to the app, so his touch never signs the door's own bytes: a door that is no
   longer hers could otherwise send the app's sign-in challenge. The app's server gives the browser
   `SHA-256(label, one zero byte, the door's 32 bytes)`, picks the label from what was pressed, and builds
@@ -46,7 +47,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 
 | Route under `/api/novie-tab` | Does |
 |---|---|
-| `GET /status`, `GET /history?limit=&before=` | How she is and what runs; what was said |
+| `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
@@ -54,6 +55,13 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and
 nothing else: `{"event":"error","code":"away","retry_after":null}`. `lost` means that the line broke
 or never came up, `update` that the door speaks a newer version.
+
+## What she is doing elsewhere
+
+`doing` is asked for every few seconds while her page is in view. `words` are her own, `step` comes from a closed list without
+her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
+place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` and `night`
+nothing. An older door leaves fields out; then the page says less. It draws all of it as plain text.
 
 ## When the browser leaves
 

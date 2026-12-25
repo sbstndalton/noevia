@@ -49,7 +49,7 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const sites = asksSites ? domainList(domains) : [];
   // While a task is at work the next one can be written and set up, not started. Only a start that is on its way holds the choices.
   const held = code.busy === 'start';
-  const could = !!draft.text.trim() && !!harness && !code.running && !code.busy;
+  const could = !!draft.text.trim() && !!harness && !code.held && !code.busy;
   const ready = could && !!repository;
   const start = async () => {
     if (!ready) return;

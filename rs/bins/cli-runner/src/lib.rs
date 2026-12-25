@@ -1446,7 +1446,8 @@ impl Inner {
             let mut k = self.known(l.uid, l.cli).unwrap_or_default();
             k.state = "signed_in".into();
             k.checked_at = Some(now_ms());
-            // Another Google account may be offered others.
+            // It may be another Google account, with other models: agy does not say which one signed in. Not known until
+            // the next turn, and the server lets a pick through meanwhile (#4686).
             k.models = None;
             self.set_known(l.uid, l.cli, k);
         } else if matches!(l.cli, Cli::Claude | Cli::Codex) {
@@ -1615,7 +1616,15 @@ impl Inner {
         } else if cli == Cli::Agy {
             let args = agy_turn::args(&dirs.cli_home);
             let command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
-            let models = self.agy_run(w, command, turn, &guard.cancel).await;
+            let models = self
+                .agy_run(
+                    w,
+                    command,
+                    turn,
+                    self.cfg.privileged.then_some(uid),
+                    &guard.cancel,
+                )
+                .await;
             // Still under the turn's guard: a sign-out waits for it, so this never outlives the sign-in.
             if let (Some(models), Some(mut k)) = (models, self.known(uid, cli)) {
                 if k.models.as_ref() != Some(&models) {
@@ -1656,6 +1665,7 @@ impl Inner {
         w: &mut (impl AsyncWriteExt + Unpin),
         mut command: std::process::Command,
         turn: cli_runner_proto::TurnRequest,
+        account: Option<u32>,
         cancel: &Notify,
     ) -> Option<Vec<cli_runner_proto::models::Model>> {
         let Ok(workspace) = agy_turn::workspace(&self.cfg.homes) else {
@@ -1664,8 +1674,19 @@ impl Inner {
             return None;
         };
         command.current_dir(&workspace);
-        let mut turn = agy_turn::Turn::new(turn, &workspace);
+        let turn = agy_turn::Turn::new(turn, &workspace);
+        let Ok(mut turn) = turn.listening(account) else {
+            let ev = codex_turn::Conversation::failed(&agy_turn::Turn::new(
+                cli_runner_proto::TurnRequest::default(),
+                &workspace,
+            ));
+            write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
+            return None;
+        };
         codex_turn::run(w, command, &mut turn, cancel).await;
+        if let Some(tries) = turn.refusals().summary() {
+            eprintln!("cli-runner: a gemini turn ended after {tries}");
+        }
         turn.take_models()
     }
 
