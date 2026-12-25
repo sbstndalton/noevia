@@ -141,6 +141,10 @@ pub trait Conversation {
     fn alive(&self) -> bool;
     /// The one event for a turn that never got there.
     fn silent(&self) -> Value;
+    /// Where the program's stderr goes.
+    fn stderr(&mut self) -> Stdio {
+        Stdio::null()
+    }
     /// While it waits for something that must be quick: how long that may take, and the event if it takes longer.
     fn hurry(&self) -> Option<(Duration, Value)> {
         None
@@ -163,6 +167,9 @@ impl<T: Conversation> Conversation for &mut T {
     }
     fn silent(&self) -> Value {
         (**self).silent()
+    }
+    fn stderr(&mut self) -> Stdio {
+        (**self).stderr()
     }
     fn hurry(&self) -> Option<(Duration, Value)> {
         (**self).hurry()
@@ -537,14 +544,14 @@ async fn drive(
 pub async fn run(
     out: &mut (impl AsyncWriteExt + Unpin),
     mut command: std::process::Command,
-    turn: impl Conversation,
+    mut turn: impl Conversation,
     cancel: &Notify,
 ) {
     let failed = turn.failed();
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(turn.stderr());
     let child = tokio::process::Command::from(command)
         .kill_on_drop(true)
         .spawn();

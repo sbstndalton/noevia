@@ -12,17 +12,20 @@
 //! - agy is offered no files, no terminal and no MCP server, and every request it makes is refused;
 //! - the egress proxy lets agy reach Google's hosts only.
 //!
-//! Nothing agy says on stderr is read, and its error text is never passed on (fixed sentences).
+//! Its error text is never passed on (fixed sentences). When Google's service refuses, agy tries again for minutes without
+//! a word over the protocol, so its log goes to the runner ([`Refusals`]), which takes one thing from it: the HTTP status.
 
 use crate::codex_turn::{no_answer, pieces, Conversation, Step, MAX_ANSWER};
 use cli_runner_proto::models::Model;
 use cli_runner_proto::TurnRequest;
 use serde_json::{json, Value};
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, BufRead, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// `--app-data-dir`: where agy keeps the sign-in under its `--gemini-dir` (the same as sign-in and sign-out use).
@@ -94,7 +97,49 @@ pub fn args(home: &Path) -> Vec<OsString> {
         STORE.into(),
         "--disable-telemetry".into(),
         "--include-default-customizations=false".into(),
+        // Its own stderr: a pipe to the runner ([`Refusals`]), or nowhere.
+        "--log-file".into(),
+        "/proc/self/fd/2".into(),
     ]
+}
+
+/// The last HTTP status with which Google's service refused to answer in a turn, read from agy's log; 0 while there is none.
+#[derive(Clone, Default)]
+pub struct Refusals(Arc<AtomicU16>);
+
+impl Refusals {
+    pub fn last(&self) -> Option<u16> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|s| *s != 0)
+    }
+
+    /// Reads agy's log until it ends. Nothing of it is kept or written anywhere but the status.
+    fn listen(&self, log: impl io::Read) {
+        let mut log = io::BufReader::new(log);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let read = log.by_ref().take(MAX_LOG_LINE).read_until(b'\n', &mut line);
+            if !matches!(read, Ok(1..)) {
+                return;
+            }
+            if let Some(status) = refusal(&String::from_utf8_lossy(&line)) {
+                self.0.store(status, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// The longest piece of a log line looked at.
+const MAX_LOG_LINE: u64 = 16 * 1024;
+
+/// The status in the line the pinned agy logs for each try: `... attempt 2 failed (transport error (Unavailable, HTTP
+/// 503): ...), retrying in 4s`.
+fn refusal(line: &str) -> Option<u16> {
+    let (_, tried) = line.split_once(" attempt ")?;
+    let (number, why) = tried.split_once(" failed (transport error (")?;
+    let (_, status) = why.split_once(", HTTP ")?;
+    let status = status.get(..3)?.parse().ok()?;
+    (number.parse::<u32>().is_ok() && (400..600).contains(&status)).then_some(status)
 }
 
 fn error(kind: &str, message: &str) -> Value {
@@ -200,6 +245,8 @@ pub struct Turn {
     /// What was not relayed yet, from a message's start on, because it may still be an error ([`MARK`]).
     held: Option<String>,
     alive: bool,
+    refusals: Refusals,
+    log: Option<io::PipeWriter>,
 }
 
 impl Turn {
@@ -218,7 +265,27 @@ impl Turn {
             message: None,
             held: Some(String::new()),
             alive: false,
+            refusals: Refusals::default(),
+            log: None,
         }
+    }
+
+    /// Listens to agy's log in this turn. `account`: who agy runs as, and so opens the pipe.
+    pub fn listening(mut self, account: Option<u32>) -> io::Result<Turn> {
+        use rustix::fs::{Gid, Uid};
+        let (log, end) = io::pipe()?;
+        if let Some(id) = account {
+            rustix::fs::fchown(&end, Some(Uid::from_raw(id)), Some(Gid::from_raw(id)))?;
+        }
+        let refusals = self.refusals.clone();
+        std::thread::spawn(move || refusals.listen(log));
+        self.log = Some(end);
+        Ok(self)
+    }
+
+    /// What [`Turn::listening`] hears.
+    pub fn refusals(&self) -> Refusals {
+        self.refusals.clone()
     }
 
     /// The models agy offered the account in this turn's session; `None` when it did not say.
@@ -474,7 +541,14 @@ impl Conversation for Turn {
     }
 
     fn silent(&self) -> Value {
-        no_answer("Gemini")
+        match self.refusals.last() {
+            Some(429) => classify("Error 429"),
+            _ => no_answer("Gemini"),
+        }
+    }
+
+    fn stderr(&mut self) -> Stdio {
+        self.log.take().map_or_else(Stdio::null, Stdio::from)
     }
 
     fn hurry(&self) -> Option<(Duration, Value)> {
@@ -833,6 +907,57 @@ mod tests {
         assert!(!ended(-32603, "Error 429 SECRET")
             .to_string()
             .contains("SECRET"));
+    }
+
+    /// The lines the pinned agy wrote when a stand-in service refused it (reports: the caged run of Dec 25).
+    #[test]
+    fn a_refusal_of_the_service_is_read_from_the_log_as_a_number_only() {
+        let line = |n: &str, why: &str| {
+            format!("I1225 14:11:39.698832 237 machine_generate.go:598] Run: attempt {n} failed (transport error ({why}): SECRET: UNAVAILABLE (code 503): SECRET), retrying in 5.850376513s\n")
+        };
+        assert_eq!(refusal(&line("2", "Unavailable, HTTP 503")), Some(503));
+        assert_eq!(refusal(&line("12", "ResourceExhausted, HTTP 429")), Some(429));
+        for other in [
+            line("2", "Unavailable, HTTP 200"),
+            line("2", "Unavailable, HTTP x"),
+            line("two", "Unavailable, HTTP 503"),
+            "the person wrote: attempt 1, HTTP 503".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(refusal(&other), None, "{other}");
+        }
+        let heard = |log: String| {
+            let mut t = turn(None, None);
+            t.refusals.listen(log.as_bytes());
+            assert!(!t.silent().to_string().contains("SECRET"));
+            (t.refusals().last(), t.silent()["kind"].clone())
+        };
+        let long = "x".repeat(40_000);
+        assert_eq!(heard(long.clone()), (None, json!("no_answer")));
+        let unavailable = line("1", "Unavailable, HTTP 503");
+        assert_eq!(heard(format!("{long}\n{unavailable}")), (Some(503), json!("no_answer")));
+        let limit = line("2", "ResourceExhausted, HTTP 429");
+        assert_eq!(heard(format!("{unavailable}{limit}")), (Some(429), json!("usage_limit")));
+    }
+
+    /// agy opens its log as the account, by the pipe's name, although the runner made the pipe as root.
+    #[test]
+    #[ignore = "needs root with CHOWN, SETUID and SETGID, as the runner has"]
+    fn the_account_may_open_the_pipe_its_log_goes_to() {
+        use std::os::unix::process::CommandExt;
+        let said = "echo ' attempt 1 failed (transport error (Unavailable, HTTP 503): x)' > /proc/self/fd/2";
+        let mut t = turn(None, None).listening(Some(20001)).unwrap();
+        let mut sh = std::process::Command::new("/bin/sh");
+        sh.args(["-c", said]).uid(20001).gid(20001).stderr(t.stderr());
+        assert!(sh.status().unwrap().success());
+        drop(sh);
+        for _ in 0..100 {
+            if t.refusals().last().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(t.refusals().last(), Some(503));
     }
 
     #[test]
