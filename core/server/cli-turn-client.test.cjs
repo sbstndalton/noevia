@@ -427,7 +427,7 @@ test('an error kind this server does not know shows the fixed sentence, never th
 test('what went along is passed on in the front\'s numbers, and only when they can be read', async () => {
   const good = { state: 'ok', sent: 2, total: 5, tooOld: 1, unproven: 2, from: ['codex', 'claude', 'moon'] };
   for (const [header, want] of [
-    [JSON.stringify(good), { ...good, from: ['Claude', 'ChatGPT'] }],
+    [JSON.stringify(good), { ...good, from: ['ChatGPT', 'Claude', 'other'] }],
     ['', null], ['{', null], [JSON.stringify({ ...good, sent: -1 }), null], [JSON.stringify({ ...good, state: 'x' }), null],
   ]) {
     const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream', ...(header ? { 'x-noevia-earlier': header } : {}) }); res.end(sse(TURN)); });

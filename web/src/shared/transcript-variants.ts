@@ -211,6 +211,7 @@ export function syncedBranches(user: Message, tail: Message[]): TurnBranch[] {
   list[user.branch ?? 0] = {
     content: user.content,
     ...(user.skill ? { skill: user.skill } : {}),
+    ...(storedFiles(user.files).length ? { files: storedFiles(user.files) } : {}),
     ...(answers !== undefined ? { answers, answer: user.answer ?? 0 } : {}),
     tail: entriesFor(tail),
   };
@@ -267,6 +268,8 @@ export function selectBranch(messages: Message[], index: number, next: number, n
     ...user,
     content: target.content,
     skill: target.skill,
+    // An edit takes the files along, so a version saved without their names had the same ones.
+    files: storedFiles(target.files).length ? storedFiles(target.files) : user.files,
     answers: target.answers,
     answer: target.answer,
     branches: list,
