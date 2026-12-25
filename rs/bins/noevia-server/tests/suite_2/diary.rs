@@ -1049,12 +1049,7 @@ async fn moved_proxy_headers_survive_the_front_response_adapter() {
         let delay = std::time::Duration::from_secs(if answers { 0 } else { 24 * 60 * 60 });
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path(), true);
-        let base = fixed_sidecar_delay(
-            upstream,
-            r#"{"detail":"synthetic failure"}"#,
-            delay,
-        )
-        .await;
+        let base = fixed_sidecar_delay(upstream, r#"{"detail":"synthetic failure"}"#, delay).await;
         let mut app = app(dir.path(), &base);
         let config = server_diary::DiaryConfig::new(base, BEARER, KEY, String::new);
         Arc::get_mut(&mut app).unwrap().diary = Some(Arc::new(

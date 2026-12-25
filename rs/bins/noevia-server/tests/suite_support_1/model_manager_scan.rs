@@ -443,7 +443,11 @@ async fn native_scan_staleness_threshold_and_single_flight_background_refresh_bo
         if in_time {
             assert_eq!(j(&b)["models"], json!(["cached"]));
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-            assert_eq!(loader.seen().len(), before, "a fresh entry is not read again");
+            assert_eq!(
+                loader.seen().len(),
+                before,
+                "a fresh entry is not read again"
+            );
             judged = true;
             break;
         }

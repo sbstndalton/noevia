@@ -470,13 +470,7 @@ fn new_partial_encoded_feed_parent_cancel_and_deadline_ownership() {
         let mut before_reap = false;
         let judged = std::thread::scope(|scope| {
             let server = scope.spawn(|| {
-                lab::serve_control(
-                    listener,
-                    &message,
-                    1,
-                    Some(&finished),
-                    Some(&delivered),
-                )
+                lab::serve_control(listener, &message, 1, Some(&finished), Some(&delivered))
             });
             let trigger = scope.spawn(|| {
                 if cancel_mode {

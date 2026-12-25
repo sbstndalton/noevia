@@ -846,9 +846,12 @@ fn a_refresh_of_the_projects_own_folder_keeps_a_folder_imports_nested_files() {
 
 // ── part 1 L5: a bounded wait for the project's source lock ──────────────────────────────────────────
 
-
 /// Holds the project's source lock on another thread for `ms`, and returns once it is held.
-fn hold_lock_for(user: &'static str, project: &'static str, ms: u64) -> std::thread::JoinHandle<()> {
+fn hold_lock_for(
+    user: &'static str,
+    project: &'static str,
+    ms: u64,
+) -> std::thread::JoinHandle<()> {
     let (held, ready) = std::sync::mpsc::channel();
     let handle = std::thread::spawn(move || {
         let lock = project_documents::source_lock(user, project);
@@ -888,7 +891,6 @@ fn an_upload_that_waited_for_the_project_lock_dates_its_save_by_when_it_ran() {
         assert_eq!(status, 200, "form {n}");
         holder.join().unwrap();
         assert!(updated_at(&rig) >= before, "form {n}: {}", updated_at(&rig));
-
     }
 }
 

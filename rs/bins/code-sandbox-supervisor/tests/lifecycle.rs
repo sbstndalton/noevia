@@ -268,7 +268,12 @@ fn write_program(path: &std::path::Path, text: impl AsRef<[u8]>) {
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(text.as_ref()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_ref())
+        .unwrap();
     assert!(child.wait().unwrap().success());
 }
 
