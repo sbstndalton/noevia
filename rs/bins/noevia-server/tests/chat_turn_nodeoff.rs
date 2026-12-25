@@ -78,7 +78,13 @@ async fn sentinel_node() -> Arc<SentinelNode> {
                         let turn = (line == "POST /internal/chat/turn")
                             .then(|| n.turn.lock().unwrap().clone())
                             .flatten();
+                        let classify = line == "POST /classify";
                         n.hits.lock().unwrap().push(line);
+                        if classify {
+                            // The small filter's model: this message needs no tools.
+                            let _ = req.collect().await;
+                            return Ok(json_res(200, r#"{"category":"chat","category_p":0.95,"flags":{"needs_tools":0.05,"needs_vision":0.0}}"#.to_owned()));
+                        }
                         if let Some(lines) = turn {
                             let _ = req.collect().await;
                             return Ok(Response::builder()
@@ -1326,6 +1332,74 @@ fn handed_off(engine: SocketAddr, turn: &serde_json::Value) -> String {
         "{{\"type\":\"meta\",\"model\":\"good\"}}\n{{\"type\":\"prepared\",{}\n",
         &rest[1..]
     )
+}
+
+/// noevia#4719, the live case: a turn that went through core with eight tools, and the small filter says that the message
+/// needs none. The eight go, the card stays and is drawn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_checklist_keeps_its_card_when_the_filter_takes_the_tools() {
+    let filter = sentinel_node().await;
+    let filter_url = format!("http://{}", filter.addr);
+    let mut switches = CARD_SWITCHES.to_vec();
+    switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some("true")));
+    switches.push(("NOEVIA_FRONT_ONLY", None));
+    switches.push((
+        "NOEVIA_PROJECT_STORE_TOKEN",
+        Some("synthetic-store-token-0123456789abcdef"),
+    ));
+    switches.push(("NOEVIA_NPU_TOOL_GATE_V1", Some("1")));
+    switches.push(("NOEVIA_NPU_S1_URL", Some(filter_url.as_str())));
+    let f = spawn_front(true, &switches).await;
+    std::fs::create_dir_all(&f.user_dir).unwrap();
+    let projects = serde_json::json!({"projects": [{"id": "p-document", "name": "A", "chats": [],
+        "files": [{"id": "f1", "name": "qa.pdf", "content": "QA text", "document": {"state": "ready"}}]}]});
+    std::fs::write(f.user_dir.join("projects.json"), projects.to_string()).unwrap();
+    let names: Vec<String> = (1..=8).map(|i| format!("qa_tool_{i}")).collect();
+    let tools: Vec<_> = names
+        .iter()
+        .map(|n| serde_json::json!({"type": "function", "function": {"name": n, "parameters": {"type": "object"}}}))
+        .collect();
+    let routes: Vec<_> = names
+        .iter()
+        .map(|n| serde_json::json!([n, "qa-box"]))
+        .collect();
+    let turn = handed_off(f.engine.addr, &serde_json::json!({"projectId": "p-document"}))
+        .replace(
+            r#""tools":[]"#,
+            &format!(r#""tools":{}"#, serde_json::json!(tools)),
+        )
+        .replace(
+            r#""routes":[]"#,
+            &format!(r#""routes":{}"#, serde_json::json!(routes)),
+        );
+    assert!(turn.contains("qa_tool_8"));
+    *f.node.turn.lock().unwrap() = Some(turn);
+    let (status, text) = post(
+        &f,
+        "/api/chat",
+        &serde_json::json!({"chatId": "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9802", "projectId": "p-document",
+            "message": CARD_ASK, "history": []}),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    let log = std::fs::read_to_string(f.data.join("system-one-decisions.jsonl")).unwrap();
+    assert!(log.contains(r#""reason":"files-document""#), "{log}");
+    assert_eq!(*filter.hits.lock().unwrap(), ["POST /classify"]);
+    let sent = f.engine.chat_requests.lock().unwrap().clone();
+    let first = sent
+        .iter()
+        .find(|v| v["stream"] == serde_json::json!(true))
+        .unwrap();
+    let offered: Vec<_> = first["tools"]
+        .as_array()
+        .map(|t| t.iter().map(|t| t["function"]["name"].clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(offered, ["render_ui"], "the filter took the eight, not the card");
+    assert_eq!(
+        events(&text).iter().filter(|e| e["type"] == "ui").count(),
+        1,
+        "{text}"
+    );
 }
 
 /// noevia#4719: a turn that goes through core gets the card, whatever the reason it did. The Diary, a compaction and
