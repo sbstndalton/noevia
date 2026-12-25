@@ -516,7 +516,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.webdavAddress": "WebDAV-adres",
   "account.storage.find": "Mijn adres zoeken",
   "account.storage.finding": "Zoeken…",
-  "account.storage.findDone": "Adres ingevuld. Klik op Opslaan om het te bewaren.",
+  "account.storage.findDone": "Adres ingevuld. Druk op Opslaan om het te bewaren.",
   "account.storage.findSame": "Dit is al je adres.",
   "account.storage.findNone": "Deze server geeft je adres niet door. Houd het adres dat je hebt getypt.",
   "account.storage.findFailed": "Je adres is niet gevonden. Controleer de gegevens en probeer het opnieuw.",

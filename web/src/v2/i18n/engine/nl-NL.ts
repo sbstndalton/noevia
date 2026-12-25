@@ -969,7 +969,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.cli.gives.reason.switchedOff": "Je hebt dit account uitgezet.",
   "ai.cli.gives.reason.runnerOld": "Het inlogprogramma op deze server is te oud voor dit account. Een beheerder moet het bijwerken.",
   "ai.cli.gives.reason.runnerDown": "Het inlogprogramma op deze server antwoordt nu niet.",
-  "ai.cli.gives.reason.notInstalled": "Deze server gebruikt een andere programmeerassistent.",
+  "ai.cli.gives.reason.notInstalled": "Deze server gebruikt een andere codeassistent.",
   "ai.cli.gives.reason.cannotPin": "De rechten ervan kunnen nog niet worden vastgezet.",
   "ai.cli.old.title": "Oude verbinding",
   "ai.cli.old.projects.one": "{count} project gebruikt de oude verbinding.",

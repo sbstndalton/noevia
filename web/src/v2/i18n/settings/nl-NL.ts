@@ -437,7 +437,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.switch.plannerReview": "Als een codetaak klaar is, leest een tweede model de wijziging en zegt wat het ervan vindt. Jij beslist nog steeds.",
   "settings.switch.constrainedPlanDecoding": "Plannen voor codetaken houden zich aan een vaste vorm, zodat er minder mislukken.",
   "settings.switch.codePipeline": "Een codetaak kan eerst worden gepland en daarna gebouwd, getest en nagekeken voordat je hem accepteert.",
-  "settings.switch.codeMerge": "Een geplande taak accepteren zet de wijziging ook in de branch waar hij begon, tenzij die branch is verschoven.",
+  "settings.switch.codeMerge": "Een geplande taak accepteren zet de wijziging ook in de branch waar hij begon, tenzij die branch intussen is veranderd.",
   "settings.switch.executorGuard": "Een verkeerd gevormd verzoek van de codeagent wordt geweigerd voordat het je bereikt. Na drie stopt de taak.",
   "settings.general.notifyTitle": "Meldingen",
   "settings.chat.sendTitle": "Verzenden",
