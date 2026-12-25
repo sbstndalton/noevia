@@ -1342,7 +1342,8 @@ async fn a_direct_task_runs_cancels_and_stays_in_its_tenant() {
                 Some(decide),
             )
             .await;
-        assert_eq!((status, late), (409, answers[4]["body"].clone()));
+        assert_eq!((status, &late["error"]), (409, &answers[4]["body"]["error"]));
+        assert_eq!(late["code"], "ended");
         let (status, view) = r
             .call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None)
             .await;
