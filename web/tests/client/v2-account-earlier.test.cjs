@@ -124,9 +124,71 @@ test('at the reply: what went along with it, in its own numbers; nothing when al
   }
 });
 
-test('the model menu no longer says "fresh" when earlier answers can be read', async () => {
-  const { en } = { en: await server.ssrLoadModule('/src/v2/i18n/chat/en-GB.ts') };
-  const words = Object.values(en).find((v) => v && typeof v === 'object' && v['chat.model.knowsNote']);
-  assert.match(words['chat.model.knowsNote'], /Other answers, files, project instructions and memories are not sent/);
-  assert.doesNotMatch(words['chat.model.knowsShort'] + words['chat.model.knowsNote'], /fresh|everything|whole chat/i, 'no promise that all is remembered');
+const NOTES = {
+  on: { short: 'Can read earlier answers from your accounts', first: 'Your accounts see the message you type now and can see earlier questions they answered in the same chat.', more: 'Other answers, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
+  off: { short: 'Starts fresh with every message', first: 'Your accounts see only the message you type now.', more: 'Earlier messages, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
+  // The server has not said how it is switched: only what holds either way.
+  unknown: { short: null, first: 'Files, project instructions and memories are not sent to your accounts. Each account uses its own plan.', more: null },
+};
+const ROWS = [{ id: 'default', label: 'This server', isDefault: true, managed: true }, { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', chatSource: 'cli:claude-cli', external: true }];
+const menuWorld = (state) => (rel, method) => {
+  const p = rel.split('?')[0];
+  if (p === '/api/features') return state === 'unknown' ? json({ error: 'x' }, 503) : { flags: { aiPane: true, cliSignIn: true, perChatModel: true, ...(state === 'on' ? { signInHistory: true } : {}) } };
+  if (p === '/api/providers') return { providers: ROWS };
+  if (p === '/api/providers/status') return { providers: [] };
+  if (p === '/api/cli-providers') return { providers: [{ cli: 'claude', title: 'Claude', via: '', installed: true, version: '1', state: 'signed_in', plan: null, email: null, checkedAt: 1, canSignIn: true, enabled: true, loginId: null, models: [{ id: 'opus', name: 'Opus 5.6' }] }] };
+  if (p === '/api/models/installed') return [];
+  if (p === '/api/workspace') return { projects: [], freeChats: [] };
+  return method === 'GET' ? undefined : { ok: true };
+};
+
+test('the model menu tells the truth about earlier messages, switch on, off, and not known: the note, its rest, a project\'s menu and every row\'s title', async () => {
+  for (const [state, want] of Object.entries(NOTES)) {
+    const whole = [want.first, want.more].filter(Boolean).join(' ');
+    for (const inProject of [false, true]) {
+      await withDom(server, { hash: '#/chat', handler: menuWorld(state) }, async (d) => {
+        (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+        (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+        const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+        const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+        const { AiAvailabilityOverride } = await d.ssr('/src/v2/data/ai-availability.tsx');
+        const props = inProject ? { project: { id: 'p1', name: 'Synthetic', provider: 'claude-cli', routing: 'manual', model: 'claude-cli', files: [] } } : { chatModel: { choice: null, onChoose() {} } };
+        await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(AiAvailabilityOverride, { value: { available: true, settled: true } }, d.React.createElement(ModelPicker, props))));
+        await d.settle(200);
+        await d.click(d.q('button[aria-label^="Model "]'));
+        const what = `${state}, ${inProject ? 'project' : 'chat'}`;
+        const note = await d.waitFor(() => d.q('[data-accounts-note]'), { what });
+        const pressed = note.tagName === 'BUTTON';
+        assert.equal(note.textContent, pressed ? want.first : whole, what);
+        if (pressed) { await d.click(note); assert.equal(d.q('[data-accounts-note]').textContent, whole, `${what}: opened`); }
+        const rows = d.qa('[data-subscription-row]');
+        assert.equal(rows.length, 2, what);
+        for (const r of rows) assert.ok(r.getAttribute('title').endsWith(` — ${whole}`), `${what}: ${r.getAttribute('title')}`);
+        assert.equal(d.q('[data-cli-note]')?.textContent ?? null, want.short, what);
+      });
+    }
+  }
+});
+
+test('all nine languages have words of their own for each state', async () => {
+  for (const key of ['knowsShort', 'knowsNote', 'knowsMore', 'accountsNever', 'freshShort', 'freshNote', 'freshMore']) {
+    const seen = new Set();
+    for (const l of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+      const words = Object.values(await server.ssrLoadModule(`/src/v2/i18n/chat/${l}.ts`)).find((v) => v && typeof v === 'object' && 'chat.model.freshNote' in v);
+      assert.ok(words[`chat.model.${key}`], `${l} ${key}`);
+      seen.add(words[`chat.model.${key}`]);
+      if (key === 'knowsNote') assert.doesNotMatch(words['chat.model.knowsNote'], /\b(only|nur|solo|seulement|bare|alleen|apenas|só|bara)\b/i, `${l}: not "only the message"`);
+    }
+    assert.equal(seen.size, 9, key);
+  }
+});
+
+test('a reply without numbers saw only its own message; that every message starts fresh is said only while the switch is off', async () => {
+  for (const [state, want] of [['on', 'Claude saw only this message.'], ['off', 'Claude doesn’t see earlier messages. Every message starts fresh.'], ['unknown', 'Claude saw only this message.']]) {
+    const base = world({ on: state === 'on' }).handler;
+    await withDom(server, { hash: '#/chat/c1', handler: (rel, method, body) => (state === 'unknown' && rel.startsWith('/api/features') ? json({ error: 'x' }, 503) : base(rel, method, body)) }, async (d) => {
+      await mountChat(d);
+      assert.equal(d.q('[data-account-fresh]').textContent, want, state);
+    });
+  }
 });
