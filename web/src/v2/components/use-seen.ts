@@ -77,9 +77,18 @@ const differs = (a: number, b: number): boolean => Math.abs(a - b) > Math.max(2,
  *  for the talk is no such thing: the line "It goes on below" goes away when the end was seen. */
 const changed = (was: Shape, now: Shape): boolean => Math.abs(now.text - was.text) > 2 || differs(now.wide, was.wide) || now.page.some((x, i) => differs(x, was.page[i])) || was.box - now.box > 2;
 
+/** Every word from the start of the text to its end. */
+function wordsBefore(end: HTMLElement): string {
+  if (!end.parentElement) return '';
+  const range = document.createRange();
+  range.setStart(end.parentElement, 0);
+  range.setEndBefore(end);
+  return range.toString();
+}
+
 type Seen = 'unknown' | 'below' | 'seen';
 /** Whether he has the end of the question `id` before him: not known in the first moment, then `below` or `seen`. Without a way to tell it stays `below`.
- *  Scrolling up again takes nothing back. But "seen" never sticks (Security, Dec 25, 2026): with another question, a text that grew, or a page that changed its shape, the
+ *  Scrolling up again takes nothing back. But "seen" never sticks (Security, Dec 25, 2026): with another question, other words under the same `id`, a text that grew, or a page that changed its shape, the
  *  end must be in view once more. What fits is seen by itself, without any scrolling. `moved`: the end is another element now. */
 export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = false): Seen {
   const [says, setSays] = useState<{ id: string; at: Seen }>({ id: '', at: 'unknown' });
@@ -114,7 +123,16 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
       // Not said to be below meanwhile: what fits would flash "It goes on below".
       if (HOLD.ms === 0 || (drawn && performance.now() - since! >= HOLD.ms)) say('seen');
     };
-    check.current = look;
+    // Other words under the same question (a card that is updated, a streamed text), however long they are: read by nobody yet.
+    let words = wordsBefore(el);
+    const read = () => {
+      const now = wordsBefore(el);
+      if (now !== words) { words = now; since = null; if (at === 'seen') say('unknown'); }
+      look();
+    };
+    check.current = read;
+    const written = typeof MutationObserver === 'undefined' || !el.parentElement ? null : new MutationObserver(read);
+    if (el.parentElement) written?.observe(el.parentElement, { subtree: true, childList: true, characterData: true });
     const observer = new IntersectionObserver((found) => { near = !!found[found.length - 1]?.isIntersecting; look(); });
     observer.observe(el);
     // Also there and back again between two looks.
@@ -123,7 +141,7 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
     const timer = window.setInterval(look, LOOK);
     window.addEventListener('resize', look);
     window.visualViewport?.addEventListener('resize', look);
-    return () => { observer.disconnect(); window.clearInterval(timer); cancelAnimationFrame(frame); document.removeEventListener('scroll', scrolled, true); window.removeEventListener('resize', look); window.visualViewport?.removeEventListener('resize', look); };
+    return () => { observer.disconnect(); written?.disconnect(); window.clearInterval(timer); cancelAnimationFrame(frame); document.removeEventListener('scroll', scrolled, true); window.removeEventListener('resize', look); window.visualViewport?.removeEventListener('resize', look); };
   }, [id, end, moved]);
   // Whatever is drawn anew may be longer: looked at before he sees it.
   useLayoutEffect(() => check.current());

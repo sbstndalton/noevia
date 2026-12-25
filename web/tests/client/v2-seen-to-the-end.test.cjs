@@ -121,6 +121,23 @@ test('a page that moves itself (turned, following an answer, going back to its p
   } finally { globalThis.requestAnimationFrame = real; }
 });
 
+test('other words under the same question, just as long: seen goes back to no, and only what stands there now counts. The app\'s own time', async () => {
+  await page(150, async (d, w) => {
+    const text = d.q('[data-text]');
+    await w.tell(true); await d.settle(400);
+    assert.equal(w.says(), 'seen');
+    await w.tell(false); // he scrolled up: that alone takes nothing back
+    await d.settle(200); assert.equal(w.says(), 'seen');
+    await d.act(async () => { text.firstChild.data = 'next'; await new Promise((r) => setTimeout(r, 20)); });
+    assert.notEqual(w.says(), 'seen', 'other words, nobody has read them');
+    await d.settle(400); assert.equal(w.says(), 'below');
+    await w.tell(true); await d.settle(400);
+    assert.equal(w.says(), 'seen', 'read');
+    await d.act(async () => { d.q('[data-row] button').textContent = 'Allow it'; await new Promise((r) => setTimeout(r, 20)); });
+    assert.equal(w.says(), 'seen', 'what stands after the end is no part of the question');
+  });
+});
+
 test('never locked out: what fits is seen after the hold and never flashes "below"; his zoom hides nothing', async () => {
   await page(300, async (d, w) => {
     await w.tell(true);
