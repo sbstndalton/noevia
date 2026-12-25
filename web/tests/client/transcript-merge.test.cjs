@@ -5,10 +5,12 @@ test('a newer copy that extends the other wins without duplication',()=>{
  assert.deepEqual([...m.mergeTranscripts([u('q')],[u('q'),a('x')]).map(x=>x.content)],['q','x']);
  assert.deepEqual([...m.mergeTranscripts([u('q'),a('x')],[u('q')]).map(x=>x.content)],['q','x']);
 });
-test('diverged copies keep the shared start, then the other device’s turns, then ours',()=>{
+test('diverged copies keep the shared start, then the other device’s turns; our answer stays with its question',()=>{
  const theirs=[u('q'),a('laptop answer'),u('laptop follow-up')];
  const ours=[u('q'),a('phone answer')];
- assert.deepEqual([...m.mergeTranscripts(theirs,ours).map(x=>x.content)],['q','laptop answer','laptop follow-up','phone answer']);
+ const out=m.mergeTranscripts(theirs,ours);
+ assert.deepEqual([...out.map(x=>x.content)],['q','laptop answer','laptop follow-up']);
+ assert.deepEqual([...out[0].answers.map(x=>x.content)],['laptop answer','phone answer']);
 });
 test('identical copies merge to themselves',()=>{
  const same=[u('q'),a('x')];assert.equal(m.mergeTranscripts(same,same.map(x=>({...x}))).length,2);
@@ -48,54 +50,59 @@ test('#1784 review: a copy cut short by a dropped connection loses to the longer
 });
 const texts=(t)=>[...t.map(x=>x.content)];
 const chat=(line)=>line.split(' ').map((c,i)=>(i%2?a:u)(c));
-// What a save does once it knows that the chat has an archive (chat-streams.ts runTranscriptSave).
-const aligned=(theirs,ours)=>m.mergeTranscripts(theirs,m.fromServerStart(theirs,ours));
+const plain=(x)=>JSON.parse(JSON.stringify(x));
+const va=(...t)=>t.map(content=>({content}));
+// What a save does in a chat with an archive (chat-streams.ts): what the server once had is left out at the start.
+const archived=(theirs,ours,had=()=>true)=>plain(m.mergeTranscripts(theirs,ours,{gone:had}));
 test('#4581: a server copy whose oldest messages were archived is followed by what only this tab has',()=>{
- const whole=chat('q1 a1 q2 a2 q3 a3'),ours=[...whole,u('new')];
- assert.deepEqual(texts(aligned(whole.slice(2),ours)),['q2','a2','q3','a3','new']);
- assert.deepEqual(texts(aligned(whole.slice(3),ours)),['a2','q3','a3','new'],'the server copy may start with a reply');
- assert.deepEqual(texts(aligned([...whole.slice(3),u('laptop'),a('laptop answer')],ours)),['a2','q3','a3','laptop','laptop answer','new'],'the other device wrote on after the archiving');
- // This tab was loaded after an earlier archiving, so its own copy starts with a reply; that reply is archived by now.
- assert.deepEqual(texts(aligned(whole.slice(3),ours.slice(1))),['a2','q3','a3','new']);
+ const whole=chat('q1 a1 q2 a2 q3 a3'),ours=[...whole,{...u('new'),mid:'n'}],had=(e)=>e.content!=='new';
+ assert.deepEqual(texts(archived(whole.slice(2),ours,had)),['q2','a2','q3','a3','new']);
+ assert.deepEqual(texts(archived(whole.slice(3),ours,had)),['a2','q3','a3','new'],'the server copy may start with a reply');
+ assert.deepEqual(texts(archived([...whole.slice(3),{...u('laptop'),mid:'l'},a('laptop answer')],ours,had)),['a2','q3','a3','laptop','laptop answer','new'],'the other device wrote on after the archiving');
+ assert.deepEqual(texts(archived(whole.slice(3),ours.slice(1),had)),['a2','q3','a3','new']);
+ assert.deepEqual(texts(archived([{...u('laptop'),mid:'l'}],ours,had)),['laptop','new'],'nothing this tab shows is left at the server');
+ assert.deepEqual(texts(archived([{...u('laptop'),mid:'l'}],ours,()=>false)),['laptop','q1','a1','q2','a2','q3','a3','new'],'and nothing it may never have had is left out');
 });
 test('#4581: repeated messages where the archiving cut do not hide where the server copy begins',()=>{
- const whole=chat('ok Done. ok Done. ok Done. x y'),ours=[...whole,u('new')];
- for(const cut of [2,4]) assert.deepEqual(texts(aligned(whole.slice(cut),ours)),[...texts(whole.slice(cut)),'new'],`cut ${cut}`);
- const pair=chat('ok Done.');assert.equal(m.fromServerStart(pair,whole),whole,'the earliest place on a tie');
- assert.equal(m.fromServerStart(chat('p1 r1'),whole),whole,'nothing in common');
+ const whole=chat('ok Done. ok Done. ok Done. x y'),ours=[...whole,{...u('new'),mid:'n'}],had=(e)=>e.content!=='new';
+ for(const cut of [2,4]) assert.deepEqual(texts(archived(whole.slice(cut),ours,had)),[...texts(whole.slice(cut)),'new'],`cut ${cut}`);
+});
+test('#4581: whether the start is missing at the server, for the question about its archive',()=>{
+ const whole=chat('q1 a1 q2 a2'),had=(...t)=>(e)=>t.includes(e.content);
+ assert.equal(m.lacksStart(whole.slice(2),whole,had('q1','q2')),true);
+ assert.equal(m.lacksStart(whole.slice(2),whole,had('q2')),false,'q1 was never saved');
+ assert.equal(m.lacksStart(whole,[...whole,u('new')],had('q1','q2')),false);
 });
 test('#4581: the answers and versions of a shared turn are joined where the shortened copy holds it',()=>{
- const turn=(answer,version)=>({...u('q2'),answers:[{content:answer},{content:'a2'}],answer:1,branches:[{content:version},{content:'q2'}],branch:1});
- const out=aligned([turn('laptop answer','laptop version'),a('a2')],[u('q1'),a('a1'),turn('phone answer','phone version'),a('a2'),u('new')]);
+ const turn=(answer,version)=>({...u('q2'),answers:va(answer,'a2'),answer:1,branches:[{content:version},{content:'q2'}],branch:1});
+ const out=archived([turn('laptop answer','laptop version'),a('a2')],[u('q1'),a('a1'),turn('phone answer','phone version'),a('a2'),{...u('new'),mid:'n'}],(e)=>e.content!=='new');
  assert.deepEqual(texts(out),['q2','a2','new']);
  assert.deepEqual(texts(out[0].answers).sort(),['a2','laptop answer','phone answer']);
  assert.deepEqual(texts(out[0].branches).sort(),['laptop version','phone version','q2']);
 });
-test('#4581: a turn edited elsewhere to a text this tab holds later is no archiving: every turn is kept',()=>{
- const dated=(line,from)=>chat(line).map((x,i)=>x.role==='user'?{...x,at:from+i}:x);
- const cases=[
-  ['q2 R','q1 a1 q2 a2 new','q2 R q1 a1 q2 a2 new',0], // the first question edited; R is its new reply
-  ['ok Done. x R','ok Done. ok Done. x longer new','ok Done. x R ok Done. x longer new',2], // a later question edited
-  ['thanks R','q1 a1 unsaved-q unsaved-a thanks','thanks R q1 a1 unsaved-q unsaved-a thanks',0], // turns of this tab that were never saved
- ];
- for(const [theirs,ours,kept,alike] of cases){
-  assert.equal(texts(m.mergeTranscripts(chat(theirs),chat(ours))).join(' '),kept,'the merge alone');
-  // The edited turn was sent later than any turn of this tab; the turns before it are the same ones.
-  const stored=dated(theirs,1).map((x,i)=>i>=alike&&x.at?{...x,at:900}:x);
-  assert.equal(texts(aligned(stored,dated(ours,1))).join(' '),kept,'aligned, by the time each message was sent');
- }
+test('messages are told apart by their mark or the time they were sent, never by their text alone',()=>{
+ const q=(content,mid,at)=>({...u(content),...(mid?{mid}:{}),...(at?{at}:{})});
+ for(const [x,y] of [[q('ok','m1'),q('ok','m2')],[q('ok',null,1),q('ok',null,2)],[q('ok',null,1),q('ok','m1',2)]]) assert.deepEqual(texts(m.mergeTranscripts([x,a('one')],[y,a('two')])),['ok','one','ok','two']);
+ // The same message: marked, dated, sent again by Regenerate, or saved by a page that does not know marks yet.
+ for(const [x,y] of [[q('ok','m1'),q('ok','m1',9)],[q('ok',null,1),q('ok',null,1)],[q('ok',null,1),q('ok','t1',9)],[q('ok',null,5),q('ok','m1',5)]]) assert.deepEqual(texts(m.mergeTranscripts([x,a('one')],[y,a('one')])),['ok','one']);
+ assert.equal(m.keptMark(q('ok',null,1)),'t1');assert.equal(m.keptMark(q('ok','m1',1)),'m1');assert.equal(m.markOf({...u('ok'),mid:m.keptMark(u('ok')),at:9}),undefined);
 });
-const va=(...t)=>t.map(content=>({content}));
-const plain=(x)=>JSON.parse(JSON.stringify(x));
+test('merging a copy that is in already changes nothing',()=>{
+ const q=(content,mid,x)=>({...u(content),mid,...x});
+ const theirs=[q('q1','1',{answers:va('a1','b1'),answer:0}),a('a1'),q('e2','2b',{branches:[{content:'q2',mid:'2',tail:[a('a2')]},{content:'e2',mid:'2b',tail:[a('x2')]}],branch:1}),a('x2')];
+ const ours=[q('q1','1',{answers:va('a1','c1'),answer:1}),a('c1'),q('q2','2'),a('a2'),q('q3','3')];
+ const once=m.mergeTranscripts(theirs,ours);
+ for(const again of [theirs,ours,once]) assert.deepEqual(plain(m.mergeTranscripts(again,once)),plain(once));
+ assert.deepEqual(texts(once),['q1','c1','q2','a2','q3']);
+ assert.deepEqual(plain(once[2].branches.map(b=>[b.content,texts(b.tail)])),[['q2',['a2','q3']],['e2',['x2']]]);
+});
 test('#4639: the pointer of a merged turn names the answer that is shown, and no answer is dropped',()=>{
  const long='a long old answer';
  const cases=[
   ['the other device regenerated a shorter one',[{...u('q'),answers:va(long,'new'),answer:1},a('new')],[u('q'),a(long),u('next')],[long,'new'],long],
   ['a reply the server appended',[{...u('q'),answers:va(long),answer:1},a('new')],[u('q'),a(long),u('next')],[long,'new'],long],
-  ['this tab regenerated, the other one went on',[u('q'),a(long),u('e'),a('re')],[{...u('q'),answers:va(long),answer:1},a('new'),u('next')],[long,'new'],long],
-  ['this tab asked for a new answer that has not come yet',[u('q'),a(long)],[{...u('q'),answers:va(long),answer:1}],[long],long],
-  ['a re-run with the same text',[{...u('q'),branches:[{content:'q',tail:[a(long)]},{content:'q',tail:[a('new')]}],branch:1},a('new')],[u('q'),a(long),u('next')],[long,'new'],long],
-  ['another answer chosen here, a message without a reply there',[{...u('q'),answers:va(long,'new'),answer:1},a('new'),u('e')],[{...u('q'),answers:va(long,'new'),answer:0},a(long),u('next')],[long,'new'],'new'],
+  ['this tab regenerated, the other one went on',[u('q'),a(long),{...u('e'),mid:'e'},a('re')],[{...u('q'),answers:va(long),answer:1},a('new'),{...u('next'),mid:'n'}],[long,'new'],'new'],
+  ['another answer chosen here, a message without a reply there',[{...u('q'),answers:va(long,'new'),answer:1},a('new'),{...u('e'),mid:'e'}],[{...u('q'),answers:va(long,'new'),answer:0},a(long),{...u('next'),mid:'n'}],[long,'new'],long],
   ['two devices regenerated',[{...u('q'),answers:va(long,'laptop'),answer:1},a('laptop')],[{...u('q'),answers:va(long,'phone one'),answer:1},a('phone one')],[long,'laptop','phone one'],'phone one'],
  ];
  for(const [what,theirs,ours,answers,shown] of cases){
@@ -105,40 +112,17 @@ test('#4639: the pointer of a merged turn names the answer that is shown, and no
   assert.equal(out[1].content,shown,what);assert.equal(out[0].answers[out[0].answer].content,shown,what);
  }
 });
+test('a new answer on its way: the old one does not come back in its place, so the server can add the reply behind its message',()=>{
+ const waiting={...u('q'),mid:'q',at:9,answers:va('old'),answer:1},before=[{...u('q'),mid:'q',at:1},a('old')];
+ for(const out of [m.mergeTranscripts(before,[waiting]),m.mergeTranscripts([waiting],before)].map(plain)){assert.deepEqual(texts(out),['q']);assert.deepEqual(texts(out[0].answers),['old']);assert.equal(out[0].answer,1);}
+ const live=a('');assert.deepEqual(texts(m.mergeTranscripts(before,[waiting,live],{live})),['q','']);
+ // The same message sent once more after a reply that was cut short.
+ assert.deepEqual(texts(m.mergeTranscripts([{...u('q'),mid:'q',at:1},{...a('par'),stopped:true}],[{...u('q'),mid:'q',at:9}])),['q']);
+});
 test('#4639: a failed, empty or cut-off copy of the shown reply is no answer of its own',()=>{
  const q={...u('q'),answers:va('old'),answer:1};
  for(const left of [{...a('par'),failure:'Lost.'},a(''),{...a('partial answer and more'),interrupted:true}]){
   const out=plain(m.mergeTranscripts([q,left],[q,{...a('partial answer'),stopped:true}]));
-  assert.equal(out[1].content,'partial answer');assert.deepEqual(out[0].answers.map(x=>x.content),['old']);assert.equal(out[0].answer,1);
+  assert.equal(out[1].content,'partial answer');assert.deepEqual(out[0].answers.map(x=>x.content),['old','partial answer']);assert.equal(out[0].answer,1);
  }
-});
-test('#4638: folding a held merge: replies, new answers and edits land where they belong, once',()=>{
- const fold=(merged,ours,current,live)=>texts(plain(m.foldDeferredMerge({merged,ours},current,live))).join(' ');
- const before=chat('q a'),ours=[...before,u('mine')];
- const merged=[...before,u('E'),a('rE'),u('mine')];
- assert.equal(fold(merged,ours,[...ours,a('r'),u('next')]),'q a E rE mine r next');
- assert.equal(fold([...merged,a('r')],ours,[...ours,a('r')]),'q a E rE mine r','the server has the reply already');
- assert.equal(fold([...ours,u('E')],ours,[...ours,a('r')]),'q a mine r E','newer turns behind the message');
- // The first message was edited, or answered anew, after its reply was queued.
- const answered=[...ours,a('r')],held=[...merged,a('r')];
- assert.equal(fold(held,answered,[...before,u('mine, edited'),a('r2')]),'q a E rE mine, edited r2');
- const again={...u('mine'),answers:va('r'),answer:1};
- const out=plain(m.foldDeferredMerge({merged:held,ours:answered},[...before,again,a('r2')]));
- assert.deepEqual(texts(out),['q','a','E','rE','mine','r2']);assert.deepEqual(texts(out[4].answers),['r']);assert.equal(out[4].answer,1);
- // A reply still being written stays, also when an earlier turn changed.
- const live=a('');
- assert.equal(fold([...before,u('E'),a('rE')],before,[u('q, edited'),live],live),'q a E rE q, edited ');
- assert.equal(fold([...merged,a('r')],ours,[...ours,live],live),'q a E rE mine ','not the server\'s copy of it: its text is still coming');
- // The first message is answered anew while the other device has gone on behind it.
- const anew={...u('q'),answers:va('a'),answer:1};
- assert.equal(fold([...before,u('E'),a('rE')],before,[anew,live],live),'q  E rE');
- assert.equal(fold([...before,u('E')],before,[anew,a('a2')]),'q a2 E');
- assert.equal(fold([...before,u('E')],before,[anew]),'q a E','its reply has not come yet');
-});
-test('#4581: the server copy is matched by a message of the person, and no message it may never have had is left out',()=>{
- const ours=chat('q1 Done. q2 a2 x');
- assert.equal(m.fromServerStart([a('Done.'),u('E')],ours),ours,'a reply alone says little');
- assert.deepEqual(texts(m.fromServerStart(chat('q2 a2'),ours)),['q2','a2','x']);
- assert.equal(m.fromServerStart(chat('q2 a2'),ours,(e)=>e.content!=='q1'),ours);
- assert.deepEqual(texts(m.fromServerStart([a('Done.'),u('E')],ours,()=>true)),['Done.','q2','a2','x']);
 });

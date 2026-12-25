@@ -48,7 +48,7 @@ test('#1616: two versions with the same text and different chats both survive a 
 test('#1616: a version that only gained later turns in the other tab merges into one, keeping the longer chat', async () => {
   const [save, merge] = await load();
   const longer = [...T0, turn('user', 'And then?'), turn('assistant', 'Then this.')];
-  const theirs = [{ role: 'user', content: 'X', branches: [version('X', longer)], branch: 0 }, turn('assistant', 'First reply')];
+  const theirs = [{ role: 'user', content: 'X', branches: [version('X', longer)], branch: 0 }, ...longer];
   const ours = [{ role: 'user', content: 'X', branches: [version('X', T0)], branch: 0 }, turn('assistant', 'First reply')];
   for (const [a, b] of [[theirs, ours], [ours, theirs]]) {
     const user = merge.mergeTranscripts(a, b).find((e) => e.role === 'user');
