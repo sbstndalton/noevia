@@ -60,6 +60,13 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   Object.defineProperty(w.navigator, 'language', { value: language, configurable: true });
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   w.HTMLElement.prototype.scrollIntoView = () => {};
+  // jsdom has no layout: everything lies at 0 and has no height. The marks of a permission question stand where he would see them, the beginning at 100 and the end at
+  // `w.endAt`; a test that holds the end back puts it far below (v2-project-world.cjs, standInView).
+  w.endAt = 400;
+  w.HTMLElement.prototype.getBoundingClientRect = function () {
+    const y = this.matches('[data-action-end], [data-request-end]') ? w.endAt : this.matches('[data-request-start]') ? 100 : null;
+    return y === null ? w.Element.prototype.getBoundingClientRect.call(this) : { x: 0, y, left: 0, top: y, right: 300, bottom: y + 1, width: 300, height: 1 };
+  };
   w.HTMLElement.prototype.hasPointerCapture = () => false;
   w.HTMLElement.prototype.releasePointerCapture = () => {};
   const saved = {};
@@ -91,6 +98,8 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   (await ssr('/src/shared/account-session.ts')).releaseTabAccount();
   // Whether this server has the coding-agent list is module state too (#4009): each test starts by not knowing.
   (await ssr('/src/shared/harnesses-api.ts')).resetHarnessesProbe();
+  // How long the end of a question must stay in view: no time at all here, v2-seen-to-the-end.test.cjs has the real one.
+  (await ssr('/src/v2/components/use-seen.ts')).HOLD.ms = 0;
   const { SessionContext } = await ssr('/src/v2/data/session.tsx');
   const { ShellContext } = await ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
