@@ -496,6 +496,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.earlier.some": "{name} leser {sent} av de {total} tidligere spørsmålene dine her, med svarene.",
   "chat.earlier.none": "Bare denne meldingen sendes med. {name} vet ikke hva som ble sagt før.",
   "chat.earlier.diary": "Denne chatten har brukt Dagboken din, så den blir her. {name} kan ikke svare i den.",
+  "chat.earlier.unchecked": "Denne chatten kunne ikke kontrolleres akkurat nå, så ingenting fra den sendes til {name}.",
   "chat.earlier.newChat": "Ny chat med {name}",
   "chat.earlier.tooOld": "Utelatt fordi chatten er lang: {count}",
   "chat.earlier.unproven": "Ikke sendt, fordi svaret kom fra en annen modell, ble stoppet eller endret, eller ikke kan kontrolleres: {count}",
