@@ -2279,8 +2279,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
     /* The shade over the page behind a window lets more of it through as well: under the full one there would be nothing left to see. */
     & :is([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) { background-color: var(--glass-scrim); }
-    /* Its close button has no fill of its own; it blurs what scrolls beneath it. */
-    & .nv-float [data-slot="dialog-close"]:not(:hover) { background-color: transparent; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+    /* Its close button has no fill of its own. Only one that stays while the window scrolls blurs what passes beneath it: elsewhere the blur itself would draw a square. */
+    & .nv-float [data-slot="dialog-close"]:not(:hover) { background-color: transparent; }
+    & .nv-float [data-slot="dialog-close-pin"] > :not(:hover) { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
     /* What stays at the top of one while the rest scrolls beneath it. */
     & .nv-float :is([data-slot="dialog-header"], [data-slot="sheet-title"]) { background-color: color-mix(in oklab, var(--see) 88%, transparent); -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
     & .nv-float:has([data-approval="open"], [data-action-end]) { background-color: var(--see); -webkit-backdrop-filter: none; backdrop-filter: none; }
