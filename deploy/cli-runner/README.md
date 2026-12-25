@@ -47,6 +47,16 @@ bash deploy/cli-runner/release-hooks.sh stop    # stop cli-runner, then unmount 
 bash deploy/cli-runner/cli-homes.sh status
 ```
 
+### Rolling the runner
+
+1. Web first, at least as new as the runner (see "The runner's rights").
+2. The proxy beside it: `bash deploy/cli-runner/check-cli-egress.sh <the cli-egress image>` must say `ok`. The runner
+   writes exact-host rules (`=host`) into the grants; a proxy older than 15ca67ac does not read them, and every request of
+   all three programs is refused. If it refuses, roll `cli-egress` first. A roll script runs this check before it changes
+   anything and stops when it fails.
+3. The runner's image, then `release-hooks.sh stop` and `start`.
+4. Back to a runner that still writes plain hosts: the newer proxy reads those too, so it can stay.
+
 A web release (cutover, rollback) recreates `web` only. `cli-runner` and the homes are not touched, so nobody is
 signed out. Recreating `cli-runner` itself (a runner image bump) keeps every sign-in too: the homes and the runner's
 state live on the volume, not in the container. The release kit refuses any step that would delete, recreate, move or
@@ -144,6 +154,13 @@ stopped. `app-server` reads `config.toml` from its home and would start an MCP s
 each turn the runner removes everything in the account's Codex home except the sign-in (`auth.json`) and
 `installation_id`. Turns are shown only while `NOEVIA_FEATURE_CLI_TURNS` is on and the runner says it can run them, so
 an older runner pin keeps the row hidden.
+
+## Claude turns leave nothing behind
+
+`check-claude-pin.sh` runs the pinned claude through the sidecar's own turn code against a mock, with a made-up sign-in,
+and searches the account's home and the shared temporary directories for the question and the answer afterwards: after a
+turn that ended well, one with a very long question, one stopped half way and one that failed. Required for every bump of
+claude or of the Agent SDK.
 
 ## Network (slice 1b)
 

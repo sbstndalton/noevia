@@ -18,6 +18,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const pkg = require('../package.json');
 
@@ -46,6 +47,19 @@ if (vite.status !== 0) process.exit(vite.status || 1);
 // falls back to dist/index.html for "/" then serves v2; /ui-v2.html keeps working for old links and the install).
 const page = path.join(outDir, 'ui-v2.html');
 if (!fs.existsSync(page)) { console.error(`build: ${page} was not written`); process.exit(1); }
+
+// The scripts that run before the first paint: under a name made of their content beside the other hashed files, which a browser keeps. At their plain
+// address each opening of the app asked the server for them again and painted nothing until it had answered. The plain ones stay for pages from before.
+let html = fs.readFileSync(page, 'utf8');
+for (const name of ['v2-boot', 'layout-mode', 'viewport']) {
+  const body = fs.readFileSync(path.join(outDir, `${name}.js`));
+  const kept = `/v2-assets/${name}-${crypto.createHash('sha256').update(body).digest('hex').slice(0, 10)}.js`;
+  const before = html;
+  html = html.replace(new RegExp(`(<script[^>]* src=")/${name}\\.js(\\?[^"]*)?"`), (_all, start) => `${start}${kept}"`);
+  if (html === before) { console.error(`build: ${name}.js is not in the page`); process.exit(1); }
+  fs.writeFileSync(path.join(outDir, kept), body);
+}
+fs.writeFileSync(page, html);
 fs.copyFileSync(page, path.join(outDir, 'index.html'));
 
 // The addresses the icons had before there were logo styles, for apps installed back then: they show the default logo.
