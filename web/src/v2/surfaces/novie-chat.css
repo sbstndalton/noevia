@@ -118,4 +118,16 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
   .nt-ask { gap: var(--sp-2); padding-block-start: var(--sp-2) }
   .nt-ask > .nt-end { margin-top: calc(var(--sp-2) * -1) }
   .nt-ask > [data-request-start] { margin-bottom: calc(var(--sp-2) * -1) } }
+/* A low view, also what a phone's keyboard leaves of an upright one: the list, the box and its buttons would leave nothing of the talk. One line in the box stands for the
+   list, beside his words where it costs no height, and opens it. */
+.nt-waits { display: none }
+:root[data-short-viewport] .nt-waits { display: flex; flex: none; align-items: center; gap: var(--sp-1); min-height: 44px; padding-inline: var(--sp-2); color: var(--text); font-size: 14px; font-weight: 500; white-space: nowrap }
+:root[data-short-viewport] .nt-box .composer[data-novie-composer="waits"]:has(> .nt-waits) > textarea { flex: 1 1 7em }
+/* Opened, it gets the room of the talk but for its last line (28 px, below the quiet place of 40): the box and its buttons stay in reach. */
+:root[data-short-viewport] .nt-foot-run { display: flex; flex-direction: column; max-height: calc(100% - var(--bar-bottom, 0px) - 68px) }
+:root[data-short-viewport] .nt-queue { flex: 0 1 auto; min-height: 44px }
+/* His message first, what Stop does with it after that. */
+:root[data-short-viewport] .nt-queue > [data-novie-after-stop] { order: 1 }
+:root[data-short-viewport] .nt-queue:not([data-open]) { display: none }
+:root[data-short-viewport] .nt-col { padding-bottom: var(--sp-2) }
 @media (prefers-reduced-motion: reduce) { :is(.nt-doing, .nt-hear) i { animation: none; opacity: 1 } }

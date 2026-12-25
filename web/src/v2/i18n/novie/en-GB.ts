@@ -136,6 +136,8 @@ export const EN_GB_NOVIE = {
   "novie.hear.broken": "That couldn’t be written down. What you said wasn’t kept.",
   "novie.send.later": "Send when Novie is done",
   "novie.waits.label": "Waiting for Novie",
+  "novie.waits.short.one": "1 message waits",
+  "novie.waits.short.other": "{count} messages wait",
   "novie.waits.head": "This waits until Novie is done. Stop ends only her answer; then she reads the next one.",
   "novie.waits.change": "Change",
   "novie.waits.changeThis": "Change: {text}",
