@@ -40,7 +40,7 @@ export function ActionCode({ approval, explain = false }: { approval: CodeApprov
         </section>
       ))}
       {unlisted > 0 && <p className="code-missing" data-action-cut="">{t.plural('projects.code.q.unlisted', unlisted)}</p>}
-      {paths.length > 0 && <section data-approval-files=""><CodeHead name={t('projects.approval.files')} /><ul className="code-files">{paths.map((p, i) => <li key={`${i}:${p}`}>{showDirectionControls(named(p).text)} {mark(p)}</li>)}</ul></section>}
+      {paths.length > 0 && <section data-approval-files=""><CodeHead name={t('projects.approval.files')} /><ul className="code-files">{paths.map((p, i) => <li key={`${i}:${p}`}>{showDirectionControls(named(p).text)}{named(p).unplaced && ' '}{mark(p)}</li>)}</ul></section>}
       {rest.map(([name, text]) => <section key={name} data-action-rest=""><CodeHead name={name} /><CodeLines plain label={name} rows={plainRows(text)} /></section>)}
       {shortened.length > 0 && <details className="code-full" data-full-paths=""><summary>{t('projects.code.q.fullPath')}</summary>{shortened.map((p) => <p key={p}>{showDirectionControls(p)}</p>)}</details>}
     </div>
