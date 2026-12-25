@@ -495,6 +495,7 @@ export const EN_GB_CHAT = {
   "chat.earlier.some": "{name} reads {sent} of your {total} earlier questions here, with their answers.",
   "chat.earlier.none": "Only this message goes along. {name} won’t know what was said before.",
   "chat.earlier.diary": "This chat has used your Diary, so it stays here. {name} can’t answer in it.",
+  "chat.earlier.unchecked": "This chat couldn’t be checked just now, so nothing from it goes to {name}.",
   "chat.earlier.newChat": "New chat with {name}",
   "chat.earlier.tooOld": "Left out because the chat is long: {count}",
   "chat.earlier.unproven": "Not sent, because the answer came from another model, was stopped or changed, or can’t be checked: {count}",
