@@ -352,7 +352,12 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   };
 
   const activeChoice = chatModel?.choice ?? null;
-  const chooseModel = (next: ChatModelChoice) => chatModel?.onChoose(withLevelOf(next, activeChoice));
+  // The newest choice, also before the page has drawn it: a level that is still on its way must not bring the model from before back.
+  const newest = useRef(activeChoice);
+  useEffect(() => { newest.current = activeChoice; }, [activeChoice]);
+  const choose = (next: ChatModelChoice) => { newest.current = next; chatModel?.onChoose(next); };
+  // An administrator's level in a plain chat is the one for every chat. An older one of the chat's own would be sent and seen nowhere, so it isn't taken along.
+  const chooseModel = (next: ChatModelChoice) => choose(!project && effort?.admin ? next : withLevelOf(next, newest.current));
   // One ChatGPT: the old connection stands on its card in Settings, and here only while this project or chat still uses it.
   const providers = useMemo(
     () => withoutOldChatGpt(listedProviders, { provider: project?.provider, source: activeChoice?.routing === 'manual' ? activeChoice.source : null, model: activeChoice?.routing === 'manual' ? activeChoice.model : null }),
@@ -376,8 +381,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     try {
       if (chatModel && ((project && effectiveScope === 'chat') || memberPlainPerChat)) {
         let next: ChatModelChoice;
-        if (activeChoice) {
-          next = { ...activeChoice, effort: value };
+        if (newest.current) {
+          next = { ...newest.current, effort: value };
         } else if (project && projectSource === 'local' && project.routing === 'manual' && project.model) {
           next = { routing: 'manual', model: project.model, effort: value };
         } else if (project) {
@@ -391,7 +396,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         } else {
           next = { routing: 'auto', effort: value };
         }
-        chatModel.onChoose(next);
+        choose(next);
         return;
       }
       if (project) {
@@ -415,6 +420,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       if (!r.ok) throw new Error(t(r.status === 401 || r.status === 403 ? 'chat.model.effortAdminOnly' : 'chat.model.effortFailed'));
       invalidateReasoningSettings();
       setEffort((cur) => (cur ? { ...cur, value } : cur));
+      if (newest.current?.effort) { const { effort: _, ...rest } = newest.current; choose(rest); }
     } catch (e) { setError(plainError(e, t('chat.model.effortFailed'))); }
   };
 
@@ -568,7 +574,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const activeEffortOption = EFFORTS.find((e) => e.id === (effortOver ?? displayedEffortValue)) ?? AUTO_EFFORT;
   const effortHeaderValue = t(activeEffortOption.label);
   // The model has no levels, so there is no slider: his own level is still there, and the menu says so.
-  const levelKept = effectiveScope === 'chat' && !showEffort && effort && activeChoice?.effort && activeChoice.effort !== 'default' ? EFFORTS.find((e) => e.id === activeChoice.effort) : undefined;
+  const ownLevel = effort && activeChoice?.effort ? clampEffort(activeChoice.effort, memberMaxEffort) : 'default';
+  const levelKept = effectiveScope === 'chat' && !showEffort && ownLevel !== 'default' ? EFFORTS.find((e) => e.id === ownLevel) : undefined;
   const effortSlider = (noteId: string) => (
     <StepSlider
       title={t('chat.model.thinkingLevel')} steps={EFFORTS.map((e) => ({ id: e.id, name: t(e.label) }))} now={displayedEffortValue}
