@@ -282,6 +282,7 @@ pub mod egress;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
 pub mod novie_hand;
+pub mod mail_connect;
 pub mod novie_screen;
 pub mod novie_tab;
 pub mod novies_place_routes;
@@ -971,6 +972,8 @@ pub struct App {
     pub mtp_artifact: Arc<model_pull_routes::State>,
     /// Local-engine chat turns waiting/streaming on this front (`GET /api/inference/queue`, noevia#3776).
     pub inference_queue: Arc<inference_queue::LocalQueue>,
+    /// In-memory Connect Gmail state (mail_connect.rs).
+    pub mail_connect: Arc<mail_connect::State>,
 }
 
 impl App {
@@ -1233,6 +1236,7 @@ impl App {
             )),
             mtp_artifact: Arc::new(model_pull_routes::State::new(config.model_pull_hub.clone())),
             inference_queue: Arc::new(inference_queue::LocalQueue::default()),
+            mail_connect: Arc::new(mail_connect::State::new()),
             proxy: legacy_proxy::LegacyProxy::new(config.upstream.clone(), config.trust_proxy),
             statics: static_files::StaticFiles::new(config.dist.clone())
                 .with_v2_default(config.ui_v2_default),
@@ -1533,9 +1537,15 @@ async fn handle_request_inner(
         || identity::whatwg_pathname_of(req.uri())
             .as_deref()
             .is_some_and(novies_place_routes::owns);
+    let is_mail_back = app.config.mail_connect.is_some()
+        && (mail_connect::is_back_path(req.uri().path())
+            || identity::whatwg_pathname_of(req.uri())
+                .as_deref()
+                .is_some_and(mail_connect::is_back_path));
     if req.method() == Method::HEAD
         && !is_diary_bridge
         && !is_novies_place
+        && !is_mail_back
         && routes::head_is_get(req.uri().path())
         && identity::whatwg_pathname_of(req.uri())
             .as_deref()
@@ -1620,6 +1630,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     }
     if let Some((him, creds)) = talker {
         return novie_tab::serve(&app, him, creds, req).await;
+    }
+    if let Some(creds) = mail_connect::knock(&app, &req) {
+        return mail_connect::serve(&app, creds, req).await;
     }
     // Owner-account loop Slice 1 (AT-1 / AT-45): internal loop turn paths are never reachable
     // through the public listener (regardless of Host header or headers sent by the caller).
