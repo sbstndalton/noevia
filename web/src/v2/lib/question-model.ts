@@ -227,7 +227,7 @@ export function questionWords(a: CodeApproval, empty = false): QuestionWords {
   const standing = !review && !plan && hasStandingAnswer(a);
   const lines = changes.length > 0 && changes.every((c) => c.known) ? countRows(changes.flatMap((c) => c.rows)) : null;
   const detail = !whole ? t('projects.code.q.notWhole') : review ? t(a.merge ? 'projects.approval.advice' : 'projects.code.q.noted')
-    : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : changes.length > 0 ? t(changes.filter((c) => !c.known).every((c) => c.empty) ? 'projects.code.q.empty' : 'projects.code.q.newText') : '', !review && !plan && pathsIn(a).some((p) => shownPath(a, p).outside) ? t('projects.code.q.outsideNote') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
+    : [lines ? tPlural('projects.code.lineCount', lines.added, { removed: lines.removed }) : changes.length > 0 ? t(changes.filter((c) => !c.known).every((c) => c.empty) ? 'projects.code.q.empty' : 'projects.code.q.newText') : '', !review && !plan && pathsIn(a).some((p) => shownPath(a, p).unplaced) ? t('projects.code.q.unplacedNote') : '', !plan && !standing ? t('projects.approval.everyTime') : ''].filter(Boolean).join(' · ');
   return {
     title: titleOf(a), detail, whole, decline: t('projects.approval.decline'),
     approve: !whole ? null : review ? acceptLabel(a) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce'),

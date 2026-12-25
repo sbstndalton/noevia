@@ -12,21 +12,21 @@ function partsOf(path: unknown): string[] | null {
   return parts.every((p) => p !== '' && p !== '.' && p !== '..' && p === p.trim()) ? parts : null;
 }
 
-/** What the server says of this path, spelled as in the question. Two answers for one path are none. */
+/** What the server says of this path, spelled as in the question. It answers for 200 paths at most: no answer is none, and so are two different ones. */
 function placeOf(a: CodeApproval, path: string): boolean | null {
   const said = (Array.isArray(a.placed) ? a.placed : []).filter((x) => x && x.path === path).map((x) => x.inside);
   return said.length > 0 && said.every((x) => x === said[0]) && typeof said[0] === 'boolean' ? said[0] : null;
 }
 
-export interface ShownPath { /** What stands on the page. */ text: string; /** It was shortened: the whole path belongs into the details. */ short: boolean; /** The server says that it is not in the task's folder. */ outside: boolean }
+export interface ShownPath { /** What stands on the page. */ text: string; /** It was shortened: the whole path belongs into the details. */ short: boolean; /** The server's check did not find it in the task's folder: it is outside, or a link that leads nowhere or in a circle. */ unplaced: boolean }
 
 export function shownPath(a: CodeApproval, path: string): ShownPath {
   const place = placeOf(a, path);
-  const whole = { text: path, short: false, outside: place === false };
+  const whole = { text: path, short: false, unplaced: place === false };
   if (place !== true) return whole;
   const root = partsOf(a.workspace); const parts = partsOf(path);
   if (!root || !parts || parts.length <= root.length || !root.every((p, i) => p === parts[i])) return whole;
-  return { text: parts.slice(root.length).join('/'), short: true, outside: false };
+  return { text: parts.slice(root.length).join('/'), short: true, unplaced: false };
 }
 
 /** Every path the question names, once, in its order. */

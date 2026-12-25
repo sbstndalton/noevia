@@ -29,7 +29,7 @@ export interface CodeApproval {
    *  agent gave no old text, for a new file or for one that is written over; which, nobody says. A block that cannot be shown has no path and is cut on both sides. Neither field: a server from before them. */
   changes?: CodeCallChange[];
   changesTotal?: number;
-  /** The task's working folder as the assistant sees it, and for each path of the question whether the server's own check finds it inside (null: it can't say).
+  /** The task's working folder as the assistant sees it, and for each path of the question whether the server's own check finds it inside (false also for a link it can't follow; null: it can't say).
    *  Neither field: a server from before them, and no path is shortened. */
   workspace?: string | null;
   placed?: { path: string; inside: boolean | null }[];

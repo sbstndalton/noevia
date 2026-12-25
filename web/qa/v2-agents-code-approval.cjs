@@ -85,7 +85,7 @@ const CASES = {
       check((await card.locator('[data-action-before]').count()) === 1 && (await card.locator('[data-line]').count()) === 0 && (await allows.count()) === 2 && await allows.first().isEnabled(), `${at} empty: a file written empty says so, and can be allowed`);
       await open('paths'); await end(); await shot('paths');
       const heads = await card.locator('.code-head > span:first-child').allInnerTexts();
-      check(heads[0] === 'src/tally.py' && heads[1] === `${TREE}/link/hosts` && (await card.locator('[data-outside]').count()) === 1 && (await card.locator('[data-full-paths]').count()) === 1, `${at} paths: inside the folder by its place in it, outside whole and marked (${heads})`);
+      check(heads[0] === 'src/tally.py' && heads[1] === `${TREE}/link/hosts` && (await card.locator('[data-unplaced]').count()) === 1 && (await card.locator('[data-full-paths]').count()) === 1, `${at} paths: inside the folder by its place in it, one not confirmed whole and marked (${heads})`);
       await open('twice'); await end(); await shot('twice');
       check((await card.locator('[data-action-change]').count()) === 2 && (await allows.count()) === 2 && await allows.first().isEnabled(), `${at} twice: both changes to the one file are there`);
       await open('hidden'); await end(); await shot('hidden');

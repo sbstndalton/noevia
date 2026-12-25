@@ -19,7 +19,7 @@ export function ActionCode({ approval, explain = false }: { approval: CodeApprov
   const t = useT();
   const { command, notes, changes, unlisted, paths, rest } = actionParts(approval);
   const named = (path: string) => shownPath(approval, path);
-  const mark = (path: string) => named(path).outside && <span className="code-outside" data-outside="">{t('projects.code.q.outside')}</span>;
+  const mark = (path: string) => named(path).unplaced && <span className="code-unplaced" data-unplaced="">{t('projects.code.q.unplaced')}</span>;
   const shortened = pathsIn(approval).filter((p) => named(p).short);
   return (
     <div className="code-parts" data-action-code="">
