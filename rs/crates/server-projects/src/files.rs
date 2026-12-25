@@ -390,36 +390,52 @@ enum Kept {
     Unreadable,
 }
 
-/// Whether `entry`, an answer, version or later message stored inside it names the file `name`.
-fn names_file(entry: &JValue, name: &str) -> bool {
-    let listed = matches!(entry.get("files"), JValue::Arr(files) if files.iter().any(|f| f.as_str() == Some(name)));
+/// Whether `entry`, an answer, version or later message stored inside it names the file by one of `names`.
+fn names_file(entry: &JValue, names: &[&str]) -> bool {
+    let listed = matches!(entry.get("files"), JValue::Arr(files) if files.iter().any(|f| f.as_str().is_some_and(|f| names.contains(&f))));
     listed
         || ["answers", "branches", "tail"].iter().any(|list| {
-            matches!(entry.get(list), JValue::Arr(items) if items.iter().any(|i| names_file(i, name)))
+            matches!(entry.get(list), JValue::Arr(items) if items.iter().any(|i| names_file(i, names)))
         })
 }
 
-/// Whether the stored messages of the chat `safe`, archived ones too, let the file `name` go. The caller holds
-/// the transcript lock. A chat without a transcript has no message; one that is there and cannot be read whole keeps the file.
-fn kept_by_messages(dir: &Path, safe: &str, name: &str) -> Option<Kept> {
-    let text = |file: &Path| match crate::transcript::read_archive(file) {
-        Ok(None) => Ok(None),
-        Ok(Some(bytes)) => String::from_utf8(bytes).map(Some).map_err(|_| ()),
-        Err(_) => Err(()),
-    };
+/// The names a message can know the stored file `target` by: the last part of its path, and the name it was sent
+/// under when the upload made a smaller file of another name of it (upload.rs `prepare`).
+fn sent_names<'a>(project: &'a JValue, target: &'a str) -> Vec<&'a str> {
+    let mut names = vec![target.rsplit('/').next().unwrap_or(target)];
+    if let JValue::Arr(files) = project.get("files") {
+        names.extend(
+            files
+                .iter()
+                .filter(|f| f.get("name").as_str() == Some(target))
+                .filter_map(|f| {
+                    let reduction = f.get("attachment").get("reduction");
+                    reduction.get("originalName").as_str()
+                }),
+        );
+    }
+    names
+}
+
+/// Whether the stored messages of the chat `safe`, archived ones too, let the file of these `names` go. The caller
+/// holds the transcript lock. A chat without a transcript has no message; one that is there and cannot be read keeps the
+/// file. A line of the archive that was cut short is passed over, as every reader of it does.
+fn kept_by_messages(dir: &Path, safe: &str, names: &[&str]) -> Option<Kept> {
+    let bytes = |file: &Path| crate::transcript::read_archive(file).map_err(|_| ());
     let read = || -> Result<bool, ()> {
         let mut found = false;
-        if let Some(stored) = text(&crate::history::history_file(dir, safe))? {
+        if let Some(stored) = bytes(&crate::history::history_file(dir, safe))? {
+            let stored = String::from_utf8(stored).map_err(|_| ())?;
             let parsed = wtf16::parse(&stored).map_err(|_| ())?;
             let JValue::Arr(history) = parsed.get("history") else {
                 return Err(());
             };
-            found = history.iter().any(|m| names_file(m, name));
+            found = history.iter().any(|m| names_file(m, names));
         }
-        if let Some(archived) = text(&crate::history::archive_file(dir, safe))? {
-            for line in archived.lines().filter(|l| !l.trim().is_empty()) {
-                found |= names_file(&wtf16::parse(line).map_err(|_| ())?, name);
-            }
+        if let Some(archived) = bytes(&crate::history::archive_file(dir, safe))? {
+            let text = String::from_utf8_lossy(&archived);
+            let entries = crate::transcript::archived_entries(&text).map_err(|_| ())?;
+            found |= entries.iter().any(|m| names_file(m, names));
         }
         Ok(found)
     };
@@ -508,8 +524,8 @@ pub fn delete(
             Ok(lock) => Some(lock),
             Err(e) => return chats::store_failure(&e),
         };
-        let name = target.rsplit('/').next().unwrap_or(&target);
-        if let Some(why) = kept_by_messages(&dir, &crate::history::safe_chat_id(chat), name) {
+        let names = sent_names(&project, &target);
+        if let Some(why) = kept_by_messages(&dir, &crate::history::safe_chat_id(chat), &names) {
             return kept_reply(&why);
         }
     }
@@ -914,7 +930,6 @@ mod tests {
             ("history-c1.json", b""),
             ("history-c1.json", b"{\"history\":{}}"),
             ("history-c1.json", b"{\"history\":[{\"content\":\"\xff\"}]}"),
-            ("history-c1.archive.jsonl", b"{\"role\":\"user\"}\n{\"role\":\n"),
         ] {
             let a = Account::new();
             a.put("history-c1.json", r#"{"history":[]}"#);
@@ -926,9 +941,49 @@ mod tests {
             }
             assert!(a.dav.calls.borrow().is_empty(), "{file}");
         }
+        for file in ["history-c1.json", "history-c1.archive.jsonl"] {
+            let a = Account::new();
+            std::fs::create_dir(a.dav.dir.join(file)).unwrap();
+            let got = a.delete(CHAT, "b.txt");
+            assert_eq!(got, (409, "messagesUnreadable".into()), "{file}");
+            assert!(a.listed(CHAT, "b.txt"), "{file}");
+        }
+    }
+
+    /// A power failure cut a line of the archive short, here inside a character.
+    #[test]
+    fn a_torn_line_of_the_archive_keeps_no_file_and_hides_none() {
         let a = Account::new();
-        std::fs::create_dir(a.dav.dir.join("history-c1.json")).unwrap();
-        assert_eq!(a.delete(CHAT, "b.txt").0, 409, "not a file");
+        let torn = b"{\"role\":\"user\",\"content\":\"\xc3\n{\"role\":\"user\",\"files\":[\"a.txt\"]}\n";
+        a.put("history-c1.archive.jsonl", torn);
+        assert_eq!(a.delete(CHAT, "b.txt"), (200, String::new()));
+        assert_eq!(a.delete(CHAT, STORED), (409, "fileInMessage".into()));
+        assert!(!a.listed(CHAT, "b.txt") && a.listed(CHAT, STORED));
+    }
+
+    /// A PDF too large to keep is stored smaller, under another name; the message has the one it was sent under.
+    #[test]
+    fn a_file_stored_under_another_name_is_found_by_the_name_it_was_sent_under() {
+        let sent = |name: &str| {
+            let a = Account::new();
+            a.put(
+                store::PROJECTS_FILE,
+                r#"{"projects":[{"id":"cowork-chat-context-c1","projectFolder":"r/c1","chats":[],"files":[
+                    {"name":"r/c1/Documents/plan.compressed.pdf","attachment":{"id":"x","reduction":{"originalName":"plan.pdf"}},"source":"r/c1"},
+                    {"name":"notes.extracted.txt","attachment":{"id":"y","reduction":{"originalName":"notes.pdf"}}}]}]}"#,
+            );
+            a.put(
+                "history-c1.json",
+                format!(r#"{{"history":[{{"role":"user","files":["{name}"]}}]}}"#),
+            );
+            ["r/c1/Documents/plan.compressed.pdf", "notes.extracted.txt"]
+                .map(|path| (a.delete(CHAT, path).0, a.listed(CHAT, path)))
+        };
+        let (kept, gone) = ((409, true), (200, false));
+        assert_eq!(sent("plan.pdf"), [kept, gone], "each by its own");
+        assert_eq!(sent("notes.pdf"), [gone, kept]);
+        assert_eq!(sent("plan.compressed.pdf"), [kept, gone]);
+        assert_eq!(sent("other.pdf"), [gone, gone]);
     }
 
     #[test]
