@@ -114,7 +114,7 @@ test('a long question comes while he reads further up, and he goes to its end by
 
 test('he follows the talk when a long question comes: he is met at its beginning, also when a little of that is in view already', async () => {
   // The second time the page gets shorter in the same moment (a line above the box), and its own scroll event comes first.
-  for (const [from, high] of [[ALL + 10, 423], [ALL - 5, 423], [ALL - 5, 380]]) await withDom(server, { role: 'member', hash: '#/chat/c1', handler }, async (d) => {
+  for (const [from, high] of [[ALL + 10, 423], [ALL - 5, 423], [ALL - 60, 380]]) await withDom(server, { role: 'member', hash: '#/chat/c1', handler }, async (d) => {
     const p = await open(d);
     await p.grew(); await p.scrolled();
     p.at.all = ALL + 1500; asked(d, p, from, ALL + 1440);
