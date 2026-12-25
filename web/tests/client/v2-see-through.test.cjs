@@ -87,8 +87,10 @@ test('with a question to answer on the page nothing runs on beneath the bars: wh
   const rule = css.match(/\.run:has\(([^)]*)\), [^{]*\{([^}]*)\}/); assert.ok(rule);
   for (const s of ['[data-approval="open"]', '[data-action-end]', '[data-novie-ask]', '[data-asks]']) assert.ok(rule[1].includes(s), s);
   for (const v of ['--bar-top', '--bar-bottom', '--foot-h']) assert.match(rule[2], new RegExp(`${v}: 0px !important`));
+  // "Jump to latest" is measured by the part of the talk that he sees, not by what runs on beneath the bars and the box.
+  assert.match(css, /\n\.chat-jump \{ inset-block: var\(--bar-top, 0px\) calc\(var\(--bar-bottom, 0px\) \+ var\(--foot-h, 0px\)\); \}/);
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
-  for (const f of walk(V2).filter((x) => x.endsWith('.tsx'))) { const t = fs.readFileSync(f, 'utf8'); if (/useSeen\(/.test(t)) assert.match(t, /data-action-end=""/, `${path.relative(V2, f)}: marks the end it waits for`); }
+  for (const f of walk(V2).filter((x) => x.endsWith('.tsx'))) { const t = fs.readFileSync(f, 'utf8'); if (/useSeen\(/.test(t)) assert.match(t, /data-action-end=""|asks=|data-asks=|data-novie-ask=/, `${path.relative(V2, f)}: says that a question waits, in a way the rule above knows`); }
 });
 
 test('everything that floats has the one shared surface; only questions, approvals and the name of a button stay solid', () => {

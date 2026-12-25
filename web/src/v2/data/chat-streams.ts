@@ -775,7 +775,7 @@ export async function startChatStream(opts: {
         // web#301 review: the server ended a kept turn and said so while this tab was still connected. It may save nothing (no
         // text yet), so the short wait applies, not the long one for a turn still running elsewhere.
         else if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince);
-        throw Object.assign(new Error(ev.text || t('chat.generationFailed')), typeof ev.code === 'string' ? { code: ev.code } : {});
+        throw Object.assign(new Error(ev.text || t('chat.generationFailed')), typeof ev.code === 'string' ? { code: ev.code, ...(typeof ev.account === 'string' ? { account: ev.account } : {}) } : {});
       } else if (ev.type === 'done') {
         if (run.keptSince !== null) markKeptEnded(chatId, run.keptSince, true);
         settle();

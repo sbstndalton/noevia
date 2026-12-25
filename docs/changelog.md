@@ -8,6 +8,26 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+Every card that asks for a yes, in Chat, Agents, Code, the browser's task and on Novie's page, can be allowed only after its request was really in view: from its beginning to its end, and on Novie's page its end. A part that is opened, other words, a turned phone or a keyboard over it ask for it anew. A line says where it goes on, or that it begins further up, and leads there. A press counts only on a button that has stood still for half a second, so a card that appears under a thumb is not answered by accident. Decline is always within reach.
+
+Novie's page says what she is doing while she is elsewhere: beside her name that she is busy in T3, in another chat or with something of her own, and below it what is known of it and since when. It shows nothing it doesn't know, and nothing older than a few seconds. "It goes on below" under a long command now also works on a phone held sideways, and earlier messages that don't come no longer look like the beginning of the talk.
+
+A chat's file can't be deleted while a sent message of that chat names it; the answer is 409 with `fileInMessage`, or `messagesUnreadable` if the messages can't be read (#4791).
+
+When Gemini turns a message down for now, Chat no longer says as a fact that the plan's limit is reached. That sentence, and the one about a used-up limit, come in all nine languages.
+
+For chats whose earlier messages may go along to a sign-in (still off until the server's switch is on): a chat that couldn't be checked says so in its own words, and the line at the message box no longer blinks after each answer.
+
+The old Agents area loses what was switched off or had nothing behind it: the page for n8n workflows (`/api/workflows`), Missions and tools (`/api/missions`), and the page of Noevia's own workflows. An old bookmark of one opens the Agents tab: Novie, where it is hers. The engine of Noevia's own workflows stays, off as before (`NOEVIA_FEATURE_NATIVE_WORKFLOWS`, `/api/flows`), and has no page for now. Nothing is deleted: `workflows.db`, `missions-replies.json` and the saved switch stay where they are. `NOEVIA_FEATURE_AGENT_MISSIONS`, `NOEVIA_MISSIONS_*` and `NOEVIA_N8N_API_KEY` do nothing any more and can stay set. n8n itself is still an app inside Noevia (`/app/n8n/`), with its service token.
+
+In Chat: renaming a chat puts the cursor into its name with all of it marked. A file on a new chat that was not sent yet is still there after a reload; the browser remembers its name and place only, for the account that attached it, and forgets it at sign-out or when another account signs in. Files on a sent message stay with it, also on its earlier versions. Copying takes along a card's text, the names of files, and that an answer was stopped. The filing suggestion is one quiet line after the first answer. When another tab or window sends a chat, this one lets go of its files, so that nothing of a sent message can be deleted from there.
+
+The model menu is calmer: when every job has the same model, Smart, Code and Creative no longer stand there with the same name each; a job that is chosen, or that does something of its own, always stays in sight. The note above the accounts' models is its first sentence, with the rest one press away.
+
+The page is ready for a chat's earlier messages to go along to the account's own sign-ins (off until the server's switch is on): a line at the message box says how many go, whose answers are among them, and what is left out and why; the notes in the model menu follow the switch.
+
+Small things that weren't so: Settings, Layout no longer previews a menu the app doesn't have; the result of an agent reads like an answer in Chat, and its preview is plain words.
+
 No chat drops out of its list any more. Until now a list kept only its newest 1,000 chats, and the older ones disappeared without a word although their files stayed. They come back once, imported ones too, with their old date and as "local only". If "Delete old chats" is on, the time counts from the day they came back, so none is deleted before it can be seen. Not brought back: chats made before October 5, 2026, and accounts with 5,000 or more recorded deletions, because it is not certain there that nobody deleted them (#4710).
 
 The card for the work of a failed Code task says why in the same plain sentence as the task itself, with the same `failure: {"id", "detail"}`; raw text of a broken connection, a path or an address is not on it, and is sent to no reviewer model. A project's chat that is told about recent Code tasks gets a plain sentence too (#4701).

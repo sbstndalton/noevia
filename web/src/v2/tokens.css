@@ -983,6 +983,11 @@
 @utility z-toast { z-index: var(--z-toast); }
 @utility bottom-tabbar-safe { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--sp-3)); }
 /* The visible viewport as public/viewport.js measures it (a phone keyboard shrinks it); 100dvh where that script has not run. */
+/* "Jump to latest" lies over the talk. Where hardly anything is left of that (a phone on its side), it would cover the very lines he has to read. */
+.chat-jump { container: chat-jump / size; }
+@container chat-jump (max-height: 119px) { .chat-jump > * { display: none; } }
+/* Room below or above a question for as long as something covers its end or its beginning everywhere else (components/use-seen.ts). A block, no padding: a row that sticks to the bottom stands above that. */
+[data-question-room="below"]::after, [data-question-room="above"]::before { content: ""; display: block; flex: none; height: var(--question-room, 0px); }
 @utility h-dvh-shell { height: var(--visible-viewport-height, 100dvh); }
 /* The app on an iPhone's home screen. iOS 27 lays a soft blur over the top of a page there, for text that scrolls under the clock: the name of the page and its menu button were
    smeared. It leaves that out where something fixed with a colour of its own stands at the top, and gives the clock that colour. Nothing moves: the shell is as high as before.
@@ -2329,7 +2334,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-everything-feed] > :first-child:not(.run-scroll) ~ .run-scroll, .nt > .run-scroll { --bar-top: 0px; }
 .nt:not(:has(> .run-foot)) { padding-bottom: var(--bar-bottom, 0px); }
 .run-stick { top: 0; } /* what sticks in a scroller keeps clear of its padding by itself */
-.run-jump { bottom: calc(var(--bar-bottom, 0px) + var(--foot-h, 0px) + var(--sp-3)); }
+/* Only the part of the talk that he sees counts for it: under 120 px there is no "Jump to latest". */
+.chat-jump { inset-block: var(--bar-top, 0px) calc(var(--bar-bottom, 0px) + var(--foot-h, 0px)); }
 .run-foot { position: relative; z-index: var(--z-raise); flex: none; margin-block: calc(-1 * (var(--foot-h, 0px) + var(--bar-bottom, 0px))) var(--bar-bottom, 0px); }
 .run:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]), .run:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) [data-foot] { --bar-top: 0px !important; --bar-bottom: 0px !important; --foot-h: 0px !important; }
 @media print { .run, .run [data-foot] { --bar-top: 0px !important; --bar-bottom: 0px !important; --foot-h: 0px !important; } }
