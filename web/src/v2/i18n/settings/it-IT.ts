@@ -82,6 +82,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.glass.own": "No con i tuoi colori",
   "settings.glass.ownNote": "Con questi colori si leggerebbe male sul vetro, quindi è opaco.",
   "settings.glass.blackNote": "Con il nero puro, barre e menu restano neri. Si vede dove c’è qualcosa dietro: la pagina sotto le barre mentre scorri e dietro le finestre.",
+  "settings.glass.whereNote": "Si vede dove c’è qualcosa dietro: la pagina sotto le barre mentre scorri e dietro le finestre.",
   "settings.preset.short.burgundy": "Bordeaux",
   "settings.preset.short.cobalt": "Cobalto",
   "settings.preset.short.terracotta": "Terracotta",

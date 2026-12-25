@@ -20,7 +20,9 @@ const FLOAT = {
   little: { dark: num(/:root \{ --menu:[^}]*--see-float: (\d+)%/), light: num(/:root\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
   more: { dark: num(/"more"\]\[data-theme="dark"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/), light: num(/"more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ [^}]*--see-float: (\d+)%/) },
 };
-const BOX = { little: num(/--see-box: (\d+)%; --see-float: \d+%; --see-blur: 22px/), more: num(/--see-box: (\d+)%; --see-blur: 16px/) };
+const BOX = { little: num(/--see-box: (\d+)%; --see-float: \d+%; --see-blur: 22px/), black: { little: num(/dark"\]\[data-oled\] \{ --see-dim[^}]*--see-box: (\d+)%/), more: num(/more"\]\[data-theme="dark"\]\[data-oled\] \{[^}]*--see-box: (\d+)%/) }, more: num(/--see-box: (\d+)%; --see-blur: 16px/) };
+const DIM = Number(css.match(/\[data-theme="dark"\]\[data-oled\] \{ --see-dim: ([\d.]+)/)[1]);
+const BLACK = Object.fromEntries([['strength', 'strength'], ['float', 'float']].map(([k, v]) => [k, { little: num(new RegExp(`dark"\\]\\[data-oled\\] \\{ --see-dim[^}]*--see-${v}: (\\d+)%`)), more: num(new RegExp(`more"\\]\\[data-theme="dark"\\]\\[data-oled\\] \\{[^}]*--see-${v}: (\\d+)%`)) }]));
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 const WORDS = { little: decls(css.match(/& :is\(\.top, [^{]*\{([^}]*)\}/)[1]), more: decls(css.match(/:root\[data-transparency="more"\]:is\([^{]*:is\(\.top, [^{]*\{([^}]*)\}/)[1]) };
 
@@ -32,9 +34,9 @@ test('bars, menus, foot and message box: every word is AA over a white page (dar
     const slim = hex(resolve(oled ? '#000000' : 'color-mix(in oklab, var(--surface) 60%, var(--bg))', vars));
     for (const [what, see] of [['bar', hex(resolve('var(--bg)', vars))], ['menu', oled ? '#000000' : hex(resolve('var(--surface)', vars))], ['slim menu', slim], ['message box', hex(resolve('var(--elevated)', vars))], ['window or menu that floats', hex(resolve('var(--elevated)', vars))], ['side sheet', hex(resolve('var(--surface)', vars))]]) {
       const inside = { ...vars, '--see': see, ...WORDS[choice] };
-      const through = (colour, share, behind) => over(resolve(`color-mix(in oklab, ${colour} ${share}%, transparent)`, {}), behind); const worst = { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 };
+      const through = (colour, share, behind) => over(resolve(`color-mix(in oklab, ${colour} ${share}%, transparent)`, {}), behind); const white = 255 * (oled ? DIM : 1); const worst = { rgb: mode === 'dark' ? [white, white, white] : [0, 0, 0], alpha: 1 }; const share = (k) => (oled ? BLACK[k][choice] : (k === 'float' ? FLOAT : STRENGTH)[choice][mode]);
       // The message box lies on the ground of a bar.
-      const ground = what === 'message box' ? through(see, BOX[choice], through(hex(resolve('var(--bg)', vars)), STRENGTH[choice][mode], worst)) : through(see, (/floats|sheet/.test(what) ? FLOAT : STRENGTH)[choice][mode], worst);
+      const ground = what === 'message box' ? through(see, oled ? BOX.black[choice] : BOX[choice], through(hex(resolve('var(--bg)', vars)), share('strength'), worst)) : through(see, share(/floats|sheet/.test(what) ? 'float' : 'strength'), worst);
       for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) {
         const got = contrastOf(resolve(`var(${role})`, inside), ground); least = Math.min(least, got);
         assert.ok(got >= 4.5, `${oled ? 'true black' : mode}/${preset} ${choice}: ${role} on the ${what} is ${got.toFixed(2)}:1`);
@@ -42,11 +44,14 @@ test('bars, menus, foot and message box: every word is AA over a white page (dar
     }
   }
   assert.ok(STRENGTH.little.dark - STRENGTH.more.dark >= 7 && STRENGTH.little.light - STRENGTH.more.light >= 12, 'A little and More are more than a name');
+  for (const k of ['strength', 'float']) assert.ok(BLACK[k].little - BLACK[k].more >= 18, `True black, ${k}: far less fill with More`);
   assert.ok(least < 5.5, `no more solid than it takes (${least.toFixed(2)})`);
 });
 
-test('with True black there is no light behind bars and menus: black stays black where nothing is', () => {
-  assert.match(css, /:root\[data-oled\] \.run::before \{ content: none; \}/); assert.match(css, /:root\[data-oled\] \.phone-shell\[data-menu-out\], :root\[data-oled\] \.shell-row \{ --light: none; \}/);
+test('no light of its own: none under a bar, a faint one behind the menus, none with True black; headings in the side list add no colour', () => {
+  assert.doesNotMatch(css, /\.run::before/); assert.match(css, /:root\[data-oled\] \.phone-shell\[data-menu-out\], :root\[data-oled\] \.shell-row \{ --light: none; \}/);
+  const shares = [...css.match(/--light: (radial[^;]*);/)[1].matchAll(/var\(--accent\) (\d+)%/g)].map((m) => Number(m[1])); assert.equal(shares.length, 2); assert.ok(shares.every((x) => x < 50), shares.join());
+  assert.match(css, /& :is\(\.side-scroll \.side-label, \.side-archive\) \{ background-color: transparent; -webkit-backdrop-filter: blur\(var\(--see-blur\)\); backdrop-filter: blur\(var\(--see-blur\)\); \}/);
 });
 
 const lightness = (c) => { const l = c.rgb.map((v) => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return Math.cbrt(0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]); };

@@ -1436,7 +1436,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   to { transform: scale(1); }
 }
 [data-theme="dark"] [data-slot="popover-content"].model-picker-pop {
-  background: color-mix(in oklab, var(--bg) 90%, var(--elevated));
+  --see: color-mix(in oklab, var(--bg) 90%, var(--elevated));
+  background-color: var(--see);
 }
 [data-slot="popover-content"].model-picker-pop:has([data-no-effort="true"]) {
   width: min(404px, calc(100vw - 1.5rem));
@@ -2199,8 +2200,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   :root[data-transparency]:not([data-transparency="off"], [data-custom], [data-glass="solid"]) .nv-glass {
     background: color-mix(in oklab, var(--glass-base) var(--glass-strength), transparent);
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
-    backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4) brightness(var(--see-dim));
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.4) brightness(var(--see-dim));
   }
   @media (prefers-reduced-transparency: reduce) { :root:root[data-transparency]:not([data-transparency="off"], [data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 }
@@ -2208,8 +2209,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   :root[data-transparency][data-custom][data-own-glass]:not([data-transparency="off"], [data-glass="solid"]) .nv-glass {
     background: color-mix(in oklab, var(--glass-base) var(--glass-strength), transparent);
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
-    backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4) brightness(var(--see-dim));
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.4) brightness(var(--see-dim));
   }
   @media (prefers-reduced-transparency: reduce) { :root:root[data-transparency][data-custom][data-own-glass]:not([data-transparency="off"], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 }
@@ -2236,16 +2237,23 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .glass-mini:not([data-t="off"]) em { -webkit-backdrop-filter: blur(5px) saturate(1.4); backdrop-filter: blur(5px) saturate(1.4); }
 .nv-drawer.nv-glass { border-bottom: 0; }
 /* What stands around a page: the bars, the menus, the foot with the message box. Solid by itself. A page always runs on beneath them (.run below), whatever is chosen, so
-   the choice moves nothing. With Transparency chosen each lets through what is behind it: the page behind the bars and the foot, the theme's light behind the menus.
+   the choice moves nothing. With Transparency chosen each lets through what is behind it: the page behind the bars, the foot and what floats, a faint light of the theme behind
+   the menus. Where nothing is behind, it looks as it does without.
    Nothing dims the page behind them as a sheet's shade does, so the strengths are higher; every word is AA over a white page (dark) or a black one (light):
    tests/client/v2-see-through.test.cjs. */
-:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-float: 82%; --see-blur: 22px; --see-colour: 1.6;
+:root { --menu: var(--surface); --menu-slim: color-mix(in oklab, var(--surface) 60%, var(--bg)); --see-strength: 76%; --see-box: 60%; --see-float: 82%; --see-blur: 22px; --see-colour: 1.3; --see-dim: 1;
   /* A light that tells a state keeps its colour, also where the words around it are lifted. */
   --dot-ok: var(--success); --dot-warn: var(--warning); --dot-bad: var(--danger); }
-:root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-colour: 2.2; }
+:root[data-transparency="more"] { --see-box: 35%; --see-blur: 16px; --see-colour: 1.6; }
 :root[data-transparency="more"][data-theme="dark"]:not([data-custom]) { --see-strength: 68%; --see-float: 72%; }
 :root[data-theme="light"]:not([data-custom]) { --see-strength: 75%; --see-float: 76%; }
 :root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --see-strength: 62%; --see-float: 62%; }
+/* True black: what is behind is dimmed by half first. Black stays black by that, a white picture behind becomes a grey one, and so the surfaces need far less fill for the same
+   readable words: More is clearly another picture than Off. The blur is lighter, so that lines and blocks of text stay to be seen as shapes, never as letters. */
+:root[data-theme="dark"][data-oled] { --see-dim: 0.5; --see-strength: 52%; --see-box: 45%; --see-float: 56%; --see-blur: 16px; }
+:root[data-theme="dark"][data-oled]:is([data-transparency="little"], [data-transparency="more"]) { --glass-strength: 48%; --glass-blur: 18px; }
+:root[data-theme="dark"][data-oled][data-transparency="more"][data-transparency] { --glass-strength: 30%; --glass-blur: 12px; }
+:root[data-transparency="more"][data-theme="dark"][data-oled] { --see-strength: 32%; --see-box: 20%; --see-float: 36%; --see-blur: 10px; }
 .top, .tabbar, .run-foot, [data-home-docked] .home-box { --see: var(--bg); }
 .side, .phone-menu, .side-scroll .side-label, .side-archive { --see: var(--menu); }
 .slim-menu { --see: var(--menu-slim); }
@@ -2262,7 +2270,12 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
       --danger: var(--danger-lift); --warning: var(--warning-lift); --success: var(--success-lift);
       background-color: color-mix(in oklab, var(--see) var(--see-strength), transparent);
     }
-    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .side-scroll .side-label, .side-archive, .nv-float) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)); }
+    & :is(.top, .tabbar, .run-foot, [data-home-docked] .home-box, .nv-float) { -webkit-backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)) brightness(var(--see-dim)); backdrop-filter: blur(var(--see-blur)) saturate(var(--see-colour)) brightness(var(--see-dim)); }
+    /* The headings that stay while a list scrolls lie on the list's own surface: they add no colour, so nothing shows where they stand, and only blur what passes beneath. */
+    & :is(.side-scroll .side-label, .side-archive) { background-color: transparent; -webkit-backdrop-filter: blur(var(--see-blur)); backdrop-filter: blur(var(--see-blur)); }
+    /* A fine light edge, where the fill alone no longer says where a surface ends. */
+    & .nv-float { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 16%, transparent), var(--shadow-overlay); }
+    & .composer.composer.composer { --border: color-mix(in oklab, var(--text) 18%, transparent); }
     & .composer.composer.composer { background-color: color-mix(in oklab, var(--see) var(--see-box), transparent); }
     & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) :is(.bg-success, .bg-danger, .bg-warning) { background-color: var(--dot-ok); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-danger { background-color: var(--dot-bad); } & :is(.top, .tabbar, .side, .phone-menu, .slim-menu) .bg-warning { background-color: var(--dot-warn); }
     & .nv-float { background-color: color-mix(in oklab, var(--see) var(--see-float), transparent); }
@@ -2279,8 +2292,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     --danger: color-mix(in oklab, var(--danger-lift) 20%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 20%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 14%, var(--text));
   }
 }
-/* The theme's light behind the menus. A solid menu covers it. */
-.shell-row > .slim-menu ~ .second-menu, .phone-shell[data-menu-out], .shell-row { --light: radial-gradient(circle 24rem at 0 100%, var(--accent), transparent), radial-gradient(circle 18rem at 100% 0, color-mix(in oklab, var(--accent) 70%, transparent), transparent); }
+/* A faint light of the theme behind the menus, which have no page behind them. A solid menu covers it. */
+.shell-row > .slim-menu ~ .second-menu, .phone-shell[data-menu-out], .shell-row { --light: radial-gradient(circle 24rem at 0 100%, color-mix(in oklab, var(--accent) 38%, transparent), transparent), radial-gradient(circle 18rem at 100% 0, color-mix(in oklab, var(--accent) 24%, transparent), transparent); }
 .phone-shell[data-menu-out] { background-image: var(--light); background-size: 18rem 100%; background-repeat: no-repeat; }
 /* With True black there is no light: black stays black where nothing is behind. What the page brings under a bar shows all the same. */
 :root[data-oled] .phone-shell[data-menu-out], :root[data-oled] .shell-row { --light: none; }
@@ -2299,10 +2312,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .run { position: relative; z-index: 0; display: flex; flex: 1; flex-direction: column; min-block-size: 0; isolation: isolate; }
 [data-shell] .top { z-index: var(--z-raise); }
 .phone-page > .tabbar { z-index: var(--z-raise); }
-/* The theme's light lies on the page under the bars, so there is something behind them on a short page too. Solid bars cover it, and it ends where they end. */
-.run::before { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none; background-repeat: no-repeat; background-position: 0 0, 0 100%; background-size: 100% var(--bar-top, 0px), 100% var(--bar-bottom, 0px);
-  background-image: linear-gradient(90deg, var(--accent), transparent 80%), linear-gradient(270deg, var(--accent), transparent 80%); }
-:root[data-oled] .run::before { content: none; }
 .top + .run { --bar-top: var(--topbar-h); margin-top: calc(-1 * var(--bar-top)); }
 [data-shell="desktop"] .top + .run { --bar-top: calc(var(--topbar-h) + var(--sp-4)); }
 @media (max-height: 30rem) { [data-shell="desktop"] .top + .run { --bar-top: var(--topbar-h); } }

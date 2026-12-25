@@ -82,6 +82,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.glass.own": "Av med dina egna färger",
   "settings.glass.ownNote": "Med de här färgerna skulle ord på glas vara svåra att läsa, så det är heltäckande.",
   "settings.glass.blackNote": "Med äkta svart förblir fält och menyer svarta. Du ser det där något ligger bakom: sidan under fälten när du rullar, och bakom fönster.",
+  "settings.glass.whereNote": "Du ser det där något ligger bakom: sidan under fälten när du rullar, och bakom fönster.",
   "settings.preset.short.burgundy": "Vinröd",
   "settings.preset.short.cobalt": "Kobolt",
   "settings.preset.short.terracotta": "Terrakotta",

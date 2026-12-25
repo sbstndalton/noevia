@@ -135,13 +135,13 @@ test('True black: only of a dark page, never under a change that sets the page, 
   });
 });
 
-test('Transparency with True black says where it can be seen, and only while that is so', async () => {
+test('Transparency says where it can be seen, and with True black that bars and menus stay black', async () => {
   await withDom(server, world(), async (d) => {
-    const note = () => d.q('[data-glass-black]'); const t = (k) => d.click(d.q(`[data-transparency-choice="${k}"]`));
+    const note = () => d.q('[data-glass-where]')?.textContent ?? null; const t = (k) => d.click(d.q(`[data-transparency-choice="${k}"]`));
     await open(d, { preset: 'cobalt' }); assert.equal(note(), null, 'nothing to say while it is off');
-    await t('more'); assert.match(note().textContent, /as you scroll/); await t('off'); assert.equal(note(), null);
-    await t('little'); await d.click(d.q('[data-testid="settings-true-black"]')); assert.equal(note(), null, 'without True black the light shows it everywhere');
-    await d.click(d.q('[data-testid="settings-true-black"]')); assert.ok(note()); await d.click(d.q('[data-theme-choice="light"]')); assert.equal(note(), null, 'light has no True black');
+    await t('more'); assert.match(note(), /^With True black, bars and menus stay black\. You see it/); await t('off'); assert.equal(note(), null);
+    await t('little'); await d.click(d.q('[data-testid="settings-true-black"]')); assert.match(note(), /^You see it where something is behind/);
+    await d.click(d.q('[data-theme-choice="light"]')); assert.match(note(), /^You see it/, 'light has no True black');
   });
 });
 

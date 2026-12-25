@@ -82,6 +82,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.glass.own": "Av med dine egne farger",
   "settings.glass.ownNote": "Med disse fargene ville ord på glass være vanskelige å lese, så det er tett.",
   "settings.glass.blackNote": "Med ekte svart forblir linjer og menyer svarte. Du ser det der noe ligger bak: siden under linjene når du ruller, og bak vinduer.",
+  "settings.glass.whereNote": "Du ser det der noe ligger bak: siden under linjene når du ruller, og bak vinduer.",
   "settings.preset.short.burgundy": "Burgunder",
   "settings.preset.short.cobalt": "Kobolt",
   "settings.preset.short.terracotta": "Terrakotta",

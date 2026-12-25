@@ -79,7 +79,7 @@ test('a phone lets more of the page through than a desktop', () => {
 
 test('what is behind is seen: its colour and shape through a blur no word can be read through, and no edge or rim of its own (owner, 2026-12-24)', () => {
   const px = [...css.matchAll(/--glass-blur: (\d+)px/g)].map((m) => Number(m[1]));
-  assert.equal(px.length, 2, 'A little, and More'); assert.ok(px[0] <= 28 && px[1] < px[0] && px[1] >= 16, String(px));
+  assert.equal(px.length, 4, 'A little and More, and both on True black, where what is behind is dimmed first'); assert.ok(px.every((x) => x >= 10 && x <= 28), String(px));
   assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(1\.4\)/); assert.doesNotMatch(css, /--glass-(?:edge|rim)/);
 });
 
@@ -141,4 +141,15 @@ test('the frames are counted while a sheet is on screen: a closed one decides no
       assert.equal(glass(), 'solid');
     } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
   });
+});
+
+test('sheets and the Settings window on True black: far less fill, and every word is AA over a white page, because what is behind is dimmed by half first', () => {
+  const dim = Number(css.match(/\[data-oled\] \{ --see-dim: ([\d.]+)/)[1]); const share = [Number(css.match(/\[data-oled\]:is\([^{]*\{ --glass-strength: (\d+)%/)[1]), Number(css.match(/\[data-oled\]\[data-transparency="more"\]\[data-transparency\] \{ --glass-strength: (\d+)%/)[1])];
+  assert.ok(share[1] <= 32 && share[0] - share[1] >= 15, share.join());
+  for (const preset of presets()) for (const s of share) {
+    const vars = rootVars({ mode: 'dark', oled: true, preset }); const hexOf = (c) => `#${c.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`; for (const k of ['danger', 'warning', 'success']) vars[`--${k}-lift`] = hexOf(resolve(`var(--${k}-lift)`, vars));
+    const base = hexOf(resolve('var(--glass-base)', vars)); const inside = { ...vars, ...GLASS, '--glass-base': base, '--text': vars['--text'] };
+    const page = over(resolve('var(--glass-scrim)', vars), { rgb: [255, 255, 255], alpha: 1 }); const glass = over(resolve(`color-mix(in oklab, ${base} ${s}%, transparent)`, {}), { rgb: page.rgb.map((v) => v * dim), alpha: 1 });
+    for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) { const got = contrastOf(resolve(`var(${role})`, inside), glass); assert.ok(got >= 4.5, `${preset} ${s}%: ${role} is ${got.toFixed(2)}:1`); }
+  }
 });

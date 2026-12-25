@@ -82,6 +82,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.glass.own": "Uit bij je eigen kleuren",
   "settings.glass.ownNote": "Met deze kleuren zijn woorden op glas moeilijk te lezen, dus het is dekkend.",
   "settings.glass.blackNote": "Met echt zwart blijven balken en menu’s zwart. Je ziet het waar iets achter ligt: de pagina onder de balken als je scrolt, en achter vensters.",
+  "settings.glass.whereNote": "Je ziet het waar iets achter ligt: de pagina onder de balken als je scrolt, en achter vensters.",
   "settings.preset.short.burgundy": "Bordeaux",
   "settings.preset.short.cobalt": "Kobalt",
   "settings.preset.short.terracotta": "Terracotta",

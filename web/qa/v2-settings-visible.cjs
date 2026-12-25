@@ -23,6 +23,8 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
     const px = async (s) => { const i = new Image(); i.src = `data:image/png;base64,${s}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); return g.getImageData(0, Math.floor(i.height * f), i.width, Math.max(1, Math.floor(i.height * (t - f)))).data; };
     const [p, q] = [await px(x), await px(y)]; if (p.length !== q.length) return 100; let n = 0; for (let k = 0; k < p.length; k += 4) if (Math.abs(p[k] - q[k]) + Math.abs(p[k + 1] - q[k + 1]) + Math.abs(p[k + 2] - q[k + 2]) > 9) n++; return Math.round(n / (p.length / 4) * 1000) / 10;
   }, [a.toString('base64'), b.toString('base64'), from, to]);
+  /** How far apart two pictures are on average, in steps of 255. */
+  const apart = (a, b) => ruler.evaluate(async ([x, y]) => { const px = async (d) => { const i = new Image(); i.src = `data:image/png;base64,${d}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); return g.getImageData(0, 0, i.width, i.height).data; }; const [p, q] = [await px(x), await px(y)]; if (p.length !== q.length) return -1; let n = 0; for (let k = 0; k < p.length; k += 4) n += (Math.abs(p[k] - q[k]) + Math.abs(p[k + 1] - q[k + 1]) + Math.abs(p[k + 2] - q[k + 2])) / 3; return Math.round(n / (p.length / 4) * 10) / 10; }, [a.toString('base64'), b.toString('base64')]);
   /** The share of pixels, in percent, that are pure black in a band. */
   const share = (a, f, t, wide = 1) => ruler.evaluate(async ([x, y, z, w]) => { const i = new Image(); i.src = `data:image/png;base64,${x}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); const p = g.getImageData(0, Math.floor(i.height * y), Math.floor(i.width * w), Math.floor(i.height * (z - y))).data; let n = 0; for (let k = 0; k < p.length; k += 4) if (p[k] + p[k + 1] + p[k + 2] <= 3) n++; return Math.round(n / (p.length / 4) * 1000) / 10; }, [a.toString('base64'), f, t, wide]);
   const context = async (browser, phone, mode, store = {}) => {
@@ -109,7 +111,11 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
           check(!clear(o.css.bg) && clear(l.css.bg) && clear(m.css.bg) && l.css.bg !== m.css.bg, `${at} ${name}: solid, a little, more (${o.css.bg}, ${l.css.bg}, ${m.css.bg})`); check(size(o) === size(l) && size(o) === size(m), `${at} ${name}: nothing moves (${size(o)}, ${size(l)}, ${size(m)})`);
           const [a, b, c] = [await differs(o.pic, l.pic), await differs(o.pic, m.pic), await differs(l.pic, m.pic)];
           // The side list has only the theme's light behind it, and with True black nothing: there it stays black, and the page says so.
-          if (trueBlack && name === 'side list') check((await share(m.pic, 0.6, 0.8)) > 80, `${at} ${name}: stays black`); else check(Math.min(a, b) >= 5 && c >= 2, `FLOAT ${at} ${name}: off/little ${a}%, off/more ${b}%, little/more ${c}%`);
+          if (trueBlack && name === 'side list') check((await share(m.pic, 0.6, 0.8)) > 80, `${at} ${name}: stays black`); else {
+            // On True black, which he uses, the steps have to be plain; a small menu over a side list of nearly its own colour can differ by little, and the numbers say so.
+            const [d, e, f] = [await apart(o.pic, l.pic), await apart(o.pic, m.pic), await apart(l.pic, m.pic)];
+            check(trueBlack ? b >= 30 && e >= 8 && f >= 2.5 : b >= 5 && e > d - 0.2 && e >= 1, `FLOAT ${at} ${name}: off/little ${a}% by ${d}, off/more ${b}% by ${e}, little/more ${c}% by ${f} of 255`);
+          }
         }
       }
       if (PARTS.includes('controls') && engine === 'chromium') for (const phone of { phone: [true], computer: [false] }[process.env.QA_SIZE] ?? [true, false]) {

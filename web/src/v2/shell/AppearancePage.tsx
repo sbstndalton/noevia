@@ -224,7 +224,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
           ))}
         </div>
         {/* Below the choice: it comes and goes with a tap, and what is tapped must not move. */}
-        {glass !== 'off' && !(lessGlass || tooSlow || ownSolid) && appearance.trueBlack && noBlack === null && <p role="status" data-glass-black="" className="text-sm text-fg-muted">{t('settings.glass.blackNote')}</p>}
+        {glass !== 'off' && !(lessGlass || tooSlow || ownSolid) && <p role="status" data-glass-where="" className="text-sm text-fg-muted">{t(appearance.trueBlack && noBlack === null ? 'settings.glass.blackNote' : 'settings.glass.whereNote')}</p>}
       </>
     ),
   };
