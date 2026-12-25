@@ -604,8 +604,16 @@ pub fn remove_all(target: &str) -> io::Result<()> {
 pub fn remove_child_dir_fd(parent: &rustix::fd::OwnedFd, child: &str) -> io::Result<bool> {
     use rustix::fs::{openat, unlinkat, AtFlags, Mode, OFlags};
     use rustix::io::Errno;
-    if child.is_empty() || child == "." || child == ".." || child.contains('/') || child.contains('\0') {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid child name"));
+    if child.is_empty()
+        || child == "."
+        || child == ".."
+        || child.contains('/')
+        || child.contains('\0')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid child name",
+        ));
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let dir = match openat(parent, child, flags, Mode::empty()) {
@@ -1064,7 +1072,10 @@ impl TreeWalk<'_> {
                     }
                 }
                 // In strict helper mode, FIFOs, sockets, and device nodes are refused outright.
-                FileType::Fifo | FileType::Socket | FileType::CharacterDevice | FileType::BlockDevice
+                FileType::Fifo
+                | FileType::Socket
+                | FileType::CharacterDevice
+                | FileType::BlockDevice
                     if self.strict_helper =>
                 {
                     return Err(io::Error::new(
