@@ -506,6 +506,96 @@ async fn an_answer_from_another_model_is_discarded() {
         .all(|f| f.kind != "briefing"));
 }
 
+/// noevia#4754: what a program that is just being started has: a copy of the lock's open file. The lock is free the
+/// moment its holder lets go, whatever such a copy does; while it is held, nobody else gets it.
+#[test]
+fn the_run_lock_is_free_once_let_go_whoever_still_has_a_copy_of_its_file() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(LOCK_FILE);
+    let held = open_lock(&path, Duration::ZERO).unwrap();
+    let copy = held.0.try_clone().unwrap();
+    assert_eq!(
+        open_lock(&path, Duration::ZERO).err(),
+        Some(Stop::Failed("other-front")),
+        "taken while it is held"
+    );
+    drop(held);
+    let again = open_lock(&path, Duration::ZERO).expect("free once let go");
+    // The old copy, closed at last, takes nothing from the new holder.
+    drop(copy);
+    assert_eq!(
+        open_lock(&path, Duration::ZERO).err(),
+        Some(Stop::Failed("other-front")),
+        "the new holder keeps it"
+    );
+    drop(again);
+
+    // A holder that panics lets go too.
+    let held = open_lock(&path, Duration::ZERO).unwrap();
+    let copy = held.0.try_clone().unwrap();
+    let ended = std::thread::spawn(move || {
+        let _held = held;
+        panic!("synthetic: a run that breaks");
+    })
+    .join();
+    assert!(ended.is_err());
+    assert!(
+        open_lock(&path, Duration::ZERO).is_ok(),
+        "free after a panic"
+    );
+    drop(copy);
+}
+
+/// A lock that another process really holds is respected, and free once that process has ended.
+#[test]
+fn a_run_lock_another_process_holds_is_respected() {
+    use std::io::{BufRead, BufReader};
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(LOCK_FILE);
+    let mut other = std::process::Command::new("flock")
+        .arg("-x")
+        .arg(&path)
+        .args(["sh", "-c", "echo held; read -r _"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    BufReader::new(other.stdout.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert_eq!(said, "held\n");
+    assert_eq!(
+        open_lock(&path, Duration::from_millis(100)).err(),
+        Some(Stop::Failed("other-front"))
+    );
+    drop(other.stdin.take());
+    assert!(other.wait().unwrap().code().is_some());
+    assert!(open_lock(&path, Duration::ZERO).is_ok());
+}
+
+/// The whole way: a run starts although somebody still has a copy of the file of the lock let go just before.
+#[tokio::test]
+async fn a_run_starts_while_a_copy_of_the_lock_let_go_is_still_open() {
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 1, 1),
+        Duration::from_millis(1),
+    );
+    let (d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let before = open_lock(&d.path().join(LOCK_FILE), Duration::ZERO).unwrap();
+    let copy = before.0.try_clone().unwrap();
+    drop(before);
+    let id = start(&svc);
+    until("ended", || {
+        matches!(state(&svc, &id).as_str(), "done" | "failed")
+    })
+    .await;
+    let run = svc.store.run(A, &id).unwrap().unwrap();
+    assert_eq!((run.state.as_str(), run.error_code), ("done", None));
+    drop(copy);
+}
+
 #[tokio::test]
 async fn another_front_holding_the_runner_lock_refuses_the_run() {
     let mock = Mock::new(

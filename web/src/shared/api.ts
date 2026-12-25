@@ -68,7 +68,7 @@ export class AccountChangedError extends Error {
 export async function readApiJson<T>(response: Response): Promise<T> {
   let body: unknown = null;
   try { body = await response.json(); } catch { /* empty */ }
-  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error((body as { error?: string } | null)?.error || `Request failed (${response.status})`), { status: response.status, ...(typeof (body as { code?: unknown } | null)?.code === 'string' ? { code: (body as { code: string }).code } : {}) });
   return body as T;
 }
 
@@ -1091,11 +1091,11 @@ export async function stopChatTurn(chatId: string, turn?: string): Promise<{ sto
 }
 
 /** noevia-rs#1034: whether the server is still preparing or running that turn. Without `turn` (web#364), any turn of the chat. */
-export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean }> {
+export async function chatTurnRunning(chatId: string, turn?: string): Promise<{ running: boolean; /** The engine's state for that turn, as the server has it; absent on an older one. */ engine?: unknown }> {
   const res = await apiFetch('/api/chat/running', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, ...(turn ? { turn } : {}) }) });
   if (!res.ok) throw new Error(await describeFailure(res, 'Check failed'));
-  const body = await res.json() as { running?: unknown };
-  return { running: body.running === true };
+  const body = await res.json() as { running?: unknown; engine?: unknown };
+  return { running: body.running === true, ...(body.engine ? { engine: body.engine } : {}) };
 }
 
 /** #237: the tools this account could use this turn, with permission state. Cached server-side ~30s. */
