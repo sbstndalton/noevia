@@ -159,6 +159,15 @@ pub async fn admit(
     Err(Box::new(diary_tainted_refused_response()))
 }
 
+/// Whether the account is locked for who asked, from a thread that no longer knows them. `asker`: what the request knew.
+pub async fn is_locked(app: &Arc<App>, user: &str, asker: Option<&egress::EgressContext>) -> bool {
+    let asked = diary_egress_tainted_for_ctx(app, user);
+    match asker {
+        Some(asker) => egress::scope_context(asker.detached_clone(), asked).await,
+        None => asked.await,
+    }
+}
+
 /// The answer to a stop: the whole task as ever, but its id and state alone while the account is locked (or nobody can
 /// tell). Asked once the stop is done, so a lock that came on meanwhile counts.
 pub async fn stopped(app: &Arc<App>, user: &str, task: JValue) -> JValue {

@@ -9,8 +9,13 @@ export const taskStatus = (s: CodeTask['status'] | 'unreadable'): string => t(`p
 /** What each kind of permission the task asks for means, in the words classic's approval card uses. */
 export const KNOWN_ACTIONS: ReadonlySet<string> = new Set(['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push', 'open_browser', 'external_account', 'none', 'review_change', 'approve_plan']);
 export const actionLabel = (a: CodeAction): string => t(`projects.action.${a}` as const);
+/** What the server notes for itself at the start of every task, under fixed ids (code-harness executor.rs, tool_schemas.rs), and each time his answer wakes one: `harness.config.2`,
+ *  `.3`. It is nothing the assistant did, and nothing he can act on. */
+const SERVER_STEP = /^(harness\.config(\.\d+)?|executor\.guard)$/;
+export const ownSteps = (task: Pick<CodeTask, 'steps'>): CodeTask['steps'] => (task.steps ?? []).filter((s) => !SERVER_STEP.test(s.id));
+
 /** A task that did nothing at all: no step, no word of the assistant, no tool, no command. If it has ended, it did not "make no changes": it never began (noevia#4659). */
-export const neverBegan = (task: CodeTask): boolean => (task.steps ?? []).length === 0 && !task.assistantOutput?.text?.trim() && !task.result?.tools && !task.meta?.messageChunks && !task.meta?.commands
+export const neverBegan = (task: CodeTask): boolean => ownSteps(task).length === 0 && !task.assistantOutput?.text?.trim() && !task.result?.tools && !task.meta?.messageChunks && !task.meta?.commands
   && !(task.stages ?? []).some((m) => m.to !== 'planned' && m.to !== 'blocked');
 
 /** The task stands in the engine's queue, as the server's gate says it (noevia#4659). Any other `stage` is the server's own word: it is never printed. */
@@ -35,3 +40,12 @@ export { startFailureText } from './task-start-failure';
 export const readFailed = (): string => t('projects.task.readFailed');
 export const decisionFailed = (): string => t('projects.code.decisionFailed');
 export const cancelFailed = (): string => t('projects.task.cancelFailed');
+/** Why the server did not take his answer (code-harness service.rs `decide_with`). Only `answered` and `ended` mean that the question is gone; with all the others it goes on
+ *  waiting. A code nobody knows here gets the general sentence, never itself. */
+const NOT_TAKEN = { answered: 'projects.code.answer.answered', ended: 'projects.code.answer.ended', busy: 'projects.code.answer.busy', work_missing: 'projects.code.answer.workMissing', not_whole: 'projects.code.answer.notWhole' } as const;
+export function answerRefused(err: unknown): string {
+  const { status, code = '', message } = (err ?? {}) as { status?: number; code?: string; message?: string };
+  if (message === 'diary_tainted_external_refused') return t('projects.code.paused');
+  if (Object.hasOwn(NOT_TAKEN, code)) return t(NOT_TAKEN[code as keyof typeof NOT_TAKEN]);
+  return status === 503 ? t('projects.code.answer.later') : decisionFailed();
+}

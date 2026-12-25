@@ -132,6 +132,9 @@ pub struct Settings {
     pub args: Vec<String>,
     pub tree_root: Option<String>,
     pub harness_user: Option<String>,
+    /// `CODE_APPROVAL_TIMEOUT_MS`: how long a question may hold the agent's program, 100 ms to
+    /// [`APPROVAL_TIMEOUT`] (the default). Never longer: the sandbox's bridge refuses by itself then.
+    pub question_wait: Option<Duration>,
     pub path: Option<String>,
     pub lang: Option<String>,
     /// `CODE_VERIFY_ENDPOINT`: the pipeline's verifier.
@@ -156,6 +159,7 @@ impl std::fmt::Debug for Settings {
             .field("args", &self.args)
             .field("tree_root", &self.tree_root)
             .field("harness_user", &self.harness_user)
+            .field("question_wait", &self.question_wait)
             .field("path", &self.path)
             .field("lang", &self.lang)
             .field("verify_endpoint", &shown(&self.verify_endpoint))
@@ -182,6 +186,10 @@ impl Settings {
                 .collect(),
             tree_root: set("CODE_WORKSPACE_ROOT"),
             harness_user: get("CODE_HARNESS_USER"),
+            question_wait: set("CODE_APPROVAL_TIMEOUT_MS")
+                .and_then(|ms| ms.trim().parse().ok())
+                .map(Duration::from_millis)
+                .filter(|w| (Duration::from_millis(100)..=APPROVAL_TIMEOUT).contains(w)),
             path: get("PATH"),
             lang: get("LANG"),
             verify_endpoint: set("CODE_VERIFY_ENDPOINT"),
@@ -284,7 +292,12 @@ fn refused(e: &Fail) -> Response<Body> {
         .status
         .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    answer(status, &JValue::obj([("error", JValue::Str(message))]))
+    let mut body = vec![("error", JValue::Str(message))];
+    // What the page goes by; the words are for a person.
+    if let (409, code @ JValue::Str(_)) = (status.as_u16(), e.result.get("code")) {
+        body.push(("code", code.clone()));
+    }
+    answer(status, &JValue::obj(body))
 }
 
 fn answer(status: StatusCode, body: &JValue) -> Response<Body> {
@@ -950,7 +963,7 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
                     guard: Arc::new(|| false),
                     log: Arc::new(|entry| log_code(&entry)),
                     now: Arc::new(server_projects::task_store::date_now),
-                    timeout: APPROVAL_TIMEOUT,
+                    timeout: s.question_wait.unwrap_or(APPROVAL_TIMEOUT),
                     base_path: s.path.clone(),
                     base_lang: s.lang.clone(),
                     new_id: Arc::new(server_projects::source_jobs::new_id),
@@ -1343,10 +1356,50 @@ pub async fn serve(
                 text_of(body.get("decision")),
                 text_of(body.get("approvalId")),
             );
+            // A task whose question waited without a program goes on with what a start learns, as the
+            // person who answers.
+            let (app, rt) = (Arc::clone(app), tokio::runtime::Handle::current());
+            let caller = crate::egress::current_context().map(|c| c.detached_clone());
+            let asker = caller.as_ref().map(|c| c.detached_clone());
+            let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
+            let shut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = Arc::clone(&shut);
             let work = tokio::task::spawn_blocking(move || {
-                service.decide(&dir, &project_id, &task, &decision, &approval)
+                let resolve = |named: Option<&str>| {
+                    // Only a sleeping task asks, before anything of it has changed: any answer would wake it, a "no" too.
+                    // While the account is locked it sleeps on, and its question waits.
+                    if rt.block_on(crate::plain_no::is_locked(&app, &user, asker.as_ref())) {
+                        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                        return Err(fail(403, "locked"));
+                    }
+                    rt.block_on(resolve(
+                        Arc::clone(&app),
+                        user.clone(),
+                        project_id.clone(),
+                        record.clone(),
+                        Arc::default(),
+                        named.map(str::to_string),
+                        person,
+                    ))
+                    .map(|resolved| Resolved {
+                        grants: grants.clone(),
+                        ..resolved
+                    })
+                };
+                service.decide_with(
+                    &dir,
+                    Some(&user),
+                    &project_id,
+                    &task,
+                    &decision,
+                    &approval,
+                    &resolve,
+                )
             })
             .await;
+            if shut.load(std::sync::atomic::Ordering::SeqCst) {
+                return crate::hermes_diary_bridge::diary_tainted_refused_response();
+            }
             match work {
                 Ok(Ok(v)) => answer(StatusCode::OK, &v),
                 Ok(Err(e)) => refused(&e),
