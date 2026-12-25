@@ -29,6 +29,9 @@ use tokio::time::Instant;
 const TURN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// The longest codex may say nothing at all.
 const QUIET_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// The longest a turn may take to its first sign of the model ([`Conversation::alive`]), start of the program included.
+/// A first word usually comes within 10 seconds; a model that thinks for long says so earlier than this.
+const FIRST_SIGN: Duration = Duration::from_secs(90);
 /// Retries in a row (with nothing answered between them) before the turn is given up.
 const MAX_RETRIES: u32 = 12;
 /// The longest line read from codex (the last one repeats the whole answer).
@@ -134,6 +137,10 @@ pub trait Conversation {
     fn on(&mut self, m: &Value) -> Step;
     /// The one event for a turn that did not work.
     fn failed(&self) -> Value;
+    /// Whether the model gave any sign yet: words, thoughts, a call. The program's own notices and retries are none.
+    fn alive(&self) -> bool;
+    /// The one event for a turn that never got there.
+    fn silent(&self) -> Value;
     /// While it waits for something that must be quick: how long that may take, and the event if it takes longer.
     fn hurry(&self) -> Option<(Duration, Value)> {
         None
@@ -150,6 +157,12 @@ impl<T: Conversation> Conversation for &mut T {
     }
     fn failed(&self) -> Value {
         (**self).failed()
+    }
+    fn alive(&self) -> bool {
+        (**self).alive()
+    }
+    fn silent(&self) -> Value {
+        (**self).silent()
     }
     fn hurry(&self) -> Option<(Duration, Value)> {
         (**self).hurry()
@@ -176,10 +189,19 @@ pub struct Turn {
     cached: u64,
     retries: u32,
     resets_at: Option<i64>,
+    alive: bool,
 }
 
 fn error(kind: &str, message: &str) -> Value {
     json!({"type": "error", "kind": kind, "message": message})
+}
+
+/// The one sentence for a turn in which `name` never gave a sign of an answer ([`FIRST_SIGN`]).
+pub(crate) fn no_answer(name: &str) -> Value {
+    error(
+        "no_answer",
+        &format!("{name} did not start to answer, so the turn was stopped."),
+    )
 }
 
 /// The one sentence for a turn that did not work.
@@ -227,6 +249,7 @@ impl Turn {
             cached: 0,
             retries: 0,
             resets_at: None,
+            alive: false,
         }
     }
 
@@ -358,6 +381,8 @@ impl Turn {
     fn notice(&mut self, method: &str, p: &Value, step: &mut Step) {
         let str_at = |ptr: &str| p.pointer(ptr).and_then(Value::as_str).unwrap_or_default();
         let num_at = |ptr: &str| p.pointer(ptr).and_then(Value::as_u64).unwrap_or_default();
+        // Every item but the person's own message (it comes back at once) is the model's, and so is every piece of one.
+        self.alive |= method.starts_with("item/") && str_at("/item/type") != "userMessage";
         match method {
             "item/agentMessage/delta" => {
                 self.retries = 0;
@@ -438,6 +463,14 @@ impl Conversation for Turn {
     fn failed(&self) -> Value {
         failed()
     }
+
+    fn alive(&self) -> bool {
+        self.alive
+    }
+
+    fn silent(&self) -> Value {
+        no_answer("ChatGPT")
+    }
 }
 
 async fn send(w: &mut (impl AsyncWriteExt + Unpin), v: &Value) -> bool {
@@ -458,24 +491,24 @@ async fn drive(
     }
     // Set while the conversation is in a hurry, from when it began to be.
     let mut due: Option<Instant> = None;
+    let first_sign = Instant::now() + FIRST_SIGN;
     loop {
         let (quick, late) = turn.hurry().unzip();
         due = quick.map(|d| due.unwrap_or_else(|| Instant::now() + d));
-        let quiet = Instant::now() + QUIET_TIMEOUT;
-        let line = tokio::time::timeout_at(
-            due.map_or(quiet, |d| d.min(quiet)),
-            sidecar::next_line_max(stdout, MAX_CODEX_LINE),
-        )
-        .await;
+        let mut until = Instant::now() + QUIET_TIMEOUT;
+        let mut late_event = None;
+        if !turn.alive() && first_sign < until {
+            (until, late_event) = (first_sign, Some(turn.silent()));
+        }
+        if let Some(due) = due.filter(|d| *d < until) {
+            (until, late_event) = (due, late);
+        }
+        let line =
+            tokio::time::timeout_at(until, sidecar::next_line_max(stdout, MAX_CODEX_LINE)).await;
         let Ok(Ok(Some(line))) = line else {
-            match late {
-                Some(ev) if line.is_err() => {
-                    crate::write_line(out, &TurnLine::Turn { ev }).await;
-                }
-                _ => {
-                    crate::write_line(out, &fail).await;
-                }
-            }
+            let ev = late_event.filter(|_| line.is_err());
+            let last = ev.map_or(fail, |ev| TurnLine::Turn { ev });
+            crate::write_line(out, &last).await;
             return;
         };
         let Ok(message) = serde_json::from_slice::<Value>(&line) else {
@@ -540,7 +573,7 @@ pub async fn run(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -573,6 +606,77 @@ mod tests {
         assert_eq!(s.send[0]["method"], "turn/start");
         assert_eq!(s.send[0]["params"]["input"][0]["text"], "hi");
         assert_eq!(s.events[0], json!({"type": "init", "model": "m"}));
+    }
+
+    /// What [`drive`] wrote for a program that says `lines`, one a second, and then nothing more; how long that took.
+    async fn driven(turn: impl Conversation, lines: Vec<Value>) -> (Vec<Value>, Duration) {
+        let (mut program, ours) = tokio::io::duplex(1 << 16);
+        let feed = tokio::spawn(async move {
+            for l in lines {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                program
+                    .write_all(format!("{l}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        });
+        let begun = Instant::now();
+        let mut out: Vec<u8> = Vec::new();
+        drive(
+            &mut out,
+            &mut tokio::io::sink(),
+            &mut BufReader::new(ours),
+            turn,
+        )
+        .await;
+        feed.abort();
+        let said = String::from_utf8(out).unwrap();
+        let events = said
+            .lines()
+            .map(|l| match serde_json::from_str(l).unwrap() {
+                TurnLine::Turn { ev } => ev,
+                TurnLine::End => panic!("drive does not write End"),
+            })
+            .collect();
+        (events, begun.elapsed())
+    }
+
+    /// The program's own notices, an echo of the message and retries are no sign of the model; anything of its own is,
+    /// and then only the longer silence ends the turn.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_without_a_sign_of_the_model_ends_in_a_minute_and_a_half() {
+        let agy = |u: Value| json!({"method": "session/update", "params": {"update": u}});
+        let gemini = || crate::agy_turn::Turn::new(TurnRequest::default(), Path::new("/w"));
+        let retry = note("error", json!({"willRetry": true}));
+        let echo = note(
+            "item/started",
+            json!({"item": {"type": "userMessage", "id": "u"}}),
+        );
+        let notices = vec![
+            agy(json!({"sessionUpdate": "available_commands_update"})),
+            agy(json!({"sessionUpdate": "usage_update", "used": 0, "size": 1000})),
+        ];
+        for (name, (events, took)) in [
+            ("ChatGPT", driven(turn(), vec![echo, retry]).await),
+            ("ChatGPT", driven(turn(), vec![]).await),
+            ("Gemini", driven(gemini(), notices).await),
+        ] {
+            assert_eq!(took.as_secs(), FIRST_SIGN.as_secs(), "{name}");
+            assert_eq!(events, [no_answer(name)]);
+        }
+        let thinks = note(
+            "item/started",
+            json!({"item": {"type": "reasoning", "id": "r"}}),
+        );
+        let thought = json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}});
+        for (events, took) in [
+            driven(turn(), vec![thinks]).await,
+            driven(gemini(), vec![agy(thought)]).await,
+        ] {
+            assert_eq!(took.as_secs(), QUIET_TIMEOUT.as_secs() + 1);
+            assert_eq!(events[0]["kind"], "failed", "{events:?}");
+        }
     }
 
     #[test]

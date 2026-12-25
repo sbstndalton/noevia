@@ -14,7 +14,7 @@
 //!
 //! Nothing agy says on stderr is read, and its error text is never passed on (fixed sentences).
 
-use crate::codex_turn::{pieces, Conversation, Step, MAX_ANSWER};
+use crate::codex_turn::{no_answer, pieces, Conversation, Step, MAX_ANSWER};
 use cli_runner_proto::models::Model;
 use cli_runner_proto::TurnRequest;
 use serde_json::{json, Value};
@@ -199,6 +199,7 @@ pub struct Turn {
     message: Option<String>,
     /// What was not relayed yet, from a message's start on, because it may still be an error ([`MARK`]).
     held: Option<String>,
+    alive: bool,
 }
 
 impl Turn {
@@ -216,6 +217,7 @@ impl Turn {
             written: 0,
             message: None,
             held: Some(String::new()),
+            alive: false,
         }
     }
 
@@ -411,6 +413,16 @@ impl Turn {
     }
 
     fn update(&mut self, u: &Value, step: &mut Step) {
+        // The model's words, thoughts and calls, and tokens it used; not agy's own notices.
+        self.alive |= match u.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk" | "agent_thought_chunk") => u
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty()),
+            Some("usage_update") => u.get("used").and_then(Value::as_u64).unwrap_or_default() > 0,
+            Some(kind) => kind.starts_with("tool_call"),
+            None => false,
+        };
         match u.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => {
                 let text = u.pointer("/content/text").and_then(Value::as_str);
@@ -455,6 +467,14 @@ impl Conversation for Turn {
 
     fn failed(&self) -> Value {
         failed_event()
+    }
+
+    fn alive(&self) -> bool {
+        self.alive
+    }
+
+    fn silent(&self) -> Value {
+        no_answer("Gemini")
     }
 
     fn hurry(&self) -> Option<(Duration, Value)> {
