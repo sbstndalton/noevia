@@ -84,6 +84,42 @@ const SKIPPED: &[(&str, &str)] = &[
 
 type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 
+/// The sending half of a [`sent_body`]. Dropped, it ends the body.
+struct BodySender(tokio::sync::mpsc::Sender<Bytes>);
+
+impl BodySender {
+    async fn send_data(
+        &mut self,
+        data: Bytes,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<Bytes>> {
+        self.0.send(data).await
+    }
+}
+
+struct SentBody(tokio::sync::mpsc::Receiver<Bytes>);
+
+impl http_body::Body for SentBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|got| got.map(|b| Ok(http_body::Frame::data(b))))
+    }
+}
+
+/// A body fed by hand, which ends only after everything sent was read. http-body-util's `Channel` (0.1.5) looks for data
+/// and then, separately, whether its sender is gone: sent and dropped between the two looks, the data is lost and the
+/// body reads as ended. The engine's reply was then empty, and the turn rightly asked once more (#4772).
+fn sent_body(buffer: usize) -> (BodySender, SentBody) {
+    let (tx, rx) = tokio::sync::mpsc::channel(buffer);
+    (BodySender(tx), SentBody(rx))
+}
+
 fn full(status: u16, ctype: &str, text: String) -> Response<UpBody> {
     Response::builder()
         .status(status)
@@ -182,7 +218,7 @@ struct Script {
     /// Set: the turn answers one line and then nothing; the flag is raised when the front drops it.
     quiet: Option<Arc<AtomicBool>>,
     /// Engine streams held open by a `stall` or `leave`.
-    held: Vec<http_body_util::channel::Sender<Bytes, std::io::Error>>,
+    held: Vec<BodySender>,
     leaving: Arc<Leaving>,
     /// Run once, by the fake Core, while it answers the next target check (a change in the chat during the
     /// gate's own awaits, after a card was approved).
@@ -429,7 +465,7 @@ fn handoff(sc: &Script) -> Response<UpBody> {
         js::set(&mut prepared, "chat", chat);
     }
     lines.push(format!("{}\n", js::stringify(&prepared)));
-    let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(64);
+    let (mut tx, b) = sent_body(64);
     tokio::spawn(async move {
         for l in lines {
             if tx.send_data(Bytes::from(l)).await.is_err() {
@@ -1089,7 +1125,7 @@ async fn core_service(
     }
     if path == "/internal/chat/gate" {
         if hold {
-            let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+            let (mut tx, b) = sent_body(1);
             tokio::spawn(async move {
                 let _ = tx.send_data(Bytes::from_static(b"held\n")).await;
                 while tx.send_data(Bytes::new()).await.is_ok() {
@@ -1315,7 +1351,7 @@ async fn core_service(
                 // The client leaves while the check is out; the answer still comes once it has gone.
                 let leaving = Arc::clone(&sc.leaving);
                 drop(sc);
-                let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+                let (mut tx, b) = sent_body(1);
                 tokio::spawn(async move {
                     leaving.leave.notify_one();
                     leaving.wait_gone().await;
@@ -1423,7 +1459,7 @@ async fn core_service(
                 // The client leaves while the tool runs; the run still finishes and answers.
                 let leaving = Arc::clone(&sc.leaving);
                 drop(sc);
-                let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+                let (mut tx, b) = sent_body(1);
                 tokio::spawn(async move {
                     leaving.leave.notify_one();
                     leaving.wait_gone().await;
@@ -1495,7 +1531,7 @@ async fn reasoner_service(s: &Shared, body: &str) -> Result<Response<UpBody>, st
         )])]),
     )]));
     if leave {
-        let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+        let (mut tx, b) = sent_body(1);
         tokio::spawn(async move {
             leaving.leave.notify_one();
             leaving.wait_gone().await;
@@ -1547,7 +1583,7 @@ async fn engine_service(
     if round.get("json").is_object() {
         return Ok(json(200, round.get("json")));
     }
-    let (mut tx, b) = http_body_util::channel::Channel::<Bytes, std::io::Error>::new(64);
+    let (mut tx, b) = sent_body(64);
     let s2 = Arc::clone(&s);
     tokio::spawn(async move {
         for c in arr(&chunks) {
