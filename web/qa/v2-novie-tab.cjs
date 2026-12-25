@@ -506,6 +506,42 @@ async function turned(browser) {
       check(was.every(([x]) => x !== 'more') && was.at(-1)?.[0] === 'on' && was.at(-1)[1] - was.at(-2)[1] >= 600, `seen, then ${what}, and it fits: off until it has stood still, no flicker`, was);
     }
     await page.locator('[data-novie-deny]').tap();
+    // The keyboard is open when her long question comes. As on an iPhone it only takes room from what he sees, and the page hears of it through the visual viewport: a smaller
+    // window would switch the low view on as well, and with the height alone the tab bar would stay. "It goes on below" is the page's own way to the answers, so they have to be
+    // there afterwards. Looked at where they stand: a press by the script scrolls to them first. The two smallest have no room for the end above the row: there he can decline.
+    const keyboard = (px) => page.evaluate((left) => {
+      const real = window.qaViewport ??= window.visualViewport, put = CSSStyleDeclaration.prototype.setProperty;
+      window.qaLeft = left;
+      if (!window.qaPut) { window.qaPut = put; CSSStyleDeclaration.prototype.setProperty = function (n, v, p) { return put.call(this, n, n === '--visible-viewport-height' && window.qaLeft ? `${window.qaLeft}px` : v, p); }; }
+      Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => (window.qaLeft ? new Proxy(real, { get: (o, x) => (x === 'height' ? window.qaLeft : typeof o[x] === 'function' ? o[x].bind(o) : o[x]) }) : real) });
+      document.documentElement.style.setProperty('--visible-viewport-height', `${left || innerHeight}px`);
+      document.documentElement.toggleAttribute('data-short-viewport', (left || innerHeight) <= 550);
+      real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport'));
+    }, px);
+    for (const [w, h, left, room] of [[390, 844, 369, true], [393, 852, 369, true], [430, 932, 430, true], [375, 667, 287, false], [320, 568, 300, false]]) {
+      const at = `${w}x${h}, the keyboard open, ${left} left`;
+      await page.waitForFunction(() => !document.querySelector('[data-novie-live]') && !document.querySelector('[data-novie-ask]'), null, { timeout: 20000 });
+      await page.setViewportSize({ width: w, height: h });
+      await box.fill('#long please'); await page.locator('[data-novie-send]').tap();
+      await page.locator('[data-novie-ask]').waitFor({ timeout: 10000 });
+      await page.waitForTimeout(300);
+      await box.focus();
+      await keyboard(left);
+      await page.waitForTimeout(500);
+      // One that is off doesn't answer a touch, so there only its place counts.
+      const reach = () => page.evaluate((seen) => { const answers = Object.fromEntries(['allow', 'deny'].map((name) => { const b = document.querySelector(`[data-novie-${name}]`), r = b.getBoundingClientRect(), there = r.top >= 0 && r.bottom <= seen; return [name, { there: there && (b.disabled || b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))), on: !b.disabled, top: Math.round(r.top) }]; })); return { shell: document.querySelector('[data-shell]').getBoundingClientRect().height, ...answers }; }, left);
+      const before = await reach();
+      check(before.shell === left && before.deny.there && before.deny.on && !before.allow.on, `${at}: "Deny" is in reach`, before);
+      await page.locator('[data-novie-more]').evaluate((b) => b.click());
+      if (room) await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 3000 }).catch(() => {}); else await page.waitForTimeout(1300);
+      const after = await reach();
+      check(after.shell === left && after.deny.there && after.deny.on && after.allow.on === room && (!room || after.allow.there), `${at}: after "It goes on below" ${room ? 'both can be pressed' : '"Deny" still is, and nothing is allowed unread'}`, after);
+      if (w === 390 || w === 320) await page.screenshot({ path: path.join(OUT, `keyboard-${w}.png`) });
+      await page.evaluate(() => document.activeElement?.blur());
+      await keyboard(0);
+      await page.waitForTimeout(400);
+      await page.locator('[data-novie-deny]').tap();
+    }
     // The question is there when the page loads, with a longer talk above it, and he turns the phone and scrolls nothing. The talk gets shorter by more than the question
     // is long, so its end lies in view until the page has gone back to what he was reading: a moment that nobody sees.
     const words = 'she reads what stands here and goes on with it '.repeat(14);
