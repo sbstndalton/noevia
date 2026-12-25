@@ -242,7 +242,12 @@ impl Workspaces {
         };
         let claim = Claim { branch, ..claim };
         let made = self.claim_at(&claim, start)?;
-        Ok((self.next_of(&made, earlier, root, from)?, from))
+        let record = self.next_of(&made, earlier, root, from)?;
+        if matches!(from, From::Branch) {
+            // Its turn may rewrite the commits that were there before it.
+            self.beside_next(claim.task_id)?;
+        }
+        Ok((record, from))
     }
 
     /// Notes on a claim what it goes on from.
@@ -260,8 +265,6 @@ impl Workspaces {
                 ("continues", s(earlier)),
                 ("rootSha", root),
                 ("from", s(from.name())),
-                // A turn may rewrite the commits that were there before it.
-                ("beside", JValue::Bool(true)),
             ],
         ))
     }
