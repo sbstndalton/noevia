@@ -427,6 +427,21 @@ impl TurnRecord {
         Some(JValue::Obj(stats))
     }
 
+    /// The answer of a whole turn that rests on the chat alone: no tool, no source, no card, no failure or pause, and the server's
+    /// own `chatOnly`. Never part of the entry: what a saved message says about itself proves nothing.
+    pub fn chat_alone(&self) -> Option<&str> {
+        let bare = self.chat_only
+            && !self.failed
+            && self.repetition_failure.is_none()
+            && self.paused.is_none()
+            && self.card.is_none()
+            && self.sources.as_ref().is_none_or(Vec::is_empty)
+            && self.tools.is_empty()
+            && self.len == 0;
+        let text = js_trim(&self.content);
+        (bare && !text.is_empty()).then_some(text)
+    }
+
     fn meta(&mut self, ev: &JValue) {
         self.chat_only = ev.get("chatOnly") == &JValue::Bool(true);
         // Beside the decision, so a turn without one still says a role fell back (noevia-rs#762).
@@ -720,9 +735,6 @@ impl TurnRecord {
         }
         if self.routing_decision.truthy() && !stopped {
             entry.push(("routingDecision".into(), self.routing_decision.clone()));
-        }
-        if self.chat_only && !stopped {
-            entry.push(("chatOnly".into(), true.into()));
         }
         if let Some(target) = &self.route_target {
             entry.push(("routeTarget".into(), target.clone()));
@@ -1278,22 +1290,33 @@ mod tests {
     }
 
     #[test]
-    fn the_word_that_an_answer_rests_on_the_chat_alone_is_kept_and_can_be_taken_back() {
+    fn an_answer_rests_on_the_chat_alone_only_by_the_servers_word_and_without_anything_else() {
         let told = |events: &[&str]| {
             let mut r = TurnRecord::at(0);
             for e in events {
                 r.observe(&ev(e));
             }
-            r.assistant_entry()
-                .and_then(|e| (e.get("chatOnly") == &JValue::Bool(true)).then_some(()))
-                .is_some()
+            if let Some(e) = r.assistant_entry() {
+                assert_eq!(e.get("chatOnly"), &JValue::Undefined);
+            }
+            r.chat_alone().map(str::to_owned)
         };
         let meta = r#"{"type":"meta","model":"m","chatOnly":true}"#;
-        let text = r#"{"type":"delta","text":"Hi"}"#;
-        assert!(told(&[meta, text]));
-        assert!(!told(&[r#"{"type":"meta","model":"m"}"#, text]));
-        assert!(!told(&[r#"{"type":"meta","model":"m","chatOnly":"true"}"#, text]));
-        assert!(!told(&[meta, r#"{"type":"chatOnly"}"#, text]));
-        assert!(!told(&[meta]), "nothing was said");
+        let text = r#"{"type":"delta","text":"\n Hi\n"}"#;
+        assert_eq!(told(&[meta, text]).as_deref(), Some("Hi"));
+        assert_eq!(told(&[r#"{"type":"meta","model":"m"}"#, text]), None);
+        let word = r#"{"type":"meta","model":"m","chatOnly":"true"}"#;
+        assert_eq!(told(&[word, text]), None);
+        assert_eq!(told(&[meta]), None, "nothing was said");
+        for more in [
+            r#"{"type":"chatOnly"}"#,
+            r#"{"type":"tool","index":0,"name":"x"}"#,
+            r#"{"type":"sources","sources":[{"n":1}]}"#,
+            r#"{"type":"ui","v":1,"uiId":"u"}"#,
+            r#"{"type":"paused","reason":"declined"}"#,
+            r#"{"type":"error","text":"x"}"#,
+        ] {
+            assert_eq!(told(&[meta, more, text]), None, "{more}");
+        }
     }
 }

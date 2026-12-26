@@ -13,17 +13,15 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const answer = (text, { mark = true, routing, before = [] } = {}) => [{ type: 'meta', model: 'Synth-8B', chatId: 'c1', ...(mark ? { chatOnly: true } : {}), ...(routing ? { routing } : {}) }, ...before,
+const answer = (text, { routing, before = [] } = {}) => [{ type: 'meta', model: 'Synth-8B', chatId: 'c1', chatOnly: true, ...(routing ? { routing } : {}) }, ...before,
   { type: 'reasoning', text: 'Thinking.' }, { type: 'delta', text }, { type: 'usage', promptTokens: 9, completionTokens: 3, totalTokens: 12, tokensPerSecond: 20 }, { type: 'done', model: 'Synth-8B' }];
-const HELD = { mark: false, routing: { route: 'local', reason: 'sensitive-rule' } };
+const HELD = { routing: { route: 'local', reason: 'sensitive-rule' } };
 const TOOL = { before: [{ type: 'tool', index: 0, name: 'web_search', args: '{"query":"x"}' }, { type: 'tool_result', index: 0, name: 'web_search', text: 'found' }] };
 const FILE_TOOL = { before: [{ type: 'tool', index: 0, name: 'storage_read_file', args: '{"path":"a.md"}' }, { type: 'tool_result', index: 0, name: 'storage_read_file', text: 'read' }] };
 
 /** Each step is a press; each turn takes the next answer. */
 const CASES = [
   ['a plain answer', 1, [answer('One.')], ['send']],
-  ['an answer without the server\'s mark', 0, [answer('One.', { mark: false })], ['send']],
-  ['an answer whose mark was taken back', 0, [answer('One.', { before: [{ type: 'chatOnly' }] })], ['send']],
   ['an answer made with a tool', 0, [answer('One.', TOOL)], ['send']],
   ['kept here as sensitive, then regenerated', 1, [answer('Held.', HELD), answer('Free.')], ['send', 'regenerate']],
   ['kept here as sensitive, regenerated and stepped back to', 0, [answer('Held.', HELD), answer('Free.')], ['send', 'regenerate', 'previous']],
@@ -92,6 +90,6 @@ test('the front reads the messages this page saves', async () => {
   if (process.env.SIGN_IN_OTHERS_WRITE === '1') fs.writeFileSync(FILE, `${JSON.stringify({ note: 'Written by web/tests/client/v2-sign-in-others-contract.test.cjs from what the page saved; read by sign_in_history.rs. goes: answers of other models that may go along.', cases }, null, 1)}\n`);
   const kept = JSON.parse(fs.readFileSync(FILE, 'utf8')).cases;
   assert.deepEqual(cases, kept, 'the page saves something else now: write the file anew, then sign_in_history.rs has to know every field');
-  // Every real question has its mark and time, every answer that may go the server's word.
-  for (const c of kept) { assert.ok(c.history.filter((m) => m.role === 'user').every((m) => m.mid && m.at), c.name); if (c.goes) assert.ok(c.history.some((m) => m.chatOnly === true), c.name); }
+  // Every real question has its mark and time; what the server says about an answer is never written into it.
+  for (const c of kept) assert.ok(c.history.every((m) => (m.role !== 'user' || (m.mid && m.at)) && !('chatOnly' in m)), c.name);
 });

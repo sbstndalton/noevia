@@ -1057,22 +1057,28 @@ impl Receipt {
         if self.heard != Heard::Whole || self.answer.is_empty() || self.is_a_warning() {
             return;
         }
-        let kept = tokio::task::spawn_blocking(move || {
-            server_projects::sign_in_receipts::issue(
-                &self.data_dir,
-                &self.user,
-                &self.chat,
-                self.cli.as_str(),
-                &self.question,
-                &self.answer,
-            )
-        });
-        match tokio::time::timeout(RECEIPT_WAIT, kept).await {
-            Ok(Ok(Ok(server_projects::sign_in_receipts::Issued::Kept))) => {}
-            Ok(Ok(Ok(why))) => eprintln!("[cli-turn] a turn has no receipt: {why:?}"),
-            Ok(Ok(Err(e))) => eprintln!("[cli-turn] a turn's receipt could not be kept: {e:?}"),
-            _ => eprintln!("[cli-turn] a turn's receipt was not kept in time"),
-        }
+        let cli = self.cli.as_str();
+        keep_receipt(self.data_dir, self.user, self.chat, cli, self.question, self.answer).await;
+    }
+}
+
+/// Keeps the receipt of a whole answer that rests on nothing but its chat (server_projects::sign_in_receipts). The caller vouches for that.
+pub(crate) async fn keep_receipt(
+    data_dir: PathBuf,
+    user: String,
+    chat: String,
+    cli: &'static str,
+    question: String,
+    answer: String,
+) {
+    let kept = tokio::task::spawn_blocking(move || {
+        server_projects::sign_in_receipts::issue(&data_dir, &user, &chat, cli, &question, &answer)
+    });
+    match tokio::time::timeout(RECEIPT_WAIT, kept).await {
+        Ok(Ok(Ok(server_projects::sign_in_receipts::Issued::Kept))) => {}
+        Ok(Ok(Ok(why))) => eprintln!("[cli-turn] a turn has no receipt: {why:?}"),
+        Ok(Ok(Err(e))) => eprintln!("[cli-turn] a turn's receipt could not be kept: {e:?}"),
+        _ => eprintln!("[cli-turn] a turn's receipt was not kept in time"),
     }
 }
 

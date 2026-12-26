@@ -3117,7 +3117,6 @@ async fn answers_of_other_models_go_along_only_as_shown() {
     let dir = w.data.join("users").join(B);
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
     write("free-chats.json", r#"[{"id":"c1","title":"t"}]"#);
-    const MARK: &str = r#","chatOnly":true"#;
     let entry = |role: &str, text: &str, more: &str| {
         format!(r#"{{"role":"{role}","content":"{text}","at":1798286400001{more}}}"#)
     };
@@ -3127,11 +3126,20 @@ async fn answers_of_other_models_go_along_only_as_shown() {
             &format!(r#"{{"history":[{}]}}"#, items.join(",")),
         );
     };
+    // What the server writes when such a turn ends.
+    let vouch = |question: &str, answer: &str| {
+        use server_projects::sign_in_receipts::{issue, Issued, OTHER};
+        store(&[entry("user", question, "")]);
+        let given = issue(&w.data, B, "c1", OTHER, question, answer).unwrap();
+        assert_eq!(given, Issued::Kept);
+    };
+    vouch("Home?", "HOME-ANSWER");
+    vouch("Half?", "STOPPED-ANSWER");
     let mut chat = vec![
         entry("user", "Home?", ""),
-        entry("assistant", "HOME-ANSWER", MARK),
+        entry("assistant", "HOME-ANSWER", ""),
         entry("user", "Half?", ""),
-        entry("assistant", "STOPPED-ANSWER", r#","chatOnly":true,"stopped":true"#),
+        entry("assistant", "STOPPED-ANSWER", r#","stopped":true"#),
     ];
     store(&chat);
     let on = [
@@ -3208,19 +3216,22 @@ async fn answers_of_other_models_go_along_only_as_shown() {
         assert!(!last.contains("STOPPED-ANSWER"), "{last}");
     }
     // The answer changed after the page showed it.
-    chat[1] = entry("assistant", "HOME-CHANGED", MARK);
+    vouch("Home?", "HOME-CHANGED");
+    chat[1] = entry("assistant", "HOME-CHANGED", "");
     store(&chat);
     let (status, _) = internal_turn(&router, Some(STORE_TOKEN), &ask(Some(&seal))).await;
     assert_eq!(status, 200);
     assert!(!sent().pop().unwrap().contains("HOME-"));
-    // Without the server's word for that answer.
+    // Without a receipt for that answer, whatever the message says about itself.
+    let receipts = std::fs::read(dir.join("sign-in-receipts-c1.json")).unwrap();
+    std::fs::remove_file(dir.join("sign-in-receipts-c1.json")).unwrap();
     chat[1] = entry("assistant", "HOME-ANSWER", "");
     store(&chat);
     let (status, _) = internal_turn(&router, Some(STORE_TOKEN), &ask(Some(&seal))).await;
     assert_eq!(status, 200);
     assert!(!sent().pop().unwrap().contains("HOME-"));
     // The Diary comes first, whatever was shown.
-    chat[1] = entry("assistant", "HOME-ANSWER", MARK);
+    std::fs::write(dir.join("sign-in-receipts-c1.json"), receipts).unwrap();
     store(&chat);
     std::fs::create_dir_all(dir.join("diary-touched")).unwrap();
     write(&format!("diary-touched/{}", hex("c1")), "");

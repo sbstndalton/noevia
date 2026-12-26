@@ -1165,7 +1165,8 @@ async fn drive_prepared(
         host.observe(v, false);
     }
     // The person's notes were put before the model: the answer does not rest on the chat alone, whatever `meta` said.
-    if notes && app.config.sign_in_others {
+    let app_others = host.app.config.sign_in_others;
+    if notes && app_others {
         host.emit(&js::obj([("type", js::s("chatOnly"))]));
     }
     // chat.cjs partialId: the chat's safe id; one with nothing left saves no partial.
@@ -1222,6 +1223,22 @@ async fn drive_prepared(
     let error_reached_live_client =
         host.terminal_error_emitted.load(Ordering::Acquire) && !stopped && !stale_turn;
     let left = matches!(ended, native::Ended::Left) || (host.left() && !error_reached_live_client);
+    // A whole answer that rests on the chat alone gets the server's receipt, before the stream ends (the page asks what goes along after that): only
+    // with it may it go along to one of the person's sign-ins later (server_projects::sign_in_history).
+    if app_others && matches!(ended, native::Ended::Done) && !left && !stopped && !stale_turn {
+        let answer = host
+            .saving
+            .lock()
+            .ok()
+            .and_then(|s| s.record.chat_alone().map(str::to_owned));
+        if let (Some(chat), Some(answer)) = (chat, answer) {
+            let (dir, user) = (host.data_dir.clone(), host.user.clone());
+            let other = server_projects::sign_in_receipts::OTHER;
+            let question = p.message.clone();
+            crate::cli_provider_routes::keep_receipt(dir, user, chat, other, question, answer)
+                .await;
+        }
+    }
     // noevia-rs#918: a detached turn's client left only by an explicit Stop (chat_detach.rs); otherwise the front
     // keeps its finished reply, whether or not the client is still there.
     let client = if left {
@@ -7206,6 +7223,126 @@ mod engine_metrics_captured_fixture_tests {
             wire.contains(r#""type":"title""#) && wire.contains("QA Harbour Summary"),
             "title event must be emitted on the wire: {wire}"
         );
+        srv.abort();
+    }
+
+    /// A whole turn of another model leaves the server's receipt only by the server's own word, and only while the switch is on.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn an_answer_that_rests_on_the_chat_alone_gets_its_receipt_as_the_turn_ends() {
+        use axum::routing::post;
+        use server_projects::sign_in_receipts::Receipts;
+        const WHO: &str = "35460000-0000-4000-8000-000000000001";
+        let stub = axum::Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    axum::response::Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(concat!(
+                            r#"data: {"id":"q","object":"chat.completion.chunk","created":0,"model":"qa-model","choices":[{"index":0,"delta":{"role":"assistant","content":"HOME answer."},"finish_reason":null}]}"#,
+                            "\n\n",
+                            r#"data: {"id":"q","object":"chat.completion.chunk","created":0,"model":"qa-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+                            "\n\ndata: [DONE]\n\n"
+                        )))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/internal/chat/native/busy",
+                post(|| async { axum::Json(serde_json::json!({"busy": false})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, stub).await;
+        });
+        let word = r#"{"type":"meta","model":"qa-model","chatOnly":true}"#;
+        for (on, events, given) in [
+            ("1", vec![word], true),
+            ("0", vec![word], false),
+            ("1", vec![r#"{"type":"meta","model":"qa-model"}"#], false),
+            ("1", vec![word, r#"{"type":"chatOnly"}"#], false),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().join("users").join(WHO);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("free-chats.json"), r#"[{"id":"c1","title":"t"}]"#).unwrap();
+            std::fs::write(
+                dir.join("history-c1.json"),
+                r#"{"history":[{"role":"user","content":"Home?"}]}"#,
+            )
+            .unwrap();
+            let app = App::new(
+                crate::config::Config::from_lookup(|k| match k {
+                    "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
+                    "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret".into()),
+                    "UI_DATA_DIR" => Some(d.path().display().to_string()),
+                    "NOEVIA_FEATURE_SIGN_IN_HISTORY" => Some("1".into()),
+                    "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS" => Some(on.into()),
+                    _ => None,
+                })
+                .unwrap(),
+            );
+            let raw = format!(
+                r#"{{"type":"prepared","v":1,"startedAt":1,"model":"qa-model","effort":"default",
+"provider":{{"id":"qa-provider","label":"QA","localEngine":true,"capabilities":null}},
+"upstreamUrl":"http://{addr}/v1/chat/completions","limitScope":"qa","messages":[{{"role":"user","content":"Home?"}}],"tools":[],"routes":[],
+"writes":[],"public":[],"automaticOnlyWrites":[],"managerEnabled":false,"modelLease":false,
+"chat":{{"id":"c1","grantScope":"chat","grantHolder":null,"recentWrites":[],
+"title":{{"chatId":"c1","listId":"free","firstMessage":"Home?","firstReply":false,"enabled":false}}}},
+"turn":{{"message":"Home?","streamIdleMs":0,"record":true}}}}"#
+            );
+            let frame = wtf16::parse(&raw).unwrap();
+            let prepared = Prepared::read(&frame).unwrap();
+            let (tx, mut rx) = mpsc::unbounded_channel::<Bytes>();
+            let drain = tokio::spawn(async move {
+                let mut all = String::new();
+                while let Some(chunk) = rx.recv().await {
+                    all.push_str(&String::from_utf8_lossy(&chunk));
+                }
+                // The stream has ended: the receipt is there by now.
+                all
+            });
+            let identity = server_auth::Identity {
+                account_role: server_auth::Role::Member,
+                user: server_auth::PublicUser {
+                    id: WHO.into(),
+                    username: WHO.into(),
+                    display_name: "QA".into(),
+                    role: server_auth::Role::Member,
+                    disabled: false,
+                    diary_enabled: false,
+                    onboarded: true,
+                },
+                credential: server_auth::Credential::Session {
+                    id_hash: "h".into(),
+                    csrf_hash: "c".into(),
+                    credential_epoch: None,
+                },
+            };
+            drive_prepared(
+                Arc::clone(&app),
+                identity,
+                WHO.into(),
+                dir.clone(),
+                d.path().to_path_buf(),
+                tx,
+                Arc::new(Queued::default()),
+                approvals(&app),
+                events.iter().map(|e| wtf16::parse(e).unwrap()).collect(),
+                frame,
+                prepared,
+                None,
+                None,
+                None,
+            )
+            .await;
+            let wire = drain.await.unwrap();
+            assert!(wire.contains("HOME answer."), "{wire}");
+            let mut kept = Receipts::of(d.path(), WHO, "c1");
+            assert_eq!(kept.take_other("Home?", "HOME answer."), given, "{on} {events:?} {wire}");
+        }
         srv.abort();
     }
 

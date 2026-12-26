@@ -63,7 +63,6 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     routingDecision: h.routingDecision,
     ...(h.role === 'assistant' && parseFallbacks(h.routeFallbacks).length ? { routeFallbacks: parseFallbacks(h.routeFallbacks) } : {}),
     ...(isRouteTarget(h.routeTarget) ? { routeTarget: h.routeTarget } : {}),
-    ...(h.role === 'assistant' && h.chatOnly === true ? { chatOnly: true as const } : {}),
     ...(answeredBy ? { answeredBy } : {}),
     ...(overflow ? { overflow } : {}),
     reasoning: h.reasoning,
@@ -97,7 +96,6 @@ function entryOf(m: Message): HistoryEntry {
     routingDecision: m.routingDecision,
     ...(m.role === 'assistant' && m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.routeTarget ? { routeTarget: m.routeTarget } : {}),
-    ...(m.role === 'assistant' && m.chatOnly === true ? { chatOnly: true as const } : {}),
     // #291: kept on the client's save too, so its own save never drops what the server stored on the reply.
     ...(m.role === 'assistant' && m.answeredBy ? { answeredBy: m.answeredBy } : {}),
     ...(m.role === 'assistant' && m.overflow ? { overflow: m.overflow } : {}),
@@ -151,7 +149,6 @@ export function answerOf(m: Message): ReplyVariant {
     ...(m.sources?.length ? { sources: m.sources } : {}),
     ...(m.role === 'assistant' && m.stopped === true ? { stopped: true as const } : {}),
     ...(m.role === 'assistant' && m.routeTarget ? { routeTarget: m.routeTarget } : {}),
-    ...(m.role === 'assistant' && m.chatOnly === true ? { chatOnly: true as const } : {}),
     ...(m.role === 'assistant' && m.ui ? { ui: savedUi(m.ui, genUiSwitchOn()) } : {}),
   };
 }
@@ -182,7 +179,6 @@ export function answerFields(v: ReplyVariant): Partial<Message> {
     interrupted: undefined,
     stopped: v.stopped === true ? true : undefined,
     routeTarget: isRouteTarget(v.routeTarget) ? v.routeTarget : undefined,
-    chatOnly: v.chatOnly === true ? true : undefined,
     answeredBy: accountOf(v.answeredBy),
     overflow: undefined,
     coworkTask: undefined,

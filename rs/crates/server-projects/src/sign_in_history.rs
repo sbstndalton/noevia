@@ -8,12 +8,13 @@
 //!   history: [`State::Alone`]. One that used the Diary or stands in its project: [`State::Diary`]. One that could not be
 //!   looked at as a whole: [`State::Unchecked`]. With the last two the message must not go either.
 //! - One receipt per pair ([`Receipts::take`]); a pair without one stays here, whatever the page says about it.
-//! - With `others` a pair without a receipt goes as well when it is a plain answer of another model ([`plain`]) in a chat for
-//!   which it is on record from its first message whether the Diary was used ([`SURE_SINCE_MS`]). Those count as [`OTHER`].
+//! - With `others` a pair goes as well when the server gave it a receipt as another model's and it is a plain answer ([`plain`]) in a
+//!   chat for which it is on record from its first message whether the Diary was used ([`SURE_SINCE_MS`]). Those count as [`OTHER`].
 //!   After a tool that is not on a short list ([`LOOKUPS`]) none of them goes: a later answer can repeat what the tool read.
 //! - The newest pairs that fit into [`MAX_BYTES`] go; none is cut and none is skipped to make room for an older one.
 
 use crate::history::{history_file, safe_chat_id};
+pub use crate::sign_in_receipts::OTHER;
 use crate::sign_in_receipts::Receipts;
 use crate::store::{self, StoreError};
 use crate::transcript::{archive_any, existing_dir, lock_user, tombstoned};
@@ -23,9 +24,6 @@ use std::path::Path;
 
 /// The most text of earlier messages that goes along, bytes.
 pub const MAX_BYTES: usize = 48 * 1024;
-
-/// [`Pair::cli`] of an answer another model gave (the home model or any other that is not a sign-in's).
-pub const OTHER: &str = "other";
 
 /// Since when every way a chat can read the Diary is kept apart from its messages, epoch milliseconds: 2026-12-26 12:00 UTC.
 /// The Diary's own tools mark their chat since a few days earlier, file tools that touch its folder only since the evening
@@ -164,8 +162,7 @@ fn only(m: &JValue, known: &[&str]) -> bool {
 /// Whether this is a finished answer in plain text to a plain question. A list of what may be there, not of what may not: a
 /// tool, a source, a file, a card, a task, a stop, a failure and whatever comes later keep the pair here. So do an answer of
 /// a sign-in without a receipt (it was changed) and one that was kept on this server when others could go to a cloud model.
-/// And it has to carry the server's own word that nothing but the chat was put before the model (`chatOnly`, core
-/// chat-only.cjs): without it nobody knows where the answer comes from.
+/// The page writes these fields, so this only narrows what the server's receipt and the look at the Diary leave.
 fn plain(q: &JValue, a: &JValue) -> bool {
     let route = a.get("routeTarget").get("route").as_str();
     let by = a.get("answeredBy").get("kind").as_str();
@@ -190,10 +187,8 @@ fn plain(q: &JValue, a: &JValue) -> bool {
             "routeTarget",
             "overflow",
             "answeredBy",
-            "chatOnly",
         ],
-    ) && a.get("chatOnly") == &JValue::Bool(true)
-        && (!a.get("routeTarget").truthy() || route == Some("cloud"))
+    ) && (!a.get("routeTarget").truthy() || route == Some("cloud"))
         && (!a.get("answeredBy").truthy() || matches!(by, Some("local" | "cloud")))
         && a.get("content")
             .as_str()
@@ -312,7 +307,10 @@ fn locked(
         };
         let cli = receipts
             .take_from(question, answer)
-            .or_else(|| (at.saturating_add(1) < clean && plain(q, a)).then(|| OTHER.to_owned()));
+            .or_else(|| {
+                (at.saturating_add(1) < clean && plain(q, a) && receipts.take_other(question, answer))
+                    .then(|| OTHER.to_owned())
+            });
         if let Some(cli) = cli {
             going.push(Pair {
                 question: question.to_owned(),
@@ -628,8 +626,29 @@ mod tests {
         assert_eq!((e.pairs.len(), e.total), (1, 1));
     }
 
-    /// The chat with these stored entries (JSON), read with answers of other models asked for.
+    /// Gives every question and answer among these entries the server's receipt as another model's, and no other.
+    fn vouch(c: &Chat, entries: &[&str]) {
+        let _ = std::fs::remove_file(file_for(&c.dir(), "c1"));
+        for two in entries.windows(2) {
+            let [q, a] = [two[0], two[1]].map(|m| js_json::parse(m).unwrap());
+            if !asked(&q) || asked(&a) {
+                continue;
+            }
+            let text = format!(r#"{{"history":[{}]}}"#, two[0]);
+            std::fs::write(history_file(&c.dir(), "c1"), text).unwrap();
+            let [q, a] = [&q, &a].map(|m| m.get("content").as_str().unwrap().to_owned());
+            let given = issue(c.root.path(), ANNA, "c1", OTHER, &q, a.trim()).unwrap();
+            assert_eq!(given, Issued::Kept);
+        }
+    }
+
+    /// The chat with these stored entries (JSON), all vouched for, read with answers of other models asked for.
     fn with_others(c: &Chat, entries: &[&str]) -> Earlier {
+        vouch(c, entries);
+        as_stored(c, entries)
+    }
+
+    fn as_stored(c: &Chat, entries: &[&str]) -> Earlier {
         let text = format!(r#"{{"history":[{}]}}"#, entries.join(","));
         std::fs::write(history_file(&c.dir(), "c1"), text).unwrap();
         let no = |_: &JValue| Some(false);
@@ -644,7 +663,7 @@ mod tests {
         )
     }
     const Q: &str = r#"{"role":"user","content":"Home?","at":1798286400000}"#;
-    const A: &str = r#"{"role":"assistant","content":"HOME","model":"Synth-8B","chatOnly":true,"stats":{"tokens":3},"reasoning":"hm"}"#;
+    const A: &str = r#"{"role":"assistant","content":"HOME","model":"Synth-8B","stats":{"tokens":3},"reasoning":"hm"}"#;
 
     #[test]
     fn a_plain_answer_of_another_model_goes_along_only_when_asked_for_and_is_sealed() {
@@ -664,6 +683,47 @@ mod tests {
     }
 
     #[test]
+    fn what_the_page_writes_about_an_answer_is_no_receipt() {
+        let c = Chat::new(None);
+        assert_eq!(as_stored(&c, &[Q, A]).others(), 0, "none was given");
+        assert_eq!(with_others(&c, &[Q, A]).others(), 1);
+        let padded = A.replace("HOME", " HOME\\n");
+        assert_eq!(as_stored(&c, &[Q, &padded]).others(), 1);
+        for other in [
+            [Q, &A.replace("HOME", "HOME, and more")],
+            [&Q.replace("Home?", "Whose?"), A],
+        ] {
+            assert_eq!(as_stored(&c, &other).others(), 0, "{other:?}");
+        }
+        assert_eq!(as_stored(&c, &[Q, A, Q, A]).others(), 1, "one receipt, one answer");
+        // It is never taken for a sign-in's, nor a sign-in's for it.
+        assert_eq!(c.read(None).pairs.len(), 0);
+        let mut c = Chat::new(None);
+        c.turn("claude", "Home?", "HOME");
+        let e = as_stored(&c, &[Q, A]);
+        assert_eq!((e.pairs.len(), e.others()), (1, 0));
+    }
+
+    /// The look at the Diary is asked first and alone decides: neither a receipt nor a plain answer gets past it.
+    #[test]
+    fn no_receipt_gets_past_the_look_at_the_diary() {
+        let c = Chat::new(None);
+        assert_eq!(with_others(&c, &[Q, A]).others(), 1);
+        for (says, state) in [(Some(true), State::Diary), (None, State::Unchecked)] {
+            let e = read(
+                c.root.path(),
+                ANNA,
+                "c1",
+                None,
+                &|_| false,
+                &|_| says,
+                true,
+            );
+            assert_eq!(e, Earlier::none(state));
+        }
+    }
+
+    #[test]
     fn whatever_is_not_a_plain_finished_answer_stays() {
         let c = Chat::new(None);
         for more in [
@@ -677,7 +737,7 @@ mod tests {
             r#""ui":{"id":"u"}"#,
             r#""coworkTask":{"id":"t"}"#,
             r#""somethingNew":1"#,
-            r#""chatOnly":false"#,
+            r#""chatOnly":true"#,
             r#""answeredBy":{"kind":"account","label":"Claude"}"#,
             r#""answeredBy":{"label":"?"}"#,
             r#""routeTarget":{"route":"local","reason":"sensitive-rule"}"#,
