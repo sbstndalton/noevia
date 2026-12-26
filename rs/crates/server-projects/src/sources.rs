@@ -57,7 +57,13 @@ pub(crate) fn text_len(dir: &std::path::Path, project: &str, file: &JValue) -> O
     if reference.len() != 64 || !reference.bytes().all(hex) {
         return None;
     }
-    Some(open_text(dir, project, reference).ok()?.metadata().ok()?.len())
+    Some(
+        open_text(dir, project, reference)
+            .ok()?
+            .metadata()
+            .ok()?
+            .len(),
+    )
 }
 
 /// A source's text file, `users/<id>/project-sources/<safeId>/<ref>.txt`, opened for reading without

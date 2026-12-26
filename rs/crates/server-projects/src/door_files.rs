@@ -67,7 +67,9 @@ impl Numbers {
         }
         let bytes = read(dir, USED).map_err(StoreError::Io)?.unwrap_or_default();
         let text = String::from_utf8(bytes).map_err(|_| StoreError::Corrupt)?;
-        let whole = text.rfind('\n').map_or("", |end| text.get(..end).unwrap_or(""));
+        let whole = text
+            .rfind('\n')
+            .map_or("", |end| text.get(..end).unwrap_or(""));
         let mut seen = HashMap::new();
         for line in whole.lines() {
             let (number, at) = line.split_once(' ').ok_or(StoreError::Corrupt)?;
@@ -273,7 +275,9 @@ mod tests {
         assert_eq!(lines, ["a 1000", "c 1000"]);
         std::fs::write(&file, "{\nb 1000\n").unwrap();
         assert!(Numbers::default().take(d.path(), "d", 1000, 1000).is_err());
-        assert!(Numbers::default().take(&d.path().join("gone"), "d", 1, 1).is_err());
+        assert!(Numbers::default()
+            .take(&d.path().join("gone"), "d", 1, 1)
+            .is_err());
     }
 
     #[test]
@@ -285,13 +289,21 @@ mod tests {
         }
         assert_eq!(n.seen.len(), MOST_USED / 2);
         assert!(n.take(d.path(), "a", 1000, 1000).unwrap(), "room is kept");
-        n.seen.extend((0..MOST_USED).map(|i| (format!("x{i}"), 1000)));
+        n.seen
+            .extend((0..MOST_USED).map(|i| (format!("x{i}"), 1000)));
         assert!(n.take(d.path(), "b", 1000, 1000).is_err());
-        assert!(n.take(d.path(), "b", 1300, 1300).unwrap(), "the old ones went");
+        assert!(
+            n.take(d.path(), "b", 1300, 1300).unwrap(),
+            "the old ones went"
+        );
         n.lines = MOST_USED;
         assert!(n.take(d.path(), "c", 1300, 1300).unwrap());
         let text = std::fs::read_to_string(d.path().join(USED)).unwrap();
-        assert_eq!(text.lines().count(), 2, "written anew, without the old ones");
+        assert_eq!(
+            text.lines().count(),
+            2,
+            "written anew, without the old ones"
+        );
     }
 
     #[test]

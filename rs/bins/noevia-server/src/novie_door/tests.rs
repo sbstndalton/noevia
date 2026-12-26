@@ -333,9 +333,13 @@ fn an_off_during_the_writing_of_an_on_has_the_last_word() {
 #[test]
 fn a_switch_nobody_can_read_is_written_and_not_called_saved() {
     let mut set = Set::new();
-    let home = set.dir.path().join("users/00000000-0000-4000-8000-0000000000a1");
+    let home = set
+        .dir
+        .path()
+        .join("users/00000000-0000-4000-8000-0000000000a1");
     std::fs::create_dir_all(&home).unwrap();
-    set.env.insert("UI_DATA_DIR", set.dir.path().display().to_string());
+    set.env
+        .insert("UI_DATA_DIR", set.dir.path().display().to_string());
     let read = |set: &Set| set.read().unwrap().unwrap().live;
     door_files::set_switch(&home, true, 5).unwrap();
     assert!(read(&set).on());

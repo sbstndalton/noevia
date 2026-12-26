@@ -135,13 +135,15 @@ pub async fn read(
         }
         Ask::Item(p, item) => {
             let project = p.clone();
-            with_reader(app, user, place, move |r| r.item(&p, &item, diary_on, alone))
-                .await
-                .map(|got| Read {
-                    got,
-                    project: Some(project.clone()),
-                })
-                .map_err(|no| (no, (no == No::DiaryOff).then_some(project)))
+            with_reader(app, user, place, move |r| {
+                r.item(&p, &item, diary_on, alone)
+            })
+            .await
+            .map(|got| Read {
+                got,
+                project: Some(project.clone()),
+            })
+            .map_err(|no| (no, (no == No::DiaryOff).then_some(project)))
         }
         Ask::Code if !code_on(app).await => Ok(Read {
             got: nothing(),
@@ -194,7 +196,8 @@ fn question<'c>(
 
 async fn task(app: &Arc<App>, user: &str, id: String, place: &Place) -> Result<Read, No> {
     let task = id.clone();
-    let (project, mut pieces, waits) = with_reader(app, user, place, move |r| r.code_task(&task)).await?;
+    let (project, mut pieces, waits) =
+        with_reader(app, user, place, move |r| r.code_task(&task)).await?;
     let dir = app.config.data_dir.clone().ok_or(No::Unavailable)?;
     let facts = code_routes::facts(app, &dir, user)
         .await

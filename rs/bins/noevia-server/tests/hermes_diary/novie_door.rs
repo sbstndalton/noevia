@@ -1684,12 +1684,15 @@ async fn too_many_at_once_are_told_until_when() {
 /// A request that names question `id` in the journal of code task `task`.
 fn code_question(dir: &Path, task: &str, project: &str, id: &str, action: &str) {
     code_task(dir, task, project, "Paint the door");
-    let file = account(dir, OWNER_A).join("jobs").join(format!("{task}.jsonl"));
+    let file = account(dir, OWNER_A)
+        .join("jobs")
+        .join(format!("{task}.jsonl"));
     let text = std::fs::read_to_string(&file).unwrap();
     let mut rows: Vec<&str> = text.lines().take(2).collect();
-    let asked = json!({"job": task, "seq": 3, "type": "approval.requested", "at": 1_798_000_002_000_i64,
+    let asked =
+        json!({"job": task, "seq": 3, "type": "approval.requested", "at": 1_798_000_002_000_i64,
         "data": {"action": action, "parked": {"id": id, "kind": "review"}}})
-    .to_string();
+        .to_string();
     rows.push(&asked);
     std::fs::write(&file, format!("{}\n", rows.join("\n"))).unwrap();
 }
@@ -1706,7 +1709,11 @@ async fn a_question_in_a_tasks_journal_waits_too_and_none_of_a_hidden_project() 
     let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     v["projects"][2]["chats"] = json!([{"id": "c-hidden", "title": MARK}]);
     std::fs::write(&file, v.to_string()).unwrap();
-    chat(d.path(), "c-hidden", json!([{"role": "user", "content": "x"}]));
+    chat(
+        d.path(),
+        "c-hidden",
+        json!([{"role": "user", "content": "x"}]),
+    );
     code_question(d.path(), ASKS, "proj-lamp", "q-asks", "review_change");
     code_question(d.path(), HIDDEN, "cowork-diary-extras", "q-hidden", MARK);
     let door = open_with(d.path(), &[]).await;
@@ -1722,14 +1729,21 @@ async fn a_question_in_a_tasks_journal_waits_too_and_none_of_a_hidden_project() 
     };
     door.b.app.approvals.open(question).unwrap();
     let r = door.get("/waiting").await;
-    assert!(!r.body.contains(MARK) && !r.body.contains("q-hidden"), "{}", r.body);
+    assert!(
+        !r.body.contains(MARK) && !r.body.contains("q-hidden"),
+        "{}",
+        r.body
+    );
     assert_eq!(
         r.json()["pieces"],
         json!([{"id": "q-asks", "kind": "question", "by": "foreign", "title": "review_change: Paint the door", "state": "waiting"}])
     );
     let task = door.pieces(&format!("/code/{ASKS}")).await;
     assert_eq!(find(&task, "q-asks")["title"], "review_change");
-    assert_eq!(door.no(&get_(&format!("/code/{HIDDEN}"))).await, no(404, "missing"));
+    assert_eq!(
+        door.no(&get_(&format!("/code/{HIDDEN}"))).await,
+        no(404, "missing")
+    );
 }
 
 #[tokio::test]
@@ -1745,8 +1759,15 @@ async fn nothing_of_hers_delays_his_off() {
     let since = std::time::Instant::now();
     let off = door.set(false).await.json();
     let page = door.his("GET", PAGE, "").await.json();
-    assert!(since.elapsed() < Duration::from_millis(1500), "{:?}", since.elapsed());
-    assert_eq!((&off["on"], &off["saved"], &off["connections"]), (&json!(false), &json!(true), &json!("closed")));
+    assert!(
+        since.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        since.elapsed()
+    );
+    assert_eq!(
+        (&off["on"], &off["saved"], &off["connections"]),
+        (&json!(false), &json!(true), &json!("closed"))
+    );
     assert_eq!((&page["on"], &page["saved"]), (&json!(false), &json!(true)));
 }
 
@@ -1836,7 +1857,11 @@ async fn a_very_long_one_comes_whole_and_is_read_alone() {
     std::fs::write(&file, v.to_string()).unwrap();
     // A chat over 32 MiB, too.
     let said = "wave ".repeat(7 << 20);
-    chat(d.path(), "c-plain", json!([{"role": "user", "content": said}, {"role": "assistant", "content": "the end"}]));
+    chat(
+        d.path(),
+        "c-plain",
+        json!([{"role": "user", "content": said}, {"role": "assistant", "content": "the end"}]),
+    );
     let door = open_with(d.path(), &[]).await;
     door.set(true).await;
     let parts = door.pieces("/projects/proj-lamp").await;
@@ -1856,12 +1881,24 @@ async fn a_very_long_one_comes_whole_and_is_read_alone() {
     assert!(got == text, "{} of {}", got.len(), text.len());
     let chat = "/projects/proj-lamp/items/chat:c-plain";
     let v = door.get(chat).await.json();
-    assert_eq!(v["pieces"][1]["text"].as_str().unwrap().len(), (1 << 20) - "Paint".len());
-    let v = door.get(&format!("{chat}?after=1.{}", said.len() - 5)).await.json();
-    assert_eq!((&v["pieces"][0]["text"], &v["pieces"][1]["text"]), (&json!("wave "), &json!("the end")));
+    assert_eq!(
+        v["pieces"][1]["text"].as_str().unwrap().len(),
+        (1 << 20) - "Paint".len()
+    );
+    let v = door
+        .get(&format!("{chat}?after=1.{}", said.len() - 5))
+        .await
+        .json();
+    assert_eq!(
+        (&v["pieces"][0]["text"], &v["pieces"][1]["text"]),
+        (&json!("wave "), &json!("the end"))
+    );
     // Beyond what Noevia reads for anybody: named, without text.
     let v = door.pieces(&of("over.md")).await;
-    assert_eq!((&v[0]["state"], v[0].get("text")), (&json!("too_long"), None));
+    assert_eq!(
+        (&v[0]["state"], v[0].get("text")),
+        (&json!("too_long"), None)
+    );
     // While somebody else reads, a short one comes and the long one waits.
     let place = novie_door::testing::hold_reading(&door.b.app, 1).unwrap();
     assert_eq!(door.pieces(&of("short.md")).await[0]["text"], "short");
@@ -1901,7 +1938,10 @@ async fn a_body_is_read_up_to_its_limit_only() {
     let d = tempfile::tempdir().unwrap();
     let door = open(d.path()).await;
     // Both are signed as they are. The first is read and is no read of hers; the second isn't read to its end.
-    for (long, want) in [(64 * 1024, no(404, "missing")), (64 * 1024 + 1, no(403, "signature"))] {
+    for (long, want) in [
+        (64 * 1024, no(404, "missing")),
+        (64 * 1024 + 1, no(403, "signature")),
+    ] {
         let body: &'static str = Box::leak("x".repeat(long).into_boxed_str());
         let mut ask = get_("/projects");
         ask.body = (body, body);
@@ -1915,7 +1955,12 @@ async fn a_page_of_his_from_another_site_gets_nothing() {
     let door = open(d.path()).await;
     let addr = door.b.public_addr;
     for path in [PAGE.to_owned(), format!("{PAGE}/last")] {
-        for (site, open) in [("same-origin", true), ("cross-site", false), ("same-site", false), ("none", false)] {
+        for (site, open) in [
+            ("same-origin", true),
+            ("cross-site", false),
+            ("same-site", false),
+            ("none", false),
+        ] {
             let mut h = cookie_hdrs(addr, COOKIE_A);
             h.push(format!("Sec-Fetch-Site: {site}"));
             let r = send(addr, "GET", &path, &h, "").await;
@@ -1929,17 +1974,30 @@ async fn every_page_of_a_diary_chat_is_a_diary_read_and_none_comes_without_its_l
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
     furnish(d.path());
-    let mut many: Vec<Value> = (0..250).map(|i| json!({"role": "user", "content": format!("n{i}")})).collect();
+    let mut many: Vec<Value> = (0..250)
+        .map(|i| json!({"role": "user", "content": format!("n{i}")}))
+        .collect();
     many.push(json!({"role": "assistant", "content": MARK, "toolCalls": [{"name": "diary_search", "args": "{}"}]}));
     chat(d.path(), "c-diary", json!(many));
     let door = open_with(d.path(), &[]).await;
     door.set(true).await;
     door.diary(true).await;
     let log = account(d.path(), OWNER_A).join("hermes-diary-audit.jsonl");
-    let reads = || std::fs::read_to_string(&log).unwrap().matches("read_chat").count();
-    let first = door.get("/projects/proj-lamp/items/chat:c-diary").await.json();
+    let reads = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .matches("read_chat")
+            .count()
+    };
+    let first = door
+        .get("/projects/proj-lamp/items/chat:c-diary")
+        .await
+        .json();
     assert_eq!(reads(), 1);
-    let next = format!("/projects/proj-lamp/items/chat:c-diary?after={}", first["next"].as_str().unwrap());
+    let next = format!(
+        "/projects/proj-lamp/items/chat:c-diary?after={}",
+        first["next"].as_str().unwrap()
+    );
     let r = door.get(&next).await;
     assert!(r.status == 200 && r.body.contains(MARK));
     assert_eq!(reads(), 2, "the second page counts, too");

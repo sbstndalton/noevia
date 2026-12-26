@@ -736,9 +736,11 @@ async fn admitted(
         result: result.to_owned(),
     };
     if worth_a_row(live, &done)
-        && with_files(app, settings, move |dir, _| door_files::note(dir, &row).ok())
-            .await
-            .is_none()
+        && with_files(app, settings, move |dir, _| {
+            door_files::note(dir, &row).ok()
+        })
+        .await
+        .is_none()
     {
         return Err(Refusal::Unavailable);
     }
