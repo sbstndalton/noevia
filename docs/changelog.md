@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+A chat deleted while it answers stays deleted: its turn stops within about a second, the model with it, and nothing of the reply is written again, not even for a moment (#2977). After a stall of the home server the app starts again: each of its start checks may take 60 seconds instead of 10, and “too slow”, “cannot be run” and “wrong version” are three different messages. A wrong version still stops the start (#2702). One lost answer between the two halves of the app no longer gives errors for up to 15 seconds (#2892, #2410). A start that fails says in the log at which step and with which code (#2275).
+
 There is one logo, the planet. The choice in Settings, Appearance is gone; whoever had chosen the other one sees the planet in the app, on the sign-in page, in the tab and in notices. An icon already on a home screen can keep the old picture until Noevia is added again.
 
 Signed-in devices: "Signed out that device." stands there only once the server has said yes and the device is gone from the list; otherwise the page says what is so. While one is being signed out, the other buttons wait.

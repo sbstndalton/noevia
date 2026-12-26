@@ -233,3 +233,18 @@ test('the start id comes from the supervisor when it is well formed', () => {
   }
   assert.notEqual(read(''), read(''), 'each process without one makes its own');
 });
+
+test('noevia#2977: once the chat is deleted nothing of its reply is written again, by a save or at the end', async () => {
+  const dir = temp(), record = createTurnRecord();
+  record.observe({ type: 'delta', text: 'Synthetic words.' });
+  let deleted = false;
+  const saves = partial.startPartialSaves({ dir, chatId: 'c-2977', record, everyMs: 5, deleted: () => deleted });
+  await wait(40);
+  assert.equal(partial.readPartial(dir, 'c-2977').content, 'Synthetic words.');
+  deleted = true;
+  fs.rmSync(partial.fileFor(dir, 'c-2977'));
+  await wait(40);
+  assert.equal(partial.readPartial(dir, 'c-2977'), null, 'no save brings it back');
+  saves.finish({ keep: record.partialEntry() });
+  assert.equal(partial.readPartial(dir, 'c-2977'), null, 'nor does the end of the turn');
+});

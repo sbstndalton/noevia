@@ -27,7 +27,7 @@ for(const entry of ['main','ready','handler']) for(const paired of [false,true])
       if(entry==='main'&&paired)child.stdout.on('data',()=>{if(log.includes('listening on')){clearTimeout(timer);child.kill('SIGTERM');resolve(0);}});
     });
     // handleRequest maps a startup refusal to 503; it must still log the pairing refusal.
-    if(!paired){assert.match(log,entry==='main'?/readiness or initialisation failed/:/Native auto-roles write pairing is required/);if(entry!=='handler')assert.notEqual(outcome,0);}
+    if(!paired){assert.match(log,entry==='main'?/readiness or initialisation failed: step=auto-roles pairing cause=Error why=proof status 404 /:/Native auto-roles write pairing is required/);if(entry!=='handler')assert.notEqual(outcome,0);}
     else assert.equal(outcome,0,log);
   });
 }
