@@ -255,7 +255,7 @@ impl Live {
             let left = open.there.range(..until);
             left.filter_map(|(_, how)| how.clone()).collect()
         });
-        println!("[novie-door] off: {} ended by force", left.len());
+        println!("{}", forced(left.len()));
         for how in &left {
             how.abort();
         }
@@ -275,6 +275,11 @@ impl Live {
         };
         tokio::time::timeout(most, gone).await.is_ok()
     }
+}
+
+/// The line for the server's log. It gets a number and can say nothing else.
+fn forced(connections: usize) -> String {
+    format!("[novie-door] off: {connections} ended by force")
 }
 
 /// For the end-to-end tests only.
@@ -648,8 +653,24 @@ fn forwarded(headers: &HeaderMap) -> bool {
 }
 
 /// One more in the last minute, if there is room; otherwise when there is again (seconds).
+///
+/// Whose count it is: the door's, and so hers. Only one address is let in at all, so everything that knocks comes from her
+/// machine, whichever program there sent it and whatever key it shows. A count for each key, connection or request header
+/// would be one that whoever knocks could start anew. He never comes through here: his page has routes of its own.
+///
+/// Looking and counting happen under one lock, so a burst can't slip in between. The window slides: each place becomes free
+/// a minute after it was taken, nothing empties it at once, and what is refused takes none. If the count can't be read
+/// (somebody panicked with the lock), nobody gets in.
 fn room(slot: &Mutex<VecDeque<Instant>>, most: usize, take: bool) -> Result<(), i64> {
-    let now = Instant::now();
+    room_at(slot, most, take, Instant::now())
+}
+
+fn room_at(
+    slot: &Mutex<VecDeque<Instant>>,
+    most: usize,
+    take: bool,
+    now: Instant,
+) -> Result<(), i64> {
     let Ok(mut asked) = slot.lock() else {
         return Err(now_s() + 60);
     };

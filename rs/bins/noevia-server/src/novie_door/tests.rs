@@ -352,3 +352,83 @@ fn a_switch_nobody_can_read_is_written_and_not_called_saved() {
     assert_eq!(door_files::switch(&home).unwrap(), (false, Some(9)));
     assert_eq!(live.switch().stored, Some(false));
 }
+
+#[test]
+fn the_line_about_an_end_by_force_is_a_count_and_nothing_else() {
+    assert_eq!(forced(3), "[novie-door] off: 3 ended by force");
+}
+
+/// The limit of knocks (its end-to-end half: `three_hundred_knocks_a_minute_and_no_more_also_while_it_is_off`). The count is
+/// the door's own, for the one address that is let in: her machine, not a key, a connection or him.
+#[test]
+fn a_minute_holds_three_hundred_knocks_in_any_order() {
+    let knock =
+        |slot: &Mutex<VecDeque<Instant>>, at| room_at(slot, KNOCKS_A_MINUTE, true, at).is_ok();
+    let begin = Instant::now();
+    let at = |ms: u64| begin + Duration::from_millis(ms);
+
+    // Ten a second for half a minute: 300 fit, and the next one doesn't, however often it tries.
+    let slot = Mutex::default();
+    for i in 0..300 {
+        assert!(knock(&slot, at(i * 100)), "{i}");
+    }
+    for ms in (30_000..60_000).step_by(500) {
+        assert!(!knock(&slot, at(ms)), "{ms}");
+    }
+    // The window slides: a minute after the first knock one place is free, not three hundred.
+    assert!(knock(&slot, at(60_000)));
+    assert!(!knock(&slot, at(60_050)));
+    assert!(knock(&slot, at(60_100)));
+    // In no minute there are ever more than 300.
+    let mut came = Vec::new();
+    let slot = Mutex::default();
+    for ms in (0..200_000).step_by(37) {
+        if knock(&slot, at(ms)) {
+            came.push(ms);
+        }
+    }
+    for (i, first) in came.iter().enumerate() {
+        let within = came[i..]
+            .iter()
+            .take_while(|ms| **ms < first + 60_000)
+            .count();
+        assert!(within <= 300, "{within} from {first}");
+    }
+    assert!(came.len() > 900);
+}
+
+#[test]
+fn a_burst_from_everywhere_at_once_gets_three_hundred_and_no_more() {
+    let slot = Mutex::default();
+    let through = std::sync::atomic::AtomicUsize::new(0);
+    let together = std::sync::Barrier::new(16);
+    std::thread::scope(|s| {
+        for _ in 0..16 {
+            s.spawn(|| {
+                together.wait();
+                for _ in 0..200 {
+                    if room(&slot, KNOCKS_A_MINUTE, true).is_ok() {
+                        through.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(through.into_inner(), 300);
+}
+
+#[test]
+fn a_count_nobody_can_read_lets_nobody_in() {
+    let slot: Mutex<VecDeque<Instant>> = Mutex::default();
+    let broken = std::thread::scope(|s| {
+        s.spawn(|| {
+            let _held = slot.lock().unwrap();
+            std::panic::resume_unwind(Box::new("with the lock in its hand"));
+        })
+        .join()
+    });
+    assert!(broken.is_err() && slot.is_poisoned());
+    for take in [true, false] {
+        assert!(room(&slot, KNOCKS_A_MINUTE, take).is_err());
+    }
+}

@@ -1899,21 +1899,24 @@ async fn a_very_long_one_comes_whole_and_is_read_alone() {
         (&v[0]["state"], v[0].get("text")),
         (&json!("too_long"), None)
     );
-    // While somebody else reads, a short one comes and the long one waits.
-    let place = novie_door::testing::hold_reading(&door.b.app, 1).unwrap();
-    assert_eq!(door.pieces(&of("short.md")).await[0]["text"], "short");
-    let waits = async {
-        let since = std::time::Instant::now();
-        let r = door.get(&of("long.md")).await;
-        (r.status, since.elapsed())
-    };
-    let frees = async {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        drop(place);
-    };
-    let ((status, took), ()) = tokio::join!(waits, frees);
-    assert_eq!(status, 200);
-    assert!(took >= Duration::from_millis(1400), "{took:?}");
+    // While somebody else reads, a short one comes and the long ones wait.
+    for path in [of("long.md"), chat.to_owned()] {
+        let place = novie_door::testing::hold_reading(&door.b.app, 1).unwrap();
+        assert_eq!(door.pieces(&of("short.md")).await[0]["text"], "short");
+        let freed = std::sync::atomic::AtomicBool::new(false);
+        let waits = async {
+            let status = door.get(&path).await.status;
+            (status, freed.load(Ordering::SeqCst))
+        };
+        let frees = async {
+            // Longer than reading it takes.
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            freed.store(true, Ordering::SeqCst);
+            drop(place);
+        };
+        let (came, ()) = tokio::join!(waits, frees);
+        assert_eq!(came, (200, true), "{path} didn't wait");
+    }
 }
 
 #[tokio::test]
@@ -2001,11 +2004,39 @@ async fn every_page_of_a_diary_chat_is_a_diary_read_and_none_comes_without_its_l
     let r = door.get(&next).await;
     assert!(r.status == 200 && r.body.contains(MARK));
     assert_eq!(reads(), 2, "the second page counts, too");
-    // The line can't be written: nothing comes, on neither page.
+    // The line can't be written: nothing comes, on neither page, and his list names no read that wasn't one.
+    let kept = std::fs::read(&log).unwrap();
     std::fs::remove_file(&log).unwrap();
     std::fs::create_dir(&log).unwrap();
     for path in ["/projects/proj-lamp/items/chat:c-diary", &next] {
         assert_eq!(door.no(&get_(path)).await, no(403, "diary_off"), "{path}");
+    }
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::write(&log, kept).unwrap();
+    let list = owner_call(&door.b, "GET", "audit", COOKIE_A, Value::Null).await;
+    assert_eq!(list.body.matches("read_chat").count(), 2, "{}", list.body);
+}
+
+#[tokio::test]
+async fn three_hundred_knocks_a_minute_and_no_more_also_while_it_is_off() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    door.set(false).await;
+    let mut line = door.line().await.unwrap();
+    for i in 0..300 {
+        let r = say(&mut line, &get_("/projects").raw()).await.unwrap();
+        assert_eq!((r.status, &r.json()["error"]), (403, &json!("off")), "{i}");
+    }
+    for on in [false, true] {
+        door.set(on).await;
+        let r = door.get("/projects").await;
+        assert_eq!(
+            (r.status, &r.json()["error"]),
+            (429, &json!("slow")),
+            "{on}"
+        );
+        let wait = r.json()["until"].as_i64().unwrap() - now_s();
+        assert!((0..=61).contains(&wait), "{wait}");
     }
 }
 

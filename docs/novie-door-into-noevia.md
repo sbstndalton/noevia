@@ -126,15 +126,15 @@ file. In a container with an address of its own, publish the port on the private
 (`"192.0.2.10:8098:8098"`) and never through a proxy. The address she comes from must reach the container unchanged;
 if Docker replaces it with the bridge's address, every request ends without an answer.
 
-**Her key** is made on the server, in the running app's container:
+**Her key** is made on the server by a command, not by a page or a route:
 
 ```sh
-docker exec <web container> noevia-server --novie-door-key /srv/noevia-home/novie-key
+noevia-server --novie-door-key <new folder>
 ```
 
-It makes the folder (it must not exist, and must not lie in the app's data, which is backed up) and writes the token into
-`token` in it, readable only by the app's user. `/srv/noevia-home` is memory, not a disk. The command prints the key's id,
-never the token, and each key made or ended is a line in the audit log. Running it again ends the old key and makes a new one.
-Then root moves the file out of the container and deletes it there, she fetches it once, and it is deleted on the server too.
+It needs the app's data folder and the two settings `NOEVIA_NOVIE_DOOR=1` and `NOEVIA_NOVIE_DOOR_ACCOUNT`, and the app may run or
+be stopped. It makes the folder (it must not exist, and must not lie in the app's data, which is backed up) and writes the token
+into `token` in it, readable only by the user it runs as. It prints the key's id, never the token, and each key made or ended is
+a line in the audit log. Running it again ends the old key and makes a new one. She fetches the file once, then it is deleted.
 
 To turn it off: his switch, at once. To take it away: `NOEVIA_NOVIE_DOOR=0`, recreate `web`, revoke the token.
