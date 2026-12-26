@@ -4555,10 +4555,11 @@ async fn receipts_of_core_prepared_turns_inner() {
         .unwrap();
     // Core's own word on the turn's meta event, and the history the page sent.
     let turn = |history: &str| {
-        let text = js::stringify(&base);
-        assert!(text.contains(r#""type":"meta""#));
-        let text = text.replace(r#""type":"meta""#, r#""type":"meta","chatOnly":true"#);
-        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&js::stringify(&base)).unwrap();
+        let first = v["handoff"]["raw"][0].as_str().unwrap();
+        let told = first.replace(r#""type":"meta""#, r#""type":"meta","chatOnly":true"#);
+        assert_ne!(first, told);
+        v["handoff"]["raw"][0] = told.into();
         v["input"]["body"]["history"] = serde_json::from_str(history).unwrap();
         wtf16::parse(&v.to_string()).unwrap()
     };
