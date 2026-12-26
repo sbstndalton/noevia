@@ -7523,6 +7523,55 @@ async fn after_an_answer_that_had_to_stay_the_next_one_stays_too() {
     page_turn(&f, &second, false).await;
     put_history(&f, &second["saved"].take());
     assert!(others_now(&f).is_empty());
+    // The same words in the answer to a harmless question.
+    fresh(None, "");
+    let mut told = turns[0].clone();
+    told["says"] = "Your password: hunter2xyz9".into();
+    page_turn(&f, &told, false).await;
+    let question = told["saved"][0].clone();
+    put_history(&f, &serde_json::json!([question, {"role": "assistant", "content": told["says"]}]));
+    assert!(others_now(&f).is_empty());
+    assert!(!f.user_dir.join("sign-in-receipts-c1.json").exists());
+}
+
+/// A reply that was stopped, or whose reader went away, is no whole answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_that_was_cut_short_gets_no_receipt() {
+    let f = others_front().await;
+    let receipts = |chat: &str| f.user_dir.join(format!("sign-in-receipts-{chat}.json"));
+    let list = r#"[{"id":"qa-cut-stop","title":"t"},{"id":"qa-cut-left","title":"t"},{"id":"qa-cut-none","title":"t"}]"#;
+    std::fs::write(f.user_dir.join("free-chats.json"), list).unwrap();
+    let mut client = turn_that_goes_on(&f, "qa-cut-stop", "qa-cut-1").await;
+    stop_answer(&f, "qa-cut-stop", "qa-cut-1").await;
+    let mut rest = Vec::new();
+    let _ = client.read_to_end(&mut rest).await;
+    until("the stopped reply was saved", || {
+        replied(&f, "qa-cut-stop")
+    })
+    .await;
+    assert!(!receipts("qa-cut-stop").exists());
+    // Not kept, and gone after the first words.
+    seed_turn(&f, "qa-cut-left", "QA synthetic: leave me");
+    let body = r#"{"chatId":"qa-cut-left","message":"QA synthetic: leave me","history":[]}"#;
+    let req = format!("POST /api/chat HTTP/1.1\r\nhost: front.test\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {}\r\nx-csrf-token: {}\r\ncontent-length: {}\r\n\r\n{body}", f.jar, f.csrf, body.len());
+    let mut client = TcpStream::connect(f.addr).await.unwrap();
+    client.write_all(req.as_bytes()).await.unwrap();
+    let (mut read, mut buf) = (Vec::new(), [0u8; 4096]);
+    while !String::from_utf8_lossy(&read).contains(HELLO) {
+        let n = client.read(&mut buf).await.unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&read));
+        read.extend_from_slice(&buf[..n]);
+    }
+    drop(client);
+    until("the cut reply was saved", || replied(&f, "qa-cut-left")).await;
+    assert!(!receipts("qa-cut-left").exists());
+    // The same turn with its end has one.
+    f.engine.stream_stays_open.store(false, Ordering::SeqCst);
+    seed_turn(&f, "qa-cut-none", "QA synthetic: whole");
+    let body = r#"{"chatId":"qa-cut-none","message":"QA synthetic: whole","history":[]}"#;
+    let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), body).await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(receipts("qa-cut-none").exists());
 }
 
 /// A summary of earlier turns can hold what the messages shown no longer do.

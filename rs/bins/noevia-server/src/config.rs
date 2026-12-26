@@ -1309,9 +1309,11 @@ impl Config {
         let sign_in_history = server_features::parse_env(get(SIGN_IN_HISTORY).as_deref())
             .map_err(|e| format!("{SIGN_IN_HISTORY}: {e}"))?
             .unwrap_or(false);
+        // Without the earlier messages there is nothing for these answers to go along with, and no receipt of them is kept.
         let sign_in_others = server_features::parse_env(get(SIGN_IN_OTHER_ANSWERS).as_deref())
             .map_err(|e| format!("{SIGN_IN_OTHER_ANSWERS}: {e}"))?
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && sign_in_history;
         let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
         let diary_persistent_grant = match get(DIARY_PERSISTENT_GRANT).as_deref() {
             None | Some("") | Some("0") => false,

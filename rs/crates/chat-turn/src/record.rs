@@ -1351,6 +1351,10 @@ mod tests {
             assert_eq!(call(name, ""), None, "a tool that is only called so");
         }
         assert_eq!(call("wiki_search", r#","public":true"#), None);
+        // The second call is known and the first is not: something ran that nobody can name.
+        let second = r#"{"type":"tool","index":1,"name":"tavily_search"}"#;
+        let result = r#"{"type":"tool_result","index":1,"name":"tavily_search","result":"r","public":true}"#;
+        assert_eq!(told(&[meta, second, result, text]), None);
     }
 
     /// Exactly three tools of the public web's box. One more is a decision, not an addition: it has to be made here, too.

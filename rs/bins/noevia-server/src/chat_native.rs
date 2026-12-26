@@ -400,6 +400,11 @@ async fn room(tx: &mpsc::UnboundedSender<Bytes>, queued: &Queued) -> bool {
     }
 }
 
+/// Whether a turn came to its own end with somebody there: it was not left or stopped, and no newer turn of the chat took over.
+fn ended_whole(ended: &native::Ended, left: bool, stopped: bool, stale: bool) -> bool {
+    matches!(ended, native::Ended::Done) && !left && !stopped && !stale
+}
+
 /// Tells a turn's record that its answer does not rest on the chat alone, whatever its `meta` event said.
 fn not_the_chat_alone() -> JValue {
     js::obj([("type", js::s("chatOnly"))])
@@ -1260,7 +1265,7 @@ async fn drive_prepared(
     let left = matches!(ended, native::Ended::Left) || (host.left() && !error_reached_live_client);
     // A whole answer that rests on the chat alone gets the server's receipt, before the stream ends (the page asks what goes along after that): only
     // with it may it go along to one of the person's sign-ins later (server_projects::sign_in_history).
-    if app_others && matches!(ended, native::Ended::Done) && !left && !stopped && !stale_turn {
+    if app_others && ended_whole(&ended, left, stopped, stale_turn) {
         let answer = host.saving.lock().ok().and_then(|s| {
             s.record
                 .chat_alone()
@@ -7265,6 +7270,21 @@ mod engine_metrics_captured_fixture_tests {
         srv.abort();
     }
 
+    #[test]
+    fn a_turn_ended_whole_only_when_nothing_cut_it_short() {
+        use native::Ended::{Done, Error, Left};
+        assert!(ended_whole(&Done, false, false, false));
+        for (ended, left, stopped, stale) in [
+            (Error, false, false, false),
+            (Left, false, false, false),
+            (Done, true, false, false),
+            (Done, false, true, false),
+            (Done, false, false, true),
+        ] {
+            assert!(!ended_whole(&ended, left, stopped, stale));
+        }
+    }
+
     /// A whole turn of another model leaves the server's receipt only by the server's own word, only while the switch is on
     /// and only if all it was given of the chat has one. Here for a turn core prepared; tests/chat_prepare_native.rs runs the others.
     #[tokio::test]
@@ -7299,6 +7319,7 @@ mod engine_metrics_captured_fixture_tests {
         });
         let word = r#"{"type":"meta","model":"qa-model","chatOnly":true}"#;
         for (on, events, proven, given) in [
+            ("without earlier messages", vec![word], true, false),
             ("1", vec![word], true, true),
             ("0", vec![word], true, false),
             ("1", vec![word], false, false),
@@ -7324,8 +7345,10 @@ mod engine_metrics_captured_fixture_tests {
                     "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
                     "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret".into()),
                     "UI_DATA_DIR" => Some(d.path().display().to_string()),
-                    "NOEVIA_FEATURE_SIGN_IN_HISTORY" => Some("1".into()),
-                    "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS" => Some(on.into()),
+                    "NOEVIA_FEATURE_SIGN_IN_HISTORY" => (on.len() == 1).then(|| "1".into()),
+                    "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS" => {
+                        Some(if on == "0" { "0" } else { "1" }.into())
+                    }
                     _ => None,
                 })
                 .unwrap(),
