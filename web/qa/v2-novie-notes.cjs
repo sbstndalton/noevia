@@ -88,11 +88,16 @@ async function unlock(ctx, page, base) {
 const fits = async (page, label, touch) => {
   const info = await page.evaluate(() => {
     const root = document.querySelector('.nn') || document.querySelector('.nt');
-    // Inline prose wikilinks keep natural baseline flow (every linked note also has a >=44px chip below).
-    const buttons = root ? [...root.querySelectorAll('button, input')].filter((el) => el.getClientRects().length && !el.classList.contains('diary-markdown-link')) : [];
+    const buttons = root ? [...root.querySelectorAll('button, input')].filter((el) => el.getClientRects().length) : [];
     const small = buttons.map((el) => {
       const r = el.getBoundingClientRect();
-      return { what: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24), w: Math.round(r.width), h: Math.round(r.height) };
+      // Account for ::after touch-target expanders on inline prose links so lines don't shift.
+      const after = window.getComputedStyle(el, '::after');
+      const hasAfter = after && after.content && after.content !== 'none' && after.position === 'absolute';
+      const top = hasAfter ? Math.min(0, parseFloat(after.top) || 0) : 0;
+      const bottom = hasAfter ? Math.min(0, parseFloat(after.bottom) || 0) : 0;
+      const hitH = r.height - top - bottom;
+      return { what: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24), w: Math.round(r.width), h: Math.round(hitH) };
     }).filter((b) => b.h < 44);
     const over = document.documentElement.scrollWidth - document.documentElement.clientWidth;
     const header = document.querySelector('.top[data-mobile]');
@@ -139,7 +144,10 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
     await page.locator('[data-novie-laid]').waitFor({ timeout: 20000 });
     const laidText = await page.locator('[data-novie-laid]').textContent();
     check(!/remembered|read|used/i.test(laidText || ''), `${name}: laid avoids forbidden words`, laidText);
-    if (name === '1280-dark' || name === '390-trueblack') await shot('chat-laid');
+    if (name === '1280-dark' || name === '390-trueblack') {
+      await shot('chat-laid');
+      if (phone) await fits(page, `${name} chat-laid`, true);
+    }
 
     // Open Her notes via laid button (tests chat -> note flow too).
     await page.locator('[data-novie-laid] button').first().click();
@@ -209,7 +217,103 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
       check(!/Lemon tree|blue pot|secret-body-only-word/.test(stored), `${name}: nothing stored in browser storage`);
     }
 
+    if (name === '320-de-dark') {
+      const longTitle = 'A'.repeat(60) + 'ReplacingNoteTitle';
+      const notes = [
+        { id: 'old_long', title: 'Old plan', kind: 'decision', line: 'Short line.', changed: '2026-06-01T00:00:00Z', links: ['new_long'], replaced_by: 'new_long' },
+        { id: 'new_long', title: longTitle, kind: 'decision', line: 'New plan.', changed: '2026-12-01T00:00:00Z', links: [], replaced_by: null },
+      ];
+      await door(base, { notes, noteTexts: { old_long: { title: 'Old plan', text: '- Old note text.\n', cut: false } } });
+      await page.goto(`${base}/#/agents`);
+      await page.waitForTimeout(150);
+      await page.goto(`${base}/#/agents/notes/old_long`);
+      await page.locator('[data-note-replaced-by="new_long"]').waitFor({ timeout: 10000 });
+      await page.waitForTimeout(150);
+      await fits(page, `${name} replaced-long`, true);
+      await shot('replaced-long');
+    }
+
     check(bad.length === 0, `${name}: no pageerror or external requests`, bad);
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
+async function runPerf2000(browser) {
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    colorScheme: 'dark',
+    isMobile: true,
+    hasTouch: true,
+    locale: 'en-GB',
+    reducedMotion: 'reduce',
+  });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+    const page = await ctx.newPage();
+    const kinds = ['project', 'person', 'decision', 'preference', 'system', 'concept', 'source', 'question', 'idea', 'thing', 'lesson'];
+    const notes = Array.from({ length: 2000 }, (_, i) => ({
+      id: `n_${String(i).padStart(4, '0')}`,
+      title: `Note ${String(i).padStart(4, '0')}`,
+      kind: kinds[i % kinds.length],
+      line: `Garden note summary line number ${i}.`,
+      changed: '2026-12-20T17:03:00Z',
+      links: i > 0 ? [`n_${String(i - 1).padStart(4, '0')}`] : [],
+      replaced_by: null,
+    }));
+    const noteTexts = {
+      n_1500: { title: 'Note 1500', text: '- Sample body for note 1500.\n  noted:: [[Dec 20th, 2026]]\n', cut: false },
+    };
+    await door(base, { notes, noteTexts });
+    await unlock(ctx, page, base);
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-virtual-notes-list]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(200);
+    const mounted = await page.locator('[data-note-row]').count();
+    check(mounted > 0 && mounted <= 80, `2000-perf: virtualized rows bounded (${mounted})`);
+    await page.screenshot({ path: path.join(OUT, '390-dark-2000.png') });
+
+    // Measure keystroke in search box under 4x CPU throttle (< 100 ms).
+    const search = page.locator('[data-notes-search]');
+    await search.click();
+    const keyMs = await page.evaluate(async () => {
+      const input = document.querySelector('[data-notes-search]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      const t0 = performance.now();
+      setter.call(input, 'Note 150');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return Math.round(performance.now() - t0);
+    });
+    console.log(`PERF: 2000-note search keypress = ${keyMs} ms (4x CPU throttle)`);
+    check(keyMs < 100, `2000-perf: search keypress < 100 ms (${keyMs} ms)`);
+    await page.waitForTimeout(100);
+    const hitCount = await page.locator('[data-notes-count]').textContent();
+    check(/^11 of 2000$/.test((hitCount || '').trim()), `2000-perf: search count accurate`, hitCount);
+
+    // Measure opening a note under 4x CPU throttle (< 200 ms).
+    const openMs = await page.evaluate(async () => {
+      const t0 = performance.now();
+      const row = document.querySelector('[data-note-row="n_1500"]');
+      row.click();
+      while (!document.querySelector('[data-note-text]') && performance.now() - t0 < 2000) {
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+      return Math.round(performance.now() - t0);
+    });
+    console.log(`PERF: 2000-note open note = ${openMs} ms (4x CPU throttle)`);
+    check(openMs < 200, `2000-perf: open note < 200 ms (${openMs} ms)`);
+
+    // Back restores focus to n_1500.
+    await page.locator('.nn-sheet-back').click();
+    await page.locator('[data-virtual-notes-list]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(200);
+    const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-note-row'));
+    check(focused === 'n_1500', `2000-perf: Back restores focus to n_1500`, { focused });
   } finally {
     await ctx.close();
     child.kill();
@@ -230,6 +334,7 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
       { name: '320-de-dark', width: 320, height: 640, phone: true, mode: 'dark', trueBlack: true, locale: 'de-DE' },
     ];
     for (const c of cases) await runCase(browser, c);
+    await runPerf2000(browser);
   } finally {
     await browser.close();
   }

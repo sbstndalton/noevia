@@ -1,11 +1,12 @@
 // Her notes (`#/agents/notes` and `#/agents/notes/<id>`): list and one note, behind the same unlock as her talk.
 // Held in memory only (data/novie-tab.ts); gone on lock, sign-out and account change. Read-only: never changes a note.
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowLeft, Search, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
 import { SessionContext } from '../data/session';
-import { NOTE_KINDS, useNovieTab, type Code, type NoteDetail, type NoteKind, type NoteSummary, type NovieTab } from '../data/novie-tab';
+import { NOTE_KINDS, useNovieTab, type Code, type NoteDetail, type NoteKind, type NoteReason, type NoteSummary, type NovieTab } from '../data/novie-tab';
+import { DEFAULT_OVERSCAN, VIRTUAL_CHAT_THRESHOLD, nextVirtualFocusIndex } from '../lib/virtual-chat-list';
 import { useIsMobile } from '../lib/use-mobile';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -224,10 +225,10 @@ function KindMark({ kind }: { kind: GroupKey }) {
 
 const fold = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
-function changedLabel(iso: string): string {
+function changedLabel(iso: string, locale: string, thisYear: number): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return formatLongDay(d, d.getFullYear() !== new Date().getFullYear());
+  return formatLongDay(d, d.getFullYear() !== thisYear, locale);
 }
 
 function linksLabel(count: number, t: ReturnType<typeof useT>): string {
@@ -235,6 +236,65 @@ function linksLabel(count: number, t: ReturnType<typeof useT>): string {
   if (count === 0) return t('novie.notes.links.zero');
   return t.plural('novie.notes.links', count);
 }
+
+interface PreparedNote {
+  note: NoteSummary;
+  group: GroupKey;
+  titleFold: string;
+  lineFold: string;
+  dateLabel: string;
+  linksText: string;
+}
+
+type FlatItem =
+  | { kind: 'header'; group: GroupKey; count: number }
+  | { kind: 'row'; entry: PreparedNote; pos: number };
+
+const V_HEAD_H = 36;
+const V_ROW_H = 96;
+
+function findOffsetIndex(offsets: readonly number[], target: number): number {
+  let lo = 0;
+  let hi = Math.max(0, offsets.length - 2);
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (offsets[mid]! <= target) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+const NoteRow = memo(function NoteRow({
+  entry,
+  active,
+  replacedLabel,
+  onSelect,
+}: {
+  entry: PreparedNote;
+  active: boolean;
+  replacedLabel: string;
+  onSelect: (id: string) => void;
+}) {
+  const n = entry.note;
+  return (
+    <button
+      type="button"
+      className={`nn-row${n.replaced_by ? ' nn-row-replaced' : ''}`}
+      data-note-row={n.id}
+      data-replaced={n.replaced_by ? '' : undefined}
+      aria-current={active ? 'true' : undefined}
+      onClick={() => onSelect(n.id)}
+    >
+      <span dir="auto" className="nn-row-title">{n.title}</span>
+      {n.line && <span dir="auto" className="nn-row-line">{n.line}</span>}
+      <span className="nn-row-meta">
+        {entry.dateLabel && <span>{entry.dateLabel}</span>}
+        <span>{entry.linksText}</span>
+        {n.replaced_by && <span className="nn-tag-replaced">{replacedLabel}</span>}
+      </span>
+    </button>
+  );
+});
 
 export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
   const t = useT();
@@ -244,9 +304,14 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
   const parts = useHashParts();
   const routeNoteId = parts[0] === 'notes' && parts[1] ? parts[1] : null;
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const lastRowRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef<string | null>(null);
+  const prevReasonRef = useRef<NoteReason | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(640);
   const { at, notes: ns } = state;
 
   // Ask again with `mark` whenever this page opens (after unlock).
@@ -254,7 +319,139 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     if (at === 'open') void tab.loadNotes();
   }, [at, tab]);
 
+  // Drop any in-flight `/note` answer when leaving this page.
+  useEffect(() => () => { tab.closeNote(); }, [tab]);
+
+  // Reload the open note if we just recovered from `unreadable` or `no_notebook` on a note URL.
+  useEffect(() => {
+    const prev = prevReasonRef.current;
+    prevReasonRef.current = ns.reason;
+    if (at === 'open' && routeNoteId && prev !== null && ns.reason === null && !ns.openNote && !ns.openLoading && !ns.openError) {
+      void tab.openNote(routeNoteId);
+    }
+  }, [at, routeNoteId, ns.reason, ns.openNote, ns.openLoading, ns.openError, tab]);
+
+  // Precompute folded search text and formatted dates/link counts once per (notes, locale).
+  const prepared = useMemo<PreparedNote[]>(() => {
+    const thisYear = new Date().getFullYear();
+    return ns.notes.map((n) => ({
+      note: n,
+      group: n.kind ?? 'none',
+      titleFold: fold(n.title),
+      lineFold: n.line ? fold(n.line) : '',
+      dateLabel: changedLabel(n.changed, t.locale, thisYear),
+      linksText: linksLabel(n.links.length, t),
+    }));
+  }, [ns.notes, t]);
+
+  const byId = useMemo(() => new Map(ns.notes.map((n) => [n.id, n])), [ns.notes]);
+
+  const incomingById = useMemo(() => {
+    const map = new Map<string, NoteSummary[]>();
+    for (const n of ns.notes) {
+      for (const targetId of n.links) {
+        if (targetId === n.id || !byId.has(targetId)) continue;
+        const list = map.get(targetId);
+        if (list) list.push(n);
+        else map.set(targetId, [n]);
+      }
+    }
+    return map;
+  }, [ns.notes, byId]);
+
+  const needle = fold(deferredQuery);
+  const filtered = useMemo(() => {
+    if (!needle) return prepared;
+    return prepared.filter((p) => p.titleFold.includes(needle) || p.lineFold.includes(needle));
+  }, [prepared, needle]);
+
+  const groups = useMemo(() => {
+    const bucket = new Map<GroupKey, PreparedNote[]>();
+    for (const p of filtered) {
+      const list = bucket.get(p.group);
+      if (list) list.push(p);
+      else bucket.set(p.group, [p]);
+    }
+    return GROUP_ORDER.filter((k) => bucket.has(k)).map((k) => ({ kind: k, items: bucket.get(k)! }));
+  }, [filtered]);
+
+  const virtualize = filtered.length > VIRTUAL_CHAT_THRESHOLD;
+
+  const flatData = useMemo(() => {
+    const items: FlatItem[] = [];
+    const offsets: number[] = [0];
+    const rowFlatIdx: number[] = [];
+    const rowIdxById = new Map<string, number>();
+    let pos = 0;
+    let total = 0;
+    for (const g of groups) {
+      items.push({ kind: 'header', group: g.kind, count: g.items.length });
+      total += V_HEAD_H;
+      offsets.push(total);
+      for (const entry of g.items) {
+        rowIdxById.set(entry.note.id, rowFlatIdx.length);
+        rowFlatIdx.push(items.length);
+        pos += 1;
+        items.push({ kind: 'row', entry, pos });
+        total += V_ROW_H;
+        offsets.push(total);
+      }
+    }
+    return { items, offsets, rowFlatIdx, rowIdxById, totalHeight: total, rowCount: pos };
+  }, [groups]);
+
+  // Keep viewport height synced for virtualization.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setViewportH(el.clientHeight || 640);
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [virtualize, at, ns.reason]);
+
+  // Keep scrollTop at top when search query changes.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = 0;
+      setScrollTop(0);
+    }
+  }, [needle]);
+
+  const scrollToRowOrdinal = useCallback((ordinal: number, align: 'nearest' | 'center' = 'nearest') => {
+    const el = scrollRef.current;
+    const flatIdx = flatData.rowFlatIdx[ordinal];
+    if (!el || flatIdx === undefined) return;
+    const rowTop = flatData.offsets[flatIdx] ?? 0;
+    const rowBottom = rowTop + V_ROW_H;
+    const viewTop = el.scrollTop;
+    const viewBottom = viewTop + (el.clientHeight || 640);
+    let next: number | null = null;
+    if (align === 'center') {
+      next = Math.max(0, Math.round(rowTop - Math.max(0, ((el.clientHeight || 640) - V_ROW_H) / 2)));
+    } else if (rowTop < viewTop) {
+      next = Math.max(0, rowTop);
+    } else if (rowBottom > viewBottom) {
+      next = Math.max(0, rowBottom - (el.clientHeight || 640));
+    }
+    if (next !== null) {
+      el.scrollTop = next;
+      setScrollTop(next);
+    }
+  }, [flatData]);
+
+  const scrollToRef = useRef(scrollToRowOrdinal);
+  const virtualizeRef = useRef(virtualize);
+  const rowIdxRef = useRef(flatData.rowIdxById);
+  scrollToRef.current = scrollToRowOrdinal;
+  virtualizeRef.current = virtualize;
+  rowIdxRef.current = flatData.rowIdxById;
+
   // Keep the open note synced with the route `#/agents/notes/<id>`.
+  // Depends ONLY on [at, routeNoteId, tab] so refreshing the list on `not_found` cannot loop `openNote`.
   useEffect(() => {
     if (at !== 'open') return;
     if (routeNoteId) {
@@ -266,6 +463,10 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
       if (wasOpenRef.current) {
         const restoreId = wasOpenRef.current;
         wasOpenRef.current = null;
+        if (virtualizeRef.current) {
+          const ord = rowIdxRef.current.get(restoreId);
+          if (ord !== undefined) scrollToRef.current(ord, 'center');
+        }
         const safe = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(restoreId) : restoreId.replace(/["\\]/g, '\\$&');
         requestAnimationFrame(() => {
           const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-note-row="${safe}"]`);
@@ -289,37 +490,43 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     }
   }, [at]);
 
-  const byId = useMemo(() => new Map(ns.notes.map((n) => [n.id, n])), [ns.notes]);
+  const handleVirtualKeyDown = useCallback((e: KeyboardEvent<HTMLElement>) => {
+    if (!virtualize || flatData.rowCount === 0) return;
+    const activeEl = (typeof document !== 'undefined' ? document.activeElement : null) as HTMLElement | null;
+    const curId = activeEl?.getAttribute('data-note-row') ?? '';
+    const currentIndex = flatData.rowIdxById.get(curId) ?? 0;
+    const pageSize = Math.max(1, Math.floor((scrollRef.current?.clientHeight || 640) / V_ROW_H));
+    const nextOrd = nextVirtualFocusIndex({ key: e.key, currentIndex, totalCount: flatData.rowCount, pageSize });
+    if (nextOrd === null) return;
+    e.preventDefault();
+    scrollToRowOrdinal(nextOrd, 'nearest');
+    const flatIdx = flatData.rowFlatIdx[nextOrd];
+    const item = flatIdx !== undefined ? flatData.items[flatIdx] : undefined;
+    if (!item || item.kind !== 'row') return;
+    const safe = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(item.entry.note.id) : item.entry.note.id.replace(/["\\]/g, '\\$&');
+    requestAnimationFrame(() => {
+      const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-note-row="${safe}"]`);
+      btn?.focus({ preventScroll: true });
+    });
+  }, [virtualize, flatData, scrollToRowOrdinal]);
 
-  const incomingById = useMemo(() => {
-    const map = new Map<string, NoteSummary[]>();
-    for (const n of ns.notes) {
-      for (const targetId of n.links) {
-        if (targetId === n.id || !byId.has(targetId)) continue;
-        const list = map.get(targetId);
-        if (list) list.push(n);
-        else map.set(targetId, [n]);
-      }
+  const vWindow = useMemo(() => {
+    if (!virtualize || flatData.items.length === 0) {
+      return { start: 0, end: flatData.items.length, topPad: 0, bottomPad: 0 };
     }
-    return map;
-  }, [ns.notes, byId]);
+    const rawStart = findOffsetIndex(flatData.offsets, Math.max(0, scrollTop));
+    const rawEnd = findOffsetIndex(flatData.offsets, Math.max(0, scrollTop + viewportH)) + 1;
+    const start = Math.max(0, rawStart - DEFAULT_OVERSCAN);
+    const end = Math.min(flatData.items.length, rawEnd + DEFAULT_OVERSCAN);
+    return {
+      start,
+      end,
+      topPad: flatData.offsets[start] ?? 0,
+      bottomPad: Math.max(0, flatData.totalHeight - (flatData.offsets[end] ?? flatData.totalHeight)),
+    };
+  }, [virtualize, flatData, scrollTop, viewportH]);
 
-  const needle = fold(query);
-  const filtered = useMemo(() => {
-    if (!needle) return ns.notes;
-    return ns.notes.filter((n) => fold(n.title).includes(needle) || (n.line ? fold(n.line).includes(needle) : false));
-  }, [ns.notes, needle]);
-
-  const groups = useMemo(() => {
-    const bucket = new Map<GroupKey, NoteSummary[]>();
-    for (const n of filtered) {
-      const k: GroupKey = n.kind ?? 'none';
-      const list = bucket.get(k);
-      if (list) list.push(n);
-      else bucket.set(k, [n]);
-    }
-    return GROUP_ORDER.filter((k) => bucket.has(k)).map((k) => ({ kind: k, items: bucket.get(k)! }));
-  }, [filtered]);
+  const replacedLabel = t('novie.notes.replaced');
 
   const selectNote = useCallback((id: string) => {
     lastRowRef.current = id;
@@ -431,13 +638,21 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                 {ns.loading && !ns.notes.length ? (
                   <div className="nn-state" role="status"><p>{t('novie.notes.loading')}</p></div>
                 ) : (
-                  <div className="nn-list-scroll">
+                  <div
+                    ref={scrollRef}
+                    className="nn-list-scroll"
+                    onScroll={virtualize ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined}
+                  >
                     <p className="nn-count" role="status" data-notes-count="" data-left-out={ns.leftOut}>
-                      {ns.leftOut > 0
-                        ? t.plural('novie.notes.leftOut', ns.leftOut, { shown: String(ns.notes.length) })
-                        : ns.notes.length > 0
-                          ? t.plural('novie.notes.count', ns.notes.length)
-                          : ''}
+                      {needle
+                        ? ns.leftOut > 0
+                          ? t.plural('novie.notes.matchesLeftOut', ns.leftOut, { shown: String(filtered.length), total: String(ns.notes.length) })
+                          : t('novie.notes.matches', { shown: String(filtered.length), total: String(ns.notes.length) })
+                        : ns.leftOut > 0
+                          ? t.plural('novie.notes.leftOut', ns.leftOut, { shown: String(ns.notes.length) })
+                          : ns.notes.length > 0
+                            ? t.plural('novie.notes.count', ns.notes.length)
+                            : ''}
                     </p>
                     {ns.error && (
                       <p role="alert" className="nn-inline-error">
@@ -446,9 +661,47 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                       </p>
                     )}
                     {!ns.notes.length ? (
-                      <p className="nn-empty" data-novie-notes-state="empty">{t('novie.notes.empty')}</p>
+                      ns.leftOut === 0 ? <p className="nn-empty" data-novie-notes-state="empty">{t('novie.notes.empty')}</p> : null
                     ) : !groups.length ? (
                       <p className="nn-empty" data-novie-notes-state="no-matches">{t('novie.notes.noMatches')}</p>
+                    ) : virtualize ? (
+                      <div
+                        className="nn-vlist"
+                        role="list"
+                        data-virtual-notes-list=""
+                        onKeyDown={handleVirtualKeyDown}
+                        style={{ paddingTop: vWindow.topPad, paddingBottom: vWindow.bottomPad }}
+                      >
+                        {flatData.items.slice(vWindow.start, vWindow.end).map((item, i) => {
+                          const flatKey = vWindow.start + i;
+                          if (item.kind === 'header') {
+                            return (
+                              <h2 key={`h-${item.group}-${flatKey}`} className="nn-group-head nn-v-head" data-note-group={item.group}>
+                                <KindMark kind={item.group} />
+                                <span>{t(KIND_GROUP_KEY[item.group])}</span>
+                                <span className="nn-group-num">{item.count}</span>
+                              </h2>
+                            );
+                          }
+                          return (
+                            <div
+                              key={item.entry.note.id}
+                              role="listitem"
+                              aria-setsize={flatData.rowCount}
+                              aria-posinset={item.pos}
+                              className="nn-v-row"
+                              data-note-group={item.entry.group}
+                            >
+                              <NoteRow
+                                entry={item.entry}
+                                active={routeNoteId === item.entry.note.id}
+                                replacedLabel={replacedLabel}
+                                onSelect={selectNote}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
                     ) : (
                       groups.map(({ kind, items }) => (
                         <section key={kind} className="nn-group" aria-labelledby={`nn-g-${kind}`} data-note-group={kind}>
@@ -458,30 +711,16 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                             <span className="nn-group-num">{items.length}</span>
                           </h2>
                           <ul className="nn-rows">
-                            {items.map((n) => {
-                              const date = changedLabel(n.changed);
-                              const links = linksLabel(n.links.length, t);
-                              return (
-                                <li key={n.id}>
-                                  <button
-                                    type="button"
-                                    className={`nn-row${n.replaced_by ? ' nn-row-replaced' : ''}`}
-                                    data-note-row={n.id}
-                                    data-replaced={n.replaced_by ? '' : undefined}
-                                    aria-current={routeNoteId === n.id ? 'true' : undefined}
-                                    onClick={() => selectNote(n.id)}
-                                  >
-                                    <span dir="auto" className="nn-row-title">{n.title}</span>
-                                    {n.line && <span dir="auto" className="nn-row-line">{n.line}</span>}
-                                    <span className="nn-row-meta">
-                                      {date && <span>{date}</span>}
-                                      <span>{links}</span>
-                                      {n.replaced_by && <span className="nn-tag-replaced">{t('novie.notes.replaced')}</span>}
-                                    </span>
-                                  </button>
-                                </li>
-                              );
-                            })}
+                            {items.map((entry) => (
+                              <li key={entry.note.id}>
+                                <NoteRow
+                                  entry={entry}
+                                  active={routeNoteId === entry.note.id}
+                                  replacedLabel={replacedLabel}
+                                  onSelect={selectNote}
+                                />
+                              </li>
+                            ))}
                           </ul>
                         </section>
                       ))
@@ -550,7 +789,7 @@ function NoteBody({
   const kind: GroupKey = summary?.kind ?? 'none';
   const replacer = summary?.replaced_by ? byId.get(summary.replaced_by) ?? null : null;
   const heading = detail?.title ?? summary?.title ?? '';
-  const date = summary ? changedLabel(summary.changed) : '';
+  const date = summary ? changedLabel(summary.changed, t.locale, new Date().getFullYear()) : '';
   const linkText = summary ? linksLabel(summary.links.length, t) : '';
 
   return (
@@ -718,13 +957,13 @@ function NoteText({
                       const pk = asPropKey(prop.key);
                       if (pk) {
                         return (
-                          <p key={pi} className="nn-note-prop" data-note-prop={pk}>
+                          <div key={pi} className="nn-note-prop" data-note-prop={pk}>
                             {renderTemplate(t(PROP_LABEL_KEY[pk]), renderValue(prop.value))}
-                          </p>
+                          </div>
                         );
                       }
                       return (
-                        <p key={pi} className="nn-note-prop nn-note-prop-raw" data-note-prop-raw={prop.key}>
+                        <div key={pi} className="nn-note-prop nn-note-prop-raw" data-note-prop-raw={prop.key}>
                           {`${prop.key}:: `}
                           <MarkdownPreview
                             text={prop.value}
@@ -734,7 +973,7 @@ function NoteText({
                             wikiLinkPlain
                             wikiLink={resolveWikiLink}
                           />
-                        </p>
+                        </div>
                       );
                     })}
                   </div>

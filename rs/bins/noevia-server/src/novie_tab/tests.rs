@@ -914,15 +914,46 @@ fn damaged_notes_are_skipped_and_counted_and_note_names_are_closed() {
     assert_eq!(left_out.saturating_add(notes.dropped), 6);
 
     // Closed `names` map on `note`: drops empty, >120 chars, invisible/control, bad id, caps at 100.
-    let mut raw_names = serde_json::Map::new();
-    raw_names.insert("Balcony".into(), json!("0b7d4e1f22aa"));
-    raw_names.insert("".into(), json!("0b7d4e1f22aa"));
-    raw_names.insert("x".repeat(121), json!("0b7d4e1f22aa"));
-    raw_names.insert("Bad\u{202e}name".into(), json!("0b7d4e1f22aa"));
-    raw_names.insert("Ctrl\nname".into(), json!("0b7d4e1f22aa"));
-    raw_names.insert("BadId".into(), json!("not an id"));
+    let mut bad_names = serde_json::Map::new();
+    let long_key = "x".repeat(121);
+    bad_names.insert("Balcony".into(), json!("0b7d4e1f22aa"));
+    bad_names.insert("".into(), json!("0b7d4e1f22aa"));
+    bad_names.insert(long_key.clone(), json!("0b7d4e1f22aa"));
+    bad_names.insert("Bad\u{202e}name".into(), json!("0b7d4e1f22aa"));
+    bad_names.insert("Ctrl\nname".into(), json!("0b7d4e1f22aa"));
+    bad_names.insert("BadId".into(), json!("not an id"));
+    for i in 0..10 {
+        bad_names.insert(format!("Note {i}"), json!(format!("id_{i}")));
+    }
+    let Event::Note {
+        names: filtered, ..
+    } = serde_json::from_value(json!({
+        "event": "note",
+        "note": "5f0c2a9b71de",
+        "title": "Lemon tree",
+        "text": "See [[Balcony]].",
+        "cut": false,
+        "names": bad_names
+    }))
+    .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(filtered.len(), 11);
+    assert_eq!(
+        filtered.get("Balcony").map(|v| json!(v)),
+        Some(json!("0b7d4e1f22aa"))
+    );
+    assert!(!filtered.contains_key(""));
+    assert!(!filtered.contains_key(&long_key));
+    assert!(!filtered.contains_key("Bad\u{202e}name"));
+    assert!(!filtered.contains_key("Ctrl\nname"));
+    assert!(!filtered.contains_key("BadId"));
+
+    // Cap at MAX_NOTE_NAMES (100).
+    let mut many_names = serde_json::Map::new();
     for i in 0..105 {
-        raw_names.insert(format!("Note {i}"), json!(format!("id_{i}")));
+        many_names.insert(format!("Note {i:03}"), json!(format!("id_{i}")));
     }
     let Event::Note { names, .. } = serde_json::from_value(json!({
         "event": "note",
@@ -930,18 +961,13 @@ fn damaged_notes_are_skipped_and_counted_and_note_names_are_closed() {
         "title": "Lemon tree",
         "text": "See [[Balcony]].",
         "cut": false,
-        "names": raw_names
+        "names": many_names
     }))
-    .unwrap() else {
+    .unwrap()
+    else {
         unreachable!()
     };
     assert_eq!(names.len(), MAX_NOTE_NAMES);
-    assert_eq!(
-        names.get("Balcony").map(|v| json!(v)),
-        Some(json!("0b7d4e1f22aa"))
-    );
-    assert!(!names.contains_key(""));
-    assert!(!names.contains_key("BadId"));
 
     // Older door without `names` yields empty map.
     let Event::Note { names: empty, .. } = serde_json::from_value(json!({
@@ -955,4 +981,71 @@ fn damaged_notes_are_skipped_and_counted_and_note_names_are_closed() {
         unreachable!()
     };
     assert!(empty.is_empty());
+}
+
+/// Ordinary lines allow exactly 4 MiB (+ `\n`) and refuse 4 MiB + 1; `notes` gets envelope headroom and refuses 1 over.
+#[tokio::test]
+async fn line_limits_allow_exact_boundary_and_extra_headroom_for_notes_only() {
+    let base = 4 * 1024 * 1024;
+    let notes_max = base + 64 * 1024;
+
+    let make_text_line = |total_no_nl: usize| {
+        let prefix = r#"{"v":1,"id":"me","n":0,"event":"text","add":""#;
+        let suffix = r#""}"#;
+        let pad = total_no_nl - prefix.len() - suffix.len();
+        format!("{prefix}{}{suffix}\n", "a".repeat(pad))
+    };
+    let make_notes_line = |total_no_nl: usize| {
+        let prefix = r#"{"v":1,"id":"me","n":0,"event":"notes","mark":"n_1","notes":[],"left_out":0,"reason":null,"pad":""#;
+        let suffix = r#""}"#;
+        let pad = total_no_nl - prefix.len() - suffix.len();
+        format!("{prefix}{}{suffix}\n", "a".repeat(pad))
+    };
+
+    // Ordinary line: exactly 4 MiB + \n passes; 4 MiB + 1 + \n is refused.
+    let exact = make_text_line(base);
+    assert_eq!(exact.len(), base + 1);
+    let mut lines = Lines::new(exact.as_bytes(), "me".into());
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Ok(Event::Text { .. })
+    ));
+
+    let over = make_text_line(base + 1);
+    assert_eq!(over.len(), base + 2);
+    let mut lines = Lines::new(over.as_bytes(), "me".into());
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Err(door::Refusal::Odd)
+    ));
+
+    // A 4 MiB + 100 byte `notes` line passes with the notes limit (and fails with the ordinary limit).
+    let big_notes = make_notes_line(base + 100);
+    let mut lines = Lines::new(big_notes.as_bytes(), "me".into());
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Err(door::Refusal::Odd)
+    ));
+    let mut lines = Lines::with_limit(big_notes.as_bytes(), "me".into(), notes_max);
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Ok(Event::Notes { .. })
+    ));
+
+    // Notes line: exactly notes_max + \n passes; notes_max + 1 + \n is refused.
+    let notes_exact = make_notes_line(notes_max);
+    assert_eq!(notes_exact.len(), notes_max + 1);
+    let mut lines = Lines::with_limit(notes_exact.as_bytes(), "me".into(), notes_max);
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Ok(Event::Notes { .. })
+    ));
+
+    let notes_over = make_notes_line(notes_max + 1);
+    assert_eq!(notes_over.len(), notes_max + 2);
+    let mut lines = Lines::with_limit(notes_over.as_bytes(), "me".into(), notes_max);
+    assert!(matches!(
+        lines.next(std::time::Duration::from_secs(5)).await,
+        Err(door::Refusal::Odd)
+    ));
 }

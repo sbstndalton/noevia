@@ -294,27 +294,205 @@ test('mark is sent again on reopen, not_found refreshes without mark, and Back r
   });
 });
 
-test('notes stay in memory only and are wiped on lock, close, and account switch', async () => {
+test('notes stay in memory only and are wiped on lock (with loaded notes), account switch, close, and in-flight replies', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents/notes/n_lemon' }, async (d) => {
-    const { tab } = await mountNotes(d, { hash: '#/agents/notes/n_lemon' });
+    const { NovieTab, novieTabOf } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { NovieNotes } = await d.ssr('/src/v2/surfaces/NovieNotes.tsx');
+    let locked = false;
+    let releaseNote;
+    const inflightNote = new Promise((r) => { releaseNote = r; });
+    const tab = new NovieTab('u1', makeDeps(async (p) => {
+      if (p === '/status') return locked ? ok({ unlocked: false }) : ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid: null });
+      if (p.startsWith('/history')) return ok({ messages: [], older: null });
+      if (p.startsWith('/notes')) return ok({ mark: 'n_m1', notes: SAMPLE_NOTES, left_out: 0, reason: null });
+      if (p.startsWith('/note?note=n_slow')) { await inflightNote; return ok(SAMPLE_TEXTS.n_lemon); }
+      if (p.startsWith('/note?note=n_lemon')) return ok(SAMPLE_TEXTS.n_lemon);
+      return refuse('not_found', 404);
+    }), null, 'press');
+
+    await d.mount(d.React.createElement(NovieNotes, { tab }));
     await d.waitFor(() => d.q('[data-note-text]'), { what: 'note body' });
+    assert.ok(tab.snapshot().notes.notes.length > 0);
+    assert.ok(tab.snapshot().notes.openNote !== null);
     const dump = () => [d.w.localStorage, d.w.sessionStorage]
       .flatMap((s) => Array.from({ length: s.length }, (_, i) => `${s.key(i)}=${s.getItem(s.key(i))}`)).join('\n');
     assert.doesNotMatch(dump(), /Lemon tree|blue pot|bodyonlysecretword|n_lemon/);
 
-    // Lock wipes notes cleanly.
-    const lockedTab = new (await d.ssr('/src/v2/data/novie-tab.ts')).NovieTab('u2', makeDeps((p) => {
-      if (p === '/status') return ok({ unlocked: false });
-      return refuse('locked', 423);
-    }), null, 'press');
-    await d.act(async () => { await lockedTab.open(); });
-    assert.equal(lockedTab.snapshot().notes.notes.length, 0);
-    assert.equal(lockedTab.snapshot().notes.openNote, null);
+    // Start an in-flight `/note` request, then lock -> notes wiped immediately AND late answer dropped.
+    let pending;
+    await d.act(async () => { pending = tab.openNote('n_slow'); });
+    locked = true;
+    await d.act(async () => { await tab.look(); });
+    assert.equal(tab.snapshot().at, 'locked');
+    assert.equal(tab.snapshot().notes.notes.length, 0);
+    assert.equal(tab.snapshot().notes.openNote, null);
+    assert.equal(tab.snapshot().notes.mark, null);
+    await d.act(async () => { releaseNote(); await pending; await tick(20); });
+    assert.equal(tab.snapshot().notes.openNote, null);
+    assert.equal(tab.snapshot().notes.notes.length, 0);
+
+    // Account switch via novieTabOf closes the previous user's tab.
+    const a = novieTabOf('acct-a');
+    const b = novieTabOf('acct-b');
+    assert.notEqual(a, b);
+    assert.equal(a.snapshot().notes.notes.length, 0);
+    b.close();
 
     // Close wipes notes cleanly.
     tab.close();
     assert.equal(tab.snapshot().notes.notes.length, 0);
     assert.equal(tab.snapshot().notes.mark, null);
+  });
+});
+
+test('transient failure on first /notes probe retries on the next refresh instead of hiding Her notes', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    let nowMs = 1_000_000;
+    let notesCalls = 0;
+    let her;
+    const tab = new NovieTab('u1', {
+      ...makeDeps((p) => {
+        if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid: null });
+        if (p.startsWith('/history')) return ok({ messages: [], older: null });
+        if (p.startsWith('/notes')) {
+          notesCalls += 1;
+          if (notesCalls === 1) return refuse('door_failed', 503);
+          return ok({ mark: 'n_m1', notes: SAMPLE_NOTES, left_out: 0, reason: null });
+        }
+        return refuse('not_found', 404);
+      }),
+      now: () => nowMs,
+    }, null, 'press');
+    await d.mount(d.React.createElement(() => { her = useHer(); return null; }));
+    await d.act(async () => { await tab.open(); await tick(30); });
+    assert.equal(notesCalls, 1);
+    assert.equal(her.notes, false);
+    assert.equal(tab.snapshot().notes.available, null);
+
+    // Advance past backoff and refresh -> probes again and succeeds.
+    nowMs += 5_000;
+    await d.act(async () => { await tab.look(); await tick(30); });
+    assert.equal(notesCalls, 2);
+    assert.equal(tab.snapshot().notes.available, true);
+    assert.equal(her.notes, true);
+    tab.close();
+  });
+});
+
+test('search count shows hits of total, and 0 notes with left_out > 0 never says No shared notes yet', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    await mountNotes(d, { leftOut: 2 });
+    const input = d.q('[data-notes-search]');
+    await d.setValue(input, 'blue pot');
+    await d.settle(30);
+    assert.match(d.q('[data-notes-count]').textContent, /^1 of 8; 2 were left out\.$/);
+    await d.setValue(input, 'no-such-note-xyz');
+    await d.settle(30);
+    assert.match(d.q('[data-notes-count]').textContent, /^0 of 8; 2 were left out\.$/);
+  });
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    await mountNotes(d, { notes: [], leftOut: 3 });
+    assert.match(d.q('[data-notes-count]').textContent, /Showing 0; 3 were left out\./);
+    assert.equal(d.q('[data-novie-notes-state="empty"]'), null);
+    assert.doesNotMatch(d.text(), /No shared notes yet\./);
+  });
+});
+
+test('unmounting NovieNotes drops an in-flight /note answer, and recovering from unreadable reloads the open note', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_lemon' }, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { NovieNotes } = await d.ssr('/src/v2/surfaces/NovieNotes.tsx');
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const tab = new NovieTab('u1', makeDeps(async (p) => {
+      if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid: null });
+      if (p.startsWith('/history')) return ok({ messages: [], older: null });
+      if (p.startsWith('/notes')) return ok({ mark: 'n_m1', notes: SAMPLE_NOTES, left_out: 0, reason: null });
+      if (p.startsWith('/note?')) { await gate; return ok(SAMPLE_TEXTS.n_lemon); }
+      return refuse('not_found', 404);
+    }), null, 'press');
+    await d.mount(d.React.createElement(NovieNotes, { tab }));
+    await d.settle(40);
+    // Unmount NovieNotes while `/note` is still in flight (render a sibling placeholder).
+    try {
+      await d.mount(d.React.createElement('div', { 'data-gone': '' }));
+    } finally {
+      release();
+    }
+    await d.act(async () => { await tick(30); });
+    assert.equal(tab.snapshot().notes.openNote, null);
+    tab.close();
+  });
+
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_lemon' }, async (d) => {
+    const { setState } = await mountNotes(d, { hash: '#/agents/notes/n_lemon', reason: 'unreadable' });
+    assert.ok(d.q('[data-novie-notes-state="unreadable"]'));
+    setState({ reason: null });
+    await d.click(d.q('[data-novie-notes-state="unreadable"] button'));
+    await d.waitFor(() => d.q('[data-note-text]'), { what: 'note body reloaded after unreadable recovery' });
+    assert.match(d.q('[data-note-text]').textContent, /blue pot/);
+  });
+});
+
+test('laid belongs to one message by its at and never bleeds onto a later message sent within a minute', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const t1 = '2026-12-31T09:12:00Z';
+    const t2 = '2026-12-31T09:12:20Z';
+    const tab = new NovieTab('u1', makeDeps((p) => {
+      if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid: { ids: ['n_lemon'], at: t1 } });
+      if (p.startsWith('/history')) {
+        return ok({
+          messages: [
+            { message: 'm1', at: t1, who: 'him', text: 'First question', cut: false, pictures: 0, laid: ['n_lemon'] },
+            { message: 'm2', at: t2, who: 'him', text: 'Second question 20s later', cut: false, pictures: 0 },
+          ],
+          older: null,
+        });
+      }
+      if (p.startsWith('/notes')) return ok({ mark: 'n_m1', notes: SAMPLE_NOTES, left_out: 0, reason: null });
+      return refuse('not_found', 404);
+    }), null, 'press');
+    await d.act(async () => { await tab.open(); await tick(30); });
+    const him = tab.snapshot().lines.filter((l) => l.kind === 'said' && l.who === 'him');
+    assert.equal(him.length, 2);
+    assert.deepEqual(him[0].laid, ['n_lemon']);
+    assert.equal(him[1].laid, undefined, 'earlier laid must not bleed onto a newer message within 60s');
+    tab.close();
+  });
+});
+
+test('2,000 notes list is virtualized with accurate screen-reader count and keyboard navigation', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    const many = Array.from({ length: 2000 }, (_, i) => ({
+      id: `n_${String(i).padStart(4, '0')}`,
+      title: `Note ${String(i).padStart(4, '0')}`,
+      kind: 'thing',
+      line: `Summary line for note ${i}.`,
+      changed: '2026-12-20T17:03:00Z',
+      links: [],
+      replaced_by: null,
+    }));
+    await mountNotes(d, { notes: many });
+    assert.ok(d.q('[data-virtual-notes-list]'));
+    const mounted = d.qa('[data-note-row]').length;
+    assert.ok(mounted > 0 && mounted < 60, `expected bounded virtual rows, got ${mounted}`);
+    assert.match(d.q('[data-notes-count]').textContent, /2,?000 notes/);
+    // Keyboard End jumps straight to the last note.
+    const list = d.q('[data-virtual-notes-list]');
+    await d.act(async () => {
+      list.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      await tick(40);
+    });
+    await new Promise((r) => d.w.requestAnimationFrame(r));
+    assert.ok(d.q('[data-note-row="n_1999"]'));
+    // Search updates count accurately (Note 1230..1239 + line "note 123.").
+    const input = d.q('[data-notes-search]');
+    await d.setValue(input, 'Note 123');
+    await d.settle(40);
+    assert.match(d.q('[data-notes-count]').textContent, /^11 of 2000$/);
   });
 });
 

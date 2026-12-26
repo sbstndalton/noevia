@@ -304,9 +304,13 @@ export class NovieTab {
   private onlyLocked = false;
   /** Shared notes requests (memory only). */
   private notesProbed = false;
+  private notesAsking = false;
+  private notesFails = 0;
+  private notesRetryAt = 0;
   private notesTurn = 0;
   private noteTurn = 0;
   private laidLatest: { ids: string[]; at: string } | null = null;
+  private laidOwner: { at: string; id: string } | null = null;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
@@ -507,7 +511,9 @@ export class NovieTab {
       this.show(status.approval ?? null);
       // Only auto-probe when the door advertises section 12 (`laid` key present, even null) or history carries `laid`.
       // Older doors omit `laid` and must not receive unsolicited `/notes` requests.
-      if (!this.notesProbed && ('laid' in status || !!page?.messages.some((m) => Array.isArray(m.laid) && m.laid.length > 0))) {
+      // Retry on later refreshes after a transient failure while `available` is still null.
+      if (!this.notesProbed && !this.notesAsking && this.deps.now() >= this.notesRetryAt
+        && ('laid' in status || !!page?.messages.some((m) => Array.isArray(m.laid) && m.laid.length > 0))) {
         void this.loadNotes();
       }
       const now = this.now as Talk | null; // `sort` may have found it
@@ -629,9 +635,28 @@ export class NovieTab {
     if (at === -1) return lines;
     const idx = lines.length - 1 - at;
     const target = lines[idx]!;
-    if (target.kind !== 'said' || target.laid?.length) return lines;
+    if (target.kind !== 'said') return lines;
+    if (target.laid?.length) {
+      if (target.at === latest.at) this.laidOwner = { at: latest.at, id: target.id };
+      return lines;
+    }
     const targetMs = Date.parse(target.at), latestMs = Date.parse(latest.at);
-    if (target.at !== latest.at && (Number.isNaN(targetMs) || Number.isNaN(latestMs) || Math.abs(targetMs - latestMs) > 60_000)) return lines;
+    const exact = target.at === latest.at;
+    if (!exact) {
+      if (this.laidOwner?.at === latest.at && this.laidOwner.id !== target.id) return lines;
+      if (Number.isNaN(targetMs) || Number.isNaN(latestMs)) return lines;
+      // Only bridge ms-vs-second rounding right after send; never bleed an older message's `laid` onto a newer one.
+      if (latestMs < targetMs - 1_000 || latestMs > targetMs + 5_000) return lines;
+      const earlierOwns = lines.slice(0, idx).some((l) => {
+        if (l.kind !== 'said' || l.who !== 'him') return false;
+        if (l.at === latest.at) return true;
+        if (!l.laid?.length) return false;
+        const lm = Date.parse(l.at);
+        return !Number.isNaN(lm) && Math.abs(lm - latestMs) <= 2_000;
+      });
+      if (earlierOwns) return lines;
+    }
+    this.laidOwner = { at: latest.at, id: target.id };
     const next = [...lines];
     next[idx] = { ...target, laid: latest.ids };
     return next;
@@ -702,9 +727,13 @@ export class NovieTab {
   private lock(): void {
     this.hush();
     this.notesProbed = false;
+    this.notesAsking = false;
+    this.notesFails = 0;
+    this.notesRetryAt = 0;
     this.notesTurn += 1;
     this.noteTurn += 1;
     this.laidLatest = null;
+    this.laidOwner = null;
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
     this.set({ at: 'locked', doing: null, note: null, unread: [], notes: EMPTY_NOTES, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
@@ -720,7 +749,7 @@ export class NovieTab {
   /** Asks for the shared notebook list, sending the current `mark` unless `fresh` is true. */
   async loadNotes(fresh = false): Promise<void> {
     if (this.closed || this.state.at !== 'open') return;
-    this.notesProbed = true;
+    this.notesAsking = true;
     const turn = ++this.notesTurn;
     const mark = fresh ? null : this.state.notes.mark;
     this.setNotes({ loading: true, error: null });
@@ -728,12 +757,16 @@ export class NovieTab {
       const path = mark ? `/notes?mark=${encodeURIComponent(mark)}` : '/notes';
       const res = await this.ask<NotesAnswer>('GET', path);
       if (this.closed || turn !== this.notesTurn || this.state.at !== 'open') return;
+      this.notesAsking = false;
+      this.notesProbed = true;
+      this.notesFails = 0;
+      this.notesRetryAt = 0;
       if (res.same === true && res.mark) {
         this.setNotes({ available: true, loading: false, error: null, mark: res.mark });
         return;
       }
       if (res.reason === 'no_notebook' || res.reason === 'unreadable') {
-        this.setNotes({ available: true, loading: false, error: null, reason: res.reason, mark: null, notes: [], leftOut: 0, openNote: null, openError: null });
+        this.setNotes({ available: true, loading: false, error: null, reason: res.reason, mark: null, notes: [], leftOut: 0, openNote: null, openLoading: false, openError: null });
         return;
       }
       const list = Array.isArray(res.notes) ? res.notes.slice(0, 2000).map(cleanNote) : [];
@@ -748,11 +781,19 @@ export class NovieTab {
       });
     } catch (e) {
       if (this.closed || turn !== this.notesTurn) return;
+      this.notesAsking = false;
       const err = codeOf(e);
       if (err.code === 'locked') { this.lock(); return; }
       if (err.code === 'bad_request' || err.code === 'not_found' || err.status === 404) {
-        this.setNotes({ available: false, loading: false, error: null, notes: [], mark: null, reason: null, leftOut: 0, openId: null, openNote: null, openError: null });
+        this.notesProbed = true;
+        this.notesFails = 0;
+        this.notesRetryAt = 0;
+        this.setNotes({ available: false, loading: false, error: null, notes: [], mark: null, reason: null, leftOut: 0, openId: null, openNote: null, openLoading: false, openError: null });
         return;
+      }
+      if (this.state.notes.available === null) {
+        this.notesFails += 1;
+        this.notesRetryAt = this.deps.now() + RETRY_MS[Math.min(this.notesFails - 1, RETRY_MS.length - 1)]!;
       }
       this.setNotes({ loading: false, error: err.code });
     }

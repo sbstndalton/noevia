@@ -22,8 +22,10 @@ use tokio::time::timeout;
 pub const SILENCE: Duration = Duration::from_secs(45);
 /// A short request is over by then or not at all.
 const SHORT: Duration = Duration::from_secs(30);
-/// The longest line: 512 KiB of her text with every byte escaped.
+/// The longest line for ordinary events: 4 MiB.
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
+/// Headroom above 4 MiB solely for `do: "notes"` (JSON envelope + metadata around a 4 MiB `notes` payload).
+const LONGEST_NOTES_LINE: usize = LONGEST_LINE + 64 * 1024;
 /// The most one short answer may hold (a page of history ends at 4 MiB of text by itself).
 const LONGEST_ANSWER: usize = 32 * 1024 * 1024;
 /// The name the pinned host key is filed under, so it does not depend on the address.
@@ -1003,6 +1005,7 @@ impl Refusal {
 pub struct Ask {
     pub id: String,
     line: Vec<u8>,
+    max_line: usize,
 }
 
 impl Ask {
@@ -1020,7 +1023,12 @@ impl Ask {
         }
         let mut line = Value::Object(body).to_string().into_bytes();
         line.push(b'\n');
-        Ask { id, line }
+        let max_line = if what == "notes" {
+            LONGEST_NOTES_LINE
+        } else {
+            LONGEST_LINE
+        };
+        Ask { id, line, max_line }
     }
 
     #[cfg(test)]
@@ -1142,7 +1150,7 @@ pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
     let (Some(mut say), Some(hear)) = (ssh.stdin.take(), ssh.stdout.take()) else {
         return Err(Refusal::Lost);
     };
-    let Ask { id, line } = ask;
+    let Ask { id, line, max_line } = ask;
     let said = timeout(SHORT, async {
         say.write_all(&line).await?;
         say.shutdown().await
@@ -1152,7 +1160,7 @@ pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
     drop(say);
     Ok(Answer {
         _ssh: ssh,
-        lines: Lines::new(BufReader::new(hear), id),
+        lines: Lines::with_limit(BufReader::new(hear), id, max_line),
     })
 }
 
@@ -1200,17 +1208,23 @@ pub struct Lines<R> {
     n: u64,
     over: bool,
     read: usize,
+    max_line: usize,
     line: Vec<u8>,
 }
 
 impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
     pub fn new(from: R, id: String) -> Self {
+        Lines::with_limit(from, id, LONGEST_LINE)
+    }
+
+    pub fn with_limit(from: R, id: String, max_line: usize) -> Self {
         Lines {
             from,
             id,
             n: 0,
             over: false,
             read: 0,
+            max_line,
             line: Vec::new(),
         }
     }
@@ -1261,7 +1275,12 @@ impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
                 .extend_from_slice(piece.get(..taken).unwrap_or_default());
             self.from.consume(taken);
             self.read += taken;
-            if self.line.len() > LONGEST_LINE {
+            let content_len = if end.is_some() {
+                self.line.len().saturating_sub(1)
+            } else {
+                self.line.len()
+            };
+            if content_len > self.max_line {
                 return Err(Refusal::Odd);
             }
             if end.is_some() {
