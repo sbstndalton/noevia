@@ -1,0 +1,433 @@
+{
+ "note": "Written by web/tests/client/v2-sign-in-others-contract.test.cjs from what the page saved; read by sign_in_history.rs. goes: answers of other models that may go along.",
+ "cases": [
+  {
+   "name": "a plain answer",
+   "goes": 1,
+   "history": [
+    {
+     "role": "user",
+     "content": "Question 1?",
+     "at": 1798286401000,
+     "mid": "mark-1"
+    },
+    {
+     "role": "assistant",
+     "content": "One.",
+     "model": "Synth-8B",
+     "at": 1798286402000,
+     "reasoning": "Thinking.",
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    }
+   ]
+  },
+  {
+   "name": "an answer made with a tool",
+   "goes": 0,
+   "history": [
+    {
+     "role": "user",
+     "content": "Question 1?",
+     "at": 1798286401000,
+     "mid": "mark-1"
+    },
+    {
+     "role": "assistant",
+     "content": "One.",
+     "model": "Synth-8B",
+     "at": 1798286402000,
+     "reasoning": "Thinking.",
+     "toolCalls": [
+      {
+       "name": "web_search",
+       "args": "{\"query\":\"x\"}",
+       "result": "found",
+       "status": "done"
+      }
+     ],
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    }
+   ]
+  },
+  {
+   "name": "kept here as sensitive, then regenerated",
+   "goes": 1,
+   "history": [
+    {
+     "role": "user",
+     "content": "Question 1?",
+     "at": 1798286401000,
+     "mid": "mark-1",
+     "answers": [
+      {
+       "content": "Held.",
+       "reasoning": "Thinking.",
+       "stats": {
+        "promptTokens": 9,
+        "completionTokens": 3,
+        "totalTokens": 12,
+        "tokensPerSecond": 20,
+        "elapsedMs": 1,
+        "contextUsed": 12
+       },
+       "senderLabel": "Synth-8B",
+       "routeTarget": {
+        "route": "local",
+        "reason": "sensitive-rule"
+       }
+      },
+      {
+       "content": "Free.",
+       "reasoning": "Thinking.",
+       "stats": {
+        "promptTokens": 9,
+        "completionTokens": 3,
+        "totalTokens": 12,
+        "tokensPerSecond": 20,
+        "elapsedMs": 1,
+        "contextUsed": 12
+       },
+       "senderLabel": "Synth-8B"
+      }
+     ],
+     "answer": 1
+    },
+    {
+     "role": "assistant",
+     "content": "Free.",
+     "model": "Synth-8B",
+     "at": 1798286402000,
+     "reasoning": "Thinking.",
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    }
+   ]
+  },
+  {
+   "name": "kept here as sensitive, regenerated and stepped back to",
+   "goes": 0,
+   "history": [
+    {
+     "role": "user",
+     "content": "Question 1?",
+     "at": 1798286401000,
+     "mid": "mark-1",
+     "answers": [
+      {
+       "content": "Held.",
+       "reasoning": "Thinking.",
+       "stats": {
+        "promptTokens": 9,
+        "completionTokens": 3,
+        "totalTokens": 12,
+        "tokensPerSecond": 20,
+        "elapsedMs": 1,
+        "contextUsed": 12
+       },
+       "senderLabel": "Synth-8B",
+       "routeTarget": {
+        "route": "local",
+        "reason": "sensitive-rule"
+       }
+      },
+      {
+       "content": "Free.",
+       "reasoning": "Thinking.",
+       "stats": {
+        "promptTokens": 9,
+        "completionTokens": 3,
+        "totalTokens": 12,
+        "tokensPerSecond": 20,
+        "elapsedMs": 1,
+        "contextUsed": 12
+       },
+       "senderLabel": "Synth-8B"
+      }
+     ],
+     "answer": 0
+    },
+    {
+     "role": "assistant",
+     "content": "Held.",
+     "model": "Synth-8B",
+     "at": 1798286402000,
+     "routeTarget": {
+      "route": "local",
+      "reason": "sensitive-rule"
+     },
+     "reasoning": "Thinking.",
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    }
+   ]
+  },
+  {
+   "name": "a plain answer stepped back to",
+   "goes": 1,
+   "history": [
+    {
+     "role": "user",
+     "content": "Question 1?",
+     "at": 1798286401000,
+     "mid": "mark-1",
+     "answers": [
+      {
+       "content": "One.",
+       "reasoning": "Thinking.",
+       "stats": {
+        "promptTokens": 9,
+        "completionTokens": 3,
+        "totalTokens": 12,
+        "tokensPerSecond": 20,
+        "elapsedMs": 1,
+        "contextUsed": 12
+       },
+       "senderLabel": "Synth-8B"
+      },
+      {
+       "content": "Two.",
+       "reasoning": "Thinking.",
+       "stats": {
+        "promptTokens": 9,
+        "completionTokens": 3,
+        "totalTokens": 12,
+        "tokensPerSecond": 20,
+        "elapsedMs": 1,
+        "contextUsed": 12
+       },
+       "senderLabel": "Synth-8B"
+      }
+     ],
+     "answer": 0
+    },
+    {
+     "role": "assistant",
+     "content": "One.",
+     "model": "Synth-8B",
+     "at": 1798286402000,
+     "reasoning": "Thinking.",
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    }
+   ]
+  },
+  {
+   "name": "an edited message",
+   "goes": 1,
+   "history": [
+    {
+     "role": "user",
+     "content": "Question, edited?",
+     "at": 1798286401000,
+     "mid": "mark-1",
+     "branches": [
+      {
+       "content": "Question 1?",
+       "mid": "mark-2",
+       "at": 1798286402000,
+       "tail": [
+        {
+         "role": "assistant",
+         "content": "One.",
+         "model": "Synth-8B",
+         "at": 1798286403000,
+         "reasoning": "Thinking.",
+         "stats": {
+          "promptTokens": 9,
+          "completionTokens": 3,
+          "totalTokens": 12,
+          "tokensPerSecond": 20,
+          "elapsedMs": 1,
+          "contextUsed": 12
+         }
+        }
+       ]
+      },
+      {
+       "content": "Question, edited?",
+       "mid": "mark-1",
+       "at": 1798286404000,
+       "tail": [
+        {
+         "role": "assistant",
+         "content": "Two.",
+         "model": "Synth-8B",
+         "at": 1798286405000,
+         "reasoning": "Thinking.",
+         "stats": {
+          "promptTokens": 9,
+          "completionTokens": 3,
+          "totalTokens": 12,
+          "tokensPerSecond": 20,
+          "elapsedMs": 1,
+          "contextUsed": 12
+         }
+        }
+       ]
+      }
+     ],
+     "branch": 1
+    },
+    {
+     "role": "assistant",
+     "content": "Two.",
+     "model": "Synth-8B",
+     "at": 1798286406000,
+     "reasoning": "Thinking.",
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    }
+   ]
+  },
+  {
+   "name": "two questions, the second with a tool",
+   "goes": 1,
+   "history": [
+    {
+     "role": "user",
+     "content": "Question 1?",
+     "at": 1798286401000,
+     "mid": "mark-1"
+    },
+    {
+     "role": "assistant",
+     "content": "One.",
+     "model": "Synth-8B",
+     "at": 1798286402000,
+     "reasoning": "Thinking.",
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    },
+    {
+     "role": "user",
+     "content": "Question 2?",
+     "at": 1798286403000,
+     "mid": "mark-2"
+    },
+    {
+     "role": "assistant",
+     "content": "Two.",
+     "model": "Synth-8B",
+     "at": 1798286404000,
+     "reasoning": "Thinking.",
+     "toolCalls": [
+      {
+       "name": "web_search",
+       "args": "{\"query\":\"x\"}",
+       "result": "found",
+       "status": "done"
+      }
+     ],
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    }
+   ]
+  },
+  {
+   "name": "a file tool, then a plain answer",
+   "goes": 0,
+   "history": [
+    {
+     "role": "user",
+     "content": "Question 1?",
+     "at": 1798286401000,
+     "mid": "mark-1"
+    },
+    {
+     "role": "assistant",
+     "content": "One.",
+     "model": "Synth-8B",
+     "at": 1798286402000,
+     "reasoning": "Thinking.",
+     "toolCalls": [
+      {
+       "name": "storage_read_file",
+       "args": "{\"path\":\"a.md\"}",
+       "result": "read",
+       "status": "done"
+      }
+     ],
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    },
+    {
+     "role": "user",
+     "content": "Question 2?",
+     "at": 1798286403000,
+     "mid": "mark-2"
+    },
+    {
+     "role": "assistant",
+     "content": "Two.",
+     "model": "Synth-8B",
+     "at": 1798286404000,
+     "reasoning": "Thinking.",
+     "stats": {
+      "promptTokens": 9,
+      "completionTokens": 3,
+      "totalTokens": 12,
+      "tokensPerSecond": 20,
+      "elapsedMs": 1,
+      "contextUsed": 12
+     }
+    }
+   ]
+  }
+ ]
+}

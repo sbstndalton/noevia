@@ -1058,7 +1058,15 @@ impl Receipt {
             return;
         }
         let cli = self.cli.as_str();
-        keep_receipt(self.data_dir, self.user, self.chat, cli, self.question, self.answer).await;
+        keep_receipt(
+            self.data_dir,
+            self.user,
+            self.chat,
+            cli,
+            self.question,
+            self.answer,
+        )
+        .await;
     }
 }
 

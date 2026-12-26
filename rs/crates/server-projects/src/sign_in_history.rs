@@ -14,8 +14,8 @@
 //! - The newest pairs that fit into [`MAX_BYTES`] go; none is cut and none is skipped to make room for an older one.
 
 use crate::history::{history_file, safe_chat_id};
-pub use crate::sign_in_receipts::OTHER;
 use crate::sign_in_receipts::Receipts;
+pub use crate::sign_in_receipts::OTHER;
 use crate::store::{self, StoreError};
 use crate::transcript::{archive_any, existing_dir, lock_user, tombstoned};
 use js_json::JValue;
@@ -305,12 +305,10 @@ fn locked(
         else {
             continue;
         };
-        let cli = receipts
-            .take_from(question, answer)
-            .or_else(|| {
-                (at.saturating_add(1) < clean && plain(q, a) && receipts.take_other(question, answer))
-                    .then(|| OTHER.to_owned())
-            });
+        let cli = receipts.take_from(question, answer).or_else(|| {
+            (at.saturating_add(1) < clean && plain(q, a) && receipts.take_other(question, answer))
+                .then(|| OTHER.to_owned())
+        });
         if let Some(cli) = cli {
             going.push(Pair {
                 question: question.to_owned(),
@@ -695,7 +693,11 @@ mod tests {
         ] {
             assert_eq!(as_stored(&c, &other).others(), 0, "{other:?}");
         }
-        assert_eq!(as_stored(&c, &[Q, A, Q, A]).others(), 1, "one receipt, one answer");
+        assert_eq!(
+            as_stored(&c, &[Q, A, Q, A]).others(),
+            1,
+            "one receipt, one answer"
+        );
         // It is never taken for a sign-in's, nor a sign-in's for it.
         assert_eq!(c.read(None).pairs.len(), 0);
         let mut c = Chat::new(None);
@@ -710,15 +712,7 @@ mod tests {
         let c = Chat::new(None);
         assert_eq!(with_others(&c, &[Q, A]).others(), 1);
         for (says, state) in [(Some(true), State::Diary), (None, State::Unchecked)] {
-            let e = read(
-                c.root.path(),
-                ANNA,
-                "c1",
-                None,
-                &|_| false,
-                &|_| says,
-                true,
-            );
+            let e = read(c.root.path(), ANNA, "c1", None, &|_| false, &|_| says, true);
             assert_eq!(e, Earlier::none(state));
         }
     }
@@ -820,15 +814,16 @@ mod tests {
     fn the_messages_the_page_really_saves_are_read_the_same_way() {
         const SAVED: &str = include_str!("../../../../core/contracts/sign-in-others.v1.json");
         let cases = js_json::parse(SAVED).unwrap();
-        let JValue::Arr(cases) = cases.get("cases") else {
-            panic!("no cases");
+        let list = |v: &JValue| match v {
+            JValue::Arr(items) => items.clone(),
+            _ => Vec::new(),
         };
+        let cases = list(cases.get("cases"));
         assert!(cases.len() >= 6);
         let c = Chat::new(None);
-        for case in cases {
-            let JValue::Arr(items) = case.get("history") else {
-                panic!("no history");
-            };
+        for case in &cases {
+            let items = list(case.get("history"));
+            assert!(items.len() >= 2);
             let items: Vec<String> = items
                 .iter()
                 .map(|m| js_json::wtf16::stringify(m).unwrap())

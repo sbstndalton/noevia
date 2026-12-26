@@ -443,7 +443,10 @@ impl TurnRecord {
     }
 
     fn meta(&mut self, ev: &JValue) {
-        self.chat_only = ev.get("chatOnly") == &JValue::Bool(true);
+        // A later meta event without a model tells only how the turn runs (its thinking, its budget) and says nothing about this.
+        if ev.get("model").truthy() || ev.get("chatOnly").truthy() {
+            self.chat_only = ev.get("chatOnly") == &JValue::Bool(true);
+        }
         // Beside the decision, so a turn without one still says a role fell back (noevia-rs#762).
         if let JValue::Arr(items) = ev.get("fallbacks") {
             let kept: Vec<JValue> = items
@@ -1308,6 +1311,11 @@ mod tests {
         let word = r#"{"type":"meta","model":"m","chatOnly":"true"}"#;
         assert_eq!(told(&[word, text]), None);
         assert_eq!(told(&[meta]), None, "nothing was said");
+        let how = r#"{"type":"meta","reasoning":"off","outputBudget":2048}"#;
+        assert_eq!(told(&[meta, how, text]).as_deref(), Some("Hi"));
+        assert_eq!(told(&[how, text]), None);
+        let anew = r#"{"type":"meta","model":"n"}"#;
+        assert_eq!(told(&[meta, anew, text]), None, "another model took over");
         for more in [
             r#"{"type":"chatOnly"}"#,
             r#"{"type":"tool","index":0,"name":"x"}"#,

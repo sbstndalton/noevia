@@ -7341,7 +7341,11 @@ mod engine_metrics_captured_fixture_tests {
             let wire = drain.await.unwrap();
             assert!(wire.contains("HOME answer."), "{wire}");
             let mut kept = Receipts::of(d.path(), WHO, "c1");
-            assert_eq!(kept.take_other("Home?", "HOME answer."), given, "{on} {events:?} {wire}");
+            assert_eq!(
+                kept.take_other("Home?", "HOME answer."),
+                given,
+                "{on} {events:?} {wire}"
+            );
         }
         srv.abort();
     }

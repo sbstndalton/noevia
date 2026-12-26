@@ -4582,9 +4582,7 @@ fn chat_only(project: Option<&JValue>, route: Option<&JValue>) -> bool {
     };
     route.is_none_or(|r| r.get("route").as_str() == Some("cloud"))
         && project.is_none_or(|p| {
-            none(p.get("files"))
-                && none(p.get("assets"))
-                && !chat_prepare::shared::read(p).0
+            none(p.get("files")) && none(p.get("assets")) && !chat_prepare::shared::read(p).0
         })
 }
 
@@ -5479,7 +5477,9 @@ mod explicit_role_thinking_tests {
         let of = |text: &str| js_json::parse(text).unwrap();
         assert!(chat_only(None, None));
         assert!(chat_only(
-            Some(&of(r#"{"id":"p","files":[],"assets":[],"instructions":"x"}"#)),
+            Some(&of(
+                r#"{"id":"p","files":[],"assets":[],"instructions":"x"}"#
+            )),
             None
         ));
         for project in [
