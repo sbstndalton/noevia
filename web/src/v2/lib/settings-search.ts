@@ -52,7 +52,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
   Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions',
   'Your data': 'export import download retention delete archived chats conversations history keep',
-  General: 'chat send enter key newline shift accessibility screen reader motion reduce animation animations movement language locale region notifications notify alerts sound time format date phone notice push novie wrote',
+  General: 'chat send enter key newline shift accessibility screen reader motion reduce animation animations movement language locale region notifications notify alerts sound time format date phone notice device push novie wrote',
   Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search',
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',

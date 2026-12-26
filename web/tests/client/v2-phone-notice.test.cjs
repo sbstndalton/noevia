@@ -373,6 +373,7 @@ test('all 9 locales carry every settings.phoneNotice.* key and settings search f
       assert.ok(table[k].trim().length > 0, `${loc} empty ${k}`);
     }
   }
+  assert.equal(en['settings.phoneNotice.toggle'], 'Tell this device when Novie writes');
   assert.ok(en['settings.phoneNotice.privacy'].includes('Apple'));
   assert.ok(en['settings.phoneNotice.privacy'].includes('Google'));
   assert.equal(en['settings.phoneNotice.testSent'].toLowerCase().includes('arrived'), false);
@@ -380,8 +381,12 @@ test('all 9 locales carry every settings.phoneNotice.* key and settings search f
 
   const searchMod = {};
   vm.runInNewContext(transpile(SEARCH_FILE), { exports: searchMod, require: () => ({}) });
-  const hits = searchMod.searchSettings(['Appearance', 'General', 'Account'], 'phone notice');
-  assert.deepEqual(hits.map((h) => h.id), ['General']);
-  const deHits = searchMod.searchSettings(['General'], 'Handy', searchMod.withLocalWords(searchMod.SETTINGS_KEYWORDS, { General: loadLocale('de-DE.ts')['settings.words.phoneNotice'] }));
-  assert.deepEqual(deHits.map((h) => h.id), ['General']);
+  assert.deepEqual(plain(searchMod.searchSettings(['Appearance', 'General', 'Account'], 'phone notice').map((h) => h.id)), ['General']);
+  assert.deepEqual(plain(searchMod.searchSettings(['Appearance', 'General', 'Account'], 'phone').map((h) => h.id)), ['General']);
+  assert.deepEqual(plain(searchMod.searchSettings(['Appearance', 'General', 'Account'], 'device').map((h) => h.id)), ['General']);
+  const deWords = loadLocale('de-DE.ts')['settings.words.phoneNotice'];
+  const deHits = searchMod.searchSettings(['General'], 'Handy', searchMod.withLocalWords(searchMod.SETTINGS_KEYWORDS, { General: deWords }));
+  const deDeviceHits = searchMod.searchSettings(['General'], 'Gerät', searchMod.withLocalWords(searchMod.SETTINGS_KEYWORDS, { General: deWords }));
+  assert.deepEqual(plain(deHits.map((h) => h.id)), ['General']);
+  assert.deepEqual(plain(deDeviceHits.map((h) => h.id)), ['General']);
 });
