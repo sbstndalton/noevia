@@ -1979,7 +1979,10 @@ test('how often she is asked: every few seconds while she does something elsewhe
     const tab = new NovieTab('u1', m.deps);
     const asks = async (seconds) => { const before = m.asked.filter((a) => a.p === '/status').length; for (let s = 5; s <= seconds; s += 5) { now += 5000; await tab.glance(); await tick(); } return m.asked.filter((a) => a.p === '/status').length - before; };
     await tab.open();
-    assert.equal(await asks(120), 1, 'he looks at another page');
+    assert.equal(await asks(120), 2, 'he looks at another page');
+    const looks = () => m.asked.filter((a) => a.p === '/status').length;
+    await asks(10); let was = looks(); await tab.back(); assert.equal(looks(), was + 1, 'he comes back to the app, on another page');
+    now += 5000; const hers = tab.subscribe(() => {}); was = looks(); await tab.back(); assert.equal(looks(), was, 'her own page asks by itself'); hers();
     const away = tab.subscribe(() => {});
     assert.equal(await asks(120), 6, 'she is awake');
     m.she.doing = { kind: 'elsewhere', words: null, done: null, of: null, since: null };
@@ -2404,6 +2407,22 @@ test('an answer that runs is no longer read once he is signed out, however that 
       (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); // the next way starts afresh
     });
   }
+});
+
+test('he comes back to the app on another page than hers: she is asked at once, and only once; not while the page is hidden', async () => {
+  const she = { answer: (p) => (p === '/status' ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { messages: [], older: null }) };
+  await withDom(server, { handler: accountServer(she) }, async (d) => {
+    const { novieTabOf } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = novieTabOf('u1');
+    const asked = () => d.requests.filter((r) => r.url.startsWith('/api/novie-tab/status')).length;
+    const seen = (as) => Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: as });
+    const comes = async (as) => { seen(as); d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); await tick(); };
+    seen('visible'); await tab.open(); await tick();
+    const was = asked(); assert.ok(was);
+    await comes('hidden'); assert.equal(asked(), was);
+    await comes('visible'); assert.equal(asked(), was + 1);
+    (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams();
+    await comes('visible'); assert.equal(asked(), was + 1, 'signed out');
+  });
 });
 
 test('Send after his session has run out: the message is in the box again once he is signed in, for him only and written down nowhere', async () => {

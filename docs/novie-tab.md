@@ -70,7 +70,8 @@ She can put a message into the open chat that answers nothing he wrote. In the h
 `status` names the newest one in `began`: its id, its time, a `mark` that says which is newer, and whether he has seen it. Never its
 words. `null` means that there is none; a door that is older, or can't say just now, leaves the field out, and the page keeps what it knew.
 
-The page fetches it with the next look at her and shows a dot beside it and on her sign in the menus. The dot goes when the message was
+The page fetches it with the next look at her (on her own page within seconds; on another page of the app every minute while it is in view, and
+at once when he comes back to it) and shows a dot beside it and on her sign in the menus. The dot goes when the message was
 really in view, from its beginning to its end, by the rule of every question (`web/src/v2/components/use-seen.ts`): never on a hidden page,
 never while it is locked, never under a box or a menu. Then `POST /seen` tells her door, which keeps it for all his devices. With several,
 it goes up to the last one before the first that he hasn't seen. What doesn't arrive is told with the next look. A message of his counts as

@@ -52,6 +52,8 @@ export const tooLongForNow = (text: string): boolean => text.length > HINT_BYTES
 const LOOK_MS = 120_000;
 /** And while he looks at her page: what she does elsewhere is never older than that. So many looks go by when she isn't at anything. */
 const GLANCE_MS = 5_000, AWAKE_MS = 20_000;
+/** And while he looks at another page: the dot at her name says that she has written to him first. */
+const PASSING_MS = 60_000;
 /** What she does elsewhere is not shown any more when the last look that got an answer is older than this, and how she is when nothing was heard for that long. */
 const DOING_MS = 9_000, KNOWN_MS = 180_000;
 /** How often the page looks for an answer that she keeps (an hour), or may still give (about four minutes). */
@@ -367,10 +369,13 @@ export class NovieTab {
   glance(): Promise<void> {
     this.age();
     const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own', now = this.deps.now();
-    const every = !this.listeners.size || mood === 'asleep' ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
+    const every = !this.listeners.size ? PASSING_MS : mood === 'asleep' ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
     // From the asking, not from the answer: one that takes a second would let every other look go by.
     return now - this.askedAt >= every - 500 ? this.look(!!note && now - this.noted < LOOK_MS) : Promise.resolve();
   }
+
+  /** He comes back to the app, on another page than hers (hers asks by itself): not only at the next turn of the clock. */
+  back(): Promise<void> { return this.listeners.size ? Promise.resolve() : this.look(); }
 
   /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
   private async refresh(whole: boolean, quiet = false): Promise<void> {
@@ -1264,6 +1269,7 @@ const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: 
 
 let current: NovieTab | null = null;
 let looking: ReturnType<typeof setInterval> | null = null;
+const cameBack = () => { if (document.visibilityState === 'visible') void current?.back(); };
 /** What he had written when his session ran out, until he is signed in again: in this page's memory only, and for him only. */
 let unsent: Unsent | null = null;
 /** The one chat of this account in this tab. It stays when he looks at another page, and goes with the account. */
@@ -1275,6 +1281,8 @@ export function novieTabOf(userId: string): NovieTab {
     // Also while he is on another page: her sign in the menus says how she is.
     looking ??= setInterval(() => { void current?.glance(); }, GLANCE_MS);
     (looking as { unref?: () => void }).unref?.();
+    // The same function each time, so it is there once.
+    document.addEventListener('visibilitychange', cameBack);
   }
   return current;
 }

@@ -18,7 +18,7 @@ export interface Her {
   /** Stops what she is doing, and says whether that worked. */
   stop: (() => Promise<boolean>) | null;
 }
-/** Older than this, nobody knows any more how she is: the page asks every two minutes. */
+/** Older than this, nobody knows any more how she is: the page asks every minute or two. */
 const STALE_MS = 180_000;
 let stale: ReturnType<typeof setTimeout> | undefined;
 const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, stop: null };
