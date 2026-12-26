@@ -191,7 +191,10 @@ impl Replay {
                             parts.extend([format!("**Me:** {}", ex.me), String::new()]);
                         }
                         if !ex.claude.is_empty() {
-                            parts.extend([format!("**Assistant:** {}", ex.claude), String::new()]);
+                            parts.extend([
+                                format!("**{}:** {}", ex.shown_by(), ex.claude),
+                                String::new(),
+                            ]);
                         }
                         if let Some(xid) = ex.xid {
                             parts.extend([format!("<!-- xid:{xid} -->"), String::new()]);

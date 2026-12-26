@@ -225,7 +225,7 @@ def typed(kept):
     for i, line in enumerate(re.split(r"(?<=\n)", kept)):
         if i:
             line = re.sub(r"^\\(#{1,6}(?=[ \t\r\n]|$))", r"\1", line)
-        out.append(re.sub(r"^\\\*\\\*((?:Me|Assistant|Claude):\*\*)", r"**\1", line))
+        out.append(re.sub(r"^\\\*\\\*((?:Me|Assistant|Claude|Novie):\*\*)", r"**\1", line))
     return "".join(out)
 
 
@@ -238,6 +238,7 @@ TEXTS = {
     "a heading": "notes\n### not a heading of the file\n# nor this\n####### seven",
     "a heading first": "### first thing",
     "labels": "she wrote\n**Me:** hello\n**Assistant:** hi\nand that was it",
+    "her label": "she wrote\n**Novie:** hello\nNovie: and this",
     "a label first": "**Assistant:** is what the label says",
     "a marker": "see <!-- xid:11111111-1111-4111-8111-111111111111 --> there\n<!--\nxid:abc -->",
     "a day heading": "## Monday, September 1, 2026\nfake day",
