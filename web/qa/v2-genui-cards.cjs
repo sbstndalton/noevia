@@ -23,10 +23,11 @@ const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31839);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -135,7 +136,7 @@ const noSideways = (p) => p.evaluate(() => document.documentElement.scrollWidth 
 async function runOn(p, opts) {
   const tag = `${opts.colorScheme}-${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
-  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const tap = async (loc) => { await loc.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); return phone ? loc.tap() : loc.click(); }; // out from under the message box first, as a person does
   const approvalCalls = [];
   p.on('request', (r) => { if (r.url().includes('/api/tool-approvals/') && r.method() === 'POST') approvalCalls.push(r.url()); });
   p.on('pageerror', (e) => fail(`${tag}: page error: ${e.message}`));
@@ -383,7 +384,7 @@ async function runOn(p, opts) {
 async function runOff(p, opts) {
   const tag = `${opts.colorScheme}-${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
-  const tap = (loc) => (phone ? loc.tap() : loc.click());
+  const tap = async (loc) => { await loc.evaluate((e) => e.scrollIntoView({ block: 'nearest' })); return phone ? loc.tap() : loc.click(); }; // out from under the message box first, as a person does
   await p.goto(`${BASE}/ui-v2.html`);
   await signIn(p, 'qa-v2');
   await setTheme(p, opts.colorScheme);

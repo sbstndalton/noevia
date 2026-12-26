@@ -33,8 +33,8 @@ pub const IDLE_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1000;
 ///   (row R-AGY-HOSTS): the proxy logs every refused host, and a missing one is added here by a reviewed change.
 ///   `www.googleapis.com` is left out: the live sign-in used `oauth2.googleapis.com` only, and a turn asks it just for
 ///   the account's name and address (`/oauth2/v2/userinfo`) and answers without them. Models and answers come from
-///   `daily-cloudcode-pa.googleapis.com`, the address agy goes to by itself. `cloudcode-pa.googleapis.com` refuses turns
-///   (HTTP 429); it stays until the other one has held, then it goes.
+///   `daily-cloudcode-pa.googleapis.com`, the address agy goes to by itself. `cloudcode-pa.googleapis.com` is
+///   left out: it refused turns (HTTP 429).
 /// - codex: OpenAI's sign-in host (`login --device-auth`, `login status`, `logout`, token refresh) and, for turns,
 ///   `chatgpt.com`, the only host the pinned build dialled for a signed-in turn with analytics and metrics off. Never
 ///   `api.openai.com`, the API a signed-out codex would fall back to.
@@ -49,7 +49,6 @@ pub fn hosts(cli: Cli) -> &'static [&'static str] {
         Cli::Agy => &[
             "=accounts.google.com",
             "=oauth2.googleapis.com",
-            "=cloudcode-pa.googleapis.com",
             "=daily-cloudcode-pa.googleapis.com",
             "=antigravity.google",
         ],
@@ -202,7 +201,6 @@ mod tests {
             &[
                 "=accounts.google.com",
                 "=oauth2.googleapis.com",
-                "=cloudcode-pa.googleapis.com",
                 "=daily-cloudcode-pa.googleapis.com",
                 "=antigravity.google",
             ]

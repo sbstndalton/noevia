@@ -71,7 +71,8 @@ test('"It begins further up" brings the beginning right under what lies over it 
     const box = d.w.document.createElement('div'); box.style.overflowY = 'auto';
     const root = d.q('[data-text]').parentElement; root.parentElement.insertBefore(box, root); box.append(root);
     Object.defineProperty(box, 'clientHeight', { value: 600 });
-    Object.defineProperty(box, 'scrollTop', { get: () => w.scrolled, set: (v) => { w.scrolled = v; } });
+    let whole = (v) => v;
+    Object.defineProperty(box, 'scrollTop', { get: () => w.scrolled, set: (v) => { w.scrolled = whole(v); } });
     box.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600, left: 0, right: 300, width: 300 });
     d.q('header').getBoundingClientRect = () => ({ top: 0, bottom: 560, height: 560, left: 0, right: 300, width: 300 });
     w.on = (x, y) => (y < 560 ? d.q('header b') : null);
@@ -80,6 +81,16 @@ test('"It begins further up" brings the beginning right under what lies over it 
     await d.act(async () => w.showStart(d.q('[data-mark="start"]'), d.q('[data-mark="end"]')));
     assert.equal(place(d.q('[data-mark="start"]')), 560);
     assert.equal(box.dataset.questionRoom, undefined);
+    // No place for it anywhere: the page stays as it stood. Anything else takes the row with "Decline" out of sight.
+    w.on = () => d.q('header b'); w.scrolled = 700;
+    await d.act(async () => w.showStart(d.q('[data-mark="start"]'), d.q('[data-mark="end"]')));
+    assert.deepEqual([w.scrolled, box.dataset.questionRoom], [700, undefined]);
+    // 32 px are left above the row of buttons, room for the first line only right at the top; and the browser scrolls to whole pixels, so the mark can stand a little above that.
+    const row = d.q('[data-row] button');
+    w.on = (x, y) => (y >= 32 ? row : null);
+    whole = (v) => Math.round(v) + 0.4;
+    await d.act(async () => w.showStart(d.q('[data-mark="start"]'), d.q('[data-mark="end"]')));
+    assert.ok(Math.abs(place(d.q('[data-mark="start"]'))) < 1, `${place(d.q('[data-mark="start"]'))}`);
   });
 });
 
@@ -127,6 +138,20 @@ test('a long question is met at its beginning, once; what fits, and what is out 
     box.replaceChildren(); put('long ago', 100, 1900); assert.equal(askAtStart(box, met), false, 'the end of the page shows none of it');
     box.replaceChildren(); delete put('answered', 2000, 3900).dataset.asks; assert.equal(askAtStart(box, met), false);
     assert.equal(box.scrollTop, 3400);
+  });
+});
+
+test('whoever stood at the end when a question came still counts as there: the room for the bars and the box goes away with it, and is no reading further up', async () => {
+  await withDom(server, {}, async (d) => {
+    const { belowHim, talkHeight } = await d.ssr('/src/v2/lib/ask-at-start.ts');
+    const box = d.w.document.createElement('div'); d.w.document.body.append(box); let room = 220; const talk = { high: 2000 };
+    Object.defineProperty(box, 'clientHeight', { get: () => 580 + room }); Object.defineProperty(box, 'scrollHeight', { get: () => talk.high + room });
+    box.style.padding = '60px 0 160px';
+    const was = talkHeight(box); assert.equal(was, 2000);
+    for (const [up, below] of [[0, 0], [400, 400]]) {
+      room = 220; box.style.padding = '60px 0 160px'; talk.high = 2000; box.scrollTop = box.scrollHeight - box.clientHeight - up; assert.equal(belowHim(box, was), below);
+      room = 0; box.style.padding = '0px'; talk.high = 2600; assert.equal(belowHim(box, was), below, `${up} px further up, with the question`);
+    }
   });
 });
 
