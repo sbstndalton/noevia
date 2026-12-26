@@ -19,6 +19,28 @@ use std::sync::Arc;
 /// core directory-mcp.cjs `MAX_SERVERS`.
 pub const MAX_SERVERS: usize = 20;
 
+/// Normalise a `file_access` string strictly: only `"public"` is public; everything else is `"sees_files"`.
+pub fn normalize_file_access(raw: Option<&str>) -> &'static str {
+    if raw == Some("public") {
+        "public"
+    } else {
+        "sees_files"
+    }
+}
+
+/// Validate a requested `fileAccess` value from an API body: absent/empty defaults to `"sees_files"`.
+pub fn parse_file_access_input(val: &JValue) -> Result<&'static str, Fail> {
+    match val {
+        JValue::Undefined | JValue::Null => Ok("sees_files"),
+        JValue::Str(s) if s.is_empty() || s == "sees_files" => Ok("sees_files"),
+        JValue::Str(s) if s == "public" => Ok("public"),
+        _ => Err(fail(
+            "fileAccess must be \"sees_files\" or \"public\".",
+            400,
+        )),
+    }
+}
+
 /// One row of `directory_mcp_servers`.
 #[derive(Debug, Clone)]
 pub struct Row {
@@ -33,6 +55,8 @@ pub struct Row {
     pub personal: bool,
     /// `declared_json`, an array.
     pub declared: JValue,
+    /// `"sees_files"` (default) or `"public"`.
+    pub file_access: String,
 }
 
 /// A server to add.
@@ -47,6 +71,8 @@ pub struct New {
     pub values: JValue,
     pub oauth: bool,
     pub personal: bool,
+    /// `"sees_files"` (default) or `"public"`.
+    pub file_access: String,
 }
 
 /// What one listing of a server's tools came to.
@@ -170,15 +196,37 @@ impl Mcp {
         if made.is_none() {
             return Ok(Vec::new());
         }
-        writer
+        let has_file_access = writer
             .read(|r| {
-                r.rows(
-                    "SELECT id, registry_name, title, url, added_by, added_at, headers_enc, oauth, personal, declared_json FROM directory_mcp_servers ORDER BY added_at, rowid",
+                r.row(
+                    "SELECT 1 FROM pragma_table_info('directory_mcp_servers') WHERE name='file_access'",
                     [],
-                    row_of,
+                    |row| row.get::<_, i64>(0),
                 )
             })
-            .map_err(|_| crate::mcp_broker::auth_error("transient"))
+            .map_err(|_| crate::mcp_broker::auth_error("transient"))?
+            .is_some();
+        if has_file_access {
+            writer
+                .read(|r| {
+                    r.rows(
+                        "SELECT id, registry_name, title, url, added_by, added_at, headers_enc, oauth, personal, declared_json, file_access FROM directory_mcp_servers ORDER BY added_at, rowid",
+                        [],
+                        row_of,
+                    )
+                })
+                .map_err(|_| crate::mcp_broker::auth_error("transient"))
+        } else {
+            writer
+                .read(|r| {
+                    r.rows(
+                        "SELECT id, registry_name, title, url, added_by, added_at, headers_enc, oauth, personal, declared_json, 'sees_files' FROM directory_mcp_servers ORDER BY added_at, rowid",
+                        [],
+                        row_of,
+                    )
+                })
+                .map_err(|_| crate::mcp_broker::auth_error("transient"))
+        }
     }
 
     pub fn dir_find(&self, app: &App, id: &str) -> Result<Option<Row>, Fail> {
@@ -221,6 +269,10 @@ impl Mcp {
             ("addedAt", JValue::Num(row.added_at as f64)),
             ("oauth", JValue::Bool(row.oauth)),
             ("personal", JValue::Bool(row.personal)),
+            (
+                "fileAccess",
+                JValue::Str(normalize_file_access(Some(&row.file_access)).to_owned()),
+            ),
             ("declaredHeaders", row.declared.clone()),
             (
                 "keyHeaders",
@@ -315,6 +367,7 @@ impl Mcp {
                         Err(e) => return Ok(Err(e)),
                     }
                 };
+                let file_access = normalize_file_access(Some(&new.file_access));
                 tx.mcp_directory_insert(
                     RustMcpCredentials::owned(),
                     &id,
@@ -327,10 +380,12 @@ impl Mcp {
                     new.oauth,
                     new.personal,
                     &declared_json,
+                    file_access,
                 )?;
                 let detail = js_json::stringify(&JValue::obj([
                     ("registryName", JValue::Str(new.registry_name.clone())),
                     ("url", JValue::Str(new.url.clone())),
+                    ("fileAccess", JValue::Str(file_access.to_owned())),
                     (
                         "keyHeaders",
                         JValue::Arr(headers.iter().map(|(k, _)| JValue::Str(k.clone())).collect()),
@@ -413,6 +468,50 @@ impl Mcp {
         }
     }
 
+    /// Updates a directory server's `file_access` classification and records an audit event.
+    pub fn set_row_file_access(
+        &self,
+        app: &App,
+        id: &str,
+        file_access: &str,
+        actor: &str,
+    ) -> Result<Row, Fail> {
+        let Some(row) = self.dir_find(app, id)? else {
+            return Err(fail("No such server.", 404));
+        };
+        let next = normalize_file_access(Some(file_access));
+        let prev = normalize_file_access(Some(&row.file_access));
+        let writer = app
+            .writes
+            .writer()
+            .map_err(|_| crate::mcp_broker::auth_error("transient"))?;
+        let now = now_ms();
+        let detail = js_json::stringify(&JValue::obj([
+            ("id", JValue::Str(id.to_owned())),
+            ("from", JValue::Str(prev.to_owned())),
+            ("to", JValue::Str(next.to_owned())),
+        ]))
+        .unwrap_or_else(|| "{}".into());
+        let n = writer
+            .write(|tx| {
+                let n = tx.mcp_directory_set_file_access(RustMcpCredentials::owned(), id, next)?;
+                if n == 1 {
+                    tx.execute(
+                        "INSERT INTO audit_events(actor_user_id,target_user_id,action,detail,created_at) VALUES(?1,?1,?2,?3,?4)",
+                        server_store::rusqlite::params![actor, "mcp.directory.file_access", detail, now],
+                    )?;
+                }
+                Ok(n)
+            })
+            .map_err(|_| crate::mcp_broker::auth_error("transient"))?;
+        if n == 1 {
+            self.dir_find(app, id)?
+                .ok_or_else(|| crate::mcp_broker::auth_error("transient"))
+        } else {
+            Err(fail("No such server.", 404))
+        }
+    }
+
     /// core `remove` (blocking). The sign-ins, the app and every account's key are the caller's to
     /// forget first.
     pub fn remove_row(&self, app: &App, id: &str, actor: &str) -> Result<Row, Fail> {
@@ -484,6 +583,7 @@ impl Mcp {
 
 fn row_of(row: &server_store::rusqlite::Row<'_>) -> server_store::rusqlite::Result<Row> {
     let declared: String = row.get(9)?;
+    let file_access: Option<String> = row.get(10)?;
     Ok(Row {
         id: row.get(0)?,
         registry_name: row.get(1)?,
@@ -498,6 +598,7 @@ fn row_of(row: &server_store::rusqlite::Row<'_>) -> server_store::rusqlite::Resu
             .ok()
             .filter(|v| matches!(v, JValue::Arr(_)))
             .unwrap_or(JValue::Arr(Vec::new())),
+        file_access: normalize_file_access(file_access.as_deref()).to_owned(),
     })
 }
 

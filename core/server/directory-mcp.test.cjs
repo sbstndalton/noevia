@@ -14,9 +14,9 @@ const secrets = { decrypt: (v) => Buffer.from(String(v).replace(/^enc:/, ''), 'b
 const seal = (obj) => 'enc:' + Buffer.from(JSON.stringify(obj)).toString('base64');
 let n = 0;
 /** One row, as the front's mcp_directory_insert writes it. */
-function insert(db, { id, url = 'https://mcp.example.test/mcp', oauth = 0, personal = 0, headers = null, declared = '[]', addedBy = 'admin-1', title = 't' } = {}) {
-  db.prepare('INSERT INTO directory_mcp_servers(id, registry_name, title, url, added_by, added_at, headers_enc, oauth, personal, declared_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
-    .run(id, `reg-${id}`, title, url, addedBy, ++n, headers ? seal(headers) : null, oauth, personal, declared);
+function insert(db, { id, url = 'https://mcp.example.test/mcp', oauth = 0, personal = 0, headers = null, declared = '[]', addedBy = 'admin-1', title = 't', fileAccess = 'sees_files' } = {}) {
+  db.prepare('INSERT INTO directory_mcp_servers(id, registry_name, title, url, added_by, added_at, headers_enc, oauth, personal, declared_json, file_access) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, `reg-${id}`, title, url, addedBy, ++n, headers ? seal(headers) : null, oauth, personal, declared, fileAccess);
 }
 
 test('the table is made here (Node is the schema migrator) and an empty one lists nothing', () => {
@@ -25,7 +25,7 @@ test('the table is made here (Node is the schema migrator) and an empty one list
   assert.deepEqual(dir.list(), []);
   assert.deepEqual(dir.asServers(), []);
   const cols = db.prepare("SELECT name FROM pragma_table_info('directory_mcp_servers')").all().map((c) => c.name);
-  for (const c of ['id', 'registry_name', 'title', 'url', 'added_by', 'added_at', 'headers_enc', 'oauth', 'personal', 'declared_json']) assert.ok(cols.includes(c), c);
+  for (const c of ['id', 'registry_name', 'title', 'url', 'added_by', 'added_at', 'headers_enc', 'oauth', 'personal', 'declared_json', 'file_access']) assert.ok(cols.includes(c), c);
 });
 
 test('a server the front adds, re-keys or removes shows on the next use, without a restart', () => {
@@ -34,7 +34,7 @@ test('a server the front adds, re-keys or removes shows on the next use, without
   const first = dir.signal();
   insert(db, { id: 'dir-weather', title: 'Weather' });
   assert.notEqual(dir.signal(), first, 'a new row moves the signal');
-  assert.deepEqual(dir.asServers(), [{ id: 'dir-weather', url: 'https://mcp.example.test/mcp', auth: 'none', directory: true, title: 'Weather', addedBy: 'admin-1' }]);
+  assert.deepEqual(dir.asServers(), [{ id: 'dir-weather', url: 'https://mcp.example.test/mcp', auth: 'none', directory: true, title: 'Weather', addedBy: 'admin-1', fileAccess: 'sees_files' }]);
   // The administrator's shared key is set: the server now authenticates as a directory server and the key opens only on demand.
   db.prepare('UPDATE directory_mcp_servers SET headers_enc=? WHERE id=?').run(seal({ Authorization: 'Bearer SECRET-1' }), 'dir-weather');
   assert.equal(dir.asServers()[0].auth, 'directory');
@@ -101,4 +101,25 @@ test('a hosted address is https with no placeholder; QA may stand a loopback ser
   assert.equal(hostedUrlOk('http://127.0.0.1:9/mcp'), false);
   process.env.NOEVIA_QA_ALLOW_LOOPBACK_MCP = '1';
   try { assert.equal(hostedUrlOk('http://127.0.0.1:9/mcp'), true); assert.equal(hostedUrlOk('http://10.0.0.1:9/mcp'), false); } finally { delete process.env.NOEVIA_QA_ALLOW_LOOPBACK_MCP; }
+});
+
+test('file_access defaults to sees_files and only exact public is kept as public', () => {
+  const db = new Database(':memory:');
+  const dir = createDirectoryMcp({ db, secrets });
+  insert(db, { id: 'dir-def' });
+  insert(db, { id: 'dir-pub', fileAccess: 'public' });
+  insert(db, { id: 'dir-bad', fileAccess: 'PUBLIC' });
+  insert(db, { id: 'dir-unk', fileAccess: 'maybe' });
+  assert.deepEqual(dir.list().map((s) => [s.id, s.fileAccess]), [
+    ['dir-def', 'sees_files'],
+    ['dir-pub', 'public'],
+    ['dir-bad', 'sees_files'],
+    ['dir-unk', 'sees_files'],
+  ]);
+  assert.deepEqual(dir.asServers().map((s) => [s.id, s.fileAccess]), [
+    ['dir-def', 'sees_files'],
+    ['dir-pub', 'public'],
+    ['dir-bad', 'sees_files'],
+    ['dir-unk', 'sees_files'],
+  ]);
 });

@@ -1881,9 +1881,15 @@ impl WriteTx<'_> {
         oauth: bool,
         personal: bool,
         declared_json: &str,
+        file_access: &str,
     ) -> Result<usize, StoreError> {
+        let access = if file_access == "public" {
+            "public"
+        } else {
+            "sees_files"
+        };
         self.mcp_statement(
-            "INSERT INTO directory_mcp_servers(id, registry_name, title, url, added_by, added_at, headers_enc, oauth, personal, declared_json) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO directory_mcp_servers(id, registry_name, title, url, added_by, added_at, headers_enc, oauth, personal, declared_json, file_access) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             rusqlite::params![
                 id,
                 registry_name,
@@ -1894,8 +1900,28 @@ impl WriteTx<'_> {
                 headers_enc,
                 i64::from(oauth),
                 i64::from(personal),
-                declared_json
+                declared_json,
+                access
             ],
+        )
+    }
+
+    /// Updates a directory server's `file_access` classification (`sees_files` or `public`).
+    /// Any value other than exact `"public"` is coerced to `"sees_files"`.
+    pub fn mcp_directory_set_file_access(
+        &self,
+        _cap: RustMcpCredentials,
+        id: &str,
+        file_access: &str,
+    ) -> Result<usize, StoreError> {
+        let access = if file_access == "public" {
+            "public"
+        } else {
+            "sees_files"
+        };
+        self.mcp_statement(
+            "UPDATE directory_mcp_servers SET file_access=?1 WHERE id=?2",
+            rusqlite::params![access, id],
         )
     }
 

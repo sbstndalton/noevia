@@ -98,6 +98,7 @@ impl Backend for Scripted {
                     title: text("title"),
                     added_by: text("addedBy"),
                     token_env: text("tokenEnv"),
+                    file_access: text("fileAccess"),
                 }
             })
             .collect()

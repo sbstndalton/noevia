@@ -505,6 +505,8 @@ const {
   documentSources,
   workspace: () => currentWorkspace(),
   serverRemote: (id) => require('./diary-scope.cjs').remoteServer(mcpWiring.serverById(id)),
+  serverById: (id) => mcpWiring.serverById(id),
+  kiwixUrl: process.env.KIWIX_URL || '',
   storageConnection: () => { const id = requestScope.getStore()?.authn?.user?.id || currentWorkspace().userId; return id ? authService.getStorage(id) : null; },
   executeMcp: (name, args, signal, serverId) => executeMcpToolCall(name, args, signal, serverId),
 });

@@ -15,12 +15,12 @@ const parseRequestUrl = (req, base = 'http://localhost') => { try { return new U
 const json = (res, status, body) => Object.assign(res, { status, body });
 const refuse = (m, method, url) => { const res = {}; return m.refuseOwned({ url, method, headers: {}, on() { throw new Error('body listener'); } }, res, { parseRequestUrl, json }) ? res : null; };
 
-test('the admin directory: every method of exactly the six paths is refused, with its own code, before the body is read', () => {
+test('the admin directory: every method of exactly the seven paths is refused, with its own code, before the body is read', () => {
   const expected = { status: 503, body: directory.ROUTE_REFUSAL };
   assert.equal(directory.ROUTE_REFUSAL.code, 'RUST_MCP_DIRECTORY_OWNED');
   for (const method of ['GET', 'POST', 'PUT', 'DELETE', 'PATCH']) {
     for (const url of ['/api/admin/mcp-directory', '/api/admin/mcp-directory/', '/api/admin/mcp-directory/custom', '/api/admin/mcp-directory/custom/preview',
-      '/api/admin/mcp-directory/dir-x', '/api/admin/mcp-directory/dir-x/keys', '/api/admin/mcp-directory/dir-x/oauth-client', '/api/admin/mcp-directory/Dir-X/keys', '/api/x/../admin/mcp-directory']) {
+      '/api/admin/mcp-directory/dir-x', '/api/admin/mcp-directory/dir-x/keys', '/api/admin/mcp-directory/dir-x/oauth-client', '/api/admin/mcp-directory/dir-x/file-access', '/api/admin/mcp-directory/Dir-X/keys', '/api/x/../admin/mcp-directory']) {
       assert.deepEqual(refuse(directory, method, url), expected, `${method} ${url}`);
     }
   }

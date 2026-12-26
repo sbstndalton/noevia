@@ -38,9 +38,11 @@ function migrate(db) {
   // Per-account keys (2026-09-19): `personal` servers take each account's own key; the declared
   // header list (names, hints, templates - no values) is kept so the key form needs no registry.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('directory_mcp_servers') WHERE name='personal'").get()) db.exec("ALTER TABLE directory_mcp_servers ADD COLUMN personal INTEGER NOT NULL DEFAULT 0; ALTER TABLE directory_mcp_servers ADD COLUMN declared_json TEXT NOT NULL DEFAULT '[]'");
+  // Source classification for Diary-place chat marking: default `sees_files`; only an admin sets `public`.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('directory_mcp_servers') WHERE name='file_access'").get()) db.exec("ALTER TABLE directory_mcp_servers ADD COLUMN file_access TEXT NOT NULL DEFAULT 'sees_files'");
 }
 
-const COLUMNS = 'id, registry_name AS registryName, title, url, added_by AS addedBy, added_at AS addedAt, headers_enc AS headersEnc, oauth, personal, declared_json AS declaredJson';
+const COLUMNS = 'id, registry_name AS registryName, title, url, added_by AS addedBy, added_at AS addedAt, headers_enc AS headersEnc, oauth, personal, declared_json AS declaredJson, file_access AS fileAccess';
 
 /**
  * @param {object} o
@@ -59,8 +61,9 @@ function createDirectoryMcp({ db, secrets = null }) {
 
   const reread = createReread({
     signal: rawSignal,
-    load: (token) => JSON.parse(token).map(({ headersEnc, oauth, personal, declaredJson, ...r }) => ({
+    load: (token) => JSON.parse(token).map(({ headersEnc, oauth, personal, declaredJson, fileAccess, ...r }) => ({
       ...r, oauth: !!oauth, personal: !!personal, declaredHeaders: parse(declaredJson), keyHeaders: Object.keys(decode(headersEnc)), headersEnc: headersEnc || null,
+      fileAccess: fileAccess === 'public' ? 'public' : 'sees_files',
     })),
     fallback: () => [],
   });
@@ -73,7 +76,7 @@ function createDirectoryMcp({ db, secrets = null }) {
   const idFor = (name) => `dir-${String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 34)}`;
 
   /** The servers in MCP_SERVERS shape, plus the box each one becomes once its tools are known. */
-  const asServers = () => list().map((s) => ({ id: s.id, url: s.url, auth: s.oauth ? 'oauth' : s.personal ? 'personal' : s.keyHeaders.length ? 'directory' : 'none', directory: true, title: s.title, addedBy: s.addedBy }));
+  const asServers = () => list().map((s) => ({ id: s.id, url: s.url, auth: s.oauth ? 'oauth' : s.personal ? 'personal' : s.keyHeaders.length ? 'directory' : 'none', directory: true, title: s.title, addedBy: s.addedBy, fileAccess: s.fileAccess }));
   const boxFor = (server, toolNames) => ({ id: server.id, server: server.id, label: server.title, directory: true,
     description: `Added from the MCP directory. Every call asks first.`, tools: [...toolNames] });
 

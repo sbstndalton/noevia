@@ -138,6 +138,12 @@ function createToolboxes({
   serverRemote = () => true,
   // noevia#4670: the account's storage connection (authService.getStorage), for the place a file tool touches. None: can't be judged.
   storageConnection = () => null,
+  // Lookup for MCP server metadata when classifying a tool's source for Diary-place marking.
+  serverById = () => null,
+  // Optional DNS resolver override for tests when checking a public source's address at call time.
+  resolveHost = null,
+  // Configured offline Wikipedia (Kiwix) URL so diary-place can verify it is not the account's storage host.
+  kiwixUrl = '',
 } = {}) {
   // ── Toolboxes (master step 14) ────────────────────────────────────────────
   // Tools are no longer one flat global list. A *toolbox* is a named, selectable
@@ -487,6 +493,29 @@ function createToolboxes({
     } catch { return diary.REMOTE_TOOL_UNCHECKED_TEXT; }
   }
 
+  /** The source metadata that decides whether a tool call can reach connected storage (diary-place.cjs). */
+  function sourceFor(name, project, options) {
+    const route = options?.routes instanceof Map ? options.routes.get(name) : undefined;
+    const mcpServer = (serverId) => {
+      const sv = typeof serverId === 'string' && serverId ? serverById(serverId) : null;
+      if (sv && typeof sv === 'object') {
+        return { serverId: sv.id || serverId, auth: sv.auth || '', directory: !!sv.directory, url: sv.url || '', fileAccess: sv.fileAccess };
+      }
+      return { serverId: typeof serverId === 'string' ? serverId : '', auth: '', directory: false, url: '', fileAccess: 'sees_files' };
+    };
+    if (specialistTools && name === specialistTools.NAME && specialistTools.appliesTo(project) && !(typeof route === 'string' && route)) {
+      return { builtin: 'specialist-page-save' };
+    }
+    if (typeof route === 'string' && route) return mcpServer(route);
+    if (kiwixTools?.names.has(name)) return { builtin: 'offline-wikipedia', url: kiwixUrl };
+    if (driveTools?.names.has(name)) return { builtin: 'gdrive' };
+    if (name === 'get_current_time') return { builtin: 'core-clock' };
+    if (name === 'read_project_file') return { builtin: 'core-read-file' };
+    const offered = mcpTools().get(name);
+    if (offered) return mcpServer(offered.serverId);
+    return null;
+  }
+
   async function executeToolCall(project, name, rawArgs, allowed, signal, outcome = {}, options = {}) {
     let flagged = false;
     const fail = (text) => { flagged = true; return text; };
@@ -507,11 +536,11 @@ function createToolboxes({
       // Diary (a Diary tool itself always runs: the model's own Diary use stays on this server).
       const remote = !unmarked && !diary.isDiaryTool(name) && remoteMcp(name, options);
       const heldBack = remote ? await diaryHold(project, options?.chatKey, options) : null;
-      // noevia#4670: a file tool that touches the Diary folder, or can't be told not to, marks the chat the same way. A call that
-      // is refused unread anyway (held back, or not offered) marks nothing: a mark is never taken back.
+      // A tool from a source that may reach connected storage marks the chat before running when the call can touch
+      // the Diary folder or cannot be judged as a path. A call refused unread marks nothing: a mark is never taken back.
       const place = require('./diary-place.cjs');
       let unmarkedPlace = false;
-      if (!unmarked && !heldBack && !(allowed instanceof Set && !allowed.has(name)) && place.touchesDiaryPlace(name, rawArgs, storageConnection)) {
+      if (!unmarked && !heldBack && !(allowed instanceof Set && !allowed.has(name)) && await place.touchesDiaryPlaceAsync(name, rawArgs, storageConnection, { source: sourceFor(name, project, options), resolve: resolveHost })) {
         try {
           diary.markDiaryTouched(workspace()?.dir, diary.markKey({ chatId: options?.chatKey }));
         } catch { unmarkedPlace = true; }

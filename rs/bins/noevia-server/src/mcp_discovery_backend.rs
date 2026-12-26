@@ -121,6 +121,7 @@ pub(crate) fn operator_servers(settings: &crate::mcp_broker::Settings) -> Vec<Se
             title: None,
             added_by: None,
             token_env: s.token_env.as_ref().map(|e| String::from_utf16_lossy(e)),
+            file_access: None,
         })
         .collect()
 }
@@ -268,6 +269,8 @@ fn signal_of(rows: Option<&[crate::mcp_directory::Row]>) -> String {
         }
         h.update(r.added_at.to_be_bytes());
         h.update([u8::from(r.oauth), u8::from(r.personal)]);
+        h.update((r.file_access.len() as u64).to_be_bytes());
+        h.update(r.file_access.as_bytes());
         let declared = js_json::stringify(&r.declared).unwrap_or_default();
         h.update((declared.len() as u64).to_be_bytes());
         h.update(declared.as_bytes());
@@ -304,6 +307,9 @@ fn specs_of(mcp: &Mcp, rows: &[crate::mcp_directory::Row]) -> Vec<ServerSpec> {
             title: Some(r.title.clone()),
             added_by: r.added_by.clone(),
             token_env: None,
+            file_access: Some(
+                crate::mcp_directory::normalize_file_access(Some(&r.file_access)).to_owned(),
+            ),
         })
         .collect()
 }
@@ -761,6 +767,7 @@ mod tests {
                         title: None,
                         added_by: None,
                         token_env: None,
+                        file_access: None,
                     },
                     error: self.internal_error.clone(),
                     discovered_at: 1,
