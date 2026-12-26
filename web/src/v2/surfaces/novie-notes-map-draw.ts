@@ -29,6 +29,10 @@ export interface MapRenderState {
   transform: MapTransform;
   width: number;
   height: number;
+  /** Visible viewport width (used for compact sizing even when drawing into a padded snapshot). */
+  viewWidth?: number;
+  /** When true, clears with transparent pixels and omits bg + star dust (caller paints backdrop). */
+  transparentBg?: boolean;
   palette: MapPalette;
   laidIds?: ReadonlySet<string>;
   selectedId?: string | null;
@@ -61,6 +65,113 @@ export interface LabelPlacement {
 interface RGB { r: number; g: number; b: number }
 
 const rgbCache = new Map<string, RGB>();
+const edgeMetaCache = new Map<string, { sign: number; arcMag: number }>();
+const textWidthCache = new Map<string, number>();
+
+interface DerivedPalette {
+  key: string;
+  edgeInk: string;
+  chosenStart: string;
+  chosenEnd: string;
+  dimStart: string;
+  dimEnd: string;
+  normalHubSparse: string;
+  normalHubDense: string;
+  normalMidSparse: string;
+  normalMidDense: string;
+  normalEnd: string;
+  lightCrescent: string;
+  spec0: string;
+  specMid: string;
+  specEnd: string;
+  laidOuterRing: string;
+  dashedStroke: string;
+  novieRing: string;
+  starColors: string[][];
+  kinds: Map<string, {
+    tone: string;
+    body0: string;
+    bodyMid: string;
+    bodyEnd: string;
+    signInk: string;
+    haloLaid0: string;
+    haloHub0: string;
+    haloZero: string;
+  }>;
+}
+
+let cachedDerived: DerivedPalette | null = null;
+
+function getDerivedPalette(p: MapPalette): DerivedPalette {
+  const key = `${p.bg}|${p.borderStrong}|${p.text}|${p.textMuted}|${p.textSubtle}|${p.accent}|${p.isLight ? 1 : 0}|${p.isTrueBlack ? 1 : 0}`;
+  if (cachedDerived && cachedDerived.key === key) return cachedDerived;
+  const edgeInk = p.isLight ? p.borderStrong : p.textMuted;
+  const sparseHubA = p.isLight ? 0.34 : p.isTrueBlack ? 0.32 : 0.30;
+  const denseHubA = p.isLight ? 0.22 : p.isTrueBlack ? 0.20 : 0.19;
+  const endA = p.isLight ? 0.07 : 0.035;
+  const starBase = p.isTrueBlack ? [0.1, 0.16, 0.24] : [0.065, 0.11, 0.18];
+  const starColors: string[][] = [0, 1, 2].map((tier) => (
+    [0, 1, 2, 3].map((b) => withAlpha(p.text, starBase[tier]! + (b / 3) * 0.08))
+  ));
+  cachedDerived = {
+    key,
+    edgeInk,
+    chosenStart: withAlpha(p.text, p.isLight ? 0.50 : 0.48),
+    chosenEnd: withAlpha(p.text, p.isLight ? 0.16 : 0.16),
+    dimStart: withAlpha(edgeInk, 0.05),
+    dimEnd: withAlpha(edgeInk, 0.012),
+    normalHubSparse: withAlpha(edgeInk, sparseHubA),
+    normalHubDense: withAlpha(edgeInk, denseHubA),
+    normalMidSparse: withAlpha(edgeInk, sparseHubA * 0.42),
+    normalMidDense: withAlpha(edgeInk, denseHubA * 0.42),
+    normalEnd: withAlpha(edgeInk, endA),
+    lightCrescent: withAlpha(mixHex(p.text, p.bg, 0.9), 0.34),
+    spec0: withAlpha(p.text, 0.22),
+    specMid: withAlpha(p.text, 0.06),
+    specEnd: withAlpha(p.text, 0),
+    laidOuterRing: withAlpha(p.accent, p.isLight ? 0.32 : 0.28),
+    dashedStroke: withAlpha(p.textSubtle, p.isLight ? 0.65 : 0.52),
+    novieRing: withAlpha(p.accent, p.isLight ? 0.72 : 0.88),
+    starColors,
+    kinds: new Map(),
+  };
+  return cachedDerived;
+}
+
+function getKindColors(kind: string, p: MapPalette, dp: DerivedPalette) {
+  let entry = dp.kinds.get(kind);
+  if (entry) return entry;
+  const tone = kindTone(kind, p);
+  const lum = luminance(tone);
+  entry = {
+    tone,
+    body0: mixHex(p.text, tone, 0.42),
+    bodyMid: mixHex(tone, p.bg, 0.42),
+    bodyEnd: mixHex(tone, p.bg, 0.18),
+    signInk: lum > 0.42
+      ? withAlpha(p.bg, p.isLight ? 0.82 : 0.88)
+      : withAlpha(p.isLight ? p.bg : p.text, 0.86),
+    haloLaid0: withAlpha(tone, 0.22),
+    haloHub0: withAlpha(tone, 0.1),
+    haloZero: withAlpha(tone, 0),
+  };
+  dp.kinds.set(kind, entry);
+  return entry;
+}
+
+function getEdgeMeta(hubId: string, moonId: string) {
+  const k = `${hubId}:${moonId}`;
+  let m = edgeMetaCache.get(k);
+  if (m) return m;
+  const seed = seedFromId(k);
+  m = {
+    sign: (seed & 1) === 0 ? 1 : -1,
+    arcMag: 0.065 + ((seed >> 4) % 5) * 0.012,
+  };
+  if (edgeMetaCache.size > 4096) edgeMetaCache.clear();
+  edgeMetaCache.set(k, m);
+  return m;
+}
 // Matches web/src/v2/assets/logo/planet/ (16.svg / 48.svg): -20 deg tilt, 0.27 axis ratio.
 const LOGO_RING_TILT = (-20 * Math.PI) / 180;
 const LOGO_RING_RATIO = 0.27;
@@ -294,7 +405,7 @@ function drawLogoRingHalf(
 }
 
 /** Draw faint deterministic dust in three sizes on dark/true-black skies only (zero on light). */
-function drawStarDust(ctx: CanvasRenderingContext2D, width: number, height: number, p: MapPalette) {
+function drawStarDust(ctx: CanvasRenderingContext2D, width: number, height: number, p: MapPalette, dp: DerivedPalette) {
   if (p.isLight) return;
   let seed = 42197;
   const next = () => {
@@ -307,14 +418,19 @@ function drawStarDust(ctx: CanvasRenderingContext2D, width: number, height: numb
     const y = next() * height;
     const tier = i % 15 === 0 ? 2 : i % 4 === 0 ? 1 : 0;
     const r = tier === 2 ? 1.25 : tier === 1 ? 0.78 : 0.44;
-    const base = p.isTrueBlack
-      ? (tier === 2 ? 0.24 : tier === 1 ? 0.16 : 0.1)
-      : (tier === 2 ? 0.18 : tier === 1 ? 0.11 : 0.065);
-    ctx.fillStyle = withAlpha(p.text, base + next() * 0.08);
+    const bucket = Math.min(3, Math.floor(next() * 4));
+    ctx.fillStyle = dp.starColors[tier]![bucket]!;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
+}
+
+/** Paint the screen-fixed sky background and star dust (stays still while dragging the scene snapshot). */
+export function drawMapBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number, p: MapPalette) {
+  ctx.fillStyle = p.bg;
+  ctx.fillRect(0, 0, width, height);
+  drawStarDust(ctx, width, height, p, getDerivedPalette(p));
 }
 
 /** Draw a soft, gently curved, tapered edge sliver — wider & brighter near the hub, thinning toward its moon. */
@@ -357,29 +473,29 @@ function drawPlanetBall(
   cx: number,
   cy: number,
   r: number,
-  tone: string,
   p: MapPalette,
+  dp: DerivedPalette,
+  kc: ReturnType<typeof getKindColors>,
   isLaid: boolean,
   isSel: boolean,
 ) {
   const isNovie = n.title.trim().toLowerCase() === 'novie';
-  const ringColor = isNovie ? withAlpha(p.accent, p.isLight ? 0.72 : 0.88) : '';
   const ringWidth = Math.max(0.9, r * 0.085);
 
-  if (isNovie) drawLogoRingHalf(ctx, cx, cy, r, ringColor, 'back', ringWidth);
+  if (isNovie) drawLogoRingHalf(ctx, cx, cy, r, dp.novieRing, 'back', ringWidth);
 
   if (p.isLight) {
     // Light theme: flat ink ball with ONE thin, clear crescent of shade, zero glow.
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = tone;
+    ctx.fillStyle = kc.tone;
     ctx.fill();
     ctx.clip();
     ctx.beginPath();
     ctx.arc(cx - r * 0.25, cy - r * 0.25, r * 0.92, 0, Math.PI * 2);
     ctx.arc(cx, cy, r * 1.05, 0, Math.PI * 2, true);
-    ctx.fillStyle = withAlpha(mixHex(p.text, p.bg, 0.9), 0.34);
+    ctx.fillStyle = dp.lightCrescent;
     ctx.fill('evenodd');
     ctx.restore();
   } else {
@@ -387,69 +503,60 @@ function drawPlanetBall(
     if (isLaid || isSel || (n.degree >= HUB_DEGREE_MIN && r >= 13)) {
       const hr = isLaid || isSel ? r * 1.95 : r * 1.6;
       const halo = ctx.createRadialGradient(cx, cy, r * 0.7, cx, cy, hr);
-      halo.addColorStop(0, withAlpha(tone, isLaid || isSel ? 0.22 : 0.1));
-      halo.addColorStop(1, withAlpha(tone, 0));
+      halo.addColorStop(0, isLaid || isSel ? kc.haloLaid0 : kc.haloHub0);
+      halo.addColorStop(1, kc.haloZero);
       ctx.fillStyle = halo;
       ctx.beginPath();
       ctx.arc(cx, cy, hr, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Velvety sphere lit from upper-left (no hard bubble edge).
-    ctx.save();
+    // Velvety sphere lit from upper-left (no hard bubble edge). Avoids ctx.clip() for fast Skia draws.
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     const bodyGrad = ctx.createRadialGradient(cx - r * 0.36, cy - r * 0.36, r * 0.06, cx + r * 0.08, cy + r * 0.08, r * 1.18);
-    bodyGrad.addColorStop(0, mixHex(p.text, tone, 0.42));
-    bodyGrad.addColorStop(0.32, tone);
-    bodyGrad.addColorStop(0.76, mixHex(tone, p.bg, 0.42));
-    bodyGrad.addColorStop(1, mixHex(tone, p.bg, 0.18));
+    bodyGrad.addColorStop(0, kc.body0);
+    bodyGrad.addColorStop(0.32, kc.tone);
+    bodyGrad.addColorStop(0.76, kc.bodyMid);
+    bodyGrad.addColorStop(1, kc.bodyEnd);
     ctx.fillStyle = bodyGrad;
     ctx.fill();
 
     const specGrad = ctx.createRadialGradient(cx - r * 0.42, cy - r * 0.44, r * 0.04, cx - r * 0.18, cy - r * 0.18, r * 0.9);
-    specGrad.addColorStop(0, withAlpha(p.text, 0.22));
-    specGrad.addColorStop(0.55, withAlpha(p.text, 0.06));
-    specGrad.addColorStop(1, withAlpha(p.text, 0));
-    ctx.clip();
+    specGrad.addColorStop(0, dp.spec0);
+    specGrad.addColorStop(0.55, dp.specMid);
+    specGrad.addColorStop(1, dp.specEnd);
     ctx.fillStyle = specGrad;
-    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-    ctx.restore();
+    ctx.fill();
   }
 
   // Small kind sign ON the ball when radius >= 9 px (below that: clean ball only).
   if (r >= SIGN_MIN_RADIUS) {
     const signR = Math.max(3.6, Math.min(7.8, r * 0.39));
-    const lum = luminance(tone);
-    const signInk = lum > 0.42
-      ? withAlpha(p.bg, p.isLight ? 0.82 : 0.88)
-      : withAlpha(p.isLight ? p.bg : p.text, 0.86);
-    ctx.save();
     traceKindShape(ctx, n.kind, cx, cy, signR);
     if (isHollowKind(n.kind)) {
-      ctx.strokeStyle = signInk;
+      ctx.strokeStyle = kc.signInk;
       ctx.lineWidth = Math.max(1.25, signR * 0.3);
       ctx.lineJoin = 'round';
       ctx.stroke();
     } else {
-      ctx.fillStyle = signInk;
+      ctx.fillStyle = kc.signInk;
       ctx.fill();
     }
-    ctx.restore();
   }
 
-  if (isNovie) drawLogoRingHalf(ctx, cx, cy, r, ringColor, 'front', ringWidth);
+  if (isNovie) drawLogoRingHalf(ctx, cx, cy, r, dp.novieRing, 'front', ringWidth);
 }
 
-function wrapTitle(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+function wrapTitle(text: string, maxWidth: number, measure: (s: string) => number): string[] {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  if (ctx.measureText(text).width <= maxWidth) return [text];
+  if (measure(text) <= maxWidth) return [text];
   const lines: string[] = [];
   let cur = '';
   for (const w of words) {
     const next = cur ? `${cur} ${w}` : w;
-    if (ctx.measureText(next).width <= maxWidth || !cur) cur = next;
+    if (measure(next) <= maxWidth || !cur) cur = next;
     else {
       lines.push(cur);
       if (lines.length === 2) break;
@@ -459,8 +566,8 @@ function wrapTitle(ctx: CanvasRenderingContext2D, text: string, maxWidth: number
   if (lines.length < 2 && cur) lines.push(cur);
   const lastIdx = lines.length - 1;
   let last = lines[lastIdx]!;
-  if ((lines.length === 2 && words.join(' ') !== lines.join(' ')) || ctx.measureText(last).width > maxWidth) {
-    while (last.length > 2 && ctx.measureText(`${last}…`).width > maxWidth) last = last.slice(0, -1).trimEnd();
+  if ((lines.length === 2 && words.join(' ') !== lines.join(' ')) || measure(last) > maxWidth) {
+    while (last.length > 2 && measure(`${last}…`) > maxWidth) last = last.slice(0, -1).trimEnd();
     lines[lastIdx] = `${last}…`;
   }
   return lines;
@@ -502,6 +609,7 @@ export function computeLabelPlacements(
     laidIds?: ReadonlySet<string>;
     selectedId?: string | null;
     hoverId?: string | null;
+    compact?: boolean;
   } = {},
 ): LabelPlacement[] {
   const laid = opts.laidIds ?? new Set<string>();
@@ -509,7 +617,7 @@ export function computeLabelPlacements(
   const hoverId = opts.hoverId ?? null;
   const sunIds = getSunIds(nodes);
   const sparse = nodes.length <= 28;
-  const compact = width < 500;
+  const compact = opts.compact ?? width < 500;
   const margin = 6;
 
   // ALL suns are placed FIRST (before any laid/selected/moon name), then selected/hover, then laid, then others.
@@ -688,18 +796,23 @@ export function hitTestPlanet(
 /** Render one calm static frame onto a 2D canvas context. Zero timers, zero animation loop. */
 export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderState) {
   const { nodes, edges, transform: tr, width, height, palette: p } = state;
+  const dp = getDerivedPalette(p);
   const laid = state.laidIds ?? new Set<string>();
   const selectedId = state.selectedId ?? null;
   const hoverId = state.hoverId ?? null;
   const highlight = state.highlightIds ?? null;
   const filterKind = state.filterKind ?? null;
   const sparse = nodes.length <= 28;
-  const compact = width < 500;
+  const compact = (state.viewWidth ?? width) < 500;
 
   ctx.save();
-  ctx.fillStyle = p.bg;
-  ctx.fillRect(0, 0, width, height);
-  drawStarDust(ctx, width, height, p);
+  if (state.transparentBg) {
+    ctx.clearRect(0, 0, width, height);
+  } else {
+    ctx.fillStyle = p.bg;
+    ctx.fillRect(0, 0, width, height);
+    drawStarDust(ctx, width, height, p, dp);
+  }
 
   // Project nodes to screen space once per frame.
   const sx = new Float64Array(nodes.length);
@@ -707,12 +820,14 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
   const sr = new Float64Array(nodes.length);
   const minDrawR = compact ? 3 : 4;
   const maxDrawR = compact ? 24 : 32;
+  const kScale = Math.pow(tr.k, 0.78);
+  const maxCapR = maxDrawR * Math.max(1, tr.k * 0.75);
   for (let i = 0; i < nodes.length; i += 1) {
     const n = nodes[i]!;
     sx[i] = n.x * tr.k + tr.x;
     sy[i] = n.y * tr.k + tr.y;
-    const rawR = n.radius * Math.pow(tr.k, 0.78);
-    let r = Math.max(minDrawR, Math.min(maxDrawR * Math.max(1, tr.k * 0.75), rawR));
+    const rawR = n.radius * kScale;
+    let r = Math.max(minDrawR, Math.min(maxCapR, rawR));
     // Guarantee hubs on phone stay >= 11 px so they always carry their kind sign.
     if (compact && n.degree >= HUB_DEGREE_MIN) r = Math.max(11, r);
     sr[i] = r;
@@ -726,7 +841,6 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
   const anyDim = highlight !== null || filterKind !== null;
 
   // 2. Soft slightly-curved, tapered lines with extra breathing room right at the sun (no brush).
-  const edgeInk = p.isLight ? p.borderStrong : p.textMuted;
   for (let i = 0; i < edges.length; i += 1) {
     const e = edges[i]!;
     const a = nodes[e.sourceIdx]!;
@@ -762,30 +876,22 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
 
     const isChosen = selectedId !== null && (hub.id === selectedId || moon.id === selectedId);
     const isDim = anyDim && (!isHighlighted(hub) || !isHighlighted(moon));
-    const seed = seedFromId(`${hub.id}:${moon.id}`);
-    const sign = (seed & 1) === 0 ? 1 : -1;
-    const arcMag = 0.065 + ((seed >> 4) % 5) * 0.012;
-    const curveOffset = sign * Math.min(28, dist * arcMag);
+    const meta = getEdgeMeta(hub.id, moon.id);
+    const curveOffset = meta.sign * Math.min(28, dist * meta.arcMag);
 
     const grad = ctx.createLinearGradient(px1, py1, px2, py2);
     if (isChosen) {
-      grad.addColorStop(0, withAlpha(p.text, p.isLight ? 0.50 : 0.48));
-      grad.addColorStop(1, withAlpha(p.text, p.isLight ? 0.16 : 0.16));
+      grad.addColorStop(0, dp.chosenStart);
+      grad.addColorStop(1, dp.chosenEnd);
       drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, sparse ? 1.85 : 1.4, sparse ? 0.65 : 0.45, grad);
     } else if (isDim) {
-      grad.addColorStop(0, withAlpha(edgeInk, 0.05));
-      grad.addColorStop(1, withAlpha(edgeInk, 0.012));
+      grad.addColorStop(0, dp.dimStart);
+      grad.addColorStop(1, dp.dimEnd);
       drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, 0.75, 0.25, grad);
     } else {
-      const hubAlpha = p.isLight
-        ? (sparse ? 0.34 : 0.22)
-        : p.isTrueBlack
-          ? (sparse ? 0.32 : 0.20)
-          : (sparse ? 0.30 : 0.19);
-      const endAlpha = p.isLight ? 0.07 : 0.035;
-      grad.addColorStop(0, withAlpha(edgeInk, hubAlpha));
-      grad.addColorStop(0.55, withAlpha(edgeInk, hubAlpha * 0.42));
-      grad.addColorStop(1, withAlpha(edgeInk, endAlpha));
+      grad.addColorStop(0, sparse ? dp.normalHubSparse : dp.normalHubDense);
+      grad.addColorStop(0.55, sparse ? dp.normalMidSparse : dp.normalMidDense);
+      grad.addColorStop(1, dp.normalEnd);
       drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, sparse ? 1.55 : 1.05, sparse ? 0.45 : 0.28, grad);
     }
   }
@@ -799,51 +905,62 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
     const r = sr[i]!;
     if (cx + r + 32 < 0 || cx - r - 32 > width || cy + r + 32 < 0 || cy - r - 32 > height) continue;
 
-    const tone = kindTone(n.kind, p);
+    const kc = getKindColors(n.kind, p, dp);
     const isLaid = laid.has(n.id);
     const isSel = selectedId === n.id || hoverId === n.id;
     const isDim = anyDim && !isHighlighted(n);
     const baseAlpha = n.replaced ? 0.44 : 1;
 
-    ctx.save();
     ctx.globalAlpha = isDim ? baseAlpha * 0.22 : baseAlpha;
 
     if (isLaid || isSel) {
-      ctx.save();
       ctx.strokeStyle = isSel ? p.text : p.accent;
       ctx.lineWidth = isSel ? 1.8 : 1.4;
       ctx.beginPath();
       ctx.arc(cx, cy, r + 5.5, 0, Math.PI * 2);
       ctx.stroke();
       if (isLaid && !isSel) {
-        ctx.strokeStyle = withAlpha(p.accent, p.isLight ? 0.32 : 0.28);
+        ctx.strokeStyle = dp.laidOuterRing;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(cx, cy, r + 9.5, 0, Math.PI * 2);
         ctx.stroke();
       }
-      ctx.restore();
     }
 
     if (n.replaced) {
-      ctx.save();
       ctx.setLineDash([2.5, 2.5]);
-      ctx.strokeStyle = withAlpha(p.textSubtle, p.isLight ? 0.65 : 0.52);
+      ctx.strokeStyle = dp.dashedStroke;
       ctx.lineWidth = 0.9;
       ctx.beginPath();
       ctx.arc(cx, cy, r + 3.2, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.restore();
+      ctx.setLineDash([]);
     }
 
-    drawPlanetBall(ctx, n, cx, cy, r, tone, p, isLaid, isSel);
-    ctx.restore();
+    drawPlanetBall(ctx, n, cx, cy, r, p, dp, kc, isLaid, isSel);
   }
+  ctx.globalAlpha = 1;
 
   // 4. Labels strictly touching their OWN planet (gap <= 8 px, own planet nearest), using app font tokens.
+  let lastFont = '';
   const setFont = (fontSize: number, weight: number, isHub: boolean) => {
-    const fam = isHub ? p.titleFont : p.uiFont;
-    ctx.font = `${weight} ${fontSize}px ${fam}`;
+    const f = `${weight} ${fontSize}px ${isHub ? p.titleFont : p.uiFont}`;
+    if (f !== lastFont) {
+      ctx.font = f;
+      lastFont = f;
+    }
+    return f;
+  };
+  const measureCached = (text: string, fontSize: number, weight: number, isHub: boolean) => {
+    const f = setFont(fontSize, weight, isHub);
+    const ck = `${f}\0${text}`;
+    let w = textWidthCache.get(ck);
+    if (w !== undefined) return w;
+    w = ctx.measureText(text).width;
+    if (textWidthCache.size > 4096) textWidthCache.clear();
+    textWidthCache.set(ck, w);
+    return w;
   };
   const labels = computeLabelPlacements(
     nodes,
@@ -853,41 +970,43 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
     width,
     height,
     tr.k,
-    (text, fontSize, weight, isHub) => {
-      setFont(fontSize, weight, isHub);
-      return ctx.measureText(text).width;
-    },
-    (text, maxWidth, fontSize, weight, isHub) => {
-      setFont(fontSize, weight, isHub);
-      return wrapTitle(ctx, text, maxWidth);
-    },
-    { laidIds: laid, selectedId, hoverId },
+    measureCached,
+    (text, maxWidth, fontSize, weight, isHub) => (
+      wrapTitle(text, maxWidth, (s) => measureCached(s, fontSize, weight, isHub))
+    ),
+    { laidIds: laid, selectedId, hoverId, compact },
   );
 
   const byId = new Map(nodes.map((n) => [n.id, n]));
   ctx.textBaseline = 'top';
   ctx.lineJoin = 'round';
+  ctx.strokeStyle = p.bg;
+  ctx.lineWidth = p.isLight ? 4.5 : 4.2;
   for (const l of labels) {
     const n = byId.get(l.id)!;
     const isDim = anyDim && !isHighlighted(n);
     const lineH = Math.round(l.fontSize * 1.24);
-    ctx.save();
     ctx.globalAlpha = isDim ? 0.2 : n.replaced ? 0.56 : l.isHub || l.isSel || l.isLaid ? 1 : 0.86;
     setFont(l.fontSize, l.weight, l.isHub);
     ctx.textAlign = l.align;
-    ctx.strokeStyle = p.bg;
-    ctx.lineWidth = p.isLight ? 4.5 : 4.2;
     ctx.fillStyle = l.isHub || l.isSel || l.isLaid ? p.text : p.textMuted;
     l.lines.forEach((line, li) => {
       const ly = l.y + li * lineH;
       ctx.strokeText(line, l.x, ly);
       ctx.fillText(line, l.x, ly);
     });
-    ctx.restore();
   }
+  ctx.globalAlpha = 1;
   state.onLabelsPlaced?.(labels);
 
   ctx.restore();
+}
+
+/** Wipe in-memory drawing caches (edge curve meta, text widths) on lock, account switch or close. */
+export function clearMapDrawCaches() {
+  edgeMetaCache.clear();
+  textWidthCache.clear();
+  cachedDerived = null;
 }
 
 // Keep unused-helper lint happy if referenced externally.

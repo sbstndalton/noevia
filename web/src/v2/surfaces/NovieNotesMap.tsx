@@ -21,6 +21,8 @@ import {
   type MapTransform,
 } from './novie-notes-map-layout';
 import {
+  clearMapDrawCaches,
+  drawMapBackdrop,
   drawNotesMap,
   hitTestPlanet,
   isHollowKind,
@@ -92,6 +94,35 @@ function LegendPlanet({ kind }: { kind: GroupKey }) {
   );
 }
 
+const SNAP_MARGIN_FRAC = 0.25; // 25% margin on each side (1.5w × 1.5h total)
+const MAX_SNAPSHOT_BYTES = 28 * 1024 * 1024; // <= ~28 MB even at 3x phone pixels
+const SETTLE_DELAY_MS = 120;
+
+interface MapSnapshot {
+  canvas: HTMLCanvasElement;
+  tr: MapTransform;
+  padX: number;
+  padY: number;
+  viewW: number;
+  viewH: number;
+  cssW: number;
+  cssH: number;
+  dpr: number;
+  bytes: number;
+  sceneKey: string;
+}
+
+function calcSnapshotMarginFrac(w: number, h: number, dpr: number): number {
+  const baseBytes = w * h * dpr * dpr * 4;
+  if (baseBytes <= 0) return 0;
+  const maxScale = Math.sqrt(MAX_SNAPSHOT_BYTES / baseBytes);
+  return Math.max(0, Math.min(SNAP_MARGIN_FRAC, (maxScale - 1) / 2));
+}
+
+function getCanvasDpr(): number {
+  return typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+}
+
 export interface NovieNotesMapProps {
   notes: readonly MapNoteInput[];
   noteKinds: readonly string[];
@@ -139,6 +170,12 @@ export default function NovieNotesMap({
   const priorPlacesRef = useRef<Map<string, { x: number; y: number }>>(new Map());
   const layoutRafRef = useRef<number | null>(null);
   const flyRafRef = useRef<number | null>(null);
+  const settleTimerRef = useRef<number | null>(null);
+  const snapshotRef = useRef<MapSnapshot | null>(null);
+  const layoutDoneRef = useRef<boolean>(false);
+  const dragBlitsRef = useRef<number>(0);
+  const fullRedrawsRef = useRef<number>(0);
+  const lastRedrawMsRef = useRef<number>(0);
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [palette, setPalette] = useState<MapPalette>(() => (
     typeof document !== 'undefined'
@@ -171,30 +208,56 @@ export default function NovieNotesMap({
   const laidSet = useMemo(() => new Set(laidIds), [laidIds]);
   const needle = fold(query);
 
-  // Clear all in-memory map places & focus on lock or account switch.
+  const releaseSnapshot = useCallback(() => {
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    const snap = snapshotRef.current;
+    if (snap) {
+      snap.canvas.width = 0;
+      snap.canvas.height = 0;
+      snapshotRef.current = null;
+    }
+    if (canvasRef.current) {
+      canvasRef.current.dataset.mapSnapBytes = '0';
+    }
+  }, []);
+
+  // Clear all in-memory map places, cached picture & focus on lock or account switch.
   useEffect(() => {
     priorPlacesRef.current.clear();
     nodesRef.current = [];
     edgesRef.current = [];
+    releaseSnapshot();
+    clearMapDrawCaches();
     setFocusedId(null);
     setFilterKind(null);
     setCenterId(null);
     setNeighbourhoodLimit(DEFAULT_NEIGHBOURHOOD_LIMIT);
     setNeighbourhoodExpanded(false);
-  }, [resetKey]);
+  }, [resetKey, releaseSnapshot]);
 
   useEffect(() => {
     if (at === 'locked') {
       priorPlacesRef.current.clear();
       nodesRef.current = [];
       edgesRef.current = [];
+      releaseSnapshot();
+      clearMapDrawCaches();
       setFocusedId(null);
       setFilterKind(null);
       setCenterId(null);
       setNeighbourhoodLimit(DEFAULT_NEIGHBOURHOOD_LIMIT);
       setNeighbourhoodExpanded(false);
     }
-  }, [at]);
+  }, [at, releaseSnapshot]);
+
+  // Free snapshot backing buffer and draw caches whenever the map closes/unmounts.
+  useEffect(() => () => {
+    releaseSnapshot();
+    clearMapDrawCaches();
+  }, [releaseSnapshot]);
 
   // Keep focused node synced when routeNoteId changes (e.g. clicking a link inside a note).
   useEffect(() => {
@@ -247,16 +310,45 @@ export default function NovieNotesMap({
     [neighbourhood.notes, laidSet],
   );
 
-  const paintRef = useRef<() => void>(() => {});
-  const paint = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || size.w <= 0 || size.h <= 0) return;
+  const sceneKey = useMemo(() => (
+    [
+      layoutRev,
+      size.w,
+      size.h,
+      palette.bg,
+      palette.surface,
+      palette.border,
+      palette.borderStrong,
+      palette.text,
+      palette.textMuted,
+      palette.textSubtle,
+      palette.accent,
+      palette.uiFont,
+      palette.titleFont,
+      palette.isLight ? 1 : 0,
+      palette.isTrueBlack ? 1 : 0,
+      focusedId ?? routeNoteId ?? '',
+      hoverId ?? '',
+      filterKind ?? '',
+      searchHits ? [...searchHits].join(',') : '*',
+      laidIds.join(','),
+    ].join('|')
+  ), [layoutRev, size.w, size.h, palette, focusedId, routeNoteId, hoverId, filterKind, searchHits, laidIds]);
+
+  const syncDiag = useCallback((canvas: HTMLCanvasElement, snap: MapSnapshot | null) => {
+    canvas.dataset.mapSnapBytes = String(snap ? snap.bytes : 0);
+    canvas.dataset.mapSnapDpr = String(snap ? snap.dpr : 0);
+    canvas.dataset.mapLastRedrawMs = lastRedrawMsRef.current.toFixed(1);
+    canvas.dataset.mapDragBlits = String(dragBlitsRef.current);
+    canvas.dataset.mapFullRedraws = String(fullRedrawsRef.current);
+  }, []);
+
+  const ensureMainCtx = useCallback((canvas: HTMLCanvasElement, dpr: number) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       onFallbackToList();
-      return;
+      return null;
     }
-    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
     const needW = Math.round(size.w * dpr);
     const needH = Math.round(size.h * dpr);
     if (canvas.width !== needW || canvas.height !== needH) {
@@ -264,12 +356,35 @@ export default function NovieNotesMap({
       canvas.height = needH;
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return ctx;
+  }, [size.w, size.h, onFallbackToList]);
+
+  const blitSnapshot = useCallback((canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, snap: MapSnapshot, tr: MapTransform) => {
+    drawMapBackdrop(ctx, size.w, size.h, palette);
+    const s = tr.k / snap.tr.k;
+    const dx = tr.x - (snap.tr.x + snap.padX) * s;
+    const dy = tr.y - (snap.tr.y + snap.padY) * s;
+    const dw = snap.cssW * s;
+    const dh = snap.cssH * s;
+    ctx.drawImage(snap.canvas, dx, dy, dw, dh);
+    syncDiag(canvas, snap);
+    return { s, dx, dy, dw, dh };
+  }, [size.w, size.h, palette, syncDiag]);
+
+  const renderDirect = useCallback((tr: MapTransform) => {
+    const canvas = canvasRef.current;
+    if (!canvas || size.w <= 0 || size.h <= 0) return;
+    const dpr = getCanvasDpr();
+    const ctx = ensureMainCtx(canvas, dpr);
+    if (!ctx) return;
+    const t0 = performance.now();
     drawNotesMap(ctx, {
       nodes: nodesRef.current,
       edges: edgesRef.current,
-      transform: transformRef.current,
+      transform: tr,
       width: size.w,
       height: size.h,
+      viewWidth: size.w,
       palette,
       laidIds: laidSet,
       selectedId: focusedId ?? routeNoteId,
@@ -277,8 +392,149 @@ export default function NovieNotesMap({
       highlightIds: searchHits,
       filterKind,
     });
-  }, [size, palette, laidSet, focusedId, routeNoteId, hoverId, searchHits, filterKind, onFallbackToList]);
+    lastRedrawMsRef.current = performance.now() - t0;
+    fullRedrawsRef.current += 1;
+    syncDiag(canvas, snapshotRef.current);
+  }, [size, palette, laidSet, focusedId, routeNoteId, hoverId, searchHits, filterKind, ensureMainCtx, syncDiag]);
+
+  const renderFullSnapshot = useCallback((tr: MapTransform) => {
+    const canvas = canvasRef.current;
+    if (!canvas || size.w <= 0 || size.h <= 0) return;
+    const dpr = getCanvasDpr();
+    const ctx = ensureMainCtx(canvas, dpr);
+    if (!ctx) return;
+    const frac = calcSnapshotMarginFrac(size.w, size.h, dpr);
+    const padX = Math.round(size.w * frac);
+    const padY = Math.round(size.h * frac);
+    const cssW = size.w + padX * 2;
+    const cssH = size.h + padY * 2;
+    const needW = Math.round(cssW * dpr);
+    const needH = Math.round(cssH * dpr);
+
+    let snap = snapshotRef.current;
+    if (!snap) {
+      const off = document.createElement('canvas');
+      off.width = needW;
+      off.height = needH;
+      snap = {
+        canvas: off, tr, padX, padY, viewW: size.w, viewH: size.h,
+        cssW, cssH, dpr, bytes: needW * needH * 4, sceneKey,
+      };
+      snapshotRef.current = snap;
+    } else if (snap.canvas.width !== needW || snap.canvas.height !== needH) {
+      snap.canvas.width = needW;
+      snap.canvas.height = needH;
+    }
+
+    const snapCtx = snap.canvas.getContext('2d');
+    if (!snapCtx) {
+      renderDirect(tr);
+      return;
+    }
+    snapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const t0 = performance.now();
+    drawNotesMap(snapCtx, {
+      nodes: nodesRef.current,
+      edges: edgesRef.current,
+      transform: { x: tr.x + padX, y: tr.y + padY, k: tr.k },
+      width: cssW,
+      height: cssH,
+      viewWidth: size.w,
+      transparentBg: true,
+      palette,
+      laidIds: laidSet,
+      selectedId: focusedId ?? routeNoteId,
+      hoverId,
+      highlightIds: searchHits,
+      filterKind,
+    });
+    lastRedrawMsRef.current = performance.now() - t0;
+    fullRedrawsRef.current += 1;
+
+    snap.tr = { x: tr.x, y: tr.y, k: tr.k };
+    snap.padX = padX;
+    snap.padY = padY;
+    snap.viewW = size.w;
+    snap.viewH = size.h;
+    snap.cssW = cssW;
+    snap.cssH = cssH;
+    snap.dpr = dpr;
+    snap.bytes = needW * needH * 4;
+    snap.sceneKey = sceneKey;
+
+    blitSnapshot(canvas, ctx, snap, tr);
+  }, [size, palette, laidSet, focusedId, routeNoteId, hoverId, searchHits, filterKind, sceneKey, ensureMainCtx, blitSnapshot, renderDirect]);
+
+  const paintDirectRef = useRef<(tr: MapTransform) => void>(() => {});
+  const paintSnapRef = useRef<(tr: MapTransform) => void>(() => {});
+  const paintFastRef = useRef<(tr: MapTransform, allowRebuildOnEdge: boolean) => void>(() => {});
+  const settleRef = useRef<() => void>(() => {});
+
+  const paintFast = useCallback((tr: MapTransform, allowRebuildOnEdge: boolean) => {
+    const canvas = canvasRef.current;
+    if (!canvas || size.w <= 0 || size.h <= 0) return;
+    const snap = snapshotRef.current;
+    if (!snap || snap.sceneKey !== sceneKey || snap.viewW !== size.w || snap.viewH !== size.h) {
+      renderFullSnapshot(tr);
+      return;
+    }
+    const dpr = getCanvasDpr();
+    const ctx = ensureMainCtx(canvas, dpr);
+    if (!ctx) return;
+    const s = tr.k / snap.tr.k;
+    const dx = tr.x - (snap.tr.x + snap.padX) * s;
+    const dy = tr.y - (snap.tr.y + snap.padY) * s;
+    const dw = snap.cssW * s;
+    const dh = snap.cssH * s;
+    const outOfMargin = dx > 0 || dy > 0 || dx + dw < size.w || dy + dh < size.h;
+    const extremeScale = s > 2.2 || s < 0.45;
+    if (allowRebuildOnEdge && (outOfMargin || extremeScale)) {
+      renderFullSnapshot(tr);
+      return;
+    }
+    dragBlitsRef.current += 1;
+    blitSnapshot(canvas, ctx, snap, tr);
+  }, [size.w, size.h, sceneKey, ensureMainCtx, blitSnapshot, renderFullSnapshot]);
+
+  const settleSnapshot = useCallback(() => {
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas || size.w <= 0 || size.h <= 0 || !layoutDoneRef.current) return;
+    const tr = transformRef.current;
+    const snap = snapshotRef.current;
+    if (!snap || snap.sceneKey !== sceneKey || snap.viewW !== size.w || snap.viewH !== size.h) {
+      renderFullSnapshot(tr);
+      return;
+    }
+    // Pure pan fully inside the 1:1 DPR snapshot margin is already pixel-sharp — zero redraw, zero jump.
+    const sameScale = Math.abs(tr.k - snap.tr.k) < 1e-4;
+    const dx = tr.x - (snap.tr.x + snap.padX);
+    const dy = tr.y - (snap.tr.y + snap.padY);
+    const coversView = dx <= 0 && dy <= 0 && dx + snap.cssW >= size.w && dy + snap.cssH >= size.h;
+    if (sameScale && coversView) return;
+    renderFullSnapshot(tr);
+  }, [size.w, size.h, sceneKey, renderFullSnapshot]);
+
+  const paintRef = useRef<() => void>(() => {});
+  const paint = useCallback(() => {
+    if (!nodesRef.current.length) {
+      releaseSnapshot();
+      return;
+    }
+    if (!layoutDoneRef.current) {
+      renderDirect(transformRef.current);
+      return;
+    }
+    renderFullSnapshot(transformRef.current);
+  }, [releaseSnapshot, renderDirect, renderFullSnapshot]);
   paintRef.current = paint;
+  paintDirectRef.current = renderDirect;
+  paintSnapRef.current = renderFullSnapshot;
+  paintFastRef.current = paintFast;
+  settleRef.current = settleSnapshot;
 
   // Keep stage size synced cleanly via ResizeObserver.
   useEffect(() => {
@@ -317,15 +573,16 @@ export default function NovieNotesMap({
     }
     const canvas = canvasRef.current;
     const zb = zoomRef.current;
-    const setInstant = (next: MapTransform) => {
+    const setInstant = (next: MapTransform, isFinal: boolean) => {
       transformRef.current = next;
       if (canvas && zb) {
         select(canvas).property('__zoom', zoomIdentity.translate(next.x, next.y).scale(next.k));
       }
-      paintRef.current();
+      if (isFinal) settleRef.current();
+      else paintFastRef.current(next, false);
     };
     if (!animate || reducedMotion) {
-      setInstant(tr);
+      setInstant(tr, true);
       return;
     }
     const from = transformRef.current;
@@ -338,7 +595,7 @@ export default function NovieNotesMap({
         x: from.x + (tr.x - from.x) * e,
         y: from.y + (tr.y - from.y) * e,
         k: from.k + (tr.k - from.k) * e,
-      });
+      }, u >= 1);
       if (u < 1) flyRafRef.current = requestAnimationFrame(step);
       else flyRafRef.current = null;
     };
@@ -365,10 +622,16 @@ export default function NovieNotesMap({
       cancelAnimationFrame(layoutRafRef.current);
       layoutRafRef.current = null;
     }
+    if (!nodesRef.current.length) {
+      releaseSnapshot();
+      return;
+    }
     if (!neighbourhood.notes.length) {
       layoutKeyRef.current = '';
+      layoutDoneRef.current = false;
       nodesRef.current = [];
       edgesRef.current = [];
+      releaseSnapshot();
       paintRef.current();
       return;
     }
@@ -389,6 +652,7 @@ export default function NovieNotesMap({
     }
 
     layoutKeyRef.current = nextKey;
+    layoutDoneRef.current = false;
     const runner = createSlicedLayout(neighbourhood.notes, size.w, size.h, {
       priorPlaces: priorPlacesRef.current,
     });
@@ -402,11 +666,13 @@ export default function NovieNotesMap({
       if (canvasRef.current && zoomRef.current) {
         select(canvasRef.current).property('__zoom', zoomIdentity.translate(res.transform.x, res.transform.y).scale(res.transform.k));
       }
-      paintRef.current();
       if (!res.done) {
+        paintDirectRef.current(res.transform);
         layoutRafRef.current = requestAnimationFrame(tick);
       } else {
         layoutRafRef.current = null;
+        layoutDoneRef.current = true;
+        paintSnapRef.current(res.transform);
         // Cache final places in memory so a newly added note moves others minimally.
         const nextPrior = new Map<string, { x: number; y: number }>();
         for (const n of runner.nodes) nextPrior.set(n.id, { x: n.x, y: n.y });
@@ -436,8 +702,17 @@ export default function NovieNotesMap({
     const zb = zoom<HTMLCanvasElement, unknown>()
       .scaleExtent([0.12, 4.5])
       .on('zoom', (event: D3ZoomEvent<HTMLCanvasElement, unknown>) => {
-        transformRef.current = { x: event.transform.x, y: event.transform.y, k: event.transform.k };
-        paintRef.current();
+        const next = { x: event.transform.x, y: event.transform.y, k: event.transform.k };
+        transformRef.current = next;
+        paintFastRef.current(next, true);
+        if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = window.setTimeout(() => {
+          settleTimerRef.current = null;
+          settleRef.current();
+        }, SETTLE_DELAY_MS);
+      })
+      .on('end', () => {
+        settleRef.current();
       });
     zoomRef.current = zb;
     const sel = select(canvas);
@@ -446,6 +721,10 @@ export default function NovieNotesMap({
     sel.property('__zoom', zoomIdentity.translate(cur.x, cur.y).scale(cur.k));
     return () => {
       sel.on('.zoom', null);
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
       if (flyRafRef.current !== null) {
         cancelAnimationFrame(flyRafRef.current);
         flyRafRef.current = null;

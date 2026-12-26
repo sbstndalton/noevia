@@ -470,12 +470,18 @@ async function runPerfAndPhone(browser) {
     await page.waitForTimeout(150);
 
     // Measure drag frame time under 4x CPU throttle (< 8 ms/frame) using real mouse events (view: window) that move __zoom.
+    // Also verify: (1) fast snapshot blits are used during drag (0 full redraws mid-drag),
+    // (2) whole redraw stays < 16 ms at 4x CPU throttle,
+    // (3) canvas pixels immediately before settle vs after settle match within 1 px (no flash, no jump).
     const dragInfo = await page.evaluate(async () => {
       const c = document.querySelector('[data-map-canvas]');
       const r = c.getBoundingClientRect();
       const x0 = r.left + r.width / 2;
       const y0 = r.top + r.height / 2;
       const zBefore = c.__zoom ? `${Math.round(c.__zoom.x)},${Math.round(c.__zoom.y)}` : 'none';
+      const blitsBefore = Number(c.dataset.mapDragBlits || '0');
+      const redrawsBefore = Number(c.dataset.mapFullRedraws || '0');
+      const lastRedrawMs = Number(c.dataset.mapLastRedrawMs || '0');
       const samples = [];
       c.dispatchEvent(new MouseEvent('mousedown', { view: window, clientX: x0, clientY: y0, button: 0, buttons: 1, bubbles: true, cancelable: true }));
       for (let i = 1; i <= 10; i += 1) {
@@ -483,14 +489,79 @@ async function runPerfAndPhone(browser) {
         window.dispatchEvent(new MouseEvent('mousemove', { view: window, clientX: x0 + i * 8, clientY: y0 + i * 4, button: 0, buttons: 1, bubbles: true, cancelable: true }));
         samples.push(performance.now() - s0);
       }
+      const snapBeforeSettle = (() => {
+        const tmp = document.createElement('canvas');
+        tmp.width = c.width; tmp.height = c.height;
+        tmp.getContext('2d').drawImage(c, 0, 0);
+        return tmp.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      })();
+      const redrawsDuringDrag = Number(c.dataset.mapFullRedraws || '0') - redrawsBefore;
+      const blitsDuringDrag = Number(c.dataset.mapDragBlits || '0') - blitsBefore;
       window.dispatchEvent(new MouseEvent('mouseup', { view: window, clientX: x0 + 80, clientY: y0 + 40, button: 0, bubbles: true, cancelable: true }));
+      await new Promise((res) => setTimeout(res, 220));
+      const snapAfterSettle = (() => {
+        const tmp = document.createElement('canvas');
+        tmp.width = c.width; tmp.height = c.height;
+        tmp.getContext('2d').drawImage(c, 0, 0);
+        return tmp.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      })();
+      let maxDiff = 0;
+      let diffPxOver1 = 0;
+      for (let i = 0; i < snapBeforeSettle.length; i += 4) {
+        const d = Math.max(
+          Math.abs(snapBeforeSettle[i] - snapAfterSettle[i]),
+          Math.abs(snapBeforeSettle[i + 1] - snapAfterSettle[i + 1]),
+          Math.abs(snapBeforeSettle[i + 2] - snapAfterSettle[i + 2]),
+        );
+        if (d > maxDiff) maxDiff = d;
+        if (d > 1) diffPxOver1 += 1;
+      }
       const zAfter = c.__zoom ? `${Math.round(c.__zoom.x)},${Math.round(c.__zoom.y)}` : 'none';
-      return { avg: Math.round((samples.reduce((a, b) => a + b, 0) / samples.length) * 10) / 10, moved: zBefore !== zAfter, zBefore, zAfter };
+      const snapBytes = Number(c.dataset.mapSnapBytes || '0');
+      const snapDpr = Number(c.dataset.mapSnapDpr || '0');
+      return {
+        avg: Math.round((samples.reduce((a, b) => a + b, 0) / samples.length) * 10) / 10,
+        moved: zBefore !== zAfter,
+        zBefore, zAfter,
+        blitsDuringDrag,
+        redrawsDuringDrag,
+        lastRedrawMs,
+        maxDiff,
+        diffPxOver1,
+        snapBytes,
+        snapDpr,
+      };
     });
-    console.log(`PERF: drag avg frame = ${dragInfo.avg} ms (4x CPU throttle, moved=${dragInfo.moved}: ${dragInfo.zBefore} -> ${dragInfo.zAfter})`);
+    console.log(`PERF: drag avg frame = ${dragInfo.avg} ms (4x CPU throttle, moved=${dragInfo.moved}: ${dragInfo.zBefore} -> ${dragInfo.zAfter}, blits=${dragInfo.blitsDuringDrag}, fullRedrawsMidDrag=${dragInfo.redrawsDuringDrag})`);
+    console.log(`PERF: whole redraw = ${dragInfo.lastRedrawMs} ms (4x CPU throttle), settle diff max=${dragInfo.maxDiff}/255 (>1: ${dragInfo.diffPxOver1} px), snap=${(dragInfo.snapBytes / (1024 * 1024)).toFixed(2)} MB @ ${dragInfo.snapDpr}x`);
     check(dragInfo.moved, 'perf: drag actually moved map', dragInfo);
     check(dragInfo.avg < 8, `perf: drag frame < 8 ms (${dragInfo.avg} ms)`, dragInfo);
+    check(dragInfo.blitsDuringDrag >= 10 && dragInfo.redrawsDuringDrag === 0, 'perf: drag used cached snapshot blits with 0 mid-drag full redraws', { blits: dragInfo.blitsDuringDrag, fullRedraws: dragInfo.redrawsDuringDrag });
+    check(dragInfo.lastRedrawMs > 0 && dragInfo.lastRedrawMs < 16, `perf: whole redraw < 16 ms at 4x (${dragInfo.lastRedrawMs} ms)`, { lastRedrawMs: dragInfo.lastRedrawMs });
+    check(dragInfo.diffPxOver1 === 0, `perf: drag before/after settle pixel-identical (max diff ${dragInfo.maxDiff}/255, ${dragInfo.diffPxOver1} px > 1)`, { maxDiff: dragInfo.maxDiff, diffPxOver1: dragInfo.diffPxOver1 });
     await page.screenshot({ path: path.join(OUT, 'qa-150-393-dark.png') });
+
+    // Cross the snapshot margin (+180, +250 px on 393x844 where margin is ~98x211 px) and confirm
+    // the snapshot refreshes sharply without leaving blank edges and stays < 16 ms at 4x.
+    const marginInfo = await page.evaluate(async () => {
+      const c = document.querySelector('[data-map-canvas]');
+      const r = c.getBoundingClientRect();
+      const x0 = r.left + r.width / 2;
+      const y0 = r.top + r.height / 2;
+      const redrawsBefore = Number(c.dataset.mapFullRedraws || '0');
+      c.dispatchEvent(new MouseEvent('mousedown', { view: window, clientX: x0, clientY: y0, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      for (let i = 1; i <= 5; i += 1) {
+        window.dispatchEvent(new MouseEvent('mousemove', { view: window, clientX: x0 + i * 36, clientY: y0 + i * 50, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      }
+      window.dispatchEvent(new MouseEvent('mouseup', { view: window, clientX: x0 + 180, clientY: y0 + 250, button: 0, bubbles: true, cancelable: true }));
+      await new Promise((res) => setTimeout(res, 220));
+      const redrawsAfter = Number(c.dataset.mapFullRedraws || '0');
+      const lastRedrawMs = Number(c.dataset.mapLastRedrawMs || '0');
+      return { refreshed: redrawsAfter > redrawsBefore, deltaRedraws: redrawsAfter - redrawsBefore, lastRedrawMs };
+    });
+    console.log(`PERF: margin-crossing refresh = ${marginInfo.deltaRedraws} redraw(s), last = ${marginInfo.lastRedrawMs} ms (4x CPU throttle)`);
+    check(marginInfo.refreshed, 'perf: crossing snapshot margin triggers sharp redraw', marginInfo);
+    check(marginInfo.lastRedrawMs > 0 && marginInfo.lastRedrawMs < 16, `perf: margin-crossing redraw < 16 ms at 4x (${marginInfo.lastRedrawMs} ms)`, marginInfo);
 
     // Tap planet via keyboard Enter -> phone sheet opens -> link chip -> close sheet.
     await page.locator('[data-map-stage]').focus();
@@ -577,12 +648,54 @@ async function runDe320(browser) {
   }
 }
 
+async function runMem3x(browser) {
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({ viewport: { width: 393, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, colorScheme: 'dark', locale: 'en-GB' });
+  try {
+    await ctx.addInitScript(() => {
+      Document.prototype.hasFocus = () => false;
+      localStorage.setItem('noevia.v2.notesView', 'map');
+      localStorage.setItem('noevia.v2.theme', '"dark"');
+      localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: false }));
+    });
+    const page = await ctx.newPage();
+    const notes150 = make150WithLinks(210);
+    await door(base, { notes: notes150, noteTexts: makeNoteTexts(notes150) });
+    await unlock(ctx, page, base);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(600);
+    const mem = await page.evaluate(() => {
+      const c = document.querySelector('[data-map-canvas]');
+      return {
+        bytes: Number(c?.dataset.mapSnapBytes || '0'),
+        dpr: Number(c?.dataset.mapSnapDpr || '0'),
+        w: Math.round(c?.getBoundingClientRect().width || 0),
+        h: Math.round(c?.getBoundingClientRect().height || 0),
+      };
+    });
+    const mb = mem.bytes / (1024 * 1024);
+    const uncapped3xMb = (mem.w * 1.5 * 3) * (mem.h * 1.5 * 3) * 4 / (1024 * 1024);
+    console.log(`MEM 3x phone (${mem.w}x${mem.h}, deviceScaleFactor=3): actual snap = ${mb.toFixed(2)} MB @ ${mem.dpr}x (uncapped 3x theoretical = ${uncapped3xMb.toFixed(2)} MB)`);
+    check(mem.bytes > 0 && mb <= 30, `mem: 3x phone snapshot <= 30 MB (${mb.toFixed(2)} MB actual @ ${mem.dpr}x)`, mem);
+    check(uncapped3xMb <= 30, `mem: theoretical uncapped 3x snapshot <= 30 MB (${uncapped3xMb.toFixed(2)} MB)`, { uncapped3xMb });
+    // Close map (switch to list) and confirm canvas is unmounted (snapshot released on unmount).
+    await page.locator('[data-notes-view-btn="list"]').click();
+    await page.locator('[data-notes-view="list"]').waitFor({ timeout: 10000 });
+    check((await page.locator('[data-map-canvas]').count()) === 0, 'mem: closing map unmounts canvas and releases snapshot');
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ headless: true, ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}) });
   try {
     await runMain(browser);
     await runPerfAndPhone(browser);
+    await runMem3x(browser);
     await runDe320(browser);
     await buildContactSheet(browser, 'Her notes map — Desktop', [
       { label: '150 notes — Dark (1280)', file: path.join(OUT, 'qa-150-1280-dark.png') },
