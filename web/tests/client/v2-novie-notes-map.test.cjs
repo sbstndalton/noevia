@@ -554,7 +554,7 @@ test('NovieTab exposes laidIds and clears them on lock and close', async () => {
     await d.act(async () => { await tab.look(); await tick(20); });
     assert.deepEqual(tab.snapshot().notes.laidIds, [], 'lock clears laidIds');
     unlocked = true;
-    await d.act(async () => { await tab.look(); await tick(30); });
+    await d.act(async () => { await tab.open(); await tick(30); });
     assert.deepEqual(tab.snapshot().notes.laidIds, ['n_1', 'n_2'], 'laidIds repopulated after unlock');
     tab.close();
     assert.deepEqual(tab.snapshot().notes.laidIds, [], 'close() clears laidIds');

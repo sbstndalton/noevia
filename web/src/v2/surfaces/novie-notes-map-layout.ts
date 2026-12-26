@@ -546,7 +546,8 @@ function breakCollinearMoons(
       const band = byY.slice(i, end + 1).sort((a, b) => a.x - b.x || (a.id < b.id ? -1 : 1));
       if (band[band.length - 1]!.x - band[0]!.x > minSpan) {
         nudged = true;
-        nudgeY(band[band.length >> 1]!);
+        // Nudge alternating interior moons so even a 4+ moon band never leaves another triple collinear.
+        for (let k = 1; k < band.length - 1; k += 2) nudgeY(band[k]!);
       }
       i = end + 1;
     } else {
@@ -562,7 +563,7 @@ function breakCollinearMoons(
       const band = byX.slice(i, end + 1).sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1));
       if (band[band.length - 1]!.y - band[0]!.y > minSpan) {
         nudged = true;
-        nudgeX(band[band.length >> 1]!);
+        for (let k = 1; k < band.length - 1; k += 2) nudgeX(band[k]!);
       }
       i = end + 1;
     } else {
@@ -632,9 +633,9 @@ function layoutSingleSystem(
   };
   const dSorted = interleaveSymmetric(dOwn, dLinked);
   const labelClear = isSun ? (compact ? 22 : 26) : 10;
-  // Reserve a modest bottom name sector (~44 deg total, centered at +90 deg) so the sun stays balanced
-  // near its own-moon centroid while leaving breathing room for its title.
-  const wedgeHalf = isSun && dSorted.length >= 2 ? (22 * Math.PI) / 180 : 0;
+  // Reserve a bottom name sector centered at +90 deg so the sun stays balanced near its own-moon
+  // centroid while leaving clear room for its title (slightly wider on compact phones where long names span further).
+  const wedgeHalf = isSun && dSorted.length >= 2 ? ((compact ? 38 : 22) * Math.PI) / 180 : 0;
   const arcStart = Math.PI / 2 + wedgeHalf;
   const arcSpan = Math.PI * 2 - wedgeHalf * 2;
 
@@ -1074,14 +1075,14 @@ function clearSunTitleCorridors(
         if (m.id === sun.id) continue;
         const msx = m.x * k + tr.x;
         const msy = m.y * k + tr.y;
-        // Keep cleared moons strictly further from the sun's title box than the sun itself (gap = 4 px),
-        // with compact stagger so phone rings stay centred around their sun.
-        const mr = screenRadiusFor(m, k, compact, sunIds) + 4.15;
+        // Keep cleared moons strictly further from the sun's title box than the sun itself (gap = 4 px)
+        // with compact stagger and slight headroom so later planet-gap nudges never slip them under 4.1 px.
+        const mr = screenRadiusFor(m, k, compact, sunIds) + 4.65;
         const nearX = Math.max(bx1, Math.min(msx, bx2));
         const nearY = Math.max(by1, Math.min(msy, by2));
         if (Math.hypot(msx - nearX, msy - nearY) >= mr) continue;
         movedAny = true;
-        const stagger = 0.2 + ((seedFromId(m.id) % 7) * 0.35);
+        const stagger = 0.25 + ((seedFromId(m.id) % 5) * 0.3);
         const upY = by1 - mr - stagger;
         const downY = by2 + mr + stagger;
         const goUp = msy < splitY;
@@ -1092,28 +1093,26 @@ function clearSunTitleCorridors(
 
     // Break any 3-moon horizontal/vertical line inside a system on every pass (O(M log M)).
     // Push strictly AWAY from the sun's title box so breaking a row never re-enters a title box.
-    if (pass < 16) {
-      for (const sys of systems) {
-        const moons = sys.members.filter((m) => m.id !== sys.centerId);
-        const sun = byId.get(sys.centerId);
-        if (!sun) continue;
-        const sySun = sun.y * k + tr.y;
-        const srSun = screenRadiusFor(sun, k, compact, sunIds);
-        const titleMid = sySun + srSun + 4 + labelH * 0.5;
-        if (breakCollinearMoons(
-          moons,
-          60 / k,
-          2.4 / k,
-          (mid) => {
-            const midSy = mid.y * k + tr.y;
-            mid.y += ((midSy < titleMid ? -1 : 1) * 3.8) / k;
-          },
-          (mid) => {
-            mid.x += ((mid.x < sun.x ? -1 : 1) * 3.8) / k;
-          },
-        )) {
-          movedAny = true;
-        }
+    for (const sys of systems) {
+      const moons = sys.members.filter((m) => m.id !== sys.centerId);
+      const sun = byId.get(sys.centerId);
+      if (!sun) continue;
+      const sySun = sun.y * k + tr.y;
+      const srSun = screenRadiusFor(sun, k, compact, sunIds);
+      const titleMid = sySun + srSun + 4 + labelH * 0.5;
+      if (breakCollinearMoons(
+        moons,
+        58 / k,
+        2.5 / k,
+        (mid) => {
+          const midSy = mid.y * k + tr.y;
+          mid.y += ((midSy < titleMid ? -1 : 1) * 3.8) / k;
+        },
+        (mid) => {
+          mid.x += ((mid.x < sun.x ? -1 : 1) * 3.8) / k;
+        },
+      )) {
+        movedAny = true;
       }
     }
 
@@ -1160,7 +1159,7 @@ function clearSunTitleCorridors(
       }
       const oldX = new Map(systems.map((s) => [s.id, s.x]));
       const oldY = new Map(systems.map((s) => [s.id, s.y]));
-      separateSystems(systems, compact ? 16 : 20);
+      separateSystems(systems, compact ? 22 : 24);
       for (const sys of systems) {
         const dx = sys.x - (oldX.get(sys.id) ?? sys.x);
         const dy = sys.y - (oldY.get(sys.id) ?? sys.y);
@@ -1175,6 +1174,137 @@ function clearSunTitleCorridors(
     }
 
     if (!movedAny) break;
+  }
+
+  // Final lightweight title-box clearance pass (only nudges moons strictly below 4.15 px of a sun's title)
+  // so every sun's own title remains nearer to its sun than any foreign planet without disturbing planet gaps.
+  for (let finalPass = 0; finalPass < 6; finalPass += 1) {
+    const tr = fitBoundsTransform(nodes, width, height, pad);
+    const k = Math.max(0.12, tr.k);
+    let nudged = false;
+    for (const sys of systems) {
+      if (!sys.isSun) continue;
+      const sun = byId.get(sys.centerId);
+      if (!sun) continue;
+      const srSun = screenRadiusFor(sun, k, compact, sunIds);
+      const label = clipSunTitle(sun.title, compact);
+      const tw = label.length * fs * 0.58 + 2;
+      const sxSun = sun.x * k + tr.x;
+      const sySun = sun.y * k + tr.y;
+      const clampedX = Math.max(margin + tw / 2, Math.min(width - margin - tw / 2, sxSun));
+      const boxCx = Math.abs(clampedX - sxSun) <= Math.max(12, tw * 0.42) ? clampedX : sxSun;
+      const bx1 = boxCx - tw / 2;
+      const bx2 = boxCx + tw / 2;
+      const by1 = sySun + srSun + 4;
+      const by2 = by1 + labelH;
+      for (const m of nodes) {
+        if (m.id === sun.id) continue;
+        const msx = m.x * k + tr.x;
+        const msy = m.y * k + tr.y;
+        const mr = screenRadiusFor(m, k, compact, sunIds) + 4.35;
+        const nearX = Math.max(bx1, Math.min(msx, bx2));
+        const nearY = Math.max(by1, Math.min(msy, by2));
+        if (Math.hypot(msx - nearX, msy - nearY) >= mr) continue;
+        nudged = true;
+        const goUp = msy < by1 + labelH * 0.25;
+        const stagger = 0.4 + ((seedFromId(m.id) % 11) * 0.55);
+        m.y = ((goUp ? by1 - mr - stagger : by2 + mr + stagger) - tr.y) / k;
+      }
+    }
+    // Keep cleared moons >= 3.4 px from every other planet inside the same final pass.
+    for (let i = 0; i < nodes.length; i += 1) {
+      const a = nodes[i]!;
+      const ar = screenRadiusFor(a, k, compact, sunIds);
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        const b = nodes[j]!;
+        const br = screenRadiusFor(b, k, compact, sunIds);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 0.01;
+        const need = (ar + br + 3.4) / k;
+        if (dist < need) {
+          nudged = true;
+          const push = (need - dist) * 0.55;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          if (sunIds.has(a.id) && !sunIds.has(b.id)) {
+            b.x += ux * push * 1.9;
+            b.y += uy * push * 1.9;
+          } else if (sunIds.has(b.id) && !sunIds.has(a.id)) {
+            a.x -= ux * push * 1.9;
+            a.y -= uy * push * 1.9;
+          } else {
+            a.x -= ux * push;
+            a.y -= uy * push;
+            b.x += ux * push;
+            b.y += uy * push;
+          }
+        }
+      }
+    }
+    if (!nudged) break;
+  }
+
+  // Final O(M log M) row/col break: only accepts a nudge direction that keeps >= 3.2 px from every
+  // planet and stays strictly outside every sun's title clearance (4.05 px).
+  const postTr = fitBoundsTransform(nodes, width, height, pad);
+  const postK = Math.max(0.12, postTr.k);
+  const sunBoxes = systems.filter((s) => s.isSun).map((s) => {
+    const sun = byId.get(s.centerId)!;
+    const srSun = screenRadiusFor(sun, postK, compact, sunIds);
+    const label = clipSunTitle(sun.title, compact);
+    const tw = label.length * fs * 0.58 + 2;
+    const sxSun = sun.x * postK + postTr.x;
+    const sySun = sun.y * postK + postTr.y;
+    const clampedX = Math.max(margin + tw / 2, Math.min(width - margin - tw / 2, sxSun));
+    const boxCx = Math.abs(clampedX - sxSun) <= Math.max(12, tw * 0.42) ? clampedX : sxSun;
+    return { id: sun.id, x1: boxCx - tw / 2, x2: boxCx + tw / 2, y1: sySun + srSun + 4, y2: sySun + srSun + 4 + labelH };
+  });
+  const isClear = (m: MapNode, wx: number, wy: number): boolean => {
+    const msx = wx * postK + postTr.x;
+    const msy = wy * postK + postTr.y;
+    const mr = screenRadiusFor(m, postK, compact, sunIds);
+    for (const o of nodes) {
+      if (o.id === m.id) continue;
+      const or = screenRadiusFor(o, postK, compact, sunIds);
+      const osX = o.x * postK + postTr.x;
+      const osY = o.y * postK + postTr.y;
+      if (Math.hypot(msx - osX, msy - osY) - mr - or < 3.25) return false;
+    }
+    for (const b of sunBoxes) {
+      if (b.id === m.id) continue;
+      const nx = Math.max(b.x1, Math.min(msx, b.x2));
+      const ny = Math.max(b.y1, Math.min(msy, b.y2));
+      if (Math.hypot(msx - nx, msy - ny) - mr < 4.05) return false;
+    }
+    return true;
+  };
+  for (const sys of systems) {
+    const moons = sys.members.filter((m) => m.id !== sys.centerId);
+    const sun = byId.get(sys.centerId);
+    if (!sun) continue;
+    const sySun = sun.y * postK + postTr.y;
+    const srSun = screenRadiusFor(sun, postK, compact, sunIds);
+    const titleMid = sySun + srSun + 4 + labelH * 0.5;
+    breakCollinearMoons(
+      moons,
+      58 / postK,
+      2.6 / postK,
+      (mid) => {
+        const pref = mid.y * postK + postTr.y < titleMid ? -1 : 1;
+        for (const step of [3.2, 4.2, -3.2, -4.2]) {
+          const ny = mid.y + (pref * step) / postK;
+          if (isClear(mid, mid.x, ny)) { mid.y = ny; return; }
+        }
+      },
+      (mid) => {
+        const pref = mid.x < sun.x ? -1 : 1;
+        for (const step of [3.2, 4.2, -3.2, -4.2]) {
+          const nx = mid.x + (pref * step) / postK;
+          if (isClear(mid, nx, mid.y)) { mid.x = nx; return; }
+        }
+      },
+    );
   }
 }
 
