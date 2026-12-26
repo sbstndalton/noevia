@@ -219,8 +219,10 @@ export function MarkdownPreview({ text, internalLink, wikiLink, wikiLinkPlain = 
   strikethrough?: boolean;
   internalLink?: (href: string) => (() => void) | undefined;
   /** Obsidian-style `[[links]]`. Parsed only where a surface knows how to open one, so text
-   *  that merely contains double brackets keeps rendering exactly as it did. */
-  wikiLink?: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | undefined;
+   *  that merely contains double brackets keeps rendering exactly as it did.
+   *  Return `{ href, onClick }` (with a hash `#/...` href) to emit a real inline `<a>` link that
+   *  wraps cleanly mid-line and works with screen readers, keyboard and long-press. */
+  wikiLink?: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | { href: string; onClick: () => void } | undefined;
   /** When true, unresolved `[[links]]` render as plain text without a "no file of that name" tooltip (e.g. ambiguous titles). */
   wikiLinkPlain?: boolean;
   /** Show a leading YAML block as properties instead of as body text. Off by default: a chat
@@ -280,8 +282,24 @@ export function MarkdownPreview({ text, internalLink, wikiLink, wikiLinkPlain = 
         const heading = hash === -1 ? null : raw.slice(hash + 1).trim() || null;
         const label = alias || (heading && !target ? heading : target) || part;
         const open = wikiLink({ target, heading, alias });
+        if (open && typeof open === 'object' && typeof open.href === 'string' && open.href.startsWith('#/') && !/[\s\u0000-\u001f]/.test(open.href)) {
+          return (
+            <a
+              key={i}
+              href={open.href}
+              className="diary-markdown-link"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                open.onClick();
+              }}
+            >
+              {label}
+            </a>
+          );
+        }
         return open
-          ? <button key={i} type="button" className="diary-markdown-link" onClick={open}>{label}</button>
+          ? <button key={i} type="button" className="diary-markdown-link" onClick={typeof open === 'function' ? open : open.onClick}>{label}</button>
           : wikiLinkPlain
             ? <span key={i} className="md-wikilink-plain">{label}</span>
             : <span key={i} className="diary-markdown-link-missing" title={t('diary.markdown.noFileOfThatName')}>{label}</span>;

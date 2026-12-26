@@ -740,7 +740,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     if (!target || !Object.hasOwn(activeNames, target)) return undefined;
     const id = activeNames[target];
     if (!id) return undefined;
-    return () => selectNote(id);
+    return { href: `#/agents/notes/${encodeURIComponent(id)}`, onClick: () => selectNote(id) };
   }, [activeNames, selectNote]);
 
   const selectedSummary = routeNoteId ? byId.get(routeNoteId) ?? null : null;
@@ -1073,7 +1073,7 @@ function NoteBody({
   outgoing: NoteSummary[];
   incoming: NoteSummary[];
   byId: Map<string, NoteSummary>;
-  resolveWikiLink: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | undefined;
+  resolveWikiLink: (link: { target: string; heading: string | null; alias: string | null }) => { href: string; onClick: () => void } | undefined;
   onOpen: (id: string) => void;
   onRetry: () => void;
   onClose: () => void;
@@ -1186,7 +1186,7 @@ function NoteText({
 }: {
   text: string;
   names: Record<string, string>;
-  resolveWikiLink: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | undefined;
+  resolveWikiLink: (link: { target: string; heading: string | null; alias: string | null }) => { href: string; onClick: () => void } | undefined;
 }) {
   const t = useT();
   const blocks = useMemo(() => parseNoteBlocks(text), [text]);

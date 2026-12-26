@@ -723,12 +723,14 @@ async function runTouchHitTest(browser, { width, height, phone }) {
 
     // Open note t_1 with 3 stacked prose wiki-links on consecutive lines.
     await page.goto(`${base}/#/agents/notes/t_1`);
-    await page.locator('.nn-note-body .diary-markdown-link').nth(2).waitFor({ timeout: 20000 });
+    await page.locator('.nn-note-body a.diary-markdown-link').nth(2).waitFor({ timeout: 20000 });
     await page.waitForTimeout(200);
     const proseRes = await page.evaluate(() => {
       const links = [...document.querySelectorAll('.nn-note-body .diary-markdown-link')];
       const issues = [];
       const displays = links.map((l) => getComputedStyle(l).display);
+      const tags = links.map((l) => l.tagName);
+      const hrefs = links.map((l) => l.getAttribute('href') || '');
       for (const l of links) {
         const rects = [...l.getClientRects()];
         const r = rects[0] || l.getBoundingClientRect();
@@ -743,9 +745,15 @@ async function runTouchHitTest(browser, { width, height, phone }) {
       }
       const chips = [...document.querySelectorAll('.nn-chip')];
       const smallChips = chips.map((c) => { const r = c.getBoundingClientRect(); return { text: c.textContent, w: Math.round(r.width), h: Math.round(r.height) }; }).filter((c) => c.w < 44 || c.h < 44);
-      return { count: links.length, allInline: displays.every((d) => d === 'inline'), displays, issues, chipCount: chips.length, smallChips };
+      return {
+        count: links.length,
+        allAnchors: tags.every((t) => t === 'A') && hrefs.every((h) => h.startsWith('#/agents/notes/')),
+        allInline: displays.every((d) => d === 'inline'),
+        displays, tags, hrefs, issues, chipCount: chips.length, smallChips,
+      };
     });
     check(proseRes.count === 3, `${label}: 3 stacked prose links rendered`, proseRes);
+    check(proseRes.allAnchors, `${label}: prose links are real <a href="#/agents/notes/..."> links`, { tags: proseRes.tags, hrefs: proseRes.hrefs });
     check(proseRes.allInline, `${label}: prose links are plain inline`, proseRes.displays);
     check(proseRes.issues.length === 0, `${label}: upper/middle/lower third of each stacked prose link hits THAT link`, proseRes.issues);
     check(proseRes.smallChips.length === 0, `${label}: link chips below are >= 44x44px`, proseRes.smallChips);
