@@ -255,7 +255,7 @@ async function run(browser, { width, height, scheme }) {
       const before = await letters();
       // The text sizes are px in the rules themselves, so a larger root font would only move the gaps: every rule's letters and lines are doubled.
       if (big) await n.evaluate(() => {
-        const twice = (v) => (/^[\d.]+px$/.test(v) ? `${parseFloat(v) * 2}px` : v);
+        const twice = (v) => v.replace(/([\d.]+)px/g, (_, px) => `${px * 2}px`); // also inside var(…, 16px)
         const walk = (rules) => { for (const r of rules) { if (r.style?.fontSize) r.style.fontSize = twice(r.style.fontSize); if (r.style?.lineHeight) r.style.lineHeight = twice(r.style.lineHeight); if (r.cssRules) walk(r.cssRules); } };
         for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* another origin's */ } }
       });
@@ -271,9 +271,10 @@ async function run(browser, { width, height, scheme }) {
           const v = box?.getBoundingClientRect() ?? { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
           out[name] = r.top >= Math.max(0, v.top) - 1 && r.bottom <= Math.min(innerHeight, v.bottom) + 1 && r.left >= v.left - 1 && r.right <= Math.min(innerWidth, v.right) + 1;
         }
-        return { ...out, words: last.textContent.length, cut: [el, ...el.querySelectorAll('*')].some((e) => getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1) };
+        const css = getComputedStyle(last.parentElement);
+        return { ...out, apart: parseFloat(css.lineHeight) >= parseFloat(css.fontSize), words: last.textContent.length, cut: [el, ...el.querySelectorAll('*')].some((e) => getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1) };
       });
-      check(seen.first && seen.last && !seen.cut && seen.words > 100, `${state}: the whole note can be read (${JSON.stringify(seen)})`);
+      check(seen.first && seen.last && seen.apart && !seen.cut && seen.words > 100, `${state}: the whole note can be read (${JSON.stringify(seen)})`);
       if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-others-393-longest${big ? '-large-text' : ''}.png`) });
       await c3.close();
     }
