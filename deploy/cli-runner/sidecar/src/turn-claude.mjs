@@ -101,8 +101,8 @@ export function buildOptions({ cwd, home, tmp, proxy, noProxy, allowedTools, exe
   return options;
 }
 
-// The plan's limit is said only where the program says so: these words, or its own report of the limit (classify).
-const USAGE = /usage limit|\b(hit|reached) your\b.{0,30}\blimit|\blimit reached|\bout of (extra usage|usage credits)/i;
+// The plan's limit (not a chat that got too long, "Context limit reached") is said only where the program says so: these words, or its own report of the limit (classify).
+const USAGE = /usage limit|\b(hit|reached) your\b.{0,30}\blimit|(?<!context )\blimit reached|\bout of (extra usage|usage credits)/i;
 // A rate limit is not the plan's; taken out before USAGE looks.
 const RATE = /rate.?limit(ed)?/gi;
 // Claude Code on a 429 of a busy server: it says itself that it is not the plan's limit, so nothing may hint at one.

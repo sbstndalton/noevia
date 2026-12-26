@@ -173,7 +173,7 @@ test("classify: sign-in problems and other failures get fixed sentences", () => 
   assert.equal(classify("You've hit your 5-hour limit · resets 8:37pm (UTC)", { status: "rejected", resetsAt: 1798231038, rateLimitType: "five_hour" }).kind, "usage_limit");
   for (const limit of [{ status: "rejected", isUsingOverage: false }, undefined]) assert.equal(classify("API Error: Server is temporarily limiting requests (not your usage limit) · x", limit).kind, "failed", "it says itself that it is no limit of the plan");
   for (const said of ["API Error: 429", "success"]) assert.equal(classify(said, { status: "rejected" }).kind, "turned_down", said);
-  for (const said of ["529 overloaded_error", "The request was rejected"]) assert.equal(classify(said).kind, "failed", said);
+  for (const said of ["Context limit reached · /compact or /clear to continue", "529 overloaded_error", "The request was rejected"]) assert.equal(classify(said).kind, "failed", said);
   assert.ok(!JSON.stringify(classify("429 SECRET")).includes("SECRET"));
 });
 
