@@ -23,7 +23,7 @@ const service = (accounts, more = {}) => {
   };
   return s;
 };
-const keep = (d, id, result) => d.w.sessionStorage.setItem('noevia.v2.mail.return', JSON.stringify({ id, result, at: Date.now() }));
+const keep = (d, id, result) => d.w.sessionStorage.setItem('noevia.v2.mail.return', JSON.stringify({ by: 'u1', id, result, at: Date.now() }));
 
 /** The cards alone, with a spy in place of leaving the page. */
 async function cards(d, { strict = false } = {}) {
@@ -198,6 +198,94 @@ test('disconnect asks once, and says no more than the mail service did', async (
   });
   await run(() => json({ code: 'service' }, 503), (d) => { assert.match(note(d), /still connected/); assert.equal(d.q('[data-mail]').dataset.mailState, 'connected'); });
   for (const end of [() => json({}, 502), () => { throw new Error('gone'); }, () => ({ disconnected: false }), () => ({})]) await run(end, (d) => { assert.match(note(d), /^No clear answer came/); assert.doesNotMatch(note(d), /^Disconnected/); });
+});
+
+test('no answer about the mailboxes: only that, whatever word came back', async () => {
+  for (const [id, result] of [['his', 'cancelled'], ['his', 'something new'], ['his', 'connected'], [null, 'not_here']]) await withService(service([row(ON)], { status: 500 }), async (d, s) => {
+    keep(d, id, result === 'something new' ? 'failed' : result);
+    await cards(d);
+    assert.equal(d.text().replace('Try again', '').trim(), 'Can’t be checked just now.', result);
+    s.status = 200; await d.click(d.q('[data-mail-retry]')); await d.settle();
+    assert.doesNotMatch(d.text(), /Nothing was connected/, 'and it is connected');
+  });
+});
+
+test('what was asked before a press counts for nothing after it, and nothing is asked while one is on its way', async () => {
+  // Disconnect: an answer from before it, and a look in between, must not bring "Connected since" back beside "Disconnected".
+  let slow = null; let end;
+  const s = service([row(ON)]); const plain = s.handler;
+  s.handler = async (rel, method) => {
+    if (rel === '/api/mail/accounts' && slow) { const old = JSON.stringify({ accounts: s.accounts }); await slow; return JSON.parse(old); }
+    if (method === 'DELETE') { await new Promise((r) => { end = r; }); s.accounts = [row()]; return { disconnected: true, revokedAtGoogle: true }; }
+    return plain(rel, method);
+  };
+  const look = (d) => d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); });
+  const reads = (d) => d.requests.filter((r) => r.url === '/api/mail/accounts').length;
+  await withService(s, async (d) => {
+    await cards(d);
+    let let_; slow = new Promise((r) => { let_ = r; });
+    await look(d); slow = null; // asked before the press, answered after it
+    await d.click(d.q('[data-mail-disconnect]')); await d.settle(); await d.click(d.q('[data-mail-disconnect-yes]'));
+    const before = reads(d);
+    await look(d); await d.settle(); assert.equal(reads(d), before, 'no look in between');
+    end(); await d.settle();
+    assert.equal(note(d), 'Disconnected, here and at Google.');
+    let_(); await d.settle();
+    assert.equal(d.q('[data-mail]').dataset.mailState, 'none', 'the late old answer changes nothing');
+    assert.doesNotMatch(d.text(), /Connected since/);
+  });
+  // Connect: an answer from before it arrives while Google's page is on its way.
+  let go; const c = service([row()], { connect: async () => { await new Promise((r) => { go = r; }); return { url: GOOGLE }; } }); const was = c.handler; let hold = null;
+  c.handler = async (rel, method) => { if (rel === '/api/mail/accounts' && hold) { await hold; return { accounts: [row(ON)] }; } return was(rel, method); };
+  await withService(c, async (d) => {
+    const left = await cards(d);
+    let free; hold = new Promise((r) => { free = r; });
+    await look(d); hold = null; await d.click(d.q('[data-mail-connect]'));
+    free(); await d.settle(); assert.equal(d.q('[data-mail]').dataset.mailState, 'none');
+    go(); await d.settle(); assert.deepEqual(left, [GOOGLE]);
+    assert.equal(JSON.parse(d.w.sessionStorage.getItem('noevia.v2.mail.return')).by, 'u1');
+    // An installed app on a phone opened Google's page above this one: coming back frees the button.
+    await look(d); await d.settle(); assert.ok(!d.q('[data-mail-connect]').disabled);
+  });
+});
+
+test('a result that comes while the page is open is said there, and asked about', async () => {
+  await withService(service([row()]), async (d) => {
+    await cards(d); assert.equal(note(d), '');
+    keep(d, 'his', 'too_old');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:mail-return')); }); await d.settle();
+    assert.match(note(d), /too old/); assert.equal(d.w.sessionStorage.getItem('noevia.v2.mail.return'), null);
+    assert.equal(d.requests.filter((r) => r.url === '/api/mail/accounts').length, 2);
+  });
+});
+
+test('the link to Google is touch-sized wherever the phone’s layout is on, not by width', async () => {
+  const s = service([row(ON)], { end: () => { s.accounts = [row()]; return { disconnected: true, revokedAtGoogle: false }; } });
+  await withService(s, async (d) => {
+    await cards(d); await d.click(d.q('[data-mail-disconnect]')); await d.settle(); await d.click(d.q('[data-mail-disconnect-yes]')); await d.settle();
+    const c = d.q('[data-mail-google]').className; assert.match(c, /phone:min-h-touch/); assert.doesNotMatch(c, /max-md:/);
+  });
+});
+
+test('the word that came back is gone at sign-out and for anybody else, also without mail', async () => {
+  const KEY = 'noevia.v2.mail.return'; const back = { id: 'his', result: 'cancelled', at: Date.now() };
+  await withDom(server, { handler: () => ({}) }, async (d) => {
+    const state = await d.ssr('/src/shared/account-device-state.ts');
+    const put = (v) => d.w.sessionStorage.setItem(KEY, typeof v === 'string' ? v : JSON.stringify(v)); const got = () => JSON.parse(d.w.sessionStorage.getItem(KEY));
+    put({ by: 'a', ...back }); state.clearDeviceState(); assert.equal(got(), null, 'sign-out, or the session’s end');
+    put({ by: 'a', ...back }); state.claimDeviceState('b'); assert.equal(got(), null, 'another account signs in');
+    put({ by: 'a', ...back }); state.claimDeviceState('a'); assert.equal(got().result, 'cancelled', 'the one who pressed signs in again');
+    put(back); state.claimDeviceState('a'); assert.equal(got(), null, 'nobody pressed here');
+    put({ id: null, result: 'not_here', at: Date.now() }); state.claimDeviceState('a'); assert.equal(got().by, 'a', 'a window that only knows "not signed in here": the next to sign in');
+    state.claimDeviceState('b'); assert.equal(got(), null, 'and nobody after');
+    const tab = await d.ssr('/src/shared/account-session.ts');
+    state.claimDeviceState('a'); put({ by: 'a', ...back }); d.w.localStorage.setItem('noevia:session-account', 'b');
+    assert.ok(tab.accountChangedElsewhere()); assert.equal(got(), null, 'another tab changed the account');
+    put('{'); state.claimDeviceState('a'); assert.equal(d.w.sessionStorage.getItem(KEY), null);
+    state.clearDeviceState();
+  });
+  // An account without mail: gone as soon as the server has said so.
+  await withService(service([], { flag: false }), async (d) => { keep(d, null, 'not_here'); await settings(d); await d.waitFor(() => !d.w.sessionStorage.getItem(KEY), { what: 'the word to go' }); });
 });
 
 test('on its way ends after ten minutes, whatever the server still says', async () => {

@@ -13,7 +13,8 @@ const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dis
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const CODE = 'made-up-code-7Q';
-const PAGE = `<!doctype html><title>Made-up page</title><h1>Not Google</h1>${['connected', 'cancelled'].map((r) => `<a id="${r}" href="BASE/api/mail/google/back?code=${CODE}&state=made-up&result=${r}">${r}</a> `).join('')}`;
+const RESULTS = ['cancelled', 'other_account', 'rights', 'too_old', 'not_here', 'project', 'switched_off', 'service', 'failed', '<b>made-up</b>'];
+const PAGE = `<!doctype html><title>Made-up page</title><h1>Not Google</h1>${['connected', ...RESULTS].map((r, i) => `<a id="r${i}" href="BASE/api/mail/google/back?code=${CODE}&state=made-up&result=${encodeURIComponent(r)}">${i}</a> `).join('')}`;
 
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
@@ -93,7 +94,7 @@ async function run(browser, name, { on = true, theme = 'light', ...opts }) {
     await shot('2-waiting');
     await p.locator('[data-mail-connect]').click();
     await p.waitForURL(/^https:\/\/accounts\.google\.com\//);
-    await p.locator('#connected').click();
+    await p.locator('#r0').click();
     await p.waitForFunction(() => document.querySelector('[data-mail="his"]')?.dataset.mailState === 'connected', null, { timeout: 20000 });
     await p.waitForTimeout(600);
     check(p.url() === `${base}/${place}`, `${name}: the result is out of the address (${p.url().replace(base, '')})`);
@@ -138,9 +139,12 @@ async function run(browser, name, { on = true, theme = 'light', ...opts }) {
     await set({ connect: 'ok' });
 
     const heard = new Set();
-    for (const r of ['cancelled', 'other_account', 'rights', 'too_old', 'not_here', 'project', 'switched_off', 'service', 'failed', '<b>made-up</b>']) {
-      await p.goto('about:blank');
-      await p.goto(`${base}/api/mail/google/back?code=${CODE}&result=${encodeURIComponent(r)}`);
+    for (const [i, r] of RESULTS.entries()) {
+      await set({ accounts: { his: { state: 'none' } } });
+      await open();
+      await p.locator('[data-mail-connect]').click();
+      await p.waitForURL(/^https:\/\/accounts\.google\.com\//);
+      await p.locator(`#r${i + 1}`).click();
       await p.locator('[data-mail-note]').first().waitFor({ timeout: 20000 });
       const words = await said();
       check(p.url() === `${base}/${place}` && words.length > 20 && !/made-up|undefined|settings\./.test(words), `${name} ${r}: ${words}`);
@@ -160,6 +164,13 @@ async function run(browser, name, { on = true, theme = 'light', ...opts }) {
       await signIn(); await p.reload();
       await p.locator('[data-mail-note="all"]').waitFor({ timeout: 20000 });
       check(true, 'signed in again: it is said then');
+      // Somebody else signs in after it: nothing of it is left.
+      await ctx.request.post(`${base}/api/auth/logout`, { data: {} });
+      await p.goto('about:blank'); await p.goto(`${base}/#/chat`);
+      await p.evaluate(() => sessionStorage.setItem('noevia.v2.mail.return', JSON.stringify({ by: 'u-qa', id: 'his', result: 'cancelled', at: Date.now() })));
+      await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-member', password: 'qa-v2-password' } });
+      await p.reload(); await p.locator('#root > *').first().waitFor(); await p.waitForTimeout(1500);
+      check((await p.evaluate(() => sessionStorage.getItem('noevia.v2.mail.return'))) === null, 'another account: the word that came back is gone');
     }
     if (phone) {
       await p.goto('about:blank'); await p.goto(`${base}/#/settings`);

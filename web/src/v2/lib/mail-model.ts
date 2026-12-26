@@ -59,14 +59,27 @@ const RESULT = {
   not_here: 'settings.mail.result.notHere', project: 'settings.mail.result.project', switched_off: 'settings.mail.result.switchedOff', service: 'settings.mail.result.service', failed: 'settings.mail.result.failed',
 } as const satisfies Record<Exclude<MailResult, 'connected'>, V2Key>;
 
-/** What is said once after coming back from Google. The word came through the address, so it never outweighs what the server says about the mailbox:
- *  "connected" only for one that is, and "nothing was connected" never beside one that is, with whatever rights. */
-export function resultWords(t: Translate, result: MailResult, a: MailAccount | null): string {
-  if (result === 'connected') return a?.state === 'connected' ? t('settings.mail.result.connected') : '';
-  // A word this page does not know counts as "failed"; while the mailbox can't be checked, that is not enough to say that nothing was connected.
-  if (a?.state === 'connected' || a?.state === 'other_rights' || (a?.state === 'unknown' && result === 'failed')) return '';
-  if (result === 'other_account' && a?.lastTry) return t('settings.mail.result.otherAccountNamed', { address: a.lastTry });
-  return t(RESULT[result]);
+/** Something said once: what came back from Google (or why it was not opened), how a disconnect ended, or a short word. */
+export type MailNote = { result: MailResult } | { end: MailEnd } | { say: 'already' | 'nothing' };
+
+const isOn = (a: MailAccount): boolean => a.state === 'connected' || a.state === 'other_rights';
+const isOff = (a: MailAccount): boolean => a.state === 'none' || a.state === 'waiting' || a.state === 'ended';
+
+/** What is said once, beside what the server says about the mailbox now. `about` are the mailboxes it may be about; empty: the server gave no answer.
+ *  "Connected" and "nothing was connected" need the server's own word for it, whatever stood in the address; an end is said only while the state does not say otherwise. */
+export function noteWords(t: Translate, n: MailNote | undefined, about: readonly MailAccount[]): string {
+  if (!n) return '';
+  if ('end' in n) {
+    if ((n.end === 'both' || n.end === 'here') && about.some(isOn)) return '';
+    if (n.end === 'service' && about.some(isOff)) return '';
+    return t(END_WORDS[n.end]);
+  }
+  if ('result' in n && n.result === 'connected') return about.some((a) => a.state === 'connected') ? t('settings.mail.result.connected') : '';
+  if ('say' in n && n.say === 'already') return about.some(isOn) ? t('settings.mail.already') : '';
+  if (!about.some(isOff)) return '';
+  if ('say' in n) return t('settings.mail.nothing');
+  const tried = n.result === 'other_account' ? about.find((a) => a.lastTry)?.lastTry : null;
+  return tried ? t('settings.mail.result.otherAccountNamed', { address: tried }) : t(RESULT[n.result as keyof typeof RESULT]);
 }
 
 export const END_WORDS = {

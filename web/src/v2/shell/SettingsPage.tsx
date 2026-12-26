@@ -73,6 +73,7 @@ import {
   type SettingsGroupId,
   type SettingsPageName,
 } from '../lib/settings-search';
+import { forgetMailReturn } from '../lib/mail-return';
 import { useSettingsValues } from './settings-values';
 import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutSavedSection } from './LayoutEditor';
 import { ModsPane } from './ModsPane';
@@ -399,6 +400,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   // The address of a Mail page this person does not have opens the page beside it.
   const noMail = !isMobile && view.page === 'Mail' && !mail.on;
+  // Nor does a word that came back from Google wait here for somebody who has it.
+  useEffect(() => { if (mail.known && !mail.failed && !mail.on) forgetMailReturn(); }, [mail.known, mail.failed, mail.on]);
   useEffect(() => { if (noMail && mail.known) window.location.replace('#/settings/providers'); }, [noMail, mail.known]);
 
   // On a phone `#/settings` alone shows the clean 6-group home list; desktop opens Accounts & AI first.

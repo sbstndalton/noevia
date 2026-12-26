@@ -49,7 +49,7 @@ test('connected with other rights than the page promises is not shown as connect
     const a = parse({ state: 'connected', rights, checkedAt: '2026-12-30T18:06:00Z' });
     assert.equal(a.state, 'other_rights', JSON.stringify(rights));
     assert.deepEqual(model.stateWords(t, a, NOW), ['Google gave other rights than planned. Please disconnect and connect again.']);
-    for (const r of back.MAIL_RESULTS) assert.equal(model.resultWords(t, r, a), '', `${r}: neither "that worked" nor "nothing was connected"`);
+    for (const r of back.MAIL_RESULTS) assert.equal(model.noteWords(t, { result: r }, [a]), '', `${r}: neither "that worked" nor "nothing was connected"`);
   }
   assert.equal(parse({ id: 'novie', state: 'connected', rights: ['modify'] }).state, 'connected');
   assert.equal(parse({ id: 'novie', state: 'connected', rights: ['read'] }).state, 'other_rights');
@@ -90,15 +90,25 @@ test('the way back: two words of closed lists, out of the address at once', () =
   for (const other of ['#/settings/accounts-ai', '#/settings/accounts-ai#mail', '#/chat?mail=his&result=connected', at('x=1')]) assert.equal(back.parseMailReturn(other), null, other);
 
   const w = win(at('mail=his&result=cancelled&code=made-up-code&state=made-up-state'));
+  back.leaveForGoogle('me', w.store);
   back.takeMailReturn(w, NOW, w.store);
   assert.deepEqual(w.seen, ['/#/settings/accounts-ai#mail']);
-  assert.deepEqual([...w.kept.values()].map((v) => JSON.parse(v)), [{ id: 'his', result: 'cancelled', at: NOW }], 'nothing else of the address is kept');
-  assert.deepEqual(back.keptMailReturn(NOW + 1000, w.store), { id: 'his', result: 'cancelled' });
-  assert.equal(back.keptMailReturn(NOW + 11 * 60_000, w.store), null, 'and not for long');
+  assert.deepEqual([...w.kept.values()].map((v) => JSON.parse(v)), [{ by: 'me', id: 'his', result: 'cancelled', at: NOW }], 'nothing else of the address is kept');
+  assert.deepEqual(back.keptMailReturn('me', NOW + 1000, w.store), { id: 'his', result: 'cancelled' });
+  assert.equal(back.keptMailReturn('me', NOW + 11 * 60_000, w.store), null, 'and not for long');
+  assert.equal(back.keptMailReturn('somebody-else', NOW + 1000, w.store), null, 'nor for anybody else');
   back.forgetMailReturn(w.store);
-  assert.equal(back.keptMailReturn(NOW + 1000, w.store), null);
+  assert.equal(back.keptMailReturn('me', NOW + 1000, w.store), null);
   const plain = win('#/chat'); back.takeMailReturn(plain, NOW, plain.store); assert.deepEqual(plain.seen, []);
-  for (const stored of ['{', '{"id":"his","result":"<b>","at":1}', JSON.stringify({ id: 'x', result: 'rights', at: NOW + 9e6 })]) { w.kept.set('noevia.v2.mail.return', stored); assert.equal(back.keptMailReturn(NOW, w.store), null, stored); }
+  for (const stored of ['{', '{"id":"his","result":"<b>","at":1}', JSON.stringify({ id: 'x', result: 'rights', at: NOW + 9e6 })]) { w.kept.set('noevia.v2.mail.return', stored); assert.equal(back.keptMailReturn('me', NOW, w.store), null, stored); }
+});
+
+test('a window that never saw the press keeps only "not signed in here"', () => {
+  for (const result of back.MAIL_RESULTS) {
+    const w = win(`#/settings/accounts-ai?mail=his&result=${result}`);
+    back.takeMailReturn(w, NOW, w.store);
+    assert.equal(back.keptMailReturn('me', NOW, w.store)?.result ?? null, result === 'not_here' ? 'not_here' : null, result);
+  }
 });
 
 test('the result leaves the address before anything else of the page reads it', () => {
@@ -106,22 +116,26 @@ test('the result leaves the address before anything else of the page reads it', 
   const at = (s) => { const i = main.indexOf(s); assert.ok(i > 0, s); return i; };
   assert.ok(at('\ntakeMailReturn(window);') < at('= entryAction({'));
   assert.ok(at('\ntakeMailReturn(window);') < at('const openedWith = window.location.href'));
-  assert.ok(at("addEventListener('hashchange', () => takeMailReturn(window))") < at('createRoot(document'));
+  assert.ok(at("addEventListener('hashchange', () => { if (parseMailReturn(") < at('createRoot(document'));
 });
 
 test('each result has its sentence; what the mailbox says counts for more than the word from the address', () => {
   const none = parse({}); const on = parse({ state: 'connected', rights: ['read'] });
-  const say = (r, a = none) => model.resultWords(t, r, a);
+  const say = (r, ...about) => model.noteWords(t, { result: r }, about.length ? about : [none]);
   const said = back.MAIL_RESULTS.filter((r) => r !== 'connected').map((r) => say(r));
   assert.equal(new Set(said).size, said.length, 'no two results read the same');
   for (const s of said) assert.match(s, /Nothing was connected\./);
-  assert.match(say('not_here', null), /aren’t signed in to Noevia/);
+  assert.match(say('not_here'), /aren’t signed in to Noevia/);
   assert.match(say('project'), /ID and secret of your Google project/);
   for (const s of said) assert.doesNotMatch(s, /\bstep \d/i, 'there is no list with steps to point at');
   assert.equal(say('connected', on), 'That worked: it is connected.');
-  for (const a of [none, null, parse({ state: 'waiting' }), parse({ state: 'unknown' })]) assert.equal(say('connected', a), '', 'an address alone connects nothing');
+  for (const a of [none, parse({ state: 'waiting' }), parse({ state: 'unknown' })]) assert.equal(say('connected', a), '', 'an address alone connects nothing');
   for (const r of back.MAIL_RESULTS) if (r !== 'connected') assert.equal(say(r, on), '', `${r} beside a connected mailbox`);
-  assert.equal(say('failed', parse({ state: 'unknown' })), '');
+  for (const r of back.MAIL_RESULTS) { assert.equal(say(r, parse({ state: 'unknown' })), '', `${r}, not checked`); assert.equal(model.noteWords(t, { result: r }, []), '', `${r}, no answer`); }
+  // The rest of what is said once, beside a state that says otherwise.
+  for (const end of ['both', 'here']) { assert.equal(model.noteWords(t, { end }, [on]), '', 'never "disconnected" beside "connected"'); assert.match(model.noteWords(t, { end }, [none]), /^Disconnected/); }
+  assert.equal(model.noteWords(t, { end: 'service' }, [none]), ''); assert.match(model.noteWords(t, { end: 'service' }, [on]), /still connected/);
+  assert.equal(model.noteWords(t, { say: 'already' }, [none]), ''); assert.equal(model.noteWords(t, { say: 'nothing' }, [on]), '');
   assert.equal(say('other_account', parse({ lastTry: { address: 'other@example.org', at: '2026-12-30T18:05:00Z' } })), 'That was another Google account (other@example.org). Nothing was connected.');
   assert.equal(say('other_account'), 'That was another Google account. Nothing was connected.');
 });
