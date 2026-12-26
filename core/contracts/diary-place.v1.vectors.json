@@ -120,9 +120,9 @@
   {"storage": "former", "tool": "storage_list_folder", "args": {"path": "Old"}, "touches": true, "why": "above the former"},
   {"storage": "formerMoved", "tool": "nc_webdav_read_file", "args": {"path": "Sub/Old/a.md"}, "touches": true, "why": "former, from the top"},
   {"storage": "formerMoved", "tool": "storage_read_file", "args": {"path": "Old/a.md"}, "touches": true, "why": "former, from the address"},
-  {"storage": "plain", "tool": "nc_calendar_list_events", "args": {"location": ""}, "touches": false, "why": "no storage tool"},
-  {"storage": "plain", "tool": "nc_mail_get_message", "args": {"id": 1}, "touches": false, "why": "no storage tool"},
-  {"storage": "plain", "tool": "project_read_file", "args": {"name": "Papers/Diary/a.md"}, "touches": false, "why": "no storage tool"},
+  {"storage": "plain", "tool": "nc_calendar_list_events", "args": {"location": ""}, "touches": true, "why": "a Nextcloud tool without a place that can be judged"},
+  {"storage": "plain", "tool": "nc_mail_get_message", "args": {"id": 1}, "touches": true, "why": "a Nextcloud tool without a place that can be judged"},
+  {"storage": "plain", "tool": "project_read_file", "args": {"name": "Papers/Diary/a.md"}, "touches": true, "why": "a project tool whose source can hold storage copies"},
   {"storage": "plain", "tool": "tavily_search", "args": {"query": "Papers/Diary"}, "touches": false, "why": "no storage tool"}
  ],
  "sourceCases": [
@@ -169,20 +169,24 @@
  {"storage": "unread", "source": {"serverId": "tavily", "auth": "bearer", "directory": false, "url": "https://mcp.tavily.com/mcp"}, "tool": "tavily_search", "args": {"query": "x"}, "resolvedIps": ["8.8.8.8"], "touches": true, "why": "unreadable storage cannot verify host"},
  {"storage": "plain", "source": {"serverId": "home-tools", "auth": "bearer", "directory": false, "url": "https://ext.example/mcp"}, "tool": "weather_now", "args": {"city": "Berlin"}, "resolvedIps": ["8.8.8.8"], "touches": true, "why": "unknown operator server defaults to sees_files"},
  {"storage": "plain", "source": null, "tool": "mystery_tool", "args": {"q": "x"}, "resolvedIps": ["8.8.8.8"], "touches": true, "why": "missing source defaults to sees_files"},
- {"storage": "plain", "source": {"builtin": "core"}, "tool": "get_current_time", "args": {}, "touches": false, "why": "core clock tool"},
- {"storage": "plain", "source": {"builtin": "core"}, "tool": "read_project_file", "args": {"name": "Papers/Diary/a.md"}, "touches": false, "why": "core project attachment reader"},
- {"storage": "plain", "source": {"builtin": "offline-wikipedia"}, "tool": "wikipedia_search", "args": {"query": "Papers/Diary"}, "touches": false, "why": "shipped offline encyclopedia"},
+ {"storage": "plain", "source": {"builtin": "core-clock"}, "tool": "get_current_time", "args": {}, "touches": false, "why": "core clock tool"},
+ {"storage": "plain", "source": {"builtin": "core-read-file"}, "tool": "read_project_file", "args": {"name": "Papers/Diary/a.md"}, "touches": true, "why": "project file reader can hold storage copies"},
+ {"storage": "plain", "source": {"builtin": "offline-wikipedia", "url": "http://kiwix:8080"}, "tool": "wikipedia_search", "args": {"query": "Papers/Diary"}, "touches": false, "why": "shipped offline encyclopedia on private container address"},
  {"storage": "plain", "source": {"builtin": "gdrive"}, "tool": "drive_search_files", "args": {"query": "Papers/Diary"}, "touches": false, "why": "drive connector"},
  {"storage": "plain", "source": {"builtin": "specialist-page-save"}, "tool": "space_page_save", "args": {"title": "t", "content": "c"}, "touches": false, "why": "in-app page save"},
- {"storage": "plain", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "project_read_file", "args": {"name": "Papers/Diary/a.md"}, "touches": false, "why": "internal project-docs box"},
+ {"storage": "plain", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "project_read_file", "args": {"name": "Papers/Diary/a.md"}, "touches": true, "why": "internal project-docs box can hold storage copies"},
  {"storage": "plain", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "schedule_preview", "args": {"when": "daily", "timeZone": "UTC"}, "touches": false, "why": "internal schedules box"},
- {"storage": "unread", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "project_read_file", "args": {"name": "a.md"}, "touches": false, "why": "internal project-docs even if storage unreadable"},
+ {"storage": "unread", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "project_read_file", "args": {"name": "a.md"}, "touches": true, "why": "internal project-docs box can hold storage copies"},
  {"storage": "plain", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "future_internal_tool", "args": {"q": "x"}, "touches": true, "why": "unknown internal tool defaults to sees_files"},
  {"storage": "plain", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "diary_read_today", "args": {}, "touches": true, "why": "diary tool stays sees_files"},
  {"storage": "below", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "storage_read_file", "args": {"path": "Papers/Diary/a.md"}, "touches": true, "why": "storage tool relative to baseUrl"},
  {"storage": "below", "source": {"serverId": "noevia", "auth": "internal", "directory": false, "url": "http://127.0.0.1:8022/mcp"}, "tool": "storage_read_file", "args": {"path": "Sub/Papers/Diary/a.md"}, "touches": false, "why": "storage tool outside relative baseUrl"},
  {"storage": "local", "source": {"serverId": "nextcloud", "auth": "nextcloud", "directory": false}, "tool": "nc_notes_get_note", "args": {"id": 42}, "touches": false, "why": "local storage marks nothing"},
  {"storage": "local", "source": {"serverId": "dir-ext", "auth": "none", "directory": true, "url": "https://ext.example/mcp"}, "tool": "ext_query", "args": {"q": "x"}, "touches": false, "why": "local storage marks nothing"},
- {"storage": "local", "source": {"serverId": "tavily", "auth": "bearer", "directory": false, "url": "https://<HOME_B>/mcp"}, "tool": "tavily_search", "args": {"query": "x"}, "touches": false, "why": "local storage marks nothing"}
+ {"storage": "local", "source": {"serverId": "tavily", "auth": "bearer", "directory": false, "url": "https://<HOME_B>/mcp"}, "tool": "tavily_search", "args": {"query": "x"}, "touches": false, "why": "local storage marks nothing"},
+ {"storage": "plain", "source": {"builtin": "offline-wikipedia", "url": "https://cloud.example/kiwix"}, "tool": "wikipedia_search", "args": {"query": "x"}, "touches": true, "why": "shipped offline encyclopedia pointed at storage host"},
+ {"storage": "unread", "source": {"builtin": "offline-wikipedia", "url": "http://kiwix:8080"}, "tool": "wikipedia_search", "args": {"query": "x"}, "touches": true, "why": "unreadable storage cannot verify kiwix host"},
+ {"storage": "local", "source": {"builtin": "offline-wikipedia", "url": "https://cloud.example/kiwix"}, "tool": "wikipedia_search", "args": {"query": "x"}, "touches": false, "why": "local storage marks nothing"},
+ {"storage": "plain", "source": {"builtin": "core-clock"}, "tool": "get_current_time", "args": {}, "touches": false, "why": "core clock even with no storage files"}
  ]
 }

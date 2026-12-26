@@ -70,9 +70,9 @@ function storageHosts(storage) {
   return hosts;
 }
 
-/** Whether `url` is a public http(s) endpoint that cannot reach the account's storage host or private/home networks.
- *  When `resolvedIps` is omitted or empty for a DNS name, returns false (unresolvable fails closed to `sees_files`). */
-function addressPublicAndNotStorage(url, storage, { resolvedIps = null, storageIps = null, wasmLoader = defaultSsrfWasm } = {}) {
+/** Whether `url` is an http(s) endpoint whose host does not match the account's storage host (or any former storage host).
+ *  Allows private container addresses for shipped in-app programs (e.g. offline-wikipedia). Fails closed on missing storage or URL. */
+function notStorageHost(url, storage) {
   if (typeof url !== 'string' || !url) return false;
   if (!storage || typeof storage !== 'object') return false;
   if (storage.kind === 'local') return true;
@@ -81,6 +81,14 @@ function addressPublicAndNotStorage(url, storage, { resolvedIps = null, storageI
   if (!targetHost) return false;
   const stored = storageHosts(storage);
   if (!stored.size || stored.has(targetHost)) return false;
+  return true;
+}
+
+/** Whether `url` is a public http(s) endpoint that cannot reach the account's storage host or private/home networks.
+ *  When `resolvedIps` is omitted or empty for a DNS name, returns false (unresolvable fails closed to `sees_files`). */
+function addressPublicAndNotStorage(url, storage, { resolvedIps = null, storageIps = null, wasmLoader = defaultSsrfWasm } = {}) {
+  if (!notStorageHost(url, storage)) return false;
+  if (storage.kind === 'local') return true;
 
   let decision;
   try { decision = wasmLoader().ssrfUrl(url, { mode: 'fetch' }); } catch { return false; }
@@ -115,6 +123,7 @@ function classifySource(name, source, storage, opts = {}) {
     const entry = Object.hasOwn(SOURCE_TABLE.shippedSources, source.builtin) ? SOURCE_TABLE.shippedSources[source.builtin] : null;
     if (!entry || entry.kind !== 'public') return 'sees_files';
     if (entry.checkAddress && !addressPublicAndNotStorage(source.url, storage, opts)) return 'sees_files';
+    if (entry.checkNotStorageHost && !notStorageHost(source.url, storage)) return 'sees_files';
     return 'public';
   }
 
@@ -232,6 +241,7 @@ module.exports = {
   FILE_ACCESS_VALUES,
   normalizeFileAccess,
   isRelativeToBaseTool,
+  notStorageHost,
   addressPublicAndNotStorage,
   classifySource,
   needsAddressCheck,

@@ -2,20 +2,21 @@
   "about": "Single source classification table for Diary-place chat marking (core/server/diary-place.cjs and rs/bins/noevia-server/src/diary_place.rs). Every source not explicitly listed as public defaults to sees_files.",
   "version": 1,
   "shippedSources": {
-    "core": { "kind": "public", "checkAddress": false },
-    "offline-wikipedia": { "kind": "public", "checkAddress": false },
-    "gdrive": { "kind": "public", "checkAddress": false },
-    "specialist-page-save": { "kind": "public", "checkAddress": false }
+    "core-clock": { "kind": "public", "checkAddress": false, "checkNotStorageHost": false },
+    "core-read-file": { "kind": "sees_files", "checkAddress": false, "checkNotStorageHost": false },
+    "offline-wikipedia": { "kind": "public", "checkAddress": false, "checkNotStorageHost": true },
+    "gdrive": { "kind": "public", "checkAddress": false, "checkNotStorageHost": false },
+    "specialist-page-save": { "kind": "public", "checkAddress": false, "checkNotStorageHost": false }
   },
   "shippedServers": {
-    "tavily": { "kind": "public", "checkAddress": true },
-    "nextcloud": { "kind": "sees_files", "checkAddress": false },
-    "noevia": { "kind": "by_box", "checkAddress": false }
+    "tavily": { "kind": "public", "checkAddress": true, "checkNotStorageHost": false },
+    "nextcloud": { "kind": "sees_files", "checkAddress": false, "checkNotStorageHost": false },
+    "noevia": { "kind": "by_box", "checkAddress": false, "checkNotStorageHost": false }
   },
   "shippedBoxes": {
     "diary": { "kind": "sees_files", "relativeToBaseUrl": false },
     "storage-files": { "kind": "sees_files", "relativeToBaseUrl": true },
-    "project-docs": { "kind": "public", "relativeToBaseUrl": false },
+    "project-docs": { "kind": "sees_files", "relativeToBaseUrl": false },
     "schedules": { "kind": "public", "relativeToBaseUrl": false },
     "web-search": { "kind": "public", "relativeToBaseUrl": false },
     "web-crawl": { "kind": "public", "relativeToBaseUrl": false },

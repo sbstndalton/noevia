@@ -34,7 +34,7 @@ function legacySourceFor(name) {
   return SERVERS.nc;
 }
 
-function world(t, { storage = () => PLAIN, noFolder = false, resolveHost = async (h) => (h === 'cloud.example' ? [] : ['8.8.8.8']) } = {}) {
+function world(t, { storage = () => PLAIN, noFolder = false, kiwixUrl = 'http://kiwix:8080', resolveHost = async (h) => (h === 'cloud.example' ? [] : ['8.8.8.8']) } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-place-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const markedAtCall = [];
@@ -57,6 +57,7 @@ function world(t, { storage = () => PLAIN, noFolder = false, resolveHost = async
     serverRemote: (id) => id === 'tavily' || id === 'dir-ext' || id === 'dir-pub',
     serverById: (id) => (Object.hasOwn(SERVERS, id) ? SERVERS[id] : null),
     resolveHost,
+    kiwixUrl,
     kiwixTools,
     driveTools,
     specialistTools,
@@ -72,22 +73,14 @@ function world(t, { storage = () => PLAIN, noFolder = false, resolveHost = async
 
 test('the place decides, as in the Rust runner (all 110 legacy cases)', () => {
   let inside = 0;
-  let flipped = 0;
   for (const row of table.cases) {
     const got = touchesDiaryPlace(row.tool, JSON.stringify(row.args), () => table.storages[row.storage], {
       source: legacySourceFor(row.tool),
       resolvedIps: ['8.8.8.8'],
     });
-    if (row.tool === 'nc_calendar_list_events' || row.tool === 'nc_mail_get_message') {
-      // Source-based check marks pathless calls from the nextcloud (sees_files) source.
-      assert.equal(got, true, JSON.stringify(row));
-      flipped += 1;
-    } else {
-      assert.equal(got, row.touches, JSON.stringify(row));
-    }
+    assert.equal(got, row.touches, JSON.stringify(row));
     inside += got ? 1 : 0;
   }
-  assert.equal(flipped, 2);
   assert.ok(table.cases.length > 60 && inside > 30 && table.cases.length - inside > 20);
 });
 
@@ -164,15 +157,21 @@ test('a public server whose address resolves to a home IP or fails to resolve ma
   assert.equal(w2.marked(), true, 'rebinding to a home IP must mark');
 });
 
-test('harmless own tools do not mark chats', async (t) => {
+test('harmless own tools do not mark chats, and project file tools do', async (t) => {
   const w = world(t);
   await w.run('get_current_time', {});
-  await w.run('project_read_file', { name: 'Papers/Diary/a.md' });
   await w.run('schedule_preview', { when: 'every day at 8', timeZone: 'UTC' });
   await w.run('wikipedia_search', { query: 'Papers/Diary' });
   await w.run('drive_search_files', { query: 'Papers/Diary' });
   await w.run('space_page_save', { title: 't', content: 'c' });
   assert.equal(w.marked(), false);
+
+  await w.run('project_read_file', { name: 'Papers/Diary/a.md' });
+  assert.equal(w.marked(), true, 'project-docs can hold storage copies');
+
+  const wKiwix = world(t, { kiwixUrl: 'https://cloud.example/kiwix' });
+  await wKiwix.run('wikipedia_search', { query: 'x' });
+  assert.equal(wKiwix.marked(), true, 'kiwix on the storage host must mark');
 });
 
 test('the mark stays: another process reads it, and a transcript that no longer names the call changes nothing', async (t) => {
@@ -212,10 +211,13 @@ test('a chat that can\'t be marked gets nothing from there, and still reads else
 test('guard: every tool source the app builds has an explicit decision in diary-tool-sources.v1.json', () => {
   // 1. Built-in / shipped sources.
   assert.ok(CORE_TOOLS.length >= 2, 'core tools present');
-  assert.equal(SOURCE_TABLE.shippedSources.core?.kind, 'public', 'Add core to core/contracts/diary-tool-sources.v1.json shippedSources');
+  assert.equal(SOURCE_TABLE.shippedSources['core-clock']?.kind, 'public', 'Add core-clock to core/contracts/diary-tool-sources.v1.json shippedSources');
+  assert.equal(SOURCE_TABLE.shippedSources['core-read-file']?.kind, 'sees_files', 'core-read-file must stay sees_files');
   const kiwix = require('./kiwix.cjs').createKiwixTools({ baseUrl: 'http://kiwix.example:8080' });
   assert.ok(kiwix.names.size >= 2);
   assert.ok(Object.hasOwn(SOURCE_TABLE.shippedSources, kiwix.box.id), `Add ${kiwix.box.id} to diary-tool-sources.v1.json shippedSources`);
+  assert.equal(SOURCE_TABLE.shippedSources[kiwix.box.id].checkNotStorageHost, true);
+  assert.equal(SOURCE_TABLE.shippedSources[kiwix.box.id].checkAddress, false);
   const drive = require('./gdrive-tools.cjs').createDriveTools({ accounts: { connected: () => false } });
   assert.ok(drive.names.size >= 7);
   assert.ok(Object.hasOwn(SOURCE_TABLE.shippedSources, drive.box.id), `Add ${drive.box.id} to diary-tool-sources.v1.json shippedSources`);

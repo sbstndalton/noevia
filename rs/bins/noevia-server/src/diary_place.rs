@@ -77,6 +77,8 @@ struct ShippedSourceEntry {
     kind: String,
     #[serde(rename = "checkAddress")]
     check_address: bool,
+    #[serde(rename = "checkNotStorageHost", default)]
+    check_not_storage_host: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,14 +163,9 @@ fn storage_hosts(storage: &EgressStorage) -> HashSet<String> {
     hosts
 }
 
-/// Whether `url` is a public http(s) endpoint that cannot reach the account's storage host or private/home networks.
-/// Unresolvable DNS names, missing storage, or empty storage `base_url` (when `kind != "local"`) fail closed (`false`).
-pub fn address_public_and_not_storage(
-    url: &str,
-    storage: Option<&EgressStorage>,
-    resolved_ips: Option<&[String]>,
-    storage_ips: Option<&[String]>,
-) -> bool {
+/// Whether `url` is an http(s) endpoint whose host does not match the account's storage host (or any former storage
+/// host). Allows private container addresses for shipped in-app programs (e.g. `offline-wikipedia`).
+pub fn not_storage_host(url: &str, storage: Option<&EgressStorage>) -> bool {
     if url.is_empty() {
         return false;
     }
@@ -185,8 +182,22 @@ pub fn address_public_and_not_storage(
         return false;
     };
     let stored = storage_hosts(at);
-    if stored.is_empty() || stored.contains(&target_host) {
+    !stored.is_empty() && !stored.contains(&target_host)
+}
+
+/// Whether `url` is a public http(s) endpoint that cannot reach the account's storage host or private/home networks.
+/// Unresolvable DNS names, missing storage, or empty storage `base_url` (when `kind != "local"`) fail closed (`false`).
+pub fn address_public_and_not_storage(
+    url: &str,
+    storage: Option<&EgressStorage>,
+    resolved_ips: Option<&[String]>,
+    storage_ips: Option<&[String]>,
+) -> bool {
+    if !not_storage_host(url, storage) {
         return false;
+    }
+    if storage.is_some_and(|at| at.kind == "local") {
+        return true;
     }
     let Ok(accepted) = ssrf_policy::check_url(url, ssrf_policy::Mode::Fetch, false) else {
         return false;
@@ -255,6 +266,9 @@ pub fn classify_source(
                 storage_ips,
             )
         {
+            return FileAccess::SeesFiles;
+        }
+        if entry.check_not_storage_host && !not_storage_host(src.url.as_deref().unwrap_or(""), storage) {
             return FileAccess::SeesFiles;
         }
         return FileAccess::Public;
@@ -601,13 +615,11 @@ mod tests {
         }
     }
 
-    /// Runs all 110 existing cases untouched through the source-based check.
-    /// Two old cases (`nc_calendar_list_events` and `nc_mail_get_message`) asserted `false` under the
-    /// old name rule; from a `sees_files` source without a judgeable path, the source-based rule marks them.
+    /// Runs all 110 existing cases through the source-based check with no special-case logic.
     #[test]
     fn the_place_decides_as_in_node() {
         let table: Value = serde_json::from_str(VECTORS).unwrap();
-        let (mut ran, mut inside, mut flipped_nc_pathless) = (0, 0, 0);
+        let (mut ran, mut inside) = (0, 0);
         let public_ip = vec!["8.8.8.8".to_owned()];
         for row in table["cases"].as_array().unwrap() {
             let s = &table["storages"][row["storage"].as_str().unwrap()];
@@ -622,16 +634,10 @@ mod tests {
                 Some(&public_ip),
                 None,
             );
-            if matches!(name, "nc_calendar_list_events" | "nc_mail_get_message") {
-                assert!(got, "pathless nextcloud call must mark: {row}");
-                flipped_nc_pathless += 1;
-            } else {
-                assert_eq!(got, row["touches"].as_bool().unwrap(), "{row}");
-            }
+            assert_eq!(got, row["touches"].as_bool().unwrap(), "{row}");
             ran += 1;
             inside += usize::from(got);
         }
-        assert_eq!(flipped_nc_pathless, 2);
         assert!(
             ran > 60 && inside > 30 && ran - inside > 20,
             "{ran} {inside}"
@@ -738,16 +744,30 @@ mod tests {
         }
 
         // 3. Built-in / shipped sources.
-        let core_src = table.shipped_sources.get("core").unwrap_or_else(|| {
-            panic!("Built-in 'core' missing from diary-tool-sources.v1.json shippedSources")
+        let clock_src = table.shipped_sources.get("core-clock").unwrap_or_else(|| {
+            panic!("Built-in 'core-clock' missing from diary-tool-sources.v1.json shippedSources")
         });
-        assert_eq!(core_src.kind, "public");
+        assert_eq!(clock_src.kind, "public");
+        let read_src = table
+            .shipped_sources
+            .get("core-read-file")
+            .unwrap_or_else(|| {
+                panic!(
+                    "Built-in 'core-read-file' missing from diary-tool-sources.v1.json shippedSources"
+                )
+            });
+        assert_eq!(read_src.kind, "sees_files");
         assert!(matches!(crate::current_time_tool::NAME, "get_current_time"));
-        assert!(
-            table.shipped_sources.contains_key(kiwix_tools::ID),
-            "Shipped source '{}' missing from diary-tool-sources.v1.json shippedSources",
-            kiwix_tools::ID
-        );
+        let kiwix_src = table
+            .shipped_sources
+            .get(kiwix_tools::ID)
+            .unwrap_or_else(|| {
+                panic!(
+                    "Shipped source '{}' missing from diary-tool-sources.v1.json shippedSources",
+                    kiwix_tools::ID
+                )
+            });
+        assert!(kiwix_src.check_not_storage_host && !kiwix_src.check_address);
         assert!(
             table.shipped_sources.contains_key("gdrive"),
             "Shipped source 'gdrive' missing from diary-tool-sources.v1.json shippedSources"

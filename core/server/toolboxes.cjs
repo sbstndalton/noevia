@@ -142,6 +142,8 @@ function createToolboxes({
   serverById = () => null,
   // Optional DNS resolver override for tests when checking a public source's address at call time.
   resolveHost = null,
+  // Configured offline Wikipedia (Kiwix) URL so diary-place can verify it is not the account's storage host.
+  kiwixUrl = '',
 } = {}) {
   // ── Toolboxes (master step 14) ────────────────────────────────────────────
   // Tools are no longer one flat global list. A *toolbox* is a named, selectable
@@ -505,9 +507,10 @@ function createToolboxes({
       return { builtin: 'specialist-page-save' };
     }
     if (typeof route === 'string' && route) return mcpServer(route);
-    if (kiwixTools?.names.has(name)) return { builtin: 'offline-wikipedia' };
+    if (kiwixTools?.names.has(name)) return { builtin: 'offline-wikipedia', url: kiwixUrl };
     if (driveTools?.names.has(name)) return { builtin: 'gdrive' };
-    if (name === 'get_current_time' || name === 'read_project_file') return { builtin: 'core' };
+    if (name === 'get_current_time') return { builtin: 'core-clock' };
+    if (name === 'read_project_file') return { builtin: 'core-read-file' };
     const offered = mcpTools().get(name);
     if (offered) return mcpServer(offered.serverId);
     return null;
