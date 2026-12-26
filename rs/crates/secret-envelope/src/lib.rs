@@ -389,6 +389,25 @@ impl Binding {
         Ok(Binding(ctx))
     }
 
+    /// A stored ask-bigger question/answer's binding:
+    /// `bind1|novie-ask|account:<accountId>|row:<askId>`. Always account-scoped.
+    pub fn novie_ask(owner: Owner<'_>, row_id: &str) -> Result<Binding, Error> {
+        if !row_id_ok(row_id) {
+            return Err(Error::Input);
+        }
+        let scope = match owner {
+            Owner::Account(id) => format!("account:{}", account_id(id).ok_or(Error::Input)?),
+            Owner::Shared => return Err(Error::Input),
+        };
+        let mut ctx = Zeroizing::new(Vec::with_capacity(64 + row_id.len()));
+        ctx.extend_from_slice(BIND_PREFIX);
+        ctx.extend_from_slice(b"novie-ask|");
+        ctx.extend_from_slice(scope.as_bytes());
+        ctx.extend_from_slice(b"|row:");
+        ctx.extend_from_slice(row_id.as_bytes());
+        Ok(Binding(ctx))
+    }
+
     /// The context bytes (the `enc:v2` user field).
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
@@ -500,5 +519,30 @@ mod tests {
         );
         assert_eq!(seal(&k, &[0; 11], b"a", None).unwrap_err(), Error::Input);
         assert_eq!(seal(&k[..31], &n, b"a", None).unwrap_err(), Error::Input);
+    }
+
+    #[test]
+    fn novie_ask_binding_is_account_and_row_scoped() {
+        let k = [7u8; KEY_BYTES];
+        let n = [3u8; NONCE_BYTES];
+        let a1 = "00000000-0000-4000-8000-000000000001";
+        let a2 = "00000000-0000-4000-8000-000000000002";
+        let b1 = Binding::novie_ask(Owner::Account(a1), "row1").unwrap();
+        let b_other_acct = Binding::novie_ask(Owner::Account(a2), "row1").unwrap();
+        let b_other_row = Binding::novie_ask(Owner::Account(a1), "row2").unwrap();
+        assert_eq!(Binding::novie_ask(Owner::Shared, "row1"), Err(Error::Input));
+
+        let sealed = seal_bound(&k, &n, b"secret-ask", &b1).unwrap();
+        let (_, plain) = open_bound(&k, None, &u(&sealed), Some(&b1)).unwrap();
+        assert_eq!(plain.as_slice(), b"secret-ask");
+        assert_eq!(
+            open_bound(&k, None, &u(&sealed), Some(&b_other_acct)),
+            Err(Error::Unopenable)
+        );
+        assert_eq!(
+            open_bound(&k, None, &u(&sealed), Some(&b_other_row)),
+            Err(Error::Unopenable)
+        );
+        assert_eq!(open_bound(&k, None, &u(&sealed), None), Err(Error::Bound));
     }
 }

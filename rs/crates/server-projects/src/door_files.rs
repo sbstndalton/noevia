@@ -151,6 +151,10 @@ pub struct Row {
     /// A chat that used the Diary.
     pub diary: bool,
     pub result: String,
+    /// For `ask` rows: the provider id (`claude`, `chatgpt`, `gemini`). Never content.
+    pub provider: Option<String>,
+    /// For `ask` rows: question byte length. Never content.
+    pub size: Option<usize>,
 }
 
 impl Row {
@@ -163,17 +167,27 @@ impl Row {
             project: word("project"),
             diary: v.get("diary") == Some(&json!(true)),
             result: word("result")?,
+            provider: word("provider"),
+            size: v.get("size").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()),
         })
     }
 
     fn line(&self) -> String {
-        let v = json!({"at": self.at, "kind": self.kind, "project": self.project, "diary": self.diary, "result": self.result});
+        let mut v = json!({"at": self.at, "kind": self.kind, "project": self.project, "diary": self.diary, "result": self.result});
+        if let Some(o) = v.as_object_mut() {
+            if let Some(p) = &self.provider {
+                o.insert("provider".into(), json!(p));
+            }
+            if let Some(s) = self.size {
+                o.insert("size".into(), json!(s));
+            }
+        }
         format!("{v}\n")
     }
 
     fn same(&self, other: &Row) -> bool {
-        (&self.kind, &self.project, self.diary, &self.result)
-            == (&other.kind, &other.project, other.diary, &other.result)
+        (&self.kind, &self.project, self.diary, &self.result, &self.provider)
+            == (&other.kind, &other.project, other.diary, &other.result, &other.provider)
     }
 }
 
@@ -303,6 +317,8 @@ mod tests {
             project: Some("p".into()),
             diary: false,
             result: "ok".into(),
+            provider: None,
+            size: None,
         };
         for r in [
             row(1, "chat"),
