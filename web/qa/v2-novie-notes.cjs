@@ -185,7 +185,7 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}) });
   try {
     const cases = [
       { name: '1280-dark', width: 1280, height: 720, mode: 'dark', trueBlack: false },
