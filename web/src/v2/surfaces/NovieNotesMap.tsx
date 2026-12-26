@@ -175,6 +175,11 @@ export default function NovieNotesMap({
   const [neighbourhoodLimit, setNeighbourhoodLimit] = useState(DEFAULT_NEIGHBOURHOOD_LIMIT);
   const [neighbourhoodExpanded, setNeighbourhoodExpanded] = useState(false);
   const [centerId, setCenterId] = useState<string | null>(null);
+  const [phoneSearchOpen, setPhoneSearchOpen] = useState(false);
+  const [layoutRev, setLayoutRev] = useState(0);
+  const layoutKeyRef = useRef<string>('');
+  const routeNoteRef = useRef<string | null>(routeNoteId);
+  routeNoteRef.current = routeNoteId;
 
   const reducedMotion = useMemo(() => (
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -366,7 +371,8 @@ export default function NovieNotesMap({
     applyTransform(fitBoundsTransform(nodesRef.current, size.w, size.h), true);
   }, [applyTransform, size]);
 
-  // Run deterministic sliced layout (<= 8 ms per slice; zero rAF once finished!).
+  // Run deterministic solar-system layout ONLY when the note set or phone/desktop mode changes.
+  // Resizing (e.g. opening/closing the desktop note split pane) KEEPS every planet's place and only pans/zooms!
   useEffect(() => {
     if (size.w <= 0 || size.h <= 0) return;
     if (layoutRafRef.current !== null) {
@@ -374,17 +380,35 @@ export default function NovieNotesMap({
       layoutRafRef.current = null;
     }
     if (!neighbourhood.notes.length) {
+      layoutKeyRef.current = '';
       nodesRef.current = [];
       edgesRef.current = [];
       paintRef.current();
       return;
     }
 
+    const nextKey = `${isMobile ? 'm' : 'd'}|${neighbourhood.notes.map((n) => n.id).join(',')}`;
+    if (layoutKeyRef.current === nextKey && nodesRef.current.length > 0) {
+      // Split pane opened or closed: keep all places identical and gently center chosen note (or fit).
+      if (routeNoteRef.current) {
+        const n = nodesRef.current.find((x) => x.id === routeNoteRef.current);
+        if (n) {
+          const k = Math.max(transformRef.current.k, 0.85);
+          applyTransform({ k, x: size.w / 2 - n.x * k, y: size.h / 2 - n.y * k }, false);
+          return;
+        }
+      }
+      applyTransform(fitBoundsTransform(nodesRef.current, size.w, size.h), false);
+      return;
+    }
+
+    layoutKeyRef.current = nextKey;
     const runner = createSlicedLayout(neighbourhood.notes, size.w, size.h, {
       priorPlaces: priorPlacesRef.current,
     });
     nodesRef.current = runner.nodes;
     edgesRef.current = runner.edges;
+    setLayoutRev((r) => r + 1);
 
     const tick = () => {
       const res = runner.step(8);
@@ -411,7 +435,7 @@ export default function NovieNotesMap({
         layoutRafRef.current = null;
       }
     };
-  }, [neighbourhood.notes, size.w, size.h]);
+  }, [neighbourhood.notes, size.w, size.h, isMobile, applyTransform]);
 
   // Redraw when visual state changes (no idle animation loop).
   useEffect(() => {
@@ -514,62 +538,66 @@ export default function NovieNotesMap({
   const isNeighbourhood = notes.length > MAX_WHOLE_MAP_NOTES;
 
   return (
-    <div className="nn-map-layout" data-novie-notes-map="" data-has-open={routeNoteId ? '' : undefined}>
+    <div className="nn-map-layout" data-novie-notes-map="" data-has-open={routeNoteId ? '' : undefined} data-mobile-map={isMobile ? '' : undefined}>
       <div className="nn-map-pane">
-        <div className="nn-map-top">
-          <div className="nn-map-search">
-            <div className="nn-search-box">
-              <Search aria-hidden className="nn-search-icon size-4" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => onQueryChange(e.target.value)}
-                placeholder={t('novie.notes.search')}
-                aria-label={t('novie.notes.search')}
-                aria-describedby="nn-map-search-hint"
-                data-notes-search=""
-                autoComplete="off"
-              />
-              {query && (
-                <button type="button" className="nn-clear" aria-label={t('novie.notes.clearSearch')} onClick={() => onQueryChange('')}>
-                  <X aria-hidden className="size-4" />
+        {!isMobile && (
+          <>
+            <div className="nn-map-top">
+              <div className="nn-map-search">
+                <div className="nn-search-box">
+                  <Search aria-hidden className="nn-search-icon size-4" />
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(e) => onQueryChange(e.target.value)}
+                    placeholder={t('novie.notes.search')}
+                    aria-label={t('novie.notes.search')}
+                    aria-describedby="nn-map-search-hint"
+                    data-notes-search=""
+                    autoComplete="off"
+                  />
+                  {query && (
+                    <button type="button" className="nn-clear" aria-label={t('novie.notes.clearSearch')} onClick={() => onQueryChange('')}>
+                      <X aria-hidden className="size-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="nn-map-controls">
+                <button type="button" className="nn-map-edge-btn" data-map-whole="" onClick={wholeMap}>
+                  <Maximize2 aria-hidden className="size-3.5" />
+                  <span>{t('novie.notes.map.whole')}</span>
                 </button>
+              </div>
+            </div>
+
+            <div className="nn-map-meta-bar">
+              <span id="nn-map-search-hint" className="nn-map-hint-phone">{t('novie.notes.searchHint')}</span>
+              <span className="nn-map-near">{t('novie.notes.map.nearMeans')}</span>
+              {isNeighbourhood && (
+                <span role="status" data-map-showing="">
+                  {t('novie.notes.map.showing', { shown: String(neighbourhood.notes.length), total: String(neighbourhood.total) })}
+                </span>
+              )}
+              {leftOut > 0 && (
+                <span role="status" data-notes-count="" data-left-out={leftOut}>
+                  {t.plural('novie.notes.leftOut', leftOut, { shown: String(notes.length) })}
+                </span>
+              )}
+              {searchHits && (
+                <span role="status" data-map-matches="">
+                  {t('novie.notes.matches', { shown: String(searchHits.size), total: String(neighbourhood.notes.length) })}
+                </span>
+              )}
+              {anyLaidVisible && (
+                <span className="nn-map-laid-key" data-map-laid-key="">
+                  <span className="nn-map-laid-ring" aria-hidden="true" />
+                  {t('novie.notes.map.laidNewest')}
+                </span>
               )}
             </div>
-          </div>
-          <div className="nn-map-controls">
-            <button type="button" className="nn-map-edge-btn" data-map-whole="" onClick={wholeMap}>
-              <Maximize2 aria-hidden className="size-3.5" />
-              <span>{t('novie.notes.map.whole')}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="nn-map-meta-bar">
-          <span id="nn-map-search-hint" className="nn-map-hint-phone">{t('novie.notes.searchHint')}</span>
-          {!isMobile && <span className="nn-map-near">{t('novie.notes.map.nearMeans')}</span>}
-          {isNeighbourhood && (
-            <span role="status" data-map-showing="">
-              {t('novie.notes.map.showing', { shown: String(neighbourhood.notes.length), total: String(neighbourhood.total) })}
-            </span>
-          )}
-          {leftOut > 0 && (
-            <span role="status" data-notes-count="" data-left-out={leftOut}>
-              {t.plural('novie.notes.leftOut', leftOut, { shown: String(notes.length) })}
-            </span>
-          )}
-          {searchHits && (
-            <span role="status" data-map-matches="">
-              {t('novie.notes.matches', { shown: String(searchHits.size), total: String(neighbourhood.notes.length) })}
-            </span>
-          )}
-          {anyLaidVisible && (
-            <span className="nn-map-laid-key" data-map-laid-key="">
-              <span className="nn-map-laid-ring" aria-hidden="true" />
-              {t('novie.notes.map.laidNewest')}
-            </span>
-          )}
-        </div>
+          </>
+        )}
 
         {loading && !notes.length ? (
           <div className="nn-state" role="status"><p>{t('novie.notes.loading')}</p></div>
@@ -594,10 +622,93 @@ export default function NovieNotesMap({
               ref={canvasRef}
               className="nn-map-canvas"
               data-map-canvas=""
+              data-map-layout-rev={layoutRev}
               onClick={handleCanvasClick}
               onPointerMove={handlePointerMove}
               onPointerLeave={() => setHoverId(null)}
             />
+            {isMobile && (
+              <>
+                {phoneSearchOpen ? (
+                  <div className="nn-map-float-search" data-map-search-overlay="">
+                    <div className="nn-search-box">
+                      <Search aria-hidden className="nn-search-icon size-4" />
+                      <input
+                        type="search"
+                        value={query}
+                        onChange={(e) => onQueryChange(e.target.value)}
+                        placeholder={t('novie.notes.search')}
+                        aria-label={t('novie.notes.search')}
+                        aria-describedby="nn-map-search-hint-m"
+                        data-notes-search=""
+                        autoComplete="off"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        className="nn-clear"
+                        aria-label={t('novie.notes.clearSearch')}
+                        onClick={() => { if (query) onQueryChange(''); else setPhoneSearchOpen(false); }}
+                      >
+                        <X aria-hidden className="size-4" />
+                      </button>
+                    </div>
+                    <p id="nn-map-search-hint-m" className="nn-map-float-hint">
+                      {t('novie.notes.searchHint')}
+                      {searchHits && (
+                        <>
+                          {' · '}
+                          <span role="status" data-map-matches="">
+                            {t('novie.notes.matches', { shown: String(searchHits.size), total: String(neighbourhood.notes.length) })}
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="nn-map-float-controls">
+                    <button
+                      type="button"
+                      className="nn-map-fab"
+                      aria-label={t('novie.notes.search')}
+                      data-map-search-toggle=""
+                      onClick={() => setPhoneSearchOpen(true)}
+                    >
+                      <Search aria-hidden className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      className="nn-map-fab"
+                      aria-label={t('novie.notes.map.whole')}
+                      data-map-whole=""
+                      onClick={wholeMap}
+                    >
+                      <Maximize2 aria-hidden className="size-4" />
+                    </button>
+                  </div>
+                )}
+                {(isNeighbourhood || leftOut > 0 || anyLaidVisible) && !phoneSearchOpen && (
+                  <div className="nn-map-float-meta">
+                    {isNeighbourhood && (
+                      <span role="status" data-map-showing="">
+                        {t('novie.notes.map.showing', { shown: String(neighbourhood.notes.length), total: String(neighbourhood.total) })}
+                      </span>
+                    )}
+                    {leftOut > 0 && (
+                      <span role="status" data-notes-count="" data-left-out={leftOut}>
+                        {t.plural('novie.notes.leftOut', leftOut, { shown: String(notes.length) })}
+                      </span>
+                    )}
+                    {anyLaidVisible && (
+                      <span className="nn-map-laid-key" data-map-laid-key="">
+                        <span className="nn-map-laid-ring" aria-hidden="true" />
+                        {t('novie.notes.map.laidNewest')}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
             {error && (
               <p role="alert" className="nn-inline-error nn-map-error">
                 {t(WHY[error])}{' '}
@@ -605,7 +716,7 @@ export default function NovieNotesMap({
               </p>
             )}
             {neighbourhood.hasMore && (
-              <div className="nn-map-edge-actions">
+              <div className={isMobile ? 'nn-map-edge-actions nn-map-edge-actions-phone' : 'nn-map-edge-actions'}>
                 <button
                   type="button"
                   className="nn-map-edge-btn"
@@ -619,13 +730,31 @@ export default function NovieNotesMap({
                 </button>
               </div>
             )}
+            {isMobile && presentKinds.length > 0 && (
+              <div className="nn-map-legend nn-map-legend-overlay" role="group" aria-label={t('novie.notes.map.filterAll')} data-map-legend="">
+                {presentKinds.map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className="nn-legend-btn"
+                    aria-pressed={filterKind === kind}
+                    data-map-kind={kind}
+                    onClick={() => setFilterKind((prev) => (prev === kind ? null : kind))}
+                  >
+                    <LegendPlanet kind={kind} />
+                    <span>{t(KIND_GROUP_KEY[kind])}</span>
+                  </button>
+                ))}
+                <span className="nn-legend-near">{t('novie.notes.map.nearMeans')}</span>
+              </div>
+            )}
             <span className="sr-only" role="status" aria-live="polite" data-map-announce="">
               {focusedAnnouncement}
             </span>
           </div>
         )}
 
-        {presentKinds.length > 0 && (
+        {!isMobile && presentKinds.length > 0 && (
           <div className="nn-map-legend" role="group" aria-label={t('novie.notes.map.filterAll')} data-map-legend="">
             {presentKinds.map((kind) => (
               <button
@@ -640,7 +769,6 @@ export default function NovieNotesMap({
                 <span>{t(KIND_GROUP_KEY[kind])}</span>
               </button>
             ))}
-            {isMobile && <span className="nn-legend-near">{t('novie.notes.map.nearMeans')}</span>}
           </div>
         )}
       </div>

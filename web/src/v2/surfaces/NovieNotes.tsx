@@ -789,23 +789,20 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     </div>
   ) : null;
 
+  const showViewSwitch = at === 'open' && ns.available !== false && ns.reason === null && !!viewSwitch;
+
   return (
-    <SurfaceLayout bare ownHeading calm title={title}>
+    <SurfaceLayout bare ownHeading calm title={title} actions={isMobile && showViewSwitch ? viewSwitch : undefined}>
       <section className="nn" data-novie-notes={at} data-notes-view={view} aria-label={title}>
         {isMobile ? (
-          <>
-            <h1 className="sr-only">{title}</h1>
-            {at === 'open' && ns.available !== false && ns.reason === null && viewSwitch && (
-              <div className="nn-mobile-switch">{viewSwitch}</div>
-            )}
-          </>
+          <h1 className="sr-only">{title}</h1>
         ) : (
           <header className="nn-bar">
             <Button type="button" variant="ghost" size="sm" className="nn-talk-back" onClick={() => goPath('agents')}>
               <ArrowLeft aria-hidden className="size-4" /> {t('novie.notes.backToTalk')}
             </Button>
             <h1>{title}</h1>
-            {at === 'open' && ns.available !== false && ns.reason === null && viewSwitch}
+            {showViewSwitch && viewSwitch}
           </header>
         )}
         {at === 'checking' ? null

@@ -584,6 +584,7 @@ export function computeLabelPlacements(
       ] : []),
     ];
 
+    let bestFallback: { cand: (typeof candidates)[number]; ownGap: number; minOther: number } | null = null;
     for (const cand of candidates) {
       const { box } = cand;
       if (box.x1 < margin || box.x2 > width - margin || box.y1 < margin || box.y2 > height - margin) continue;
@@ -596,13 +597,18 @@ export function computeLabelPlacements(
       let blocked = false;
       let nearestId = n.id;
       let nearestGap = ownGap;
+      let minOther = Infinity;
       for (let j = 0; j < nodes.length; j += 1) {
         if (j === i) continue;
         const otherGap = rimDistanceToBox(sx[j]!, sy[j]!, sr[j]!, box);
-        if (otherGap <= 3) { blocked = true; break; }
+        if (otherGap < minOther) minOther = otherGap;
+        if (otherGap <= 3) { blocked = true; }
         if (otherGap < nearestGap - 0.1) { nearestGap = otherGap; nearestId = nodes[j]!.id; }
       }
-      if (blocked || nearestId !== n.id) continue;
+      if (isHub && (!bestFallback || (cand.align === 'center' && bestFallback.cand.align !== 'center') || (cand.align === bestFallback.cand.align && minOther > bestFallback.minOther))) {
+        bestFallback = { cand, ownGap, minOther };
+      }
+      if (nearestId !== n.id || blocked) continue;
 
       placed.push({
         id: n.id,
@@ -620,7 +626,27 @@ export function computeLabelPlacements(
         isLaid,
         isSel,
       });
+      bestFallback = null;
       break;
+    }
+    if (bestFallback && !placed.some((pl) => pl.id === n.id)) {
+      const { cand, ownGap } = bestFallback;
+      placed.push({
+        id: n.id,
+        title: n.title,
+        box: cand.box,
+        gap: ownGap,
+        nearestId: n.id,
+        x: cand.x,
+        y: cand.y,
+        align: cand.align,
+        lines,
+        fontSize,
+        weight,
+        isHub,
+        isLaid,
+        isSel,
+      });
     }
   }
   return placed;
@@ -712,7 +738,7 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
     const dx = x2 - x1;
     const dy = y2 - y1;
     const dist = Math.hypot(dx, dy);
-    const padA = sr[hIdx]! + (hub.degree >= HUB_DEGREE_MIN ? 7.5 : 3.5);
+    const padA = sr[hIdx]! + (hub.degree >= HUB_DEGREE_MIN ? 9 : 3.5);
     const padB = sr[mIdx]! + 3;
     if (dist <= padA + padB + 2) continue;
 
@@ -737,24 +763,24 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
 
     const grad = ctx.createLinearGradient(px1, py1, px2, py2);
     if (isChosen) {
-      grad.addColorStop(0, withAlpha(p.text, p.isLight ? 0.62 : 0.68));
-      grad.addColorStop(1, withAlpha(p.text, p.isLight ? 0.22 : 0.26));
-      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, 2.1, 0.8, grad);
+      grad.addColorStop(0, withAlpha(p.text, p.isLight ? 0.50 : 0.48));
+      grad.addColorStop(1, withAlpha(p.text, p.isLight ? 0.16 : 0.16));
+      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, sparse ? 1.85 : 1.4, sparse ? 0.65 : 0.45, grad);
     } else if (isDim) {
-      grad.addColorStop(0, withAlpha(edgeInk, 0.06));
-      grad.addColorStop(1, withAlpha(edgeInk, 0.015));
-      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, 0.85, 0.3, grad);
+      grad.addColorStop(0, withAlpha(edgeInk, 0.05));
+      grad.addColorStop(1, withAlpha(edgeInk, 0.012));
+      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, 0.75, 0.25, grad);
     } else {
       const hubAlpha = p.isLight
-        ? (sparse ? 0.36 : 0.26)
+        ? (sparse ? 0.34 : 0.22)
         : p.isTrueBlack
-          ? (sparse ? 0.34 : 0.23)
-          : (sparse ? 0.32 : 0.22);
-      const endAlpha = p.isLight ? 0.08 : 0.04;
+          ? (sparse ? 0.32 : 0.20)
+          : (sparse ? 0.30 : 0.19);
+      const endAlpha = p.isLight ? 0.07 : 0.035;
       grad.addColorStop(0, withAlpha(edgeInk, hubAlpha));
-      grad.addColorStop(0.55, withAlpha(edgeInk, hubAlpha * 0.45));
+      grad.addColorStop(0.55, withAlpha(edgeInk, hubAlpha * 0.42));
       grad.addColorStop(1, withAlpha(edgeInk, endAlpha));
-      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, sparse ? 1.7 : 1.25, sparse ? 0.5 : 0.32, grad);
+      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, sparse ? 1.55 : 1.05, sparse ? 0.45 : 0.28, grad);
     }
   }
 

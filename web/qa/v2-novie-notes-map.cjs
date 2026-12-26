@@ -88,40 +88,54 @@ async function unlock(ctx, page, base) {
 }
 
 function make150WithLinks(extraLinks = 0) {
-  const hubs = ['Balcony garden', 'Sourdough pantry', 'Reading shelf', 'Home workshop', 'Cycling loops', 'Guitar practice', 'Weekend trips'];
+  const clusters = [
+    { hub: 'Balcony garden', hubKind: 'project', names: ['Lemon tree', 'Terracotta pots', 'Watering routine', 'Spring compost', 'Seed calendar', 'Basil cuttings', 'Rosemary hedge', 'Tomato trellis', 'Rain barrel', 'Potting bench', 'Clay saucers', 'Morning shade', 'Winter fleece', 'Soil moisture', 'Pruning shears', 'Mint planter', 'Strawberry box', 'Feed schedule', 'Window sill', 'Old pot plan', 'Drip valve'] },
+    { hub: 'Sourdough pantry', hubKind: 'concept', names: ['Rye starter', 'Cold proofing', 'Dutch oven', 'Crumb notes', 'Hydration ratio', 'Whole wheat loaf', 'Olive oil cake', 'Herb focaccia', 'Cast iron pan', 'Spice tin', 'Pickled fennel', 'Apple chutney', 'Tea cupboard', 'Matcha whisk', 'Roasting tray', 'Tomato sauce', 'Soup stock', 'Lemon curd', 'Oat granola', 'Pancake batter'] },
+    { hub: 'Reading shelf', hubKind: 'source', names: ['Botanical atlas', 'Field notebooks', 'Short essays', 'Map making', 'Color theory', 'Quiet cities', 'Woodcraft guide', 'Bird songs', 'Ocean tides', 'Stargazing log', 'Old letters', 'Paper bindings', 'Poetry chapbook', 'Travel journals', 'Typography notes', 'Ink samples', 'Book club list', 'Winter novel', 'Library card', 'Margin marks'] },
+    { hub: 'Home workshop', hubKind: 'system', names: ['Hand plane', 'Chisel roll', 'Oak shelf', 'Beeswax finish', 'Tool pegboard', 'Glue clamps', 'Dovetail jig', 'Sandpaper grit', 'Workbench vice', 'Brass hinges', 'Cedar crate', 'Corner bracket', 'Measuring tape', 'Sharpening stone', 'Dust brush', 'Small lamp', 'Picture frame', 'Stool legs', 'Oil rag tin'] },
+    { hub: 'Cycling loops', hubKind: 'project', names: ['River towpath', 'Hill climb', 'Harbour loop', 'Pine ridge', 'Old canal', 'Puncture kit', 'Tyre pressure', 'Chain wax', 'Rain jacket', 'Evening lights', 'Cafe stop', 'Bridge crossing', 'Wind direction', 'Spare tube', 'Bell mount', 'Ferry timetable', 'Autumn route', 'Pannier rack', 'Old route map'] },
+    { hub: 'Guitar practice', hubKind: 'preference', names: ['Fingerpicking', 'Capo chart', 'Open tuning', 'Folk chords', 'Warm strings', 'Metronome set', 'Slow tempo', 'Bridge riff', 'Morning scale', 'Songbook tab', 'Picks tray', 'Humming melody', 'Chord changes', 'Acoustic stand', 'Hygrometer', 'Evening tune', 'Old tab sheet', 'Duet notes', 'Chorus idea'] },
+    { hub: 'Weekend trips', hubKind: 'idea', names: ['Coast train', 'Cedar cabin', 'Lake jetty', 'Bakery town', 'Lighthouse walk', 'Packing list', 'Thermos flask', 'Wool blanket', 'Ferry deck', 'Trail map', 'Early bus', 'Rainy plan', 'Cliff path', 'Harbour bench', 'Bookshop stop', 'Stone wall', 'Meadow picnic', 'Sunset point', 'Camera roll'] },
+  ];
   const kinds = ['project', 'person', 'decision', 'preference', 'system', 'concept', 'source', 'question', 'idea', 'thing', 'lesson'];
   const notes = [];
   let seq = 0;
   const hubIds = [];
-  for (let h = 0; h < hubs.length; h += 1) {
+  for (let h = 0; h < clusters.length; h += 1) {
+    const cl = clusters[h];
     const hubId = `n_${String(seq++).padStart(3, '0')}`;
     hubIds.push(hubId);
-    const members = Array.from({ length: 19 }, (_, m) => ({ id: `n_${String(seq++).padStart(3, '0')}`, title: `${hubs[h].split(' ')[0]} note ${m + 1}` }));
+    const members = cl.names.map((title) => ({ id: `n_${String(seq++).padStart(3, '0')}`, title }));
     notes.push({
-      id: hubId, title: hubs[h], kind: kinds[h % kinds.length], line: `Summary for ${hubs[h]}.`,
-      changed: '2026-12-20T17:03:00Z', links: members.slice(0, 8).map((m) => m.id), replaced_by: null,
+      id: hubId, title: cl.hub, kind: cl.hubKind, line: `Summary for ${cl.hub}.`,
+      changed: '2026-12-20T17:03:00Z', links: members.slice(0, 7).map((m) => m.id), replaced_by: null,
     });
     members.forEach((m, mi) => {
-      const links = mi < 10 || mi % 2 === 0 ? [hubId] : [members[mi - 1].id];
+      const links = [];
+      if (mi < 10 || mi % 2 === 0) links.push(hubId);
       if (mi > 0 && mi % 3 === 0) links.push(members[mi - 1].id);
       notes.push({
         id: m.id, title: m.title, kind: kinds[(h * 3 + mi * 5) % kinds.length],
-        line: `Garden note summary ${mi}.`, changed: '2026-12-20T17:03:00Z', links,
-        replaced_by: mi === 18 && h < 3 ? hubId : null,
+        line: `Notes on ${m.title}.`, changed: '2026-12-20T17:03:00Z', links,
+        replaced_by: m.title.startsWith('Old ') ? hubId : null,
       });
     });
   }
   for (let i = 0; i < hubIds.length; i += 1) notes.find((n) => n.id === hubIds[i]).links.push(hubIds[(i + 1) % hubIds.length]);
   notes.push({ id: `n_${String(seq++).padStart(3, '0')}`, title: 'Novie', kind: 'person', line: null, changed: '2026-12-20T17:03:00Z', links: [hubIds[0]], replaced_by: null });
+  const extras = ['Maya', 'Sam', 'Jon', 'Quiet bench', 'Spare key', 'Rain gauge', 'Warm scarf', 'Oak table'];
+  let ei = 0;
   while (notes.length < 150) {
-    notes.push({ id: `n_${String(seq++).padStart(3, '0')}`, title: `Quiet note ${seq}`, kind: 'none', line: null, changed: '2026-12-20T17:03:00Z', links: [], replaced_by: null });
+    notes.push({ id: `n_${String(seq++).padStart(3, '0')}`, title: extras[ei % extras.length], kind: ei < 3 ? 'person' : 'none', line: null, changed: '2026-12-20T17:03:00Z', links: [], replaced_by: null });
+    ei += 1;
   }
+  const out = notes.slice(0, 150);
   let added = 0;
-  for (let i = 0; i < notes.length && added < extraLinks; i += 1) {
-    const j = (i * 7 + 13) % notes.length;
-    if (i !== j && !notes[i].links.includes(notes[j].id)) { notes[i].links.push(notes[j].id); added += 1; }
+  for (let i = 0; i < out.length && added < extraLinks; i += 1) {
+    const j = (i * 7 + 13) % out.length;
+    if (i !== j && !out[i].links.includes(out[j].id)) { out[i].links.push(out[j].id); added += 1; }
   }
-  return notes.slice(0, 150);
+  return out;
 }
 
 async function measureIdleRaf(page, ms = 5000) {
@@ -260,16 +274,19 @@ async function runMain(browser) {
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(OUT, 'qa-150-1280-light.png') });
 
-    // Open a note via keyboard Enter -> split pane opens -> click a link chip -> Back closes pane.
+    // Open a note via keyboard Enter -> split pane opens -> layout revision MUST NOT change (no re-layout, no jump!).
     await page.evaluate(() => {
       const r = document.documentElement;
       r.setAttribute('data-theme', 'dark');
       r.removeAttribute('data-oled');
     });
+    const revBeforeOpen = await page.locator('[data-map-canvas]').getAttribute('data-map-layout-rev');
     await page.locator('[data-map-stage]').focus();
     await page.keyboard.press('Enter');
     await page.locator('aside.nn-detail-pane').waitFor({ timeout: 10000 });
     await page.waitForTimeout(300);
+    const revAfterOpen = await page.locator('[data-map-canvas]').getAttribute('data-map-layout-rev');
+    check(revBeforeOpen === revAfterOpen, 'opening desktop split pane keeps exact layout (no re-layout)', { revBeforeOpen, revAfterOpen });
     const firstTitle = (await page.locator('aside.nn-detail-pane h2, aside.nn-detail-pane h3').first().textContent() || '').trim();
     check(firstTitle.length > 0, 'desktop Enter opens note split pane', firstTitle);
     await page.screenshot({ path: path.join(OUT, 'qa-150-1280-open-dark.png') });
@@ -289,6 +306,12 @@ async function runMain(browser) {
       await page.waitForTimeout(250);
     }
     check((await page.locator('aside.nn-detail-pane').count()) === 0, 'desktop Back closes split pane');
+
+    // Mouse click on canvas must NOT show keyboard focus ring.
+    const box = await page.locator('[data-map-canvas]').boundingBox();
+    if (box) await page.mouse.click(box.x + 16, box.y + 16);
+    const focusVisibleAfterClick = await page.evaluate(() => Boolean(document.querySelector('[data-map-stage]')?.matches(':focus-visible')));
+    check(!focusVisibleAfterClick, 'no :focus-visible frame after mouse click on map', { focusVisibleAfterClick });
 
     // Close map (switch to List) and come back -> STILL zero rAF at rest for 5 full seconds!
     await page.locator('[data-notes-view-btn="list"]').click();
@@ -345,6 +368,23 @@ async function runMain(browser) {
     });
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(OUT, 'qa-14-1280-dark.png') });
+
+    // 150-note / ~400-link desktop dark screenshot.
+    const notes400d = make150WithLinks(210);
+    await door(base, { notes: notes400d, noteTexts: makeNoteTexts(notes400d) });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      const r = document.documentElement;
+      r.setAttribute('data-theme', 'dark');
+      r.removeAttribute('data-oled');
+      r.setAttribute('data-preset', 'burgundy');
+    });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(OUT, 'qa-400links-1280-dark.png') });
   } finally {
     await ctx.close();
     child.kill();
@@ -376,6 +416,58 @@ async function runPerfAndPhone(browser) {
     console.log(`PERF: 150 notes / ~400 links load+layout = ${layoutMs} ms (4x CPU throttle)`);
     check(layoutMs < 1000, `perf: 150 notes / 400 links < 1000 ms (${layoutMs} ms)`);
     await page.waitForTimeout(500);
+
+    // Phone room check: map gets >= 65% of height between title bar and tab bar at 393x844!
+    const room393 = await page.evaluate(() => {
+      const top = document.querySelector('header.top')?.getBoundingClientRect().bottom ?? 0;
+      const tab = document.querySelector('nav[aria-label], .mobile-nav, .tab-bar, [data-mobile-nav]')?.getBoundingClientRect().top ?? window.innerHeight;
+      const map = document.querySelector('[data-map-stage]')?.getBoundingClientRect().height ?? 0;
+      const avail = Math.max(1, tab - top);
+      return { map: Math.round(map), avail: Math.round(avail), pct: Math.round((map / avail) * 100) };
+    });
+    check(room393.pct >= 65, `393x844: map gets >= 65% of height (${room393.pct}%)`, room393);
+
+    // Capture clean 150-note true black phone shot BEFORE dragging!
+    const notes150p = make150WithLinks(0);
+    await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'dark'); document.documentElement.setAttribute('data-oled', 'on'); });
+    await page.waitForTimeout(150);
+    await door(base, { notes: notes150p, noteTexts: makeNoteTexts(notes150p) });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(450);
+    await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'dark'); document.documentElement.setAttribute('data-oled', 'on'); });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(OUT, 'qa-150-393-trueblack.png') });
+
+    // 14-note phone dark shot.
+    const notes14p = make14();
+    await door(base, { notes: notes14p, noteTexts: makeNoteTexts(notes14p) });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(350);
+    await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'dark'); document.documentElement.removeAttribute('data-oled'); });
+    await page.waitForTimeout(100);
+    await page.screenshot({ path: path.join(OUT, 'qa-14-393-dark.png') });
+
+    // Reload 400 links for drag measurement.
+    await door(base, { notes: notes400, noteTexts: makeNoteTexts(notes400) });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(400);
+
+    // Phone floating Search button opens search overlay with hint and closes cleanly.
+    await page.locator('[data-map-search-toggle]').click();
+    await page.locator('[data-map-search-overlay]').waitFor({ timeout: 5000 });
+    const hintText = await page.locator('#nn-map-search-hint-m').textContent();
+    check(/names and lines/i.test(hintText || ''), 'phone search overlay shows hint only when open', hintText);
+    await page.locator('[data-map-search-overlay] .nn-clear').click();
+    await page.waitForTimeout(150);
 
     // Measure drag frame time under 4x CPU throttle (< 8 ms/frame) using real mouse events (view: window) that move __zoom.
     const dragInfo = await page.evaluate(async () => {
@@ -466,12 +558,16 @@ async function runDe320(browser) {
     await page.waitForTimeout(300);
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(over <= 1, '320-de-light: no horizontal overflow', { over });
-    const rowCheck = await page.evaluate(() => {
-      const s = document.querySelector('[data-notes-search]')?.getBoundingClientRect();
-      const w = document.querySelector('[data-map-whole]')?.getBoundingClientRect();
-      return s && w ? { searchTop: Math.round(s.top), wholeTop: Math.round(w.top), sameRow: Math.abs(s.top - w.top) < 12 } : { sameRow: false };
+    const room320 = await page.evaluate(() => {
+      const top = document.querySelector('header.top')?.getBoundingClientRect().bottom ?? 0;
+      const tab = document.querySelector('nav[aria-label], .mobile-nav, .tab-bar, [data-mobile-nav]')?.getBoundingClientRect().top ?? window.innerHeight;
+      const map = document.querySelector('[data-map-stage]')?.getBoundingClientRect().height ?? 0;
+      const avail = Math.max(1, tab - top);
+      return { map: Math.round(map), avail: Math.round(avail), pct: Math.round((map / avail) * 100) };
     });
-    check(rowCheck.sameRow, '320-de-light: search and Whole map on single row', rowCheck);
+    check(room320.pct >= 60, `320x640: map gets >= 60% of height (${room320.pct}%)`, room320);
+    const fabs = await page.locator('.nn-map-fab').count();
+    check(fabs === 2, '320-de-light: two round floating buttons (Search + Whole map)', { fabs });
     const nearText = await page.locator('.nn-legend-near').textContent();
     check(/verknüpft/i.test(nearText || ''), '320-de-light: "Near means linked" present on phone legend', nearText);
     await page.screenshot({ path: path.join(OUT, 'qa-150-320-de-light.png') });
@@ -493,14 +589,25 @@ async function runDe320(browser) {
       { label: '150 notes — True black (1280)', file: path.join(OUT, 'qa-150-1280-trueblack.png') },
       { label: '150 notes — Light (1280)', file: path.join(OUT, 'qa-150-1280-light.png') },
       { label: '150 notes — Split pane open (1280)', file: path.join(OUT, 'qa-150-1280-open-dark.png') },
+      { label: '150 notes / ~400 links — Dark (1280)', file: path.join(OUT, 'qa-400links-1280-dark.png') },
       { label: '14 notes — Dark (1280)', file: path.join(OUT, 'qa-14-1280-dark.png') },
     ], path.join(OUT, 'contact-desktop.png'), 2, 300);
     await buildContactSheet(browser, 'Her notes map — Phone', [
-      { label: '150 notes — Dark (393)', file: path.join(OUT, 'qa-150-393-dark.png') },
-      { label: '150 notes — Note sheet (393)', file: path.join(OUT, 'qa-150-393-sheet.png') },
+      { label: '150 notes — True black (393)', file: path.join(OUT, 'qa-150-393-trueblack.png') },
+      { label: '14 notes — Dark (393)', file: path.join(OUT, 'qa-14-393-dark.png') },
       { label: '2,000 notes — Neighbourhood (393)', file: path.join(OUT, 'qa-2000-393-dark.png') },
       { label: '150 notes — German light (320)', file: path.join(OUT, 'qa-150-320-de-light.png') },
     ], path.join(OUT, 'contact-phone.png'), 4, 420);
+    const previewDesktop = path.resolve(OUT, '..', 'map-v2-150-1280-dark.png');
+    const previewPhone = path.resolve(OUT, '..', 'map-v2-150-393-dark.png');
+    if (fs.existsSync(previewDesktop) && fs.existsSync(previewPhone)) {
+      await buildContactSheet(browser, 'Preview vs Real page (MAP-LOOK-3)', [
+        { label: 'Preview — 150 notes (1280)', file: previewDesktop },
+        { label: 'Real page — 150 notes (1280)', file: path.join(OUT, 'qa-150-1280-dark.png') },
+        { label: 'Preview — 150 notes (393)', file: previewPhone },
+        { label: 'Real page — 150 notes true black (393)', file: path.join(OUT, 'qa-150-393-trueblack.png') },
+      ], path.join(OUT, 'preview-vs-real.png'), 2, 380);
+    }
   } finally {
     await browser.close();
   }
