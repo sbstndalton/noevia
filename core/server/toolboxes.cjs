@@ -136,6 +136,8 @@ function createToolboxes({
   specialistTools = null,
   // noevia#4159: whether an MCP server id answers off this server (diary-scope.cjs `remoteServer`).
   serverRemote = () => true,
+  // noevia#4670: the account's storage connection (authService.getStorage), for the place a file tool touches. None: can't be judged.
+  storageConnection = () => null,
 } = {}) {
   // ── Toolboxes (master step 14) ────────────────────────────────────────────
   // Tools are no longer one flat global list. A *toolbox* is a named, selectable
@@ -505,7 +507,19 @@ function createToolboxes({
       // Diary (a Diary tool itself always runs: the model's own Diary use stays on this server).
       const remote = !unmarked && !diary.isDiaryTool(name) && remoteMcp(name, options);
       const heldBack = remote ? await diaryHold(project, options?.chatKey, options) : null;
-      if (unmarked) {
+      // noevia#4670: a file tool that touches the Diary folder, or can't be told not to, marks the chat the same way. A call that
+      // is refused unread anyway (held back, or not offered) marks nothing: a mark is never taken back.
+      const place = require('./diary-place.cjs');
+      let unmarkedPlace = false;
+      if (!unmarked && !heldBack && !(allowed instanceof Set && !allowed.has(name)) && place.touchesDiaryPlace(name, rawArgs, storageConnection)) {
+        try {
+          diary.markDiaryTouched(workspace()?.dir, diary.markKey({ chatId: options?.chatKey }));
+        } catch { unmarkedPlace = true; }
+      }
+      if (unmarkedPlace) {
+        outcome.notRun = true;
+        text = fail(place.UNMARKED_TEXT);
+      } else if (unmarked) {
         outcome.notRun = true;
         text = fail('ERROR: The Diary tool was not run, because this chat could not be marked as using the Diary. Nothing was read.');
       } else if (heldBack) {
