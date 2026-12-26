@@ -977,6 +977,12 @@ test('on a low view: one of two is taken back and the list can be shut; while sh
     assert.notEqual(d.w.document.activeElement, d.w.document.body);
     await d.act(async () => { m.on(1).say({ event: 'approval_over', request: 'a_1', result: 'deny' }); await tick(); });
     assert.deepEqual([line().tagName, line().getAttribute('aria-expanded')], ['BUTTON', 'false'], 'and stays folded after it');
+    // The same with the focus on an entry: the list is put away with it, and the entry is still in the page.
+    await d.click(line()); const entry = d.q('[data-novie-take-back]'); entry.focus();
+    d.w.Element.prototype.getClientRects = function () { return this.closest('.nt-queue') && !this.closest('.nt-queue').hasAttribute('data-open') ? [] : [{}]; };
+    await d.act(async () => { m.on(1).say({ event: 'approval', ...card({ request: 'a_2' }) }); await tick(); });
+    assert.ok(entry.isConnected && d.w.document.activeElement !== entry && d.w.document.activeElement !== d.w.document.body, d.w.document.activeElement.outerHTML.slice(0, 80));
+    await d.act(async () => { m.on(1).say({ event: 'approval_over', request: 'a_2', result: 'deny' }); await tick(); });
     // She begins with the last one while he is on the line.
     await d.click(d.q('[data-novie-took-back] button')); line().focus(); await over(1, 'completed');
     assert.deepEqual([line(), said(), d.w.document.activeElement.className.includes('nt-scroll')], [null, '', true], 'the talk has the focus, not the message box: that would open the keyboard');
@@ -1730,6 +1736,11 @@ test('her question comes with a row of buttons that does not fit below its begin
       assert.equal(top, 2640);
       row = 700; await grew(); assert.equal(top, 2700, 'the line "It goes on below" came into the row');
       top = 2650; await grew(); assert.equal(top, 2650, 'he has moved');
+      // The question is over, and he goes to that very place again by chance. The next one comes further down while he reads there.
+      await d.act(async () => { m.say({ event: 'approval_over', request: 'a_1', result: 'deny' }); await tick(); });
+      top = 2700; await d.act(async () => { el.dispatchEvent(new d.w.WheelEvent('wheel', { deltaY: -40, bubbles: true })); el.dispatchEvent(new d.w.Event('scroll')); });
+      await d.act(async () => { m.say({ event: 'approval', ...card({ request: 'a_2' }) }); await tick(); });
+      row = 1500; await grew(); assert.equal(top, 2700, 'the next question leaves him where he reads');
       await d.act(async () => { tab.close(); });
     } finally { proto.getBoundingClientRect = rect; delete proto.offsetTop; global.ResizeObserver = kept; }
   });

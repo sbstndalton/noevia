@@ -208,6 +208,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (!el) return;
     if (card) { // once for each question: he may be reading its end
       const ask = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
+      if (ask) metAt.current = null; // that was another question
       asked.current = card.request;
       if (ask && atEnd.current) {
         el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight);
@@ -272,9 +273,10 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const held = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const was = held.current;
-    if (!was || was.isConnected) return;
+    // Gone, or put away with the list (then the browser takes the focus from it a moment later).
+    if (!was || (was.isConnected && was.getClientRects().length > 0)) return;
     held.current = null;
-    if (document.activeElement && document.activeElement !== document.body) return;
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement !== was) return;
     const near = way.current?.parentElement?.querySelectorAll<HTMLElement>('[data-novie-took-back] button, [data-novie-waits] button, button[data-novie-waits-line]') ?? [];
     ([...near].find((b) => b.getClientRects().length > 0) ?? scroll.current)?.focus({ preventScroll: true });
   });
