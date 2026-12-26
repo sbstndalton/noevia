@@ -141,8 +141,9 @@ pub trait Conversation {
     fn alive(&self) -> bool;
     /// The one event for a turn that never got there.
     fn silent(&self) -> Value;
-    /// How long to wait for the first sign, start of the program included; asked again when that time is over.
-    fn patience(&self) -> Duration {
+    /// How long to wait for the first sign in a turn that began then, start of the program included; asked again when that
+    /// time is over.
+    fn patience(&self, _begun: Instant) -> Duration {
         FIRST_SIGN
     }
     /// Where the program's stderr goes.
@@ -172,8 +173,8 @@ impl<T: Conversation> Conversation for &mut T {
     fn silent(&self) -> Value {
         (**self).silent()
     }
-    fn patience(&self) -> Duration {
-        (**self).patience()
+    fn patience(&self, begun: Instant) -> Duration {
+        (**self).patience(begun)
     }
     fn stderr(&mut self) -> Stdio {
         (**self).stderr()
@@ -539,10 +540,11 @@ async fn drive(
                 Err(_) if due == Some(until) => break Err(late),
                 Err(_) if sign == Some(until) => {
                     // Asked now, not before the wait: what the turn heard meanwhile decides.
-                    if turn.patience() <= patience {
+                    let longer = turn.patience(begun);
+                    if longer <= patience {
                         break Err(Some(turn.silent()));
                     }
-                    patience = turn.patience();
+                    patience = longer;
                 }
                 Err(_) => break Err(None),
             }
@@ -581,6 +583,7 @@ async fn drive(
 pub async fn run(
     out: &mut (impl AsyncWriteExt + Unpin),
     mut command: std::process::Command,
+    running: &spawn::Running,
     mut turn: impl Conversation,
     cancel: &Notify,
 ) {
@@ -589,10 +592,7 @@ pub async fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(turn.stderr());
-    let child = tokio::process::Command::from(command)
-        .kill_on_drop(true)
-        .spawn();
-    let Ok(mut child) = child else {
+    let Ok((mut child, _running)) = running.spawn(command) else {
         crate::write_line(out, &TurnLine::Turn { ev: failed }).await;
         return;
     };
@@ -711,16 +711,6 @@ mod tests {
             assert_eq!(took.as_secs(), patience, "{name}");
             assert_eq!(events, [no_answer(name)]);
         }
-        // What agy's log told in the meantime decides the words at the end.
-        let mut limited = gemini();
-        let heard = limited.refusals();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            heard.listen(&b"x attempt 5 failed (Error 429, Message: x), retrying in 20s\n"[..]);
-        });
-        let (events, took) = driven(&mut limited, vec![]).await;
-        assert_eq!(took.as_secs(), FIRST_SIGN.as_secs());
-        assert_eq!(events[0]["kind"], "usage_limit", "{events:?}");
         let thinks = note(
             "item/started",
             json!({"item": {"type": "reasoning", "id": "r"}}),
@@ -732,6 +722,65 @@ mod tests {
         ] {
             assert_eq!(took.as_secs(), QUIET_TIMEOUT.as_secs() + 1);
             assert_eq!(events[0]["kind"], "failed", "{events:?}");
+        }
+    }
+
+    /// What agy's log tells meanwhile decides how long Gemini may be silent: 90 seconds from the first of the tries that
+    /// fail one after the other, never under 90 seconds or over 180 of the turn. A try that worked ends such a row.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_service_that_goes_on_refusing_shortens_the_wait() {
+        // (when a try fails, the seconds agy then waits), when the turn ends, how
+        type Case<'a> = (&'a [(u64, &'a str)], u64, &'a str);
+        let cases: [Case; 7] = [
+            // One early failure, then a healthy long thought.
+            (&[(5, "4s")], 180, "no_answer"),
+            (&[(60, "4.5s")], 180, "no_answer"),
+            // Refused again and again from the start on.
+            (
+                &[
+                    (2, "4s"),
+                    (7, "6s"),
+                    (14, "12s"),
+                    (27, "26s"),
+                    (54, "29s"),
+                    (84, "30s"),
+                ],
+                92,
+                "usage_limit",
+            ),
+            (
+                &[(40, "30s"), (71, "30s"), (102, "30s")],
+                130,
+                "usage_limit",
+            ),
+            // Refused only after 90 seconds: not over 180 all the same.
+            (
+                &[(80, "30s"), (111, "30s"), (142, "1m0s")],
+                170,
+                "usage_limit",
+            ),
+            (&[(100, "30s"), (131, "1m0s")], 180, "usage_limit"),
+            // Early trouble that passed, and new trouble late.
+            (&[(3, "4s"), (170, "4s")], 180, "usage_limit"),
+        ];
+        for (tries, end, kind) in cases {
+            let mut gemini = crate::agy_turn::Turn::new(TurnRequest::default(), Path::new("/w"));
+            let heard = gemini.refusals();
+            let begun = Instant::now();
+            let log = tries.iter().map(|(at, again)| {
+                let line = format!("I1225 14:33:23.566740     317 machine_generate.go:598] Run: attempt 1 failed (Error 429, Message: x), retrying in {again}\n");
+                (begun + Duration::from_secs(*at), line)
+            });
+            let log: Vec<_> = log.collect();
+            tokio::spawn(async move {
+                for (at, line) in log {
+                    tokio::time::sleep_until(at).await;
+                    heard.listen(line.as_bytes());
+                }
+            });
+            let (events, took) = driven(&mut gemini, vec![]).await;
+            assert_eq!(took.as_secs(), end, "{tries:?}");
+            assert_eq!(events[0]["kind"], kind, "{tries:?}");
         }
     }
 

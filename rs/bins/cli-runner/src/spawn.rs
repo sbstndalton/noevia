@@ -13,10 +13,12 @@
 use crate::config::Config;
 use cli_runner_proto::Cli;
 use rustix::fd::OwnedFd;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub const EXEC_ARG: &str = "__exec";
 
@@ -273,6 +275,56 @@ pub fn on_pty(cmd: &mut Command, slave: OwnedFd) -> std::io::Result<()> {
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err));
     Ok(())
+}
+
+/// The CLIs of turns and short runs that run now, each the leader of its process group, so that none outlives the runner.
+#[derive(Default)]
+pub struct Running(Mutex<Groups>);
+
+#[derive(Default)]
+struct Groups {
+    pids: HashSet<u32>,
+    ended: bool,
+}
+
+/// One of [`Running`], until dropped.
+pub struct Entry<'a>(&'a Running, Option<u32>);
+
+impl Running {
+    /// Starts `command`, unless the runner is ending. Under the lock, so [`Running::end`] misses none.
+    pub fn spawn(&self, command: Command) -> std::io::Result<(tokio::process::Child, Entry<'_>)> {
+        let mut groups = self.groups();
+        if groups.ended {
+            return Err(std::io::Error::other("the runner is ending"));
+        }
+        let child = tokio::process::Command::from(command)
+            .kill_on_drop(true)
+            .spawn()?;
+        groups.pids.extend(child.id());
+        let entry = Entry(self, child.id());
+        Ok((child, entry))
+    }
+
+    /// Kills them all; from here on none starts.
+    pub fn end(&self) {
+        let mut groups = self.groups();
+        groups.ended = true;
+        for pid in groups.pids.drain() {
+            kill_group(pid);
+        }
+    }
+
+    fn groups(&self) -> MutexGuard<'_, Groups> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Entry<'_> {
+    fn drop(&mut self) {
+        if let Some(pid) = self.1 {
+            self.0.groups().pids.remove(&pid);
+        }
+    }
 }
 
 /// SIGKILL to a running (not yet reaped) child's process group (it leads one: setsid in the

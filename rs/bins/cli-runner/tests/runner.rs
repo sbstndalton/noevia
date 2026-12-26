@@ -2358,6 +2358,67 @@ fn sign_out_stops_a_running_gemini_turn() {
     assert!(!account.join("agy").exists());
 }
 
+/// The live processes of a group.
+fn group(leader: u32) -> Vec<u32> {
+    let pids = std::fs::read_dir("/proc").unwrap().filter_map(|e| {
+        let pid: u32 = e.ok()?.file_name().to_str()?.parse().ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // After the name: state, parent, group.
+        let of = stat.rsplit(')').next()?.split_whitespace().nth(2)?;
+        (of == leader.to_string() && alive(pid)).then_some(pid)
+    });
+    pids.collect()
+}
+
+/// Told to stop in the middle of a turn or a sign-out, the runner takes the CLI with it, and what the CLI started.
+#[test]
+fn a_stopped_runner_leaves_no_turn_and_no_short_run_behind() {
+    use rustix::process::{kill_process, Pid, Signal};
+    for (cli, op, signal) in [
+        (Cli::Codex, Op::Turn, Signal::TERM),
+        (Cli::Agy, Op::Turn, Signal::INT),
+        (Cli::Codex, Op::Logout, Signal::INT),
+        (Cli::Agy, Op::Logout, Signal::TERM),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let mut r = codex_runner(t.path());
+        let account = t.path().join("homes/20001");
+        if cli == Cli::Agy {
+            agy_sign_in(&r, A);
+        } else {
+            codex_sign_in(&r, A, &account.join("codex"));
+        }
+        std::fs::write(account.join("hang-logout"), "").unwrap();
+        let mut q = r.req(A, op, Some(cli));
+        q.turn = (op == Op::Turn).then(|| prompt("wait-please"));
+        let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
+        line.push(b'\n');
+        // Held open: a caller that went away would end the turn by itself.
+        let mut caller = UnixStream::connect(r.sock()).unwrap();
+        caller.write_all(&line).unwrap();
+        let file = account.join(format!("{}.pid", cli.as_str()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The CLI and the `sleep` it hangs in.
+        let leader = loop {
+            let leader = std::fs::read_to_string(&file).unwrap_or_default().parse();
+            if let Some(pid) = leader.ok().filter(|pid| group(*pid).len() > 1) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "{cli:?} {op:?} did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let _cleanup = KillOnDrop(group(leader));
+        let _ = kill_process(Pid::from_child(&r.child), signal);
+        let ended = r.child.wait().unwrap();
+        assert!(ended.success(), "{ended}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !group(leader).is_empty() {
+            assert!(Instant::now() < deadline, "{cli:?} {op:?} outlived it");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// An approval request is refused, and a command starting stops the turn and kills codex.
 #[test]
 fn a_codex_turn_that_runs_something_is_stopped() {

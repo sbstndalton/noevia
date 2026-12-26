@@ -96,6 +96,8 @@ struct Inner {
     versions: Mutex<HashMap<Cli, String>>,
     /// Slice 3a: each account's sidecar (sidecar.rs).
     sidecars: sidecar::Sidecars,
+    /// The processes of codex and agy turns and of short CLI runs.
+    running: spawn::Running,
     /// The turn each account runs now (account hash -> turn id): one at a time per account, enforced here and not
     /// only by the sidecar (T2 #3975 L4).
     turns: Mutex<HashMap<String, Active>>,
@@ -179,7 +181,7 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Kills every login's process group and stops serving.
+    /// Kills the process group of every login, turn and short run, and stops serving.
     pub fn shutdown(self) {
         if let Ok(logins) = self.inner.logins.lock() {
             for l in logins.values() {
@@ -189,6 +191,7 @@ impl Handle {
         for t in self.tasks {
             t.abort();
         }
+        self.inner.running.end();
         self.inner.sidecars.stop_all();
         let _ = std::fs::remove_file(&self.socket);
     }
@@ -463,6 +466,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         in_flight: Mutex::new(HashSet::new()),
         versions: Mutex::new(HashMap::new()),
         sidecars: sidecar::Sidecars::default(),
+        running: spawn::Running::default(),
         turns: Mutex::new(HashMap::new()),
         turn_seq: std::sync::atomic::AtomicU64::new(0),
         closing: Mutex::new(Vec::new()),
@@ -1158,9 +1162,9 @@ impl Inner {
             .stdin(std::process::Stdio::null())
             .stdout(out)
             .stderr(err);
-        let mut child = tokio::process::Command::from(std_cmd)
-            .kill_on_drop(true)
-            .spawn()
+        let (mut child, _running) = self
+            .running
+            .spawn(std_cmd)
             .map_err(|_| CaptureError::Spawn)?;
         let pid = child.id();
         let mut stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send> = match from {
@@ -1625,7 +1629,7 @@ impl Inner {
             let mut command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
             command.current_dir(&dirs.work);
             let turn = codex_turn::Turn::new(turn, &dirs.work);
-            codex_turn::run(w, command, turn, &guard.cancel).await;
+            codex_turn::run(w, command, &self.running, turn, &guard.cancel).await;
         }
         // Nothing of the turn stays behind.
         let sweep = match cli {
@@ -1677,7 +1681,7 @@ impl Inner {
             write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
             return;
         };
-        codex_turn::run(w, command, &mut turn, cancel).await;
+        codex_turn::run(w, command, &self.running, &mut turn, cancel).await;
         if let Some(tries) = turn.heard().await.summary() {
             eprintln!("cli-runner: a gemini turn ended after {tries}");
         }
@@ -1921,10 +1925,7 @@ impl Inner {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        let Ok(mut child) = tokio::process::Command::from(std_cmd)
-            .kill_on_drop(true)
-            .spawn()
-        else {
+        let Ok((mut child, _running)) = self.running.spawn(std_cmd) else {
             return Err(RevokeFailure::Unavailable);
         };
         let pid = child.id();
