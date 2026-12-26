@@ -612,7 +612,11 @@ pub fn check_pinned(pins_file: &Path, bins: &BTreeMap<Cli, PathBuf>) -> BTreeMap
         let ok = loop {
             match std::io::Read::read(&mut f, &mut buf) {
                 Ok(0) => break true,
-                Ok(n) => hasher.update(&buf[..n]),
+                Ok(n) => {
+                    if let Some(chunk) = buf.get(..n) {
+                        hasher.update(chunk);
+                    }
+                }
                 Err(_) => break false,
             }
         };
