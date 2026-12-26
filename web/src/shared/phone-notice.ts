@@ -3,29 +3,16 @@
 import { apiFetch } from './api';
 import {
   SW_PATH,
-  clearNoticeOwner,
-  clearPhoneNoticeBrowser,
+  endPhoneNotice,
   findOurRegistration,
-  hasPendingNoticeClear,
-  onNoticeBrowserCleared,
-  readNoticeOwner,
-  writeNoticeOwner,
-  type ClearBrowserResult,
+  markNoticeFor,
+  noticeAccount,
+  noticeMarkOwner,
+  noticeMustEnd,
+  onNoticeAccount,
 } from './phone-notice-browser';
 
-export {
-  NOTICE_CLEANUP_TIMEOUT_MS,
-  NOTICE_OWNER_KEY,
-  NOTICE_PENDING_CLEAR_KEY,
-  SW_PATH,
-  clearPhoneNoticeBrowser,
-  clearPhoneNoticeBrowserWithin,
-  findOurRegistration,
-  hasPendingNoticeClear,
-  isOurScriptUrl,
-  isOurWorkerMessage,
-  readNoticeOwner,
-} from './phone-notice-browser';
+export { NOTICE_MARK_KEY, isOurWorkerMessage } from './phone-notice-browser';
 
 export const NOTICE_KIND_NOVIE_WROTE = 'novie-wrote';
 export const HERE_INTERVAL_MS = 30_000;
@@ -208,34 +195,30 @@ export function subscriptionMatchesKey(subscription: PushSubscription | null, se
   return keysEqual(new Uint8Array(appKey), serverBytes);
 }
 
-/** True state derived strictly from the last full look (permission, worker, subscription key, server device+kind, and owner). */
+/** The state on screen, only from the last full look at server and browser. */
 export function derivePhoneNoticeState(args: {
   load: 'loading' | 'off' | 'error' | 'ok';
   data: NoticesPayload | null;
   env: PushEnv;
-  permission?: string;
-  hasWorker?: boolean;
   serverRefusedPush?: boolean;
   switchingTo?: boolean | null;
-  pendingClearFailed?: boolean;
-  browserSubscribedKeyMatches: boolean;
-  ownerMatches?: boolean;
+  /** Something is still here that has to go, and the browser did not let it. */
+  stuck?: boolean;
+  /** Allowed, this account's mark, a worker and a subscription with the server's key. */
+  alive: boolean;
 }): NoticeViewState {
-  if (args.pendingClearFailed) return { kind: 'pending-clear' };
   if (args.load === 'loading') return { kind: 'loading' };
   if (args.load === 'off') return { kind: 'hidden' };
   if (args.load === 'error' || !args.data) return { kind: 'error' };
   if (!args.data.kinds.includes(NOTICE_KIND_NOVIE_WROTE)) return { kind: 'hidden' };
+  if (args.stuck) return { kind: 'pending-clear' };
   if (args.env === 'ios-tab') return { kind: 'ios-tab' };
   if (args.serverRefusedPush) return { kind: 'unsupported', serverRefused: true };
   if (args.env === 'unsupported') return { kind: 'unsupported' };
   if (args.env === 'denied') return { kind: 'denied' };
   if (typeof args.switchingTo === 'boolean') return { kind: 'switching', target: args.switchingTo };
-  const permOk = args.permission === undefined ? true : args.permission === 'granted';
-  const workerOk = args.hasWorker === undefined ? true : args.hasWorker;
-  const ownerOk = args.ownerMatches === undefined ? true : args.ownerMatches;
   const mine = args.data.devices.find((d) => d.this && d.kinds.includes(NOTICE_KIND_NOVIE_WROTE)) ?? null;
-  if (mine && permOk && workerOk && ownerOk && args.browserSubscribedKeyMatches) {
+  if (mine && args.alive) {
     if (mine.state === 'failing') return { kind: 'failing', device: mine, since: mine.since ?? null };
     return { kind: 'on', device: mine };
   }
@@ -248,17 +231,19 @@ export type FetchNoticesResult =
   | { status: 'error' };
 
 let cachedAvailable: boolean | null = null;
-export function resetNoticesAvailability(): void { cachedAvailable = null; }
 export function noticesAvailableCached(): boolean | null { return cachedAvailable; }
 
 export async function fetchNotices(): Promise<FetchNoticesResult> {
+  // An answer that comes after the account has changed says nothing about the new one.
+  const asked = noticeAccount();
+  const keep = (available: boolean) => { if (asked === noticeAccount()) cachedAvailable = available; };
   try {
     const res = await apiFetch('/api/notices');
-    if (res.status === 404) { cachedAvailable = false; return { status: 'off' }; }
+    if (res.status === 404) { keep(false); return { status: 'off' }; }
     if (!res.ok) return { status: 'error' };
     const data = parseNoticesPayload(await res.json());
     if (!data) return { status: 'error' };
-    cachedAvailable = data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
+    keep(data.kinds.includes(NOTICE_KIND_NOVIE_WROTE));
     return { status: 'ok', data };
   } catch {
     return { status: 'error' };
@@ -348,27 +333,21 @@ export async function pingNoticesHere(kind: string = NOTICE_KIND_NOVIE_WROTE): P
   }
 }
 
-export async function currentBrowserSubscription(): Promise<PushSubscription | null> {
-  const reg = await findOurRegistration();
-  if (!reg || !reg.pushManager) return null;
-  try { return await reg.pushManager.getSubscription(); } catch { return null; }
-}
-
-/** Keeps the persisted ?lang= on an already-registered service worker in step with the chosen locale.
- *  Checks waiting/installing before active so en-GB -> de-DE -> en-GB never skips switching back.
- *  Never registers when the feature is off or no worker is already registered. */
+/** Keeps the persisted ?lang= on this account's worker in step with the chosen locale.
+ *  Checks waiting/installing before active so en-GB -> de-DE -> en-GB never skips switching back. Without this account's mark nothing is asked. */
 export async function syncNoticeLanguage(locale: string | undefined | null): Promise<void> {
-  if (cachedAvailable === false || hasPendingNoticeClear()) return;
-  const reg = await findOurRegistration();
-  if (!reg) return;
-  const next = swUrl(locale);
-  const current = reg.waiting?.scriptURL || reg.installing?.scriptURL || reg.active?.scriptURL || '';
+  const mine = noticeAccount();
+  if (!mine || noticeMarkOwner() !== mine) return;
   try {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://localhost';
-    const u = new URL(current, origin);
+    const reg = await findOurRegistration();
+    if (!reg || noticeMarkOwner() !== mine) return;
+    const next = swUrl(locale);
+    const u = new URL(reg.waiting?.scriptURL || reg.installing?.scriptURL || reg.active?.scriptURL || '', window.location.origin);
     if (`${u.pathname}${u.search}` === next) return;
     await navigator.serviceWorker.register(next, { scope: '/' });
-  } catch { /* ignore */ }
+    // Signed out or switched off meanwhile: the worker must not come back by this.
+    if (noticeMarkOwner() === null) await endPhoneNotice();
+  } catch { /* the words stay in the language before */ }
 }
 
 export function extractSubscriptionPayload(sub: PushSubscription, name: string): { endpoint: string; p256dh: string; auth: string; name: string; kinds: string[] } | null {
@@ -402,7 +381,6 @@ export interface NoticeSnapshot {
   data: NoticesPayload | null;
   /** True only when the last server look succeeded and included `novie-wrote`. Drives Settings search words. */
   offered: boolean;
-  busy: boolean;
   busyDeviceId: string | null;
   testing: boolean;
   feedback: NoticeFeedback | null;
@@ -411,6 +389,7 @@ export interface NoticeSnapshot {
 export interface NoticeControllerDeps {
   getEnv: () => PushEnvInput;
   getLocale: () => string;
+  /** The account this tab is signed in as, '' for nobody. */
   getUserId: () => string;
   getDeviceLabel: () => string;
   fetchNotices: () => Promise<FetchNoticesResult>;
@@ -423,433 +402,248 @@ export interface NoticeControllerDeps {
   registerDevice: (body: { endpoint: string; p256dh: string; auth: string; name: string; kinds: string[] }) => Promise<RegisterNoticeResult>;
   deleteDevice: (id: string) => Promise<{ ok: true } | { ok: false; status: number }>;
   sendTest: (id: string) => Promise<{ ok: true } | { ok: false; code: 'rate_limited' | 'not_found' | 'error' }>;
-  clearBrowser: () => Promise<ClearBrowserResult>;
-  hasPendingClear: () => boolean;
-  readOwner: () => string | null;
-  writeOwner: (userId: string) => void;
-  clearOwner: () => void;
+  /** The mark in this browser (phone-notice-browser.ts): written before anything is made, gone when all of it is. */
+  mark: (userId: string) => boolean;
+  markOwner: () => string | null;
+  mustEnd: () => boolean;
+  end: () => Promise<boolean>;
 }
 
-type Op = 'idle' | 'look' | 'turnOn' | 'turnOff' | 'remove' | 'test';
+type Press = 'turnOn' | 'turnOff' | 'remove' | 'test';
 
-/** Single serialized controller for phone notices: one op at a time, generation counter discards stale answers,
- *  and every displayed state comes only from the last full look across permission, worker, subscription, and server. */
+/** What the settings card shows and does. One press at a time; a press makes every look before it worthless; each state on screen comes from the last full look
+ *  at server and browser. Which account a subscription here belongs to is told by the mark, and what is here and does not belong goes. */
 export function createPhoneNoticeController(deps: NoticeControllerDeps) {
   let seq = 0;
-  let op: Op = 'idle';
+  let op: 'idle' | 'look' | Press = 'idle';
   let load: 'loading' | 'off' | 'error' | 'ok' = 'loading';
   let data: NoticesPayload | null = null;
   let env: PushEnv = 'unsupported';
-  let permission = 'default';
-  let hasWorker = false;
-  let subMatches = false;
+  let alive = false;
+  let stuck = false;
   let serverRefusedPush = false;
   let switchingTo: boolean | null = null;
-  let pendingClearFailed = false;
   let busyDeviceId: string | null = null;
-  let testing = false;
   let feedback: NoticeFeedback | null = null;
   const listeners = new Set<() => void>();
+  const say = (tone: NoticeFeedback['tone'], key: NoticeFeedbackKey) => { feedback = { tone, key }; };
 
-  const ownerMatches = () => {
-    const uid = deps.getUserId();
-    const owner = deps.readOwner();
-    if (!uid) return false;
-    return owner === uid;
-  };
-
-  const buildSnapshot = (): NoticeSnapshot => {
-    const view = derivePhoneNoticeState({
-      load,
-      data,
-      env,
-      permission,
-      hasWorker,
-      serverRefusedPush,
-      switchingTo,
-      pendingClearFailed,
-      browserSubscribedKeyMatches: subMatches,
-      ownerMatches: ownerMatches(),
-    });
-    return {
-      view,
-      data,
-      offered: load === 'ok' && data !== null && data.kinds.includes(NOTICE_KIND_NOVIE_WROTE),
-      busy: op !== 'idle',
-      busyDeviceId,
-      testing,
-      feedback,
-    };
-  };
-
-  let snapshot: NoticeSnapshot = buildSnapshot();
+  const buildSnapshot = (): NoticeSnapshot => ({
+    view: derivePhoneNoticeState({ load, data, env, serverRefusedPush, switchingTo, stuck, alive }),
+    data,
+    offered: load === 'ok' && data !== null && data.kinds.includes(NOTICE_KIND_NOVIE_WROTE),
+    busyDeviceId,
+    testing: op === 'test',
+    feedback,
+  });
+  let snapshot = buildSnapshot();
   const emit = () => {
     snapshot = buildSnapshot();
-    for (const fn of [...listeners]) {
-      try { fn(); } catch { /* ignore */ }
-    }
+    for (const fn of [...listeners]) { try { fn(); } catch { /* the others still hear it */ } }
   };
 
-  const readBrowserState = async (serverKey: string | null) => {
-    const input = deps.getEnv();
-    const nextEnv = detectPushEnv(input);
+  /** True when this account's notices really arrive here: allowed, its mark, a worker, and a subscription with the server's key. */
+  const isAlive = async (key: string): Promise<boolean> => {
+    if (deps.getEnv().permission !== 'granted' || deps.markOwner() !== deps.getUserId()) return false;
     const reg = await deps.findRegistration();
-    const sub = reg ? await deps.getSubscription(reg).catch(() => null) : null;
-    const matches = Boolean(serverKey && sub && subscriptionMatchesKey(sub, serverKey));
-    return { nextEnv, permission: input.permission, hasWorker: Boolean(reg), matches };
+    const sub = reg ? await deps.getSubscription(reg) : null;
+    return subscriptionMatchesKey(sub, key);
   };
 
-  const applyLook = (mySeq: number, result: FetchNoticesResult, browser: { nextEnv: PushEnv; permission: string; hasWorker: boolean; matches: boolean }) => {
-    if (mySeq !== seq) return;
-    env = browser.nextEnv;
-    permission = browser.permission;
-    hasWorker = browser.hasWorker;
-    if (result.status === 'off') {
-      data = null;
-      subMatches = false;
-      load = 'off';
-      return;
-    }
-    if (result.status === 'error') {
-      data = null;
-      subMatches = false;
-      load = 'error';
-      return;
-    }
-    data = result.data;
-    subMatches = browser.matches;
-    load = 'ok';
-  };
-
-  const performFullLook = async (mySeq: number, skipPendingRetry = false): Promise<void> => {
-    if (!skipPendingRetry) {
-      if (deps.hasPendingClear()) {
-        const cleared = await deps.clearBrowser();
-        if (mySeq !== seq) return;
-        if (!cleared.ok) {
-          pendingClearFailed = true;
-          emit();
-          return;
-        }
+  const fullLook = async (mine: number): Promise<void> => {
+    // What has to go goes before anything else.
+    const owner = deps.markOwner();
+    if (deps.mustEnd() || (owner !== null && owner !== deps.getUserId())) await deps.end();
+    if (mine !== seq) return;
+    const answer = await deps.fetchNotices();
+    if (mine !== seq) return;
+    const offered = answer.status === 'ok' && answer.data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
+    let on = false;
+    if (offered) {
+      const listed = answer.data.devices.some((d) => d.this && d.kinds.includes(NOTICE_KIND_NOVIE_WROTE));
+      on = listed && await isAlive(answer.data.key);
+      if (mine !== seq) return;
+      // Half switched on, or left behind without a mark: "off" is only said once it is off.
+      if (!on && (deps.markOwner() !== null || await deps.findRegistration().catch(() => null))) {
+        if (mine !== seq) return;
+        await deps.end();
       }
-      pendingClearFailed = false;
+    } else if (answer.status !== 'error' && (deps.markOwner() !== null || deps.mustEnd())) {
+      // Not offered (any more). An answer that failed or came damaged is not that: nothing is changed then.
+      await deps.end();
     }
-
-    const result = await deps.fetchNotices();
-    if (mySeq !== seq) return;
-
-    if (result.status === 'error') {
-      const input = deps.getEnv();
-      env = detectPushEnv(input);
-      permission = input.permission;
-      // Do NOT unregister or change the browser on a failed or malformed server answer.
-      applyLook(mySeq, result, { nextEnv: env, permission, hasWorker, matches: false });
-      emit();
-      return;
-    }
-
-    if (result.status === 'off' || !result.data.kinds.includes(NOTICE_KIND_NOVIE_WROTE)) {
-      const existingReg = await deps.findRegistration();
-      if (mySeq !== seq) return;
-      if (existingReg) {
-        const cleared = await deps.clearBrowser();
-        if (mySeq !== seq) return;
-        if (!cleared.ok) pendingClearFailed = true;
-      }
-      applyLook(mySeq, { status: 'off' }, { nextEnv: detectPushEnv(deps.getEnv()), permission: deps.getEnv().permission, hasWorker: false, matches: false });
-      emit();
-      return;
-    }
-
-    const browser = await readBrowserState(result.data.key);
-    if (mySeq !== seq) return;
-    applyLook(mySeq, result, browser);
-    emit();
+    if (mine !== seq) return;
+    env = detectPushEnv(deps.getEnv());
+    alive = on;
+    stuck = deps.mustEnd();
+    data = offered ? answer.data : null;
+    load = offered ? 'ok' : answer.status === 'error' ? 'error' : 'off';
   };
 
-  /** Looks again at both the server and the browser. Older answers are discarded. */
+  /** A look that breaks for any reason is one that could not be checked; it never keeps the card waiting. */
+  const lookOrError = async (mine: number): Promise<void> => {
+    try { await fullLook(mine); } catch { if (mine === seq) { load = 'error'; data = null; alive = false; } }
+  };
+
+  /** Looks again at both the server and the browser. A press that runs looks by itself at its end. */
   const look = async (): Promise<void> => {
-    if (op !== 'idle' && op !== 'look') return;
-    const mySeq = ++seq;
+    if ((op !== 'idle' && op !== 'look') || !deps.getUserId()) return;
+    const mine = ++seq;
     op = 'look';
-    emit();
-    try {
-      await performFullLook(mySeq);
-    } finally {
-      if (mySeq === seq && op === 'look') {
-        op = 'idle';
-        emit();
-      }
-    }
+    await lookOrError(mine);
+    if (mine === seq) { op = 'idle'; emit(); }
   };
 
-  const turnOn = async (): Promise<void> => {
+  const press = async (kind: Press, work: () => Promise<void>, failed: NoticeFeedbackKey): Promise<void> => {
     if (op !== 'idle' && op !== 'look') return;
-    const current = data;
-    if (!current || !current.kinds.includes(NOTICE_KIND_NOVIE_WROTE)) return;
+    const mine = ++seq;
+    op = kind;
+    feedback = null;
+    if (kind === 'turnOn' || kind === 'turnOff') switchingTo = kind === 'turnOn';
+    emit();
+    try { await work(); } catch { if (mine === seq) say('alert', failed); }
+    // The account may be another one by now: then nothing of this is shown any more.
+    if (mine !== seq) return;
+    if (kind !== 'test' || (feedback as NoticeFeedback | null)?.key === 'settings.phoneNotice.testFailed') await lookOrError(mine);
+    if (mine !== seq) return;
+    if (kind === 'turnOn' && !feedback && load === 'ok' && !alive && env === 'ready' && !serverRefusedPush && deps.getEnv().permission === 'granted') say('alert', failed);
+    op = 'idle';
+    switchingTo = null;
+    busyDeviceId = null;
+    emit();
+  };
+
+  const turnOn = (): Promise<void> => {
+    const key = data?.key;
     const userId = deps.getUserId();
-    const mySeq = ++seq;
-    op = 'turnOn';
-    switchingTo = true;
-    feedback = null;
-    emit();
-
-    let didTryClear = false;
-    let touchedBrowser = false;
-    const rollback = async (): Promise<boolean> => {
-      if (!touchedBrowser) return true;
-      didTryClear = true;
-      const cleared = await deps.clearBrowser();
-      if (!cleared.ok) {
-        pendingClearFailed = true;
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.rollbackFailed' };
-        return false;
-      }
-      return true;
+    if (!key || !userId) return Promise.resolve();
+    const mine = () => deps.getUserId() === userId && deps.markOwner() === userId;
+    const undo = async () => {
+      const owner = deps.markOwner();
+      // Somebody else has switched on here meanwhile: that is theirs.
+      if (owner !== null && owner !== userId) return true;
+      return deps.end();
     };
-
-    try {
-      // Prompt happens strictly inside the user's tap.
-      const envNow = deps.getEnv();
-      const perm = envNow.permission === 'granted' ? 'granted' : await deps.requestPermission();
-      if (perm !== 'granted') {
-        return;
-      }
-
-      const reg = await deps.registerWorker(swUrl(deps.getLocale()));
-      touchedBrowser = true;
-
-      const existing = await deps.getSubscription(reg).catch(() => null);
-      let sub: PushSubscription | null = existing && subscriptionMatchesKey(existing, current.key) ? existing : null;
-      if (!sub) {
-        if (existing) {
-          try { await existing.unsubscribe(); } catch { /* ignore before re-subscribe */ }
+    return press('turnOn', async () => {
+      // The browser's question comes only here, inside the tap.
+      if (deps.getEnv().permission !== 'granted' && await deps.requestPermission() !== 'granted') return;
+      if (deps.getUserId() !== userId) return;
+      // Something that is not this account's (or has lost its mark) must be gone first: its address is known to the server under another name.
+      if (deps.markOwner() !== userId && !(await deps.end())) { say('alert', 'settings.phoneNotice.turnOnFailed'); return; }
+      if (deps.getUserId() !== userId) return;
+      if (!deps.mark(userId)) { say('alert', 'settings.phoneNotice.turnOnFailed'); return; }
+      let saved: RegisterNoticeResult = { ok: false, code: 'error' };
+      try {
+        const reg = await deps.registerWorker(swUrl(deps.getLocale()));
+        const existing = mine() ? await deps.getSubscription(reg).catch(() => null) : null;
+        let sub = subscriptionMatchesKey(existing, key) ? existing : null;
+        if (!sub && mine()) {
+          if (existing) await existing.unsubscribe();
+          const bytes = base64UrlToBytes(key);
+          const buffer = new ArrayBuffer(bytes.byteLength);
+          new Uint8Array(buffer).set(bytes);
+          sub = await deps.subscribe(reg, buffer);
         }
-        const serverKeyBytes = base64UrlToBytes(current.key);
-        const keyBuffer = new ArrayBuffer(serverKeyBytes.byteLength);
-        new Uint8Array(keyBuffer).set(serverKeyBytes);
-        sub = await deps.subscribe(reg, keyBuffer);
-      }
-
-      const payload = deps.extractPayload(sub, deps.getDeviceLabel());
-      if (!payload) {
-        const rolledBack = await rollback();
-        if (rolledBack) feedback = { tone: 'alert', key: 'settings.phoneNotice.turnOnFailed' };
-        return;
-      }
-
-      const saved = await deps.registerDevice(payload);
-      if (!saved.ok) {
-        const rolledBack = await rollback();
-        if (saved.code === 'not_a_push_service') {
-          serverRefusedPush = true;
-        } else if (rolledBack) {
-          feedback = {
-            tone: 'alert',
-            key: saved.code === 'too_many' ? 'settings.phoneNotice.tooMany' : 'settings.phoneNotice.turnOnFailed',
-          };
-        }
-        return;
-      }
-
-      if (userId) deps.writeOwner(userId);
-    } catch {
-      const rolledBack = await rollback();
-      if (rolledBack && !feedback) {
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.turnOnFailed' };
-      }
-    } finally {
-      switchingTo = null;
-      await performFullLook(mySeq, didTryClear);
-      if (mySeq === seq) {
-        op = 'idle';
-        emit();
-      }
-    }
+        const payload = sub && mine() ? deps.extractPayload(sub, deps.getDeviceLabel()) : null;
+        if (payload) saved = await deps.registerDevice(payload);
+      } catch { saved = { ok: false, code: 'error' }; }
+      if (saved.ok && mine()) return;
+      const undone = await undo();
+      if (saved.ok) { if (deps.getUserId() === userId) await deps.deleteDevice(saved.id); }
+      else if (saved.code === 'not_a_push_service' && deps.getUserId() === userId) serverRefusedPush = true;
+      if (deps.getUserId() !== userId) return;
+      if (!undone) say('alert', 'settings.phoneNotice.rollbackFailed');
+      else if (!serverRefusedPush) say('alert', !saved.ok && saved.code === 'too_many' ? 'settings.phoneNotice.tooMany' : 'settings.phoneNotice.turnOnFailed');
+    }, 'settings.phoneNotice.turnOnFailed');
   };
 
-  const turnOff = async (): Promise<void> => {
-    if (op !== 'idle' && op !== 'look') return;
-    const mySeq = ++seq;
-    op = 'turnOff';
-    switchingTo = false;
-    feedback = null;
-    emit();
-
-    let didTryClear = false;
-    try {
-      const mine = data?.devices.find((d) => d.this) ?? null;
-      if (mine) {
-        const res = await deps.deleteDevice(mine.id);
-        if (!res.ok && res.status !== 404 && res.status !== 0) {
-          feedback = { tone: 'alert', key: 'settings.phoneNotice.turnOffFailed' };
-          return;
-        }
-      }
-      // Always end the browser subscription & worker even if the server was unreachable.
-      didTryClear = true;
-      const cleared = await deps.clearBrowser();
-      if (!cleared.ok) {
-        pendingClearFailed = true;
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.turnOffBrowserFailed' };
-        return;
-      }
-      pendingClearFailed = false;
-      deps.clearOwner();
-    } catch {
-      didTryClear = true;
-      const cleared = await deps.clearBrowser();
-      if (!cleared.ok) {
-        pendingClearFailed = true;
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.turnOffBrowserFailed' };
-      } else {
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.turnOffFailed' };
-      }
-    } finally {
-      switchingTo = null;
-      await performFullLook(mySeq, didTryClear);
-      if (mySeq === seq) {
-        op = 'idle';
-        emit();
-      }
-    }
+  /** Browser and server side by side: the browser ends without any server, and the mark says so before either has answered. */
+  const stopHere = async (id: string | undefined, done?: NoticeFeedbackKey): Promise<void> => {
+    const [ended, gone] = await Promise.all([deps.end(), id ? deps.deleteDevice(id).then((r) => r.ok || r.status === 404) : true]);
+    if (!ended) say('alert', gone ? 'settings.phoneNotice.turnOffBrowserFailed' : 'settings.phoneNotice.turnOffFailed');
+    else if (!gone) say('alert', 'settings.phoneNotice.removeFailed');
+    else if (done) say('status', done);
   };
 
-  const remove = async (device: NoticeDevice): Promise<void> => {
-    if (op !== 'idle' && op !== 'look') return;
-    const mySeq = ++seq;
-    op = 'remove';
-    busyDeviceId = device.id;
-    feedback = null;
-    emit();
+  const turnOff = (): Promise<void> => {
+    const id = data?.devices.find((d) => d.this)?.id;
+    return press('turnOff', () => stopHere(id), 'settings.phoneNotice.turnOffFailed');
+  };
 
-    let didTryClear = false;
-    try {
+  const remove = (device: NoticeDevice): Promise<void> => {
+    if (op === 'idle' || op === 'look') busyDeviceId = device.id;
+    return press('remove', async () => {
+      if (device.this) return stopHere(device.id, 'settings.phoneNotice.removed');
       const res = await deps.deleteDevice(device.id);
-      if (!res.ok && res.status !== 404) {
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.removeFailed' };
-        return;
-      }
-      if (device.this) {
-        didTryClear = true;
-        const cleared = await deps.clearBrowser();
-        if (!cleared.ok) {
-          pendingClearFailed = true;
-          feedback = { tone: 'alert', key: 'settings.phoneNotice.turnOffBrowserFailed' };
-          return;
-        }
-      }
-      feedback = { tone: 'status', key: 'settings.phoneNotice.removed' };
-    } finally {
-      busyDeviceId = null;
-      await performFullLook(mySeq, didTryClear);
-      if (mySeq === seq) {
-        op = 'idle';
-        emit();
-      }
-    }
+      if (res.ok || res.status === 404) say('status', 'settings.phoneNotice.removed');
+      else say('alert', 'settings.phoneNotice.removeFailed');
+    }, 'settings.phoneNotice.removeFailed');
   };
 
-  const sendTest = async (device: NoticeDevice): Promise<void> => {
-    if (op !== 'idle' && op !== 'look') return;
-    const mySeq = ++seq;
-    op = 'test';
-    testing = true;
-    feedback = null;
-    emit();
+  const sendTest = (device: NoticeDevice): Promise<void> => press('test', async () => {
+    const res = await deps.sendTest(device.id);
+    if (res.ok) say('status', 'settings.phoneNotice.testSent');
+    else say('alert', res.code === 'rate_limited' ? 'settings.phoneNotice.testWait' : 'settings.phoneNotice.testFailed');
+  }, 'settings.phoneNotice.testFailed');
 
-    let needsLook = false;
-    try {
-      const res = await deps.sendTest(device.id);
-      if (res.ok) {
-        feedback = { tone: 'status', key: 'settings.phoneNotice.testSent' };
-      } else if (res.code === 'rate_limited') {
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.testWait' };
-      } else if (res.code === 'not_found') {
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.testFailed' };
-        needsLook = true;
-      } else {
-        feedback = { tone: 'alert', key: 'settings.phoneNotice.testFailed' };
-      }
-    } finally {
-      testing = false;
-      if (needsLook) await performFullLook(mySeq);
-      if (mySeq === seq) {
-        op = 'idle';
-        emit();
-      }
-    }
-  };
-
+  /** Another account, or nobody: nothing of the one before stays on screen or decides anything. */
   const reset = (): void => {
     seq += 1;
     op = 'idle';
     load = 'loading';
     data = null;
-    subMatches = false;
-    hasWorker = false;
+    alive = false;
+    stuck = false;
     serverRefusedPush = false;
     switchingTo = null;
-    pendingClearFailed = deps.hasPendingClear();
     busyDeviceId = null;
-    testing = false;
     feedback = null;
     emit();
   };
 
   return {
     getSnapshot: () => snapshot,
-    subscribe: (fn: () => void) => {
-      listeners.add(fn);
-      return () => { listeners.delete(fn); };
-    },
-    look,
-    turnOn,
-    turnOff,
-    remove,
-    sendTest,
-    reset,
-    /** Updates the cached pending-clear flag without wiping an active op. */
-    onExternalClear: () => {
-      resetNoticesAvailability();
-      if (op === 'idle' || op === 'look') reset();
-    },
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+    look, turnOn, turnOff, remove, sendTest, reset,
   };
 }
 
 let currentLocale = 'en-GB';
-let currentUserId = '';
-export function setPhoneNoticeContext(ctx: { locale?: string; userId?: string }): void {
-  if (typeof ctx.locale === 'string' && ctx.locale) currentLocale = ctx.locale;
-  if (typeof ctx.userId === 'string') currentUserId = ctx.userId;
+export function setPhoneNoticeLocale(locale: string): void { if (locale) currentLocale = locale; }
+
+/** A step of the browser's that never answers counts as failed. */
+export const NOTICE_STEP_MS = 20_000;
+function inTime<T>(step: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([step, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('no answer')), NOTICE_STEP_MS); })]).finally(() => clearTimeout(timer));
 }
 
 export const phoneNoticeController = createPhoneNoticeController({
   getEnv: readPushEnvInput,
   getLocale: () => currentLocale,
-  getUserId: () => currentUserId,
+  getUserId: noticeAccount,
   getDeviceLabel: () => defaultDeviceLabel(),
   fetchNotices,
-  findRegistration: findOurRegistration,
-  registerWorker: async (url) => {
-    const reg = await navigator.serviceWorker.register(url, { scope: '/' });
-    return navigator.serviceWorker.ready ? navigator.serviceWorker.ready : reg;
-  },
-  getSubscription: async (reg) => (reg.pushManager ? reg.pushManager.getSubscription() : null),
-  subscribe: async (reg, keyBuffer) => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBuffer }),
+  findRegistration: () => inTime(findOurRegistration()),
+  registerWorker: (url) => inTime(navigator.serviceWorker.register(url, { scope: '/' }).then((reg) => navigator.serviceWorker.ready ?? reg)),
+  getSubscription: async (reg) => (reg.pushManager ? inTime(reg.pushManager.getSubscription()) : null),
+  subscribe: (reg, keyBuffer) => inTime(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBuffer })),
   requestPermission: async () => Notification.requestPermission(),
   extractPayload: extractSubscriptionPayload,
   registerDevice: registerNoticeDevice,
   deleteDevice: deleteNoticeDevice,
   sendTest: sendTestNotice,
-  clearBrowser: clearPhoneNoticeBrowser,
-  hasPendingClear: hasPendingNoticeClear,
-  readOwner: readNoticeOwner,
-  writeOwner: writeNoticeOwner,
-  clearOwner: clearNoticeOwner,
+  mark: markNoticeFor,
+  markOwner: noticeMarkOwner,
+  mustEnd: noticeMustEnd,
+  end: endPhoneNotice,
 });
 
-onNoticeBrowserCleared(() => phoneNoticeController.onExternalClear());
+onNoticeAccount((what) => {
+  if (what === 'account') { cachedAvailable = null; phoneNoticeController.reset(); return; }
+  // Ended from outside while the card may be on screen (a sign-out that did not go through): it looks again.
+  if (phoneNoticeController.getSnapshot().view.kind !== 'loading') void phoneNoticeController.look();
+});
 
 /** Creates the presence ping controller used on Novie's page (POST /api/notices/here every 30 s while visible, unlocked, unoccluded, and feature is on). */
 export function createHerePinger(deps: {

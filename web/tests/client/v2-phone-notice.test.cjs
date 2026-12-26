@@ -1,6 +1,6 @@
 'use strict';
-// Phone notice ("Novie wrote"): sandboxed service worker tests, browser cleanup/ownership tests,
-// serialized controller tests (races, rollback, pending-clear, offline turn-off, stale look),
+// Phone notice ("Novie wrote"): the service worker in a sandbox; the controller and its mark against a made-up browser and server, with the real clean-up,
+// two accounts, two tabs and every step that can fail, hang or be cut off;
 // CriOS/iPad-as-Mac detection, locale parity (zero leftover "phone"), and Settings search gating.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -63,16 +63,19 @@ function loadSw({ href = 'https://app.example/sw.js?lang=en-GB', clients = [] } 
       claim: async () => { claimCalled += 1; },
     },
   };
-  vm.runInNewContext(SW_SOURCE, { self, URL, Set, JSON, Object, console: { log() { throw new Error('sw logged'); } } });
+  vm.runInNewContext(SW_SOURCE, { self, URL, Set, JSON, Object, Promise, MessageChannel, clearTimeout, setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 30)), console: { log() { throw new Error('sw logged'); } } });
   const fire = async (type, event = {}) => {
     const waited = [];
     const e = { ...event, waitUntil(p) { waited.push(p); } };
     for (const fn of listeners.get(type) || []) fn(e);
     await Promise.all(waited);
+    return waited.length;
   };
   return { listeners, shown, opened, fire, get skipWaitingCalled() { return skipWaitingCalled; }, get claimCalled() { return claimCalled; } };
 }
 
+/** The long limits must not keep this process waiting for a step that a test holds back for good. */
+const later = (fn, ms) => { const t = setTimeout(fn, ms); if (ms >= 5000) t.unref(); return t; };
 function loadBrowser({ localStorage = fakeStorage(), navigator, window = { location: { origin: 'https://app.example' } } } = {}) {
   const ex = {};
   vm.runInNewContext(transpile(BROWSER_FILE), {
@@ -82,7 +85,7 @@ function loadBrowser({ localStorage = fakeStorage(), navigator, window = { locat
     URL,
     Set,
     Promise,
-    setTimeout,
+    setTimeout: later,
     clearTimeout,
     ...(navigator ? { navigator } : {}),
     window,
@@ -111,6 +114,9 @@ function loadLib({ apiFetch = async () => new Response('', { status: 404 }), nav
     atob,
     btoa,
     encodeURIComponent,
+    Error,
+    setTimeout: later,
+    clearTimeout,
     setInterval,
     clearInterval,
     ...(navigator ? { navigator } : {}),
@@ -152,8 +158,8 @@ test('sw.js registers only lifecycle/push/click/subscriptionchange (no fetch, no
   for (const forbidden of [/\bcaches\b/, /\blocalStorage\b/, /\bsessionStorage\b/, /\bindexedDB\b/, /\bconsole\./, /\bfetch\s*\(/]) {
     assert.equal(forbidden.test(SW_SOURCE), false, `sw.js must not reference ${forbidden}`);
   }
-  await sw.fire('install');
-  await sw.fire('activate');
+  assert.equal(await sw.fire('install'), 1, 'install waits for skipWaiting');
+  assert.equal(await sw.fire('activate'), 1);
   assert.equal(sw.skipWaitingCalled, 1, 'install calls skipWaiting');
   assert.equal(sw.claimCalled, 1, 'activate calls clients.claim');
 });
@@ -210,31 +216,22 @@ test('sw.js shows neutral notice for malformed, unknown or oversized payloads an
   }
 });
 
-test('sw.js notificationclick skips /device and cross-origin, guards focus(), and opens /#/agents fallback', async () => {
-  const posted = [];
-  const otherPosted = [];
-  const clients = [
-    { url: 'https://evil.example/', postMessage: (m) => otherPosted.push(m), focus: async () => { throw new Error('cross-origin'); } },
-    { url: 'https://app.example/device?code=1234', postMessage: (m) => otherPosted.push(m), focus: async () => { throw new Error('non-app route'); } },
-    { url: 'https://app.example/#/settings', postMessage: (m) => posted.push(m), focus: async () => {} },
-  ];
-  const sw = loadSw({ clients });
-  await sw.fire('notificationclick', { notification: { close() {}, data: { url: 'https://evil.example/phish' } } });
-  assert.deepEqual(plain(posted), [{ type: 'noevia:open-novie' }]);
-  assert.deepEqual(plain(otherPosted), []);
-  assert.deepEqual(plain(sw.opened), []);
-
-  // Focus throws -> falls back to openWindow('/#/agents').
-  const swReject = loadSw({
-    clients: [{ url: 'https://app.example/ui-v2.html#/chat', postMessage: () => { throw new Error('must not post'); }, focus: async () => { throw new Error('focus denied'); } }],
-  });
-  await swReject.fire('notificationclick', { notification: { close() {}, data: { url: 'https://evil.example/phish' } } });
-  assert.deepEqual(plain(swReject.opened), ['https://app.example/#/agents']);
-
-  // Only /device open -> opens new /#/agents window.
-  const swDeviceOnly = loadSw({ clients: [{ url: 'https://app.example/device', focus: async () => { throw new Error('nope'); } }] });
-  await swDeviceOnly.fire('notificationclick', { notification: { close() {} } });
-  assert.deepEqual(plain(swDeviceOnly.opened), ['https://app.example/#/agents']);
+/** A window: `app` answers the worker's question as the signed-in app does; without it nobody listens (signed out, or asleep). */
+const win = (url, { app = false, focus = async () => {} } = {}) => {
+  const got = []; let focused = 0;
+  return { url, got, get focused() { return focused; }, focus: async () => { await focus(); focused += 1; }, postMessage(m, ports) { got.push(plain(m).type); if (app && m.type === 'noevia:can-open') ports[0].postMessage(true); } };
+};
+test('a tap leads the signed-in app to Novie; a signed-out tab at the same address, /device and other sites are not used', async () => {
+  const tap = async (...clients) => { const sw = loadSw({ clients }); await sw.fire('notificationclick', { notification: { close() {}, data: { url: 'https://evil.example/phish' } } }); return plain(sw.opened); };
+  const foreign = win('https://evil.example/', { app: true }), device = win('https://app.example/device?code=1234', { app: true }), out = win('https://app.example/'), app = win('https://app.example/#/settings', { app: true });
+  assert.deepEqual(await tap(foreign, device, out, app), []);
+  assert.deepEqual(app.got, ['noevia:can-open', 'noevia:open-novie']); assert.equal(app.focused, 1);
+  assert.deepEqual([foreign.got, device.got, foreign.focused, device.focused, out.focused], [[], [], 0, 0, 0]);
+  assert.deepEqual(out.got, ['noevia:can-open'], 'asked, but it is nobody’s app');
+  assert.deepEqual(await tap(win('https://app.example/')), ['https://app.example/#/agents'], 'only a signed-out tab: a new one opens');
+  const stuck = win('https://app.example/ui-v2.html#/chat', { app: true, focus: async () => { throw new Error('denied'); } });
+  assert.deepEqual(await tap(stuck), ['https://app.example/#/agents']); assert.deepEqual(stuck.got, ['noevia:can-open']);
+  assert.deepEqual(await tap(), ['https://app.example/#/agents']);
 });
 
 test('sw.js pushsubscriptionchange notifies open windows without logging or storing keys', async () => {
@@ -252,60 +249,6 @@ test('isOurWorkerMessage accepts only our /sw.js on this origin', () => {
   assert.equal(ex.isOurWorkerMessage({ source: { scriptURL: 'https://app.example/other-sw.js' } }), false);
   assert.equal(ex.isOurWorkerMessage({ source: { scriptURL: 'https://evil.example/sw.js' } }), false);
   assert.equal(ex.isOurWorkerMessage({ source: null }), false);
-});
-
-test('clearPhoneNoticeBrowser keeps PENDING_CLEAR_KEY on failure, clears it + owner on success, and claim clears foreign owner', async () => {
-  const storage = fakeStorage();
-  storage.setItem('noevia:phone-notice-owner', 'user-a');
-  let unsubResult = false;
-  let unregResult = true;
-  const reg = {
-    active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' },
-    pushManager: { getSubscription: async () => makeSub(VALID_KEY, async () => unsubResult) },
-    unregister: async () => unregResult,
-  };
-  const nav = { serviceWorker: { getRegistrations: async () => [reg] } };
-  const { ex } = loadBrowser({ localStorage: storage, navigator: nav });
-
-  const fail1 = await ex.clearPhoneNoticeBrowser();
-  assert.equal(fail1.ok, false);
-  assert.equal(fail1.unsubscribed, false);
-  assert.equal(ex.hasPendingNoticeClear(), true, 'keeps pending-clear flag when unsubscribe returns false');
-  assert.equal(ex.readNoticeOwner(), 'user-a');
-
-  unsubResult = true;
-  unregResult = false;
-  const fail2 = await ex.clearPhoneNoticeBrowser();
-  assert.equal(fail2.ok, false);
-  assert.equal(ex.hasPendingNoticeClear(), true, 'keeps pending-clear flag when unregister returns false');
-
-  unregResult = true;
-  const ok = await ex.clearPhoneNoticeBrowser();
-  assert.equal(ok.ok, true);
-  assert.equal(ex.hasPendingNoticeClear(), false);
-  assert.equal(ex.readNoticeOwner(), null);
-
-  // claimPhoneNoticeBrowser clears when owner differs.
-  let clearedCount = 0;
-  const reg2 = {
-    active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' },
-    pushManager: { getSubscription: async () => makeSub(VALID_KEY, async () => { clearedCount += 1; return true; }) },
-    unregister: async () => true,
-  };
-  const b2 = loadBrowser({ localStorage: storage, navigator: { serviceWorker: { getRegistrations: async () => [reg2] } } });
-  b2.ex.writeNoticeOwner('user-a');
-  b2.ex.claimPhoneNoticeBrowser('user-a');
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(clearedCount, 0, 'same owner is kept');
-  b2.ex.claimPhoneNoticeBrowser('user-b');
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(clearedCount, 1, 'different owner triggers cleanup');
-});
-
-test('clearPhoneNoticeBrowserWithin caps hanging cleanup at timeout', async () => {
-  const nav = { serviceWorker: { getRegistrations: () => new Promise(() => {}) } };
-  const { ex } = loadBrowser({ navigator: nav });
-  assert.equal(await ex.clearPhoneNoticeBrowserWithin(25), 'timeout');
 });
 
 // --- Environment detection & honest state derivation ---
@@ -336,208 +279,291 @@ test('detectPushEnv and defaultDeviceLabel handle iPad-as-Mac, CriOS, Safari, Ch
   assert.equal(ex.defaultDeviceLabel(ipadDesktopUa, 'MacIntel', 0), 'Mac');
 });
 
-test('derivePhoneNoticeState requires permission, worker, key match, server this+novie-wrote, and owner match', () => {
+test('what stands on the card: "on" needs the server’s entry with the kind and everything here; what is stuck is only said where it is offered', () => {
   const { ex } = loadLib();
-  const base = { load: 'ok', data: VALID_PAYLOAD, env: 'ready', permission: 'granted', hasWorker: true, browserSubscribedKeyMatches: true, ownerMatches: true };
-  assert.equal(ex.derivePhoneNoticeState(base).kind, 'on');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, pendingClearFailed: true }).kind, 'pending-clear');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, permission: 'default' }).kind, 'off');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, hasWorker: false }).kind, 'off');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, browserSubscribedKeyMatches: false }).kind, 'off');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, ownerMatches: false }).kind, 'off');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, kinds: [] }] } }).kind, 'off');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, this: false }] } }).kind, 'off');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, data: { ...VALID_PAYLOAD, kinds: [] } }).kind, 'hidden');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, load: 'off', data: null }).kind, 'hidden');
-  assert.equal(ex.derivePhoneNoticeState({ ...base, load: 'error', data: null }).kind, 'error');
+  const base = { load: 'ok', data: VALID_PAYLOAD, env: 'ready', alive: true };
+  const kind = (more) => ex.derivePhoneNoticeState({ ...base, ...more }).kind;
+  assert.equal(kind({}), 'on');
+  assert.equal(kind({ alive: false }), 'off');
+  assert.equal(kind({ data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, kinds: [] }] } }), 'off');
+  assert.equal(kind({ data: { ...VALID_PAYLOAD, devices: [{ ...VALID_DEVICE, this: false }] } }), 'off');
+  assert.equal(kind({ stuck: true }), 'pending-clear');
+  assert.equal(kind({ stuck: true, load: 'off', data: null }), 'hidden');
+  assert.equal(kind({ stuck: true, data: { ...VALID_PAYLOAD, kinds: [] } }), 'hidden');
+  assert.equal(kind({ stuck: true, load: 'error', data: null }), 'error');
 });
 
-// --- Serialized controller tests (races, rollback, pending-clear, offline turn-off, 404 cleanup) ---
+// --- The mark and the controller, with the real clean-up ---
 
-function makeControllerRig(overrides = {}) {
-  let owner = overrides.owner ?? null;
-  let pending = overrides.pending ?? false;
-  let perm = overrides.permission ?? 'default';
-  let reg = overrides.reg ?? null;
-  let sub = overrides.sub ?? null;
-  const calls = { ask: 0, register: 0, subscribe: 0, save: 0, del: 0, clear: 0, test: 0, fetch: 0 };
-  const baseDeps = {
-    getEnv: () => ({ userAgent: 'Mozilla/5.0 (Linux; Android 14) Chrome/131.0.0.0 Mobile Safari/537.36', platform: 'Linux', maxTouchPoints: 0, standalone: false, hasServiceWorker: true, hasPushManager: true, hasNotification: true, permission: perm }),
-    getLocale: () => 'en-GB',
-    getUserId: () => 'user-a',
-    getDeviceLabel: () => 'Android',
-    fetchNotices: async () => { calls.fetch += 1; return { status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } }; },
-    findRegistration: async () => reg,
-    registerWorker: async (url) => { calls.register += 1; reg = { active: { scriptURL: `https://app.example${url}` } }; return reg; },
-    getSubscription: async () => sub,
-    subscribe: async (_r, keyBuf) => { calls.subscribe += 1; sub = { ...makeSub(VALID_KEY), options: { applicationServerKey: keyBuf } }; return sub; },
-    requestPermission: async () => { calls.ask += 1; perm = 'granted'; return perm; },
-    extractPayload: () => ({ endpoint: 'https://fcm.googleapis.com/x', p256dh: 'p', auth: 'a', name: 'Android', kinds: ['novie-wrote'] }),
-    registerDevice: async () => { calls.save += 1; return { ok: true, id: 'nd_1' }; },
-    deleteDevice: async () => { calls.del += 1; return { ok: true }; },
-    sendTest: async () => { calls.test += 1; return { ok: true }; },
-    clearBrowser: async () => { calls.clear += 1; reg = null; sub = null; pending = false; owner = null; return { ok: true, unsubscribed: true, unregistered: true }; },
-    hasPendingClear: () => pending,
-    readOwner: () => owner,
-    writeOwner: (u) => { owner = u; },
-    clearOwner: () => { owner = null; },
+const MARK = 'noevia:phone-notice';
+const ANDROID = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+/** One browser with one server. `tab()` is a page in it: closing one is leaving it; `at(step)` holds, breaks or cuts a step. */
+function world() {
+  const w = { storage: fakeStorage(), calls: [], reg: null, perm: 'default', cookie: 'a', offered: { a: true, b: true }, status: 200, devices: [], hold: {}, fail: {} };
+  const step = async (name) => { w.calls.push(name); if (w.hold[name]) await w.hold[name].promise; if (w.fail[name]) throw new Error(`${name} fails`); };
+  const newReg = (url) => {
+    const reg = { active: { scriptURL: `https://app.example${url}` }, sub: null };
+    reg.pushManager = {
+      getSubscription: async () => { await step('getSubscription'); return reg.sub; },
+      subscribe: async (o) => { await step('subscribe'); if (w.reg !== reg) throw new Error('not registered'); const sub = { ...makeSub(VALID_KEY), endpoint: `https://fcm.googleapis.com/x/${w.calls.length}`, options: { applicationServerKey: o.applicationServerKey } }; sub.unsubscribe = async () => { await step('unsubscribe'); if (w.refuse) return false; if (reg.sub === sub) reg.sub = null; return true; }; reg.sub = sub; return sub; },
+    };
+    reg.unregister = async () => { await step('unregister'); if (w.refuse) return false; if (w.reg === reg) w.reg = null; reg.sub = null; return true; };
+    return reg;
   };
-  const { ex } = loadLib();
-  const ctrl = ex.createPhoneNoticeController({ ...baseDeps, ...overrides.deps });
-  return { ctrl, calls, setPerm: (p) => { perm = p; }, setReg: (r) => { reg = r; }, setSub: (s) => { sub = s; }, setOwner: (o) => { owner = o; }, setPending: (p) => { pending = p; }, getOwner: () => owner };
+  /** Whose notices still arrive here: what the server would send to, and this browser would take. */
+  w.arrivesFor = () => w.devices.filter((d) => w.reg?.sub && d.endpoint === w.reg.sub.endpoint).map((d) => d.who);
+  w.appear = () => { w.reg = newReg('/sw.js?lang=en-GB'); };
+  w.mark = () => JSON.parse(w.storage.getItem(MARK));
+  w.tab = (user = w.cookie, { controlled = false } = {}) => {
+    // A page that is closed goes no step further, whatever the browser or the server had begun for it.
+    const life = { closed: false }; const here = async (p) => { const v = await p.then((x) => [x], (e) => [null, e]); if (life.closed) await new Promise(() => {}); if (v[1]) throw v[1]; return v[0]; };
+    const seenSub = (sub) => (sub ? { endpoint: sub.endpoint, options: sub.options, getKey: sub.getKey, unsubscribe: () => here(sub.unsubscribe()) } : null);
+    const seen = (reg) => (reg ? { get active() { return reg.active; }, get waiting() { return reg.waiting; }, pushManager: { getSubscription: () => here(reg.pushManager.getSubscription().then(seenSub)), subscribe: (o) => here(reg.pushManager.subscribe(o).then(seenSub)) }, unregister: () => here(reg.unregister()) } : null);
+    const navigator = { userAgent: ANDROID, platform: 'Linux', maxTouchPoints: 0, serviceWorker: {
+      get controller() { return controlled ? w.reg?.active ?? null : null; },
+      getRegistrations: () => { const there = w.reg; return here(step('getRegistrations').then(() => (there && there === w.reg ? [seen(there)] : []))); },
+      register: async (url) => { await step('register'); if (w.reg) w.reg.active = { scriptURL: `https://app.example${url}` }; else w.reg = newReg(url); return here(Promise.resolve(seen(w.reg))); },
+      get ready() { return Promise.resolve(seen(w.reg)); },
+    } };
+    const Notification = { get permission() { return w.perm; }, requestPermission: async () => { await here(step('ask')); w.perm = w.answer ?? 'granted'; return w.perm; } };
+    const apiFetch = async (url, init = {}) => {
+      const method = init.method ?? 'GET';
+      const who = w.cookie; // the cookie at the moment of sending
+      const name = method === 'GET' ? 'list' : url.endsWith('/test') ? 'test' : method === 'POST' ? 'save' : 'delete';
+      const answer = () => {
+        if (!who) return new Response('{}', { status: 401 });
+        if (!w.offered[who]) return new Response('', { status: 404 });
+        if (w.status !== 200) return new Response(w.status === 'damaged' ? '{"key":1}' : '{}', { status: w.status === 'damaged' ? 200 : w.status });
+        const mine = w.devices.filter((d) => d.who === who);
+        if (name === 'list') return Response.json({ key: VALID_KEY, kinds: ['novie-wrote'], devices: mine.map((d) => ({ id: d.id, name: 'Android', added: '2026-12-26T00:00:00.000Z', this: d.browser, kinds: ['novie-wrote'], state: 'ok' })) });
+        if (name === 'save') { if (w.save) return Response.json({ code: w.save }, { status: w.save === 'too_many' ? 409 : 400 }); const b = JSON.parse(init.body); const id = `nd_${w.calls.length}`; w.devices = w.devices.filter((d) => d.endpoint !== b.endpoint); w.devices.push({ id, who, endpoint: b.endpoint, browser: true }); return Response.json({ id }, { status: 201 }); }
+        const id = url.split('/')[4];
+        if (!mine.some((d) => d.id === id)) return new Response('', { status: 404 });
+        if (name === 'test') return new Response(null, { status: 202 });
+        w.devices = w.devices.filter((d) => d.id !== id); return new Response(null, { status: 204 });
+      };
+      const said = answer(); // what the server decided does not change while the answer is under way
+      await here(step(name));
+      return said;
+    };
+    const { ex, browserMod } = loadLib({ apiFetch, navigator, Notification, localStorage: w.storage, window: { location: { origin: 'https://app.example' }, PushManager() {}, Notification } });
+    const t = { close() { life.closed = true; }, ex, b: browserMod, c: ex.phoneNoticeController, get view() { return ex.phoneNoticeController.getSnapshot().view.kind; }, get says() { return ex.phoneNoticeController.getSnapshot().feedback?.key.split('.').pop() ?? null; } };
+    if (user) browserMod.claimPhoneNotice(user); else void browserMod.endPhoneNoticeOfNobody();
+    return t;
+  };
+  /** The server's side of signing in and out: at a sign-out it forgets the devices of that session. */
+  w.signIn = (user) => { w.cookie = user; };
+  w.signOutOnServer = () => { w.devices = w.devices.filter((d) => d.who !== w.cookie); w.cookie = null; };
+  return w;
 }
+const holdAt = (w, name) => { const d = deferred(); w.hold[name] = d; return () => { delete w.hold[name]; d.resolve(); }; };
+/** Switched on by A in one tab. */
+async function switchedOn() { const w = world(); const t = w.tab('a'); await t.c.look(); assert.equal(t.view, 'off'); await t.c.turnOn(); assert.equal(t.view, 'on'); assert.deepEqual(w.arrivesFor(), ['a']); w.calls.length = 0; return { w, t }; }
+const nothingLeft = (w, why = '') => { assert.equal(w.reg, null, `worker ${why}`); assert.equal(w.mark(), null, `mark ${why}`); assert.deepEqual(w.arrivesFor(), [], why); };
+/** The end of a page's work that nobody waits for. */
+const quiet = async () => { for (let i = 0; i < 6; i += 1) await tick(2); };
 
-test('controller serializes actions and discards stale look answers', async () => {
-  const slowLook = deferred();
-  let fetchN = 0;
-  const rig = makeControllerRig({
-    deps: {
-      fetchNotices: async () => {
-        fetchN += 1;
-        if (fetchN === 1) return { status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } };
-        if (fetchN === 2) return slowLook.promise;
-        return { status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [VALID_DEVICE] } };
-      },
-    },
-  });
-  await rig.ctrl.look();
-  assert.equal(rig.ctrl.getSnapshot().view.kind, 'off');
-
-  const staleLook = rig.ctrl.look();
-  // Two quick taps while turning on: second press must be dropped.
-  const t1 = rig.ctrl.turnOn();
-  const t2 = rig.ctrl.turnOn();
-  await Promise.all([t1, t2]);
-  assert.equal(rig.calls.ask, 1, 'double tap only prompts once');
-  assert.equal(rig.calls.save, 1, 'double tap only saves once');
-  assert.equal(rig.ctrl.getSnapshot().view.kind, 'on');
-
-  // Now the older slow look resolves with empty devices: must be discarded!
-  slowLook.resolve({ status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } });
-  await staleLook;
-  assert.equal(rig.ctrl.getSnapshot().view.kind, 'on', 'stale look must not overwrite newer on state');
+test('the mark stands before anything is made, holds only the account id, and goes when all of it is gone', async () => {
+  const w = world(); const t = w.tab('a'); await t.c.look();
+  const go = holdAt(w, 'register');
+  const on = t.c.turnOn(); await quiet();
+  assert.deepEqual(w.mark(), { for: 'a' }); assert.equal(w.reg, null, 'nothing made yet');
+  go(); await on; assert.equal(t.view, 'on');
+  assert.deepEqual([...w.storage._map.keys()], [MARK]);
+  await t.c.turnOff(); assert.equal(t.view, 'off'); nothingLeft(w); assert.deepEqual(w.devices, []);
 });
 
-test('controller rolls back register+subscribe on partial turnOn failure, and reports rollbackFailed', async () => {
-  // 1. subscribe() throws after registerWorker() succeeded -> must clearBrowser().
-  const r1 = makeControllerRig({
-    deps: { subscribe: async () => { throw new Error('boom'); } },
-  });
-  await r1.ctrl.look();
-  await r1.ctrl.turnOn();
-  assert.equal(r1.calls.register, 1);
-  assert.equal(r1.calls.clear, 1, 'rolls back worker when subscribe fails');
-  assert.equal(r1.ctrl.getSnapshot().view.kind, 'off');
-
-  // 2. Pre-existing matching subscription + server returns too_many -> must still clearBrowser().
-  const r2 = makeControllerRig({
-    permission: 'granted',
-    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
-    sub: makeSub(VALID_KEY),
-    deps: { registerDevice: async () => ({ ok: false, code: 'too_many' }) },
-  });
-  await r2.ctrl.look();
-  await r2.ctrl.turnOn();
-  assert.equal(r2.calls.clear, 1, 'clears pre-existing sub when server refuses too_many');
-  assert.equal(r2.ctrl.getSnapshot().feedback?.key, 'settings.phoneNotice.tooMany');
-
-  // 3. Rollback itself fails -> pending-clear + rollbackFailed alert.
-  const r3 = makeControllerRig({
-    deps: {
-      registerDevice: async () => ({ ok: false, code: 'error' }),
-      clearBrowser: async () => ({ ok: false, unsubscribed: false, unregistered: false }),
-    },
-  });
-  await r3.ctrl.look();
-  await r3.ctrl.turnOn();
-  assert.equal(r3.ctrl.getSnapshot().view.kind, 'pending-clear');
-  assert.equal(r3.ctrl.getSnapshot().feedback?.key, 'settings.phoneNotice.rollbackFailed');
+test('a browser that keeps nothing is not switched on: nobody could find it again', async () => {
+  const w = world(); const t = w.tab('a'); await t.c.look();
+  w.storage.setItem = () => { throw new Error('full'); };
+  await t.c.turnOn();
+  assert.equal(t.view, 'off'); assert.equal(t.says, 'turnOnFailed'); assert.equal(w.reg, null); assert.ok(!w.calls.includes('register'));
 });
 
-test('controller turnOff stays honest when browser clear fails and clears browser even offline', async () => {
-  const rFail = makeControllerRig({
-    permission: 'granted',
-    owner: 'user-a',
-    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
-    sub: makeSub(VALID_KEY),
-    deps: {
-      fetchNotices: async () => ({ status: 'ok', data: VALID_PAYLOAD }),
-      clearBrowser: async () => ({ ok: false, unsubscribed: false, unregistered: true }),
-    },
-  });
-  await rFail.ctrl.look();
-  assert.equal(rFail.ctrl.getSnapshot().view.kind, 'on');
-  await rFail.ctrl.turnOff();
-  assert.equal(rFail.ctrl.getSnapshot().view.kind, 'pending-clear');
-  assert.equal(rFail.ctrl.getSnapshot().feedback?.key, 'settings.phoneNotice.turnOffBrowserFailed');
-
-  // Offline server delete (status 0) still ends browser subscription!
-  const rOffline = makeControllerRig({
-    permission: 'granted',
-    owner: 'user-a',
-    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
-    sub: makeSub(VALID_KEY),
-    deps: {
-      fetchNotices: async () => ({ status: 'ok', data: { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } }),
-      deleteDevice: async () => ({ ok: false, status: 0 }),
-    },
-  });
-  await rOffline.ctrl.look();
-  await rOffline.ctrl.turnOff();
-  assert.equal(rOffline.calls.clear, 1, 'offline turnOff still ends browser subscription');
-  assert.equal(rOffline.ctrl.getSnapshot().view.kind, 'off');
+test('whoever never switched it on causes no call at loading, sign-in, sign-out, a session’s end or another account, and no word in storage', async () => {
+  for (const browser of ['ordinary', 'refuses to look']) {
+    const w = world(); if (browser !== 'ordinary') w.fail.getRegistrations = true;
+    const none = w.tab(null); await quiet();
+    const t = w.tab('a'); await t.ex.syncNoticeLanguage('de-DE');
+    t.b.retryPhoneNoticeEnd(); await t.b.shortly(t.b.endOwnPhoneNotice()); await t.b.releasePhoneNotice(); t.b.claimPhoneNotice('b'); await none.b.releasePhoneNotice(); await quiet();
+    assert.deepEqual(w.calls, [], browser); assert.equal(w.storage._map.size, 0, browser);
+    // Not offered: the card asks the server, and the browser nothing.
+    w.offered.b = false; w.signIn('b'); await t.c.look();
+    assert.equal(t.view, 'hidden'); assert.deepEqual(w.calls, ['list'], browser); assert.equal(w.storage._map.size, 0);
+  }
 });
 
-test('controller cleans browser on 404/missing kind, leaves browser alone on 500 error, and re-looks on test 404', async () => {
-  const r404 = makeControllerRig({
-    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
-    deps: { fetchNotices: async () => ({ status: 'off' }) },
-  });
-  await r404.ctrl.look();
-  assert.equal(r404.calls.clear, 1, '404 clears existing worker');
-  assert.equal(r404.ctrl.getSnapshot().view.kind, 'hidden');
-  assert.equal(r404.ctrl.getSnapshot().offered, false);
-
-  const r500 = makeControllerRig({
-    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
-    deps: { fetchNotices: async () => ({ status: 'error' }) },
-  });
-  await r500.ctrl.look();
-  assert.equal(r500.calls.clear, 0, '500/error must NOT unregister worker');
-  assert.equal(r500.ctrl.getSnapshot().view.kind, 'error');
-
-  let testLookCount = 0;
-  const rTest = makeControllerRig({
-    permission: 'granted',
-    owner: 'user-a',
-    reg: { active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' } },
-    sub: makeSub(VALID_KEY),
-    deps: {
-      fetchNotices: async () => { testLookCount += 1; return { status: 'ok', data: testLookCount === 1 ? VALID_PAYLOAD : { key: VALID_KEY, kinds: ['novie-wrote'], devices: [] } }; },
-      sendTest: async () => ({ ok: false, code: 'not_found' }),
-    },
-  });
-  await rTest.ctrl.look();
-  assert.equal(rTest.ctrl.getSnapshot().view.kind, 'on');
-  await rTest.ctrl.sendTest(VALID_DEVICE);
-  assert.equal(rTest.ctrl.getSnapshot().view.kind, 'off', 'test 404 triggers re-look and clears stale on');
+test('sign-out ends it, also with the network gone; the next account gets nothing', async () => {
+  const { w, t } = await switchedOn();
+  w.fail.delete = w.fail.list = true; // no server of ours is needed for it
+  await t.b.shortly(t.b.endOwnPhoneNotice()); nothingLeft(w, 'offline');
+  assert.deepEqual(w.calls.filter((c) => ['delete', 'save'].includes(c)), []);
+  const again = await switchedOn();
+  await again.t.b.releasePhoneNotice(); nothingLeft(again.w); assert.equal(again.t.view, 'loading', 'nothing of the account stays on the card');
+  again.w.signOutOnServer(); again.w.signIn('b'); const b = again.w.tab('b'); await b.c.look(); assert.equal(b.view, 'off');
 });
 
-test('syncNoticeLanguage checks waiting before active so en-GB -> de-DE -> en-GB switches back', async () => {
-  const registered = [];
-  const reg = {
-    active: { scriptURL: 'https://app.example/sw.js?lang=en-GB' },
-    waiting: { scriptURL: 'https://app.example/sw.js?lang=de-DE' },
-  };
-  const nav = {
-    serviceWorker: {
-      getRegistrations: async () => [reg],
-      register: async (url) => { registered.push(url); return reg; },
-    },
-  };
-  const { ex } = loadLib({ navigator: nav });
-  await ex.syncNoticeLanguage('en-GB');
-  assert.deepEqual(plain(registered), ['/sw.js?lang=en-GB']);
+test('a session that ended without a word, another account’s sign-in and another tab’s change all end it', async () => {
+  let s = await switchedOn(); s.w.cookie = null; s.w.tab(null); await quiet(); nothingLeft(s.w, 'signed out when loading');
+  s = await switchedOn(); s.w.signIn('b'); s.w.tab('b'); await quiet(); nothingLeft(s.w, 'B signs in'); // A's session lives on at the server
+  s = await switchedOn(); await s.t.b.endOwnPhoneNotice(); nothingLeft(s.w, 'account changed in another tab');
+  // But not what B has switched on in that other tab.
+  s = await switchedOn(); s.w.signIn('b'); const b = s.w.tab('b'); await quiet(); await b.c.look(); await b.c.turnOn(); assert.equal(b.view, 'on');
+  await s.t.b.endOwnPhoneNotice(); await s.t.b.releasePhoneNotice(); await quiet();
+  assert.deepEqual(s.w.arrivesFor(), ['b']); assert.deepEqual(s.w.mark(), { for: 'b' });
+});
+
+test('closed in the middle of switching on, at every step: another account gets nothing, the same one sees "off" and it is off', async () => {
+  for (const at of ['register', 'getSubscription', 'subscribe', 'save', 'saved']) {
+    for (const next of ['b', 'a', null]) {
+      const w = world(); const t = w.tab('a'); await t.c.look();
+      const step = at === 'saved' ? 'save' : at; const go = holdAt(w, step); void t.c.turnOn(); await quiet();
+      t.close(); // what the browser had begun may still end
+      if (at === 'save') w.devices = []; // it never reached the server
+      assert.deepEqual(w.mark(), { for: 'a' }, at);
+      delete w.hold[step];
+      w.signIn(next); const n = w.tab(next); await quiet();
+      // The server had taken it: then it is on for A, and the card says so.
+      if (next === 'a' && at === 'saved') { await n.c.look(); assert.equal(n.view, 'on'); assert.deepEqual(w.arrivesFor(), ['a']); continue; }
+      if (next === 'a') { await n.c.look(); assert.equal(n.view, 'off'); }
+      go(); await quiet();
+      // A worker that only then appears has no subscription and is known to no server; the card ends it at its next look.
+      if (w.reg && next) { assert.equal(w.reg.sub, null, at); await n.c.look(); }
+      if (next) nothingLeft(w, `${at}, then ${next}`); else assert.deepEqual(w.arrivesFor(), []);
+    }
+  }
+});
+
+test('closed in the middle of switching off: the next start finishes it before anything else', async () => {
+  for (const at of ['getRegistrations', 'unsubscribe', 'unregister', 'delete']) {
+    const { w, t } = await switchedOn();
+    holdAt(w, at); void t.c.turnOff(); await quiet(); t.close();
+    if (at !== 'delete') assert.deepEqual(w.mark(), { end: true }, at);
+    delete w.hold[at];
+    const n = w.tab('a'); n.b.retryPhoneNoticeEnd(); await quiet(); nothingLeft(w, at);
+    await n.c.look(); assert.equal(n.view, 'off');
+  }
+});
+
+test('signed out or switched off elsewhere while switching on: what comes late is ended again, and nothing is said to the next account', async () => {
+  for (const at of ['ask', 'register', 'subscribe', 'save']) {
+    const w = world(); const t = w.tab('a'); await t.c.look();
+    const go = holdAt(w, at); const on = t.c.turnOn(); await quiet();
+    const gone = t.b.releasePhoneNotice(); w.signOutOnServer(); w.signIn('b'); t.b.claimPhoneNotice('b');
+    go(); await on; await gone; await quiet();
+    nothingLeft(w, at); assert.equal(t.says, null, at);
+    await t.c.look(); assert.equal(t.view, 'off'); assert.deepEqual(w.devices.filter((d) => d.who === 'b'), []);
+  }
+  // Another tab of the same account switches off in between.
+  const w = world(); const t = w.tab('a'); await t.c.look();
+  const go = holdAt(w, 'save'); const on = t.c.turnOn(); await quiet();
+  const other = w.tab('a'); await other.b.endPhoneNotice(); go(); await on;
+  assert.equal(t.view, 'off'); assert.equal(t.says, 'turnOnFailed'); nothingLeft(w); assert.deepEqual(w.devices, [], 'the server forgets it, too');
+});
+
+test('B switches on while A’s end still hangs: the old one stops at B’s mark', async () => {
+  const { w, t } = await switchedOn();
+  const go = holdAt(w, 'getRegistrations'); const old = t.b.releasePhoneNotice(); await quiet();
+  delete w.hold.getRegistrations; w.signIn('b');
+  const b = w.tab('b'); await quiet(); await b.c.look(); await b.c.turnOn(); assert.equal(b.view, 'on');
+  go(); await old; await quiet();
+  assert.equal(b.view, 'on'); assert.deepEqual(w.arrivesFor(), ['b']);
+});
+
+test('a subscription without a mark: ended on the settings card and at sign-in, never taken over', async () => {
+  let s = await switchedOn(); s.w.storage.removeItem(MARK);
+  s.w.signIn('b'); let n = s.w.tab('b'); await quiet(); await n.c.look(); assert.equal(n.view, 'off'); nothingLeft(s.w, 'card');
+  s = await switchedOn(); s.w.storage.removeItem(MARK); s.w.signIn('b'); s.w.tab('b', { controlled: true }); await quiet(); nothingLeft(s.w, 'sign-in');
+  s = await switchedOn(); s.w.storage.setItem(MARK, '{'); s.w.tab('a'); await quiet(); nothingLeft(s.w, 'damaged mark');
+  // It appears after the look and before the press: ended first, a new address for B.
+  const w = world(); w.signIn('b'); n = w.tab('b'); await n.c.look(); const a = await switchedOn(); w.reg = a.w.reg; const old = w.reg.sub.endpoint; w.reg.unregister = async () => { w.reg = null; return true; };
+  await n.c.turnOn(); assert.equal(n.view, 'on'); assert.notEqual(w.reg.sub.endpoint, old);
+});
+
+test('ended twice at once: a worker that appears after the first had looked goes, too', async () => {
+  const w = world(); const t = w.tab('a'); const go = holdAt(w, 'getRegistrations');
+  const one = t.b.endPhoneNotice(); await quiet(); w.appear(); const two = t.b.endPhoneNotice(); go();
+  assert.deepEqual([await one, await two], [true, true]); nothingLeft(w);
+});
+
+test('a browser that will not let go: the mark stays, it is said, tried again, and only said where it is offered', async () => {
+  for (const how of ['refuse', 'throw']) {
+    const { w, t } = await switchedOn(); const set = (on) => { if (how === 'refuse') w.refuse = on; else w.fail.unsubscribe = w.fail.unregister = on; };
+    set(true); await t.c.turnOff();
+    assert.equal(t.view, 'pending-clear', how); assert.equal(t.says, 'turnOffBrowserFailed'); assert.deepEqual(w.mark(), { end: true }); assert.deepEqual(w.devices, [], 'the server’s entry goes anyway');
+    w.offered.b = false; w.signIn('b'); const b = w.tab('b'); await b.c.look(); assert.equal(b.view, 'hidden', 'no word of it where it is not offered');
+    set(false); w.signIn('a'); await t.c.look(); assert.equal(t.view, 'off', 'our own clean-up does not throw away the look that asked for it'); nothingLeft(w, how);
+  }
+  // It fails while switching on.
+  const w = world(); const t = w.tab('a'); await t.c.look(); w.save = 'too_many'; w.refuse = true;
+  await t.c.turnOn(); assert.equal(t.view, 'pending-clear'); assert.equal(t.says, 'rollbackFailed');
+  w.refuse = false; await t.c.look(); assert.equal(t.view, 'off'); nothingLeft(w);
+});
+
+test('switching on that fails at a step leaves nothing, and says so', async () => {
+  for (const [how, set] of [['register', (w) => { w.fail.register = true; }], ['subscribe', (w) => { w.fail.subscribe = true; }], ['save', (w) => { w.fail.save = true; }]]) {
+    const w = world(); const t = w.tab('a'); await t.c.look(); set(w); await t.c.turnOn();
+    assert.equal(t.view, 'off', how); assert.equal(t.says, 'turnOnFailed', how); nothingLeft(w, how);
+  }
+  let w = world(); let t = w.tab('a'); await t.c.look(); w.save = 'too_many'; await t.c.turnOn(); assert.equal(t.says, 'tooMany'); nothingLeft(w);
+  w = world(); t = w.tab('a'); await t.c.look(); w.save = 'not_a_push_service'; await t.c.turnOn(); assert.equal(t.view, 'unsupported'); nothingLeft(w);
+  w = world(); t = w.tab('a'); await t.c.look(); w.answer = 'denied'; await t.c.turnOn(); assert.equal(t.view, 'denied'); assert.equal(w.mark(), null); assert.ok(!w.calls.includes('register'));
+});
+
+test('404 or the kind missing ends it without a word; an answer that failed or came damaged changes nothing', async () => {
+  let s = await switchedOn(); s.w.offered.a = false; await s.t.c.look(); assert.equal(s.t.view, 'hidden'); nothingLeft(s.w);
+  for (const status of [500, 'damaged']) {
+    s = await switchedOn(); s.w.status = status; await s.t.c.look();
+    assert.equal(s.t.view, 'error'); assert.deepEqual(s.w.arrivesFor(), ['a']); assert.deepEqual(s.w.mark(), { for: 'a' });
+    s.w.status = 200; await s.t.c.look(); assert.equal(s.t.view, 'on');
+  }
+  s = await switchedOn(); s.w.perm = 'default'; await s.t.c.look(); assert.equal(s.t.view, 'off'); nothingLeft(s.w, 'permission taken back');
+  s = await switchedOn(); s.w.devices = []; await s.t.c.look(); assert.equal(s.t.view, 'off'); nothingLeft(s.w, 'removed from another device');
+});
+
+test('a press while a look runs counts and makes it worthless; a press during a press is dropped', async () => {
+  const w = world(); const t = w.tab('a'); await t.c.look();
+  const go = holdAt(w, 'list'); const old = t.c.look(); await quiet(); delete w.hold.list;
+  const hold = holdAt(w, 'ask'); const one = t.c.turnOn(), two = t.c.turnOn(), three = t.c.turnOff(); await quiet();
+  assert.equal(t.view, 'switching');
+  hold(); await Promise.all([one, two, three]); assert.equal(t.view, 'on');
+  assert.equal(w.calls.filter((c) => c === 'ask').length, 1); assert.equal(w.calls.filter((c) => c === 'save').length, 1);
+  go(); await old; assert.equal(t.view, 'on', 'the old answer had no device in it');
+  // An old "not offered" must not end what was switched on after it.
+  const x = world(); const u = x.tab('a'); await u.c.look(); x.offered.a = false; const late = holdAt(x, 'list'); const before = u.c.look(); await quiet(); delete x.hold.list; x.offered.a = true;
+  await u.c.turnOn(); late(); await before; await quiet(); assert.equal(u.view, 'on'); assert.deepEqual(x.arrivesFor(), ['a']);
+});
+
+test('whatever breaks, a press ends: the card can be used again', async () => {
+  const { w, t } = await switchedOn();
+  const real = w.reg.pushManager.getSubscription; w.reg.pushManager = { getSubscription: () => { throw new Error('unexpected'); } };
+  await t.c.look(); assert.equal(t.view, 'error');
+  await t.c.sendTest({ id: 'x', this: true, kinds: [] }); await t.c.remove({ id: 'x', this: false, kinds: [] });
+  w.reg.pushManager = { getSubscription: real }; await t.c.look(); assert.equal(t.view, 'on');
+  w.fail.test = true; await t.c.sendTest({ id: w.devices[0].id, this: true }); assert.equal(t.says, 'testFailed'); assert.equal(t.view, 'on');
+  w.devices = []; w.fail.test = false; await t.c.sendTest({ id: 'gone', this: true }); assert.equal(t.view, 'off', 'a test on a device that is gone looks again');
+});
+
+test('leaving waits 2 seconds at most for a browser that hangs; the mark stays for the next start', async () => {
+  const { w, t } = await switchedOn(); const go = holdAt(w, 'getRegistrations');
+  const from = Date.now(); await t.b.shortly(t.b.releasePhoneNotice(), 30); assert.ok(Date.now() - from < 1000);
+  assert.equal(t.b.NOTICE_LEAVE_MS, 2000); assert.deepEqual(w.mark(), { end: true });
+  delete w.hold.getRegistrations; w.cookie = null; const n = w.tab(null); n.b.retryPhoneNoticeEnd(); await quiet(); nothingLeft(w); go();
+});
+
+test('an answer that comes after the account has changed says nothing about the new one', async () => {
+  const w = world(); const t = w.tab('a'); const go = holdAt(w, 'list'); const old = t.ex.fetchNotices(); await quiet();
+  t.b.claimPhoneNotice('b'); go(); await old; assert.equal(t.ex.noticesAvailableCached(), null);
+});
+
+test('the worker’s language follows, by what is waiting before what is active, and never brings back a worker that has gone', async () => {
+  const { w, t } = await switchedOn(); const url = () => w.reg.active.scriptURL;
+  await t.ex.syncNoticeLanguage('en-GB'); assert.ok(!w.calls.includes('register'));
+  w.reg.waiting = { scriptURL: 'https://app.example/sw.js?lang=de-DE' }; await t.ex.syncNoticeLanguage('en-GB'); assert.equal(w.calls.filter((c) => c === 'register').length, 1);
+  delete w.reg.waiting; await t.ex.syncNoticeLanguage('de-DE'); assert.match(url(), /de-DE/);
+  const go = holdAt(w, 'register'); const late = t.ex.syncNoticeLanguage('fr-FR'); await quiet(); const out = t.b.releasePhoneNotice(); await out; go(); await late; await quiet(); nothingLeft(w);
 });
 
 test('createHerePinger pings immediately and every 30s, tears down when inactive, and stops on 404', async () => {

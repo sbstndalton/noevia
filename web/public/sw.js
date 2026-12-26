@@ -59,17 +59,25 @@ function canShowNovie(clientUrl) {
   }
 }
 
+// The address does not tell a signed-out page from the app, so the window is asked. One that is asleep does not answer in time: then a new one opens.
+const ANSWER_MS = 1000;
+function isSignedIn(client) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const done = (yes) => { clearTimeout(timer); channel.port1.close(); resolve(yes); };
+    const timer = setTimeout(() => done(false), ANSWER_MS);
+    channel.port1.onmessage = (event) => done(event.data === true);
+    try { client.postMessage({ type: 'noevia:can-open' }, [channel.port2]); } catch { done(false); }
+  });
+}
+
 // Activate updates and language changes immediately so controlled tabs do not stay on a stale worker.
-self.addEventListener('install', () => {
-  if (typeof self.skipWaiting === 'function') {
-    self.skipWaiting();
-  }
+self.addEventListener('install', (event) => {
+  event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
-  if (self.clients && typeof self.clients.claim === 'function') {
-    event.waitUntil(self.clients.claim());
-  }
+  event.waitUntil(self.clients.claim());
 });
 
 self.addEventListener('push', (event) => {
@@ -89,24 +97,18 @@ self.addEventListener('notificationclick', (event) => {
   }
   const target = new URL(NOVIE_HASH, self.location.origin).href;
   event.waitUntil((async () => {
-    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const client of list) {
-      if (!canShowNovie(client.url)) continue;
-      if (typeof client.focus === 'function') {
-        try {
-          await client.focus();
-          if (typeof client.postMessage === 'function') {
-            try { client.postMessage({ type: 'noevia:open-novie' }); } catch { /* ignore */ }
-          }
-          return;
-        } catch {
-          // Focus failed for this window; try another or open a new window.
-        }
+    const list = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).filter((c) => canShowNovie(c.url));
+    const able = await Promise.all(list.map(isSignedIn));
+    for (const client of list.filter((_, i) => able[i])) {
+      try {
+        await client.focus();
+        client.postMessage({ type: 'noevia:open-novie' });
+        return;
+      } catch {
+        // Focus failed for this window; try another or open a new window.
       }
     }
-    if (typeof self.clients.openWindow === 'function') {
-      await self.clients.openWindow(target);
-    }
+    await self.clients.openWindow(target);
   })());
 });
 

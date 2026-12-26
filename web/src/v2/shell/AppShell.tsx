@@ -16,7 +16,7 @@ import { CommandPalette } from './CommandPalette';
 import { PhoneMenu, PhoneSettingsLinks } from './PhoneMenu';
 import { PageLead, SurfaceLayout } from './SurfaceLayout';
 import { FEATURES_CHANGED } from '../../shared/features/api';
-import { isOurWorkerMessage, setPhoneNoticeContext, syncNoticeLanguage } from '../../shared/phone-notice';
+import { isOurWorkerMessage, setPhoneNoticeLocale, syncNoticeLanguage } from '../../shared/phone-notice';
 import { SurfaceOccludedContext } from './surface-occluded';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
@@ -160,14 +160,17 @@ function Shell() {
   const localeNow = t.locale;
   const noticeUserId = sessionUser?.id ?? '';
   useEffect(() => {
-    setPhoneNoticeContext({ locale: localeNow, userId: noticeUserId });
+    setPhoneNoticeLocale(localeNow);
     void syncNoticeLanguage(localeNow);
   }, [localeNow, noticeUserId]);
   useEffect(() => {
     const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
     if (!sw || typeof sw.addEventListener !== 'function') return;
     const onMessage = (event: MessageEvent) => {
-      if (isOurWorkerMessage(event) && event.data && event.data.type === 'noevia:open-novie') go('agents');
+      if (!isOurWorkerMessage(event)) return;
+      // The worker asks first: only a window that is signed in and has the app on it answers.
+      if (event.data?.type === 'noevia:can-open') event.ports[0]?.postMessage(true);
+      if (event.data?.type === 'noevia:open-novie') go('agents');
     };
     sw.addEventListener('message', onMessage);
     return () => sw.removeEventListener('message', onMessage);

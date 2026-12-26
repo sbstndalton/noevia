@@ -86,14 +86,16 @@ function setupBrowser(d, { ua = CHROME_UA, platform = 'Linux', maxTouchPoints = 
   };
 }
 
+/** The module lives as long as the server of these tests: each one starts as a fresh sign-in of `userId`, with what the browser has marked for `marked`. */
+async function signedInAs(d, userId, marked = null) {
+  const b = await d.ssr('/src/shared/phone-notice-browser.ts');
+  d.w.localStorage.removeItem(b.NOTICE_MARK_KEY);
+  await b.releasePhoneNotice();
+  if (marked) d.w.localStorage.setItem(b.NOTICE_MARK_KEY, JSON.stringify({ for: marked }));
+  b.claimPhoneNotice(userId);
+}
 async function mountSection(d, { userId = 'qa-user', owner = null } = {}) {
-  const mod = await d.ssr('/src/shared/phone-notice.ts');
-  mod.resetNoticesAvailability();
-  if (owner) d.w.localStorage.setItem(mod.NOTICE_OWNER_KEY, owner);
-  else d.w.localStorage.removeItem(mod.NOTICE_OWNER_KEY);
-  d.w.localStorage.removeItem(mod.NOTICE_PENDING_CLEAR_KEY);
-  mod.setPhoneNoticeContext({ locale: 'en-GB', userId });
-  mod.phoneNoticeController.reset();
+  await signedInAs(d, userId, owner);
   const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
   const { PhoneNoticeSection } = await d.ssr('/src/v2/shell/PhoneNoticeSection.tsx');
   const session = { user: { id: userId, username: 'qa', displayName: 'QA', role: 'admin', diaryEnabled: false }, signOut: async () => {}, setDiaryEnabled() {} };
@@ -238,9 +240,7 @@ test('server this:true with mismatched key or wrong owner stays off; failing sho
 test('SettingsPage hides phone-notice search hits when server returns 404 and shows them when offered', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler: () => json({}, 404) }, async (d) => {
     setupBrowser(d);
-    const mod = await d.ssr('/src/shared/phone-notice.ts');
-    mod.resetNoticesAvailability();
-    mod.phoneNoticeController.reset();
+    await signedInAs(d, 'u1');
     const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
@@ -254,9 +254,7 @@ test('SettingsPage hides phone-notice search hits when server returns 404 and sh
 
   await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler: (rel) => (rel === '/api/notices' ? { key: KEY_B64, kinds: ['novie-wrote'], devices: [] } : json({}, 404)) }, async (d) => {
     setupBrowser(d);
-    const mod = await d.ssr('/src/shared/phone-notice.ts');
-    mod.resetNoticesAvailability();
-    mod.phoneNoticeController.reset();
+    await signedInAs(d, 'u1');
     const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
@@ -266,5 +264,93 @@ test('SettingsPage hides phone-notice search hits when server returns 404 and sh
     await d.setValue(d.q('[data-settings-search]'), 'novie wrote');
     await d.settle(60);
     assert.ok(d.q('[data-settings-page-btn="general"]'), 'offered account finds General in Settings search');
+  });
+});
+
+/** The whole gate: loading, signing in and out, with a browser that writes down every question about workers. */
+async function gate(d, st) {
+  const asked = [];
+  const env = setupBrowser(d, { permission: st.permission ?? 'default', subKeyBytes: st.subscribed ? KEY_BYTES : null });
+  const real = d.w.navigator.serviceWorker;
+  Object.defineProperty(d.w.navigator, 'serviceWorker', { configurable: true, value: { ...real, get ready() { asked.push('ready'); return real.ready; }, getRegistrations: () => { asked.push('getRegistrations'); return real.getRegistrations(); }, getRegistration: () => { asked.push('getRegistration'); return real.getRegistration(); }, register: (u) => { asked.push('register'); return real.register(u); } } });
+  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  const { SessionGate, useSession } = await d.ssr('/src/v2/data/session.tsx');
+  const { SignIn } = await d.ssr('/src/v2/shell/SignIn.tsx');
+  const h = d.React.createElement;
+  const App = () => { const s = useSession(); return h('button', { id: 'out', onClick: () => { s.signOut().catch(() => {}); } }, s.user.username); };
+  await d.mount(h(SessionGate, { signIn: (p) => h(SignIn, p) }, h(App)));
+  await d.settle(80);
+  return { asked, env, marks: () => Object.keys(d.w.localStorage).filter((k) => k.includes('phone-notice')).map((k) => d.w.localStorage.getItem(k)) };
+}
+const session = (st) => async (rel, method) => {
+  const user = { id: st.user, username: st.user, displayName: 'X', role: 'member', onboarded: true };
+  if (rel === '/api/auth/session') return st.user ? { user } : json({}, 401);
+  if (rel === '/api/auth/login/password' && method === 'POST') { st.user = 'u2'; return { user: { ...user, id: 'u2', username: 'u2' } }; }
+  if (rel === '/api/auth/logout') { if (st.hang) await st.hang; if (st.offline) throw new TypeError('Failed to fetch'); st.user = null; return {}; }
+  return undefined;
+};
+const signIn = async (d) => {
+  await d.setValue(d.qa('input').find((i) => i.autocomplete.includes('username')), 'u2');
+  await d.setValue(d.qa('input').find((i) => i.autocomplete === 'current-password'), 'a long enough password');
+  await d.act(async () => { d.q('form').dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true })); });
+  await d.settle(80);
+};
+
+test('the whole gate, never switched on: loading, sign-in, sign-out and a session’s end ask the browser nothing and keep nothing', async () => {
+  const st = { user: null };
+  await withDom(server, { handler: session(st) }, async (d) => {
+    await signedInAs(d, '');
+    const g = await gate(d, st);
+    await signIn(d); assert.equal(d.q('#out').textContent, 'u2');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:unauthorized')); }); await d.settle(40); assert.equal(d.q('#out'), null);
+    await signIn(d); await d.click(d.q('#out')); await d.settle(80); assert.ok(!d.q('#out'), 'signed out at once');
+    assert.deepEqual(g.asked, []); assert.deepEqual(g.marks(), []);
+  });
+});
+
+test('signing out ends the notices at the press: while the server’s answer hangs, and with the network gone', async () => {
+  for (const how of ['hang', 'offline']) {
+    let go; const st = { user: 'u1', subscribed: true, permission: 'granted', ...(how === 'hang' ? { hang: new Promise((r) => { go = r; }) } : { offline: true }) };
+    await withDom(server, { handler: session(st) }, async (d) => {
+      await signedInAs(d, 'u1', 'u1');
+      const g = await gate(d, st); assert.equal(g.env.unsubscribed, 0, 'the same account keeps it over a reload');
+      await d.click(d.q('#out')); await d.settle(60);
+      assert.equal(g.env.unsubscribed, 1, how); assert.equal(g.env.unregistered, 1, how); assert.deepEqual(g.marks(), [], how);
+      go?.(); await d.settle(60);
+      assert.equal(!!d.q('#out'), how === 'offline', 'a sign-out that failed keeps the app on screen');
+    });
+  }
+});
+
+test('a session that ends while the app is open takes the notices with it', async () => {
+  const st = { user: 'u1', subscribed: true, permission: 'granted' };
+  await withDom(server, { handler: session(st) }, async (d) => {
+    await signedInAs(d, 'u1', 'u1');
+    const g = await gate(d, st); assert.equal(g.env.unsubscribed, 0);
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:unauthorized')); }); await d.settle(80);
+    assert.equal(g.env.unsubscribed, 1); assert.equal(g.env.unregistered, 1); assert.deepEqual(g.marks(), []);
+  });
+});
+
+test('nobody signed in when the page loads, or another account: what the one before had here goes', async () => {
+  for (const user of [null, 'u9']) {
+    const st = { user, subscribed: true, permission: 'granted' };
+    await withDom(server, { handler: session(st) }, async (d) => {
+      await signedInAs(d, 'u1', 'u1');
+      const g = await gate(d, st); await d.settle(60);
+      assert.equal(g.env.unsubscribed, 1); assert.equal(g.env.unregistered, 1); assert.deepEqual(g.marks(), []);
+    });
+  }
+});
+
+test('a tap on the switch while a look is under way is taken', async () => {
+  let hold = null; let asks = 0;
+  await withDom(server, { handler: async (rel, method) => { if (rel === '/api/notices' && method === 'GET') { asks += 1; if (hold) await hold; return { key: KEY_B64, kinds: ['novie-wrote'], devices: [] }; } return undefined; } }, async (d) => {
+    const env = setupBrowser(d, { grantOnAsk: false }); await mountSection(d);
+    let go; hold = new Promise((r) => { go = r; });
+    await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(20); assert.equal(asks, 2);
+    await d.click(d.q('[data-phone-notice-switch]')); await d.settle(20);
+    assert.equal(env.asked, 1); go(); hold = null; await d.settle(80);
+    assert.equal(d.q('[data-phone-notice-section]').getAttribute('data-phone-notice-state'), 'denied');
   });
 });

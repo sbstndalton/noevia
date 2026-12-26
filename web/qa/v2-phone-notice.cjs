@@ -79,9 +79,7 @@ async function openContext(browser, size, theme, initExtra = {}) {
     if (typeof extra.maxTouchPoints === 'number') Object.defineProperty(navigator, 'maxTouchPoints', { get: () => extra.maxTouchPoints, configurable: true });
     if (typeof extra.standalone === 'boolean') Object.defineProperty(navigator, 'standalone', { get: () => extra.standalone, configurable: true });
     if (extra.ownerUserId) {
-      try { localStorage.setItem('noevia:phone-notice-owner', extra.ownerUserId); } catch { /* ignore */ }
-    } else {
-      try { localStorage.removeItem('noevia:phone-notice-owner'); localStorage.removeItem('noevia:phone-notice-clear-pending'); } catch { /* ignore */ }
+      try { localStorage.setItem('noevia:phone-notice', JSON.stringify({ for: extra.ownerUserId })); } catch { /* ignore */ }
     }
     if (extra.fakePush) {
       const keyBytes = new Uint8Array(65);
@@ -230,8 +228,19 @@ async function verifyRealServiceWorker(browser, base) {
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   try {
-    // Sign in first so SessionGate's quiet 401 probe does not unregister the worker mid-test.
+    // Nothing was ever switched on here: loading, signing in and the settings card leave no worker and no word behind.
     await signInAndOpenGeneral(page, base);
+    const untouched = await page.evaluate(async () => ({ regs: (await navigator.serviceWorker.getRegistrations()).length, mark: localStorage.getItem('noevia:phone-notice') }));
+    check(untouched.regs === 0 && untouched.mark === null, 'real-sw: never switched on, nothing here', untouched);
+    // This Chrome has no push service, so no subscription: the settings card would rightly end a worker without one. The chat page leaves it alone.
+    await page.evaluate(() => { location.hash = '#/chat'; });
+    const mark = () => page.evaluate(async () => { const { user } = await (await fetch('/api/auth/session')).json(); localStorage.setItem('noevia:phone-notice', JSON.stringify({ for: user.id })); return user.id; });
+    await mark();
+    const registrations = (p) => p.evaluate(() => new Promise((resolve) => {
+      const deadline = Date.now() + 8000;
+      const poll = async () => { const count = (await navigator.serviceWorker.getRegistrations()).length; if (count === 0 || Date.now() >= deadline) return resolve(count); return setTimeout(poll, 100); };
+      void poll();
+    }));
 
     // Enable ServiceWorker domain and capture registration versions.
     const versions = [];
@@ -288,6 +297,7 @@ async function verifyRealServiceWorker(browser, base) {
                   self.__qaOpened.push(url);
                   return null;
                 };
+                self.__qaMatchAll = self.clients.matchAll.bind(self.clients);
                 self.clients.matchAll = async () => [];
               }
             `,
@@ -366,13 +376,18 @@ async function verifyRealServiceWorker(browser, base) {
     check(click.closed === true, 'real-sw: notificationclick closes notice', click);
     check(click.opened?.length === 1 && click.opened[0] === `${base}/#/agents`, 'real-sw: notificationclick opens Novie page (/#/agents)', click);
 
+    // The signed-in app answers the worker's question; its list of windows is the browser's own here.
+    const asked = await sendToTarget(enTarget.sessionId, 'Runtime.evaluate', { expression: `(async () => JSON.stringify(await Promise.all((await self.__qaMatchAll({ type: 'window', includeUncontrolled: true })).map(isSignedIn))))()`, awaitPromise: true, returnByValue: true });
+    check(asked.result.value === '[true]', 'real-sw: the signed-in window answers the worker', asked.result.value);
+
     // Confirm real fetch still reaches server (no fetch handler in sw.js).
     const readyStatus = await page.evaluate(async () => (await fetch('/api/ready')).status);
     check(readyStatus < 500, 'real-sw: network fetch bypasses worker cleanly', readyStatus);
 
     // 2. Switch to German ?lang=de-DE while the tab IS controlled (after reload) — wait for controllerchange (no fixed sleep).
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('[data-general-pane]', { timeout: 15000 });
+    await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 15000 });
+    await page.waitForTimeout(1000);
     const controlledBefore = await page.evaluate(() => Boolean(navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('lang=en-GB')));
     check(controlledBefore, 'real-sw: tab is controlled by en-GB after reload');
     const switchedNow = await page.evaluate(() => new Promise((resolve) => {
@@ -405,16 +420,23 @@ async function verifyRealServiceWorker(browser, base) {
       await fetch('/api/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json', ...(csrf ? { 'x-csrf-token': csrf } : {}) }, body: '{}' });
     });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    const regsAfter = await page.evaluate(() => new Promise((resolve) => {
-      const deadline = Date.now() + 8000;
-      const poll = async () => {
-        const count = (await navigator.serviceWorker.getRegistrations()).length;
-        if (count === 0 || Date.now() >= deadline) return resolve(count);
-        setTimeout(poll, 100);
-      };
-      void poll();
-    }));
+    const regsAfter = await registrations(page);
     check(regsAfter === 0, 'real-sw: registration removed automatically after logout/reload', regsAfter);
+    check((await page.evaluate(() => localStorage.getItem('noevia:phone-notice'))) === null, 'real-sw: and the mark with it');
+
+    // 4. Closed in the middle of switching on, then another account signs in on this browser.
+    await signInAndOpenGeneral(page, base);
+    await page.evaluate(() => { location.hash = '#/chat'; });
+    await mark();
+    await page.evaluate(() => navigator.serviceWorker.register('/sw.js?lang=en-GB', { scope: '/' }).then(() => navigator.serviceWorker.ready).then(() => true));
+    await page.close();
+    await ctx.request.post(`${base}/api/auth/logout`, { data: {} });
+    await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-member', password: 'qa-v2-password' } });
+    const other = await ctx.newPage();
+    await other.goto(`${base}/ui-v2.html#/chat`, { waitUntil: 'domcontentloaded' });
+    check((await registrations(other)) === 0, 'real-sw: closed in the middle, another account: the worker is gone');
+    await other.waitForFunction(() => localStorage.getItem('noevia:phone-notice') === null, null, { timeout: 5000 }).catch(() => {});
+    check((await other.evaluate(() => localStorage.getItem('noevia:phone-notice'))) === null, 'real-sw: and nothing of the first account is kept');
     await browserCdp.detach().catch(() => {});
   } finally {
     await ctx.close();

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { fetchSession, logout, type AuthUser } from '../../shared/api';
-import { clearPhoneNoticeBrowserWithin } from '../../shared/phone-notice';
+import { endOwnPhoneNotice, shortly } from '../../shared/phone-notice-browser';
 import { decideDeviceCode, formatCodeInput, lookupDeviceCode, type DeviceRequest } from '../../shared/device-api';
 import '../i18n/common';
 import '../i18n/setup';
@@ -62,8 +62,9 @@ export function DeviceApprovalPage({ initialCode = '' }: { initialCode?: string 
   // Sign out and come back to this page with the same code, to approve as someone else.
   const switchAccount = async () => {
     setBusy(true);
+    const ended = shortly(endOwnPhoneNotice());
     try { await logout(); } catch { /* signed out already, or unreachable: the reload shows which */ }
-    await clearPhoneNoticeBrowserWithin();
+    await ended;
     window.location.assign(`/device${code ? `?code=${encodeURIComponent(code)}` : ''}`);
   };
   const look = async (event?: FormEvent) => {

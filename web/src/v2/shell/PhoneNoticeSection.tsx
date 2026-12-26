@@ -1,14 +1,12 @@
-import { useContext, useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import {
   NOTICE_KIND_NOVIE_WROTE,
   isOurWorkerMessage,
   phoneNoticeController,
-  setPhoneNoticeContext,
   type NoticeDevice,
 } from '../../shared/phone-notice';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
-import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
 import { formatDateTime, formatDay } from '../i18n/format';
 import '../i18n/settings';
@@ -43,12 +41,7 @@ export function usePhoneNoticeOffered(): boolean {
  *  Thin view over `phoneNoticeController`: renders nothing when off or missing `novie-wrote`. */
 export function PhoneNoticeSection() {
   const t = useT();
-  const userId = useContext(SessionContext)?.user.id ?? '';
   const snap = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-
-  useEffect(() => {
-    setPhoneNoticeContext({ locale: t.locale, userId });
-  }, [t.locale, userId]);
 
   useEffect(() => {
     void phoneNoticeController.look();
@@ -67,7 +60,7 @@ export function PhoneNoticeSection() {
     if (sw && typeof sw.addEventListener === 'function') sw.addEventListener('message', onMessage);
 
     let permStatus: PermissionStatus | null = null;
-    const onPermChange = () => { void phoneNoticeController.look(); };
+    const onPermChange = onVisibility;
     let live = true;
     const perms = typeof navigator !== 'undefined' ? (navigator as Navigator & { permissions?: Permissions }).permissions : undefined;
     if (perms && typeof perms.query === 'function') {
@@ -86,7 +79,7 @@ export function PhoneNoticeSection() {
     };
   }, []);
 
-  const { view, data, busy, busyDeviceId, testing, feedback } = snap;
+  const { view, data, busyDeviceId, testing, feedback } = snap;
   if (view.kind === 'loading' || view.kind === 'hidden') return null;
 
   const isSwitching = view.kind === 'switching';
@@ -94,7 +87,7 @@ export function PhoneNoticeSection() {
   const canShowDevices = data !== null && data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
 
   const onToggle = (next: boolean) => {
-    if (isSwitching || busy) return;
+    if (isSwitching) return;
     if (next) void phoneNoticeController.turnOn();
     else void phoneNoticeController.turnOff();
   };

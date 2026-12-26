@@ -39,7 +39,7 @@ function fresh({ storage = fakeLocalStorage(), apiFetch = async () => { throw Er
     './diary-draft-keys': { DIARY_DRAFT_PREFIXES: {} },
     './novie-hints': { claimNovieHints() {}, clearNovieHints() {}, guardNovieHintWrites() {} },
     './new-chat-files': { claimNewChatFiles() {}, clearNewChatFiles() {}, guardNewChatFiles() {} },
-    './phone-notice-browser': { claimPhoneNoticeBrowser() {}, releasePhoneNoticeBrowser() {} },
+    './phone-notice-browser': { claimPhoneNotice() {}, releasePhoneNotice() {} },
     './user-preferences': prefs,
   });
   return { prefs, device, storage, events };
