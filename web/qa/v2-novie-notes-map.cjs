@@ -689,11 +689,153 @@ async function runMem3x(browser) {
   }
 }
 
+async function runGestureAndHitTests(browser) {
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: 'dark', reducedMotion: 'no-preference', locale: 'en-GB' });
+  try {
+    await ctx.addInitScript(() => {
+      Document.prototype.hasFocus = () => false;
+      localStorage.setItem('noevia.v2.notesView', 'map');
+      localStorage.setItem('noevia.v2.theme', '"dark"');
+      localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: false }));
+    });
+    const page = await ctx.newPage();
+    const notes150 = make150WithLinks(0);
+    await door(base, { notes: notes150, noteTexts: makeNoteTexts(notes150) });
+    await unlock(ctx, page, base);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(600);
+
+    const readProbeAndInk = async () => page.evaluate(() => {
+      const c = document.querySelector('[data-map-canvas]');
+      const r = c.getBoundingClientRect();
+      const [px, py, pr] = (c.dataset.mapProbe || '').split(',').map(Number);
+      const dpr = c.width / Math.max(1, r.width);
+      const ctx2 = document.createElement('canvas').getContext('2d');
+      ctx2.canvas.width = c.width;
+      ctx2.canvas.height = c.height;
+      ctx2.drawImage(c, 0, 0);
+      const bg = ctx2.getImageData(4, 4, 1, 1).data;
+      const bgLum = Math.round(0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]);
+      let maxContrast = 0;
+      for (let dy = -2; dy <= 2; dy += 1) {
+        for (let dx = -2; dx <= 2; dx += 1) {
+          const sx = Math.max(0, Math.min(c.width - 1, Math.round((px + dx * 2) * dpr)));
+          const sy = Math.max(0, Math.min(c.height - 1, Math.round((py + dy * 2) * dpr)));
+          const p = ctx2.getImageData(sx, sy, 1, 1).data;
+          const diff = Math.abs(p[0] - bg[0]) + Math.abs(p[1] - bg[1]) + Math.abs(p[2] - bg[2]);
+          if (diff > maxContrast) maxContrast = diff;
+        }
+      }
+      return { x: r.left + px, y: r.top + py, px, py, pr, bgLum, maxContrast };
+    });
+
+    const closePane = async () => {
+      const backBtn = page.locator('aside.nn-detail-pane a[href="#/agents/notes"], aside.nn-detail-pane button:has-text("Back")').first();
+      if (await backBtn.count()) await backBtn.click();
+      else await page.goto(`${base}/#/agents/notes`);
+      await page.waitForTimeout(250);
+    };
+
+    // 1. Baseline tap on largest sun planet at rest.
+    const baseProbe = await readProbeAndInk();
+    check(baseProbe.maxContrast > 40, 'hit-check: planet pixels drawn at baseline probe position', baseProbe);
+    await page.mouse.click(baseProbe.x, baseProbe.y);
+    await page.locator('aside.nn-detail-pane h2').first().waitFor({ timeout: 10000 });
+    const baseTitle = (await page.locator('aside.nn-detail-pane h2').first().textContent() || '').trim();
+    check(baseTitle.length > 0, 'hit-check: baseline click opens sun note', baseTitle);
+    await closePane();
+
+    // 2. Drag map (+64, +38 px) and tap the planet IMMEDIATELY after dragging (while snapshot blit is active).
+    await page.evaluate(() => {
+      const c = document.querySelector('[data-map-canvas]');
+      const r = c.getBoundingClientRect();
+      const x0 = r.left + r.width / 2;
+      const y0 = r.top + r.height / 2;
+      c.dispatchEvent(new MouseEvent('mousedown', { view: window, clientX: x0, clientY: y0, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      for (let i = 1; i <= 4; i += 1) {
+        window.dispatchEvent(new MouseEvent('mousemove', { view: window, clientX: x0 + i * 16, clientY: y0 + i * 9.5, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      }
+      window.dispatchEvent(new MouseEvent('mouseup', { view: window, clientX: x0 + 64, clientY: y0 + 38, button: 0, bubbles: true, cancelable: true }));
+    });
+    const dragProbe = await readProbeAndInk();
+    check(Math.abs(dragProbe.px - baseProbe.px) >= 40, 'hit-check: drag shifted probe coordinates', { before: baseProbe.px, after: dragProbe.px });
+    check(dragProbe.maxContrast > 40, 'hit-check: planet pixels drawn at post-drag probe position', dragProbe);
+    await page.mouse.click(dragProbe.x, dragProbe.y);
+    await page.locator('aside.nn-detail-pane h2').first().waitFor({ timeout: 10000 });
+    const dragTitle = (await page.locator('aside.nn-detail-pane h2').first().textContent() || '').trim();
+    check(dragTitle === baseTitle, 'hit-check: tap right after drag hits SAME drawn planet', { baseTitle, dragTitle });
+    await closePane();
+
+    // 3. Wheel-zoom / pinch in (~1.5x) and immediately tap the zoomed planet.
+    await page.mouse.move(dragProbe.x, dragProbe.y);
+    await page.mouse.wheel(0, -320);
+    await page.waitForTimeout(40);
+    const zoomProbe = await readProbeAndInk();
+    check(zoomProbe.maxContrast > 40, 'hit-check: planet pixels drawn at zoomed probe position', zoomProbe);
+    await page.mouse.click(zoomProbe.x, zoomProbe.y);
+    await page.locator('aside.nn-detail-pane h2').first().waitFor({ timeout: 10000 });
+    const zoomTitle = (await page.locator('aside.nn-detail-pane h2').first().textContent() || '').trim();
+    check(zoomTitle === baseTitle, 'hit-check: tap right after zoom hits SAME drawn planet', { baseTitle, zoomTitle });
+    await closePane();
+
+    // 4. Choose by keyboard while picture is still being moved (mid-drag).
+    await page.locator('[data-map-stage]').focus();
+    await page.evaluate(() => {
+      const c = document.querySelector('[data-map-canvas]');
+      const r = c.getBoundingClientRect();
+      const x0 = r.left + r.width / 2;
+      const y0 = r.top + r.height / 2;
+      c.dispatchEvent(new MouseEvent('mousedown', { view: window, clientX: x0, clientY: y0, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { view: window, clientX: x0 + 25, clientY: y0 + 15, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+    });
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(80);
+    const annMoving = (await page.locator('[data-map-announce]').textContent() || '').trim();
+    check(annMoving.length > 0 && /link/i.test(annMoving), 'gesture: keyboard ArrowRight announces while moving', annMoving);
+    await page.keyboard.press('Enter');
+    await page.locator('aside.nn-detail-pane h2').first().waitFor({ timeout: 10000 });
+    await page.evaluate(() => window.dispatchEvent(new MouseEvent('mouseup', { view: window, clientX: 400, clientY: 300, button: 0, bubbles: true, cancelable: true })));
+    check(true, 'gesture: Enter opens note cleanly while moving');
+    await closePane();
+
+    // 5. Theme change (dark -> light -> dark) while dragging updates backdrop cleanly without losing planets.
+    await page.evaluate(() => {
+      const c = document.querySelector('[data-map-canvas]');
+      const r = c.getBoundingClientRect();
+      const x0 = r.left + r.width / 2;
+      const y0 = r.top + r.height / 2;
+      c.dispatchEvent(new MouseEvent('mousedown', { view: window, clientX: x0, clientY: y0, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new MouseEvent('mousemove', { view: window, clientX: x0 + 20, clientY: y0 + 10, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      document.documentElement.setAttribute('data-theme', 'light');
+      document.documentElement.removeAttribute('data-oled');
+    });
+    await page.waitForTimeout(120);
+    await page.evaluate(() => {
+      window.dispatchEvent(new MouseEvent('mousemove', { view: window, clientX: 690, clientY: 390, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+    });
+    const lightMidDrag = await readProbeAndInk();
+    await page.evaluate(() => {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      window.dispatchEvent(new MouseEvent('mouseup', { view: window, clientX: 690, clientY: 390, button: 0, bubbles: true, cancelable: true }));
+    });
+    await page.waitForTimeout(150);
+    const darkAfterDrag = await readProbeAndInk();
+    check(lightMidDrag.bgLum > 180 && lightMidDrag.maxContrast > 40, 'gesture: theme change to light mid-drag repaints light sky & planet', lightMidDrag);
+    check(darkAfterDrag.bgLum < 60 && darkAfterDrag.maxContrast > 40, 'gesture: theme change back to dark after drag repaints dark sky & planet', darkAfterDrag);
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ headless: true, ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}) });
   try {
     await runMain(browser);
+    await runGestureAndHitTests(browser);
     await runPerfAndPhone(browser);
     await runMem3x(browser);
     await runDe320(browser);

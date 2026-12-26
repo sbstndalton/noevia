@@ -8,6 +8,7 @@ import { Maximize2, Search, X } from 'lucide-react';
 import { useT, type V2Key } from '../i18n';
 import {
   DEFAULT_NEIGHBOURHOOD_LIMIT,
+  HUB_DEGREE_MIN,
   MAX_WHOLE_MAP_NOTES,
   NEIGHBOURHOOD_STEP,
   buildNeighbourhood,
@@ -341,7 +342,24 @@ export default function NovieNotesMap({
     canvas.dataset.mapLastRedrawMs = lastRedrawMsRef.current.toFixed(1);
     canvas.dataset.mapDragBlits = String(dragBlitsRef.current);
     canvas.dataset.mapFullRedraws = String(fullRedrawsRef.current);
-  }, []);
+    const nodes = nodesRef.current;
+    if (nodes.length > 0) {
+      let hub = nodes[0]!;
+      for (let i = 1; i < nodes.length; i += 1) {
+        if (nodes[i]!.degree > hub.degree || (nodes[i]!.degree === hub.degree && nodes[i]!.id < hub.id)) {
+          hub = nodes[i]!;
+        }
+      }
+      const tr = transformRef.current;
+      const compact = size.w < 500;
+      const rawR = hub.radius * Math.pow(tr.k, 0.78);
+      let r = Math.max(compact ? 3 : 4, Math.min((compact ? 24 : 32) * Math.max(1, tr.k * 0.75), rawR));
+      if (compact && hub.degree >= HUB_DEGREE_MIN) r = Math.max(11, r);
+      canvas.dataset.mapProbe = `${Math.round(hub.x * tr.k + tr.x)},${Math.round(hub.y * tr.k + tr.y)},${Math.round(r)}`;
+    } else {
+      delete canvas.dataset.mapProbe;
+    }
+  }, [size.w]);
 
   const ensureMainCtx = useCallback((canvas: HTMLCanvasElement, dpr: number) => {
     const ctx = canvas.getContext('2d');
@@ -567,6 +585,10 @@ export default function NovieNotesMap({
 
   // Apply d3-zoom transform cleanly (instant when reducedMotion or direct drag).
   const applyTransform = useCallback((tr: MapTransform, animate = false) => {
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
     if (flyRafRef.current !== null) {
       cancelAnimationFrame(flyRafRef.current);
       flyRafRef.current = null;
@@ -621,10 +643,6 @@ export default function NovieNotesMap({
     if (layoutRafRef.current !== null) {
       cancelAnimationFrame(layoutRafRef.current);
       layoutRafRef.current = null;
-    }
-    if (!nodesRef.current.length) {
-      releaseSnapshot();
-      return;
     }
     if (!neighbourhood.notes.length) {
       layoutKeyRef.current = '';
