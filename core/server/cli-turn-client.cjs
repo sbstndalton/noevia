@@ -121,7 +121,9 @@ function earlierOf(header) {
   if (!v || !['ok', 'alone'].includes(v.state) || ![v.sent, v.total, v.tooOld, v.unproven].every(n)) return null;
   // An account this server has no name for is said as `other`, never left out.
   const from = Array.isArray(v.from) ? [...new Set(v.from.map((c) => Object.values(ROWS).find((r) => r.cli === c)?.name ?? 'other'))] : [];
-  return { state: v.state, sent: v.sent, total: v.total, tooOld: v.tooOld, unproven: v.unproven, from };
+  // Only where answers of other models may go along (the front's switch `signInOthers`).
+  const others = n(v.others) && typeof v.old === 'boolean' ? { others: v.others, old: v.old } : {};
+  return { state: v.state, sent: v.sent, total: v.total, tooOld: v.tooOld, unproven: v.unproven, from, ...others };
 }
 /** A model's name as the program gave it, when it is one a page can show; anything else is not known. */
 const reportedModel = (v) => (typeof v === 'string' && /^[A-Za-z0-9][\x20-\x7e]{0,79}$/.test(v.trim()) ? v.trim() : null);
@@ -171,10 +173,11 @@ function chunk(id, model, delta, finish, usage) {
  * front refuses a model the account does not have (409 chat_model_unavailable).
  * `chatId` is the chat the message belongs to: the front looks there itself for any use of the Diary and refuses (409
  * diary_chat). It is never passed on to the program.
+ * `seal` came with the numbers the page showed before this was sent: the front lets answers of other models go only with it.
  * `onEarlier` hears in numbers which earlier messages the front sent along (its switch `signInHistory`), before the model.
  * `onModel` hears the model the program itself says it runs ("opus" may answer as claude-opus-5-5), before any text.
  */
-function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, chatId = null, prompt, cookie = '', onModel = null, onEarlier = null, env = process.env, fetchImpl = fetch } = {}) {
+function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, chatId = null, seal = null, prompt, cookie = '', onModel = null, onEarlier = null, env = process.env, fetchImpl = fetch } = {}) {
   const row = rowFor(providerId);
   if (!row) throw new Error('not a subscription row');
   const REFUSALS = refusals(row);
@@ -199,7 +202,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, cha
         method: 'POST', redirect: 'error', signal: init.signal,
         headers: { 'content-type': 'application/json', 'x-noevia-store-token': token, ...(typeof cookie === 'string' && cookie ? { cookie } : {}) },
         // The front takes "claude" when no program is named, so only the others name one.
-        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }), ...(typeof picked === 'string' && picked && picked !== providerId ? { model: picked } : {}), ...(typeof chatId === 'string' && chatId ? { chatId } : {}) }),
+        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }), ...(typeof picked === 'string' && picked && picked !== providerId ? { model: picked } : {}), ...(typeof chatId === 'string' && chatId ? { chatId, ...(typeof seal === 'string' && /^[0-9a-f]{64}$/.test(seal) ? { seal } : {}) } : {}) }),
       });
     } catch (e) {
       if (init.signal?.aborted) throw e;

@@ -626,6 +626,21 @@ async fn the_page_is_told_whether_earlier_messages_go_along() {
             "turns {turns}, history {history}"
         );
     }
+    for (history, others, told) in [("1", "1", true), ("1", "0", false), ("0", "1", false)] {
+        let env: [(&'static str, &str); 4] = [
+            ("NOEVIA_FEATURE_CLI_SIGN_IN", "1"),
+            ("NOEVIA_FEATURE_CLI_TURNS", "1"),
+            ("NOEVIA_FEATURE_SIGN_IN_HISTORY", history),
+            ("NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS", others),
+        ];
+        let f = front_env(dir.path(), true, false, &env).await;
+        let (_, feat) = call(f.addr, "GET", "/api/features", MEMBER, "").await;
+        assert_eq!(
+            feat["flags"].get("signInOthers").is_some_and(|v| v == true),
+            told,
+            "history {history}, others {others}"
+        );
+    }
 }
 
 #[tokio::test]

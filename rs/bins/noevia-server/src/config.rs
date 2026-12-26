@@ -38,6 +38,8 @@ pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
 pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
 /// The `signInHistory` flag (see [`Config::sign_in_history`]). An operator switch only, default off; it needs `cliTurns`.
 pub const SIGN_IN_HISTORY: &str = "NOEVIA_FEATURE_SIGN_IN_HISTORY";
+/// The `signInOthers` flag (see [`Config::sign_in_others`]). An operator switch only, default off; it needs `signInHistory`.
+pub const SIGN_IN_OTHER_ANSWERS: &str = "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS";
 /// Owner-explicit read-only Hermes Diary bridge (default OFF, held in release-kit).
 pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
 /// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
@@ -216,6 +218,9 @@ pub struct Config {
     /// chat's earlier questions and answers that have a receipt (server_projects::sign_in_history); off, only the new
     /// message goes and `GET /api/cli-providers/earlier/{chat}` is 404.
     pub sign_in_history: bool,
+    /// `NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS` (the `signInOthers` flag, default off): plain answers of other models in the
+    /// chat go along as well, when the page showed exactly those before the message was sent; off, they stay here.
+    pub sign_in_others: bool,
     /// `NOEVIA_HERMES_DIARY_BRIDGE` (default off, held): owner-explicit local-only read-only
     /// Hermes Diary bridge (`hermes_diary_bridge.rs`, `docs/spec-hermes-diary-bridge.md`).
     pub hermes_diary_bridge: Option<crate::hermes_diary_bridge::BridgeConfig>,
@@ -1301,6 +1306,9 @@ impl Config {
         let sign_in_history = server_features::parse_env(get(SIGN_IN_HISTORY).as_deref())
             .map_err(|e| format!("{SIGN_IN_HISTORY}: {e}"))?
             .unwrap_or(false);
+        let sign_in_others = server_features::parse_env(get(SIGN_IN_OTHER_ANSWERS).as_deref())
+            .map_err(|e| format!("{SIGN_IN_OTHER_ANSWERS}: {e}"))?
+            .unwrap_or(false);
         let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
         let diary_persistent_grant = match get(DIARY_PERSISTENT_GRANT).as_deref() {
             None | Some("") | Some("0") => false,
@@ -1452,6 +1460,7 @@ impl Config {
             native_workflows,
             cli_turns,
             sign_in_history,
+            sign_in_others,
             hermes_diary_bridge,
             diary_persistent_grant,
             diary_taint_scope,

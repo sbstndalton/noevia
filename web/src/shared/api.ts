@@ -891,6 +891,8 @@ export async function* streamChat(
     /** #1512: the project image sources this message attaches. Always sent (`[]` when none), so the
      *  server describes only these and a text-only turn does no vision work. */
     turnImageIds?: string[];
+    /** The seal of what the message box said goes along to a sign-in (cli-earlier.ts shownSeal). */
+    earlierSeal?: string;
     /** #272: one exact reviewed Skill version for this message, as `skill_<id>@<sha256>`. */
     skill?: SkillPin;
     /** #223: the model choice made for this chat (`routing` 'manual' with its `model`, or 'auto'). Sent only when the chat holds one, so a server that predates it sees the body it always did. */

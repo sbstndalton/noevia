@@ -1549,7 +1549,16 @@ fn store_router(w: &World, turns: bool) -> axum::Router {
 }
 
 fn store_router_with(w: &World, turns: bool, history: bool) -> axum::Router {
+    store_router_of(w, turns, history, false)
+}
+
+/// [`store_router_with`], and whether answers of other models may go along.
+fn store_router_of(w: &World, turns: bool, history: bool, others: bool) -> axum::Router {
     let env = HashMap::from([
+        (
+            "NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS",
+            if others { "1" } else { "0" }.to_string(),
+        ),
         (
             "NOEVIA_FEATURE_SIGN_IN_HISTORY",
             if history { "1" } else { "0" }.to_string(),
@@ -3097,4 +3106,119 @@ async fn asking_for_the_installed_version_makes_no_account_in_the_runner() {
     let state = std::fs::read_to_string(w.homes.join(".runner/state.json")).unwrap();
     let state: Value = serde_json::from_str(&state).unwrap();
     assert_eq!(state["users"].as_object().unwrap().len(), 1, "{state}");
+}
+
+/// `signInOthers`: an answer of another model reaches the program only with the seal the page got with the numbers it
+/// showed, and only while that still says exactly what would go. A Diary mark refuses the message all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_of_other_models_go_along_only_as_shown() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let dir = w.data.join("users").join(B);
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    write("free-chats.json", r#"[{"id":"c1","title":"t"}]"#);
+    let entry = |role: &str, text: &str, more: &str| {
+        format!(r#"{{"role":"{role}","content":"{text}","at":1798286400001{more}}}"#)
+    };
+    let store = |items: &[String]| {
+        write(
+            "history-c1.json",
+            &format!(r#"{{"history":[{}]}}"#, items.join(",")),
+        );
+    };
+    let mut chat = vec![
+        entry("user", "Home?", ""),
+        entry("assistant", "HOME-ANSWER", ""),
+        entry("user", "Half?", ""),
+        entry("assistant", "STOPPED-ANSWER", r#","stopped":true"#),
+    ];
+    store(&chat);
+    let on = [
+        ("NOEVIA_FEATURE_SIGN_IN_HISTORY", "1".to_string()),
+        ("NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS", "1".to_string()),
+    ];
+    let path = "/api/cli-providers/earlier/c1";
+    let shown = call(
+        front_env(&w, true, true, &on).await,
+        "GET",
+        path,
+        MEMBER,
+        "",
+    )
+    .await
+    .json();
+    assert_eq!(
+        (
+            &shown["sent"],
+            &shown["others"],
+            &shown["total"],
+            &shown["unproven"],
+            &shown["old"]
+        ),
+        (&1.into(), &1.into(), &2.into(), &1.into(), &false.into()),
+        "{shown}"
+    );
+    assert_eq!(shown["from"], serde_json::json!([]));
+    let seal = shown["seal"].as_str().unwrap().to_owned();
+    // Off: not a word of it.
+    let off = call(
+        front_env(&w, true, true, &on[..1]).await,
+        "GET",
+        path,
+        MEMBER,
+        "",
+    )
+    .await
+    .json();
+    assert!(
+        off.get("others").is_none() && off.get("seal").is_none(),
+        "{off}"
+    );
+
+    let sent = || {
+        std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let ask = |seal: Option<&str>| {
+        let mut v = serde_json::json!({"userId": B, "prompt": "hi", "chatId": "c1"});
+        if let Some(s) = seal {
+            v["seal"] = s.into();
+        }
+        v.to_string()
+    };
+    chat.push(entry("user", "hi", ""));
+    store(&chat);
+    let router = store_router_of(&w, true, true, true);
+    let switched_off = store_router_of(&w, true, true, false);
+    let wrong = "0".repeat(64);
+    for (router, seal, goes) in [
+        (&router, None, false),
+        (&router, Some(wrong.as_str()), false),
+        (&switched_off, Some(seal.as_str()), false),
+        (&router, Some(seal.as_str()), true),
+    ] {
+        let (status, text) = internal_turn(router, Some(STORE_TOKEN), &ask(seal)).await;
+        assert_eq!(status, 200, "{text}");
+        let last = sent().pop().unwrap();
+        assert_eq!(last.contains("HOME-ANSWER"), goes, "{seal:?}: {last}");
+        assert!(!last.contains("STOPPED-ANSWER"), "{last}");
+    }
+    // The answer changed after the page showed it.
+    chat[1] = entry("assistant", "HOME-CHANGED", "");
+    store(&chat);
+    let (status, _) = internal_turn(&router, Some(STORE_TOKEN), &ask(Some(&seal))).await;
+    assert_eq!(status, 200);
+    assert!(!sent().pop().unwrap().contains("HOME-"));
+    // The Diary comes first, whatever was shown.
+    chat[1] = entry("assistant", "HOME-ANSWER", "");
+    store(&chat);
+    std::fs::create_dir_all(dir.join("diary-touched")).unwrap();
+    write(&format!("diary-touched/{}", hex("c1")), "");
+    let before = sent().len();
+    let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &ask(Some(&seal))).await;
+    assert_eq!(status, 409, "{text}");
+    assert_eq!(sent().len(), before);
 }

@@ -93,6 +93,47 @@ test('the whole chat, only the new message, a Diary chat and one that could not 
   }
 });
 
+const SEAL = 'ab'.repeat(32);
+const withOthers = { state: 'ok', sent: 2, total: 3, tooOld: 0, unproven: 1, from: ['claude'], others: 1, old: false, seal: SEAL };
+
+test('answers of other models: how many go and to whom, and what stays and why, stand there without a press', async () => {
+  for (const [earlier, want, not] of [
+    [withOthers, 'Answers of other models in this chat go to Claude too: 1. Staying here (stopped, made with a tool or file, sensitive, or not checkable): 1.', null],
+    [{ ...withOthers, sent: 3, unproven: 0, others: 2 }, 'Answers of other models in this chat go to Claude too: 2.', /Staying/],
+    [{ ...withOthers, sent: 0, unproven: 3, others: 0, seal: undefined }, 'Staying here (stopped, made with a tool or file, sensitive, or not checkable): 3.', /go to Claude/],
+    [{ ...withOthers, sent: 1, unproven: 2, others: 0, old: true, seal: undefined }, 'Answers of other models stay here: this chat began before Noevia recorded for sure whether the Diary was used.', /Staying/],
+    [some, null, null], [{ ...withOthers, state: 'diary' }, null, null],
+  ]) {
+    await withDom(server, { hash: '#/chat/c1', handler: world({ earlier }).handler }, async (d) => {
+      await mountChat(d);
+      await d.waitFor(() => line(d), { what: 'the line' });
+      assert.equal(d.q('[data-earlier-others]')?.textContent ?? null, want);
+      if (not) assert.doesNotMatch(line(d), not);
+    });
+  }
+});
+
+test('a message carries the seal only of numbers that stand on the screen', async () => {
+  for (const [what, opts, want] of [['shown', { earlier: withOthers }, SEAL], ['nothing of another model', { earlier: some }, undefined], ['the look failed', { status: 500 }, undefined], ['a seal that is none', { earlier: { ...withOthers, seal: 'x' } }, undefined], ['switch off', { on: false, earlier: withOthers }, undefined]]) {
+    const w = world(opts), sent = [];
+    const handler = (rel, method, body) => {
+      if (rel.split('?')[0] !== '/api/chat') return w.handler(rel, method, body);
+      sent.push(body);
+      return new Response('data: {"type":"delta","text":"ok"}\n\ndata: {"type":"done","model":"m"}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+    await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
+      await mountChat(d);
+      await d.setValue(d.qa('textarea[aria-label="Message"]')[0], 'go');
+      await d.click(d.qa('button[aria-label="Send"]')[0]);
+      await d.waitFor(() => sent.length, { what });
+      assert.equal(sent[0].earlierSeal, want, what);
+    });
+  }
+  const { showSeal, shownSeal } = await server.ssrLoadModule('/src/shared/cli-earlier.ts');
+  const gone = showSeal('x1', SEAL); assert.deepEqual(shownSeal('x1'), { earlierSeal: SEAL }); assert.deepEqual(shownSeal('x2'), {});
+  gone(); assert.deepEqual(shownSeal('x1'), {}, 'off the screen, nothing');
+});
+
 test('no line without the switch, without a picked sign-in, or without numbers', async () => {
   for (const [what, opts, asks] of [
     ['switch off', { on: false }, false], ['home model', { chat: {} , history: [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'x', model: 'Synth' }] }, false],
@@ -236,13 +277,14 @@ test('at the reply: what went along with it, in its own numbers; nothing when al
 const NOTES = {
   on: { short: 'Can read earlier answers from your accounts', first: 'Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat.', more: 'Other answers, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
   off: { short: 'Starts fresh with every message', first: 'Your accounts see only the message you type now.', more: 'Earlier messages, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
+  others: { short: 'Can read earlier answers in the chat', first: 'Your accounts see the message you type now and can see earlier questions with their answers in the same chat, also answers of other models.', more: 'Answers made with a tool or a file, project instructions and memories are not sent to them, but an answer can repeat what its model knew from them. Each account uses its own plan.' },
   // The server has not said how it is switched: only what holds either way.
   unknown: { short: null, first: 'Files, project instructions and memories are not sent to your accounts. Each account uses its own plan.', more: null },
 };
 const ROWS = [{ id: 'default', label: 'This server', isDefault: true, managed: true }, { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', chatSource: 'cli:claude-cli', external: true }];
 const menuWorld = (state) => (rel, method) => {
   const p = rel.split('?')[0];
-  if (p === '/api/features') return state === 'unknown' ? json({ error: 'x' }, 503) : { flags: { aiPane: true, cliSignIn: true, perChatModel: true, ...(state === 'on' ? { signInHistory: true } : {}) } };
+  if (p === '/api/features') return state === 'unknown' ? json({ error: 'x' }, 503) : { flags: { aiPane: true, cliSignIn: true, perChatModel: true, ...(state === 'on' || state === 'others' ? { signInHistory: true } : {}), ...(state === 'others' ? { signInOthers: true } : {}) } };
   if (p === '/api/providers') return { providers: ROWS };
   if (p === '/api/providers/status') return { providers: [] };
   if (p === '/api/cli-providers') return { providers: [{ cli: 'claude', title: 'Claude', via: '', installed: true, version: '1', state: 'signed_in', plan: null, email: null, checkedAt: 1, canSignIn: true, enabled: true, loginId: null, models: [{ id: 'opus', name: 'Opus 5.6' }] }] };
@@ -285,7 +327,7 @@ test('all nine languages have words of their own for each state', async () => {
     assert.doesNotMatch(words['chat.earlier.unchecked'], /di[aá]r|tagebuch|journal|dagb/i, `${l}: not a word about the Diary`);
     assert.match(words['chat.earlier.diary'], /di[aá]r|tagebuch|journal|dagb/i, l);
   }
-  for (const key of ['knowsShort', 'knowsNote', 'knowsMore', 'accountsNever', 'freshShort', 'freshNote', 'freshMore']) {
+  for (const key of ['othersShort', 'othersNote', 'othersMore', 'knowsShort', 'knowsNote', 'knowsMore', 'accountsNever', 'freshShort', 'freshNote', 'freshMore']) {
     const seen = new Set();
     for (const l of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
       const words = Object.values(await server.ssrLoadModule(`/src/v2/i18n/chat/${l}.ts`)).find((v) => v && typeof v === 'object' && 'chat.model.freshNote' in v);

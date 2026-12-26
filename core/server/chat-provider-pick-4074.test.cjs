@@ -165,6 +165,12 @@ test('a plain chat on a stub subscription sends only the typed message to the in
   }
 });
 
+test('the page\'s seal goes to the internal turn path as it came', async (t) => {
+  const seen = await fakeStore(t);
+  await send(t, { source: 'cli:claude-cli', model: 'opus', body: { earlierSeal: 'cd'.repeat(32) } });
+  assert.equal(seen[0].body.seal, 'cd'.repeat(32));
+});
+
 test('a model picked from a subscription goes to the internal turn path; its row id is the default and is not sent', async (t) => {
   const seen = await fakeStore(t);
   for (const [row, model, sent] of [['claude-cli', 'opus', { model: 'opus' }], ['codex-cli', 'gpt-6-sol', { cli: 'codex', model: 'gpt-6-sol' }], ['claude-cli', 'claude-cli', {}]]) {
