@@ -128,7 +128,11 @@ async function runMain(browser) {
   const { child, base } = await stub();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: 'dark', reducedMotion: 'no-preference', locale: 'en-GB' });
   try {
-    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+    await ctx.addInitScript(() => {
+      Document.prototype.hasFocus = () => false;
+      localStorage.setItem('noevia.v2.theme', '"dark"');
+      localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: false }));
+    });
     const page = await ctx.newPage();
     await door(base, { notes: make150WithLinks(0) });
     await unlock(ctx, page, base);
@@ -144,7 +148,8 @@ async function runMain(browser) {
     const stored = await page.evaluate(() => localStorage.getItem('noevia.v2.notesView'));
     check(stored === 'map', 'storage remembers only word "map"', stored);
     const allStored = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));
-    check(!/Balcony garden|Sourdough pantry|Novie/.test(allStored), 'no note titles/ids in browser storage');
+    const leaked = /Balcony garden|Sourdough pantry|Reading shelf|Home workshop|Cycling loops|Guitar practice|Weekend trips|n_000|n_001/.exec(allStored);
+    check(!leaked, 'no note titles/ids in browser storage', leaked?.[0]);
 
     // Idle rAF check: zero running requestAnimationFrame at rest!
     const idleRafs = await page.evaluate(async () => {
@@ -179,13 +184,19 @@ async function runMain(browser) {
     await page.locator('[data-map-whole]').click();
     await page.waitForTimeout(300);
 
-    // Base desktop dark/light/true black shots.
+    // Base desktop dark (burgundy), true black (OLED #000), and light (cream paper) shots.
+    await page.evaluate(() => {
+      const r = document.documentElement;
+      r.setAttribute('data-theme', 'dark');
+      r.removeAttribute('data-oled');
+    });
+    await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(OUT, 'qa-150-1280-dark.png') });
     await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'dark'); document.documentElement.setAttribute('data-oled', 'on'); });
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(OUT, 'qa-150-1280-trueblack.png') });
     await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'light'); document.documentElement.removeAttribute('data-oled'); });
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(OUT, 'qa-150-1280-light.png') });
 
     // All 10 theme presets contact sheet!
@@ -226,7 +237,12 @@ async function runPerfAndPhone(browser) {
   const { child, base } = await stub();
   const ctx = await browser.newContext({ viewport: { width: 393, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark', locale: 'en-GB' });
   try {
-    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; localStorage.setItem('noevia.v2.notesView', 'map'); });
+    await ctx.addInitScript(() => {
+      Document.prototype.hasFocus = () => false;
+      localStorage.setItem('noevia.v2.notesView', 'map');
+      localStorage.setItem('noevia.v2.theme', '"light"');
+      localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: false }));
+    });
     const page = await ctx.newPage();
     // 150 notes with ~400 links under 4x slower CPU.
     await door(base, { notes: make150WithLinks(210) });
@@ -242,24 +258,26 @@ async function runPerfAndPhone(browser) {
     check(layoutMs < 1000, `perf: 150 notes / 400 links < 1000 ms (${layoutMs} ms)`);
     await page.waitForTimeout(500);
 
-    // Measure drag frame time under 4x CPU throttle (< 8 ms/frame).
-    const dragMs = await page.evaluate(async () => {
+    // Measure drag frame time under 4x CPU throttle (< 8 ms/frame) using real pointer events that move __zoom.
+    const dragInfo = await page.evaluate(async () => {
       const c = document.querySelector('[data-map-canvas]');
       const r = c.getBoundingClientRect();
       const x0 = r.left + r.width / 2;
       const y0 = r.top + r.height / 2;
+      const zBefore = c.__zoom ? `${Math.round(c.__zoom.x)},${Math.round(c.__zoom.y)}` : 'none';
       const samples = [];
-      c.dispatchEvent(new MouseEvent('mousedown', { clientX: x0, clientY: y0, bubbles: true }));
+      c.dispatchEvent(new MouseEvent('mousedown', { clientX: x0, clientY: y0, button: 0, buttons: 1, bubbles: true, cancelable: true }));
       for (let i = 1; i <= 10; i += 1) {
         const s0 = performance.now();
-        window.dispatchEvent(new MouseEvent('mousemove', { clientX: x0 + i * 8, clientY: y0 + i * 4, bubbles: true }));
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: x0 + i * 8, clientY: y0 + i * 4, button: 0, buttons: 1, bubbles: true, cancelable: true }));
         samples.push(performance.now() - s0);
       }
-      window.dispatchEvent(new MouseEvent('mouseup', { clientX: x0 + 80, clientY: y0 + 40, bubbles: true }));
-      return Math.round((samples.reduce((a, b) => a + b, 0) / samples.length) * 10) / 10;
+      window.dispatchEvent(new MouseEvent('mouseup', { clientX: x0 + 80, clientY: y0 + 40, button: 0, bubbles: true, cancelable: true }));
+      const zAfter = c.__zoom ? `${Math.round(c.__zoom.x)},${Math.round(c.__zoom.y)}` : 'none';
+      return { avg: Math.round((samples.reduce((a, b) => a + b, 0) / samples.length) * 10) / 10, moved: zBefore !== zAfter, zBefore, zAfter };
     });
-    console.log(`PERF: drag avg frame = ${dragMs} ms (4x CPU throttle)`);
-    check(dragMs < 8, `perf: drag frame < 8 ms (${dragMs} ms)`);
+    console.log(`PERF: drag avg frame = ${dragInfo.avg} ms (4x CPU throttle, moved=${dragInfo.moved}: ${dragInfo.zBefore} -> ${dragInfo.zAfter})`);
+    check(dragInfo.avg < 8, `perf: drag frame < 8 ms (${dragInfo.avg} ms)`, dragInfo);
     await page.screenshot({ path: path.join(OUT, 'qa-150-393-dark.png') });
 
     // 2,000-note neighbourhood (< 300 ms) + Showing X of 2000 + Show more.
@@ -295,13 +313,20 @@ async function runDe320(browser) {
   const { child, base } = await stub();
   const ctx = await browser.newContext({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, colorScheme: 'light', locale: 'de-DE' });
   try {
-    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; localStorage.setItem('noevia.v2.notesView', 'map'); });
+    await ctx.addInitScript(() => {
+      Document.prototype.hasFocus = () => false;
+      localStorage.setItem('noevia.v2.notesView', 'map');
+      localStorage.setItem('noevia.v2.theme', '"light"');
+      localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: false }));
+    });
     const page = await ctx.newPage();
     await door(base, { notes: make150WithLinks(0) });
     await unlock(ctx, page, base);
     await page.goto(`${base}/#/agents/notes`);
     await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
-    await page.waitForTimeout(450);
+    await page.waitForTimeout(800);
+    await page.locator('[data-map-whole]').click();
+    await page.waitForTimeout(300);
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(over <= 1, '320-de-light: no horizontal overflow', { over });
     const nearText = await page.locator('.nn-legend-near').textContent();

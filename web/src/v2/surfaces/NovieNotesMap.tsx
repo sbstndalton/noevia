@@ -28,6 +28,8 @@ import {
   type MapPalette,
 } from './novie-notes-map-draw';
 import './novie-notes-map.css';
+import '../i18n/common';
+import '../i18n/novie';
 
 type GroupKey = NoteKind | 'none';
 const ALL_KINDS: readonly GroupKey[] = [...NOTE_KINDS, 'none'];
@@ -634,7 +636,7 @@ export default function NovieNotesMap({
         )}
       </div>
 
-      {!isMobile && <div className="nn-detail-pane">{notePane}</div>}
+      {!isMobile && routeNoteId && <aside className="nn-detail-pane">{notePane}</aside>}
     </div>
   );
 }

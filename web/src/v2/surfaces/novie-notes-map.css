@@ -1,16 +1,17 @@
 /* Her notes map (`surfaces/NovieNotesMap.tsx`): lazy-loaded stylesheet using v2 tokens only. */
-.nn-map-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 420px); flex: 1; min-height: 0; min-width: 0; overflow: hidden }
-.nn-map-layout[data-has-open] { grid-template-columns: minmax(0, 1fr) minmax(320px, 460px) }
+.nn-map-layout { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0; overflow: hidden }
+.nn-map-layout[data-has-open] { grid-template-columns: minmax(0, 1fr) minmax(320px, 440px) }
 @media (max-width: 767px) {
   .nn-map-layout,
   .nn-map-layout[data-has-open] { display: flex; flex-direction: column }
 }
 
-.nn-map-pane { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg); border-inline-end: 1px solid var(--border) }
-@media (max-width: 767px) { .nn-map-pane { border-inline-end: 0 } }
+.nn-map-pane { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg) }
+.nn-map-layout[data-has-open] .nn-map-pane { border-inline-end: 1px solid var(--border) }
+@media (max-width: 767px) { .nn-map-layout[data-has-open] .nn-map-pane { border-inline-end: 0 } }
 
-.nn-map-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg); flex: none }
-.nn-map-search { flex: 1 1 180px; min-width: 0 }
+.nn-map-top { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg); flex: none }
+.nn-map-search { flex: 1 1 0; min-width: 0 }
 .nn-map-search .nn-search-box { min-height: 36px }
 @media (pointer: coarse) { .nn-map-search .nn-search-box { min-height: 44px } }
 .nn-map-controls { display: flex; align-items: center; gap: var(--sp-2); flex: none }

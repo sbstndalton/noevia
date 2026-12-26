@@ -491,7 +491,7 @@ function enforceSunLabelBoxes(
       if (!moved) break;
     }
 
-    // 2. Push moons cleanly outside every sun's reserved below-label box (+ safety margin so sun is always nearest).
+    // 2. Push moons radially outside every sun's reserved below-label box (never flattening into straight rows).
     for (let it = 0; it < 20; it += 1) {
       let moved = false;
       for (const s of suns) {
@@ -501,17 +501,27 @@ function enforceSunLabelBoxes(
         const y2 = y1 + boxH;
         const x1 = s.x - hw;
         const x2 = s.x + hw;
+        const bcx = s.x;
+        const bcy = (y1 + y2) / 2;
         for (const m of moons) {
           // Ensure moon stays strictly farther from the box than the sun's own gap (+ 9 px margin).
           const clear = radW(m) + 12 / k;
           if (m.x + clear <= x1 || m.x - clear >= x2 || m.y + clear <= y1 || m.y - clear >= y2) continue;
           moved = true;
-          const dLeft = m.x + clear - x1;
-          const dRight = x2 - (m.x - clear);
-          const dDown = y2 - (m.y - clear);
-          if (dDown <= dLeft && dDown <= dRight) m.y += dDown + 2 / k;
-          else if (dLeft < dRight) m.x -= dLeft + 2 / k;
-          else m.x += dRight + 2 / k;
+          let dx = m.x - bcx;
+          let dy = m.y - bcy;
+          let dist = Math.hypot(dx, dy);
+          if (dist < 0.01) {
+            const h = seedFromId(m.id);
+            const a = ((h % 360) / 180) * Math.PI;
+            dx = Math.cos(a);
+            dy = Math.abs(Math.sin(a)) + 0.3;
+            dist = Math.hypot(dx, dy);
+          }
+          // Step smoothly outward radially + tiny deterministic jitter so moons keep organic curved orbits.
+          const step = Math.max(4 / k, (clear + boxH * 0.52) * 0.22);
+          m.x += (dx / dist) * step;
+          m.y += (dy / dist) * step;
         }
       }
       if (!moved) break;

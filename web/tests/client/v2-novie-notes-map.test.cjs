@@ -8,7 +8,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { startServer, withDom, tick } = require('./v2-dom-harness.cjs');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
 const WEB = path.resolve(__dirname, '../..');
 const MAP_LOCALES = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
