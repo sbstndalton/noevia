@@ -9,15 +9,16 @@ const { steady } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31879);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
 const BEFORE = process.env.QA_BEFORE === '1'; // pictures of a build from before the card, no checks
 let failed = 0;
-const check = (ok, m) => { if (BEFORE) return; if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+const check = (ok, m, seen) => { if (BEFORE) return; if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }); };
 
 const PENDING = [
@@ -90,7 +91,8 @@ const ONCE = [
         await shot(p, `chat-goes-on-${at}`);
         await way.focus(); await p.keyboard.press('Enter');
         await p.waitForFunction(() => !document.querySelector('[data-approval="open"] [data-question-more]'), null, { timeout: 5000 }).catch(() => {});
-        check(await allow.isEnabled() && await endThere(), `${at} chat, long: Enter on that line leads to the end, uncovered, and then it can be allowed`);
+        const now = { line: await way.count() ? await way.textContent() : null, allow: await allow.isEnabled(), end: await p.evaluate(() => { const r = document.querySelector('[data-request-end]').getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top - 4); return { bottom: Math.round(r.bottom), page: innerHeight, on: hit && `${hit.tagName} ${hit.textContent.trim().slice(0, 40)}` }; }) };
+        check(now.allow && await endThere(), `${at} chat, long: Enter on that line leads to the end, uncovered, and then it can be allowed`, now);
         const sent = answers.length;
         await allow.evaluate((b) => b.click()); await p.waitForTimeout(100);
         check(answers.length === sent, `${at} chat, long: a press in the moment it comes on is no answer`);

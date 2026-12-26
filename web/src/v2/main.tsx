@@ -11,6 +11,7 @@ import { entryAction, setEntryNotice } from './lib/entry-routes';
 import { takeDeviceCodeOffAddress } from './lib/device-route';
 import { checkStaleShell } from '../shared/stale-shell-guard';
 import { startLogo } from './lib/logo-style';
+import { startGlass } from './shell/glass';
 import { startLanguage } from './i18n';
 import { fetchAppAhead, fetchForAccount } from './data/first-load';
 
@@ -34,6 +35,7 @@ const openedWith = window.location.href;
 void checkStaleShell({ href: openedWith });
 // The chosen logo in the page's colours, before anything is drawn. public/v2-boot.js has set the page's colours and the icons' folder already.
 startLogo();
+startGlass();
 // The interface language (saved choice, browser, English): its translations start arriving now, and <html lang> follows it.
 startLanguage();
 
