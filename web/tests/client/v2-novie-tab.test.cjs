@@ -2491,7 +2491,7 @@ test('what he typed outlives a reload, for his account only, at most a day, and 
     const other = new NovieTab('u2', m.deps);
     assert.equal(other.snapshot().draft, '');
     other.type('x'); other.type('');
-    claimDeviceState('u2'); assert.equal(stored(), null);
+    d.w.localStorage.setItem(KEY, kept); claimDeviceState('u2'); assert.equal(stored(), null);
     d.w.localStorage.setItem(KEY, kept); claimDeviceState('u1'); assert.equal(stored(), kept);
     clearDeviceState(); assert.equal(stored(), null);
     d.w.localStorage.setItem(KEY, kept.replace(/"at":\d+/, `"at":${Date.now() - 25 * 3_600_000}`));

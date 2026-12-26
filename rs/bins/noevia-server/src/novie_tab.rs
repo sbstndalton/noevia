@@ -635,8 +635,8 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     let mut state = json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
         "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "approval": approval});
     // Null says that there is none. Without the field nobody knows.
-    if let Some(began) = began {
-        state["began"] = json!(began);
+    if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
+        state.insert("began".into(), json!(began));
     }
     ok(state)
 }
@@ -646,10 +646,10 @@ async fn seen(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
     let pass = need(pass)?;
     let Seen { mark, chat } = body_of(body).await?;
     let _place = place(&settings.shorts).await?;
-    let mut fields = json!({"pass": pass.secret(), "mark": mark});
-    if let Some(chat) = chat {
-        fields["chat"] = json!(chat);
-    }
+    let fields = match chat {
+        Some(chat) => json!({"pass": pass.secret(), "mark": mark, "chat": chat}),
+        None => json!({"pass": pass.secret(), "mark": mark}),
+    };
     match only(door::once(settings, Ask::new("seen", fields)).await?)? {
         Event::Seen { mark } => ok(json!({"mark": mark})),
         _ => Err(Refusal::Odd),
@@ -687,8 +687,8 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 began,
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures});
-                if began == Some(true) {
-                    m["began"] = json!(true);
+                if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
+                    m.insert("began".into(), json!(true));
                 }
                 messages.push(m);
             }
