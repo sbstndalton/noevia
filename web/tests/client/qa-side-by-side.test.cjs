@@ -129,7 +129,9 @@ test('every file in qa/ is a script or is named as something else', () => {
   assert.deepEqual(silent, [], 'never prints PASS: name it in scripts/qa-ci/skip.txt');
 });
 
-test('a temp folder that cannot be removed costs neither the result nor the table', () => {
+// Root removes every folder, so there the case can't be made: a release image runs its tests as root. The page run on the build host doesn't.
+const ROOT = process.getuid?.() === 0 && 'root can remove any folder';
+test('a temp folder that cannot be removed costs neither the result nor the table', { skip: ROOT }, () => {
   // As after a time limit, when the browser still writes into it.
   const r = run({ stuck: "const fs = require('fs'), d = process.env.TMPDIR + '/held'; fs.mkdirSync(d); fs.writeFileSync(d + '/x', ''); fs.chmodSync(d, 0o500); console.log('PASS: a')", fine: "console.log('PASS: a')" }, ['--jobs', '1']);
   const left = /left over: (\S+)/.exec(r.stdout)?.[1];
