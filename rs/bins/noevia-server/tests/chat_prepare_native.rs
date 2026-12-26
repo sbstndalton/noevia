@@ -7529,7 +7529,10 @@ async fn after_an_answer_that_had_to_stay_the_next_one_stays_too() {
     told["says"] = "Your password: hunter2xyz9".into();
     page_turn(&f, &told, false).await;
     let question = told["saved"][0].clone();
-    put_history(&f, &serde_json::json!([question, {"role": "assistant", "content": told["says"]}]));
+    put_history(
+        &f,
+        &serde_json::json!([question, {"role": "assistant", "content": told["says"]}]),
+    );
     assert!(others_now(&f).is_empty());
     assert!(!f.user_dir.join("sign-in-receipts-c1.json").exists());
 }
@@ -7545,10 +7548,7 @@ async fn a_reply_that_was_cut_short_gets_no_receipt() {
     stop_answer(&f, "qa-cut-stop", "qa-cut-1").await;
     let mut rest = Vec::new();
     let _ = client.read_to_end(&mut rest).await;
-    until("the stopped reply was saved", || {
-        replied(&f, "qa-cut-stop")
-    })
-    .await;
+    until("the stopped reply was saved", || replied(&f, "qa-cut-stop")).await;
     assert!(!receipts("qa-cut-stop").exists());
     // Not kept, and gone after the first words.
     seed_turn(&f, "qa-cut-left", "QA synthetic: leave me");

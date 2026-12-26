@@ -1353,7 +1353,8 @@ mod tests {
         assert_eq!(call("wiki_search", r#","public":true"#), None);
         // The second call is known and the first is not: something ran that nobody can name.
         let second = r#"{"type":"tool","index":1,"name":"tavily_search"}"#;
-        let result = r#"{"type":"tool_result","index":1,"name":"tavily_search","result":"r","public":true}"#;
+        let result =
+            r#"{"type":"tool_result","index":1,"name":"tavily_search","result":"r","public":true}"#;
         assert_eq!(told(&[meta, second, result, text]), None);
     }
 

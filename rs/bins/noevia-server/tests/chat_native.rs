@@ -4592,17 +4592,23 @@ async fn receipts_of_core_prepared_turns_inner() {
     {
         let id = format!("qa-r-{n}");
         let words = format!("QA question {n}");
-        let (status, done, _, _) = graph_turn(&script, &as_core_says("plain", history), &url, &f, &id, &words).await;
+        let (status, done, _, _) = graph_turn(
+            &script,
+            &as_core_says("plain", history),
+            &url,
+            &f,
+            &id,
+            &words,
+        )
+        .await;
         assert_eq!((status, done), (200, true), "turn {n}");
         assert_eq!(given(), want, "turn {n}");
     }
     // A look at the public web, really called and run: that answer gets a receipt of its own kind, what follows it the usual one.
     let web = as_core_says("tool_read", "[]");
-    let says: String = arr(web.get("events"))
-        .iter()
-        .filter(|e| e.get("type").as_str() == Some("delta"))
-        .filter_map(|e| e.get("text").as_str().map(str::to_owned))
-        .collect();
+    // The answer as the page saves it: what was said before the call is not part of it.
+    let entry = web.get("record").get("assistantEntry").get("content");
+    let says = entry.as_str().unwrap().to_owned();
     let (status, done, _, _) = graph_turn(&script, &web, &url, &f, "qa-r-w", "QA web?").await;
     assert_eq!((status, done), (200, true));
     assert_eq!(given(), ["other", "looked-up"]);
@@ -4682,9 +4688,13 @@ async fn receipts_of_turns_with_notes_inner() {
     };
     assert!(!noted(&sent), "no notes yet");
     assert_eq!(kinds_of_receipts(&file), ["other"]);
-    graph_page_with(&dir.join(noevia_server::chat_graph::FOLDER), GRAPH_CANARY, 20)
-        .await
-        .expect("chat page written after the turn");
+    graph_page_with(
+        &dir.join(noevia_server::chat_graph::FOLDER),
+        GRAPH_CANARY,
+        20,
+    )
+    .await
+    .expect("chat page written after the turn");
     let (status, done, sent, _) =
         graph_turn(&script, &case, &url, &f, "qa-n-2", "How far apart?").await;
     assert_eq!((status, done), (200, true));
