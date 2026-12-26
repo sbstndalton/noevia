@@ -280,7 +280,9 @@ test('the word that came back is gone at sign-out and for anybody else, also wit
     state.claimDeviceState('b'); assert.equal(got(), null, 'and nobody after');
     const tab = await d.ssr('/src/shared/account-session.ts');
     state.claimDeviceState('a'); put({ by: 'a', ...back }); d.w.localStorage.setItem('noevia:session-account', 'b');
-    assert.ok(tab.accountChangedElsewhere()); assert.equal(got(), null, 'another tab changed the account');
+    // It also sets a timer for a reload that was declined, which would outlive this page.
+    const timer = global.setTimeout; global.setTimeout = () => 0; try { assert.ok(tab.accountChangedElsewhere()); } finally { global.setTimeout = timer; }
+    assert.equal(got(), null, 'another tab changed the account');
     put('{'); state.claimDeviceState('a'); assert.equal(d.w.sessionStorage.getItem(KEY), null);
     state.clearDeviceState();
   });
