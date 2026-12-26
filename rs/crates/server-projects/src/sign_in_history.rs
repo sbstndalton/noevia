@@ -10,6 +10,7 @@
 //! - One receipt per pair ([`Receipts::take`]); a pair without one stays here, whatever the page says about it.
 //! - With `others` a pair without a receipt goes as well when it is a plain answer of another model ([`plain`]) in a chat for
 //!   which it is on record from its first message whether the Diary was used ([`SURE_SINCE_MS`]). Those count as [`OTHER`].
+//!   After a tool that is not on a short list ([`LOOKUPS`]) none of them goes: a later answer can repeat what the tool read.
 //! - The newest pairs that fit into [`MAX_BYTES`] go; none is cut and none is skipped to make room for an older one.
 
 use crate::history::{history_file, safe_chat_id};
@@ -30,6 +31,17 @@ pub const OTHER: &str = "other";
 /// The Diary's own tools mark their chat since a few days earlier, file tools that touch its folder only since the evening
 /// before (diary-place.cjs, `diary_place.rs`). For an older chat nobody can be sure, so what other models said in it stays.
 pub const SURE_SINCE_MS: f64 = 1_798_286_400_000.0;
+
+/// Tools that read nothing of the person's: the public web, the clock. After any other one, known or not, what other models say
+/// later in the chat stays here. A new tool is not on the list until somebody puts it there.
+pub const LOOKUPS: [&str; 6] = [
+    "get_current_time",
+    "tavily_search",
+    "tavily_extract",
+    "tavily_research",
+    "tavily_crawl",
+    "tavily_map",
+];
 
 /// One earlier question with its answer, and the program that gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +138,18 @@ fn unsure(m: &JValue) -> bool {
                 !b.get("at").as_num().is_some_and(|at| at >= SURE_SINCE_MS)
                     || any(b.get("tail"), &unsure)
             }))
+}
+
+/// Whether a tool that is not one of [`LOOKUPS`] was called for the message, for another version of it, or after one.
+fn tooled(m: &JValue) -> bool {
+    let any = |list: &JValue, test: &dyn Fn(&JValue) -> bool| match list {
+        JValue::Arr(items) => items.iter().any(test),
+        list => list.truthy(),
+    };
+    any(m.get("toolCalls"), &|t| {
+        !t.get("name").as_str().is_some_and(|n| LOOKUPS.contains(&n))
+    }) || any(m.get("variants"), &tooled)
+        || any(m.get("branches"), &|b| any(b.get("tail"), &tooled))
 }
 
 /// Whether a message holds nothing but `known` fields; an empty one is as good as none.
@@ -264,10 +288,20 @@ fn locked(
     } else {
         None
     };
+    // From the first such tool on, nothing another model said goes; one in the archive was before everything here.
+    let clean = if old != Some(false) {
+        0
+    } else {
+        match archive_any(data_dir, user, chat, tooled) {
+            Ok(false) => before.iter().position(tooled).unwrap_or(before.len()),
+            Ok(true) => 0,
+            Err(_) => return Ok(Earlier::none(State::Unchecked)),
+        }
+    };
     let mut receipts = Receipts::of(data_dir, user, chat);
     let total = before.iter().filter(|m| asked(m)).count();
     let mut going: Vec<Pair> = Vec::new();
-    for two in before.windows(2) {
+    for (at, two) in before.windows(2).enumerate() {
         let [q, a] = two else { continue };
         if !asked(q) || a.get("role").as_str() != Some("assistant") {
             continue;
@@ -278,7 +312,7 @@ fn locked(
         };
         let cli = receipts
             .take_from(question, answer)
-            .or_else(|| (old == Some(false) && plain(q, a)).then(|| OTHER.to_owned()));
+            .or_else(|| (at.saturating_add(1) < clean && plain(q, a)).then(|| OTHER.to_owned()));
         if let Some(cli) = cli {
             going.push(Pair {
                 question: question.to_owned(),
@@ -666,6 +700,53 @@ mod tests {
             r#""toolCalls":[],"routeTarget":{"route":"cloud","reason":"x"}"#,
         );
         assert_eq!(with_others(&c, &[Q, &cloud]).others(), 1);
+    }
+
+    #[test]
+    fn after_a_tool_that_could_read_the_persons_files_no_other_model_is_quoted() {
+        let c = Chat::new(None);
+        let with = |name: &str| {
+            A.replace(
+                r#""reasoning":"hm""#,
+                &format!(r#""toolCalls":[{{"name":"{name}","status":"done"}}]"#),
+            )
+        };
+        for name in LOOKUPS {
+            assert_eq!(with_others(&c, &[Q, A, Q, &with(name), Q, A]).others(), 2);
+        }
+        for name in ["storage_read_file", "nc_notes_get_note", "added_last_week"] {
+            let e = with_others(&c, &[Q, A, Q, &with(name), Q, A]);
+            assert_eq!((e.others(), e.unproven()), (1, 2), "{name}");
+        }
+        let call = r#"{"role":"assistant","content":"v","toolCalls":[{"name":"x"}]}"#;
+        let variant = A.replace(r#""reasoning":"hm""#, &format!(r#""variants":[{call}]"#));
+        let nameless = A.replace(r#""reasoning":"hm""#, r#""toolCalls":[{}]"#);
+        let version = Q.replace(
+            r#""at""#,
+            &format!(r#""branches":[{{"content":"v","at":1798286400000,"tail":[{call}]}}],"at""#),
+        );
+        for first in [[Q, variant.as_str()], [Q, &nameless], [&version, A]] {
+            let e = with_others(&c, &[first[0], first[1], Q, A]);
+            assert_eq!(e.others(), 0, "{first:?}");
+        }
+        std::fs::write(
+            c.dir().join("history-c1.archive.jsonl"),
+            format!("{Q}\n{call}\n"),
+        )
+        .unwrap();
+        let e = with_others(&c, &[Q, A]);
+        assert_eq!((e.others(), e.old), (0, Some(false)));
+    }
+
+    /// The list may hold nothing but the clock and the tools of the public web's box.
+    #[test]
+    fn no_lookup_reaches_the_persons_things() {
+        const BOXES: &str = include_str!("../../../../core/server/mcp-toolbox-manifest.cjs");
+        for name in LOOKUPS.iter().filter(|n| **n != "get_current_time") {
+            let at = BOXES.find(&format!("'{name}'")).unwrap();
+            let server = BOXES[..at].rfind("server: '").unwrap();
+            assert!(BOXES[server..].starts_with("server: 'tavily'"), "{name}");
+        }
     }
 
     /// The chats as the page itself saves them (web/tests/client/v2-sign-in-others-contract.test.cjs writes and checks the file):

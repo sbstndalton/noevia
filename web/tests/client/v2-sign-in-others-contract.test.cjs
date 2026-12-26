@@ -17,6 +17,7 @@ const answer = (text, { mark = true, routing, before = [] } = {}) => [{ type: 'm
   { type: 'reasoning', text: 'Thinking.' }, { type: 'delta', text }, { type: 'usage', promptTokens: 9, completionTokens: 3, totalTokens: 12, tokensPerSecond: 20 }, { type: 'done', model: 'Synth-8B' }];
 const HELD = { mark: false, routing: { route: 'local', reason: 'sensitive-rule' } };
 const TOOL = { before: [{ type: 'tool', index: 0, name: 'web_search', args: '{"query":"x"}' }, { type: 'tool_result', index: 0, name: 'web_search', text: 'found' }] };
+const FILE = { before: [{ type: 'tool', index: 0, name: 'storage_read_file', args: '{"path":"a.md"}' }, { type: 'tool_result', index: 0, name: 'storage_read_file', text: 'read' }] };
 
 /** Each step is a press; each turn takes the next answer. */
 const CASES = [
@@ -29,6 +30,7 @@ const CASES = [
   ['a plain answer stepped back to', 1, [answer('One.'), answer('Two.')], ['send', 'regenerate', 'previous']],
   ['an edited message', 1, [answer('One.'), answer('Two.')], ['send', 'edit']],
   ['two questions, the second with a tool', 1, [answer('One.'), answer('Two.', TOOL)], ['send', 'send']],
+  ['a file tool, then a plain answer', 0, [answer('One.', FILE), answer('Two.')], ['send', 'send']],
 ];
 
 function numbered(history) {
