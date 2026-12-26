@@ -306,6 +306,8 @@ services:
       # NOEVIA_NOVIE_HEAR_AT: "<another user>@<private address>:<port>"
       # NOEVIA_NOVIE_HEAR_KEY_FILE: /run/novie-hear/key
       # NOEVIA_NOVIE_HEAR_HOST_KEY_FILE: /run/novie-hear/host
+      # Connect Gmail for the same account as NOEVIA_NOVIE_TAB_ACCOUNT (default OFF; docs/mail-connect.md):
+      # NOEVIA_MAIL_SOCKET: /run/mail-service/server.sock
       # What a running answer is doing, for a page that comes back to it (default OFF; live_state.rs):
       # NOEVIA_LIVE_STATUS: "1"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}

@@ -1056,6 +1056,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
+            "bins/noevia-server/src/mail_connect/socket.rs",
+            (
+                &["UnixStream::connect"][..],
+                "Operator-configured absolute path of the isolated mail service's Unix socket (NOEVIA_MAIL_SOCKET); sends only accounts, connect (code/verifier/redirect), and disconnect JSON lines with strict size/time/schema bounds (no TCP/UDP/DNS/external egress)",
+            ),
+        ),
+        (
             "bins/noevia-server/src/novie_tab/door.rs",
             (
                 &["Command::new"][..],
