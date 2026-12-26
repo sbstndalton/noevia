@@ -150,9 +150,9 @@ function runScript(name, log = 'log.txt') {
       const failLines = lines.filter((l) => /^\s*(FAIL\b|not ok\b)/.test(l));
       const passed = lines.filter((l) => /^\s*(PASS|ok)\b/.test(l)).length || lines.filter((l) => PASS_LINE.test(l.trim())).length;
       let reason = '';
-      const cut = timedOut && !failLines.length;
-      if (cut) reason = `CUT OFF after ${Math.round(limit / 1000)}s: ${passed ? `all ${passed} checks until then passed` : 'no check was done yet'}, the rest was not seen`;
-      else if (timedOut) reason = `timed out after ${Math.round(limit / 1000)}s`;
+      const cut = timedOut && !failLines.length && !code; // one that ended with an error of its own just then was not cut off
+      if (cut) reason = `CUT OFF after ${Math.round(limit / 1000)}s: ${passed ? `${passed === 1 ? 'the one check' : `all ${passed} checks`} until then passed` : 'no check was done yet'}, the rest was not seen`;
+      else if (timedOut) reason = `timed out after ${Math.round(limit / 1000)}s${code ? ` (exit code ${code})` : ''}`;
       else if (signal) reason = `killed by ${signal}`;
       else if (code !== 0) reason = `exit code ${code}`;
       else if (failLines.length) reason = 'exit 0 but printed a FAIL line';
@@ -171,7 +171,10 @@ async function runWithRetry(name) {
   // such (never hidden); a real failure fails both times and the run is red.
   if (first.ok || AGAIN !== 'once' || DEADLINE_MS - Date.now() < 120000) return first;
   const second = await runScript(name, 'log-2.txt');
-  return second.ok ? { ...second, flaky: first.reason } : { ...second, reason: `${second.reason} (first try: ${first.reason})` };
+  if (second.ok) return { ...second, flaky: first.reason };
+  // Only cut off is what was cut off both times: a real failure at the first try is the result, whatever the second one ran out of.
+  if (second.cut && !first.cut) return { ...first, reason: `${first.reason} (second try: ${second.reason})` };
+  return { ...second, reason: `${second.reason} (first try: ${first.reason})` };
 }
 
 (async () => {
@@ -191,6 +194,7 @@ async function runWithRetry(name) {
   }));
   if (AGAIN === 'alone') for (const r of [...results.values()].filter((x) => !x.ok)) {
     r.again = await runScript(r.name, 'log-alone.txt');
+    if (!r.again.ok && !r.again.cut) r.cut = false; // alone it really fails
     console.log(`  again, alone ${r.name}: ${r.again.ok ? 'pass' : 'FAIL'} (${r.again.seconds}s)`);
   }
 
@@ -212,7 +216,7 @@ async function runWithRetry(name) {
   console.log(`\n${total}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     const md = [`### Browser QA: ${total}`, '', '| script | result |', '|---|---|',
-      ...rows.map((r) => `| ${r.name} | ${r.skip ? `skipped: ${r.skip}` : r.ok ? `pass (${r.passed} checks${r.flaky ? `; only on the 2nd try, first try: ${r.flaky.replace(/\|/g, '\\|')}` : ''})` : `**${r.cut ? 'CUT OFF' : 'FAIL'}**: ${r.reason.replace(/\|/g, '\\|')}`} |`)].join('\n');
+      ...rows.map((r) => `| ${r.name} | ${r.skip ? `skipped: ${r.skip}` : r.ok ? `pass (${r.passed} checks${r.flaky ? `; only on the 2nd try, first try: ${r.flaky.replace(/\|/g, '\\|')}` : ''})` : `${r.cut ? '' : '**FAIL**: '}${r.reason.replace(/^CUT OFF/, '**CUT OFF**').replace(/\|/g, '\\|')}`} |`)].join('\n');
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`);
   }
 

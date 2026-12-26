@@ -12,7 +12,7 @@ const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist')); const PORT = takePort(); const BASE = `http://127.0.0.1:${PORT}`; const SHOTS = process.env.QA_SHOTS || '';
 const PARTS = (process.env.QA_PART || 'measure').split(' ');
 /** Runs the jobs, a few at a time: each has a browser context of its own. */
-const sideBySide = async (jobs, atOnce = Number(process.env.QA_AT_ONCE) || 3) => { const left = [...jobs]; await Promise.all(Array.from({ length: atOnce }, async () => { while (left.length) await left.shift()(); })); };
+const sideBySide = async (jobs, atOnce = Math.max(1, Math.floor(Number(process.env.QA_AT_ONCE)) || 3)) => { const left = [...jobs]; await Promise.all(Array.from({ length: atOnce }, async () => { while (left.length) await left.shift()(); })); };
 let failed = 0; const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 const THEMES = process.env.QA_THEMES?.split(' ') ?? ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'];
 const PAGES = [['chat', '#/chat/qa-c1'], ['agents', '#/agents'], ['code', '#/code'], ['settings', '#/settings/appearance']];
