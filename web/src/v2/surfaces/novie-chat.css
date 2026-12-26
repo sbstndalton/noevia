@@ -121,13 +121,20 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 /* A low view, also what a phone's keyboard leaves of an upright one: the list, the box and its buttons would leave nothing of the talk. One line in the box stands for the
    list, beside his words where it costs no height, and opens it. */
 .nt-waits { display: none }
-:root[data-short-viewport] .nt-waits { display: flex; flex: none; align-items: center; gap: var(--sp-1); min-height: 44px; padding-inline: var(--sp-2); color: var(--text); font-size: 14px; font-weight: 500; white-space: nowrap }
-:root[data-short-viewport] .nt-box .composer[data-novie-composer="waits"]:has(> .nt-waits) > textarea { flex: 1 1 7em }
-/* Opened, it gets the room of the talk but for its last line (28 px, below the quiet place of 40): the box and its buttons stay in reach. */
-:root[data-short-viewport] .nt-foot-run { display: flex; flex-direction: column; max-height: calc(100% - var(--bar-bottom, 0px) - 68px) }
-:root[data-short-viewport] .nt-queue { flex: 0 1 auto; min-height: 44px }
+:root[data-short-viewport] .nt-waits { display: flex; flex: none; align-items: center; gap: var(--sp-1); min-height: 44px; padding-inline: var(--sp-1); color: var(--text); font-size: 14px; font-weight: 500; white-space: nowrap }
+:root[data-short-viewport] .nt-box .composer[data-novie-composer="waits"]:has(> .nt-waits) > textarea { flex: 1 1 100px }
+.nt-waits-brief { display: none }
+@media (max-width: 380px) { .nt-waits-brief { display: inline } .nt-waits-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
+/* The box and its buttons come first: long words scroll inside it, and the list gets what is left (NovieChat.tsx measures it). While he has that open, one line of his words is enough. */
+:root[data-short-viewport] .nt-box .composer > textarea { max-height: 96px }
+:root[data-short-viewport] .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px }
+:root[data-short-viewport] .nt-queue { max-height: var(--list-h, 64px); padding-block: var(--sp-1) }
+/* She answers while something waits, so nothing stands in the quiet place. */
+:root[data-short-viewport] .nt:has(.nt-waits) > .nt-sky { display: none }
+/* The open list lies where the way to what is new would be. */
+:root[data-short-viewport] .nt-foot-run:has(.nt-queue[data-open]) .nt-below { display: none }
 /* His message first, what Stop does with it after that. */
 :root[data-short-viewport] .nt-queue > [data-novie-after-stop] { order: 1 }
-:root[data-short-viewport] .nt-queue:not([data-open]) { display: none }
+:root[data-short-viewport] .nt-queue:not([data-open], [data-told]), :root[data-short-viewport] .nt-queue:not([data-open]) > :not([data-novie-took-back]) { display: none }
 :root[data-short-viewport] .nt-col { padding-bottom: var(--sp-2) }
 @media (prefers-reduced-motion: reduce) { :is(.nt-doing, .nt-hear) i { animation: none; opacity: 1 } }

@@ -364,7 +364,7 @@ test('opened after he sent them: the page says how many wait, not which, and nev
     Object.assign(m.she, { runs: ['r_1', 'r_2', 'r_3'], novie: 'answering', messages: [line('m_1', 'him', 'One')] });
     const { tab } = await page(d, m);
     assert.match(d.q('[data-novie-more-wait]').textContent, /^2 more of your messages wait for her\.$/);
-    assert.equal(d.q('[data-novie-waits-line]').textContent.trim(), '2 messages wait', 'the line for a low view counts them too');
+    assert.equal(d.q('[data-novie-waits-line] .nt-waits-full').textContent, '2 messages wait', 'the line for a low view counts them too');
     // An asking that began before this message left can't know of it.
     const slow = held(() => status({ runs: ['r_1', 'r_2'], novie: 'answering' }));
     m.she.answer['/status'] = slow.answer;
@@ -930,11 +930,11 @@ test('on a low view one line in the box stands for what waits: it says how many,
     await d.act(async () => { m.on(1).say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }); await tick(); });
     assert.equal(line(), null, 'she is at it, and nothing waits');
     await write('Two');
-    assert.deepEqual([line().textContent.trim(), line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['1 message waits', 'false', false]);
+    assert.deepEqual([line().querySelector('.nt-waits-full').textContent, line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['1 message waits', 'false', false]);
     assert.equal(line().getAttribute('aria-controls'), list().id);
     assert.ok(line().closest('.composer'), 'in the box, beside his words');
     await write('Three');
-    assert.equal(line().textContent.trim(), '2 messages wait');
+    assert.equal(line().querySelector('.nt-waits-full').textContent, '2 messages wait');
     await d.click(line());
     assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['true', true]);
     assert.equal(d.qa('[data-novie-waits]').length, 2);
@@ -947,10 +947,48 @@ test('on a low view one line in the box stands for what waits: it says how many,
     for (const n of [2, 3]) { await d.click(d.q('[data-novie-take-back]')); await d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); }); }
     assert.deepEqual([line(), d.qa('[data-novie-waits]').length], [null, 0]);
     assert.match(d.q('[data-novie-took-back]').textContent, /Taken back/);
-    assert.ok(list().hasAttribute('data-open'), 'and it is in view');
+    assert.deepEqual([list().hasAttribute('data-open'), list().hasAttribute('data-told')], [false, true], 'and only that is in view');
     // The next one that waits is one line again, not an open list.
     await write('Four');
     assert.equal(line().getAttribute('aria-expanded'), 'false');
+    tab.close();
+  });
+});
+
+test('on a low view: one of two is taken back and the list can be shut; while she asks it is folded and the line is no button; what goes away leaves the focus near, and the number is told', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), line = () => d.q('[data-novie-waits-line]'), list = () => d.q('[data-novie-queue]'), said = () => d.q('[data-novie-waits-said]').textContent;
+    // jsdom draws nothing: here everything is drawn that is in the page.
+    d.w.Element.prototype.getClientRects = () => [{}];
+    const write = async (text) => { await d.act(async () => { tab.type(text); void tab.send(); await tick(); }); };
+    const over = (n, result) => d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result, code: null, text: result === 'stopped' ? '' : 'Done.', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); });
+    await write('One'); await d.act(async () => { m.on(1).say({ event: 'accepted', run: 'r_1' }); await tick(); });
+    assert.equal(said(), '');
+    for (const [n, text] of [[2, 'Two'], [3, 'Three']]) { await write(text); await d.act(async () => { m.on(n).say({ event: 'accepted', run: `r_${n}` }); await tick(); }); }
+    assert.equal(said(), '2 messages wait');
+    await d.click(line());
+    const back = d.qa('[data-novie-take-back]')[1]; back.focus(); await d.click(back); await over(3, 'stopped');
+    assert.equal(said(), '1 message waits');
+    assert.ok(d.w.document.activeElement.closest('.nt-queue, .nt-waits'), `the focus is near: ${d.w.document.activeElement.outerHTML.slice(0, 80)}`);
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['true', true]);
+    await d.click(line());
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open'), list().hasAttribute('data-told')], ['false', false, true], 'shut is shut, and what became of the other one is still said');
+    // She asks: her question has the room.
+    await d.click(line()); line().focus();
+    await d.act(async () => { m.on(1).say({ event: 'approval', ...card() }); await tick(); });
+    assert.deepEqual([line().tagName, line().hasAttribute('aria-expanded'), list().hasAttribute('data-open'), list().hasAttribute('data-told')], ['SPAN', false, false, false]);
+    assert.notEqual(d.w.document.activeElement, d.w.document.body);
+    await d.act(async () => { m.on(1).say({ event: 'approval_over', request: 'a_1', result: 'deny' }); await tick(); });
+    assert.deepEqual([line().tagName, line().getAttribute('aria-expanded')], ['BUTTON', 'false'], 'and stays folded after it');
+    // The same with the focus on an entry: the list is put away with it, and the entry is still in the page.
+    await d.click(line()); const entry = d.q('[data-novie-take-back]'); entry.focus();
+    d.w.Element.prototype.getClientRects = function () { return this.closest('.nt-queue') && !this.closest('.nt-queue').hasAttribute('data-open') ? [] : [{}]; };
+    await d.act(async () => { m.on(1).say({ event: 'approval', ...card({ request: 'a_2' }) }); await tick(); });
+    assert.ok(entry.isConnected && d.w.document.activeElement !== entry && d.w.document.activeElement !== d.w.document.body, d.w.document.activeElement.outerHTML.slice(0, 80));
+    await d.act(async () => { m.on(1).say({ event: 'approval_over', request: 'a_2', result: 'deny' }); await tick(); });
+    // She begins with the last one while he is on the line.
+    await d.click(d.q('[data-novie-took-back] button')); line().focus(); await over(1, 'completed');
+    assert.deepEqual([line(), said(), d.w.document.activeElement.className.includes('nt-scroll')], [null, '', true], 'the talk has the focus, not the message box: that would open the keyboard');
     tab.close();
   });
 });
@@ -1595,7 +1633,7 @@ function layout(d, high = () => 100) {
     const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop + above;
     return { top: at, bottom: at + high(line), left: 0, right: 0, width: 300, height: high(line) };
   };
-  return { el, room: (px) => { view = px; }, /** Something above the talk takes so much of the room; its lower edge stays. */ over: (px) => { view += above - px; above = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
+  return { el, room: (px) => { view = px; }, /** Something above the talk takes so much of the room; its lower edge stays. */ over: (px) => { view += above - px; above = px; }, /** He scrolls. */ scrollTo: (y) => d.act(async () => { el.dispatchEvent(new d.w.WheelEvent('wheel', { deltaY: y - el.scrollTop, bubbles: true })); el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
 }
 const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
 const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
@@ -1677,6 +1715,77 @@ test('the keyboard of a phone takes room, and no resize of the window says so: t
       const reads = box.seen('Line 147');
       await room(470);
       assert.equal(box.seen('Line 147') === reads, asks, asks ? 'her question stays where it stood' : 'at the end of the talk he stays at the end');
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); global.ResizeObserver = kept; }
+  });
+});
+
+test('her question comes with a row of buttons that does not fit below its beginning: the page goes on until "Deny" is in view, also when the row grows after that, and never once he has moved', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp(); Object.assign(m.she, { messages: many(100, 130) });
+    const { tab } = await page(d, m), el = d.q('.nt-scroll');
+    // jsdom has no layout: her question at 2600 in a window of 600, and its row ends `row` px below that.
+    let top = 0, row = 640;
+    Object.defineProperties(el, { scrollHeight: { get: () => 5000 }, clientHeight: { get: () => 600 }, scrollTop: { get: () => top, set: (y) => { top = Math.max(0, Math.min(y, 4400)); } } });
+    const proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
+    proto.getBoundingClientRect = function box() { const at = this === el ? [0, 600] : this.classList.contains('nt-foot') ? [0, 2600 + row - top] : [0, 0]; return { top: at[0], bottom: at[1], left: 0, right: 0, width: 0, height: at[1] - at[0] }; };
+    Object.defineProperty(proto, 'offsetTop', { configurable: true, get() { return this.hasAttribute('data-novie-ask') ? 2600 : 0; } });
+    const grew = () => d.act(async () => { for (const w of [...watching]) w.fn([]); });
+    try {
+      await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
+      await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }); await tick(); });
+      assert.equal(top, 2640);
+      row = 700; await grew(); assert.equal(top, 2700, 'the line "It goes on below" came into the row');
+      top = 2650; await grew(); assert.equal(top, 2650, 'he has moved');
+      // The question is over, and he goes to that very place again by chance. The next one comes further down while he reads there.
+      await d.act(async () => { m.say({ event: 'approval_over', request: 'a_1', result: 'deny' }); await tick(); });
+      top = 2700; await d.act(async () => { el.dispatchEvent(new d.w.WheelEvent('wheel', { deltaY: -40, bubbles: true })); el.dispatchEvent(new d.w.Event('scroll')); });
+      await d.act(async () => { m.say({ event: 'approval', ...card({ request: 'a_2' }) }); await tick(); });
+      row = 1500; await grew(); assert.equal(top, 2700, 'the next question leaves him where he reads');
+      await d.act(async () => { tab.close(); });
+    } finally { proto.getBoundingClientRect = rect; delete proto.offsetTop; global.ResizeObserver = kept; }
+  });
+});
+
+test('the page goes to the end, and before the browser says so the box grows or the keyboard comes: he has not scrolled, and the talk goes on following her', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(100, 150) });
+    const { tab } = await page(d, m), grown = new Set(), box = layout(d, (l) => (grown.has(l.textContent.trim()) ? 340 : 100));
+    const grew = () => d.act(async () => { for (const w of [...watching]) w.fn([]); }), told = () => d.act(async () => { box.el.dispatchEvent(new d.w.Event('scroll')); }), below = () => box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight;
+    try {
+      await grew(); await box.scrollTo(99999);
+      const now = performance.now.bind(performance); performance.now = () => now() + 5000; // his last move is a while ago
+      await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
+      assert.equal(below(), 0);
+      // A picture is ready in that moment.
+      grown.add('Line 140'); assert.equal(below(), 240);
+      await told(); assert.equal(below(), 0, 'the talk has grown, and he is at its end');
+      box.room(240); assert.ok(below() > 300);
+      await told(); await grew();
+      assert.equal(below(), 0, 'still at the end');
+      // The box gets smaller and big again before the browser says anything: the place is cut to the end of the moment.
+      await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }); await tick(); });
+      box.room(200); await grew(); box.room(420); box.el.scrollTop = box.el.scrollTop; await grew(); box.room(240);
+      await told(); await grew();
+      assert.equal(below(), 0, 'at the end after that too');
+      // And cut while the box is still another one than before, when her next word is drawn.
+      box.room(420); box.el.scrollTop = box.el.scrollTop; box.room(230);
+      await d.act(async () => { m.say({ event: 'text', add: 'Well. ' }); await tick(); }); await grew();
+      assert.equal(below(), 0, 'her next word finds him at the end');
+      // The same, and the browser is the first to say something.
+      box.room(420); box.el.scrollTop = box.el.scrollTop; box.room(220);
+      await told(); await grew();
+      assert.equal(below(), 0, 'the report of a cut place is no move of his');
+      // His finger is another matter, in that moment too.
+      await d.act(async () => { m.say({ event: 'text', add: 'One ' }); await tick(); });
+      const was = box.el.scrollTop; box.room(200); await box.scrollTo(was - 90); await grew();
+      assert.ok(below() > 90, 'he went up, and stays there');
+      performance.now = now;
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });

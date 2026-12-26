@@ -137,6 +137,8 @@ export const EN_GB_NOVIE = {
   "novie.waits.label": "Waiting for Novie",
   "novie.waits.short.one": "1 message waits",
   "novie.waits.short.other": "{count} messages wait",
+  "novie.waits.brief.one": "1 waits",
+  "novie.waits.brief.other": "{count} wait",
   "novie.waits.head": "This waits until Novie is done. Stop ends only her answer; then she reads the next one.",
   "novie.waits.change": "Change",
   "novie.waits.changeThis": "Change: {text}",
