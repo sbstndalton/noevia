@@ -77,6 +77,8 @@ pub struct ServerSpec {
     pub title: Option<String>,
     pub added_by: Option<String>,
     pub token_env: Option<String>,
+    /// Directory server file access classification (`"sees_files"` or `"public"`); `None` for operator servers.
+    pub file_access: Option<String>,
 }
 
 /// What an account is ready for (its live sign-ins and the keys it holds).
@@ -238,6 +240,9 @@ impl Snapshot {
                             }
                             if let Some(e) = &f.spec.token_env {
                                 items.push(("tokenEnv", JValue::Str(e.clone())));
+                            }
+                            if let Some(fa) = &f.spec.file_access {
+                                items.push(("fileAccess", JValue::Str(fa.clone())));
                             }
                             items.push(("error", opt(&f.error)));
                             items.push(("discoveredAt", JValue::Num(f.discovered_at as f64)));

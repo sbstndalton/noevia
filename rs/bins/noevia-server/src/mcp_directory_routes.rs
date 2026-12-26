@@ -43,8 +43,9 @@ pub const CUSTOM_PREVIEW: &str = "/api/admin/mcp-directory/custom/preview";
 pub const ONE: &str = "/api/admin/mcp-directory/{*}";
 pub const KEYS: &str = "/api/admin/mcp-directory/{*}/keys";
 pub const OAUTH_CLIENT: &str = "/api/admin/mcp-directory/{id}/oauth-client";
+pub const FILE_ACCESS: &str = "/api/admin/mcp-directory/{id}/file-access";
 /// The routes this module answers (routes.toml gives Rust every method of each).
-pub const ROUTES: &[&str] = &[LIST, CUSTOM, CUSTOM_PREVIEW, ONE, KEYS, OAUTH_CLIENT];
+pub const ROUTES: &[&str] = &[LIST, CUSTOM, CUSTOM_PREVIEW, ONE, KEYS, OAUTH_CLIENT, FILE_ACCESS];
 
 const PREVIEW_TTL_MS: i64 = 5 * 60 * 1000;
 const NOT_ADMIN: &str = "Administrator required";
@@ -63,6 +64,7 @@ enum Op {
     Custom { preview: bool },
     Keys(String),
     OauthClient(String),
+    FileAccess(String),
     Delete(String),
     NotAllowed,
 }
@@ -81,6 +83,9 @@ fn op_for(method: &str, path: &str) -> Op {
                 ("PUT", Some(id), Some("keys"), None) if id_ok(id) => Op::Keys(id.to_owned()),
                 ("PUT", Some(id), Some("oauth-client"), None) if id_ok(id) => {
                     Op::OauthClient(id.to_owned())
+                }
+                ("PUT", Some(id), Some("file-access"), None) if id_ok(id) => {
+                    Op::FileAccess(id.to_owned())
                 }
                 ("DELETE", Some(id), None, None) if id_ok(id) => Op::Delete(id.to_owned()),
                 _ => Op::NotAllowed,
@@ -265,6 +270,7 @@ pub async fn serve(
                     Op::Custom { preview } => custom(&ctx, &body, preview).await,
                     Op::Keys(id) => replace_keys(&ctx, &id, &body).await,
                     Op::OauthClient(id) => app_client(&ctx, &id, &body).await,
+                    Op::FileAccess(id) => set_file_access(&ctx, &id, &body).await,
                     Op::Delete(id) => remove(&ctx, &id).await,
                     Op::List | Op::NotAllowed => error(405, "method not allowed"),
                 }
@@ -557,6 +563,10 @@ async fn keep_admin_key(
 // POST /api/admin/mcp-directory
 
 async fn add_registry(ctx: &Ctx, body: &JValue) -> Response<Body> {
+    let file_access = match crate::mcp_directory::parse_file_access_input(body.get("fileAccess")) {
+        Ok(fa) => fa.to_owned(),
+        Err(e) => return failed(&e),
+    };
     let name = body.get("registryName").as_str().unwrap_or("").to_owned();
     let item = match ctx.app.plugin_directory.find_registry_server(&name).await {
         Ok(Some(item)) => item,
@@ -613,6 +623,7 @@ async fn add_registry(ctx: &Ctx, body: &JValue) -> Response<Body> {
                     values: JValue::Obj(Vec::new()),
                     oauth: true,
                     personal: false,
+                    file_access,
                 };
                 return start_oauth_add(ctx, &url, &challenge, new).await;
             }
@@ -633,6 +644,7 @@ async fn add_registry(ctx: &Ctx, body: &JValue) -> Response<Body> {
         values,
         oauth: false,
         personal: has_key && body.get("keyMode").as_str() == Some("personal"),
+        file_access,
     };
     let added = match add_blocking(ctx, new).await {
         Ok(r) => r,
@@ -711,12 +723,17 @@ async fn custom(ctx: &Ctx, body: &JValue, preview: bool) -> Response<Body> {
         }
     }
     let personal = body.get("keyMode").as_str() != Some("shared");
+    let file_access = match crate::mcp_directory::parse_file_access_input(body.get("fileAccess")) {
+        Ok(fa) => fa.to_owned(),
+        Err(e) => return failed(&e),
+    };
     let form = vec![
         title.clone(),
         url.clone(),
         header_name.clone(),
         header_value.clone(),
         if personal { "personal" } else { "shared" }.to_owned(),
+        file_access.clone(),
     ];
     let key = ctx.mcp.preview_key;
     let token = str_of(body.get("previewToken"));
@@ -775,6 +792,7 @@ async fn custom(ctx: &Ctx, body: &JValue, preview: bool) -> Response<Body> {
                     values: JValue::Obj(Vec::new()),
                     oauth: true,
                     personal: false,
+                    file_access,
                 };
                 return start_oauth_add(ctx, &url, &challenge, new).await;
             }
@@ -824,6 +842,7 @@ async fn custom(ctx: &Ctx, body: &JValue, preview: bool) -> Response<Body> {
         values,
         oauth: false,
         personal: has_key && body.get("keyMode").as_str() == Some("personal"),
+        file_access,
     };
     let added = match add_blocking(ctx, new).await {
         Ok(r) => r,
@@ -1006,6 +1025,44 @@ async fn app_client(ctx: &Ctx, id: &str, body: &JValue) -> Response<Body> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// PUT /api/admin/mcp-directory/{id}/file-access
+
+async fn set_file_access(ctx: &Ctx, id: &str, body: &JValue) -> Response<Body> {
+    let raw = body.get("fileAccess");
+    if !matches!(raw, JValue::Str(s) if s == "sees_files" || s == "public") {
+        return error(400, "fileAccess must be \"sees_files\" or \"public\".");
+    }
+    let next = crate::mcp_directory::normalize_file_access(raw.as_str()).to_owned();
+    let row = match row_of(ctx, id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return error(404, "No such server."),
+        Err(e) => return failed(&e),
+    };
+    if next == "public" && !ctx.mcp.egress().url_allowed(&row.url).await {
+        return error(422, "That server’s address is not a public host.");
+    }
+    let (rid, actor, fa) = (row.id.clone(), ctx.actor.clone(), next.clone());
+    let updated = match ctx
+        .mcp
+        .blocking(&ctx.app, move |me, a| {
+            me.set_row_file_access(a, &rid, &fa, &actor)
+        })
+        .await
+        .and_then(|r| r)
+    {
+        Ok(r) => r,
+        Err(e) => return failed(&e),
+    };
+    servers_reply(
+        ctx,
+        200,
+        vec![("server", ctx.mcp.list_json(&updated))],
+        &[],
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------
 // DELETE /api/admin/mcp-directory/{id}
 
 async fn remove(ctx: &Ctx, id: &str) -> Response<Body> {
@@ -1172,6 +1229,9 @@ mod tests {
             op_for("PUT", "/api/admin/mcp-directory/dir-x/oauth-client"),
             Op::OauthClient(_)
         ));
+        assert!(
+            matches!(op_for("PUT", "/api/admin/mcp-directory/dir-x/file-access"), Op::FileAccess(id) if id == "dir-x")
+        );
         assert!(matches!(
             op_for("DELETE", "/api/admin/mcp-directory/dir-x"),
             Op::Delete(_)

@@ -1,0 +1,63 @@
+{
+  "about": "Single source classification table for Diary-place chat marking (core/server/diary-place.cjs and rs/bins/noevia-server/src/diary_place.rs). Every source not explicitly listed as public defaults to sees_files.",
+  "version": 1,
+  "shippedSources": {
+    "core": { "kind": "public", "checkAddress": false },
+    "offline-wikipedia": { "kind": "public", "checkAddress": false },
+    "gdrive": { "kind": "public", "checkAddress": false },
+    "specialist-page-save": { "kind": "public", "checkAddress": false }
+  },
+  "shippedServers": {
+    "tavily": { "kind": "public", "checkAddress": true },
+    "nextcloud": { "kind": "sees_files", "checkAddress": false },
+    "noevia": { "kind": "by_box", "checkAddress": false }
+  },
+  "shippedBoxes": {
+    "diary": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "storage-files": { "kind": "sees_files", "relativeToBaseUrl": true },
+    "project-docs": { "kind": "public", "relativeToBaseUrl": false },
+    "schedules": { "kind": "public", "relativeToBaseUrl": false },
+    "web-search": { "kind": "public", "relativeToBaseUrl": false },
+    "web-crawl": { "kind": "public", "relativeToBaseUrl": false },
+    "nextcloud-notes": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-calendar": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-calendar-admin": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-tasks": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-files": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-file-comments": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-sharing": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-mail": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-mail-send": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-contacts": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-talk": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-tables": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-deck": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-deck-workflow": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-deck-structure": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-deck-notes": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-collectives": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-collectives-admin": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-news": { "kind": "sees_files", "relativeToBaseUrl": false },
+    "nextcloud-cookbook": { "kind": "sees_files", "relativeToBaseUrl": false }
+  },
+  "internalTools": {
+    "diary_read_today": "diary",
+    "diary_read_month": "diary",
+    "diary_list_months": "diary",
+    "diary_append": "diary",
+    "storage_list_folder": "storage-files",
+    "storage_read_file": "storage-files",
+    "storage_find_files": "storage-files",
+    "storage_write_file": "storage-files",
+    "storage_create_folder": "storage-files",
+    "storage_delete_file": "storage-files",
+    "project_list_files": "project-docs",
+    "project_read_file": "project-docs",
+    "project_search": "project-docs",
+    "project_create_file": "project-docs",
+    "project_append_file": "project-docs",
+    "project_replace_text": "project-docs",
+    "schedule_preview": "schedules",
+    "schedule_create": "schedules"
+  }
+}

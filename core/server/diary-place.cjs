@@ -1,18 +1,37 @@
 'use strict';
-// noevia#4670: whether a storage or file tool's call touches the Diary folder, or a folder that was it before. Such a call
-// marks its chat before it runs (toolboxes.cjs), as a Diary tool does. The PLACE decides: the folder itself, anything in it,
-// any folder above it, and whatever can't be judged. Rust's own runner asks the same (noevia-server `diary_place.rs`; both
-// are held to core/contracts/diary-place.v1.vectors.json).
+// Diary-place chat marking decided by a tool's SOURCE (not its name): every source not explicitly listed as `public`
+// in core/contracts/diary-tool-sources.v1.json (or explicitly marked `public` by an admin with a verified public,
+// non-storage address) defaults to `sees_files`. For a `sees_files` source, every call that touches the Diary folder,
+// a former Diary folder, a folder above it, or anything that cannot be judged as a path marks the chat before it runs.
+//
+// Rust's own runner asks the same (noevia-server `diary_place.rs`); both read core/contracts/diary-tool-sources.v1.json
+// and are held to core/contracts/diary-place.v1.vectors.json.
 
-/** noevia's own file tools (rs/crates/storage-tools): their paths start at the connection's address. */
-const OWN_TOOLS = new Set(['storage_list_folder', 'storage_read_file', 'storage_find_files', 'storage_write_file', 'storage_create_folder', 'storage_delete_file']);
-/** The Nextcloud server's file tools: their paths start at the top of the person's files. */
-const NEXTCLOUD_TOOL = /^nc_(?:webdav|share)_/;
-const isStorageTool = (name) => OWN_TOOLS.has(name) || NEXTCLOUD_TOOL.test(String(name || ''));
+const dns = require('node:dns');
+const SOURCE_TABLE = require('../contracts/diary-tool-sources.v1.json');
+const FILE_ACCESS_VALUES = new Set(['sees_files', 'public']);
+const LOOKUP_TIMEOUT_MS = 5000;
 
 /** What a call carries besides places: a file's text, a comment's. Never read as a path. */
 const TEXT_KEYS = new Set(['content', 'message']);
 const FILES_URL = /remote\.php\/(?:dav\/files\/[^/]+|webdav)(?:\/|$)/i;
+
+/** Normalise a stored or requested `fileAccess` value: only exact `'public'` is public; everything else is `'sees_files'`. */
+function normalizeFileAccess(value) {
+  return value === 'public' ? 'public' : 'sees_files';
+}
+
+/** Whether `name` is an internal tool whose box marks paths as relative to the storage connection's baseUrl. */
+function isRelativeToBaseTool(name, source) {
+  if (!name || typeof name !== 'string') return false;
+  if (source && source.directory) return false;
+  if (source && source.auth === 'nextcloud') return false;
+  if (source && source.builtin) return false;
+  if (source && source.auth && source.auth !== 'internal') return false;
+  if (source && source.serverId && source.serverId !== 'noevia') return false;
+  const boxId = Object.hasOwn(SOURCE_TABLE.internalTools, name) ? SOURCE_TABLE.internalTools[name] : null;
+  return !!(boxId && Object.hasOwn(SOURCE_TABLE.shippedBoxes, boxId) && SOURCE_TABLE.shippedBoxes[boxId].relativeToBaseUrl === true);
+}
 
 /** A link that isn't one to the person's own files names a place nobody can tell. */
 function strangeLink(text) {
@@ -21,18 +40,133 @@ function strangeLink(text) {
   return /:\/\/|\.php\//i.test(s) && !FILES_URL.test(s);
 }
 
+function defaultSsrfWasm() {
+  return require('./dav-parse-wasm.cjs');
+}
+
+function hostKey(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const h = String(u.hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+    return h || null;
+  } catch {
+    return null;
+  }
+}
+
+function storageHosts(storage) {
+  const hosts = new Set();
+  if (!storage || typeof storage !== 'object') return hosts;
+  const base = hostKey(storage.baseUrl);
+  if (base) hosts.add(base);
+  if (Array.isArray(storage.formerFolders)) {
+    for (const f of storage.formerFolders) {
+      const fh = hostKey(f && f.base);
+      if (fh) hosts.add(fh);
+    }
+  }
+  return hosts;
+}
+
+/** Whether `url` is a public http(s) endpoint that cannot reach the account's storage host or private/home networks.
+ *  When `resolvedIps` is omitted or empty for a DNS name, returns false (unresolvable fails closed to `sees_files`). */
+function addressPublicAndNotStorage(url, storage, { resolvedIps = null, storageIps = null, wasmLoader = defaultSsrfWasm } = {}) {
+  if (typeof url !== 'string' || !url) return false;
+  if (!storage || typeof storage !== 'object') return false;
+  if (storage.kind === 'local') return true;
+  if (typeof storage.baseUrl !== 'string' || !storage.baseUrl) return false;
+  const targetHost = hostKey(url);
+  if (!targetHost) return false;
+  const stored = storageHosts(storage);
+  if (!stored.size || stored.has(targetHost)) return false;
+
+  let decision;
+  try { decision = wasmLoader().ssrfUrl(url, { mode: 'fetch' }); } catch { return false; }
+  if (!decision || !decision.ok) return false;
+
+  if (Array.isArray(resolvedIps) && resolvedIps.length > 0) {
+    try {
+      if (!wasmLoader().ssrfAddressesPublic(resolvedIps)) return false;
+    } catch { return false; }
+    if (Array.isArray(storageIps) && storageIps.length > 0) {
+      const blocked = new Set(storageIps.map((ip) => String(ip).toLowerCase()));
+      if (resolvedIps.some((ip) => blocked.has(String(ip).toLowerCase()))) return false;
+    }
+  } else if (decision.kind === 'name') {
+    return false;
+  } else if (Array.isArray(storageIps) && storageIps.length > 0) {
+    const blocked = new Set(storageIps.map((ip) => String(ip).toLowerCase()));
+    if (blocked.has(String(decision.host || '').toLowerCase())) return false;
+  }
+  return true;
+}
+
+/** Pure source decision without DNS I/O. Returns `'public'` only on an explicit decision whose required address check passes;
+ *  everything else (missing, unknown, nextcloud, internal unknown, unverified address) returns `'sees_files'`. */
+function classifySource(name, source, storage, opts = {}) {
+  if (!source || typeof source !== 'object') return 'sees_files';
+  if (source.auth === 'nextcloud') return 'sees_files';
+
+  // Built-in / shipped in-app sources (core, offline-wikipedia, gdrive, specialist-page-save).
+  if (typeof source.builtin === 'string' && source.builtin) {
+    if (source.directory) return 'sees_files';
+    const entry = Object.hasOwn(SOURCE_TABLE.shippedSources, source.builtin) ? SOURCE_TABLE.shippedSources[source.builtin] : null;
+    if (!entry || entry.kind !== 'public') return 'sees_files';
+    if (entry.checkAddress && !addressPublicAndNotStorage(source.url, storage, opts)) return 'sees_files';
+    return 'public';
+  }
+
+  // Directory server entries: explicit `fileAccess === 'public'` plus runtime address verification.
+  if (source.directory) {
+    if (normalizeFileAccess(source.fileAccess) !== 'public') return 'sees_files';
+    return addressPublicAndNotStorage(source.url, storage, opts) ? 'public' : 'sees_files';
+  }
+
+  // In-process internal server (`noevia`, auth === 'internal'): decide by explicit internal-tool -> box table.
+  if (source.auth === 'internal') {
+    const boxId = typeof name === 'string' && Object.hasOwn(SOURCE_TABLE.internalTools, name) ? SOURCE_TABLE.internalTools[name] : null;
+    const box = boxId && Object.hasOwn(SOURCE_TABLE.shippedBoxes, boxId) ? SOURCE_TABLE.shippedBoxes[boxId] : null;
+    return box && box.kind === 'public' ? 'public' : 'sees_files';
+  }
+
+  // Operator-configured MCP servers: must appear explicitly as `public` in shippedServers, plus runtime address verification.
+  const id = typeof source.serverId === 'string' ? source.serverId : '';
+  const shipped = id && Object.hasOwn(SOURCE_TABLE.shippedServers, id) ? SOURCE_TABLE.shippedServers[id] : null;
+  if (!shipped || shipped.kind !== 'public') return 'sees_files';
+  if (shipped.checkAddress && !addressPublicAndNotStorage(source.url, storage, opts)) return 'sees_files';
+  return 'public';
+}
+
+/** Whether evaluating `source` requires a runtime DNS lookup of `source.url`. */
+function needsAddressCheck(source) {
+  if (!source || typeof source !== 'object') return false;
+  if (source.auth === 'nextcloud' || source.auth === 'internal') return false;
+  if (typeof source.builtin === 'string' && source.builtin) {
+    if (source.directory) return false;
+    const entry = Object.hasOwn(SOURCE_TABLE.shippedSources, source.builtin) ? SOURCE_TABLE.shippedSources[source.builtin] : null;
+    return !!(entry && entry.kind === 'public' && entry.checkAddress);
+  }
+  if (source.directory) return normalizeFileAccess(source.fileAccess) === 'public';
+  const id = typeof source.serverId === 'string' ? source.serverId : '';
+  const shipped = id && Object.hasOwn(SOURCE_TABLE.shippedServers, id) ? SOURCE_TABLE.shippedServers[id] : null;
+  return !!(shipped && shipped.kind === 'public' && shipped.checkAddress);
+}
+
 /** Whether the call can touch a Diary place. `storage` answers authService.getStorage's connection; one that can't be read
- *  is a place that can't be judged. False for every other tool, and for arguments the executor refuses unread. */
-function touchesDiaryPlace(name, rawArgs, storage, opts) {
-  if (!isStorageTool(name)) return false;
+ *  is a place that can't be judged. False for a verified `public` source, when no storage is connected (`local`), or for
+ *  arguments the executor refuses unread. */
+function touchesDiaryPlace(name, rawArgs, storage, opts = {}) {
   let args;
   try { args = rawArgs ? JSON.parse(rawArgs) : {}; } catch { return false; }
   if (typeof args !== 'object' || args === null || Array.isArray(args)) return false;
   try {
     let at = storage();
-    // No storage is connected: neither kind of tool has anything to read there.
+    // No storage is connected: no tool has anything to read there.
     if (at?.kind === 'local') return false;
-    if (at && OWN_TOOLS.has(name)) {
+    if (classifySource(name, opts.source, at, opts) === 'public') return false;
+    if (at && isRelativeToBaseTool(name, opts.source)) {
       const former = at.formerFolders;
       at = { ...at, baseUrl: '', ...(Array.isArray(former) ? { formerFolders: former.flatMap((f) => f.shut.map((folder) => ({ base: '', folder, shut: [] }))) } : {}) };
     }
@@ -51,6 +185,57 @@ function touchesDiaryPlace(name, rawArgs, storage, opts) {
   } catch { return true; }
 }
 
+async function resolveWithTimeout(hostname, resolve) {
+  let timer;
+  try {
+    const fn = resolve || ((h) => dns.promises.lookup(h, { all: true, verbatim: true }).then((rows) => rows.map((r) => r.address)));
+    const ips = await Promise.race([
+      Promise.resolve().then(() => fn(hostname)),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('lookup timeout')), LOOKUP_TIMEOUT_MS); }),
+    ]);
+    return Array.isArray(ips) ? ips.map(String).filter(Boolean) : [];
+  } catch {
+    return [];
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Async wrapper used at tool-call time: performs live DNS resolution whenever a `public` source requires an address check. */
+async function touchesDiaryPlaceAsync(name, rawArgs, storage, opts = {}) {
+  let args;
+  try { args = rawArgs ? JSON.parse(rawArgs) : {}; } catch { return false; }
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return false;
+  let at;
+  try { at = storage(); } catch { return true; }
+  if (at?.kind === 'local') return false;
+  if (!needsAddressCheck(opts.source)) {
+    return touchesDiaryPlace(name, rawArgs, () => at, opts);
+  }
+  const url = opts.source && typeof opts.source.url === 'string' ? opts.source.url : '';
+  const targetHost = hostKey(url);
+  if (!targetHost) return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps: [] });
+  const storedHosts = [...storageHosts(at)];
+  if (!at || !storedHosts.length || storedHosts.includes(targetHost)) {
+    return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps: [] });
+  }
+  const resolvedIps = await resolveWithTimeout(targetHost, opts.resolve);
+  const storageIpLists = await Promise.all(storedHosts.map((h) => resolveWithTimeout(h, opts.resolve)));
+  const storageIps = storageIpLists.flat();
+  return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps, storageIps });
+}
+
 const UNMARKED_TEXT = 'ERROR: This tool was not run: it may reach your Diary folder, and this chat could not be marked as using the Diary. Nothing was read or changed.';
 
-module.exports = { OWN_TOOLS, isStorageTool, touchesDiaryPlace, UNMARKED_TEXT };
+module.exports = {
+  SOURCE_TABLE,
+  FILE_ACCESS_VALUES,
+  normalizeFileAccess,
+  isRelativeToBaseTool,
+  addressPublicAndNotStorage,
+  classifySource,
+  needsAddressCheck,
+  touchesDiaryPlace,
+  touchesDiaryPlaceAsync,
+  UNMARKED_TEXT,
+};

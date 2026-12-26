@@ -1238,6 +1238,7 @@ fn the_directory_rows_take_only_the_directory_statements_and_the_shared_key_is_a
                 false,
                 true,
                 "[]",
+                "sees_files",
             )
         })
     };

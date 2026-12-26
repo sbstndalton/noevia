@@ -176,6 +176,7 @@ const MCP_DIRECTORY: &[&str] = &[
     "/api/admin/mcp-directory/{*}",
     "/api/admin/mcp-directory/{*}/keys",
     "/api/admin/mcp-directory/{id}/oauth-client",
+    "/api/admin/mcp-directory/{id}/file-access",
 ];
 
 /// The route [`Native::ToolboxesPermitted`] implements (routes.toml gives Rust every method; the
