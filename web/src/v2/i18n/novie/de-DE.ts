@@ -34,7 +34,6 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.lock.first": "Einmal gut zu wissen: Wenn der Tab nach deinem Fingerabdruck fragt und du nicht gerade etwas gedrückt hast, drücke Ablehnen.",
   "novie.lock.button": "Mit Passkey entsperren",
   "novie.lock.waiting": "Wartet auf deinen Passkey…",
-  "novie.lock.kept": "Deine Nachricht steht noch im Feld.",
   "novie.reach.title": "Novie antwortet nicht",
   "novie.reach.updateTitle": "Noevia braucht ein Update",
   "novie.reach.body": "Ihr Computer ist vielleicht aus, oder die Verbindung zu ihm ist unterbrochen. Diese Seite versucht es weiter.",

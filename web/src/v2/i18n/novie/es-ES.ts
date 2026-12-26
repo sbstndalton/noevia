@@ -34,7 +34,6 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.lock.first": "Conviene saberlo, una vez: si la pestaña te pide la huella y no acabas de pulsar nada, pulsa Denegar.",
   "novie.lock.button": "Abrir con tu llave de acceso",
   "novie.lock.waiting": "Esperando tu llave de acceso…",
-  "novie.lock.kept": "Tu mensaje sigue en el cuadro.",
   "novie.reach.title": "Novie no responde",
   "novie.reach.updateTitle": "Noevia necesita una actualización",
   "novie.reach.body": "Puede que su ordenador esté apagado o que la conexión haya fallado. Esta página lo sigue intentando.",

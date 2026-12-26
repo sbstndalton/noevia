@@ -34,7 +34,6 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.lock.first": "Goed om één keer te weten: vraagt het tabblad om je vingerafdruk terwijl je net niets hebt ingedrukt, druk dan op Weigeren.",
   "novie.lock.button": "Ontgrendel met je toegangssleutel",
   "novie.lock.waiting": "Wacht op je toegangssleutel…",
-  "novie.lock.kept": "Je bericht staat nog in het vak.",
   "novie.reach.title": "Novie antwoordt niet",
   "novie.reach.updateTitle": "Noevia heeft een update nodig",
   "novie.reach.body": "Haar computer staat misschien uit, of de verbinding is weg. Deze pagina blijft het proberen.",

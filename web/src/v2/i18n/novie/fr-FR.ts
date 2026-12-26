@@ -34,7 +34,6 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.lock.first": "Bon à savoir, une fois : si l’onglet demande votre empreinte alors que vous ne venez pas d’appuyer sur quelque chose, appuyez sur Refuser.",
   "novie.lock.button": "Ouvrir avec votre clé d’accès",
   "novie.lock.waiting": "En attente de votre clé d’accès…",
-  "novie.lock.kept": "Votre message est toujours dans le champ.",
   "novie.reach.title": "Novie ne répond pas",
   "novie.reach.updateTitle": "Noevia a besoin d’une mise à jour",
   "novie.reach.body": "Son ordinateur est peut-être éteint, ou la connexion est coupée. Cette page continue d’essayer.",

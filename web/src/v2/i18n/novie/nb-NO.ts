@@ -34,7 +34,6 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.lock.first": "Greit å vite, én gang: Hvis fanen ber om fingeravtrykket ditt og du ikke nettopp trykket på noe, trykk Avslå.",
   "novie.lock.button": "Lås opp med tilgangsnøkkelen",
   "novie.lock.waiting": "Venter på tilgangsnøkkelen…",
-  "novie.lock.kept": "Meldingen din står fortsatt i feltet.",
   "novie.reach.title": "Novie svarer ikke",
   "novie.reach.updateTitle": "Noevia må oppdateres",
   "novie.reach.body": "Maskinen hennes kan være av, eller forbindelsen er nede. Denne siden fortsetter å prøve.",

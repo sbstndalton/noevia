@@ -113,6 +113,19 @@ async function walk(browser, size, scheme) {
     check((await ctx.cookies(`${base}/api/chat`)).every((c) => c.name !== 'noevia_novie_pass'), `${at}: and no other route gets it`);
     await fits('hello');
     await shot('2-hello');
+    // What he typed is there after a reload; locked, the page says nothing about it.
+    await box.fill('half a thought');
+    await page.reload();
+    await box.waitFor({ timeout: 15000 });
+    check(await box.inputValue() === 'half a thought', `${at}: what he typed outlives a reload`);
+    await door(base, { forget: true });
+    await page.reload();
+    await page.locator('[data-novie-unlock]').waitFor({ timeout: 15000 });
+    check(!/half a thought|message|box/i.test(await page.locator('.nt').innerText()), `${at}: locked, the page says nothing about it`);
+    await page.locator('[data-novie-unlock]').click();
+    await box.waitFor({ timeout: 15000 });
+    check(await box.inputValue() === 'half a thought', `${at}: and unlocked it is there`);
+    await box.fill('');
     if (size.phone) {
       await page.locator('main [data-menu-button]').first().tap(); // her own tab, pressed again, goes to the end of the talk
       const menu = page.locator('[data-phone-menu]');
@@ -481,6 +494,41 @@ async function still(browser) {
   }
 }
 
+/** Two real tabs of one browser, with its own storage and locks: each keeps its own draft over a reload, and one that is closed leaves its draft to the next new one. */
+async function tabs(browser) {
+  const { child, base } = await stub(true), at = 'two tabs', ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' }), wrong = [];
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // this script presses the button
+    await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    const tab = async (locked) => {
+      const page = await ctx.newPage(); page.on('pageerror', (e) => wrong.push(String(e)));
+      await page.goto(`${base}/#/agents`);
+      if (locked) { await page.locator('[data-novie-unlock]').waitFor({ timeout: 20000 }); await passkey(ctx, page, base); await page.locator('[data-novie-unlock]').click(); }
+      await page.locator('[data-novie-box]').waitFor({ timeout: 20000 }); await page.waitForTimeout(400);
+      return page;
+    };
+    const box = (page) => page.locator('[data-novie-box]'), has = (page) => box(page).inputValue();
+    const again = async (page) => { await page.reload(); await box(page).waitFor({ timeout: 20000 }); await page.waitForTimeout(400); };
+    const one = await tab(true); await box(one).fill('My long message');
+    const two = await tab(false);
+    check(await has(two) === '', `${at}: the second one shows nothing of the first`, await has(two));
+    await again(one);
+    check(await has(one) === 'My long message' && await has(two) === '', `${at}: the first one is loaded again and has its words`, [await has(one), await has(two)]);
+    await box(two).fill('Something else'); await again(two); await again(one);
+    check(await has(one) === 'My long message' && await has(two) === 'Something else', `${at}: both loaded again, each has its own`, [await has(one), await has(two)]);
+    await box(two).fill('One'); await two.locator('[data-novie-send]').click(); await two.waitForFunction(() => document.querySelector('[data-novie-said]') && !document.querySelector('[data-novie-live]'), null, { timeout: 20000 });
+    check(await has(one) === 'My long message' && await has(two) === '', `${at}: sent in one, and the other keeps its words`, [await has(one), await has(two)]);
+    // "Duplicate" gives the new tab a copy of the old one's own storage.
+    const own = await one.evaluate(() => JSON.stringify(sessionStorage)); check(!/novieTab\.tab/.test(own), `${at}: a duplicate finds no name to share`, own);
+    await one.close({ runBeforeUnload: false }); await two.waitForTimeout(500);
+    check(await has(two) === '', `${at}: closed, and the one that is open is left alone`, await has(two));
+    const three = await tab(false);
+    check(await has(three) === 'My long message', `${at}: the next new one has what was left`, await has(three));
+    await again(three); check(await has(three) === 'My long message', `${at}: and keeps it`, await has(three));
+    check(wrong.length === 0, `${at}: no error on the page`, wrong);
+  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); } finally { await ctx.close(); child.kill(); }
+}
+
 /** He turns the phone while a long question is open: the row of buttons gets another height. "Allow once" comes on only with the end above it, and it does come on. */
 async function turned(browser) {
   const { child, base } = await stub(true);
@@ -827,13 +875,15 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
+    // QA_ONLY=tabs: only two tabs with a draft each.
+    if (process.env.QA_ONLY === 'tabs') await tabs(browser);
     // QA_ONLY=waits: only the line that stands for what waits, where there is least room.
-    if (process.env.QA_ONLY === 'waits') await lowWaits(browser);
+    else if (process.env.QA_ONLY === 'waits') await lowWaits(browser);
     // QA_ONLY=still: only that nothing he reads moves when her line comes and goes.
     else if (process.env.QA_ONLY === 'still') await still(browser);
     // QA_ONLY=turned: only what "Allow once" does when the phone is turned, also against an older page.
     else if (process.env.QA_ONLY === 'turned') await turned(browser);
-    else await Promise.all([off(browser), narrow(browser), elsewhere(browser), still(browser), lowWaits(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    else await Promise.all([off(browser), narrow(browser), elsewhere(browser), still(browser), lowWaits(browser), tabs(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
