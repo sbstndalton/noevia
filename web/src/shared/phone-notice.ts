@@ -1,5 +1,6 @@
 // Phone notice ("Novie wrote") client controller, API calls, and pure state logic.
 // Endpoints and push keys go only to the server (never logged, never stored in browser storage).
+import { accountChangedElsewhere } from './account-session';
 import { apiFetch } from './api';
 import {
   SW_PATH,
@@ -621,7 +622,8 @@ function inTime<T>(step: Promise<T>): Promise<T> {
 export const phoneNoticeController = createPhoneNoticeController({
   getEnv: readPushEnvInput,
   getLocale: () => currentLocale,
-  getUserId: noticeAccount,
+  // A tab whose account another tab has replaced decides nothing any more: what is here may be the other one's.
+  getUserId: () => (accountChangedElsewhere() ? '' : noticeAccount()),
   getDeviceLabel: () => defaultDeviceLabel(),
   fetchNotices,
   findRegistration: () => inTime(findOurRegistration()),

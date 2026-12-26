@@ -93,13 +93,14 @@ function loadBrowser({ localStorage = fakeStorage(), navigator, window = { locat
   return { ex, localStorage };
 }
 
-function loadLib({ apiFetch = async () => new Response('', { status: 404 }), navigator, window = { location: { origin: 'https://app.example' } }, Notification, localStorage = fakeStorage() } = {}) {
+function loadLib({ apiFetch = async () => new Response('', { status: 404 }), navigator, window = { location: { origin: 'https://app.example' } }, Notification, localStorage = fakeStorage(), replaced = () => false } = {}) {
   const browserMod = loadBrowser({ localStorage, navigator, window }).ex;
   const ex = {};
   vm.runInNewContext(transpile(LIB_FILE), {
     exports: ex,
     require: (id) => {
       if (id === './api') return { apiFetch };
+      if (id === './account-session') return { accountChangedElsewhere: replaced };
       if (id === './phone-notice-browser') return browserMod;
       return {};
     },
@@ -348,8 +349,8 @@ function world() {
       await here(step(name));
       return said;
     };
-    const { ex, browserMod } = loadLib({ apiFetch, navigator, Notification, localStorage: w.storage, window: { location: { origin: 'https://app.example' }, PushManager() {}, Notification } });
-    const t = { close() { life.closed = true; }, ex, b: browserMod, c: ex.phoneNoticeController, get view() { return ex.phoneNoticeController.getSnapshot().view.kind; }, get says() { return ex.phoneNoticeController.getSnapshot().feedback?.key.split('.').pop() ?? null; } };
+    const { ex, browserMod } = loadLib({ apiFetch, navigator, Notification, localStorage: w.storage, replaced: () => life.replaced === true, window: { location: { origin: 'https://app.example' }, PushManager() {}, Notification } });
+    const t = { close() { life.closed = true; }, replaced() { life.replaced = true; }, ex, b: browserMod, c: ex.phoneNoticeController, get view() { return ex.phoneNoticeController.getSnapshot().view.kind; }, get says() { return ex.phoneNoticeController.getSnapshot().feedback?.key.split('.').pop() ?? null; } };
     if (user) browserMod.claimPhoneNotice(user); else void browserMod.endPhoneNoticeOfNobody();
     return t;
   };
@@ -413,6 +414,9 @@ test('a session that ended without a word, another account’s sign-in and anoth
   s = await switchedOn(); s.w.signIn('b'); const b = s.w.tab('b'); await quiet(); await b.c.look(); await b.c.turnOn(); assert.equal(b.view, 'on');
   await s.t.b.endOwnPhoneNotice(); await s.t.b.releasePhoneNotice(); await quiet();
   assert.deepEqual(s.w.arrivesFor(), ['b']); assert.deepEqual(s.w.mark(), { for: 'b' });
+  // Nor by a look or a press on A's card, in the moment before that tab reloads.
+  s = await switchedOn(); s.w.signIn('b'); const c = s.w.tab('b'); await quiet(); await c.c.look(); await c.c.turnOn(); s.t.replaced(); s.w.calls.length = 0;
+  await s.t.c.look(); await s.t.c.turnOn(); assert.deepEqual(s.w.calls, []); assert.deepEqual(s.w.arrivesFor(), ['b']);
 });
 
 test('closed in the middle of switching on, at every step: another account gets nothing, the same one sees "off" and it is off', async () => {
