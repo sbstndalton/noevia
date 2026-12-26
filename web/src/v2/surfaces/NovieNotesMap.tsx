@@ -276,14 +276,32 @@ export default function NovieNotesMap({
     if (notes.length <= MAX_WHOLE_MAP_NOTES) return null;
     if (centerId && notes.some((n) => n.id === centerId)) return centerId;
     if (routeNoteId && notes.some((n) => n.id === routeNoteId)) return routeNoteId;
-    return pickDefaultCenter(notes, laidSet);
+    if (typeof performance !== 'undefined' && performance.mark) {
+      performance.clearMarks('nn-map:pick-s');
+      performance.clearMeasures('nn-map:pick');
+      performance.mark('nn-map:pick-s');
+    }
+    const id = pickDefaultCenter(notes, laidSet);
+    if (typeof performance !== 'undefined' && performance.measure) {
+      try { performance.measure('nn-map:pick', 'nn-map:pick-s'); } catch { /* ignore */ }
+    }
+    return id;
   }, [notes, centerId, routeNoteId, laidSet]);
 
   const neighbourhood = useMemo(() => {
     if (notes.length <= MAX_WHOLE_MAP_NOTES || !effectiveCenterId) {
       return { notes: [...notes], hasMore: false, total: notes.length };
     }
-    return buildNeighbourhood(notes, effectiveCenterId, 2, neighbourhoodLimit, neighbourhoodExpanded);
+    if (typeof performance !== 'undefined' && performance.mark) {
+      performance.clearMarks('nn-map:nb-s');
+      performance.clearMeasures('nn-map:nb');
+      performance.mark('nn-map:nb-s');
+    }
+    const res = buildNeighbourhood(notes, effectiveCenterId, 2, neighbourhoodLimit, neighbourhoodExpanded);
+    if (typeof performance !== 'undefined' && performance.measure) {
+      try { performance.measure('nn-map:nb', 'nn-map:nb-s'); } catch { /* ignore */ }
+    }
+    return res;
   }, [notes, effectiveCenterId, neighbourhoodLimit, neighbourhoodExpanded]);
 
   const searchHits = useMemo(() => {
@@ -671,6 +689,11 @@ export default function NovieNotesMap({
 
     layoutKeyRef.current = nextKey;
     layoutDoneRef.current = false;
+    if (typeof performance !== 'undefined' && performance.mark) {
+      performance.clearMarks('nn-map:layout-s');
+      performance.clearMeasures('nn-map:layout');
+      performance.mark('nn-map:layout-s');
+    }
     const runner = createSlicedLayout(neighbourhood.notes, size.w, size.h, {
       priorPlaces: priorPlacesRef.current,
     });
@@ -691,6 +714,9 @@ export default function NovieNotesMap({
         layoutRafRef.current = null;
         layoutDoneRef.current = true;
         paintSnapRef.current(res.transform);
+        if (typeof performance !== 'undefined' && performance.measure) {
+          try { performance.measure('nn-map:layout', 'nn-map:layout-s'); } catch { /* ignore */ }
+        }
         // Cache final places in memory so a newly added note moves others minimally.
         const nextPrior = new Map<string, { x: number; y: number }>();
         for (const n of runner.nodes) nextPrior.set(n.id, { x: n.x, y: n.y });

@@ -575,7 +575,8 @@ async function runPerfAndPhone(browser) {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
 
-    // 2,000-note neighbourhood (< 300 ms) + Showing X of 2000 + Show more.
+    // 2,000-note neighbourhood: map's own work (pick + neighbourhood + layout) < 300 ms at 4x,
+    // whole navigation until [data-map-showing] visible < 1000 ms at 4x.
     const big = Array.from({ length: 2000 }, (_, i) => ({
       id: `b_${String(i).padStart(4, '0')}`,
       title: `Big note ${i}`,
@@ -588,11 +589,32 @@ async function runPerfAndPhone(browser) {
     await door(base, { notes: big });
     await page.goto(`${base}/#/agents`);
     await page.waitForTimeout(100);
+    await page.evaluate(() => {
+      performance.clearMarks('nn-map:pick-s');
+      performance.clearMeasures('nn-map:pick');
+      performance.clearMarks('nn-map:nb-s');
+      performance.clearMeasures('nn-map:nb');
+      performance.clearMarks('nn-map:layout-s');
+      performance.clearMeasures('nn-map:layout');
+    });
     const nbStart = Date.now();
     await page.goto(`${base}/#/agents/notes`);
     await page.locator('[data-map-showing]').waitFor({ timeout: 15000 });
     const nbMs = Date.now() - nbStart;
-    console.log(`PERF: 2000-note neighbourhood = ${nbMs} ms (4x CPU throttle)`);
+    await page.waitForFunction(() => performance.getEntriesByName('nn-map:layout').length > 0, { timeout: 5000 });
+    const nbParts = await page.evaluate(() => {
+      const last = (name) => {
+        const list = performance.getEntriesByName(name);
+        return list.length ? Math.round(list[list.length - 1].duration * 10) / 10 : 0;
+      };
+      const pickMs = last('nn-map:pick');
+      const chooseMs = last('nn-map:nb');
+      const layoutMs = last('nn-map:layout');
+      return { pickMs, chooseMs, layoutMs, mapWorkMs: Math.round((pickMs + chooseMs + layoutMs) * 10) / 10 };
+    });
+    console.log(`PERF: 2000-note visible = ${nbMs} ms (limit < 1000 ms), mapWork = ${nbParts.mapWorkMs} ms (limit < 300 ms: pick=${nbParts.pickMs}, nb=${nbParts.chooseMs}, layout=${nbParts.layoutMs}) (4x CPU throttle)`);
+    check(nbParts.mapWorkMs > 0 && nbParts.mapWorkMs < 300, `perf: 2000-note map work < 300 ms at 4x (${nbParts.mapWorkMs} ms)`, nbParts);
+    check(nbMs < 1000, `perf: 2000-note visible < 1000 ms at 4x (${nbMs} ms)`, { nbMs, ...nbParts });
     const showingText = (await page.locator('[data-map-showing]').textContent() || '').trim();
     check(/Showing \d+ of 2000/.test(showingText), '2000-note map shows "Showing X of 2000"', showingText);
     check((await page.locator('[data-map-show-more]').count()) === 1, '2000-note map shows "Show more" button');

@@ -146,23 +146,48 @@ export function buildMapGraph(notes: readonly MapNoteInput[]): {
 
 /** Pick a deterministic initial centre note for >150-note neighbourhoods (laid first, else biggest hub). */
 export function pickDefaultCenter(notes: readonly MapNoteInput[], laidIds?: ReadonlySet<string>): string | null {
-  if (!notes.length) return null;
+  const count = notes.length;
+  if (!count) return null;
   if (laidIds && laidIds.size > 0) {
     for (const n of notes) {
       if (laidIds.has(n.id)) return n.id;
     }
   }
-  const { sorted, degrees } = buildMapGraph(notes);
-  let bestIdx = 0;
-  for (let i = 1; i < sorted.length; i += 1) {
-    if ((degrees[i] ?? 0) > (degrees[bestIdx] ?? 0)) bestIdx = i;
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < count; i += 1) indexById.set(notes[i]!.id, i);
+  const degrees = new Int32Array(count);
+  const seen = new Set<number>();
+  for (let i = 0; i < count; i += 1) {
+    const links = notes[i]!.links;
+    for (let li = 0; li < links.length; li += 1) {
+      const j = indexById.get(links[li]!);
+      if (j === undefined || j === i) continue;
+      const key = i < j ? i * count + j : j * count + i;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      degrees[i]! += 1;
+      degrees[j]! += 1;
+    }
   }
-  return sorted[bestIdx]!.id;
+  let bestIdx = 0;
+  let bestDeg = degrees[0]!;
+  let bestId = notes[0]!.id;
+  for (let i = 1; i < count; i += 1) {
+    const deg = degrees[i]!;
+    const id = notes[i]!.id;
+    if (deg > bestDeg || (deg === bestDeg && id < bestId)) {
+      bestIdx = i;
+      bestDeg = deg;
+      bestId = id;
+    }
+  }
+  return notes[bestIdx]!.id;
 }
 
 /**
  * Extract a deterministic BFS neighbourhood up to `depth` steps around `centerId`,
  * considering links in both directions and capping at `limit` notes.
+ * Allocates adjacency sets ONLY for active frontier nodes (never for unshown notes).
  */
 export function buildNeighbourhood(
   allNotes: readonly MapNoteInput[],
@@ -176,18 +201,9 @@ export function buildNeighbourhood(
     return { notes: [...allNotes], hasMore: false, total };
   }
   const byId = new Map<string, MapNoteInput>();
-  const adj = new Map<string, Set<string>>();
-  for (const n of allNotes) {
+  for (let i = 0; i < total; i += 1) {
+    const n = allNotes[i]!;
     byId.set(n.id, n);
-    adj.set(n.id, new Set());
-  }
-  for (const n of allNotes) {
-    const out = adj.get(n.id)!;
-    for (const target of n.links) {
-      if (target === n.id || !byId.has(target)) continue;
-      out.add(target);
-      adj.get(target)!.add(n.id);
-    }
   }
   const start = byId.has(centerId) ? centerId : allNotes[0]?.id;
   if (!start) return { notes: [], hasMore: false, total };
@@ -198,10 +214,35 @@ export function buildNeighbourhood(
   let hasMore = false;
 
   for (let d = 0; (expandBeyondDepth || d < depth) && frontier.length > 0; d += 1) {
+    // Only track neighbours for the small active frontier (never build sets for all 2,000 notes).
+    const frontierAdj = new Map<string, Set<string>>();
+    for (let fi = 0; fi < frontier.length; fi += 1) {
+      const id = frontier[fi]!;
+      const set = new Set<string>();
+      const out = byId.get(id)!.links;
+      for (let li = 0; li < out.length; li += 1) {
+        const target = out[li]!;
+        if (target !== id && byId.has(target)) set.add(target);
+      }
+      frontierAdj.set(id, set);
+    }
+    for (let i = 0; i < total; i += 1) {
+      const n = allNotes[i]!;
+      const links = n.links;
+      for (let li = 0; li < links.length; li += 1) {
+        const target = links[li]!;
+        if (target === n.id) continue;
+        const set = frontierAdj.get(target);
+        if (set) set.add(n.id);
+      }
+    }
+
     const next: string[] = [];
-    for (const id of frontier) {
-      const nbrs = [...(adj.get(id) ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      for (const nb of nbrs) {
+    for (let fi = 0; fi < frontier.length; fi += 1) {
+      const id = frontier[fi]!;
+      const nbrs = [...frontierAdj.get(id)!].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      for (let ni = 0; ni < nbrs.length; ni += 1) {
+        const nb = nbrs[ni]!;
         if (visited.has(nb)) continue;
         if (chosen.length >= limit) {
           hasMore = true;
@@ -216,10 +257,22 @@ export function buildNeighbourhood(
     if (expandBeyondDepth && chosen.length >= limit) break;
   }
   if (!hasMore && chosen.length < total) {
-    // Check whether any chosen node still has unshown neighbours beyond `depth` or `limit`.
-    outer: for (const n of chosen) {
-      for (const nb of adj.get(n.id) ?? []) {
-        if (!visited.has(nb)) { hasMore = true; break outer; }
+    // Check outgoing links of shown notes first; scan incoming links only if none point outside.
+    outer: for (let ci = 0; ci < chosen.length; ci += 1) {
+      const links = chosen[ci]!.links;
+      for (let li = 0; li < links.length; li += 1) {
+        const nb = links[li]!;
+        if (byId.has(nb) && !visited.has(nb)) { hasMore = true; break outer; }
+      }
+    }
+    if (!hasMore) {
+      outerIn: for (let i = 0; i < total; i += 1) {
+        const n = allNotes[i]!;
+        if (visited.has(n.id)) continue;
+        const links = n.links;
+        for (let li = 0; li < links.length; li += 1) {
+          if (visited.has(links[li]!)) { hasMore = true; break outerIn; }
+        }
       }
     }
   }
