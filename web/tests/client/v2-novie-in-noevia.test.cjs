@@ -243,13 +243,53 @@ test('"on" with every answer lost: it may be on, so no position is shown and "Tu
     assert.match(note(d), /isn’t clear whether this is on or off\.$/);
     const off = d.byText('button', 'Turn it off'); assert.equal(d.w.document.activeElement, off, 'the keyboard is on it');
     await lookAgain(d); assert.ok(d.byText('button', 'Turn it off'), 'still there while nothing answers');
-    w.ctl.post = null; w.ctl.get = 200; await click(d, off);
-    assert.deepEqual(posts(d), [[PAGE, { on: true }], [PAGE, { on: false }]]);
+    // Turned off by hand: nothing is confirmed while that is on its way, nor when its answer gets lost too.
+    const unsure = (when) => { assert.equal(sw(d), null, when); assert.equal(d.q('[data-novie-door]').getAttribute('data-novie-door'), 'unknown', when); assert.ok(d.byText('button', 'Turn it off'), when); };
+    let answer;
+    w.ctl.post = () => new Promise((resolve, reject) => { answer = () => reject(new TypeError('fetch failed')); });
+    await click(d, off);
+    unsure('while "off" is on its way'); assert.equal(note(d), 'Closing…'); assert.equal(d.byText('button', 'Turn it off').disabled, true);
+    await d.act(async () => { answer(); }); await d.settle(); await d.settle();
+    unsure('"off" got lost'); assert.match(note(d), /isn’t clear whether this is on or off\.$/); assert.equal(d.byText('button', 'Turn it off').disabled, false);
+    w.ctl.post = () => new Promise((resolve) => { answer = () => { w.ctl.get = 200; w.st.on = false; resolve({ ...w.st, connections: 'closed' }); }; });
+    await click(d, d.byText('button', 'Turn it off'));
+    unsure('while the second "off" is on its way');
+    await d.act(async () => { answer(); }); await d.settle(); await d.settle();
+    assert.equal(checked(d), 'false', 'off once the server says so');
+    // "On" with every answer lost once more, and this time "off" is answered at once.
+    w.ctl.post = () => { w.st.on = true; w.ctl.get = 'lost'; return w.down('lost'); }; await click(d, sw(d)); unsure('again');
+    d.requests.length = 0; w.ctl.post = null; w.ctl.get = 200; await click(d, d.byText('button', 'Turn it off'));
+    assert.deepEqual(posts(d), [[PAGE, { on: false }]]);
     assert.equal(checked(d), 'false'); assert.match(note(d), /^It’s off\. Everything/); assert.equal(d.byText('button', 'Turn it off'), undefined);
   });
   // Not turned off by hand: the next answer shows what is.
   const later = world(); later.ctl.post = () => { later.st.on = true; later.ctl.get = 'lost'; return later.down('lost'); };
   await run(later, async (d) => { await mount(d); await click(d, sw(d)); later.ctl.get = 200; await lookAgain(d); assert.equal(checked(d), 'true'); assert.equal(note(d), ''); });
+});
+
+test('"Save again" on its way: the warning and the button stay until the server has answered', async () => {
+  const w = world({ saved: false }); let answer;
+  w.ctl.post = () => new Promise((resolve) => { answer = () => { w.st.saved = true; resolve({ ...w.st, connections: 'closed' }); }; });
+  await run(w, async (d) => {
+    await mount(d); await click(d, d.byText('button', 'Save again'));
+    assert.equal(note(d), 'Closing…The server hasn’t saved that this is off. After a restart it could be on again.'); assert.equal(d.byText('button', 'Save again').disabled, true);
+    await d.act(async () => { answer(); }); await d.settle(); await d.settle();
+    assert.doesNotMatch(note(d), /hasn’t saved/); assert.equal(d.byText('button', 'Save again'), undefined);
+  });
+});
+
+test('a tap after a failed check: that the switch shows an old state is still said, on the way and when the answer gets lost', async () => {
+  const w = world({ on: true }); let answer;
+  w.ctl.post = () => new Promise((resolve, reject) => { answer = () => reject(new TypeError('fetch failed')); });
+  await run(w, async (d) => {
+    await mount(d); w.ctl.get = 502; await lookAgain(d); await click(d, sw(d));
+    assert.match(note(d), /^Closing…Can’t check right now\. At the last look \(.+\) it was on\.$/);
+    await d.act(async () => { answer(); }); await d.settle(); await d.settle();
+    assert.equal(checked(d), 'true'); assert.match(note(d), /isn’t clear whether this is on or off\.Can’t check right now.*it was on\.$/);
+  });
+  // The first lost answer says it too, without a failed check before.
+  const lost = world({ on: true }); lost.ctl.post = () => { lost.ctl.get = 'lost'; return lost.down('lost'); };
+  await run(lost, async (d) => { await mount(d); await click(d, sw(d)); assert.match(note(d), /At the last look \(.+\) it was on\.$/); });
 });
 
 test('two quick taps are one', async () => {

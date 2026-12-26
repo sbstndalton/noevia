@@ -13,7 +13,7 @@ import { formatDateTime, formatMonthDay, formatTime } from '../i18n/format';
 const LOOK_MS = 20_000;
 const FIRST = 5;
 
-/** What the last tap led to. '' says nothing. */
+/** What the last tap led to. '' says nothing. Only a sentence: what is known about the door never hangs on it, because the next tap changes it. */
 type Note = '' | 'cutting' | 'opening' | 'cut' | 'closing' | 'off' | 'stillOn' | 'notOn' | 'unclear';
 const WRONG: readonly Note[] = ['stillOn', 'notOn', 'unclear'];
 
@@ -33,6 +33,8 @@ function DoorCard() {
   const [absent, setAbsent] = useState(false);
   const [blind, setBlind] = useState(false); // the last look failed, and the door is there
   const [heardAt, setHeardAt] = useState(0); // when the server last said what `door` holds
+  // An "on" that got no answer at all may have worked. Until the server says something, no position is shown and the way to turn it off is there.
+  const [maybeOn, setMaybeOn] = useState(false);
   const [note, setNote] = useState<Note>('');
   const [busy, setBusy] = useState(false);
   const [entries, setEntries] = useState<DoorEntry[] | null>(null);
@@ -44,7 +46,7 @@ function DoorCard() {
   const known = useRef(false); // the server has said once that this account has the door
   const box = useRef<HTMLElement>(null);
 
-  const show = useCallback((next: Door) => { known.current = true; setDoor(next); setHeardAt(Date.now()); setBlind(false); }, []);
+  const show = useCallback((next: Door) => { known.current = true; setDoor(next); setHeardAt(Date.now()); setBlind(false); setMaybeOn(false); }, []);
 
   const loadList = useCallback(async () => {
     const mine = ++listSeq.current;
@@ -100,7 +102,11 @@ function DoorCard() {
     if (mine !== seq.current) return;
     setBusy(false);
     if (gone) { setAbsent(true); return; }
-    if (!next) { setNote('unclear'); return; }
+    if (!next) {
+      if (on) setMaybeOn(true);
+      setBlind(true); setNote('unclear');
+      return;
+    }
     show(next);
     setNote(on ? (next.on ? '' : 'notOn') : next.on ? 'stillOn' : connections === 'closed' ? 'cut' : connections ?? 'off');
     void loadList();
@@ -118,11 +124,9 @@ function DoorCard() {
   if (absent || (!door && !blind)) return null;
   const title = t('door.title');
   const since = door?.changedAt ? t(door.on ? 'door.onSince' : 'door.offSince', { when: formatDateTime(door.changedAt) }) : '';
-  const cannotCheck = !note && blind && door ? t(door.on ? 'door.lastOn' : 'door.lastOff', { when: shortWhen(heardAt) }) : '';
+  const cannotCheck = blind && door && !maybeOn ? t(door.on ? 'door.lastOn' : 'door.lastOff', { when: shortWhen(heardAt) }) : '';
   const quiet = note || cannotCheck ? '' : door ? since : t('door.unknown');
-  // An "on" whose answer got lost may have worked: then there is no position to show, and the way to turn it off has to be there.
-  const maybeOn = note === 'unclear' && !!door && !door.on;
-  const unsaved = !!door && !door.on && !door.saved && !busy && !maybeOn;
+  const unsaved = !!door && !door.on && !door.saved && !maybeOn;
   const shown = all ? entries : entries?.slice(0, FIRST);
 
   return (

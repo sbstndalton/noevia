@@ -90,6 +90,11 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
     check(await card.locator('[data-novie-door-blind]').waitFor({ timeout: 5000 }).then(() => true, () => false) && await p.locator('[data-novie-door-note]').count() === 0, `${label}: says that it can't be checked`); await fits("can't be checked"); await shot('4a-cannot-check');
     Object.assign(st, { on: false, saved: true }); mode = 'ok'; await open(); mode = 'gone-quiet'; await press(sw);
     check(await noteIs('unclear') && await sw.count() === 0 && await card.getByRole('button').first().evaluate((e) => e === document.activeElement), `${label}: maybe on: no position, and the way to turn it off`); await fits('maybe on'); await shot('4c-maybe-on');
+    release = null; mode = 'slow'; await press(card.getByRole('button').first());
+    check(await noteIs('cutting') && await sw.count() === 0 && await card.getByRole('button').first().isDisabled(), `${label}: no position while "off" is on its way out of maybe on`); await fits('maybe on, being turned off'); await shot('4d-maybe-on-closing');
+    for (let i = 0; !release && i < 50; i++) await p.waitForTimeout(50);
+    release();
+    check(await noteIs('cut') && await sw.getAttribute('aria-checked') === 'false', `${label}: off once the server says so`);
     Object.assign(st, { on: true, saved: true }); mode = 'closing'; await open(); await press(sw);
     check(await noteIs('closing'), `${label}: says that something is still closing`); await fits('still closing'); await shot('4b-closing');
     Object.assign(st, { on: true, saved: true }); mode = 'unsaved'; await open(); await press(sw);
