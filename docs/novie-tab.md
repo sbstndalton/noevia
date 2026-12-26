@@ -47,7 +47,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 
 | Route under `/api/novie-tab` | Does |
 |---|---|
-| `GET /status`, `GET /history?limit=&before=` | How she is and what runs; what was said |
+| `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
@@ -55,6 +55,13 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and
 nothing else: `{"event":"error","code":"away","retry_after":null}`. `lost` means that the line broke
 or never came up, `update` that the door speaks a newer version.
+
+## What she is doing elsewhere
+
+`doing` is asked for every few seconds while her page is in view. `words` are her own, `step` comes from a closed list without
+her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
+place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` and `night`
+nothing. An older door leaves fields out; then the page says less. It draws all of it as plain text.
 
 ## When the browser leaves
 
@@ -136,9 +143,18 @@ them yet.
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
-the passkey was read, when unlocking last came to nothing, and one thing he says: a hint in the middle of an answer
-(`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It is there for this account alone and goes
-as soon as she has read it, it has become a message of its own, or it is back in the box, and with a sign-out. A sign-out, a session that is gone or another account in the browser
+the passkey was read, when unlocking last came to nothing, and his own words that she doesn't have, for this account alone:
+
+- a hint in the middle of an answer (`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It goes as
+  soon as she has read it, it has become a message of its own, or it is back in the box;
+- his draft (`noevia.v2.novieTab.draft:` and the tab's name): what stands in her box, and a message that may not have arrived
+  yet, with its number, so that it can't be said twice. A message that came back keeps its number for as long as it stands in the
+  box. The draft goes as soon as she has it and a day after he last wrote. A locked page says nothing about it. When the browser
+  has no room, or the draft is longer than 400,000 letters, nothing is written down, and no older draft stays in its place.
+  Each of his tabs has a draft of its own and never touches another's. When a tab is gone, the next new one takes over what it
+  left, into an empty box only; which tabs are still there, the browser's locks say. Without them, one tab is assumed.
+
+Both go with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel

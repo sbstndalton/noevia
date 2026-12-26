@@ -63,15 +63,25 @@ const refusals = ({ name, app }) => ({
 /** What the person reads for the runner's error events; any other kind reads as `failed`, never as it came. */
 const STOPPED = {
   usage_limit: ({ name }) => `${name} has reached your plan's usage limit. Try again later.`,
+  // The provider answered "too many requests" (429): the plan's limit is one reason, not the only one, so it is not said as a fact.
+  turned_down: ({ name }) => `${name} turned this message down for now. That can be your plan's limit. Try again later, or pick another model.`,
   not_signed_in: ({ name }) => `${name} is signed out. Sign in again in Settings → Providers.`,
   no_answer: ({ name }) => `${name} did not start to answer, so this was stopped. Send the message again, or pick another model.`,
   // The program gives no reason that may be shown: only what is certain.
   failed: ({ name }) => `${name} could not answer. Try again in a moment, or pick another model.`,
 };
 
+/** The kind a person reads. Gemini's program never says that a limit is reached: the runner calls every 429 of Google's that. */
+const shownKind = (kind, row) => (kind === 'usage_limit' && row === ROWS[GEMINI_PROVIDER_ID] ? 'turned_down' : kind);
+/** The kinds the page has words for in every language: the code its error event carries, beside the sentence above. */
+const PAGE_CODES = { usage_limit: 'sign_in_limit', turned_down: 'sign_in_turned_down' };
+/** What the error event of a failed turn adds for the page: { code, account }, or nothing. */
+const failureCode = (error) => (error?.source === 'account' && Object.values(PAGE_CODES).includes(error.code) && Object.values(ROWS).some((r) => r.name === error.account)
+  ? { code: error.code, account: error.account } : {});
+
 /** Every cause of a failed turn the log may name. Only these words are ever written: whatever else arrives reads "unknown". */
 const LOGGED = new Set([
-  'failed', 'usage_limit', 'not_signed_in', 'no_answer', // the runner's error events
+  'failed', 'usage_limit', 'turned_down', 'not_signed_in', 'no_answer', // the runner's error events
   'too_long', 'interrupted', 'no_end', 'connection_lost', 'unreachable', 'not_configured', 'refused', // the way there
   'provider_disabled', 'chat_model_unavailable', 'diary_chat', 'chat_unchecked', // the front's codes
 ]);
@@ -136,7 +146,8 @@ async function* turnParts(body, row, onModel, onFail) {
     } else if (ev.type === 'error') {
       const kind = String(ev.kind || 'error').slice(0, 80);
       onFail(kind);
-      yield { error: (Object.hasOwn(STOPPED, kind) ? STOPPED[kind] : STOPPED.failed)(row) };
+      const shown = shownKind(kind, row);
+      yield { error: (Object.hasOwn(STOPPED, shown) ? STOPPED[shown] : STOPPED.failed)(row), ...(Object.hasOwn(PAGE_CODES, shown) ? { code: PAGE_CODES[shown] } : {}) };
     }
   }
   // The front's stream ended with no end frame (it restarted, or the connection dropped): an error, never a silent end.
@@ -227,7 +238,7 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, cha
           try {
             const { value, done } = await parts.next();
             if (done) { controller.enqueue(enc.encode('data: [DONE]\n\n')); controller.close(); return; }
-            if (value.error) controller.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: value.error, source: 'account' } })}\n\n`));
+            if (value.error) controller.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: value.error, source: 'account', ...(value.code ? { code: value.code, account: row.name } : {}) } })}\n\n`));
             else if (value.finish) controller.enqueue(enc.encode(chunk(id, model, {}, value.finish, value.usage)));
             else controller.enqueue(enc.encode(chunk(id, model, { role: 'assistant', content: value.content })));
           } catch (e) { onFail('connection_lost'); controller.error(e); }
@@ -251,4 +262,4 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, cha
   };
 }
 
-module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, configure, cliTurnId, isCliTurnProvider, subscriptionName, answeredBy, providerRow, fetchFor };
+module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, configure, cliTurnId, isCliTurnProvider, subscriptionName, answeredBy, failureCode, providerRow, fetchFor };
