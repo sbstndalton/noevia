@@ -1,8 +1,8 @@
 """Who answered: `**Assistant:**` (the home model), `**Claude:**` (old days), `**Novie:**`. The cases of answer-labels.json
 are read by the Rust crates too (diary-corpus-parse, diary-corpus-write), so both halves read a day the same way."""
-import hashlib
 import json
 import struct
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -51,13 +51,12 @@ def test_her_label_is_no_name_in_a_search():
 
 def frame(exchange):
     """The Rust program's reply for a day with this one exchange."""
-    day = {"header": "## Saturday, December 26, 2026", "date": "2026-12-26", "subsections": [{"header": "### 09:00", "time": "09:00", "topic": None, "exchanges": [exchange]}]}
-    sub = fmt.SubSection("### 09:00", [])
-    day["subsections"][0].update(time=sub.time, topic=sub.topic)
-    label = "Novie" if exchange.get("by") == "Novie" else "Assistant"
-    text = f"[2026-12-26] {day['header']}\n### 09:00\n**Me:** {exchange['me']}\n\n**{label}:** {exchange['claude']}"
-    chunk = {"day": "2026-12-26", "header": "### 09:00", "text": text, "content_hash": hashlib.sha256(text.encode()).hexdigest()}
-    body = json.dumps({"version": 1, "days": [day], "chunks": [chunk]}).encode()
+    entry = fmt.Exchange(exchange["me"], exchange["claude"], exchange["xid"], "Novie" if exchange.get("by") == "Novie" else "")
+    day = fmt.DaySection("## Saturday, December 26, 2026", date(2026, 12, 26), [fmt.SubSection("### 09:00", [entry])])
+    sub = day.subsections[0]
+    days = [{"header": day.header, "date": "2026-12-26", "subsections": [{"header": sub.header, "time": sub.time, "topic": sub.topic, "exchanges": [exchange]}]}]
+    chunks = [dict(zip(("day", "header", "text", "content_hash"), c)) for c in corpus_parse._chunks([day])]
+    body = json.dumps({"version": 1, "days": days, "chunks": chunks}).encode()
     return b"DCR1" + struct.pack(">Q", len(body)) + body + b"END1"
 
 
