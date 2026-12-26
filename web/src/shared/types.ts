@@ -51,6 +51,8 @@ export interface Message {
   routeFallbacks?: RouteFallback[];
   /** #778: the local/cloud badge. */
   routeTarget?: RouteTarget;
+  /** The server's word that nothing but the chat was put before the model for this answer (core chat-only.cjs). Only such an answer may go along to a sign-in. */
+  chatOnly?: true;
   /** Plan 2026-12-03 §2.3 step 4: who answered when the turn overflowed; `kind: 'cloud'` shows the "Answered by cloud" chip. */
   answeredBy?: AnsweredBy;
   /** §2.3 step 5: the usual slot was busy, so another answered; shown as a "busy, using …" notice. */
@@ -162,6 +164,9 @@ export interface ReplyVariant {
   sources?: SourceRef[];
   /** #1784: this answer was stopped partway. */
   stopped?: true;
+  /** Where the answer went and why, and whether it rests on the chat alone (see Message): kept, so stepping back to it says the same. */
+  routeTarget?: RouteTarget;
+  chatOnly?: true;
   /** The card this answer carried (see Message.ui). */
   ui?: ReplyUi;
 }
@@ -526,6 +531,8 @@ export interface HistoryEntry {
   /** #3505: assistant turns: what fell back (see Message.routeFallbacks). Read back with parseFallbacks. */
   routeFallbacks?: unknown;
   routeTarget?: RouteTarget;
+  /** Assistant turns: see Message.chatOnly. */
+  chatOnly?: true;
   /** #291, assistant turns: who answered and the busy notice (Message.answeredBy / overflow), as saved. Untrusted: read back with
    *  parseAnsweredBy / parseOverflow. */
   answeredBy?: unknown;

@@ -1742,7 +1742,7 @@ function createChatHandler({
     // report, the turn answers as Manual and the engine's own load error shows (no 'was X, now X' note).
     const chatFallbacks = chatGone && model !== chatGone.was ? [modelChoice.goneNote(chatGone.was, model, chatGone.why)] : undefined;
     if (chatFallbacks && routingDecision) routingDecision = { ...routingDecision, fallbacks: chatFallbacks };
-    send({ type: 'meta', model, answeredBy: cliTurn.answeredBy(provider) || undefined, chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
+    send({ type: 'meta', model, answeredBy: cliTurn.answeredBy(provider) || undefined, chatOnly: require('./chat-only.cjs').chatOnly({ project, routeTarget }), chatId: chatId || undefined, route: routedRole || undefined, fallbacks: chatFallbacks, sourcesNotReady: sourcesNotReady.length ? sourcesNotReady : undefined,
       routing: routeTarget ? { route: routeTarget.route, reason: routeTarget.reason, ...(routeTarget.detail ? { detail: routeTarget.detail } : {}) } : undefined,
       routingDecision: routingDecision || undefined, skill: pinnedSkill?.record, contextProfile: contextProfile || undefined,
       sampling: sampling.source === 'none' ? undefined : { preset: sampling.presetId || undefined, source: sampling.source, values: sampling.params } });

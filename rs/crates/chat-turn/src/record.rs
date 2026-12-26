@@ -240,6 +240,8 @@ pub struct TurnRecord {
     /// What the last routed meta event carried (`Undefined` when it had none).
     routing_decision: JValue,
     route_target: Option<JValue>,
+    /// The meta event's `chatOnly`: the answer rests on the chat alone (core chat-only.cjs). A later `chatOnly` event takes it back.
+    chat_only: bool,
     /// What the route's meta event said fell back (`fallbacks`, the `[{role, was, now, why}]` note),
     /// kept only when something did.
     route_fallbacks: Option<Vec<JValue>>,
@@ -275,6 +277,7 @@ impl TurnRecord {
             model: None,
             routing_decision: JValue::Undefined,
             route_target: None,
+            chat_only: false,
             route_fallbacks: None,
             sources: None,
             card: None,
@@ -319,6 +322,7 @@ impl TurnRecord {
         };
         match kind {
             "meta" => self.meta(ev),
+            "chatOnly" => self.chat_only = false,
             "sources" => {
                 if let JValue::Arr(list) = ev.get("sources") {
                     self.sources = Some(list.clone());
@@ -424,6 +428,7 @@ impl TurnRecord {
     }
 
     fn meta(&mut self, ev: &JValue) {
+        self.chat_only = ev.get("chatOnly") == &JValue::Bool(true);
         // Beside the decision, so a turn without one still says a role fell back (noevia-rs#762).
         if let JValue::Arr(items) = ev.get("fallbacks") {
             let kept: Vec<JValue> = items
@@ -715,6 +720,9 @@ impl TurnRecord {
         }
         if self.routing_decision.truthy() && !stopped {
             entry.push(("routingDecision".into(), self.routing_decision.clone()));
+        }
+        if self.chat_only && !stopped {
+            entry.push(("chatOnly".into(), true.into()));
         }
         if let Some(target) = &self.route_target {
             entry.push(("routeTarget".into(), target.clone()));
@@ -1267,5 +1275,25 @@ mod tests {
         assert_eq!(csv_entry.get("content").as_str(), Some(csv.as_str()));
         assert_eq!(csv_entry.get("error"), &JValue::Bool(true));
         assert_eq!(csv_entry.get("failure").as_str(), Some(note));
+    }
+
+    #[test]
+    fn the_word_that_an_answer_rests_on_the_chat_alone_is_kept_and_can_be_taken_back() {
+        let told = |events: &[&str]| {
+            let mut r = TurnRecord::at(0);
+            for e in events {
+                r.observe(&ev(e));
+            }
+            r.assistant_entry()
+                .and_then(|e| (e.get("chatOnly") == &JValue::Bool(true)).then_some(()))
+                .is_some()
+        };
+        let meta = r#"{"type":"meta","model":"m","chatOnly":true}"#;
+        let text = r#"{"type":"delta","text":"Hi"}"#;
+        assert!(told(&[meta, text]));
+        assert!(!told(&[r#"{"type":"meta","model":"m"}"#, text]));
+        assert!(!told(&[r#"{"type":"meta","model":"m","chatOnly":"true"}"#, text]));
+        assert!(!told(&[meta, r#"{"type":"chatOnly"}"#, text]));
+        assert!(!told(&[meta]), "nothing was said");
     }
 }

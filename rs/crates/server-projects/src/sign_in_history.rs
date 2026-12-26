@@ -121,7 +121,11 @@ fn unsure(m: &JValue) -> bool {
     let any = |list: &JValue, test: &dyn Fn(&JValue) -> bool| matches!(list, JValue::Arr(items) if items.iter().any(test));
     asked(m)
         && (!m.get("at").as_num().is_some_and(|at| at >= SURE_SINCE_MS)
-            || any(m.get("branches"), &|b| any(b.get("tail"), &unsure)))
+            // A version kept from an edit: its own time counts too, the edited message carries a new one.
+            || any(m.get("branches"), &|b| {
+                !b.get("at").as_num().is_some_and(|at| at >= SURE_SINCE_MS)
+                    || any(b.get("tail"), &unsure)
+            }))
 }
 
 /// Whether a message holds nothing but `known` fields; an empty one is as good as none.
@@ -136,13 +140,15 @@ fn only(m: &JValue, known: &[&str]) -> bool {
 /// Whether this is a finished answer in plain text to a plain question. A list of what may be there, not of what may not: a
 /// tool, a source, a file, a card, a task, a stop, a failure and whatever comes later keep the pair here. So do an answer of
 /// a sign-in without a receipt (it was changed) and one that was kept on this server when others could go to a cloud model.
+/// And it has to carry the server's own word that nothing but the chat was put before the model (`chatOnly`, core
+/// chat-only.cjs): without it nobody knows where the answer comes from.
 fn plain(q: &JValue, a: &JValue) -> bool {
     let route = a.get("routeTarget").get("route").as_str();
     let by = a.get("answeredBy").get("kind").as_str();
     only(
         q,
         &[
-            "role", "content", "at", "skill", "answers", "answer", "branches", "branch",
+            "role", "content", "at", "mid", "skill", "answers", "answer", "branches", "branch",
         ],
     ) && only(
         a,
@@ -160,8 +166,10 @@ fn plain(q: &JValue, a: &JValue) -> bool {
             "routeTarget",
             "overflow",
             "answeredBy",
+            "chatOnly",
         ],
-    ) && (!a.get("routeTarget").truthy() || route == Some("cloud"))
+    ) && a.get("chatOnly") == &JValue::Bool(true)
+        && (!a.get("routeTarget").truthy() || route == Some("cloud"))
         && (!a.get("answeredBy").truthy() || matches!(by, Some("local" | "cloud")))
         && a.get("content")
             .as_str()
@@ -602,7 +610,7 @@ mod tests {
         )
     }
     const Q: &str = r#"{"role":"user","content":"Home?","at":1798286400000}"#;
-    const A: &str = r#"{"role":"assistant","content":"HOME","model":"Synth-8B","stats":{"tokens":3},"reasoning":"hm"}"#;
+    const A: &str = r#"{"role":"assistant","content":"HOME","model":"Synth-8B","chatOnly":true,"stats":{"tokens":3},"reasoning":"hm"}"#;
 
     #[test]
     fn a_plain_answer_of_another_model_goes_along_only_when_asked_for_and_is_sealed() {
@@ -635,6 +643,7 @@ mod tests {
             r#""ui":{"id":"u"}"#,
             r#""coworkTask":{"id":"t"}"#,
             r#""somethingNew":1"#,
+            r#""chatOnly":false"#,
             r#""answeredBy":{"kind":"account","label":"Claude"}"#,
             r#""answeredBy":{"label":"?"}"#,
             r#""routeTarget":{"route":"local","reason":"sensitive-rule"}"#,
@@ -659,6 +668,36 @@ mod tests {
         assert_eq!(with_others(&c, &[Q, &cloud]).others(), 1);
     }
 
+    /// The chats as the page itself saves them (web/tests/client/v2-sign-in-others-contract.test.cjs writes and checks the file):
+    /// a hand-made message once lacked a field every real one has.
+    #[test]
+    fn the_messages_the_page_really_saves_are_read_the_same_way() {
+        const SAVED: &str = include_str!("../../../../core/contracts/sign-in-others.v1.json");
+        let cases = js_json::parse(SAVED).unwrap();
+        let JValue::Arr(cases) = cases.get("cases") else {
+            panic!("no cases");
+        };
+        assert!(cases.len() >= 6);
+        let c = Chat::new(None);
+        for case in cases {
+            let JValue::Arr(items) = case.get("history") else {
+                panic!("no history");
+            };
+            let items: Vec<String> = items
+                .iter()
+                .map(|m| js_json::wtf16::stringify(m).unwrap())
+                .collect();
+            let e = with_others(&c, &items.iter().map(String::as_str).collect::<Vec<_>>());
+            let name = case.get("name").as_str().unwrap();
+            assert_eq!(e.old, Some(false), "{name}");
+            assert_eq!(
+                Some(e.others() as f64),
+                case.get("goes").as_num(),
+                "{name}: {items:?}"
+            );
+        }
+    }
+
     #[test]
     fn in_a_chat_from_before_the_mark_only_proven_pairs_go() {
         let c = Chat::new(None);
@@ -666,9 +705,22 @@ mod tests {
         let undated = r#"{"role":"user","content":"Home?"}"#;
         let version = Q.replace(
             r#""at""#,
-            r#""branches":[{"content":"v","tail":[{"role":"user","content":"old"}]}],"at""#,
+            r#""branches":[{"content":"v","at":1798286400000,"tail":[{"role":"user","content":"old"}]}],"at""#,
         );
-        for old in [early.as_str(), undated, version.as_str()] {
+        // An old chat whose first message was edited: the message is new, the version kept from it says when it began.
+        let edited = Q.replace(
+            r#""at""#,
+            r#""branches":[{"content":"v","at":1798001000000,"tail":[]},{"content":"Home?","at":1798286400000,"tail":[]}],"at""#,
+        );
+        let undated_version =
+            Q.replace(r#""at""#, r#""branches":[{"content":"v","tail":[]}],"at""#);
+        for old in [
+            early.as_str(),
+            undated,
+            version.as_str(),
+            edited.as_str(),
+            undated_version.as_str(),
+        ] {
             let e = with_others(&c, &[old, A, Q, A]);
             assert_eq!((e.pairs.len(), e.old), (0, Some(true)), "{old}");
             assert_eq!(e.unproven(), 2);

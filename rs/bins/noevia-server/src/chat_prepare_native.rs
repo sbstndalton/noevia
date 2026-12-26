@@ -3778,6 +3778,10 @@ async fn serve(
         if let Some(t) = &route_target {
             meta.push(("routing".to_string(), t.meta_routing()));
         }
+        let route = route_target.as_ref().map(|t| t.meta_routing());
+        if app.config.sign_in_others && chat_only(project_for_prep, route.as_ref()) {
+            meta.push(("chatOnly".to_string(), JValue::Bool(true)));
+        }
         if let Some(d) = &routing_decision {
             meta.push(("routingDecision".to_string(), d.clone()));
         }
@@ -4567,6 +4571,21 @@ async fn connected_boxes(app: &App, authn: &Identity) -> Vec<String> {
     } else {
         Vec::new()
     }
+}
+
+/// Whether an answer rests on the chat alone (core's chat-only.cjs): told by what the project has, not by what was found in it.
+fn chat_only(project: Option<&JValue>, route: Option<&JValue>) -> bool {
+    let none = |list: &JValue| match list {
+        JValue::Undefined | JValue::Null => true,
+        JValue::Arr(items) => items.is_empty(),
+        _ => false,
+    };
+    route.is_none_or(|r| r.get("route").as_str() == Some("cloud"))
+        && project.is_none_or(|p| {
+            none(p.get("files"))
+                && none(p.get("assets"))
+                && !chat_prepare::shared::read(p).0
+        })
 }
 
 /// Reads recent Code tasks for a project that has `sharedContext` enabled.
@@ -5453,6 +5472,28 @@ mod explicit_role_thinking_tests {
             ),
             Some(131_072)
         );
+    }
+
+    #[test]
+    fn an_answer_rests_on_the_chat_alone_only_without_anything_of_a_project() {
+        let of = |text: &str| js_json::parse(text).unwrap();
+        assert!(chat_only(None, None));
+        assert!(chat_only(
+            Some(&of(r#"{"id":"p","files":[],"assets":[],"instructions":"x"}"#)),
+            None
+        ));
+        for project in [
+            r#"{"files":[{"name":"a.md"}]}"#,
+            r#"{"assets":[{"id":"img-1"}]}"#,
+            r#"{"files":"x"}"#,
+            r#"{"sharedContext":{"chat":true}}"#,
+        ] {
+            assert!(!chat_only(Some(&of(project)), None), "{project}");
+        }
+        assert!(chat_only(None, Some(&of(r#"{"route":"cloud"}"#))));
+        for route in [r#"{"route":"local","reason":"sensitive-rule"}"#, "{}"] {
+            assert!(!chat_only(None, Some(&of(route))), "{route}");
+        }
     }
 
     #[test]

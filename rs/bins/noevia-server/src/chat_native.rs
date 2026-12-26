@@ -1053,8 +1053,9 @@ async fn drive_prepared(
         }
         None => (false, false),
     };
+    let mut notes = false;
     if let (Some((chat, list)), true) = (&graph, read_ok) {
-        chat_graph::add_context_guarded_with(
+        notes = chat_graph::add_context_guarded_with(
             true,
             &data_dir,
             &user,
@@ -1162,6 +1163,10 @@ async fn drive_prepared(
     });
     for v in &forwarded {
         host.observe(v, false);
+    }
+    // The person's notes were put before the model: the answer does not rest on the chat alone, whatever `meta` said.
+    if notes && app.config.sign_in_others {
+        host.emit(&js::obj([("type", js::s("chatOnly"))]));
     }
     // chat.cjs partialId: the chat's safe id; one with nothing left saves no partial.
     let chat = p
