@@ -4588,11 +4588,13 @@ async fn receipts_of_core_prepared_turns_inner() {
     };
     const UNPROVEN: &str =
         r#"[{"role":"user","content":"Q?"},{"role":"assistant","content":"from a file"}]"#;
-    for (n, (history, want)) in [(UNPROVEN, 0), ("[]", 1), (UNPROVEN, 1)].into_iter().enumerate() {
+    for (n, (history, want)) in [(UNPROVEN, 0), ("[]", 1), (UNPROVEN, 1)]
+        .into_iter()
+        .enumerate()
+    {
         let id = format!("qa-r-{n}");
         let words = format!("QA question {n}");
-        let (status, done, _, _) =
-            graph_turn(&script, &turn(history), &url, &f, &id, &words).await;
+        let (status, done, _, _) = graph_turn(&script, &turn(history), &url, &f, &id, &words).await;
         assert_eq!((status, done), (200, true), "turn {n}");
         assert_eq!(given(), want, "turn {n}");
     }
