@@ -10,7 +10,7 @@
 //! - Stores NO notice history.
 
 use rand_core::{OsRng, RngCore};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use server_store::rusqlite::{self, params, Connection, OptionalExtension, TransactionBehavior};
 use server_auth::identity::IDLE_MS;
 use std::path::{Path, PathBuf};
 

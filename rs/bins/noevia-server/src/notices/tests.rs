@@ -20,7 +20,7 @@ use p256::ecdsa::{Signature, VerifyingKey};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::SecretKey;
 use rand_core::{OsRng, RngCore};
-use rusqlite::Connection;
+use server_store::rusqlite::{self, Connection};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
@@ -157,7 +157,7 @@ fn vapid_jwt_verifies_and_debug_hides_key() {
     let url = url::Url::parse("https://web.push.apple.com/abc/123").unwrap();
     let aud = audience_of(&url);
     assert_eq!(aud, "https://web.push.apple.com");
-    let hdr = key.authorization_header(&url, "https://app.example", 1_700_000_000);
+    let hdr = key.authorization_header(&aud, "https://app.example", 1_700_000_000);
     let rest = hdr.strip_prefix("vapid t=").unwrap();
     let (jwt, pub_part) = rest.split_once(", k=").unwrap();
     assert_eq!(pub_part, key.public_key_b64());
@@ -852,7 +852,10 @@ async fn door_news_event_deserializes_and_never_reaches_page() {
     let line = br#"{"v":1,"id":"req-1","n":0,"event":"news","mark":"42","at":"2026-12-25T18:00:00Z"}
 "#;
     let mut lines = Lines::new(&line[..], "req-1".into());
-    let ev = lines.next(Duration::from_secs(1)).await.unwrap();
+    let ev = match lines.next(Duration::from_secs(1)).await {
+        Ok(ev) => ev,
+        Err(why) => panic!("expected Event::News, got error {}", why.word()),
+    };
     assert!(ev.for_page().is_none(), "news must never be forwarded to a browser");
     match ev {
         Event::News { mark, at } => {

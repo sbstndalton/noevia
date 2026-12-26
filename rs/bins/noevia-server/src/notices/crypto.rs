@@ -3,8 +3,8 @@
 //! Uses only crates already present in `rs/Cargo.lock`: `p256`, `aes-gcm`, `hmac`, `sha2`,
 //! `base64`, `rand_core`, and `zeroize`.
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes128Gcm, Nonce};
+use aes_gcm::aead::{AeadInPlace, KeyInit};
+use aes_gcm::{Aes128Gcm, Nonce, Tag};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -110,7 +110,7 @@ impl VapidKey {
             return Err("VAPID key file must be a plain file with mode 0600 or 0400");
         }
         let mut buf = Zeroizing::new(Vec::with_capacity(SECRET_KEY_BYTES + 1));
-        file.by_ref()
+        std::io::Read::by_ref(&mut file)
             .take((SECRET_KEY_BYTES + 1) as u64)
             .read_to_end(&mut buf)
             .map_err(|_| "cannot read VAPID key file")?;
@@ -241,7 +241,7 @@ pub fn valid_subject(subject: &str) -> bool {
 
 /// HKDF-Extract using HMAC-SHA-256 (RFC 5869 Section 2.2).
 fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> Result<[u8; 32], &'static str> {
-    let mut mac = HmacSha256::new_from_slice(salt).map_err(|_| "hkdf extract failed")?;
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(salt).map_err(|_| "hkdf extract failed")?;
     mac.update(ikm);
     let out = mac.finalize().into_bytes();
     let mut prk = [0u8; 32];
@@ -254,7 +254,7 @@ fn hkdf_expand_le32(prk: &[u8; 32], info: &[u8], len: usize) -> Result<Vec<u8>, 
     if len > 32 {
         return Err("hkdf expand length too large");
     }
-    let mut mac = HmacSha256::new_from_slice(prk).map_err(|_| "hkdf expand failed")?;
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(prk).map_err(|_| "hkdf expand failed")?;
     mac.update(info);
     mac.update(&[0x01]);
     let out = mac.finalize().into_bytes();
@@ -347,19 +347,21 @@ pub fn encrypt_aes128gcm_with(
     padded[..plaintext.len()].copy_from_slice(plaintext);
     padded[plaintext.len()] = 0x02;
 
-    let cipher = Aes128Gcm::new_from_slice(cek.as_slice()).map_err(|_| "cipher init failed")?;
+    let cipher =
+        <Aes128Gcm as KeyInit>::new_from_slice(cek.as_slice()).map_err(|_| "cipher init failed")?;
     let nonce = Nonce::from_slice(&nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(nonce, padded.as_slice())
+    let tag = cipher
+        .encrypt_in_place_detached(nonce, &[], padded.as_mut())
         .map_err(|_| "encryption failed")?;
 
     let mut out =
-        Vec::with_capacity(SALT_BYTES + 4 + 1 + PUBLIC_KEY_BYTES + ciphertext.len());
+        Vec::with_capacity(SALT_BYTES + 4 + 1 + PUBLIC_KEY_BYTES + padded.len() + 16);
     out.extend_from_slice(salt);
     out.extend_from_slice(&RECORD_SIZE.to_be_bytes());
     out.push(PUBLIC_KEY_BYTES as u8);
     out.extend_from_slice(&as_public);
-    out.extend_from_slice(&ciphertext);
+    out.extend_from_slice(padded.as_slice());
+    out.extend_from_slice(tag.as_slice());
     Ok(out)
 }
 
@@ -394,10 +396,14 @@ pub fn decrypt_aes128gcm(
         auth_secret,
         &salt,
     )?;
-    let cipher = Aes128Gcm::new_from_slice(cek.as_slice()).map_err(|_| "cipher init failed")?;
+    let cipher =
+        <Aes128Gcm as KeyInit>::new_from_slice(cek.as_slice()).map_err(|_| "cipher init failed")?;
     let nonce = Nonce::from_slice(&nonce_bytes);
-    let mut padded = cipher
-        .decrypt(nonce, ciphertext)
+    let (ct, tag_bytes) = ciphertext.split_at(ciphertext.len() - 16);
+    let mut padded = ct.to_vec();
+    let tag = Tag::from_slice(tag_bytes);
+    cipher
+        .decrypt_in_place_detached(nonce, &[], &mut padded, tag)
         .map_err(|_| "decryption failed")?;
     while padded.last() == Some(&0) {
         padded.pop();
