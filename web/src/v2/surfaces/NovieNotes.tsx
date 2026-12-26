@@ -248,7 +248,24 @@ interface PreparedNote {
 
 type FlatItem =
   | { kind: 'header'; group: GroupKey; count: number }
-  | { kind: 'row'; entry: PreparedNote; pos: number };
+  | { kind: 'row'; entry: PreparedNote; groupPos: number; groupCount: number };
+
+/** Top offset of the virtual list relative to the scroll container's scroll origin. */
+function measureListTop(sc: HTMLElement | null, list: HTMLElement | null): number {
+  if (!sc || !list) return 0;
+  let top = 0;
+  let cur: HTMLElement | null = list;
+  while (cur && cur !== sc) {
+    top += (cur.offsetTop || 0) + (cur !== list ? (cur.clientTop || 0) : 0);
+    cur = cur.offsetParent as HTMLElement | null;
+  }
+  if (cur === sc) return Math.max(0, Math.round(top));
+  const lr = list.getBoundingClientRect();
+  const sr = sc.getBoundingClientRect();
+  // Headless DOMs without layout report zero rects even while scrollTop is mutated.
+  if (lr.height === 0 && sr.height === 0) return 0;
+  return Math.max(0, Math.round(lr.top - sr.top + sc.scrollTop - sc.clientTop));
+}
 
 // Non-lexical glyph strings used only inside the hidden aria-hidden probe row to measure 1-line title and 2-line summary heights.
 const PROBE_TITLE = 'M'.repeat(48);
@@ -327,13 +344,14 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
   const vlistRef = useRef<HTMLDivElement>(null);
   const stickyRef = useRef<HTMLDivElement>(null);
   const probeHeadRef = useRef<HTMLDivElement>(null);
+  const probeStickyRef = useRef<HTMLDivElement>(null);
   const probeRowRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef<string | null>(null);
   const prevReasonRef = useRef<NoteReason | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(640);
   // Initial pre-measurement fallback; replaced synchronously on layout by measuring the hidden filled probe row.
-  const [measured, setMeasured] = useState<{ head: number; row: number }>({ head: 36, row: 112 });
+  const [measured, setMeasured] = useState<{ head: number; sticky: number; row: number }>({ head: 36, sticky: 36, row: 112 });
   const { at, notes: ns } = state;
 
   // Ask again with `mark` whenever this page opens (after unlock).
@@ -399,22 +417,25 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
 
   const virtualize = filtered.length > VIRTUAL_CHAT_THRESHOLD;
   const headH = measured.head;
+  const stickyProbeH = measured.sticky;
   const rowH = measured.row;
 
-  // Measure hidden fully-filled header and row probes for current width, language and letter size.
+  // Measure hidden fully-filled header, sticky bar, and row probes for current width, language and letter size.
   useLayoutEffect(() => {
     if (!virtualize) return;
     const measure = () => {
       const hEl = probeHeadRef.current;
+      const sEl = probeStickyRef.current;
       const rEl = probeRowRef.current;
       if (!rEl) return;
       const nextRow = Math.ceil(rEl.getBoundingClientRect().height);
       const nextHead = hEl ? Math.ceil(hEl.getBoundingClientRect().height) : 0;
+      const nextSticky = sEl ? Math.ceil(sEl.getBoundingClientRect().height) : 0;
       if (nextRow < 44) return;
       setMeasured((prev) => (
-        prev.row === nextRow && (nextHead === 0 || prev.head === nextHead)
+        prev.row === nextRow && (nextHead === 0 || prev.head === nextHead) && (nextSticky === 0 || prev.sticky === nextSticky)
           ? prev
-          : { row: nextRow, head: nextHead || prev.head }
+          : { row: nextRow, head: nextHead || prev.head, sticky: nextSticky || prev.sticky }
       ));
     };
     measure();
@@ -426,6 +447,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     if (scrollRef.current) ro.observe(scrollRef.current);
     if (probeRowRef.current) ro.observe(probeRowRef.current);
     if (probeHeadRef.current) ro.observe(probeHeadRef.current);
+    if (probeStickyRef.current) ro.observe(probeStickyRef.current);
     return () => { active = false; ro.disconnect(); };
   }, [virtualize, t.locale, at, ns.reason]);
 
@@ -442,11 +464,13 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
       items.push({ kind: 'header', group: g.kind, count: g.items.length });
       total += headH;
       offsets.push(total);
+      let groupPos = 0;
       for (const entry of g.items) {
         rowIdxById.set(entry.note.id, rowFlatIdx.length);
         rowFlatIdx.push(items.length);
         pos += 1;
-        items.push({ kind: 'row', entry, pos });
+        groupPos += 1;
+        items.push({ kind: 'row', entry, groupPos, groupCount: g.items.length });
         total += rowH;
         offsets.push(total);
       }
@@ -470,14 +494,14 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !virtualize) return;
-    const listTop = vlistRef.current?.offsetTop ?? 0;
+    const listTop = measureListTop(el, vlistRef.current);
     const padBottom = typeof getComputedStyle === 'function' ? (parseFloat(getComputedStyle(el).paddingBottom) || 0) : 0;
     const maxScroll = Math.max(0, listTop + flatData.totalHeight + padBottom - (el.clientHeight || viewportH));
     if (el.scrollTop > maxScroll) {
       el.scrollTop = maxScroll;
       setScrollTop(maxScroll);
     }
-  }, [virtualize, flatData.totalHeight, viewportH]);
+  }, [virtualize, flatData.totalHeight, viewportH, ns.error, ns.leftOut]);
 
   // Keep scrollTop at top when search query changes.
   useEffect(() => {
@@ -493,8 +517,8 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     const flatIdx = flatData.rowFlatIdx[ordinal];
     if (!el || flatIdx === undefined) return;
     const clientH = el.clientHeight || 640;
-    const listTop = vlistRef.current?.offsetTop ?? 0;
-    const stickyH = stickyRef.current?.offsetHeight ?? 0;
+    const listTop = measureListTop(el, vlistRef.current);
+    const stickyH = stickyRef.current ? Math.ceil(stickyRef.current.getBoundingClientRect().height) : stickyProbeH;
     const padBottom = typeof getComputedStyle === 'function' ? (parseFloat(getComputedStyle(el).paddingBottom) || 0) : 0;
     const rowTopAbs = listTop + (flatData.offsets[flatIdx] ?? 0);
     const rowBottomAbs = rowTopAbs + rowH;
@@ -504,20 +528,20 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     if (ordinal === 0 && align !== 'center') {
       next = 0;
     } else if (ordinal === flatData.rowCount - 1 && align !== 'center') {
-      next = Math.max(0, Math.round(rowBottomAbs + padBottom - clientH));
+      next = Math.max(0, Math.ceil(rowBottomAbs + padBottom - clientH));
     } else if (align === 'center') {
       const usable = Math.max(rowH, clientH - stickyH);
-      next = Math.max(0, Math.round(rowTopAbs - stickyH - (usable - rowH) / 2));
+      next = Math.max(0, Math.floor(rowTopAbs - stickyH - (usable - rowH) / 2));
     } else if (rowTopAbs < viewTop) {
-      next = Math.max(0, Math.round(rowTopAbs - stickyH));
+      next = Math.max(0, Math.floor(rowTopAbs - stickyH));
     } else if (rowBottomAbs > viewBottom) {
-      next = Math.max(0, Math.round(rowBottomAbs - clientH));
+      next = Math.ceil(rowBottomAbs - clientH);
     }
     if (next !== null) {
       el.scrollTop = next;
       setScrollTop(next);
     }
-  }, [flatData, rowH]);
+  }, [flatData, rowH, stickyProbeH]);
 
   const scrollToRef = useRef(scrollToRowOrdinal);
   const virtualizeRef = useRef(virtualize);
@@ -596,7 +620,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     if (!virtualize || flatData.items.length === 0) {
       return { start: 0, end: flatData.items.length, topPad: 0, bottomPad: 0, stickyGroup: null as GroupKey | null };
     }
-    const listTop = vlistRef.current?.offsetTop ?? 0;
+    const listTop = measureListTop(scrollRef.current, vlistRef.current);
     const relScroll = Math.max(0, scrollTop - listTop);
     const maxRel = Math.max(0, flatData.totalHeight - viewportH);
     const clampedScroll = Math.min(relScroll, maxRel);
@@ -613,7 +637,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
       bottomPad: Math.max(0, flatData.totalHeight - (flatData.offsets[end] ?? flatData.totalHeight)),
       stickyGroup,
     };
-  }, [virtualize, flatData, scrollTop, viewportH]);
+  }, [virtualize, flatData, scrollTop, viewportH, ns.error, ns.leftOut]);
 
   const vSlices = useMemo(() => {
     if (!virtualize) return [];
@@ -785,6 +809,11 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                             <span>{t(KIND_GROUP_KEY.decision)}</span>
                             <span className="nn-group-num">999</span>
                           </div>
+                          <div ref={probeStickyRef} className="nn-v-sticky">
+                            <KindMark kind="decision" />
+                            <span>{t(KIND_GROUP_KEY.decision)}</span>
+                            <span className="nn-group-num">999</span>
+                          </div>
                           <div ref={probeRowRef} className="nn-v-row">
                             <div className="nn-row">
                               <span className="nn-row-title">{PROBE_TITLE}</span>
@@ -797,13 +826,15 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                             </div>
                           </div>
                         </div>
-                        {vWindow.stickyGroup && (
-                          <div ref={stickyRef} className="nn-v-sticky z-sticky" aria-hidden="true" data-sticky-group={vWindow.stickyGroup}>
-                            <KindMark kind={vWindow.stickyGroup} />
-                            <span>{t(KIND_GROUP_KEY[vWindow.stickyGroup])}</span>
-                            <span className="nn-group-num">{flatData.groupCounts.get(vWindow.stickyGroup) ?? 0}</span>
-                          </div>
-                        )}
+                        <div className="nn-v-sticky-slot z-sticky" aria-hidden="true">
+                          {vWindow.stickyGroup && (
+                            <div ref={stickyRef} className="nn-v-sticky" data-sticky-group={vWindow.stickyGroup}>
+                              <KindMark kind={vWindow.stickyGroup} />
+                              <span>{t(KIND_GROUP_KEY[vWindow.stickyGroup])}</span>
+                              <span className="nn-group-num">{flatData.groupCounts.get(vWindow.stickyGroup) ?? 0}</span>
+                            </div>
+                          )}
+                        </div>
                         <div
                           ref={vlistRef}
                           className="nn-vlist"
@@ -831,8 +862,8 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                                     <div
                                       key={item.entry.note.id}
                                       role="listitem"
-                                      aria-setsize={flatData.rowCount}
-                                      aria-posinset={item.pos}
+                                      aria-setsize={item.groupCount}
+                                      aria-posinset={item.groupPos}
                                       className="nn-v-row"
                                       style={{ height: rowH }}
                                     >

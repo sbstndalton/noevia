@@ -521,7 +521,7 @@ test('2,000 notes list is virtualized with valid ARIA groups, accurate screen-re
     const many = Array.from({ length: 2000 }, (_, i) => ({
       id: `n_${String(i).padStart(4, '0')}`,
       title: `Note ${String(i).padStart(4, '0')}`,
-      kind: 'thing',
+      kind: i < 50 ? 'decision' : 'thing',
       line: `Summary line for note ${i}.`,
       changed: '2026-12-20T17:03:00Z',
       links: [],
@@ -540,6 +540,10 @@ test('2,000 notes list is virtualized with valid ARIA groups, accurate screen-re
         assert.equal(child.getAttribute('role'), 'listitem', 'role=list owns only listitem children');
       }
     }
+    // Per-group aria-setsize / aria-posinset match the group (50 decisions, not global 2000).
+    const firstItem = vlist.querySelector('[role="listitem"]');
+    assert.equal(firstItem?.getAttribute('aria-setsize'), '50');
+    assert.equal(firstItem?.getAttribute('aria-posinset'), '1');
     // Every row announces its kind via sr-only label even if its header scrolls out of view.
     assert.ok(d.q('[data-note-row] .sr-only'));
     const mounted = d.qa('[data-note-row]').length;

@@ -480,6 +480,178 @@ async function runDe320LargeText(browser) {
   }
 }
 
+async function runStickyAndKeys(browser, { label, width, height, phone }) {
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({
+    viewport: { width, height },
+    colorScheme: 'dark',
+    isMobile: phone,
+    hasTouch: phone,
+    locale: 'en-GB',
+    reducedMotion: 'reduce',
+  });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+    const page = await ctx.newPage();
+    const kinds = ['project', 'person', 'decision', 'preference', 'system', 'concept', 'source', 'question', 'idea', 'thing', 'lesson'];
+    const notes = Array.from({ length: 2000 }, (_, i) => ({
+      id: `n_${String(i).padStart(4, '0')}`,
+      title: `Note ${String(i).padStart(4, '0')}`,
+      kind: kinds[Math.floor(i / 182) % kinds.length],
+      line: `Garden note summary line number ${i} with enough words to fill neatly.`,
+      changed: '2026-12-20T17:03:00Z',
+      links: [],
+      replaced_by: null,
+    }));
+    // Include left_out so the count line is populated above the list.
+    await door(base, { notes, leftOut: 3 });
+    await unlock(ctx, page, base);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-virtual-notes-list]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(150);
+
+    const checkScrollAndKeys = async (modeLabel) => {
+      // 1) Pixel-by-pixel scroll over the first header AND a later header (group 1).
+      const scrollRes = await page.evaluate(async () => {
+        const sc = document.querySelector('.nn-list-scroll');
+        const list = document.querySelector('[data-virtual-notes-list]');
+        const slot = document.querySelector('.nn-v-sticky-slot');
+        if (!sc || !list || !slot) return { ok: false, err: 'missing elements' };
+        const listTop = Math.round(list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - sc.clientTop);
+        const h0 = list.querySelector('h2.nn-v-head');
+        const headH = h0 ? Math.ceil(h0.getBoundingClientRect().height) : 36;
+        const r0 = list.querySelector('[data-note-row]');
+        const rowH = r0 ? Math.ceil(r0.parentElement.getBoundingClientRect().height) : 96;
+
+        const sweep = async (name, fromY, toY) => {
+          const issues = [];
+          let toggles = 0;
+          let prevSticky = null;
+          let prevRow = null;
+          let prevY = null;
+          sc.scrollTop = fromY;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          for (let y = fromY; y <= toY; y += 1) {
+            sc.scrollTop = y;
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const slotH = slot.getBoundingClientRect().height;
+            if (slotH > 0.5) issues.push({ y, slotH });
+            const curSticky = slot.querySelector('[data-sticky-group]')?.getAttribute('data-sticky-group') || null;
+            if (prevSticky !== null && curSticky !== prevSticky) toggles += 1;
+            prevSticky = curSticky;
+            const listTopNow = Math.round(list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - sc.clientTop);
+            if (Math.abs(listTopNow - listTop) > 1) {
+              issues.push({ y, err: 'listTop shifted', was: listTop, now: listTopNow });
+            }
+            const firstRow = list.querySelector('[data-note-row]');
+            if (firstRow) {
+              const id = firstRow.getAttribute('data-note-row');
+              const top = firstRow.getBoundingClientRect().top;
+              if (prevRow && prevRow.id === id) {
+                const moved = prevRow.top - top;
+                const scrolled = y - prevY;
+                if (Math.abs(moved - scrolled) > 1.5) {
+                  issues.push({ y, id, moved: Math.round(moved * 10) / 10, scrolled });
+                }
+              }
+              prevRow = { id, top };
+              prevY = y;
+            }
+            if (issues.length >= 5) break;
+          }
+          return { name, toggles, issues };
+        };
+
+        // First header boundary: listTop + headH lies right in the middle of [0, listTop + headH + 55].
+        const firstSweep = await sweep('first-header', Math.max(0, listTop + headH - 12), listTop + headH + 55);
+        // Later header boundary: group 1 starts after 182 rows of group 0.
+        const g1Start = listTop + headH + 182 * rowH;
+        const laterSweep = await sweep('later-header', Math.max(0, g1Start - 12), g1Start + headH + 55);
+        const ok = firstSweep.issues.length === 0 && laterSweep.issues.length === 0 && firstSweep.toggles <= 1 && laterSweep.toggles <= 2;
+        return { ok, listTop, headH, rowH, firstSweep, laterSweep };
+      });
+      check(scrollRes.ok, `${label} (${modeLabel}): pixel scroll over headers has 0 jumps/flicker`, scrollRes);
+
+      // 2) ArrowDown, ArrowUp, PageDown, PageUp, End, Home — 50 times each, focused row always wholly visible.
+      const keyRes = await page.evaluate(async () => {
+        const sc = document.querySelector('.nn-list-scroll');
+        const list = document.querySelector('[data-virtual-notes-list]');
+        const slot = document.querySelector('.nn-v-sticky-slot');
+        if (!sc || !list || !slot) return { ok: false, err: 'missing elements' };
+        sc.scrollTop = 0;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const firstBtn = list.querySelector('[data-note-row]');
+        if (!firstBtn) return { ok: false, err: 'no rows' };
+        firstBtn.focus();
+
+        const checkVisible = (key, step) => {
+          const ae = document.activeElement;
+          const id = ae?.getAttribute('data-note-row');
+          if (!id) return { key, step, err: 'focus lost' };
+          const sr = sc.getBoundingClientRect();
+          const rr = ae.getBoundingClientRect();
+          const stickyEl = slot.querySelector('[data-sticky-group]');
+          const stickyBottom = stickyEl ? stickyEl.getBoundingClientRect().bottom : sr.top;
+          const minTop = Math.max(sr.top, stickyBottom);
+          if (rr.top < minTop - 1.5 || rr.bottom > sr.bottom + 1.5) {
+            return {
+              key, step, id,
+              topDelta: Math.round((rr.top - minTop) * 10) / 10,
+              botDelta: Math.round((sr.bottom - rr.bottom) * 10) / 10,
+              scrollTop: Math.round(sc.scrollTop),
+            };
+          }
+          return null;
+        };
+
+        const issues = [];
+        const press = async (key, count) => {
+          for (let i = 0; i < count; i += 1) {
+            const target = document.activeElement || list;
+            target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r))));
+            const bad = checkVisible(key, i);
+            if (bad) {
+              issues.push(bad);
+              if (issues.length >= 6) return;
+            }
+          }
+        };
+
+        // Start in the middle for ArrowDown/ArrowUp/PageDown/PageUp, and alternate End/Home so all 50 actually move.
+        await press('ArrowDown', 50);
+        await press('ArrowUp', 50);
+        await press('PageDown', 50);
+        await press('PageUp', 50);
+        for (let i = 0; i < 50 && issues.length < 6; i += 1) {
+          await press('End', 1);
+          await press('Home', 1);
+        }
+        return { ok: issues.length === 0, issues };
+      });
+      check(keyRes.ok, `${label} (${modeLabel}): 50x ArrowDown/Up/PageDown/Up/End/Home keep row wholly visible`, keyRes);
+    };
+
+    await checkScrollAndKeys('count-only');
+
+    // Trigger inline error banner above the 2,000-note list (preserving the loaded 2,000 rows).
+    await page.route('**/api/novie/notes*', async (route) => {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'door_failed' }) });
+    });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('.nn-inline-error').waitFor({ timeout: 10000 });
+    await page.locator('[data-virtual-notes-list]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(150);
+    await checkScrollAndKeys('count+error');
+    await page.unroute('**/api/novie/notes*');
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ headless: true, ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}) });
@@ -495,6 +667,8 @@ async function runDe320LargeText(browser) {
     ];
     for (const c of cases) await runCase(browser, c);
     await runPerf2000(browser);
+    await runStickyAndKeys(browser, { label: '390-sticky-keys', width: 390, height: 844, phone: true });
+    await runStickyAndKeys(browser, { label: '1280-sticky-keys', width: 1280, height: 720, phone: false });
     await runDe320LargeText(browser);
   } finally {
     await browser.close();
