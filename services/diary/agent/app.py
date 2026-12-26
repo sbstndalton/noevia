@@ -975,8 +975,8 @@ _RUST_WRITERS = rust_forward.configured_writers()
 tenant_writer.configure(_RUST_WRITERS)
 app = FastAPI(title="Diary Companion", lifespan=lifespan, docs_url=None, redoc_url=None)
 # D4: the forwarder sits INSIDE the assertion middleware (added first = innermost). D8: a request
-# it will forward to the ready Rust process is verified there instead (rust_forward.delegates); the
-# middleware verifies every other one, and the forwarder verifies any it ends up serving here.
+# it will forward to the ready Rust process is verified there instead, unless it may write
+# (rust_forward.delegates); the middleware verifies every other one, and the forwarder verifies any it ends up serving here.
 if _PARENT_MODE:
     # R9 main mode: the Rust parent verified every assertion and owns the nonces (rust_parent doc).
     app.add_middleware(rust_parent.ParentMiddleware,
@@ -986,7 +986,8 @@ if _PARENT_MODE:
 else:
     if _RUST_ROUTES or _RUST_WRITERS:
         app.add_middleware(rust_forward.ForwardMiddleware, routes=_RUST_ROUTES, is_deleted=_tenant_deleted,
-                           is_recovered=_rust_recovered, writers=_RUST_WRITERS, on_uncertain=_rust_write_uncertain)
+                           is_recovered=_rust_recovered, writers=_RUST_WRITERS, on_uncertain=_rust_write_uncertain,
+                           is_service=lambda scope: check_auth(Request(scope)))
     app.add_middleware(TenantAssertionMiddleware)
 
 

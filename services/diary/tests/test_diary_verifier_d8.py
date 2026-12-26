@@ -1,5 +1,5 @@
 """D8 verifier move: the Rust process (noevia-diary assertion.rs) is the only verifier of every
-request the forwarder sends it; Python verifies everything it serves itself.
+read the forwarder sends it; Python verifies every write and everything it serves itself.
 
 Three groups:
 - forwarder unit cases with a scripted loopback child (always run): what is delegated, that a
@@ -419,9 +419,8 @@ def test_differential_write_tampering_oversize_and_tombstone(writers, leaf_calls
     assert p[0][0] == 401 and p[0][2] == UNVERIFIED
     assert p[1] == 200 and p[2][2] == UNVERIFIED
     assert p[3][0] == 413 and p[3][2] == TOO_LARGE
-    # Rust verified the tampered, the accepted and the oversize write; only the replay (a nonce this
-    # process already holds) is kept here and refused by Python's own check.
-    assert r[4] == 1 and p[4] >= 3, (p[4], r[4])
+    # A write is checked by Python on both ways, before the account's storage is asked.
+    assert r[4] == p[4] >= 3, (p[4], r[4])
     # Tombstoned (deleted within 24 h): never delegated; Python verifies and answers 410.
     assert client.delete('/api/internal/tenant', headers=signed(DAILY, 'DELETE', '/api/internal/tenant')).status_code == 200
     answers = []
