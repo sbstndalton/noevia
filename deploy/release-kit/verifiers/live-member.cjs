@@ -3,6 +3,7 @@
 // Never prints secrets or cookies.
 "use strict";
 const fs = require("fs");
+const { createTracker, retryPlaywright } = require("./line-retry.cjs");
 
 function usage() {
   console.log([
@@ -75,6 +76,7 @@ if (require.main === module) {
     console.log((ok ? "PASS: " : "FAIL: ") + msg);
   };
 
+  const tracker = createTracker();
   (async () => {
     fs.mkdirSync(shots, { recursive: true });
     const launchOpts = {
@@ -89,19 +91,25 @@ if (require.main === module) {
       ["390", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
     ]) {
       const ctx = await browser.newContext(ctxOpts);
-      const login = await ctx.request.post(B + "/api/auth/login/password", {
-        headers: { origin: B },
-        data: { username: env.QA_MEMBER_USER, password: env.QA_MEMBER_PASSWORD },
-      });
+      const login = await retryPlaywright(
+        () => ctx.request.post(B + "/api/auth/login/password", {
+          headers: { origin: B },
+          data: { username: env.QA_MEMBER_USER, password: env.QA_MEMBER_PASSWORD },
+        }),
+        "POST",
+        B + "/api/auth/login/password",
+        { tracker }
+      );
       check(login.status() === 200, size + " member sign-in status=" + login.status());
-      const flags = (await (await ctx.request.get(B + "/api/features")).json()).flags || {};
+      const featResp = await retryPlaywright(() => ctx.request.get(B + "/api/features"), "GET", B + "/api/features", { tracker });
+      const flags = (await featResp.json()).flags || {};
       check(
         flags.cliSignIn === true && !flags.nativeWorkflows && !flags.localSearch,
         size + " member /api/features cliSignIn=" + flags.cliSignIn + " nativeWorkflows=" + flags.nativeWorkflows + " localSearch=" + flags.localSearch
       );
       // Workflows refuses any non-administrator (403) before reading the switch.
       for (const [p, want] of [["/api/flows", 403]]) {
-        const st = (await ctx.request.get(B + p)).status();
+        const st = (await retryPlaywright(() => ctx.request.get(B + p), "GET", B + p, { tracker })).status();
         check(st === want, size + " member GET " + p + " = " + st);
       }
       const page = await ctx.newPage();
@@ -122,9 +130,11 @@ if (require.main === module) {
     }
     check(errors.length === 0, "0 page errors " + JSON.stringify(errors));
     await browser.close();
+    tracker.printSummary();
     console.log(bad ? "LIVE_MEMBER_FAIL " + bad : "LIVE_MEMBER_PASS");
     process.exit(bad ? 1 : 0);
   })().catch((e) => {
+    tracker.printSummary();
     console.log("ERR " + String(e.message).split("\n")[0]);
     process.exit(2);
   });
