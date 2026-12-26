@@ -604,6 +604,7 @@ const state = {
 // and every /api/projects/specialist-* route answers 404 (see the check before the project routes), so the stub keeps no project for it.
 state.history['specialist-chat-asst-writer'] = [{ role: 'user', content: 'QA: please tidy my notes.' }, { role: 'assistant', content: 'Synthetic answer: done, the notes are tidier now.', model: 'Synthetic-27B' }];
 
+let conflictRevision = 0;
 // QA_TOO_LONG=1 (#311, #324): a saved chat the server will not save more of, or move. Its history saves and moves are refused
 // with 413 and the server's own words (noevia-rs#941 transcript::TOO_LONG); `tooLongSaves` and `tooLongMoves` count them for the checks.
 const TOO_LONG_CHAT = process.env.QA_TOO_LONG === '1' ? 'qa-too-long' : null;
@@ -1519,6 +1520,13 @@ http.createServer(async (req, res) => {
     if (detach.holdNextSaveMs) { const ms = detach.holdNextSaveMs; detach.holdNextSaveMs = 0; await new Promise((r) => setTimeout(r, ms)); }
     const hist = Array.isArray(b.history) ? b.history : [];
     (detach.posts[m[1]] = detach.posts[m[1]] || []).push({ at: Date.now(), entries: hist.length, lastRole: hist[hist.length - 1]?.role ?? null, last: hist[hist.length - 1] ?? null });
+    // QA_CONFLICTS=1 (#4638): as the real server, a save made from an older revision is refused with the copy the server has.
+    if (process.env.QA_CONFLICTS === '1') {
+      const now = state.revision[m[1]] || 'r0';
+      if ((b.baseRevision || 'r0') !== now) return json({ history: state.history[m[1]] || [], revision: now }, 409);
+      state.history[m[1]] = b.history; state.revision[m[1]] = `r${++conflictRevision}`;
+      return json({ ok: true, revision: state.revision[m[1]] });
+    }
     state.history[m[1]] = b.history; state.revision[m[1]] = `r${Date.now()}`;
     return json({ ok: true, revision: state.revision[m[1]] });
   }

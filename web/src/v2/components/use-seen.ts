@@ -77,7 +77,8 @@ function bring(marks: Marks, last: boolean): void {
     const was = mark.getBoundingClientRect();
     box.scrollTop += (last ? was.bottom : was.top) - y;
     const b = box.getBoundingClientRect(), r = mark.getBoundingClientRect();
-    return r.top >= b.top && r.bottom <= b.bottom && isFree(marks, last);
+    // The browser scrolls to whole pixels: up to one of them is no difference.
+    return r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && isFree(marks, last);
   };
   // Read from its beginning on: that stands at the top, away from "Jump to latest", which comes only now.
   if ((!last && box && to(box.getBoundingClientRect().top + 12)) || isFree(marks, last) || !box) return;
