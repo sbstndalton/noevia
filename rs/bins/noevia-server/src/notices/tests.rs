@@ -1401,13 +1401,15 @@ async fn door_listener_handles_null_mark_recheck_gap_and_idle_reset() {
         .unwrap();
     svc.wake_door();
 
-    // Wait until step 4 (devices removed after step 3).
+    // Wait until step 4 (devices removed after step 3), and give the listener >min_loop_gap
+    // to loop around, observe !wanted, and reset state to Unasked before re-subscribing.
     for _ in 0..100 {
         if step.load(Ordering::SeqCst) >= 4 && push_seen.lock().unwrap().len() >= 1 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    tokio::time::sleep(Duration::from_millis(50)).await;
     // Re-add device -> listener should begin anew with after=None and NOT re-send mark "9".
     svc.store
         .upsert_device(
@@ -1731,18 +1733,19 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         )
         .unwrap();
     }
-    // Insert a valid device token (nva_...) for u1.
-    let raw_dev_token = "nva_test_device_token_000000000000000000000";
+    // Insert a valid service token (nvs_...) for u1: always honoured by gate_current_blocking
+    // regardless of nativeClientAuth, so it reaches our Credential::Session guard and gets 403.
+    let raw_service_token = "nvs_test_service_token_000000000000000000000";
     db.execute(
         "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent)
-         VALUES('g1','u1','cli',?1,?1,?2,'127.0.0.1','test')",
+         VALUES('g1','u1','service:test:chat',?1,?1,?2,'127.0.0.1','test')",
         rusqlite::params![now, now + 3_600_000],
     )
     .unwrap();
     db.execute(
         "INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at)
          VALUES(?1,'g1','access',?2,?3)",
-        rusqlite::params![server_auth::js::digest(raw_dev_token), now, now + 3_600_000],
+        rusqlite::params![server_auth::js::digest(raw_service_token), now, now + 3_600_000],
     )
     .unwrap();
 
@@ -1774,9 +1777,9 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         local: None,
     };
 
-    // 1. Device bearer token MUST be refused with 403 (browser session only).
+    // 1. Service bearer token MUST be refused with 403 (browser session only).
     let bearer_req = Request::get("/api/notices")
-        .header("authorization", format!("Bearer {raw_dev_token}"))
+        .header("authorization", format!("Bearer {raw_service_token}"))
         .body(Body::empty())
         .unwrap();
     let c = knock(&app, &bearer_req).unwrap();
