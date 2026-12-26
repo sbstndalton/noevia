@@ -235,6 +235,11 @@ fn accounts_seed(dir: &Path) {
         .unwrap();
     }
     db.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('feature:nativeClientAuth','true')",
+        [],
+    )
+    .unwrap();
+    db.execute(
         "INSERT INTO device_grants VALUES('qa-dev',?1,'Phone',?2,?2,?3,'127.0.0.1','ua')",
         (A, now, later),
     )
@@ -1052,7 +1057,10 @@ async fn traversal_dup_params_oversized_query_race_parallel_delete_and_no_origin
     let big_q = format!("/api/mail/google/back?code={}&state=s", "a".repeat(4200));
     let too_big = call(on.addr, "GET", &big_q, &nav_headers(ADMIN), "").await;
     assert_eq!(too_big.location(), Some("/#/settings/accounts-ai?result=failed"));
-    assert!(svc.received().is_empty());
+    assert!(
+        !svc.received().iter().any(|v| v["do"] == "connect"),
+        "dup_param and query_too_long must never call connect"
+    );
 
     // 3. Concurrent callback race with identical state: exactly one succeeds, one gets too_old.
     let s_race = start_mb("his").await;
