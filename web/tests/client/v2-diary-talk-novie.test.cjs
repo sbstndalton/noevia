@@ -126,3 +126,17 @@ test('opening the Diary asks nobody for a finger', async () => {
   const p = play({ novie: true, unlocked: false });
   await diary(p, async (t) => { await t.settle(300); assert.ok(!t.requests.some((r) => /novie-tab\/(unlock|status)/.test(r.url))); }, { start });
 });
+
+test('back to the home model while something waits for Novie: that stays hers and is said, the next message goes to the home model, and her answer still comes', async () => {
+  const p = play({ novie: true }); p.st.next.push({ hers: { waits: 'asleep', until: until() } });
+  await diary(p, async (t) => {
+    await t.write('For her.'); await t.waitFor(() => waits(t)); assert.equal(t.q('[data-novie-still]'), null);
+    await open(t, t.q('[data-who]')); await t.click(await t.waitFor(() => t.q('[data-choose=home]')));
+    assert.match((await t.waitFor(() => t.q('[data-novie-still]'))).textContent, /stays with her\. She still answers it\./); assert.ok(t.q('[data-novie-waits=asleep]'));
+    await t.write('For the home model.'); await t.waitFor(() => t.q('[data-summary-fold]'));
+    assert.deepEqual([t.sent(HERS).map((b) => b.message), t.sent().map((b) => b.message)], [['For her.'], ['For the home model.']]); assert.ok(waits(t), 'still hers');
+    await t.reload(); await t.waitFor(() => waits(t) && t.q('[data-novie-still]')); assert.equal(t.q('[data-who]').dataset.who, 'home');
+    p.goOn([...p.st.records.keys()][0]); await look(t); await t.waitFor(() => t.qa('[data-summary-fold]').length === 2);
+    assert.match(t.answers()[0], /^Novie.*of hers/); assert.equal(t.q('[data-novie-still]'), null); assert.equal(t.sent(HERS).length, 1); assert.equal(t.sent().length, 1);
+  }, { start });
+});

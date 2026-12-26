@@ -532,4 +532,5 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.novie.takenBack": "Você retirou a mensagem para a Novie. Suas palavras estão salvas.",
   "diary.talk.novie.off": "Ainda não salvo: a Novie não responde no diário agora.",
   "diary.talk.novie.askHome": "Perguntar ao modelo no seu servidor",
+  "diary.talk.novie.still": "O que você já enviou à Novie continua com ela. Ela ainda vai responder.",
 };

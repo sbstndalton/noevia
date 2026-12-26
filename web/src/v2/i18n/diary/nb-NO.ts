@@ -532,4 +532,5 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.talk.novie.takenBack": "Du tok tilbake meldingen til Novie. Ordene dine er lagret.",
   "diary.talk.novie.off": "Ikke lagret ennå: Novie svarer ikke i dagboken akkurat nå.",
   "diary.talk.novie.askHome": "Spør modellen på serveren din",
+  "diary.talk.novie.still": "Det du sendte til Novie før, blir hos henne. Hun svarer fortsatt på det.",
 };

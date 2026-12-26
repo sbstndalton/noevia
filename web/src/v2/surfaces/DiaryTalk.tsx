@@ -174,6 +174,8 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
             {writing ? (
               <div>
                 {state.stopFailed && <p role="alert" className="dt-quiet">{t('diary.talk.stopFailed')}</p>}
+                {/* Whom he asks next changes nothing about what he has asked before. */}
+                {novie && who === 'home' && state.turns.some((x) => x.who === 'novie' && x.answerState === 'waiting') && <p role="status" className="dt-who" data-novie-still="">{t('diary.talk.novie.still')}</p>}
                 {novie ? <WhoAnswers who={who} onChoose={choose} /> : <p className="dt-who">{t('diary.talk.who')}</p>}
                 <Composer exact showModel={false} placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} onStop={() => void talk.stop()} />
               </div>

@@ -532,4 +532,5 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.talk.novie.takenBack": "Du tog tillbaka meddelandet till Novie. Dina ord är sparade.",
   "diary.talk.novie.off": "Inte sparat än: Novie svarar inte i dagboken just nu.",
   "diary.talk.novie.askHome": "Fråga modellen på din server",
+  "diary.talk.novie.still": "Det du skickade till Novie tidigare stannar hos henne. Hon svarar fortfarande på det.",
 };

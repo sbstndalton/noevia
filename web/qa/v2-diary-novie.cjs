@@ -35,6 +35,8 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     await send('Good night, then.'); await p.locator('[data-novie-waits=asleep]').waitFor(); await send('And one thing for tomorrow.'); await p.locator('[data-novie-waits=behind]').waitFor(); await p.waitForTimeout(300);
     check(await p.locator('.composer .stop').count() === 0 && await box.isEnabled(), `${at}: the box is free while she sleeps`); await shot('3-asleep'); await whole('asleep');
     await p.reload(); await p.locator('[data-novie-waits=asleep]').waitFor(); await p.locator('[data-novie-waits=behind]').waitFor(); check(true, `${at}: the same after a reload`);
+    const choose = async (who) => { await p.locator('[data-who]').click(); await p.locator(`[data-choose=${who}]`).click(); await p.locator(`[data-who=${who}]`).waitFor(); };
+    await choose('home'); await p.locator('[data-novie-still]').waitFor(); await p.waitForTimeout(200); await shot('3b-back-home'); await whole('back to the home model'); await choose('novie');
     await p.locator('[data-novie-waits=behind] [data-take-back]').click(); await p.locator('[data-stopped]').waitFor(); await p.waitForTimeout(200); await shot('4-taken-back'); await whole('taken back');
     await tell({ unlocked: false }); await send('Said while she was locked.'); await p.locator('[data-diary-unlock]').waitFor(); await p.waitForTimeout(300); await shot('5-locked'); await whole('locked'); await tell({ unlocked: true });
     await tell({ next: [{ hers: { card: { run: 'run_1', request: 'req_1', generation: 1, command: COMMAND, reason: 'to find what you wrote about the letter', choices: ['once', 'deny'], expires: new Date(Date.now() + 280_000).toISOString() } } }] });

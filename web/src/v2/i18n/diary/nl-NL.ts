@@ -532,4 +532,5 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.talk.novie.takenBack": "Je hebt het bericht aan Novie teruggenomen. Je woorden zijn opgeslagen.",
   "diary.talk.novie.off": "Nog niet opgeslagen: Novie antwoordt nu niet in het dagboek.",
   "diary.talk.novie.askHome": "Vraag het model op je server",
+  "diary.talk.novie.still": "Wat je eerder naar Novie stuurde, blijft bij haar. Ze antwoordt er nog op.",
 };

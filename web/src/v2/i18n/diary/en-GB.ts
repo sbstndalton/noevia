@@ -532,5 +532,6 @@ export const EN_GB_DIARY = {
   "diary.talk.novie.takenBack": "You took the message back from Novie. Your words are saved.",
   "diary.talk.novie.off": "Not saved yet: Novie doesn’t answer in the Diary right now.",
   "diary.talk.novie.askHome": "Ask the model on your server",
+  "diary.talk.novie.still": "What you sent to Novie before stays with her. She still answers it.",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;

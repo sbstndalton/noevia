@@ -532,4 +532,5 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.talk.novie.takenBack": "Vous avez repris le message envoyé à Novie. Vos mots sont enregistrés.",
   "diary.talk.novie.off": "Pas encore enregistré : Novie ne répond pas dans le journal pour l’instant.",
   "diary.talk.novie.askHome": "Demander au modèle de votre serveur",
+  "diary.talk.novie.still": "Ce que vous avez déjà envoyé à Novie reste chez elle. Elle y répondra encore.",
 };
