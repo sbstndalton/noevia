@@ -20,7 +20,7 @@ const did = (min, kind, name, more = {}) => ({ at: now - min * 60, kind, project
 const ENTRIES = [
   did(2, 'document', 'Lighthouse'), did(3, 'chat', 'Lighthouse', { times: 3 }), did(5, 'project', 'Lighthouse'), did(6, 'projects'),
   did(1500, 'code_task', 'A garden shed with a very long name that has to wrap somewhere'), did(1510, 'chat', 'Lighthouse', { diary: true, result: 'diary_off' }),
-  did(2890, 'document', 'Lighthouse', { result: 'unavailable' }), did(2900, 'waiting'), did(2950, 'goal', null), did(3000, 'project', undefined, { result: 'missing' }),
+  did(2890, 'document', 'Lighthouse', { result: 'unavailable' }), did(2895, 'document', 'Lighthouse', { result: 'too_long' }), did(2900, 'waiting'), did(2950, 'goal', null), did(3000, 'project', undefined, { result: 'missing' }),
 ];
 
 async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
@@ -53,6 +53,7 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
       const { on } = route.request().postDataJSON();
       if (mode === 'slow') await new Promise((r) => { release = r; });
       if (mode === 'unsaved') { Object.assign(st, { on: false, saved: false, changedAt: null }); return send(route, 503, { error: 'unavailable', connections: 'closed' }); }
+      if (mode === 'between') return send(route, 200, st);
       Object.assign(st, { on, saved: true, changedAt: now });
       return send(route, 200, on ? st : { ...st, connections: mode === 'closing' ? 'closing' : 'closed' });
     });
@@ -97,6 +98,8 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
     check(await noteIs('cut') && await sw.getAttribute('aria-checked') === 'false', `${label}: off once the server says so`);
     Object.assign(st, { on: true, saved: true }); mode = 'closing'; await open(); await press(sw);
     check(await noteIs('closing'), `${label}: says that something is still closing`); await fits('still closing'); await shot('4b-closing');
+    Object.assign(st, { on: true, saved: true }); mode = 'between'; await open(); await press(sw);
+    check(await noteIs('onAgain') && await sw.getAttribute('aria-checked') === 'true', `${label}: turned on by somebody else in between`); await fits('on again'); await shot('4e-on-again');
     Object.assign(st, { on: true, saved: true }); mode = 'unsaved'; await open(); await press(sw);
     const warns = () => card.locator('[data-novie-door-unsaved]').waitFor({ timeout: 5000 }).then(() => true, () => false);
     check(await noteIs('cut') && await warns(), `${label}: says that it wasn't saved`); await fits('not saved'); await shot('5-unsaved');

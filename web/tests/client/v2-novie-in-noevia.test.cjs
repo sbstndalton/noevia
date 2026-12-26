@@ -132,7 +132,7 @@ test('"closed" is said only when the server says it: still closing, and no word 
     await run(w, async (d) => {
       await mount(d); await click(d, sw(d));
       assert.equal(checked(d), 'false'); assert.match(note(d), said);
-      assert.equal(d.byText('button', 'Save again'), undefined);
+      assert.equal(d.byText('button', 'Save'), undefined);
       await lookAgain(d);
       assert.doesNotMatch(note(d), /closing/, 'true for a moment only');
     });
@@ -147,14 +147,14 @@ test('off that could not be saved: it is off, what she had open is closed, and t
   await run(w, async (d) => {
     await mount(d); await click(d, sw(d));
     assert.equal(checked(d), 'false');
-    assert.equal(note(d), 'It’s off. Everything she had open through this is closed.The server hasn’t saved that this is off. After a restart it could be on again.');
+    assert.equal(note(d), 'It’s off. Everything she had open through this is closed.This isn’t saved as off on the server. Save it, so that it stays off after a restart too.');
     assert.equal(d.q('[data-novie-door-since]'), null, 'since when isn’t known');
     await lookAgain(d);
-    assert.match(note(d), /After a restart/, 'the next look does not hide it');
+    assert.match(note(d), /isn’t saved as off/, 'the next look does not hide it');
     w.ctl.post = null;
-    await click(d, d.byText('button', 'Save again'));
+    await click(d, d.byText('button', 'Save'));
     assert.deepEqual(posts(d), [[PAGE, { on: false }], [PAGE, { on: false }]]);
-    assert.equal(note(d), 'It’s off. Everything she had open through this is closed.'); assert.equal(d.byText('button', 'Save again'), undefined);
+    assert.equal(note(d), 'It’s off. Everything she had open through this is closed.'); assert.equal(d.byText('button', 'Save'), undefined);
     assert.equal(d.w.document.activeElement, sw(d));
   });
 });
@@ -162,15 +162,15 @@ test('off that could not be saved: it is off, what she had open is closed, and t
 test('the warning is still there after a reload, and only for an "off" that isn\'t saved', async () => {
   await run(world({ saved: false }), async (d) => {
     await mount(d);
-    assert.equal(checked(d), 'false'); assert.match(note(d), /^The server hasn’t saved that this is off\. After a restart it could be on again\.$/);
-    assert.ok(d.byText('button', 'Save again'));
+    assert.equal(checked(d), 'false'); assert.match(note(d), /^This isn’t saved as off on the server\. Save it, so that it stays off after a restart too\.$/);
+    assert.ok(d.byText('button', 'Save'));
   });
-  for (const over of [{ saved: true }, { on: true, saved: true }]) await run(world(over), async (d) => { await mount(d); assert.equal(d.q('[data-novie-door-unsaved]'), null); assert.equal(d.byText('button', 'Save again'), undefined); });
+  for (const over of [{ saved: true }, { on: true, saved: true }]) await run(world(over), async (d) => { await mount(d); assert.equal(d.q('[data-novie-door-unsaved]'), null); assert.equal(d.byText('button', 'Save'), undefined); });
 });
 
 test('not saved and still closing: both are said', async () => {
   const w = world({ on: true }); w.ctl.post = unsaved(w, 'closing');
-  await run(w, async (d) => { await mount(d); await click(d, sw(d)); assert.match(note(d), /still closing\.The server hasn’t saved/); });
+  await run(w, async (d) => { await mount(d); await click(d, sw(d)); assert.match(note(d), /still closing\.This isn’t saved as off/); });
 });
 
 test('off that did not work is never shown as off; neither is an answer that never came', async () => {
@@ -267,14 +267,14 @@ test('"on" with every answer lost: it may be on, so no position is shown and "Tu
   await run(later, async (d) => { await mount(d); await click(d, sw(d)); later.ctl.get = 200; await lookAgain(d); assert.equal(checked(d), 'true'); assert.equal(note(d), ''); });
 });
 
-test('"Save again" on its way: the warning and the button stay until the server has answered', async () => {
+test('"Save" on its way: the warning and the button stay until the server has answered', async () => {
   const w = world({ saved: false }); let answer;
   w.ctl.post = () => new Promise((resolve) => { answer = () => { w.st.saved = true; resolve({ ...w.st, connections: 'closed' }); }; });
   await run(w, async (d) => {
-    await mount(d); await click(d, d.byText('button', 'Save again'));
-    assert.equal(note(d), 'Closing…The server hasn’t saved that this is off. After a restart it could be on again.'); assert.equal(d.byText('button', 'Save again').disabled, true);
+    await mount(d); await click(d, d.byText('button', 'Save'));
+    assert.equal(note(d), 'Closing…This isn’t saved as off on the server. Save it, so that it stays off after a restart too.'); assert.equal(d.byText('button', 'Save').disabled, true);
     await d.act(async () => { answer(); }); await d.settle(); await d.settle();
-    assert.doesNotMatch(note(d), /hasn’t saved/); assert.equal(d.byText('button', 'Save again'), undefined);
+    assert.doesNotMatch(note(d), /isn’t saved/); assert.equal(d.byText('button', 'Save'), undefined);
   });
 });
 
@@ -290,6 +290,25 @@ test('a tap after a failed check: that the switch shows an old state is still sa
   // The first lost answer says it too, without a failed check before.
   const lost = world({ on: true }); lost.ctl.post = () => { lost.ctl.get = 'lost'; return lost.down('lost'); };
   await run(lost, async (d) => { await mount(d); await click(d, sw(d)); assert.match(note(d), /At the last look \(.+\) it was on\.$/); });
+});
+
+test('somebody else tapped in between: the page says what is, neither "closed" nor "it didn\'t work", and "Closing…" ends', async () => {
+  // "Off" was taken, then an "on" came from another tab: the answer says on, and nothing about connections.
+  const off = world({ on: true }); off.ctl.post = () => ({ ...off.st });
+  await run(off, async (d) => {
+    await mount(d); await click(d, sw(d));
+    assert.equal(checked(d), 'true'); assert.equal(note(d), 'It’s on. It was turned on in the meantime, on another device or in another tab.');
+    off.st.on = false; await lookAgain(d); assert.equal(note(d), '', 'gone when it isn’t true any more');
+  });
+  // The same when that "off" couldn't be saved; and the word "closed" beside an "on" is never repeated.
+  const held = world({ on: true }); held.ctl.post = () => json({ error: 'unavailable', connections: 'closed' }, 503);
+  await run(held, async (d) => { await mount(d); await click(d, sw(d)); assert.equal(checked(d), 'true'); assert.match(note(d), /^It’s on\. It was turned on in the meantime/); });
+  const on = world(); on.ctl.post = () => ({ ...on.st });
+  await run(on, async (d) => {
+    await mount(d); await click(d, sw(d));
+    assert.equal(checked(d), 'false'); assert.equal(note(d), 'It’s off. It was turned off in the meantime, on another device or in another tab.');
+    on.st.on = true; await lookAgain(d); assert.equal(note(d), '');
+  });
 });
 
 test('two quick taps are one', async () => {
@@ -330,6 +349,7 @@ test('the list: kind, project, how often, how it went; nothing else', async () =
     row({ kind: 'project', result: 'missing' }),
     row({ kind: 'chat', project: LAMP, diary: true, result: 'diary_off' }),
     row({ kind: 'document', project: LAMP, result: 'unavailable' }),
+    row({ kind: 'document', project: LAMP, result: 'too_long' }),
     row({ kind: 'new_kind', result: 'new_word', at: NOW - 40 * 86400 }),
   ];
   await run(w, async (d) => {
@@ -340,6 +360,7 @@ test('the list: kind, project, how often, how it went; nothing else', async () =
       'What’s in a project | not found',
       'Chat that used your Diary | Lighthouse · not read, she may not use your Diary',
       'Document | Lighthouse · something in Noevia didn’t work, so she got nothing',
+      'Document | Lighthouse · too long to read',
       'Something else | not known how it went',
     ]);
     assert.equal(d.qa('time')[0].getAttribute('datetime'), new Date(NOW * 1000).toISOString(), 'the server\'s seconds');
@@ -351,7 +372,7 @@ test('every agreed kind and result has its own words, in every language', async 
   await withDom(server, { handler: () => undefined }, async (d) => {
     const m = await d.ssr('/src/v2/data/novie-in-noevia.ts');
     assert.deepEqual([...m.DOOR_KINDS], ['projects', 'project', 'goal', 'instructions', 'memory', 'document', 'chat', 'code', 'code_task', 'waiting', 'other']);
-    assert.deepEqual([...m.DOOR_RESULTS], ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable']);
+    assert.deepEqual([...m.DOOR_RESULTS], ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable', 'too_long']);
     for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
       const words = (await d.ssr(`/src/v2/i18n/door/${loc}.ts`))[`${loc.replace('-', '_').toUpperCase()}_DOOR`];
       const kinds = m.DOOR_KINDS.map((k) => words[`door.kind.${k === 'other' ? 'else' : k}`]);

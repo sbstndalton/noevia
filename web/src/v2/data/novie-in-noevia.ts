@@ -5,7 +5,7 @@ import { apiFetch } from '../../shared/api';
 
 export interface Door {
   on: boolean;
-  /** False: she is shut out, but the server hasn't saved that. Its next start could let her in again. */
+  /** False: she is shut out, but the server has no "off" on file: it couldn't be written, or what is there can't be read. The answer doesn't tell which. */
   saved: boolean;
   /** Milliseconds; null while it was never moved. */
   changedAt: number | null;
@@ -14,7 +14,7 @@ export interface Door {
 }
 
 export const DOOR_KINDS = ['projects', 'project', 'goal', 'instructions', 'memory', 'document', 'chat', 'code', 'code_task', 'waiting', 'other'] as const;
-export const DOOR_RESULTS = ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable'] as const;
+export const DOOR_RESULTS = ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable', 'too_long'] as const;
 export type DoorKind = (typeof DOOR_KINDS)[number];
 /** `unclear`: a word this page doesn't know. It is never shown as if it had gone well. */
 export type DoorResult = (typeof DOOR_RESULTS)[number] | 'unclear';
@@ -28,7 +28,7 @@ export interface DoorEntry {
   times: number;
 }
 
-/** After an "off": whether everything she had open has really ended. null: the server didn't say, so the page doesn't either. */
+/** After an "off": whether everything she had open has really ended. null: the server didn't say (it doesn't when an "on" came in between), so the page doesn't either. */
 export type Connections = 'closed' | 'closing' | null;
 
 export class DoorError extends Error {

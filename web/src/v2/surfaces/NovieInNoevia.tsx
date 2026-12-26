@@ -14,12 +14,12 @@ const LOOK_MS = 20_000;
 const FIRST = 5;
 
 /** What the last tap led to. '' says nothing. Only a sentence: what is known about the door never hangs on it, because the next tap changes it. */
-type Note = '' | 'cutting' | 'opening' | 'cut' | 'closing' | 'off' | 'stillOn' | 'notOn' | 'unclear';
-const WRONG: readonly Note[] = ['stillOn', 'notOn', 'unclear'];
+type Note = '' | 'cutting' | 'opening' | 'cut' | 'closing' | 'off' | 'stillOn' | 'notOn' | 'onAgain' | 'offAgain' | 'unclear';
+const WRONG: readonly Note[] = ['stillOn', 'notOn', 'onAgain', 'offAgain', 'unclear'];
 
 /** A sentence about a tap goes as soon as a later answer says something else. "Still closing" is true for a moment only, and nobody tells when it's over. */
 const stillTrue = (note: Note, on: boolean): Note =>
-  note === 'unclear' || note === 'closing' || (on ? ['cut', 'off', 'notOn'] : ['stillOn']).includes(note) ? '' : note;
+  note === 'unclear' || note === 'closing' || (on ? ['cut', 'off', 'notOn', 'offAgain'] : ['stillOn', 'onAgain']).includes(note) ? '' : note;
 
 export function NovieInNoevia() {
   const { user } = useSession();
@@ -93,8 +93,10 @@ function DoorCard() {
     let next: Door | null = null;
     let connections: Connections = null;
     let gone = false;
+    let took = true; // the server took the tap: what is different now was changed after it
     try { ({ door: next, connections } = await sendDoor(on)); } catch (e) {
       if (e instanceof DoorError) connections = e.connections;
+      took = !on && e instanceof DoorError && e.unavailable; // an "off" holds also when it can't be saved
       // Whatever went wrong, show what the server holds now.
       try { next = await fetchDoor(); } catch (again) { gone = again instanceof DoorError && again.absent; }
     }
@@ -108,7 +110,9 @@ function DoorCard() {
       return;
     }
     show(next);
-    setNote(on ? (next.on ? '' : 'notOn') : next.on ? 'stillOn' : connections === 'closed' ? 'cut' : connections ?? 'off');
+    if (next.on === on) setNote(on ? '' : connections === 'closed' ? 'cut' : connections ?? 'off');
+    else if (took) setNote(on ? 'offAgain' : 'onAgain');
+    else setNote(on ? 'notOn' : 'stillOn');
     void loadList();
   };
 
@@ -151,7 +155,7 @@ function DoorCard() {
           {unsaved && <p data-novie-door-unsaved="" className="text-warning">{t('door.notSaved')}</p>}
         </div>
         {(!door || unsaved || maybeOn) && (
-          <Button size="sm" variant="secondary" className="min-h-touch self-start" disabled={busy} onClick={() => void turn(false)}>{t(unsaved ? 'door.saveAgain' : 'door.turnOff')}</Button>
+          <Button size="sm" variant="secondary" className="min-h-touch self-start" disabled={busy} onClick={() => void turn(false)}>{t(unsaved ? 'door.save' : 'door.turnOff')}</Button>
         )}
       </div>
       {door && (entries || listFailed) && (
