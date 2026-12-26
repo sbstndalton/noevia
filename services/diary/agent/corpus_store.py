@@ -234,9 +234,10 @@ class StorageUnread(CorpusError):
 
 
 def _kind(exc) -> str:
-    """For the log: kinds of errors and a status. Their messages name addresses, and with them dates."""
+    """For the log: kinds of errors and a status. Their messages name addresses, and with them dates; SQLite's names tables
+    at most, and says what was wrong."""
     from .streaming import describe_failure
-    return describe_failure(exc)
+    return describe_failure(exc) + (f": {str(exc)[:200]}" if isinstance(exc, sqlite3.Error) else "")
 
 
 def is_transient_failure(exc: Optional[BaseException]) -> bool:
