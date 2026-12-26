@@ -183,6 +183,14 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
       check(await page.locator('[data-novie-notes-state="no-matches"]').count() === 1, `${name}: search ignores note body`);
       await search.fill('');
 
+      // Check search count ("1 of 14").
+      await search.fill('blue pot');
+      await page.waitForTimeout(150);
+      const matchText = await page.locator('[data-notes-count]').textContent();
+      check(/^1 of 14$/.test((matchText || '').trim()), `${name}: search count shows hits of total`, matchText);
+      await shot('search-count');
+      await search.fill('');
+
       // Check replaced note banner + strikethrough wikilink.
       await page.locator('[data-note-row="3c4d5e6f7a8b"]').click();
       await page.locator('[data-note-replaced-by="2b3c4d5e6f7a"]').waitFor({ timeout: 10000 });
@@ -197,6 +205,7 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
       await page.waitForFunction(() => document.querySelector('[data-notes-count]')?.dataset.leftOut === '3', { timeout: 10000 });
       const leftText = await page.locator('[data-notes-count]').textContent();
       check(/left out/i.test(leftText || '') && !/all notes/i.test(leftText || ''), `${name}: left_out shown honestly`, leftText);
+      await shot('left-out');
 
       await door(base, { notebook: 'missing' });
       await page.goto(`${base}/#/agents`);
@@ -277,6 +286,39 @@ async function runPerf2000(browser) {
     check(mounted > 0 && mounted <= 80, `2000-perf: virtualized rows bounded (${mounted})`);
     await page.screenshot({ path: path.join(OUT, '390-dark-2000.png') });
 
+    // Scroll through 25%, 50%, 75%, 95% and verify there are never empty rows in the viewport.
+    const scrollGaps = await page.evaluate(async () => {
+      const sc = document.querySelector('.nn-list-scroll');
+      if (!sc) return [{ pct: -1, err: 'missing scroller' }];
+      const max = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      const issues = [];
+      for (const pct of [0.25, 0.5, 0.75, 0.95]) {
+        sc.scrollTop = Math.round(max * pct);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const sr = sc.getBoundingClientRect();
+        const rows = [...sc.querySelectorAll('[data-note-row], .nn-v-head')].map((el) => el.getBoundingClientRect());
+        const visible = rows.filter((r) => r.bottom > sr.top + 4 && r.top < sr.bottom - 4);
+        if (visible.length === 0) issues.push({ pct, err: 'no visible rows' });
+        else {
+          const minTop = Math.min(...visible.map((r) => r.top));
+          const maxBot = Math.max(...visible.map((r) => r.bottom));
+          if (minTop > sr.top + 100 || maxBot < sr.bottom - 100) {
+            issues.push({ pct, minTop: Math.round(minTop - sr.top), maxBot: Math.round(sr.bottom - maxBot) });
+          }
+        }
+      }
+      sc.scrollTop = Math.round(max * 0.5);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return issues;
+    });
+    check(scrollGaps.length === 0, '2000-perf: scrolling shows no empty rows', scrollGaps);
+    await page.screenshot({ path: path.join(OUT, '390-dark-2000-scrolled.png') });
+    await page.evaluate(async () => {
+      const sc = document.querySelector('.nn-list-scroll');
+      if (sc) sc.scrollTop = 0;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+
     // Measure keystroke in search box under 4x CPU throttle (< 100 ms).
     const search = page.locator('[data-notes-search]');
     await search.click();
@@ -293,7 +335,8 @@ async function runPerf2000(browser) {
     check(keyMs < 100, `2000-perf: search keypress < 100 ms (${keyMs} ms)`);
     await page.waitForTimeout(100);
     const hitCount = await page.locator('[data-notes-count]').textContent();
-    check(/^11 of 2000$/.test((hitCount || '').trim()), `2000-perf: search count accurate`, hitCount);
+    check(/^10 of 2000$/.test((hitCount || '').trim()), `2000-perf: search count accurate`, hitCount);
+    await page.screenshot({ path: path.join(OUT, '390-dark-2000-search.png') });
 
     // Measure opening a note under 4x CPU throttle (< 200 ms).
     const openMs = await page.evaluate(async () => {
@@ -308,9 +351,9 @@ async function runPerf2000(browser) {
     console.log(`PERF: 2000-note open note = ${openMs} ms (4x CPU throttle)`);
     check(openMs < 200, `2000-perf: open note < 200 ms (${openMs} ms)`);
 
-    // Back restores focus to n_1500.
+    // Back restores focus to n_1500 (filtered list has 10 rows, so non-virtualized view is shown).
     await page.locator('.nn-sheet-back').click();
-    await page.locator('[data-virtual-notes-list]').waitFor({ timeout: 10000 });
+    await page.locator('[data-notes-search]').waitFor({ timeout: 10000 });
     await page.waitForTimeout(200);
     const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-note-row'));
     check(focused === 'n_1500', `2000-perf: Back restores focus to n_1500`, { focused });

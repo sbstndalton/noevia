@@ -963,8 +963,7 @@ fn damaged_notes_are_skipped_and_counted_and_note_names_are_closed() {
         "cut": false,
         "names": many_names
     }))
-    .unwrap()
-    else {
+    .unwrap() else {
         unreachable!()
     };
     assert_eq!(names.len(), MAX_NOTE_NAMES);
