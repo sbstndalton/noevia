@@ -5,6 +5,7 @@ import { MAIL_IDS, disconnectMail, fetchMailAccounts, startMailConnect, type Mai
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
+import { StatusDot, type DotState } from '../components/StatusDot';
 import { Button, buttonVariants } from '../components/ui/button';
 import { useSession } from '../data/session';
 import { useT, type Translate } from '../i18n';
@@ -142,12 +143,13 @@ export function mailSummary(t: Translate, read: MailRead | null): string {
 }
 
 const BEFORE = ['settings.mail.before.who', 'settings.mail.before.chat', 'settings.mail.before.open', 'settings.mail.before.end'] as const;
-const DOT = { connected: 'bg-success', waiting: 'bg-fg-subtle', none: 'border border-fg-subtle', ended: 'bg-warning', other_rights: 'bg-warning', unknown: 'bg-warning' } as const;
+/** The marks the rest of the app uses. */
+const DOT = { connected: 'connected', waiting: 'idle', none: 'disconnected', ended: 'waiting', other_rights: 'waiting', unknown: 'waiting' } as const satisfies Record<MailAccount['state'], DotState>;
 
 /** A sentence said once, with the way to Google when the right still stands there. */
 function Said({ n, text }: { n: MailNote | undefined; text: string }) {
   const t = useT();
-  return <>{text}{text && n && 'end' in n && n.end === 'here' && <> <a data-mail-google="" className="text-brand underline-offset-4 hover:underline phone:flex phone:min-h-touch phone:items-center" href={GOOGLE_CONNECTIONS} target="_blank" rel="noopener noreferrer">{t('settings.mail.googleLink')}</a></>}</>;
+  return <>{text}{text && n && 'end' in n && n.end === 'here' && <> <a data-mail-google="" className="text-brand underline-offset-4 hover:underline inline-flex items-center phone:min-h-touch" href={GOOGLE_CONNECTIONS} target="_blank" rel="noopener noreferrer">{t('settings.mail.googleLink')}</a></>}</>;
 }
 
 /** Inside a phone's section the section is the card: no box in a box, and the sentences get the whole width. */
@@ -170,7 +172,7 @@ function MailCard({ account: a, mail, plain }: { account: MailAccount; mail: Mai
         <h2 id={`mail-${a.id}`} className="text-base font-medium text-fg">{name}</h2>
         {a.address && a.state !== 'none' && <p data-mail-address="" dir="ltr" className="text-sm text-fg wrap-anywhere">{local}@<wbr />{domain}</p>}
         <div data-mail-says="" className="flex items-start gap-2 text-sm text-fg-muted">
-          <span aria-hidden data-status-dot={a.state === 'connected' ? 'ok' : a.state} className={cn('mt-1.5 size-2 shrink-0 rounded-full', DOT[a.state])} />
+          <span aria-hidden data-status-dot={a.state === 'connected' ? 'ok' : a.state} className="mt-1.5 flex shrink-0"><StatusDot state={DOT[a.state]} /></span>
           <span className="flex min-w-0 flex-col gap-0.5">{stateWords(t, a).map((s) => <span key={s}>{s}</span>)}</span>
         </div>
       </div>
