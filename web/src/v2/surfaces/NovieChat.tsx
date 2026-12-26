@@ -478,12 +478,9 @@ const Said = memo(function Said({ line, when, next, saw, notesById }: { line: Li
             <div dir="auto" data-novie-him="" data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
             {laidNotes.length > 0 && (
               <p className="nt-laid" data-novie-laid="">
-                <span>{t('novie.laid')}</span>{' '}
-                {laidNotes.map((n, idx) => (
-                  <Fragment key={n.id}>
-                    {idx > 0 && ', '}
-                    <button type="button" className="nt-laid-link" onClick={() => goPath('agents', 'notes', n.id)}>{n.title}</button>
-                  </Fragment>
+                <span>{t('novie.laid')}</span>
+                {laidNotes.map((n) => (
+                  <button key={n.id} type="button" className="nt-laid-link" onClick={() => goPath('agents', 'notes', n.id)}>{n.title}</button>
                 ))}
               </p>
             )}

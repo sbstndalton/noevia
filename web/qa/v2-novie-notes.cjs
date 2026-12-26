@@ -88,17 +88,12 @@ async function unlock(ctx, page, base) {
 const fits = async (page, label, touch) => {
   const info = await page.evaluate(() => {
     const root = document.querySelector('.nn') || document.querySelector('.nt');
-    const buttons = root ? [...root.querySelectorAll('button, input')].filter((el) => el.getClientRects().length) : [];
+    // Exempt inline prose links inside note body: they wrap like text, and every linked note has its 44 px chip below.
+    const buttons = root ? [...root.querySelectorAll('button, input')].filter((el) => el.getClientRects().length && !el.closest('.nn-note-body .diary-markdown-link') && !el.matches('.nn-note-body .diary-markdown-link')) : [];
     const small = buttons.map((el) => {
       const r = el.getBoundingClientRect();
-      // Account for ::after touch-target expanders on inline prose links so lines don't shift.
-      const after = window.getComputedStyle(el, '::after');
-      const hasAfter = after && after.content && after.content !== 'none' && after.position === 'absolute';
-      const top = hasAfter ? Math.min(0, parseFloat(after.top) || 0) : 0;
-      const bottom = hasAfter ? Math.min(0, parseFloat(after.bottom) || 0) : 0;
-      const hitH = r.height - top - bottom;
-      return { what: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24), w: Math.round(r.width), h: Math.round(hitH) };
-    }).filter((b) => b.h < 44);
+      return { what: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24), w: Math.round(r.width), h: Math.round(r.height) };
+    }).filter((b) => b.h < 44 || b.w < 44);
     const over = document.documentElement.scrollWidth - document.documentElement.clientWidth;
     const header = document.querySelector('.top[data-mobile]');
     const search = document.querySelector('.nn-search-wrap');
@@ -653,6 +648,113 @@ async function runStickyAndKeys(browser, { label, width, height, phone }) {
   }
 }
 
+async function runTouchHitTest(browser, { width, height, phone }) {
+  const label = `touch-hit-${width}x${height}`;
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({
+    viewport: { width, height },
+    colorScheme: 'dark',
+    isMobile: phone,
+    hasTouch: true,
+    reducedMotion: 'reduce',
+  });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+    const page = await ctx.newPage();
+    const notes3 = [
+      { id: 't_1', title: 'Balcony garden watering schedule', kind: 'project', line: 'Water plan', changed: '2026-12-20T12:00:00Z', links: ['t_2', 't_3'], replaced_by: null },
+      { id: 't_2', title: 'Terracotta pots and drainage notes', kind: 'thing', line: 'Pots', changed: '2026-12-20T12:00:00Z', links: ['t_1', 't_3'], replaced_by: null },
+      { id: 't_3', title: 'Winter shelter for citrus trees', kind: 'decision', line: 'Shelter', changed: '2026-12-20T12:00:00Z', links: ['t_1', 't_2'], replaced_by: null },
+    ];
+    const stackedText = [
+      '[[Balcony garden watering schedule]]',
+      '[[Terracotta pots and drainage notes]]',
+      '[[Winter shelter for citrus trees]]',
+    ].join('\n');
+    await door(base, {
+      notes: notes3,
+      noteTexts: {
+        t_1: { text: stackedText, names: ['Balcony garden watering schedule', 'Terracotta pots and drainage notes', 'Winter shelter for citrus trees'], cut: false },
+        t_2: { text: 'Pots body.', names: [], cut: false },
+        t_3: { text: 'Shelter body.', names: [], cut: false },
+      },
+    });
+    // Return 3 laid links on the user's message via route intercept BEFORE unlock so they wrap onto >= 2 lines at 320, 393, and 820.
+    await page.route('**/api/novie-tab/history*', async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      body.messages = [
+        { id: 'm_hit_1', who: 'him', at: '2026-12-20T12:00:00Z', text: 'Check the garden notes.', laid: ['t_1', 't_2', 't_3'] },
+        { id: 'm_hit_2', who: 'novie', at: '2026-12-20T12:00:05Z', text: 'Here you go.' },
+      ];
+      await route.fulfill({ response: res, json: body });
+    });
+    await unlock(ctx, page, base);
+    await page.locator('[data-novie-laid] button').nth(2).waitFor({ timeout: 20000 });
+    await page.waitForTimeout(200);
+
+    const laidRes = await page.evaluate(() => {
+      const btns = [...document.querySelectorAll('[data-novie-laid] button')];
+      const rows = new Set(btns.map((b) => Math.round(b.getBoundingClientRect().top / 8)));
+      const issues = [];
+      for (const b of btns) {
+        const r = b.getBoundingClientRect();
+        if (r.width < 44 || r.height < 44) issues.push({ kind: 'small', text: b.textContent, w: Math.round(r.width), h: Math.round(r.height) });
+        const x = r.left + Math.min(r.width / 2, 24);
+        for (const [name, frac] of [['upper', 1 / 6], ['middle', 0.5], ['lower', 5 / 6]]) {
+          const y = r.top + r.height * frac;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || (hit !== b && !b.contains(hit))) {
+            issues.push({ kind: 'wrong-target', third: name, expected: b.textContent, got: hit ? `${hit.tagName}:${(hit.textContent || '').slice(0, 24)}` : 'null' });
+          }
+        }
+      }
+      const noNeg = btns.every((b) => {
+        const cs = getComputedStyle(b);
+        return parseFloat(cs.marginTop) >= 0 && parseFloat(cs.marginBottom) >= 0;
+      });
+      return { count: btns.length, rows: rows.size, noNeg, issues };
+    });
+    check(laidRes.count === 3, `${label}: 3 laid links rendered`, laidRes);
+    check(laidRes.rows >= 2, `${label}: laid links wrap onto >= 2 lines`, laidRes);
+    check(laidRes.noNeg, `${label}: laid links use no negative block margins`, laidRes);
+    check(laidRes.issues.length === 0, `${label}: upper/middle/lower third of each laid link hits THAT link`, laidRes.issues);
+    await page.screenshot({ path: path.join(OUT, `${label}-laid.png`) });
+
+    // Open note t_1 with 3 stacked prose wiki-links on consecutive lines.
+    await page.goto(`${base}/#/agents/notes/t_1`);
+    await page.locator('.nn-note-body .diary-markdown-link').nth(2).waitFor({ timeout: 20000 });
+    await page.waitForTimeout(200);
+    const proseRes = await page.evaluate(() => {
+      const links = [...document.querySelectorAll('.nn-note-body .diary-markdown-link')];
+      const issues = [];
+      const displays = links.map((l) => getComputedStyle(l).display);
+      for (const l of links) {
+        const rects = [...l.getClientRects()];
+        const r = rects[0] || l.getBoundingClientRect();
+        const x = r.left + Math.min(r.width / 2, 24);
+        for (const [name, frac] of [['upper', 1 / 6], ['middle', 0.5], ['lower', 5 / 6]]) {
+          const y = r.top + r.height * frac;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || (hit !== l && !l.contains(hit))) {
+            issues.push({ kind: 'wrong-target', third: name, expected: l.textContent, got: hit ? `${hit.tagName}:${(hit.textContent || '').slice(0, 24)}` : 'null' });
+          }
+        }
+      }
+      const chips = [...document.querySelectorAll('.nn-chip')];
+      const smallChips = chips.map((c) => { const r = c.getBoundingClientRect(); return { text: c.textContent, w: Math.round(r.width), h: Math.round(r.height) }; }).filter((c) => c.w < 44 || c.h < 44);
+      return { count: links.length, allInline: displays.every((d) => d === 'inline'), displays, issues, chipCount: chips.length, smallChips };
+    });
+    check(proseRes.count === 3, `${label}: 3 stacked prose links rendered`, proseRes);
+    check(proseRes.allInline, `${label}: prose links are plain inline`, proseRes.displays);
+    check(proseRes.issues.length === 0, `${label}: upper/middle/lower third of each stacked prose link hits THAT link`, proseRes.issues);
+    check(proseRes.smallChips.length === 0, `${label}: link chips below are >= 44x44px`, proseRes.smallChips);
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ headless: true, ...(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {}) });
@@ -671,6 +773,11 @@ async function runStickyAndKeys(browser, { label, width, height, phone }) {
     await runStickyAndKeys(browser, { label: '390-sticky-keys', width: 390, height: 844, phone: true });
     await runStickyAndKeys(browser, { label: '1280-sticky-keys', width: 1280, height: 720, phone: false });
     await runDe320LargeText(browser);
+    for (const vp of [
+      { width: 320, height: 640, phone: true },
+      { width: 393, height: 844, phone: true },
+      { width: 820, height: 1180, phone: false },
+    ]) await runTouchHitTest(browser, vp);
   } finally {
     await browser.close();
   }
