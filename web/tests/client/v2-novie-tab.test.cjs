@@ -2526,6 +2526,9 @@ test('she writes first: it is there with the next look, unread until he has seen
     // Nobody can say just now: what the page knows stays. "There is none" is an answer.
     wrote(m, 3); await look(); const { began } = m.she; m.she.began = undefined; await look(); assert.deepEqual(unread(tab), ['m_b3']);
     m.she.began = null; await look(); assert.deepEqual(unread(tab), []);
+    // Seen, and the next one is there before she was asked again: only what is new to her door is told.
+    wrote(m, 4); await look(); tab.saw('m_b4'); await tick(); wrote(m, 5); await look();
+    assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [['m_b5'], ['1798000000001', '1798000000004']]);
     // He writes to her: her door counts what came before as seen, and so does the page.
     m.she.began = began; await look(); assert.deepEqual(unread(tab), ['m_b3']);
     tab.type('Hello'); void tab.send(); await tick(); assert.deepEqual(unread(tab), []);
