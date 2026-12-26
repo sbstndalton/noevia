@@ -247,7 +247,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
   );
 
   return (
-    <SurfaceLayout bare runs ownHeading calm title={title}>
+    <SurfaceLayout bare ownHeading calm title={title}>
       <section className="nn" data-novie-notes={at} aria-label={title}>
         {isMobile ? (
           <h1 className="sr-only">{title}</h1>

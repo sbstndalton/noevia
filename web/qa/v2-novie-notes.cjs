@@ -41,15 +41,24 @@ const door = async (base, set) => (await fetch(`${base}/api/qa-novie-tab`, {
 })).json();
 
 async function signIn(page) {
-  await page.locator('.slim-menu, textarea, input[autocomplete^="username"], [data-novie-tab], button:has-text("Use a password instead")').first().waitFor({ timeout: 30000 });
+  await page.locator('.slim-menu, textarea, input[autocomplete^="username"], [data-novie-tab], button[type="button"]:not([disabled])').first().waitFor({ timeout: 30000 });
   if (await page.locator('.slim-menu, textarea, [data-novie-tab]').count()) return;
-  const use = page.getByRole('button', { name: 'Use a password instead' });
-  if (await use.count()) await use.click();
+  if (!(await page.locator('input[autocomplete="current-password"]').count())) {
+    const use = page.locator('main button[type="button"], [data-sign-in] button[type="button"], button:has-text("Use a password instead"), button:has-text("Passwort")');
+    for (let i = 0; i < await use.count(); i += 1) {
+      const text = (await use.nth(i).textContent() || '').toLowerCase();
+      if (/password|passwort|mot de passe|contraseña|wachtwoord|passord|lösenord|senha/.test(text)) {
+        await use.nth(i).click();
+        break;
+      }
+    }
+  }
+  await page.locator('input[autocomplete^="username"]').waitFor({ timeout: 10000 });
   await page.locator('input[autocomplete^="username"]').fill('qa-v2');
   await page.locator('input[autocomplete="current-password"]').fill('qa-v2-password');
   await page.locator('button[type=submit]').click();
   await page.waitForTimeout(800);
-  const later = page.getByRole('button', { name: 'Set up later' });
+  const later = page.getByRole('button', { name: /Set up later|Später/i });
   if (await later.count()) await later.click();
 }
 
@@ -79,15 +88,20 @@ async function unlock(ctx, page, base) {
 const fits = async (page, label, touch) => {
   const info = await page.evaluate(() => {
     const root = document.querySelector('.nn') || document.querySelector('.nt');
-    const buttons = root ? [...root.querySelectorAll('button, input')].filter((el) => el.getClientRects().length) : [];
+    // Inline prose wikilinks keep natural baseline flow (every linked note also has a >=44px chip below).
+    const buttons = root ? [...root.querySelectorAll('button, input')].filter((el) => el.getClientRects().length && !el.classList.contains('diary-markdown-link')) : [];
     const small = buttons.map((el) => {
       const r = el.getBoundingClientRect();
       return { what: el.getAttribute('aria-label') || el.textContent.trim().slice(0, 24), w: Math.round(r.width), h: Math.round(r.height) };
     }).filter((b) => b.h < 44);
     const over = document.documentElement.scrollWidth - document.documentElement.clientWidth;
-    return { over, small };
+    const header = document.querySelector('.top[data-mobile]');
+    const search = document.querySelector('.nn-search-wrap');
+    const searchClipped = !!(header && search && search.getClientRects().length && search.getBoundingClientRect().top < header.getBoundingClientRect().bottom - 1);
+    return { over, small, searchClipped };
   });
   check(info.over <= 1, `${label}: no horizontal overflow`, { over: info.over });
+  check(!info.searchClipped, `${label}: search bar not clipped by header`);
   if (touch) check(info.small.length === 0, `${label}: touch targets >= 44px`, info.small);
 };
 
@@ -135,11 +149,22 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
     await shot('note');
     await fits(page, `${name} note`, phone);
 
-    // Back to list and check focus returns to Lemon tree row.
-    await page.goBack();
+    // Go to the notes list via the Back button, then verify browser Back from a row restores focus.
+    const backBtn = phone ? page.locator('.nn-sheet-back') : page.locator('.nn-note-close');
+    await backBtn.click();
+    await page.locator('[data-notes-search]').waitFor({ timeout: 10000 });
     await page.waitForTimeout(250);
     await shot('list');
     await fits(page, `${name} list`, phone);
+
+    await page.locator('[data-note-row="5f0c2a9b71de"]').click();
+    await page.locator('[data-note-text]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(150);
+    await page.goBack();
+    await page.locator('[data-notes-search]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(200);
+    const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-note-row'));
+    check(focused === '5f0c2a9b71de', `${name}: Back restores focus to row`, { focused });
 
     // Search names/lines only (not body text).
     if (name === '1280-dark') {
@@ -147,6 +172,12 @@ async function runCase(browser, { name, width, height, phone = false, mode = 'da
       await search.fill('secret-body-only-word');
       check(await page.locator('[data-novie-notes-state="no-matches"]').count() === 1, `${name}: search ignores note body`);
       await search.fill('');
+
+      // Check replaced note banner + strikethrough wikilink.
+      await page.locator('[data-note-row="3c4d5e6f7a8b"]').click();
+      await page.locator('[data-note-replaced-by="2b3c4d5e6f7a"]').waitFor({ timeout: 10000 });
+      await page.waitForTimeout(150);
+      await shot('replaced');
 
       // Check left_out, no_notebook, unreadable, older door.
       await door(base, { leftOut: 3 });
