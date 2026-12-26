@@ -31,7 +31,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 @media (max-width: 767px) { .nt-laid { max-width: 88% } }
 @media (pointer: coarse) {
   .nt-laid-link { position: relative }
-  .nt-laid-link::after { content: ''; position: absolute; inset-block: -12px; inset-inline: -2px }
+  .nt-laid-link::after { content: ''; position: absolute; inset-block: -13px; inset-inline: -2px }
 }
 /* A short talk stands at the box, not at the top. */
 .nt-col > :first-child { margin-top: auto }

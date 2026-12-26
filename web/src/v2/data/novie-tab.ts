@@ -310,7 +310,7 @@ export class NovieTab {
   private notesTurn = 0;
   private noteTurn = 0;
   private laidLatest: { ids: string[]; at: string } | null = null;
-  private laidOwner: { at: string; id: string } | null = null;
+  private laidAskedFor: string | null = null;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
@@ -485,7 +485,12 @@ export class NovieTab {
       this.adopt(status.waiting ?? []);
       const live = this.state.live;
       const followed = !!live && !run;
-      const page = whole || this.gap || this.unknown || this.owed.some((o) => o.looks) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) || this.isNew(status) ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
+      const statusLaid = status.laid && Array.isArray(status.laid.ids) && status.laid.ids.length ? { ids: status.laid.ids.slice(0, 5), at: status.laid.at } : null;
+      const needLaidHistory = !!statusLaid
+        && this.laidAskedFor !== statusLaid.at
+        && !this.known.some((m) => m.who === 'him' && m.at === statusLaid.at && !!m.laid?.length);
+      const page = whole || this.gap || this.unknown || this.owed.some((o) => o.looks) || this.told.some((h) => !h.stream) || this.state.at !== 'open' || !run !== !live || (run && run !== live?.run) || this.isNew(status) || needLaidHistory ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
+      if (needLaidHistory && statusLaid) this.laidAskedFor = statusLaid.at;
       if (late()) return;
       // A question of hers doesn't wait for more pages.
       if (page && status.approval && this.state.at === 'open') this.show(status.approval);
@@ -500,7 +505,7 @@ export class NovieTab {
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
-      if (status.laid !== undefined) this.laidLatest = status.laid && Array.isArray(status.laid.ids) && status.laid.ids.length ? { ids: status.laid.ids.slice(0, 5), at: status.laid.at } : null;
+      if (status.laid !== undefined) this.laidLatest = statusLaid;
       const nextLines = fresh
         ? this.withLaid(this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))))
         : this.withLaid(this.state.lines);
@@ -627,36 +632,18 @@ export class NovieTab {
     return lines.map((l) => (l.kind === 'said' && !l.next && this.had.some((h) => h.next && isIt(l, h)) ? { ...l, next: true } : l));
   }
 
-  /** Attaches `status.laid` to the matching newest message of his when history didn't include it yet. */
+  /** Attaches `status.laid` strictly when `at` exactly matches that message's `at` from her history. */
   private withLaid(lines: Line[]): Line[] {
     const latest = this.laidLatest;
     if (!latest) return lines;
-    const at = [...lines].reverse().findIndex((l) => l.kind === 'said' && l.who === 'him');
-    if (at === -1) return lines;
-    const idx = lines.length - 1 - at;
+    let idx = -1;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const l = lines[i]!;
+      if (l.kind === 'said' && l.who === 'him' && l.at === latest.at) { idx = i; break; }
+    }
+    if (idx === -1) return lines;
     const target = lines[idx]!;
-    if (target.kind !== 'said') return lines;
-    if (target.laid?.length) {
-      if (target.at === latest.at) this.laidOwner = { at: latest.at, id: target.id };
-      return lines;
-    }
-    const targetMs = Date.parse(target.at), latestMs = Date.parse(latest.at);
-    const exact = target.at === latest.at;
-    if (!exact) {
-      if (this.laidOwner?.at === latest.at && this.laidOwner.id !== target.id) return lines;
-      if (Number.isNaN(targetMs) || Number.isNaN(latestMs)) return lines;
-      // Only bridge ms-vs-second rounding right after send; never bleed an older message's `laid` onto a newer one.
-      if (latestMs < targetMs - 1_000 || latestMs > targetMs + 5_000) return lines;
-      const earlierOwns = lines.slice(0, idx).some((l) => {
-        if (l.kind !== 'said' || l.who !== 'him') return false;
-        if (l.at === latest.at) return true;
-        if (!l.laid?.length) return false;
-        const lm = Date.parse(l.at);
-        return !Number.isNaN(lm) && Math.abs(lm - latestMs) <= 2_000;
-      });
-      if (earlierOwns) return lines;
-    }
-    this.laidOwner = { at: latest.at, id: target.id };
+    if (target.kind !== 'said' || target.laid?.length) return lines;
     const next = [...lines];
     next[idx] = { ...target, laid: latest.ids };
     return next;
@@ -733,7 +720,7 @@ export class NovieTab {
     this.notesTurn += 1;
     this.noteTurn += 1;
     this.laidLatest = null;
-    this.laidOwner = null;
+    this.laidAskedFor = null;
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
     this.set({ at: 'locked', doing: null, note: null, unread: [], notes: EMPTY_NOTES, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });

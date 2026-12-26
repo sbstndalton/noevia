@@ -331,12 +331,50 @@ test('notes stay in memory only and are wiped on lock (with loaded notes), accou
     assert.equal(tab.snapshot().notes.openNote, null);
     assert.equal(tab.snapshot().notes.notes.length, 0);
 
-    // Account switch via novieTabOf closes the previous user's tab.
-    const a = novieTabOf('acct-a');
-    const b = novieTabOf('acct-b');
-    assert.notEqual(a, b);
-    assert.equal(a.snapshot().notes.notes.length, 0);
-    b.close();
+    // Account switch via novieTabOf with notes + open note + in-flight `/note` REALLY loaded on acct-a.
+    const prevGlobalFetch = globalThis.fetch;
+    const prevWinFetch = d.w.fetch;
+    let releaseSwitch;
+    const switchGate = new Promise((r) => { releaseSwitch = r; });
+    let acctNotePhase = 'fast';
+    const mockFetch = async (url) => {
+      const p = String(url).replace(/^https?:\/\/[^/]+/, '').replace('/api/novie-tab', '');
+      if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid: null });
+      if (p.startsWith('/history')) return ok({ messages: [], older: null });
+      if (p.startsWith('/notes')) return ok({ mark: 'n_sw1', notes: SAMPLE_NOTES, left_out: 0, reason: null });
+      if (p.startsWith('/note?')) {
+        if (acctNotePhase === 'slow') await switchGate;
+        return ok(SAMPLE_TEXTS.n_lemon);
+      }
+      return refuse('not_found', 404);
+    };
+    globalThis.fetch = mockFetch;
+    d.w.fetch = mockFetch;
+    let a, b;
+    try {
+      a = novieTabOf('acct-a');
+      await d.act(async () => { await a.open(); await a.loadNotes(); await a.openNote('n_lemon'); });
+      assert.ok(a.snapshot().notes.notes.length > 0, 'acct-a really loaded notes');
+      assert.ok(a.snapshot().notes.openNote !== null, 'acct-a really loaded open note');
+      acctNotePhase = 'slow';
+      let inflightA;
+      await d.act(async () => { inflightA = a.openNote('n_lemon'); });
+      b = novieTabOf('acct-b');
+      assert.notEqual(a, b);
+      assert.equal(a.snapshot().notes.notes.length, 0, 'switching accounts clears acct-a notes');
+      assert.equal(a.snapshot().notes.openNote, null, 'switching accounts clears acct-a open note');
+      assert.equal(b.snapshot().notes.notes.length, 0, 'acct-b starts empty');
+      releaseSwitch();
+      await d.act(async () => { await inflightA; await tick(20); });
+      assert.equal(a.snapshot().notes.openNote, null, 'late in-flight reply after switch is dropped');
+      assert.equal(b.snapshot().notes.openNote, null, 'acct-b stays untouched');
+    } finally {
+      releaseSwitch?.();
+      globalThis.fetch = prevGlobalFetch;
+      d.w.fetch = prevWinFetch;
+      a?.close();
+      b?.close();
+    }
 
     // Close wipes notes cleanly.
     tab.close();
@@ -436,19 +474,21 @@ test('unmounting NovieNotes drops an in-flight /note answer, and recovering from
   });
 });
 
-test('laid belongs to one message by its at and never bleeds onto a later message sent within a minute', async () => {
+test('laid hangs on a message only on exact history at; asks history once more without looping and never uses a fuzzy window', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
-    const t1 = '2026-12-31T09:12:00Z';
-    const t2 = '2026-12-31T09:12:20Z';
+    const t1 = '2026-12-31T09:12:07Z';
+    let historyCalls = 0;
+    let doorHasLaidInHistory = false;
     const tab = new NovieTab('u1', makeDeps((p) => {
       if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid: { ids: ['n_lemon'], at: t1 } });
       if (p.startsWith('/history')) {
+        historyCalls += 1;
         return ok({
-          messages: [
-            { message: 'm1', at: t1, who: 'him', text: 'First question', cut: false, pictures: 0, laid: ['n_lemon'] },
-            { message: 'm2', at: t2, who: 'him', text: 'Second question 20s later', cut: false, pictures: 0 },
-          ],
+          messages: doorHasLaidInHistory
+            ? [{ message: 'm1', at: t1, who: 'him', text: 'First', cut: false, pictures: 0, laid: ['n_lemon'] }]
+            : [{ message: 'm1', at: '2026-12-31T09:12:07.400Z', who: 'him', text: 'First', cut: false, pictures: 0 },
+              { message: 'm2', at: '2026-12-31T09:12:07.800Z', who: 'him', text: 'Second 0.4s later', cut: false, pictures: 0 }],
           older: null,
         });
       }
@@ -456,15 +496,27 @@ test('laid belongs to one message by its at and never bleeds onto a later messag
       return refuse('not_found', 404);
     }), null, 'press');
     await d.act(async () => { await tab.open(); await tick(30); });
-    const him = tab.snapshot().lines.filter((l) => l.kind === 'said' && l.who === 'him');
-    assert.equal(him.length, 2);
-    assert.deepEqual(him[0].laid, ['n_lemon']);
-    assert.equal(him[1].laid, undefined, 'earlier laid must not bleed onto a newer message within 60s');
+    // Neither message matches exact `t1`, so NOTHING gets fuzzy `laid`!
+    const himBefore = tab.snapshot().lines.filter((l) => l.kind === 'said' && l.who === 'him');
+    assert.equal(himBefore[0].laid, undefined, 'must not fuzzy-match 0.4s earlier message');
+    assert.equal(himBefore[1].laid, undefined, 'must not fuzzy-match 0.8s later message');
+    const callsAfterFirst = historyCalls;
+
+    // A second refresh does NOT loop `/history` for the same `t1`.
+    await d.act(async () => { await tab.look(); await tick(30); });
+    assert.equal(historyCalls, callsAfterFirst, 'must ask history only once per status.laid.at, never loop');
+
+    // When a whole refresh brings the exact `t1` message from history, `laid` attaches cleanly.
+    doorHasLaidInHistory = true;
+    await d.act(async () => { await tab.open(); await tick(30); });
+    const himAfter = tab.snapshot().lines.filter((l) => l.kind === 'said' && l.who === 'him');
+    assert.equal(himAfter.length, 1);
+    assert.deepEqual(himAfter[0].laid, ['n_lemon']);
     tab.close();
   });
 });
 
-test('2,000 notes list is virtualized with accurate screen-reader count and keyboard navigation', async () => {
+test('2,000 notes list is virtualized with valid ARIA groups, accurate screen-reader count and keyboard navigation', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
     const many = Array.from({ length: 2000 }, (_, i) => ({
       id: `n_${String(i).padStart(4, '0')}`,
@@ -476,14 +528,26 @@ test('2,000 notes list is virtualized with accurate screen-reader count and keyb
       replaced_by: null,
     }));
     await mountNotes(d, { notes: many });
-    assert.ok(d.q('[data-virtual-notes-list]'));
+    const vlist = d.q('[data-virtual-notes-list]');
+    assert.ok(vlist);
+    // Valid ARIA: outer wrapper is NOT role="list"; every role="list" sits inside role="group" with ONLY role="listitem" children.
+    assert.equal(vlist.getAttribute('role'), null);
+    const groups = [...vlist.querySelectorAll('[role="group"]')];
+    assert.ok(groups.length > 0);
+    for (const listEl of vlist.querySelectorAll('[role="list"]')) {
+      assert.ok(listEl.closest('[role="group"]'), 'list sits inside role=group');
+      for (const child of listEl.children) {
+        assert.equal(child.getAttribute('role'), 'listitem', 'role=list owns only listitem children');
+      }
+    }
+    // Every row announces its kind via sr-only label even if its header scrolls out of view.
+    assert.ok(d.q('[data-note-row] .sr-only'));
     const mounted = d.qa('[data-note-row]').length;
     assert.ok(mounted > 0 && mounted < 60, `expected bounded virtual rows, got ${mounted}`);
     assert.match(d.q('[data-notes-count]').textContent, /2,?000 notes/);
     // Keyboard End jumps straight to the last note.
-    const list = d.q('[data-virtual-notes-list]');
     await d.act(async () => {
-      list.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      vlist.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
       await tick(40);
     });
     await new Promise((r) => d.w.requestAnimationFrame(r));
@@ -520,21 +584,32 @@ test('laid on his message says "Laid beside your message", never "remembered"/"r
   });
 });
 
-test('laid appears after a live send when status.laid arrives with second precision', async () => {
+test('laid appears after a live send once history returns exact at', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
     const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
     const timers = [];
     let laid = null;
+    let sent = false;
     const nowMs = Date.parse('2026-12-31T09:12:07.456Z');
+    const doorAt = '2026-12-31T09:12:07Z';
     const tab = new NovieTab('u1', {
       fetch: async (url) => {
         const p = url.replace('/api/novie-tab', '');
         if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid });
-        if (p.startsWith('/history')) return ok({ messages: [], older: null });
+        if (p.startsWith('/history')) {
+          return ok({
+            messages: sent ? [
+              { message: 'm1', at: doorAt, who: 'him', text: 'How is the lemon tree?', cut: false, pictures: 0, laid: ['n_lemon', 'n_balcony'] },
+              { message: 'm2', at: '2026-12-31T09:12:08Z', who: 'novie', text: 'Bertha, of course.', cut: false, pictures: 0 },
+            ] : [],
+            older: null,
+          });
+        }
         if (p.startsWith('/notes')) return ok({ mark: 'n_m1', notes: SAMPLE_NOTES, left_out: 0, reason: null });
         if (p === '/send') {
-          laid = { ids: ['n_lemon', 'n_balcony'], at: '2026-12-31T09:12:07Z' };
+          sent = true;
+          laid = { ids: ['n_lemon', 'n_balcony'], at: doorAt };
           const stream = new ReadableStream({
             start(c) {
               const enc = new TextEncoder();

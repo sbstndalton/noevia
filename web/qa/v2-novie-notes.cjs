@@ -351,12 +351,122 @@ async function runPerf2000(browser) {
     console.log(`PERF: 2000-note open note = ${openMs} ms (4x CPU throttle)`);
     check(openMs < 200, `2000-perf: open note < 200 ms (${openMs} ms)`);
 
+    // Verify browser's native search cancel button is hidden (only our .nn-clear stays).
+    const nativeCancelHidden = await page.evaluate(() => {
+      const input = document.querySelector('[data-notes-search]');
+      if (!input) return false;
+      const cs = window.getComputedStyle(input, '::-webkit-search-cancel-button');
+      return cs.display === 'none';
+    });
+    check(nativeCancelHidden, '2000-perf: browser search cancel button hidden');
+
     // Back restores focus to n_1500 (filtered list has 10 rows, so non-virtualized view is shown).
     await page.locator('.nn-sheet-back').click();
     await page.locator('[data-notes-search]').waitFor({ timeout: 10000 });
     await page.waitForTimeout(200);
     const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-note-row'));
     check(focused === 'n_1500', `2000-perf: Back restores focus to n_1500`, { focused });
+
+    // Full 2,000-note list (no search): End/Home wholly visible, and Back to an unmounted row (n_1500) scrolls & focuses it.
+    await page.locator('[data-notes-search]').fill('');
+    await page.locator('[data-virtual-notes-list]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(150);
+    await page.locator('[data-note-row]').first().focus();
+    await page.keyboard.press('End');
+    await page.waitForTimeout(250);
+    const endFit = await page.evaluate(() => {
+      const sc = document.querySelector('.nn-list-scroll');
+      const rows = [...document.querySelectorAll('[data-note-row]')];
+      const last = rows[rows.length - 1];
+      if (!sc || !last) return { ok: false };
+      const sr = sc.getBoundingClientRect(), lr = last.getBoundingClientRect();
+      return { ok: lr.bottom <= sr.bottom + 2 && lr.top >= sr.top - 1, top: Math.round(lr.top - sr.top), bot: Math.round(sr.bottom - lr.bottom), id: last.getAttribute('data-note-row') };
+    });
+    check(endFit.ok, '2000-perf: End shows last row wholly', endFit);
+    await page.keyboard.press('Home');
+    await page.waitForTimeout(200);
+    const homeFit = await page.evaluate(() => {
+      const sc = document.querySelector('.nn-list-scroll');
+      const cnt = document.querySelector('[data-notes-count]');
+      if (!sc || !cnt) return { ok: false };
+      const sr = sc.getBoundingClientRect(), cr = cnt.getBoundingClientRect();
+      return { ok: cr.top >= sr.top - 1 && sc.scrollTop === 0, scrollTop: Math.round(sc.scrollTop) };
+    });
+    check(homeFit.ok, '2000-perf: Home shows count line and top row wholly', homeFit);
+
+    // Jump straight to unmounted row n_1500 in the full 2,000 list, then Back restores focus to it.
+    const unmountedBefore = await page.locator('[data-note-row="n_1500"]').count();
+    check(unmountedBefore === 0, '2000-perf: n_1500 is unmounted at top of full list');
+    await page.goto(`${base}/#/agents/notes/n_1500`);
+    await page.locator('[data-note-text]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(150);
+    await page.locator('.nn-sheet-back').click();
+    await page.waitForTimeout(250);
+    const focusedFull = await page.evaluate(() => document.activeElement?.getAttribute('data-note-row'));
+    check(focusedFull === 'n_1500', '2000-perf: Back to unmounted row in full 2,000 list restores focus', { focusedFull });
+  } finally {
+    await ctx.close();
+    child.kill();
+  }
+}
+
+async function runDe320LargeText(browser) {
+  const { child, base } = await stub();
+  const ctx = await browser.newContext({
+    viewport: { width: 320, height: 640 },
+    colorScheme: 'dark',
+    isMobile: true,
+    hasTouch: true,
+    locale: 'de-DE',
+    reducedMotion: 'reduce',
+  });
+  try {
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
+    const page = await ctx.newPage();
+    const notes = Array.from({ length: 2000 }, (_, i) => ({
+      id: `d_${String(i).padStart(4, '0')}`,
+      title: `Sehr langer Notiztitel Nummer ${String(i).padStart(4, '0')} für die Gartenplanung`,
+      kind: 'decision',
+      line: `Eine ausführliche Zusammenfassung über zwei volle Zeilen für den Test Nummer ${i} mit Bewässerung und Dünger auf dem sonnigen Balkon.`,
+      changed: '2026-12-20T17:03:00Z',
+      links: Array.from({ length: 100 }, (_, k) => `k_${k}`),
+      replaced_by: i % 2 === 0 ? 'd_0001' : null,
+    }));
+    await door(base, { notes });
+    await unlock(ctx, page, base);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-virtual-notes-list]').waitFor({ timeout: 20000 });
+    // Simulate 200% letter size across both rem and v2 text tokens.
+    await page.evaluate(() => {
+      const r = document.documentElement.style;
+      r.fontSize = '200%';
+      r.setProperty('--text-xs', '24px');
+      r.setProperty('--text-sm', '26px');
+      r.setProperty('--text-base', '30px');
+    });
+    await page.waitForTimeout(350);
+
+    const checkAt = async (label, pct) => {
+      const res = await page.evaluate(async (p) => {
+        const sc = document.querySelector('.nn-list-scroll');
+        if (!sc) return { ok: false, err: 'missing scroller' };
+        const max = Math.max(0, sc.scrollHeight - sc.clientHeight);
+        sc.scrollTop = Math.round(max * p);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const rows = [...sc.querySelectorAll('[data-note-row]')];
+        const bad = rows.map((el) => ({
+          id: el.getAttribute('data-note-row'),
+          sh: el.scrollHeight,
+          ch: el.clientHeight,
+        })).filter((r) => r.sh > r.ch + 1);
+        return { ok: rows.length > 0 && bad.length === 0, count: rows.length, rowH: rows[0] ? Math.round(rows[0].getBoundingClientRect().height) : 0, bad: bad.slice(0, 3) };
+      }, pct);
+      check(res.ok, `320-de-200pct ${label}: no row clipped (scrollHeight <= clientHeight)`, res);
+      await page.screenshot({ path: path.join(OUT, `320-de-200pct-${label}.png`) });
+    };
+    await checkAt('first', 0);
+    await checkAt('mid', 0.5);
+    await checkAt('last', 1);
   } finally {
     await ctx.close();
     child.kill();
@@ -378,6 +488,7 @@ async function runPerf2000(browser) {
     ];
     for (const c of cases) await runCase(browser, c);
     await runPerf2000(browser);
+    await runDe320LargeText(browser);
   } finally {
     await browser.close();
   }
