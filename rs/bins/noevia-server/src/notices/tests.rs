@@ -784,6 +784,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
     let max_f = Arc::clone(&max_in_flight);
     let after_log = Arc::clone(&seen_after);
     let step_c = Arc::clone(&step);
+    let push_check = Arc::clone(&push_seen);
     let listener = crate::egress::spawn_in_context(run_door_listener(
         Arc::clone(&svc),
         "u1".into(),
@@ -799,6 +800,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
             let max_f = Arc::clone(&max_f);
             let after_log = Arc::clone(&after_log);
             let step_c = Arc::clone(&step_c);
+            let push_check = Arc::clone(&push_check);
             async move {
                 let cur = in_f.fetch_add(1, Ordering::SeqCst) + 1;
                 max_f.fetch_max(cur, Ordering::SeqCst);
@@ -812,8 +814,16 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
                 match i {
                     // First answer after start: mark "1" -> MUST NOT send notice.
                     0 => Ok((Some(Id::try_from("1".to_owned()).unwrap()), Some(identity::now_ms()))),
-                    // Same mark heartbeat: MUST NOT send notice.
-                    1 => Ok((Some(Id::try_from("1".to_owned()).unwrap()), Some(identity::now_ms()))),
+                    // Same mark heartbeat: MUST NOT send notice (and step 0 must not have sent).
+                    1 => {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        assert_eq!(
+                            push_check.lock().unwrap().len(),
+                            0,
+                            "initial mark must never send a notice"
+                        );
+                        Ok((Some(Id::try_from("1".to_owned()).unwrap()), Some(identity::now_ms())))
+                    }
                     // Door error: triggers backoff, must not panic or spam.
                     2 => Err(Refusal::Lost),
                     // New mark "2": MUST send exactly 1 notice!
