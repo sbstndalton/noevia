@@ -711,14 +711,17 @@ export default function NovieNotesMap({
         for (const n of neighbourhood.notes) {
           if (!byId.has(n.id)) byId.set(n.id, n);
         }
-        for (const node of nodesRef.current) {
+        // Replace updated node objects immutably so React memos (e.g. focusedAnnouncement) never bail out.
+        nodesRef.current = nodesRef.current.map((node) => {
           const fresh = byId.get(node.id);
-          if (!fresh) continue;
-          node.title = fresh.title;
-          node.kind = fresh.kind ?? 'none';
-          node.line = fresh.line;
-          node.replaced = Boolean(fresh.replaced_by);
-        }
+          if (!fresh) return node;
+          const kind = fresh.kind ?? 'none';
+          const replaced = Boolean(fresh.replaced_by);
+          if (node.title === fresh.title && node.kind === kind && node.line === fresh.line && node.replaced === replaced) {
+            return node;
+          }
+          return { ...node, title: fresh.title, kind, line: fresh.line, replaced };
+        });
         layoutKeyRef.current = fullKey;
         setLayoutRev((r) => r + 1);
         if (layoutDoneRef.current) paintSnapRef.current(transformRef.current);
