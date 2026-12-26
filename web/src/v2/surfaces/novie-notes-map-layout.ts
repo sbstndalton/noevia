@@ -18,11 +18,26 @@ export function getSunIds(nodes: readonly MapNode[]): Set<string> {
   return new Set(top.map((n) => n.id));
 }
 
-/** Trim long sun names to at most 22 characters (including ellipsis) on compact phone views. */
+/** Trim long sun names by Unicode code points (22 on phone, 36 on desktop, including ellipsis). */
 export function clipSunTitle(title: string, compact: boolean): string {
   const clean = title.trim();
-  if (!compact || clean.length <= 22) return clean;
-  return `${clean.slice(0, 21).trimEnd()}…`;
+  const maxChars = compact ? 22 : 36;
+  const cps = [...clean];
+  if (cps.length <= maxChars) return clean;
+  return `${cps.slice(0, maxChars - 1).join('').trimEnd()}…`;
+}
+
+/** Deduplicate note records by `id` (keeping the first copy deterministically). */
+function dedupeNotesById(notes: readonly MapNoteInput[]): MapNoteInput[] {
+  const seen = new Set<string>();
+  const out: MapNoteInput[] = [];
+  for (let i = 0; i < notes.length; i += 1) {
+    const n = notes[i]!;
+    if (seen.has(n.id)) continue;
+    seen.add(n.id);
+    out.push(n);
+  }
+  return out;
 }
 
 export interface MapNoteInput {
@@ -109,8 +124,8 @@ export function buildMapGraph(notes: readonly MapNoteInput[]): {
   degrees: number[];
   maxDegree: number;
 } {
-  // Stable ID sort guarantees identical simulation ordering regardless of input permutation.
-  const sorted = [...notes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // Deduplicate IDs and sort stably so input permutations or double IDs never corrupt the graph.
+  const sorted = dedupeNotesById(notes).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const indexById = new Map<string, number>();
   sorted.forEach((n, i) => indexById.set(n.id, i));
 
@@ -146,19 +161,20 @@ export function buildMapGraph(notes: readonly MapNoteInput[]): {
 
 /** Pick a deterministic initial centre note for >150-note neighbourhoods (laid first, else biggest hub). */
 export function pickDefaultCenter(notes: readonly MapNoteInput[], laidIds?: ReadonlySet<string>): string | null {
-  const count = notes.length;
+  const unique = dedupeNotesById(notes);
+  const count = unique.length;
   if (!count) return null;
   if (laidIds && laidIds.size > 0) {
-    for (const n of notes) {
+    for (const n of unique) {
       if (laidIds.has(n.id)) return n.id;
     }
   }
   const indexById = new Map<string, number>();
-  for (let i = 0; i < count; i += 1) indexById.set(notes[i]!.id, i);
+  for (let i = 0; i < count; i += 1) indexById.set(unique[i]!.id, i);
   const degrees = new Int32Array(count);
   const seen = new Set<number>();
   for (let i = 0; i < count; i += 1) {
-    const links = notes[i]!.links;
+    const links = unique[i]!.links;
     for (let li = 0; li < links.length; li += 1) {
       const j = indexById.get(links[li]!);
       if (j === undefined || j === i) continue;
@@ -171,17 +187,17 @@ export function pickDefaultCenter(notes: readonly MapNoteInput[], laidIds?: Read
   }
   let bestIdx = 0;
   let bestDeg = degrees[0]!;
-  let bestId = notes[0]!.id;
+  let bestId = unique[0]!.id;
   for (let i = 1; i < count; i += 1) {
     const deg = degrees[i]!;
-    const id = notes[i]!.id;
+    const id = unique[i]!.id;
     if (deg > bestDeg || (deg === bestDeg && id < bestId)) {
       bestIdx = i;
       bestDeg = deg;
       bestId = id;
     }
   }
-  return notes[bestIdx]!.id;
+  return unique[bestIdx]!.id;
 }
 
 /**
@@ -196,16 +212,17 @@ export function buildNeighbourhood(
   limit = DEFAULT_NEIGHBOURHOOD_LIMIT,
   expandBeyondDepth = false,
 ): { notes: MapNoteInput[]; hasMore: boolean; total: number } {
-  const total = allNotes.length;
+  const unique = dedupeNotesById(allNotes);
+  const total = unique.length;
   if (total <= MAX_WHOLE_MAP_NOTES) {
-    return { notes: [...allNotes], hasMore: false, total };
+    return { notes: unique, hasMore: false, total };
   }
   const byId = new Map<string, MapNoteInput>();
   for (let i = 0; i < total; i += 1) {
-    const n = allNotes[i]!;
+    const n = unique[i]!;
     byId.set(n.id, n);
   }
-  const start = byId.has(centerId) ? centerId : allNotes[0]?.id;
+  const start = byId.has(centerId) ? centerId : unique[0]?.id;
   if (!start) return { notes: [], hasMore: false, total };
 
   const visited = new Set<string>([start]);
@@ -213,7 +230,7 @@ export function buildNeighbourhood(
   let frontier: string[] = [start];
   let hasMore = false;
 
-  for (let d = 0; (expandBeyondDepth || d < depth) && frontier.length > 0; d += 1) {
+  for (let d = 0; (expandBeyondDepth || d < depth) && frontier.length > 0 && chosen.length < limit; d += 1) {
     // Only track neighbours for the small active frontier (never build sets for all 2,000 notes).
     const frontierAdj = new Map<string, Set<string>>();
     for (let fi = 0; fi < frontier.length; fi += 1) {
@@ -227,7 +244,7 @@ export function buildNeighbourhood(
       frontierAdj.set(id, set);
     }
     for (let i = 0; i < total; i += 1) {
-      const n = allNotes[i]!;
+      const n = unique[i]!;
       const links = n.links;
       for (let li = 0; li < links.length; li += 1) {
         const target = links[li]!;
@@ -254,7 +271,6 @@ export function buildNeighbourhood(
       }
     }
     frontier = next;
-    if (expandBeyondDepth && chosen.length >= limit) break;
   }
   if (!hasMore && chosen.length < total) {
     // Check outgoing links of shown notes first; scan incoming links only if none point outside.
@@ -267,7 +283,7 @@ export function buildNeighbourhood(
     }
     if (!hasMore) {
       outerIn: for (let i = 0; i < total; i += 1) {
-        const n = allNotes[i]!;
+        const n = unique[i]!;
         if (visited.has(n.id)) continue;
         const links = n.links;
         for (let li = 0; li < links.length; li += 1) {
@@ -480,7 +496,7 @@ interface MacroLink extends SimulationLinkDatum<MacroSystem> {
 
 type MacroForce = { (alpha: number): void; initialize?: (nodes: MacroSystem[], random: () => number) => void };
 
-function runMacroStepper(nodes: MacroSystem[], ticks: number, forces: MacroForce[]) {
+function createMacroStepper(nodes: MacroSystem[], ticks: number, forces: MacroForce[]) {
   let lcgState = 1;
   const random = () => (lcgState = (1664525 * lcgState + 1013904223) % 4294967296) / 4294967296;
   const alphaDecay = 1 - Math.pow(0.001, 1 / Math.max(1, ticks));
@@ -494,14 +510,67 @@ function runMacroStepper(nodes: MacroSystem[], ticks: number, forces: MacroForce
   for (const f of forces) {
     if (typeof f.initialize === 'function') f.initialize(nodes, random);
   }
-  for (let k = 0; k < ticks; k += 1) {
-    alpha += (0 - alpha) * alphaDecay;
-    for (const f of forces) f(alpha);
-    for (const node of nodes) {
-      node.x += node.vx *= velocityDecay;
-      node.y += node.vy *= velocityDecay;
+  return {
+    tick(iterations = 1) {
+      for (let k = 0; k < iterations; k += 1) {
+        alpha += (0 - alpha) * alphaDecay;
+        for (const f of forces) f(alpha);
+        for (const node of nodes) {
+          node.x += node.vx *= velocityDecay;
+          node.y += node.vy *= velocityDecay;
+        }
+      }
+    },
+  };
+}
+
+/**
+ * O(M log M) sweep replacing O(M^3) triple loops: detects any >= 3 moons sharing a narrow
+ * horizontal row or vertical column beyond `minSpan` and nudges the middle moon out of alignment.
+ */
+function breakCollinearMoons(
+  moons: MapNode[],
+  minSpan: number,
+  tol: number,
+  nudgeY: (mid: MapNode) => void,
+  nudgeX: (mid: MapNode) => void,
+): boolean {
+  if (moons.length < 3) return false;
+  let nudged = false;
+
+  const byY = moons.slice().sort((a, b) => a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : 1));
+  for (let i = 0; i < byY.length - 2;) {
+    let end = i;
+    while (end + 1 < byY.length && byY[end + 1]!.y - byY[i]!.y <= tol) end += 1;
+    if (end - i >= 2) {
+      const band = byY.slice(i, end + 1).sort((a, b) => a.x - b.x || (a.id < b.id ? -1 : 1));
+      if (band[band.length - 1]!.x - band[0]!.x > minSpan) {
+        nudged = true;
+        nudgeY(band[band.length >> 1]!);
+      }
+      i = end + 1;
+    } else {
+      i += 1;
     }
   }
+
+  const byX = moons.slice().sort((a, b) => a.x - b.x || a.y - b.y || (a.id < b.id ? -1 : 1));
+  for (let i = 0; i < byX.length - 2;) {
+    let end = i;
+    while (end + 1 < byX.length && byX[end + 1]!.x - byX[i]!.x <= tol) end += 1;
+    if (end - i >= 2) {
+      const band = byX.slice(i, end + 1).sort((a, b) => a.y - b.y || (a.id < b.id ? -1 : 1));
+      if (band[band.length - 1]!.y - band[0]!.y > minSpan) {
+        nudged = true;
+        nudgeX(band[band.length >> 1]!);
+      }
+      i = end + 1;
+    } else {
+      i += 1;
+    }
+  }
+
+  return nudged;
 }
 
 function screenRadiusFor(node: MapNode, k: number, compact: boolean, sunIds: ReadonlySet<string>): number {
@@ -712,29 +781,27 @@ function layoutSingleSystem(
     }
   }
 
-  // Break any accidental horizontal/vertical 3-moon alignment within 16 world units via small radial nudge.
+  // Break any accidental horizontal/vertical 3-moon alignment within 16 world units via O(M log M) sweep.
   for (let pass = 0; pass < 8; pass += 1) {
-    let nudged = false;
-    for (let i = 0; i < moons.length; i += 1) {
-      for (let j = i + 1; j < moons.length; j += 1) {
-        for (let k = j + 1; k < moons.length; k += 1) {
-          const pts = [moons[i]!, moons[j]!, moons[k]!];
-          const xs = pts.map((p) => p.x);
-          const ys = pts.map((p) => p.y);
-          const flatRow = Math.max(...xs) - Math.min(...xs) > 40 && Math.max(...ys) - Math.min(...ys) <= 16;
-          const flatCol = Math.max(...ys) - Math.min(...ys) > 40 && Math.max(...xs) - Math.min(...xs) <= 16;
-          if (flatRow || flatCol) {
-            nudged = true;
-            const mid = pts[1]!;
-            const r = Math.hypot(mid.x, mid.y) || 1;
-            const bump = (seedFromId(mid.id) & 1) === 0 ? 15 : -10;
-            const nextR = Math.max(center.radius + labelClear + mid.radius + 2, r + bump);
-            mid.x = (mid.x / r) * nextR;
-            mid.y = (mid.y / r) * nextR;
-          }
-        }
-      }
-    }
+    const nudged = breakCollinearMoons(
+      moons,
+      40,
+      16,
+      (mid) => {
+        const r = Math.hypot(mid.x, mid.y) || 1;
+        const bump = (seedFromId(mid.id) & 1) === 0 ? 15 : -10;
+        const nextR = Math.max(center.radius + labelClear + mid.radius + 2, r + bump);
+        mid.x = (mid.x / r) * nextR;
+        mid.y = (mid.y / r) * nextR;
+      },
+      (mid) => {
+        const r = Math.hypot(mid.x, mid.y) || 1;
+        const bump = (seedFromId(mid.id) & 1) === 0 ? 15 : -10;
+        const nextR = Math.max(center.radius + labelClear + mid.radius + 2, r + bump);
+        mid.x = (mid.x / r) * nextR;
+        mid.y = (mid.y / r) * nextR;
+      },
+    );
     if (!nudged) break;
   }
 
@@ -882,244 +949,6 @@ function ensureScreenPlanetGap(
 }
 
 /**
- * Calm deterministic solar-system layout:
- * 1. Each sun system is laid out by itself (sun dead-centre, name sector reserved, moons in organic rings).
- * 2. System circles are placed beside each other by the links between them (zero overlap).
- * 3. Shared bridge notes sit between their linked suns; unlinked orphans sit loosely around the rim.
- */
-function runSolarSystemLayout(
-  nodes: MapNode[],
-  edges: readonly MapEdge[],
-  width: number,
-  height: number,
-  compact: boolean,
-  pad?: { top: number; right: number; bottom: number; left: number },
-) {
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const adj = new Map<string, Set<string>>();
-  for (const n of nodes) adj.set(n.id, new Set());
-  for (const e of edges) {
-    adj.get(e.source)?.add(e.target);
-    adj.get(e.target)?.add(e.source);
-  }
-
-  const sunIds = getSunIds(nodes);
-  if (sunIds.size === 0) {
-    // Tiny graph without any 6+ link sun: calm force layout with planet separation.
-    const sim = createSimulation(nodes, edges, width, height, 260, compact);
-    sim.tick(260);
-    placeOrphansAroundRim(nodes, width, height);
-    return;
-  }
-
-  const sortedSunIds = [...sunIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const directBySun = new Map<string, MapNode[]>();
-  const outerBySun = new Map<string, MapNode[]>();
-  for (const sid of sortedSunIds) {
-    directBySun.set(sid, []);
-    outerBySun.set(sid, []);
-  }
-
-  const bridges: { node: MapNode; suns: string[] }[] = [];
-  const assigned = new Set<string>(sortedSunIds);
-
-  // 1. Direct moons vs shared bridge notes (linked directly to 2+ suns).
-  for (const n of nodes) {
-    if (sunIds.has(n.id) || n.degree === 0) continue;
-    const linkedSuns = sortedSunIds.filter((sid) => adj.get(n.id)?.has(sid));
-    if (linkedSuns.length >= 2) {
-      bridges.push({ node: n, suns: linkedSuns });
-      assigned.add(n.id);
-    } else if (linkedSuns.length === 1) {
-      directBySun.get(linkedSuns[0]!)!.push(n);
-      assigned.add(n.id);
-    }
-  }
-
-  // 2. Multi-source BFS for outer moons (hop >= 2 from a sun).
-  const owner = new Map<string, string>();
-  const frontier: string[] = [];
-  for (const sid of sortedSunIds) {
-    for (const m of directBySun.get(sid)!) {
-      owner.set(m.id, sid);
-      frontier.push(m.id);
-    }
-  }
-  let head = 0;
-  while (head < frontier.length) {
-    const id = frontier[head++]!;
-    const sid = owner.get(id)!;
-    const nbrs = [...(adj.get(id) ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    for (const nb of nbrs) {
-      if (assigned.has(nb)) continue;
-      assigned.add(nb);
-      owner.set(nb, sid);
-      outerBySun.get(sid)!.push(byId.get(nb)!);
-      frontier.push(nb);
-    }
-  }
-
-  // 3. Any disconnected sunless connected component becomes its own calm mini-system.
-  const islands: MapNode[][] = [];
-  for (const n of nodes) {
-    if (assigned.has(n.id) || n.degree === 0) continue;
-    const comp: MapNode[] = [];
-    const stack = [n.id];
-    assigned.add(n.id);
-    while (stack.length > 0) {
-      const cur = stack.pop()!;
-      comp.push(byId.get(cur)!);
-      for (const nb of adj.get(cur) ?? []) {
-        if (!assigned.has(nb)) { assigned.add(nb); stack.push(nb); }
-      }
-    }
-    islands.push(comp);
-  }
-
-  // 4. Lay out every system independently around local (0, 0).
-  const systems: MacroSystem[] = [];
-  const sysBySunId = new Map<string, MacroSystem>();
-  for (const sid of sortedSunIds) {
-    const sun = byId.get(sid)!;
-    const direct = directBySun.get(sid)!;
-    const outer = outerBySun.get(sid)!;
-    const radius = layoutSingleSystem(sun, direct, outer, adj, compact, true);
-    const sys: MacroSystem = {
-      id: sid,
-      centerId: sid,
-      isSun: true,
-      sunTitle: sun.title,
-      members: [sun, ...direct, ...outer],
-      radius,
-      x: 0,
-      y: 0,
-      vx: 0,
-      vy: 0,
-    };
-    systems.push(sys);
-    sysBySunId.set(sid, sys);
-  }
-  for (const comp of islands) {
-    comp.sort((a, b) => (b.degree - a.degree) || (a.id < b.id ? -1 : 1));
-    const center = comp[0]!;
-    const rest = comp.slice(1);
-    const radius = layoutSingleSystem(center, rest, [], adj, compact, false);
-    systems.push({
-      id: `isl:${center.id}`,
-      centerId: center.id,
-      isSun: false,
-      sunTitle: center.title,
-      members: comp,
-      radius,
-      x: 0,
-      y: 0,
-      vx: 0,
-      vy: 0,
-    });
-  }
-
-  // 5. Place system circles beside each other in a calm aspect-matched sky (zero overlap).
-  const cx = width / 2;
-  const cy = height / 2;
-  const sysGap = compact ? 52 : 44;
-  const isWide = width >= height;
-  const aspect = Math.max(0.45, Math.min(2.4, width / Math.max(1, height)));
-  const cols = systems.length <= 1 ? 1 : Math.max(1, Math.min(systems.length, Math.round(Math.sqrt(systems.length * aspect))));
-  const rows = Math.ceil(systems.length / cols);
-  const avgSysR = systems.reduce((s, sy) => s + sy.radius, 0) / Math.max(1, systems.length);
-  const stepX = avgSysR * 2 + sysGap + 12;
-  const stepY = avgSysR * 2 + sysGap + 12;
-
-  // Deterministic order keeps layout stable while staggered rows avoid boxy grids.
-  systems.forEach((sys, i) => {
-    const r = Math.floor(i / cols);
-    const c = i % cols;
-    const inRow = r === rows - 1 ? systems.length - r * cols : cols;
-    const rowOffX = (cols - inRow) * stepX * 0.5 + (r % 2 === 1 ? stepX * 0.16 : -stepX * 0.08);
-    sys.x = cx + (c - (cols - 1) / 2) * stepX + rowOffX + signedNoise(sys.id, 4) * 18;
-    sys.y = cy + (r - (rows - 1) / 2) * stepY + signedNoise(sys.id, 9) * 18;
-  });
-
-  if (systems.length > 1) {
-    const sysOfNode = new Map<string, MacroSystem>();
-    for (const sys of systems) for (const m of sys.members) sysOfNode.set(m.id, sys);
-    const pairWeights = new Map<string, { a: MacroSystem; b: MacroSystem; w: number }>();
-    const addPair = (a: MacroSystem, b: MacroSystem, w = 1) => {
-      if (a.id === b.id) return;
-      const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-      const cur = pairWeights.get(key);
-      if (cur) cur.w += w;
-      else pairWeights.set(key, { a, b, w });
-    };
-    for (const e of edges) {
-      const sa = sysOfNode.get(e.source);
-      const sb = sysOfNode.get(e.target);
-      if (sa && sb) addPair(sa, sb, 1);
-    }
-    for (const br of bridges) {
-      for (let i = 0; i < br.suns.length; i += 1) {
-        for (let j = i + 1; j < br.suns.length; j += 1) {
-          addPair(sysBySunId.get(br.suns[i]!)!, sysBySunId.get(br.suns[j]!)!, 2);
-        }
-      }
-    }
-    const macroLinks: MacroLink[] = [...pairWeights.values()].map(({ a, b, w }) => ({
-      source: a,
-      target: b,
-      distance: a.radius + b.radius + sysGap + 10,
-      strength: Math.min(0.28, 0.08 + w * 0.03),
-    }));
-
-    runMacroStepper(systems, 120, [
-      forceLink<MacroSystem, MacroLink>(macroLinks).distance((l) => l.distance).strength((l) => l.strength),
-      forceCollide<MacroSystem>().radius((s) => s.radius + sysGap / 2).iterations(6),
-      forceX<MacroSystem>(cx).strength(isWide ? 0.025 : 0.24),
-      forceY<MacroSystem>(cy).strength(isWide ? 0.24 : 0.025),
-    ]);
-    separateSystems(systems, sysGap);
-  }
-
-  // Translate every system's planets into final world coordinates (sun stays dead-centre).
-  for (const sys of systems) {
-    for (const m of sys.members) {
-      m.x += sys.x;
-      m.y += sys.y;
-    }
-  }
-
-  // 6. Place shared bridge notes right between their linked suns, gently clear of planets.
-  const placedNodes = nodes.filter((n) => !bridges.some((b) => b.node.id === n.id) && n.degree > 0);
-  for (const br of bridges) {
-    const linked = br.suns.map((sid) => sysBySunId.get(sid)!);
-    br.node.x = linked.reduce((s, sy) => s + sy.x, 0) / linked.length + signedNoise(br.node.id, 3) * 14;
-    br.node.y = linked.reduce((s, sy) => s + sy.y, 0) / linked.length + signedNoise(br.node.id, 8) * 14;
-    for (let it = 0; it < 20; it += 1) {
-      let moved = false;
-      for (const other of placedNodes) {
-        const dx = br.node.x - other.x;
-        const dy = br.node.y - other.y;
-        const d = Math.hypot(dx, dy) || 1;
-        const need = br.node.radius + other.radius + 18;
-        if (d < need) {
-          moved = true;
-          br.node.x += (dx / d) * (need - d + 1);
-          br.node.y += (dy / d) * (need - d + 1);
-        }
-      }
-      if (!moved) break;
-    }
-    placedNodes.push(br.node);
-  }
-
-  // 7. Place orphans quietly around the outer rim.
-  placeOrphansAroundRim(nodes, width, height);
-
-  // 8. Guarantee >= 3.2 px rim gap, then clear every sun's real below-title box with zero overlap.
-  ensureScreenPlanetGap(nodes, systems, sunIds, width, height, compact, pad);
-  clearSunTitleCorridors(nodes, systems, sunIds, width, height, compact, pad);
-}
-
-/**
  * Clear every sun's real rendered below-title box with ZERO system-size blowup:
  * Any moon inside a sun's title band shifts strictly above or below the band (keeping x and
  * sun dead-centre, plus tiny deterministic stagger so moons never flatten into a straight row).
@@ -1138,7 +967,7 @@ function clearSunTitleCorridors(
   const fs = sparse ? 13 : compact ? 11.5 : 13.5;
   const labelH = Math.ceil(fs * 1.24) + 2;
 
-  // 1) Break any accidental 3-moon horizontal/vertical line inside a system BEFORE final clearance.
+  // 1) Break any accidental 3-moon horizontal/vertical line inside a system BEFORE final clearance (O(M log M)).
   const preTr = fitBoundsTransform(nodes, width, height, pad);
   const preK = Math.max(0.16, preTr.k);
   for (const sys of systems) {
@@ -1146,26 +975,13 @@ function clearSunTitleCorridors(
     const sun = byId.get(sys.centerId);
     if (!sun) continue;
     for (let it = 0; it < 6; it += 1) {
-      let nudged = false;
-      for (let i = 0; i < moons.length; i += 1) {
-        for (let j = i + 1; j < moons.length; j += 1) {
-          for (let q = j + 1; q < moons.length; q += 1) {
-            const pts = [moons[i]!, moons[j]!, moons[q]!];
-            const xs = pts.map((p) => p.x * preK);
-            const ys = pts.map((p) => p.y * preK);
-            if (Math.max(...xs) - Math.min(...xs) > 60 && Math.max(...ys) - Math.min(...ys) <= 2.3) {
-              nudged = true;
-              const mid = pts[1]!;
-              mid.y += ((mid.y < sun.y ? -1 : 1) * 5.2) / preK;
-            }
-            if (Math.max(...ys) - Math.min(...ys) > 60 && Math.max(...xs) - Math.min(...xs) <= 2.3) {
-              nudged = true;
-              const mid = pts[1]!;
-              mid.x += ((mid.x < sun.x ? -1 : 1) * 5.2) / preK;
-            }
-          }
-        }
-      }
+      const nudged = breakCollinearMoons(
+        moons,
+        60 / preK,
+        2.3 / preK,
+        (mid) => { mid.y += ((mid.y < sun.y ? -1 : 1) * 5.2) / preK; },
+        (mid) => { mid.x += ((mid.x < sun.x ? -1 : 1) * 5.2) / preK; },
+      );
       if (!nudged) break;
     }
   }
@@ -1258,7 +1074,8 @@ function clearSunTitleCorridors(
         if (m.id === sun.id) continue;
         const msx = m.x * k + tr.x;
         const msy = m.y * k + tr.y;
-        const mr = screenRadiusFor(m, k, compact, sunIds) + 0.85;
+        // Keep cleared moons strictly further from the sun's title box than the sun itself (gap = 4 px).
+        const mr = screenRadiusFor(m, k, compact, sunIds) + 4.25;
         const nearX = Math.max(bx1, Math.min(msx, bx2));
         const nearY = Math.max(by1, Math.min(msy, by2));
         if (Math.hypot(msx - nearX, msy - nearY) >= mr) continue;
@@ -1272,7 +1089,7 @@ function clearSunTitleCorridors(
       sys.radius = sys.members.reduce((mr, n) => Math.max(mr, Math.hypot(n.x - sun.x, n.y - sun.y) + n.radius), sun.radius) + (compact ? 10 : 14);
     }
 
-    // Break any 3-moon horizontal/vertical line inside a system on every pass.
+    // Break any 3-moon horizontal/vertical line inside a system on every pass (O(M log M)).
     // Push strictly AWAY from the sun's title box so breaking a row never re-enters a title box.
     if (pass < 16) {
       for (const sys of systems) {
@@ -1282,25 +1099,19 @@ function clearSunTitleCorridors(
         const sySun = sun.y * k + tr.y;
         const srSun = screenRadiusFor(sun, k, compact, sunIds);
         const titleMid = sySun + srSun + 4 + labelH * 0.5;
-        for (let i = 0; i < moons.length; i += 1) {
-          for (let j = i + 1; j < moons.length; j += 1) {
-            for (let q = j + 1; q < moons.length; q += 1) {
-              const pts = [moons[i]!, moons[j]!, moons[q]!];
-              const xs = pts.map((p) => p.x * k);
-              const ys = pts.map((p) => p.y * k);
-              if (Math.max(...xs) - Math.min(...xs) > 60 && Math.max(...ys) - Math.min(...ys) <= 2.4) {
-                const mid = pts[1]!;
-                const midSy = mid.y * k + tr.y;
-                mid.y += ((midSy < titleMid ? -1 : 1) * 3.8) / k;
-                movedAny = true;
-              }
-              if (Math.max(...ys) - Math.min(...ys) > 60 && Math.max(...xs) - Math.min(...xs) <= 2.4) {
-                const mid = pts[1]!;
-                mid.x += ((mid.x < sun.x ? -1 : 1) * 3.8) / k;
-                movedAny = true;
-              }
-            }
-          }
+        if (breakCollinearMoons(
+          moons,
+          60 / k,
+          2.4 / k,
+          (mid) => {
+            const midSy = mid.y * k + tr.y;
+            mid.y += ((midSy < titleMid ? -1 : 1) * 3.8) / k;
+          },
+          (mid) => {
+            mid.x += ((mid.x < sun.x ? -1 : 1) * 3.8) / k;
+          },
+        )) {
+          movedAny = true;
         }
       }
     }
@@ -1421,6 +1232,256 @@ export function fitBoundsTransform(
   return { k, x: p.left + availW / 2 - cx * k, y: p.top + availH / 2 - cy * k };
 }
 
+const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+
+function prepareSolarSystemRunner(
+  nodes: MapNode[],
+  edges: readonly MapEdge[],
+  width: number,
+  height: number,
+  compact: boolean,
+  pad?: { top: number; right: number; bottom: number; left: number },
+) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const adj = new Map<string, Set<string>>();
+  for (const n of nodes) adj.set(n.id, new Set());
+  for (const e of edges) {
+    adj.get(e.source)?.add(e.target);
+    adj.get(e.target)?.add(e.source);
+  }
+
+  const sunIds = getSunIds(nodes);
+  if (sunIds.size === 0) {
+    const sim = createSimulation(nodes, edges, width, height, 260, compact);
+    let tick = 0;
+    return {
+      step(maxSliceMs: number): boolean {
+        const t0 = nowMs();
+        while (tick < 260) {
+          sim.tick(1);
+          tick += 1;
+          if (tick < 260 && nowMs() - t0 >= maxSliceMs) return false;
+        }
+        placeOrphansAroundRim(nodes, width, height);
+        return true;
+      },
+      getTicks: () => tick,
+    };
+  }
+
+  const sortedSunIds = [...sunIds].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const directBySun = new Map<string, MapNode[]>();
+  const outerBySun = new Map<string, MapNode[]>();
+  for (const sid of sortedSunIds) {
+    directBySun.set(sid, []);
+    outerBySun.set(sid, []);
+  }
+
+  const bridges: { node: MapNode; suns: string[] }[] = [];
+  const assigned = new Set<string>(sortedSunIds);
+
+  for (const n of nodes) {
+    if (sunIds.has(n.id) || n.degree === 0) continue;
+    const linkedSuns = sortedSunIds.filter((sid) => adj.get(n.id)?.has(sid));
+    if (linkedSuns.length >= 2) {
+      bridges.push({ node: n, suns: linkedSuns });
+      assigned.add(n.id);
+    } else if (linkedSuns.length === 1) {
+      directBySun.get(linkedSuns[0]!)!.push(n);
+      assigned.add(n.id);
+    }
+  }
+
+  const owner = new Map<string, string>();
+  const frontier: string[] = [];
+  for (const sid of sortedSunIds) {
+    for (const m of directBySun.get(sid)!) {
+      owner.set(m.id, sid);
+      frontier.push(m.id);
+    }
+  }
+  let head = 0;
+  while (head < frontier.length) {
+    const id = frontier[head++]!;
+    const sid = owner.get(id)!;
+    const nbrs = [...(adj.get(id) ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const nb of nbrs) {
+      if (assigned.has(nb)) continue;
+      assigned.add(nb);
+      owner.set(nb, sid);
+      outerBySun.get(sid)!.push(byId.get(nb)!);
+      frontier.push(nb);
+    }
+  }
+
+  const islands: MapNode[][] = [];
+  for (const n of nodes) {
+    if (assigned.has(n.id) || n.degree === 0) continue;
+    const comp: MapNode[] = [];
+    const stack = [n.id];
+    assigned.add(n.id);
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      comp.push(byId.get(cur)!);
+      for (const nb of adj.get(cur) ?? []) {
+        if (!assigned.has(nb)) { assigned.add(nb); stack.push(nb); }
+      }
+    }
+    islands.push(comp);
+  }
+
+  const jobs: (
+    | { kind: 'sun'; sid: string }
+    | { kind: 'island'; comp: MapNode[] }
+  )[] = [
+    ...sortedSunIds.map((sid) => ({ kind: 'sun' as const, sid })),
+    ...islands.map((comp) => ({ kind: 'island' as const, comp })),
+  ];
+  const systems: MacroSystem[] = [];
+  const sysBySunId = new Map<string, MacroSystem>();
+  const sysGap = compact ? 52 : 44;
+
+  let phase: 'systems' | 'macro' | 'finish' | 'done' = 'systems';
+  let jobIdx = 0;
+  let macroStepper: ReturnType<typeof createMacroStepper> | null = null;
+  let macroTick = 0;
+
+  return {
+    step(maxSliceMs: number): boolean {
+      const t0 = nowMs();
+      while (phase !== 'done') {
+        if (phase === 'systems') {
+          if (jobIdx < jobs.length) {
+            const job = jobs[jobIdx++]!;
+            if (job.kind === 'sun') {
+              const sun = byId.get(job.sid)!;
+              const direct = directBySun.get(job.sid)!;
+              const outer = outerBySun.get(job.sid)!;
+              const radius = layoutSingleSystem(sun, direct, outer, adj, compact, true);
+              const sys: MacroSystem = {
+                id: job.sid, centerId: job.sid, isSun: true, sunTitle: sun.title,
+                members: [sun, ...direct, ...outer], radius, x: 0, y: 0, vx: 0, vy: 0,
+              };
+              systems.push(sys);
+              sysBySunId.set(job.sid, sys);
+            } else {
+              job.comp.sort((a, b) => (b.degree - a.degree) || (a.id < b.id ? -1 : 1));
+              const center = job.comp[0]!;
+              const rest = job.comp.slice(1);
+              const radius = layoutSingleSystem(center, rest, [], adj, compact, false);
+              systems.push({
+                id: `isl:${center.id}`, centerId: center.id, isSun: false, sunTitle: center.title,
+                members: job.comp, radius, x: 0, y: 0, vx: 0, vy: 0,
+              });
+            }
+            if (nowMs() - t0 >= maxSliceMs) return false;
+            continue;
+          }
+          // Seed system circle grid & prepare macro stepper.
+          const cx = width / 2;
+          const cy = height / 2;
+          const isWide = width >= height;
+          const aspect = Math.max(0.45, Math.min(2.4, width / Math.max(1, height)));
+          const cols = systems.length <= 1 ? 1 : Math.max(1, Math.min(systems.length, Math.round(Math.sqrt(systems.length * aspect))));
+          const rows = Math.ceil(systems.length / cols);
+          const avgSysR = systems.reduce((s, sy) => s + sy.radius, 0) / Math.max(1, systems.length);
+          const stepX = avgSysR * 2 + sysGap + 12;
+          const stepY = avgSysR * 2 + sysGap + 12;
+          systems.forEach((sys, i) => {
+            const r = Math.floor(i / cols);
+            const c = i % cols;
+            const inRow = r === rows - 1 ? systems.length - r * cols : cols;
+            const rowOffX = (cols - inRow) * stepX * 0.5 + (r % 2 === 1 ? stepX * 0.16 : -stepX * 0.08);
+            sys.x = cx + (c - (cols - 1) / 2) * stepX + rowOffX + signedNoise(sys.id, 4) * 18;
+            sys.y = cy + (r - (rows - 1) / 2) * stepY + signedNoise(sys.id, 9) * 18;
+          });
+          if (systems.length > 1) {
+            const sysOfNode = new Map<string, MacroSystem>();
+            for (const sys of systems) for (const m of sys.members) sysOfNode.set(m.id, sys);
+            const pairWeights = new Map<string, { a: MacroSystem; b: MacroSystem; w: number }>();
+            const addPair = (a: MacroSystem, b: MacroSystem, w = 1) => {
+              if (a.id === b.id) return;
+              const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+              const cur = pairWeights.get(key);
+              if (cur) cur.w += w;
+              else pairWeights.set(key, { a, b, w });
+            };
+            for (const e of edges) {
+              const sa = sysOfNode.get(e.source);
+              const sb = sysOfNode.get(e.target);
+              if (sa && sb) addPair(sa, sb, 1);
+            }
+            for (const br of bridges) {
+              for (let i = 0; i < br.suns.length; i += 1) {
+                for (let j = i + 1; j < br.suns.length; j += 1) {
+                  addPair(sysBySunId.get(br.suns[i]!)!, sysBySunId.get(br.suns[j]!)!, 2);
+                }
+              }
+            }
+            const macroLinks: MacroLink[] = [...pairWeights.values()].map(({ a, b, w }) => ({
+              source: a, target: b, distance: a.radius + b.radius + sysGap + 10, strength: Math.min(0.28, 0.08 + w * 0.03),
+            }));
+            macroStepper = createMacroStepper(systems, 120, [
+              forceLink<MacroSystem, MacroLink>(macroLinks).distance((l) => l.distance).strength((l) => l.strength),
+              forceCollide<MacroSystem>().radius((s) => s.radius + sysGap / 2).iterations(6),
+              forceX<MacroSystem>(cx).strength(isWide ? 0.025 : 0.24),
+              forceY<MacroSystem>(cy).strength(isWide ? 0.24 : 0.025),
+            ]);
+            phase = 'macro';
+            if (nowMs() - t0 >= maxSliceMs) return false;
+          } else {
+            phase = 'finish';
+          }
+        } else if (phase === 'macro') {
+          while (macroStepper && macroTick < 120) {
+            macroStepper.tick(1);
+            macroTick += 1;
+            if (macroTick < 120 && nowMs() - t0 >= maxSliceMs) return false;
+          }
+          separateSystems(systems, sysGap);
+          phase = 'finish';
+          if (nowMs() - t0 >= maxSliceMs) return false;
+        } else if (phase === 'finish') {
+          for (const sys of systems) {
+            for (const m of sys.members) {
+              m.x += sys.x;
+              m.y += sys.y;
+            }
+          }
+          const placedNodes = nodes.filter((n) => !bridges.some((b) => b.node.id === n.id) && n.degree > 0);
+          for (const br of bridges) {
+            const linked = br.suns.map((sid) => sysBySunId.get(sid)!);
+            br.node.x = linked.reduce((s, sy) => s + sy.x, 0) / linked.length + signedNoise(br.node.id, 3) * 14;
+            br.node.y = linked.reduce((s, sy) => s + sy.y, 0) / linked.length + signedNoise(br.node.id, 8) * 14;
+            for (let it = 0; it < 20; it += 1) {
+              let moved = false;
+              for (const other of placedNodes) {
+                const dx = br.node.x - other.x;
+                const dy = br.node.y - other.y;
+                const d = Math.hypot(dx, dy) || 1;
+                const need = br.node.radius + other.radius + 18;
+                if (d < need) {
+                  moved = true;
+                  br.node.x += (dx / d) * (need - d + 1);
+                  br.node.y += (dy / d) * (need - d + 1);
+                }
+              }
+              if (!moved) break;
+            }
+            placedNodes.push(br.node);
+          }
+          placeOrphansAroundRim(nodes, width, height);
+          ensureScreenPlanetGap(nodes, systems, sunIds, width, height, compact, pad);
+          clearSunTitleCorridors(nodes, systems, sunIds, width, height, compact, pad);
+          phase = 'done';
+        }
+      }
+      return true;
+    },
+    getTicks: () => (macroTick > 0 ? macroTick : 1),
+  };
+}
+
 /** Run the full deterministic solar-system layout synchronously (zero timers). */
 export function layoutNotes(
   notes: readonly MapNoteInput[],
@@ -1428,17 +1489,13 @@ export function layoutNotes(
   height: number,
   options: { ticks?: number; priorPlaces?: ReadonlyMap<string, { x: number; y: number }>; pad?: { top: number; right: number; bottom: number; left: number } } = {},
 ): MapLayoutResult {
-  const compact = width < 500;
-  const { sorted, edges, degrees, maxDegree } = buildMapGraph(notes);
-  const nodes = initialNodes(sorted, degrees, maxDegree, width, height, compact, options.priorPlaces);
-  if (nodes.length > 0) {
-    runSolarSystemLayout(nodes, edges, width, height, compact, options.pad);
-  }
-  const transform = fitBoundsTransform(nodes, width, height, options.pad);
-  return { nodes, edges, transform, ticksRun: options.ticks ?? 1 };
+  const runner = createSlicedLayout(notes, width, height, options);
+  let res = runner.step(Infinity);
+  while (!res.done) res = runner.step(Infinity);
+  return { nodes: runner.nodes, edges: runner.edges, transform: res.transform, ticksRun: res.ticksRun };
 }
 
-/** Sliced layout runner matching the same deterministic solar-system layout (finishes cleanly in one slice). */
+/** Sliced layout runner honoring `maxSliceMs` (default 8 ms) with bit-identical output to `layoutNotes`. */
 export function createSlicedLayout(
   notes: readonly MapNoteInput[],
   width: number,
@@ -1448,18 +1505,20 @@ export function createSlicedLayout(
   const compact = width < 500;
   const { sorted, edges, degrees, maxDegree } = buildMapGraph(notes);
   const nodes = initialNodes(sorted, degrees, maxDegree, width, height, compact, options.priorPlaces);
-  let done = false;
+  const stepper = nodes.length > 0 ? prepareSolarSystemRunner(nodes, edges, width, height, compact, options.pad) : null;
+  let done = nodes.length === 0;
   return {
     nodes,
     edges,
-    step(_maxSliceMs = 8): { done: boolean; ticksRun: number; transform: MapTransform } {
-      if (!done && nodes.length > 0) {
-        runSolarSystemLayout(nodes, edges, width, height, compact, options.pad);
-        done = true;
-      } else {
-        done = true;
+    step(maxSliceMs = 8): { done: boolean; ticksRun: number; transform: MapTransform } {
+      if (!done && stepper) {
+        done = stepper.step(Math.max(0.5, maxSliceMs));
       }
-      return { done: true, ticksRun: options.ticks ?? 1, transform: fitBoundsTransform(nodes, width, height, options.pad) };
+      return {
+        done,
+        ticksRun: stepper ? stepper.getTicks() : 0,
+        transform: fitBoundsTransform(nodes, width, height, options.pad),
+      };
     },
   };
 }

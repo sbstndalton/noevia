@@ -567,7 +567,24 @@ function wrapTitle(text: string, maxWidth: number, measure: (s: string) => numbe
   const lastIdx = lines.length - 1;
   let last = lines[lastIdx]!;
   if ((lines.length === 2 && words.join(' ') !== lines.join(' ')) || measure(last) > maxWidth) {
-    while (last.length > 2 && measure(`${last}…`) > maxWidth) last = last.slice(0, -1).trimEnd();
+    // Binary-search by code points so a huge single word takes O(log L) measureText calls.
+    const cps = [...last];
+    if (measure(`${last}…`) > maxWidth && cps.length > 2) {
+      let lo = 2;
+      let hi = cps.length - 1;
+      let best = cps.slice(0, 2).join('');
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const cand = cps.slice(0, mid).join('').trimEnd();
+        if (measure(`${cand}…`) <= maxWidth) {
+          best = cand;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      last = best;
+    }
     lines[lastIdx] = `${last}…`;
   }
   return lines;
@@ -698,7 +715,6 @@ export function computeLabelPlacements(
       { box: { x1: cx - diag * 0.72 - tw, y1: cy - diag * 0.72 - th, x2: cx - diag * 0.72, y2: cy - diag * 0.72 }, x: cx - diag * 0.72, y: cy - diag * 0.72 - th, align: 'right' },
     ];
 
-    let bestFallback: { cand: (typeof candidates)[number]; ownGap: number; minOther: number } | null = null;
     for (const cand of candidates) {
       const { box } = cand;
       if (box.x1 < margin || box.x2 > width - margin || box.y1 < margin || box.y2 > height - margin) continue;
@@ -711,17 +727,13 @@ export function computeLabelPlacements(
       let blocked = false;
       let nearestId = n.id;
       let nearestGap = ownGap;
-      let minOther = Infinity;
       for (let j = 0; j < nodes.length; j += 1) {
         if (j === i) continue;
         const otherGap = rimDistanceToBox(sx[j]!, sy[j]!, sr[j]!, box);
-        if (otherGap < minOther) minOther = otherGap;
         if (otherGap <= 3) { blocked = true; }
         if (otherGap < nearestGap - 0.1) { nearestGap = otherGap; nearestId = nodes[j]!.id; }
       }
-      if (isHub && (!bestFallback || (cand.align === 'center' && bestFallback.cand.align !== 'center') || (cand.align === bestFallback.cand.align && minOther > bestFallback.minOther))) {
-        bestFallback = { cand, ownGap, minOther };
-      }
+      // Never draw a label (including a sun's) over another planet or nearer to a foreign planet.
       if (nearestId !== n.id || blocked) continue;
 
       placed.push({
@@ -740,33 +752,17 @@ export function computeLabelPlacements(
         isLaid,
         isSel,
       });
-      bestFallback = null;
       break;
-    }
-    if (bestFallback && !placed.some((pl) => pl.id === n.id)) {
-      const { cand, ownGap } = bestFallback;
-      placed.push({
-        id: n.id,
-        title: n.title,
-        box: cand.box,
-        gap: ownGap,
-        nearestId: n.id,
-        x: cand.x,
-        y: cand.y,
-        align: cand.align,
-        lines,
-        fontSize,
-        weight,
-        isHub,
-        isLaid,
-        isSel,
-      });
     }
   }
   return placed;
 }
 
-/** Hit-test a pointer coordinate against planets in screen space (largest/nearest wins). */
+/**
+ * Hit-test a pointer coordinate against planets in screen space:
+ * 1. If inside one or more painted discs (d <= r), painted top-most disc wins (higher degree, then smaller d).
+ * 2. Otherwise (halo / touch slop ring), nearest rim distance (d - r) wins.
+ */
 export function hitTestPlanet(
   nodes: readonly MapNode[],
   transform: MapTransform,
@@ -776,21 +772,46 @@ export function hitTestPlanet(
 ): MapNode | null {
   const minDrawR = compact ? 3 : 4;
   const maxDrawR = compact ? 24 : 32;
-  let best: MapNode | null = null;
-  let bestDist = Infinity;
+  const kScale = Math.pow(transform.k, 0.78);
+  const maxCapR = maxDrawR * Math.max(1, transform.k * 0.75);
+  let bestDisc: MapNode | null = null;
+  let bestDiscDeg = -1;
+  let bestDiscDist = Infinity;
+  let bestSlop: MapNode | null = null;
+  let bestRimDist = Infinity;
+  let bestSlopDeg = -1;
+  let bestSlopDist = Infinity;
   for (const n of nodes) {
     const cx = n.x * transform.k + transform.x;
     const cy = n.y * transform.k + transform.y;
-    const rawR = n.radius * Math.pow(transform.k, 0.78);
-    const r = Math.max(minDrawR, Math.min(maxDrawR * Math.max(1, transform.k * 0.75), rawR));
-    const hitR = Math.max(compact ? 22 : 14, r + 6);
+    const rawR = n.radius * kScale;
+    let r = Math.max(minDrawR, Math.min(maxCapR, rawR));
+    if (compact && n.degree >= HUB_DEGREE_MIN) r = Math.max(11, r);
     const d = Math.hypot(px - cx, py - cy);
-    if (d <= hitR && d < bestDist) {
-      bestDist = d;
-      best = n;
+    if (d <= r) {
+      if (n.degree > bestDiscDeg || (n.degree === bestDiscDeg && d < bestDiscDist)) {
+        bestDisc = n;
+        bestDiscDeg = n.degree;
+        bestDiscDist = d;
+      }
+      continue;
+    }
+    if (bestDisc) continue;
+    const hitR = Math.max(compact ? 22 : 14, r + 6);
+    if (d <= hitR) {
+      const rimDist = d - r;
+      if (
+        rimDist < bestRimDist - 1e-6
+        || (Math.abs(rimDist - bestRimDist) <= 1e-6 && (n.degree > bestSlopDeg || (n.degree === bestSlopDeg && d < bestSlopDist)))
+      ) {
+        bestSlop = n;
+        bestRimDist = rimDist;
+        bestSlopDeg = n.degree;
+        bestSlopDist = d;
+      }
     }
   }
-  return best;
+  return bestDisc ?? bestSlop;
 }
 
 /** Render one calm static frame onto a 2D canvas context. Zero timers, zero animation loop. */

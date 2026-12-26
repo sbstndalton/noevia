@@ -462,12 +462,50 @@ async function runPerfAndPhone(browser) {
     await page.waitForTimeout(400);
 
     // Phone floating Search button opens search overlay with hint and closes cleanly.
-    await page.locator('[data-map-search-toggle]').click();
+    // Also verify stage keyboard handler does NOT steal Space/Arrow keys typed in search input or Enter on FABs!
+    await page.locator('[data-map-stage]').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(120);
+    await page.locator('[data-map-search-toggle]').focus();
+    await page.keyboard.press('Enter');
     await page.locator('[data-map-search-overlay]').waitFor({ timeout: 5000 });
+    const searchInput = page.locator('[data-map-search-overlay] input[data-notes-search]');
+    await searchInput.focus();
+    await searchInput.fill('a');
+    await page.keyboard.press('Space');
+    await page.keyboard.type('b');
+    await page.keyboard.press('ArrowLeft');
+    const typedVal = await searchInput.inputValue();
+    check(typedVal === 'a b', 'phone search input keeps Space and ArrowLeft (stage does not hijack)', { typedVal });
+    check((await page.locator('[role="dialog"]').count()) === 0, 'Space in search input did not open focused planet sheet');
     const hintText = await page.locator('#nn-map-search-hint-m').textContent();
     check(/names and lines/i.test(hintText || ''), 'phone search overlay shows hint only when open', hintText);
     await page.locator('[data-map-search-overlay] .nn-clear').click();
+    await page.waitForTimeout(100);
+    await page.locator('[data-map-search-overlay] .nn-clear').click();
     await page.waitForTimeout(150);
+
+    // Coarse-pointer Map | List switch buttons meet 44x44 px touch target minimum.
+    const viewBtnSizes = await page.evaluate(() => (
+      [...document.querySelectorAll('.nn-view-btn')].map((b) => {
+        const r = b.getBoundingClientRect();
+        return { text: b.textContent, w: Math.round(r.width), h: Math.round(r.height) };
+      })
+    ));
+    check(viewBtnSizes.length === 2 && viewBtnSizes.every((b) => b.w >= 44 && b.h >= 44), '393x844: Map | List toggle buttons are >= 44x44 px', viewBtnSizes);
+
+    // Phone legend button Enter toggles filter instead of opening focused planet!
+    await page.locator('[data-map-stage]').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(100);
+    const legendBtn = page.locator('[data-map-legend] button').first();
+    await legendBtn.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(100);
+    check((await legendBtn.getAttribute('aria-pressed')) === 'true', 'Enter on legend button toggles filter (not hijacked by stage)');
+    check((await page.locator('[role="dialog"]').count()) === 0, 'Enter on legend button did not open focused planet');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(100);
 
     // Measure drag frame time under 4x CPU throttle (< 8 ms/frame) using real mouse events (view: window) that move __zoom.
     // Also verify: (1) fast snapshot blits are used during drag (0 full redraws mid-drag),
@@ -624,6 +662,15 @@ async function runPerfAndPhone(browser) {
     await page.waitForTimeout(300);
     const showingAfter = (await page.locator('[data-map-showing]').textContent() || '').trim();
     check(showingAfter !== showingText, 'Show more increases visible neighbourhood count', { before: showingText, after: showingAfter });
+
+    // Phone empty map with left_out > 0 must show the left-out status (not a blank screen).
+    await door(base, { notes: [], leftOut: 4 });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-novie-notes-state="empty"] [data-left-out]').waitFor({ timeout: 10000 });
+    const emptyLeftOutText = (await page.locator('[data-novie-notes-state="empty"] [data-left-out]').textContent() || '').trim();
+    check(/4/.test(emptyLeftOutText), 'phone empty map with left_out > 0 displays status text', emptyLeftOutText);
   } finally {
     await ctx.close();
     child.kill();
@@ -846,6 +893,27 @@ async function runGestureAndHitTests(browser) {
     const darkAfterDrag = await readProbeAndInk();
     check(lightMidDrag.bgLum > 180 && lightMidDrag.maxContrast > 40, 'gesture: theme change to light mid-drag repaints light sky & planet', lightMidDrag);
     check(darkAfterDrag.bgLum < 60 && darkAfterDrag.maxContrast > 40, 'gesture: theme change back to dark after drag repaints dark sky & planet', darkAfterDrag);
+
+    // 6. Direct open on #/agents/notes/<id> announces that note once layout finishes (focusedNode depends on layoutRev).
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes/n_000`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForFunction(() => (document.querySelector('[data-map-announce]')?.textContent || '').trim().length > 0, { timeout: 10000 });
+    const directAnn = (await page.locator('[data-map-announce]').textContent() || '').trim();
+    check(/Balcony garden/i.test(directAnn) && /link/i.test(directAnn), 'direct open announces focused note after layout', directAnn);
+    await closePane();
+
+    // 7. Same-ID note update (changed title, kind, replaced_by) updates live announcement/canvas without stale cache.
+    const renamed = notes150.map((n) => (n.id === 'n_000' ? { ...n, title: 'Renamed conservatory' } : n));
+    await door(base, { notes: renamed, noteTexts: makeNoteTexts(renamed) });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes/n_000`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForFunction(() => /Renamed conservatory/i.test(document.querySelector('[data-map-announce]')?.textContent || ''), { timeout: 10000 });
+    check(true, 'same-ID note update refreshes map node metadata and announcement');
+    await closePane();
   } finally {
     await ctx.close();
     child.kill();

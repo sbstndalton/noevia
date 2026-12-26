@@ -197,6 +197,7 @@ export default function NovieNotesMap({
   const [phoneSearchOpen, setPhoneSearchOpen] = useState(false);
   const [layoutRev, setLayoutRev] = useState(0);
   const layoutKeyRef = useRef<string>('');
+  const layoutTopoRef = useRef<string>('');
   const routeNoteRef = useRef<string | null>(routeNoteId);
   routeNoteRef.current = routeNoteId;
 
@@ -230,9 +231,13 @@ export default function NovieNotesMap({
     priorPlacesRef.current.clear();
     nodesRef.current = [];
     edgesRef.current = [];
+    layoutKeyRef.current = '';
+    layoutTopoRef.current = '';
+    layoutDoneRef.current = false;
     releaseSnapshot();
     clearMapDrawCaches();
     setFocusedId(null);
+    setHoverId(null);
     setFilterKind(null);
     setCenterId(null);
     setNeighbourhoodLimit(DEFAULT_NEIGHBOURHOOD_LIMIT);
@@ -244,9 +249,13 @@ export default function NovieNotesMap({
       priorPlacesRef.current.clear();
       nodesRef.current = [];
       edgesRef.current = [];
+      layoutKeyRef.current = '';
+      layoutTopoRef.current = '';
+      layoutDoneRef.current = false;
       releaseSnapshot();
       clearMapDrawCaches();
       setFocusedId(null);
+      setHoverId(null);
       setFilterKind(null);
       setCenterId(null);
       setNeighbourhoodLimit(DEFAULT_NEIGHBOURHOOD_LIMIT);
@@ -510,11 +519,11 @@ export default function NovieNotesMap({
     const canvas = canvasRef.current;
     if (!canvas || size.w <= 0 || size.h <= 0) return;
     const snap = snapshotRef.current;
-    if (!snap || snap.sceneKey !== sceneKey || snap.viewW !== size.w || snap.viewH !== size.h) {
+    const dpr = getCanvasDpr();
+    if (!snap || snap.sceneKey !== sceneKey || snap.viewW !== size.w || snap.viewH !== size.h || snap.dpr !== dpr) {
       renderFullSnapshot(tr);
       return;
     }
-    const dpr = getCanvasDpr();
     const ctx = ensureMainCtx(canvas, dpr);
     if (!ctx) return;
     const s = tr.k / snap.tr.k;
@@ -541,7 +550,8 @@ export default function NovieNotesMap({
     if (!canvas || size.w <= 0 || size.h <= 0 || !layoutDoneRef.current) return;
     const tr = transformRef.current;
     const snap = snapshotRef.current;
-    if (!snap || snap.sceneKey !== sceneKey || snap.viewW !== size.w || snap.viewH !== size.h) {
+    const dpr = getCanvasDpr();
+    if (!snap || snap.sceneKey !== sceneKey || snap.viewW !== size.w || snap.viewH !== size.h || snap.dpr !== dpr) {
       renderFullSnapshot(tr);
       return;
     }
@@ -599,6 +609,25 @@ export default function NovieNotesMap({
       attributeFilter: ['data-theme', 'data-preset', 'data-oled', 'data-custom', 'data-font-ui', 'data-font-display', 'style'],
     });
     return () => obs.disconnect();
+  }, []);
+
+  // Redraw sharply whenever devicePixelRatio changes (e.g. window dragged between 1x/2x monitors or browser zoom).
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    let mql: MediaQueryList | null = null;
+    const listen = () => {
+      if (mql) mql.removeEventListener('change', onChange);
+      mql = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      mql.addEventListener('change', onChange);
+    };
+    const onChange = () => {
+      listen();
+      paintRef.current();
+    };
+    listen();
+    return () => {
+      if (mql) mql.removeEventListener('change', onChange);
+    };
   }, []);
 
   // Apply d3-zoom transform cleanly (instant when reducedMotion or direct drag).
@@ -664,6 +693,7 @@ export default function NovieNotesMap({
     }
     if (!neighbourhood.notes.length) {
       layoutKeyRef.current = '';
+      layoutTopoRef.current = '';
       layoutDoneRef.current = false;
       nodesRef.current = [];
       edgesRef.current = [];
@@ -672,8 +702,29 @@ export default function NovieNotesMap({
       return;
     }
 
-    const nextKey = `${isMobile ? 'm' : 'd'}|${neighbourhood.notes.map((n) => n.id).join(',')}`;
-    if (layoutKeyRef.current === nextKey && nodesRef.current.length > 0) {
+    const topoKey = `${isMobile ? 'm' : 'd'}|${neighbourhood.notes.map((n) => `${n.id}:${n.links.join(',')}`).join('|')}`;
+    const fullKey = `${topoKey}#${neighbourhood.notes.map((n) => `${n.title}\0${n.kind ?? ''}\0${n.line ?? ''}\0${n.replaced_by ?? ''}`).join('\n')}`;
+    if (layoutTopoRef.current === topoKey && nodesRef.current.length > 0) {
+      // Same graph topology (same IDs & links): update metadata in place if edited, keep every planet's place!
+      if (layoutKeyRef.current !== fullKey) {
+        const byId = new Map<string, MapNoteInput>();
+        for (const n of neighbourhood.notes) {
+          if (!byId.has(n.id)) byId.set(n.id, n);
+        }
+        for (const node of nodesRef.current) {
+          const fresh = byId.get(node.id);
+          if (!fresh) continue;
+          node.title = fresh.title;
+          node.kind = fresh.kind ?? 'none';
+          node.line = fresh.line;
+          node.replaced = Boolean(fresh.replaced_by);
+        }
+        layoutKeyRef.current = fullKey;
+        setLayoutRev((r) => r + 1);
+        if (layoutDoneRef.current) paintSnapRef.current(transformRef.current);
+        else paintDirectRef.current(transformRef.current);
+        return;
+      }
       // Split pane opened or closed: keep all places identical and gently center chosen note (or fit).
       if (routeNoteRef.current) {
         const n = nodesRef.current.find((x) => x.id === routeNoteRef.current);
@@ -687,7 +738,8 @@ export default function NovieNotesMap({
       return;
     }
 
-    layoutKeyRef.current = nextKey;
+    layoutTopoRef.current = topoKey;
+    layoutKeyRef.current = fullKey;
     layoutDoneRef.current = false;
     if (typeof performance !== 'undefined' && performance.mark) {
       performance.clearMarks('nn-map:layout-s');
@@ -807,6 +859,8 @@ export default function NovieNotesMap({
   }, [size.w]);
 
   const handleKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
+    // Never hijack keys typed in or pressed on descendant controls (search input, FABs, Show more, Try again, legend).
+    if (e.target !== e.currentTarget) return;
     const dir = e.key === 'ArrowLeft' ? 'left'
       : e.key === 'ArrowRight' ? 'right'
         : e.key === 'ArrowUp' ? 'up'
@@ -830,7 +884,7 @@ export default function NovieNotesMap({
   const focusedNode = useMemo(
     () => (focusedId ? nodesRef.current.find((n) => n.id === focusedId) ?? null : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [focusedId, neighbourhood.notes],
+    [focusedId, neighbourhood.notes, layoutRev],
   );
 
   const focusedAnnouncement = useMemo(() => {
@@ -916,7 +970,17 @@ export default function NovieNotesMap({
             <button type="button" className="nn-map-edge-btn" onClick={() => onRetry(true)}>{t('common.tryAgain')}</button>
           </div>
         ) : !notes.length ? (
-          leftOut === 0 ? <div className="nn-state" data-novie-notes-state="empty"><p>{t('novie.notes.empty')}</p></div> : <div className="nn-state" />
+          leftOut === 0
+            ? <div className="nn-state" data-novie-notes-state="empty"><p>{t('novie.notes.empty')}</p></div>
+            : (
+              <div className="nn-state" data-novie-notes-state="empty">
+                {isMobile && (
+                  <p role="status" data-notes-count="" data-left-out={leftOut}>
+                    {t.plural('novie.notes.leftOut', leftOut, { shown: String(notes.length) })}
+                  </p>
+                )}
+              </div>
+            )
         ) : (
           <div
             ref={stageRef}

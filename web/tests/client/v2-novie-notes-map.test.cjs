@@ -49,10 +49,17 @@ test('same input (even shuffled) produces identical deterministic places and onl
       assert.equal(ra.nodes[i].x, rb.nodes[i].x);
       assert.equal(ra.nodes[i].y, rb.nodes[i].y);
     }
-    // Self-links and links to missing notes must NEVER produce an edge.
+    // Self-links, missing targets, and duplicate IDs must NEVER produce a phantom/self edge or duplicate node.
     const orphan = ra.nodes.find((n) => n.id === 'n09');
     assert.equal(orphan.degree, 0);
     assert.ok(!ra.edges.some((e) => e.source === 'n09' || e.target === 'n09'));
+    // Duplicate IDs (copy 0 linking to itself) deduplicate cleanly with zero self-edges.
+    const duped = [...a, { id: 'n09', title: 'Duplicate orphan', kind: 'idea', line: null, links: ['n09', 'n01'], replaced_by: null }];
+    const rd = layout.layoutNotes(duped, 1280, 620);
+    assert.equal(rd.nodes.length, a.length, 'duplicate note IDs must be deduplicated');
+    assert.ok(!rd.edges.some((e) => e.source === e.target), 'no self-edge created from duplicate IDs');
+    assert.equal(rd.nodes.find((n) => n.id === 'n09').degree, 0, 'first copy kept deterministically');
+    assert.equal(layout.pickDefaultCenter(duped), layout.pickDefaultCenter(a));
     // Every edge must correspond to a real link in at least one direction.
     const byId = new Map(a.map((n) => [n.id, n]));
     for (const e of ra.edges) {
@@ -112,19 +119,15 @@ test('every drawn label has its own planet as nearest and gap <= 8 px (never han
       for (const l of labels) {
         assert.ok(l.gap <= draw.MAX_LABEL_GAP, `label ${l.id} gap ${l.gap} > 8`);
         assert.equal(l.nearestId, l.id, `label ${l.id} nearer to ${l.nearestId}`);
-        // Independently recompute nearest planet rim distance to be 100% sure.
+        // Independently recompute nearest planet rim distance for EVERY label (suns included!).
         const idx = res.nodes.findIndex((n) => n.id === l.id);
         const ownGap = draw.rimDistanceToBox(sx[idx], sy[idx], sr[idx], l.box);
         assert.ok(ownGap <= 8.01, `recomputed gap ${ownGap} > 8 for ${l.id}`);
-        if (!l.isHub) {
-          for (let j = 0; j < res.nodes.length; j += 1) {
-            if (j === idx) continue;
-            const otherGap = draw.rimDistanceToBox(sx[j], sy[j], sr[j], l.box);
-            assert.ok(otherGap >= ownGap - 0.15, `foreign planet ${res.nodes[j].id} (${otherGap}) closer than ${l.id} (${ownGap})`);
-          }
-        } else {
-          const midX = (l.box.x1 + l.box.x2) / 2;
-          assert.ok(Math.abs(midX - sx[idx]) <= 24 || l.nearestId === l.id, `sun label ${l.id} not anchored to its own sun`);
+        for (let j = 0; j < res.nodes.length; j += 1) {
+          if (j === idx) continue;
+          const otherGap = draw.rimDistanceToBox(sx[j], sy[j], sr[j], l.box);
+          assert.ok(otherGap > 3, `foreign planet ${res.nodes[j].id} too close/overlapping (${otherGap.toFixed(1)}px) label ${l.id}`);
+          assert.ok(otherGap >= ownGap - 0.15, `foreign planet ${res.nodes[j].id} (${otherGap.toFixed(1)}px) closer than ${l.id} (${ownGap.toFixed(1)}px)`);
         }
       }
     }
@@ -204,9 +207,17 @@ test('every sun (from 6 links, max 7) is named for 14 and 150 German notes at 32
         const namedSuns = labels.filter((l) => sunIds.has(l.id));
         assert.equal(namedSuns.length, sunIds.size, `${label}@${w}x${h}: expected all ${sunIds.size} suns named, got ${namedSuns.length}`);
         for (const l of labels) {
-          if (!l.isHub) assert.equal(l.nearestId, l.id, `${label}@${w}x${h}: label ${l.id} nearer to ${l.nearestId}`);
+          assert.equal(l.nearestId, l.id, `${label}@${w}x${h}: label ${l.id} nearer to ${l.nearestId}`);
           assert.ok(l.gap <= draw.MAX_LABEL_GAP, `${label}@${w}x${h}: label ${l.id} gap ${l.gap} > 8`);
-          if (compact && sunIds.has(l.id)) assert.ok(l.lines[0].length <= 22, `${label}@${w}x${h}: sun title exceeds 22 chars: ${l.lines[0]}`);
+          const idx = res.nodes.findIndex((n) => n.id === l.id);
+          const ownGap = draw.rimDistanceToBox(sx[idx], sy[idx], sr[idx], l.box);
+          for (let j = 0; j < res.nodes.length; j += 1) {
+            if (j === idx) continue;
+            const otherGap = draw.rimDistanceToBox(sx[j], sy[j], sr[j], l.box);
+            assert.ok(otherGap > 3, `${label}@${w}x${h}: foreign planet ${res.nodes[j].id} too close/overlapping (${otherGap.toFixed(1)}px) label ${l.id}`);
+            assert.ok(otherGap >= ownGap - 0.15, `${label}@${w}x${h}: foreign planet ${res.nodes[j].id} (${otherGap.toFixed(1)}px) closer than ${l.id} (${ownGap.toFixed(1)}px)`);
+          }
+          if (compact && sunIds.has(l.id)) assert.ok([...l.lines[0]].length <= 22, `${label}@${w}x${h}: sun title exceeds 22 chars: ${l.lines[0]}`);
         }
       }
     }
@@ -217,10 +228,219 @@ test('reduced motion and missing canvas always default to list, and only map/lis
   await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
     const notesMod = await d.ssr('/src/v2/surfaces/NovieNotes.tsx');
     assert.equal(notesMod.resolveInitialNotesView('map', false, false), 'list', 'no canvas forces list even if stored=map');
+    assert.equal(notesMod.resolveInitialNotesView('list', false, true), 'list', 'explicit list pref opens list');
     assert.equal(notesMod.resolveInitialNotesView(null, true, true), 'list', 'reduced motion defaults to list');
     assert.equal(notesMod.resolveInitialNotesView(null, false, true), 'list', 'default with no stored pref is list (screen-reader friendly)');
     assert.equal(notesMod.resolveInitialNotesView('map', false, true), 'map', 'explicit map pref opens map when canvas works');
+    assert.equal(notesMod.resolveInitialNotesView('invalid', true, true), 'list', 'unknown stored value with reduced motion defaults to list');
+    // Verify reduced motion flag actually reads prefers-reduced-motion media query.
+    d.w.matchMedia = (q) => ({ matches: q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
+    assert.equal(notesMod.prefersReducedMotion(), true);
+    d.w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    assert.equal(notesMod.prefersReducedMotion(), false);
+    // Verify storage key stores only the literal word 'map' or 'list'.
+    d.w.localStorage.setItem(notesMod.NOTES_VIEW_KEY, 'map');
+    assert.equal(d.w.localStorage.getItem(notesMod.NOTES_VIEW_KEY), 'map');
+    d.w.localStorage.setItem(notesMod.NOTES_VIEW_KEY, 'list');
+    assert.equal(d.w.localStorage.getItem(notesMod.NOTES_VIEW_KEY), 'list');
   });
+});
+
+test('blocked sun title is omitted rather than overlapping or sitting nearer to a foreign planet', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    const draw = await d.ssr('/src/v2/surfaces/novie-notes-map-draw.ts');
+    const nodes = [
+      { id: 'sun', title: 'Big Sun', kind: 'project', line: null, replaced: false, degree: 8, radius: 18, x: 200, y: 200, vx: 0, vy: 0 },
+      // Block both below and above centered candidates within <= 3 px of foreign moons.
+      { id: 'b1', title: 'Below Blocker', kind: 'thing', line: null, replaced: false, degree: 1, radius: 8, x: 200, y: 230, vx: 0, vy: 0 },
+      { id: 'b2', title: 'Above Blocker', kind: 'thing', line: null, replaced: false, degree: 1, radius: 8, x: 200, y: 170, vx: 0, vy: 0 },
+    ];
+    const sx = Float64Array.from(nodes.map((n) => n.x));
+    const sy = Float64Array.from(nodes.map((n) => n.y));
+    const sr = Float64Array.from(nodes.map((n) => n.radius));
+    const labels = draw.computeLabelPlacements(
+      nodes, sx, sy, sr, 400, 400, 1,
+      (text, fs) => text.length * fs * 0.6,
+      (text) => [text],
+      {},
+    );
+    assert.equal(labels.some((l) => l.id === 'sun'), false, 'blocked sun title must be omitted, never drawn over another planet');
+  });
+});
+
+test('hitTestPlanet prefers painted disc over closer moon centre, uses nearest rim in slop, and matches phone hub floor', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    const draw = await d.ssr('/src/v2/surfaces/novie-notes-map-draw.ts');
+    const sun = { id: 'sun', title: 'Sun', kind: 'project', line: null, replaced: false, degree: 12, radius: 26, x: 100, y: 100, vx: 0, vy: 0 };
+    const moon = { id: 'moon', title: 'Moon', kind: 'thing', line: null, replaced: false, degree: 1, radius: 5, x: 136, y: 100, vx: 0, vy: 0 };
+    const tr = { x: 0, y: 0, k: 1 };
+    // Tap at (122, 100): 22 px from sun centre (INSIDE painted disc r=26!), only 14 px from moon centre!
+    const insideSun = draw.hitTestPlanet([moon, sun], tr, 122, 100, false);
+    assert.equal(insideSun?.id, 'sun', 'tap strictly inside sun disc must hit sun, not closer moon centre');
+    // Tap at (129, 100): outside both discs (sun rim dist = 3, moon rim dist = 2) -> nearest rim wins (moon).
+    const nearerMoonRim = draw.hitTestPlanet([sun, moon], tr, 129, 100, false);
+    assert.equal(nearerMoonRim?.id, 'moon', 'tap in slop ring picks nearest rim');
+    // Phone hub floor (r >= 11 px even if raw radius is smaller): tap at (110, 100) hits sun disc.
+    const smallSun = { id: 'ssun', title: 'SmallSun', kind: 'project', line: null, replaced: false, degree: 6, radius: 7, x: 100, y: 100, vx: 0, vy: 0 };
+    const otherMoon = { id: 'omoon', title: 'OtherMoon', kind: 'thing', line: null, replaced: false, degree: 1, radius: 4, x: 118, y: 100, vx: 0, vy: 0 };
+    assert.equal(draw.hitTestPlanet([otherMoon, smallSun], tr, 110, 100, true)?.id, 'ssun', 'phone hub floor of 11 px matches painted disc');
+  });
+});
+
+test('hostile long desktop sun title is clipped and 150-note single-star graph finishes cleanly in slices', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    const layout = await d.ssr('/src/v2/surfaces/novie-notes-map-layout.ts');
+    // Long desktop sun title (2,000 chars) + emoji surrogate safety.
+    const longTitle = 'Garden '.repeat(300).trim();
+    const clippedDesk = layout.clipSunTitle(longTitle, false);
+    assert.ok([...clippedDesk].length <= 36, `desktop sun title clipped to <= 36 chars, got ${[...clippedDesk].length}`);
+    const emojiTitle = '🌱'.repeat(40);
+    const clippedEmoji = layout.clipSunTitle(emojiTitle, true);
+    assert.ok([...clippedEmoji].length <= 22 && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(clippedEmoji), 'no split surrogate pair');
+
+    const star = [];
+    const moons = Array.from({ length: 149 }, (_, i) => `m_${String(i).padStart(3, '0')}`);
+    star.push({ id: 'hub', title: longTitle, kind: 'project', line: null, links: moons, replaced_by: null });
+    for (const id of moons) star.push({ id, title: id, kind: 'thing', line: null, links: ['hub'], replaced_by: null });
+
+    const t0 = Date.now();
+    const runner = layout.createSlicedLayout(star, 1280, 720);
+    let steps = 0;
+    let res = { done: false, ticksRun: 0, transform: { x: 0, y: 0, k: 1 } };
+    while (!res.done && steps < 500) {
+      res = runner.step(8);
+      steps += 1;
+    }
+    const elapsed = Date.now() - t0;
+    assert.equal(res.done, true, '150-note single-star layout finished');
+    assert.ok(res.transform.k > 0.12, `long desktop sun title must not pin zoom at 0.12 (k=${res.transform.k})`);
+    assert.ok(elapsed < 2000, `150-note single-star layout avoided O(M^3) stall (${elapsed} ms)`);
+    assert.equal(runner.nodes.length, 150);
+
+    // Sunless graph must actually yield across multiple 8 ms (or tiny) slices instead of ignoring maxSliceMs.
+    const sunless = Array.from({ length: 40 }, (_, i) => ({
+      id: `s_${i}`, title: `S${i}`, kind: 'thing', line: null, links: i > 0 ? [`s_${i - 1}`] : [], replaced_by: null,
+    }));
+    const sRunner = layout.createSlicedLayout(sunless, 800, 600);
+    const first = sRunner.step(0.5);
+    assert.equal(first.done, false, 'createSlicedLayout yields before completing all 260 ticks on a tiny slice budget');
+    let guard = 0;
+    let cur = first;
+    while (!cur.done && guard < 500) { cur = sRunner.step(8); guard += 1; }
+    assert.equal(cur.done, true);
+    const sync = layout.layoutNotes(sunless, 800, 600);
+    for (let i = 0; i < sync.nodes.length; i += 1) {
+      assert.equal(sRunner.nodes[i].x, sync.nodes[i].x);
+      assert.equal(sRunner.nodes[i].y, sync.nodes[i].y);
+    }
+  });
+});
+
+test('d3-ease is attributed under BSD-3-Clause with Robert Penner in both notice lists', () => {
+  const md = fs.readFileSync(path.join(WEB, '..', 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  assert.match(md, /## d3-ease \(BSD-3-Clause\)/);
+  assert.match(md, /Copyright 2010-2021 Mike Bostock/);
+  assert.match(md, /Copyright 2001 Robert Penner/);
+  const iscSection = md.slice(md.indexOf('## d3-force and d3-zoom (ISC)'), md.indexOf('## d3-ease (BSD-3-Clause)'));
+  assert.doesNotMatch(iscSection, /d3-ease/, 'd3-ease must not be listed under ISC');
+
+  const lic = fs.readFileSync(path.join(WEB, 'src/v2/lib/licenses.ts'), 'utf8');
+  assert.match(lic, /name:\s*'d3-ease',\s*license:\s*'BSD-3-Clause',\s*holder:\s*'Mike Bostock; Robert Penner'/);
+  assert.match(lic, /Copyright 2001 Robert Penner/);
+  assert.doesNotMatch(lic.match(/d3-dispatch[^']*/)?.[0] || '', /d3-ease/, 'd3-ease must not be in ISC helper group');
+});
+
+test('NovieNotesMap DOM: guards stage keys, updates same-ID metadata, announces on layoutRev, renders phone left_out empty state, and meets 44 px Map|List', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n1' }, async (d) => {
+    const { default: NovieNotesMap } = await d.ssr('/src/v2/surfaces/NovieNotesMap.tsx');
+    let selected = null;
+    const baseProps = (notes, extra = {}) => ({
+      notes,
+      noteKinds: ['project', 'thing'],
+      leftOut: 0,
+      loading: false,
+      errorText: null,
+      onRetry: () => {},
+      laidIds: [],
+      query: '',
+      onQueryChange: () => {},
+      routeNoteId: 'n1',
+      onSelectNote: (id) => { selected = id; },
+      notePane: null,
+      isMobile: true,
+      resetKey: 'u1',
+      at: 'open',
+      onFallbackToList: () => {},
+      ...extra,
+    });
+    const note1 = (title, links = ['n2']) => [
+      { id: 'n1', title, kind: 'project', line: null, links, replaced_by: null },
+      { id: 'n2', title: 'Other', kind: 'thing', line: null, links: ['n1'], replaced_by: null },
+    ];
+    // Jsdom reports 0x0 rects; stub getBoundingClientRect on stage so ResizeObserver/size > 0 triggers layout.
+    const origRect = d.w.HTMLElement.prototype.getBoundingClientRect;
+    d.w.HTMLElement.prototype.getBoundingClientRect = function rect() {
+      if (this.hasAttribute && this.hasAttribute('data-map-stage')) {
+        return { x: 0, y: 0, left: 0, top: 0, right: 393, bottom: 700, width: 393, height: 700, toJSON() {} };
+      }
+      return origRect.call(this);
+    };
+    const origCanvasCtx = d.w.HTMLCanvasElement.prototype.getContext;
+    d.w.HTMLCanvasElement.prototype.getContext = () => ({
+      setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+      quadraticCurveTo() {}, closePath() {}, arc() {}, rect() {}, ellipse() {}, fill() {}, stroke() {},
+      save() {}, restore() {}, clip() {}, translate() {}, rotate() {}, setLineDash() {}, drawImage() {},
+      strokeText() {}, fillText() {}, measureText: (s) => ({ width: String(s).length * 7 }),
+      createLinearGradient: () => ({ addColorStop() {} }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+    });
+    const resolutionQueries = [];
+    const origMM = d.w.matchMedia;
+    d.w.matchMedia = (q) => {
+      if (q.includes('resolution:')) resolutionQueries.push(q);
+      return { matches: false, addEventListener() {}, removeEventListener() {} };
+    };
+    try {
+      await d.mount(d.React.createElement(NovieNotesMap, baseProps(note1('Old Title'))));
+      await d.settle(40);
+      assert.ok(resolutionQueries.length >= 1, 'registers DPR resolution media query listener');
+      const rev1 = Number(d.q('[data-map-canvas]').getAttribute('data-map-layout-rev'));
+      assert.match(d.q('[data-map-announce]').textContent || '', /Old Title/, 'direct open announces Old Title after layoutRev bump');
+
+      // Re-render mounted with SAME note IDs and edited title -> must refresh metadata and announcement.
+      await d.mount(d.React.createElement(NovieNotesMap, baseProps(note1('New Title'))));
+      await d.settle(40);
+      const rev2 = Number(d.q('[data-map-canvas]').getAttribute('data-map-layout-rev'));
+      assert.ok(rev2 > rev1, `same-ID update bumps layoutRev (${rev1} -> ${rev2})`);
+      assert.match(d.q('[data-map-announce]').textContent || '', /New Title/, 'same-ID update announces New Title');
+
+      // Descendant button inside stage receives Enter/Space/ArrowRight without stage hijacking them.
+      const legendBtn = d.q('[data-map-legend] button');
+      assert.ok(legendBtn);
+      for (const key of ['Enter', ' ', 'ArrowRight']) {
+        const ev = new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        legendBtn.dispatchEvent(ev);
+        assert.equal(ev.defaultPrevented, false, `stage must not preventDefault "${key}" from descendant button`);
+      }
+      assert.equal(selected, null, 'stage must not call onSelectNote when Enter/Space pressed on descendant');
+
+      // Phone empty state with leftOut > 0 shows the left-out status instead of blank.
+      await d.mount(d.React.createElement(NovieNotesMap, baseProps([], { leftOut: 5, routeNoteId: null })));
+      await d.settle(20);
+      const leftOutEl = d.q('[data-novie-notes-state="empty"] [data-left-out="5"]');
+      assert.ok(leftOutEl, 'phone empty map with leftOut > 0 renders status');
+      assert.match(leftOutEl.textContent || '', /5/);
+    } finally {
+      d.w.HTMLElement.prototype.getBoundingClientRect = origRect;
+      d.w.HTMLCanvasElement.prototype.getContext = origCanvasCtx;
+      d.w.matchMedia = origMM;
+    }
+  });
+  // DPR check and 44 px Map | List touch target CSS rule.
+  const src = fs.readFileSync(path.join(WEB, 'src/v2/surfaces/NovieNotesMap.tsx'), 'utf8');
+  assert.match(src, /snap\.dpr !== dpr/, 'snapshot fast-path & settle must invalidate on DPR change');
+  const css = fs.readFileSync(path.join(WEB, 'src/v2/surfaces/novie-notes.css'), 'utf8');
+  assert.match(css, /@media \(pointer: coarse\) \{ \.nn-view-btn \{ min-width: 44px; min-height: 44px;/, 'Map | List buttons meet 44x44 px on touch');
 });
 
 test('readMapPalette re-reads CSS tokens across dark, light and true black with zero amber', async () => {
@@ -304,8 +524,33 @@ test('all nine languages have every map key and laid copy avoids forbidden words
 
 test('NovieTab exposes laidIds and clears them on lock and close', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
-    const mod = await d.ssr('/src/v2/data/novie-tab.ts');
-    assert.deepEqual(mod.EMPTY_NOTES.laidIds, []);
+    const { EMPTY_NOTES, NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    assert.deepEqual(EMPTY_NOTES.laidIds, []);
+    const at = '2026-12-20T12:00:00Z';
+    const resp = (body) => ({ ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body });
+    const tab = new NovieTab('u1', {
+      fetch: async (url) => {
+        if (url.endsWith('/status')) return resp({ unlocked: true, until: new Date(Date.now() + 60000).toISOString(), novie: 'awake', wakes: null, runs: [], approval: null, laid: { ids: ['n_1', 'n_2'], at } });
+        if (url.includes('/history')) return resp({ messages: [{ id: 'm1', who: 'him', at, text: 'hi', laid: ['n_1', 'n_2'] }], older: null });
+        if (url.includes('/notes')) return resp({ mark: 'm1', notes: [], left_out: 0, reason: null });
+        return resp({});
+      },
+      touch: async () => ({}),
+      uuid: () => 'u-1',
+      tab: () => 'tab-1',
+      now: () => Date.now(),
+      later: () => () => {},
+      visible: () => true,
+      opening: { take: () => false, still: () => false },
+    }, null, 'press');
+    await tab.open();
+    assert.deepEqual(tab.state.notes.laidIds, ['n_1', 'n_2'], 'laidIds populated from status.laid');
+    tab.lock();
+    assert.deepEqual(tab.state.notes.laidIds, [], 'lock() clears laidIds');
+    await tab.open();
+    assert.deepEqual(tab.state.notes.laidIds, ['n_1', 'n_2'], 'laidIds repopulated after reopen');
+    tab.close();
+    assert.deepEqual(tab.state.notes.laidIds, [], 'close() clears laidIds');
   });
 });
 
