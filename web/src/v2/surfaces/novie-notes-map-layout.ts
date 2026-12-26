@@ -5,7 +5,25 @@ import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY
 export const MAX_WHOLE_MAP_NOTES = 150;
 export const DEFAULT_NEIGHBOURHOOD_LIMIT = 60;
 export const NEIGHBOURHOOD_STEP = 30;
-export const HUB_DEGREE_MIN = 5;
+export const SUN_MIN_DEGREE = 6;
+export const MAX_SUNS = 7;
+export const HUB_DEGREE_MIN = SUN_MIN_DEGREE;
+
+/** A sun is a note with >= 6 links (both directions), capped at the 7 most linked. */
+export function getSunIds(nodes: readonly MapNode[]): Set<string> {
+  const top = nodes
+    .filter((n) => n.degree >= SUN_MIN_DEGREE)
+    .sort((a, b) => (b.degree - a.degree) || (a.id < b.id ? -1 : 1))
+    .slice(0, MAX_SUNS);
+  return new Set(top.map((n) => n.id));
+}
+
+/** Trim long sun names to at most 22 characters (including ellipsis) on compact phone views. */
+export function clipSunTitle(title: string, compact: boolean): string {
+  const clean = title.trim();
+  if (!compact || clean.length <= 22) return clean;
+  return `${clean.slice(0, 21).trimEnd()}…`;
+}
 
 export interface MapNoteInput {
   id: string;
@@ -393,6 +411,114 @@ function createSimulation(
     .force('y', forceY<MapNode>(cy).strength(yPull));
 }
 
+/**
+ * Deterministic post-simulation clearance in screen-pixel-equivalent units:
+ * 1) Push overlapping suns apart so two suns (and their name boxes) never fight.
+ * 2) Push every moon out of each sun's reserved below-label box (+ safety margin)
+ *    so the sun's own planet is strictly nearest to its label and gap stays <= 8 px.
+ */
+function enforceSunLabelBoxes(
+  nodes: MapNode[],
+  width: number,
+  height: number,
+  compact: boolean,
+  pad?: { top: number; right: number; bottom: number; left: number },
+) {
+  const sunIds = getSunIds(nodes);
+  if (sunIds.size === 0) return;
+  const suns = nodes.filter((n) => sunIds.has(n.id));
+  const moons = nodes.filter((n) => !sunIds.has(n.id));
+  const sparse = nodes.length <= 28;
+  const fs = sparse ? 13 : compact ? 11.5 : 13.5;
+
+  const boxHalfW = (s: MapNode, k: number) => {
+    const label = clipSunTitle(s.title, compact);
+    // Match actual rendered width (never under-estimate long German compound words) + safety margin.
+    const screenW = Math.max(44, label.length * fs * 0.68);
+    return (screenW / 2 + 8) / k;
+  };
+  const screenR = (n: MapNode, k: number) => {
+    const raw = n.radius * Math.pow(k, 0.78);
+    const minR = compact ? 3 : 4;
+    const maxR = compact ? 24 : 32;
+    let r = Math.max(minR, Math.min(maxR * Math.max(1, k * 0.75), raw));
+    if (compact && sunIds.has(n.id)) r = Math.max(11, r);
+    return r;
+  };
+
+  for (let pass = 0; pass < 5; pass += 1) {
+    const tr = fitBoundsTransform(nodes, width, height, pad);
+    const k = Math.max(0.25, tr.k);
+    const gapW = 4 / k;
+    const boxHW = (s: MapNode) => boxHalfW(s, k);
+    const boxH = (Math.ceil(fs * 1.24) + 6) / k;
+    const radW = (n: MapNode) => screenR(n, k) / k;
+
+    // 1. Separate any pair of suns whose circles + name boxes come too close.
+    for (let it = 0; it < 36; it += 1) {
+      let moved = false;
+      for (let i = 0; i < suns.length; i += 1) {
+        const a = suns[i]!;
+        const ax1 = a.x - Math.max(radW(a), boxHW(a)) - 8 / k;
+        const ax2 = a.x + Math.max(radW(a), boxHW(a)) + 8 / k;
+        const ay1 = a.y - radW(a) - 8 / k;
+        const ay2 = a.y + radW(a) + gapW + boxH + 8 / k;
+        for (let j = i + 1; j < suns.length; j += 1) {
+          const b = suns[j]!;
+          const bx1 = b.x - Math.max(radW(b), boxHW(b)) - 8 / k;
+          const bx2 = b.x + Math.max(radW(b), boxHW(b)) + 8 / k;
+          const by1 = b.y - radW(b) - 8 / k;
+          const by2 = b.y + radW(b) + gapW + boxH + 8 / k;
+          const ox = Math.min(ax2, bx2) - Math.max(ax1, bx1);
+          const oy = Math.min(ay2, by2) - Math.max(ay1, by1);
+          if (ox > 0 && oy > 0) {
+            moved = true;
+            // On narrow phones (< 400 px), prefer stacking suns vertically so 22-char labels never fight for width.
+            if (width >= 400 && ox < oy) {
+              const sgn = a.x <= b.x ? 1 : -1;
+              const shift = ox / 2 + 2 / k;
+              a.x -= sgn * shift;
+              b.x += sgn * shift;
+            } else {
+              const sgn = a.y <= b.y ? 1 : -1;
+              const shift = oy / 2 + 2 / k;
+              a.y -= sgn * shift;
+              b.y += sgn * shift;
+            }
+          }
+        }
+      }
+      if (!moved) break;
+    }
+
+    // 2. Push moons cleanly outside every sun's reserved below-label box (+ safety margin so sun is always nearest).
+    for (let it = 0; it < 20; it += 1) {
+      let moved = false;
+      for (const s of suns) {
+        const srw = radW(s);
+        const hw = boxHW(s);
+        const y1 = s.y + srw + gapW;
+        const y2 = y1 + boxH;
+        const x1 = s.x - hw;
+        const x2 = s.x + hw;
+        for (const m of moons) {
+          // Ensure moon stays strictly farther from the box than the sun's own gap (+ 9 px margin).
+          const clear = radW(m) + 12 / k;
+          if (m.x + clear <= x1 || m.x - clear >= x2 || m.y + clear <= y1 || m.y - clear >= y2) continue;
+          moved = true;
+          const dLeft = m.x + clear - x1;
+          const dRight = x2 - (m.x - clear);
+          const dDown = y2 - (m.y - clear);
+          if (dDown <= dLeft && dDown <= dRight) m.y += dDown + 2 / k;
+          else if (dLeft < dRight) m.x -= dLeft + 2 / k;
+          else m.x += dRight + 2 / k;
+        }
+      }
+      if (!moved) break;
+    }
+  }
+}
+
 /** Place unlinked notes evenly and quietly on a loose ellipse matching the view around connected systems. */
 function placeOrphansAroundRim(nodes: MapNode[], width: number, height: number) {
   const orphans = nodes
@@ -437,7 +563,7 @@ export function fitBoundsTransform(
 ): MapTransform {
   if (!nodes.length || width <= 0 || height <= 0) return { x: 0, y: 0, k: 1 };
   const m = width < 500 ? 24 : 32;
-  const p = pad ?? { top: m, right: m, bottom: m + 8, left: m };
+  const p = pad ?? { top: m + 8, right: m, bottom: m + 22, left: m };
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const n of nodes) {
     const r = n.radius + 8;
@@ -471,6 +597,7 @@ export function layoutNotes(
     const sim = createSimulation(nodes, edges, width, height, ticks, compact);
     sim.tick(ticks);
     placeOrphansAroundRim(nodes, width, height);
+    enforceSunLabelBoxes(nodes, width, height, compact, options.pad);
   }
   const transform = fitBoundsTransform(nodes, width, height, options.pad);
   return { nodes, edges, transform, ticksRun: ticks };
@@ -506,7 +633,11 @@ export function createSlicedLayout(
         if (now - start >= maxSliceMs) break;
       }
       const done = ticksRun >= ticks;
-      if (done && !orphansPlaced) { placeOrphansAroundRim(nodes, width, height); orphansPlaced = true; }
+      if (done && !orphansPlaced) {
+        placeOrphansAroundRim(nodes, width, height);
+        enforceSunLabelBoxes(nodes, width, height, compact, options.pad);
+        orphansPlaced = true;
+      }
       return { done, ticksRun, transform: fitBoundsTransform(nodes, width, height, options.pad) };
     },
   };

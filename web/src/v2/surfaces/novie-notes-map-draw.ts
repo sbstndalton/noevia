@@ -4,7 +4,7 @@
 // Kind sign sits small ON the planet from radius >= 9 px on. Zero amber anywhere.
 // Labels attach ONLY directly beside their own planet (gap <= 8 px, own planet nearest) — never over another moon.
 import type { MapEdge, MapNode, MapTransform } from './novie-notes-map-layout';
-import { HUB_DEGREE_MIN, seedFromId } from './novie-notes-map-layout';
+import { HUB_DEGREE_MIN, clipSunTitle, getSunIds, seedFromId } from './novie-notes-map-layout';
 
 export const MAX_LABEL_GAP = 8;
 
@@ -507,18 +507,20 @@ export function computeLabelPlacements(
   const laid = opts.laidIds ?? new Set<string>();
   const selectedId = opts.selectedId ?? null;
   const hoverId = opts.hoverId ?? null;
+  const sunIds = getSunIds(nodes);
   const sparse = nodes.length <= 28;
   const compact = width < 500;
-  const margin = 8;
+  const margin = 6;
 
+  // ALL suns are placed FIRST (before any laid/selected/moon name), then selected/hover, then laid, then others.
   const order = nodes.map((n, i) => ({ n, i })).sort((a, b) => {
+    const aSun = sunIds.has(a.n.id) ? 1 : 0;
+    const bSun = sunIds.has(b.n.id) ? 1 : 0;
+    if (aSun !== bSun) return bSun - aSun;
+    if (aSun && bSun && a.n.degree !== b.n.degree) return b.n.degree - a.n.degree;
     const aSel = a.n.id === selectedId || a.n.id === hoverId ? 1 : 0;
     const bSel = b.n.id === selectedId || b.n.id === hoverId ? 1 : 0;
     if (aSel !== bSel) return bSel - aSel;
-    const aHub = a.n.degree >= HUB_DEGREE_MIN ? 1 : 0;
-    const bHub = b.n.degree >= HUB_DEGREE_MIN ? 1 : 0;
-    if (aHub !== bHub) return bHub - aHub;
-    if (aHub && bHub && a.n.degree !== b.n.degree) return b.n.degree - a.n.degree;
     const aLaid = laid.has(a.n.id) ? 1 : 0;
     const bLaid = laid.has(b.n.id) ? 1 : 0;
     if (aLaid !== bLaid) return bLaid - aLaid;
@@ -531,7 +533,7 @@ export function computeLabelPlacements(
 
   for (const { n, i } of order) {
     const isSel = n.id === selectedId || n.id === hoverId;
-    const isHub = n.degree >= HUB_DEGREE_MIN;
+    const isHub = sunIds.has(n.id);
     const isLaid = laid.has(n.id);
     const isPriority = isSel || isHub || isLaid;
     if (!isPriority && placed.length >= maxLabels) break;
@@ -539,17 +541,18 @@ export function computeLabelPlacements(
     const cx = sx[i]!;
     const cy = sy[i]!;
     const r = sr[i]!;
-    if (cx < 12 || cx > width - 12 || cy < 12 || cy > height - 16) continue;
+    if (cx < 10 || cx > width - 10 || cy < 10 || cy > height - 10) continue;
 
+    const displayTitle = isHub ? clipSunTitle(n.title, compact) : n.title;
     const fontSize = isHub || isSel
-      ? (sparse ? 13 : compact ? 12 : 13.5)
+      ? (sparse ? 13 : compact ? 11.5 : 13.5)
       : isLaid
         ? (compact ? 11.5 : 12)
         : (sparse ? 11.5 : compact ? 10.5 : 11);
     const lineH = Math.round(fontSize * 1.24);
-    const maxLabelW = isHub ? 148 : sparse ? 132 : 112;
+    const maxLabelW = isHub ? (compact ? 176 : 200) : sparse ? 132 : 112;
     const weight = isHub || isSel || isLaid ? 600 : 500;
-    const lines = wrapText(n.title, maxLabelW, fontSize, weight, isHub);
+    const lines = isHub ? [displayTitle] : wrapText(displayTitle, maxLabelW, fontSize, weight, isHub);
     if (!lines.length) continue;
     const tw = Math.max(...lines.map((l) => measureWidth(l, fontSize, weight, isHub)));
     const th = lines.length * lineH;
@@ -559,6 +562,8 @@ export function computeLabelPlacements(
     const gap = Math.min(MAX_LABEL_GAP - 1, isLaid ? 6 : 4);
     const off = r + gap;
     const diag = r + Math.max(2, gap - 1);
+    const clampedBelowX = Math.max(margin + tw / 2, Math.min(width - margin - tw / 2, cx));
+    const clampedBelowShift = Math.abs(clampedBelowX - cx) <= Math.max(12, tw * 0.42);
     const candidates: { box: LabelBox; x: number; y: number; align: CanvasTextAlign }[] = [
       // Below (strongly preferred — matches reserved hub box in layout)
       { box: { x1: cx - tw / 2, y1: cy + off, x2: cx + tw / 2, y2: cy + off + th }, x: cx, y: cy + off, align: 'center' },
@@ -573,6 +578,10 @@ export function computeLabelPlacements(
       { box: { x1: cx - diag * 0.72 - tw, y1: cy + diag * 0.72, x2: cx - diag * 0.72, y2: cy + diag * 0.72 + th }, x: cx - diag * 0.72, y: cy + diag * 0.72, align: 'right' },
       { box: { x1: cx + diag * 0.72, y1: cy - diag * 0.72 - th, x2: cx + diag * 0.72 + tw, y2: cy - diag * 0.72 }, x: cx + diag * 0.72, y: cy - diag * 0.72 - th, align: 'left' },
       { box: { x1: cx - diag * 0.72 - tw, y1: cy - diag * 0.72 - th, x2: cx - diag * 0.72, y2: cy - diag * 0.72 }, x: cx - diag * 0.72, y: cy - diag * 0.72 - th, align: 'right' },
+      ...(isHub && clampedBelowShift ? [
+        { box: { x1: clampedBelowX - tw / 2, y1: cy + off, x2: clampedBelowX + tw / 2, y2: cy + off + th }, x: clampedBelowX, y: cy + off, align: 'center' as CanvasTextAlign },
+        { box: { x1: clampedBelowX - tw / 2, y1: cy - off - th, x2: clampedBelowX + tw / 2, y2: cy - off }, x: clampedBelowX, y: cy - off - th, align: 'center' as CanvasTextAlign },
+      ] : []),
     ];
 
     for (const cand of candidates) {
