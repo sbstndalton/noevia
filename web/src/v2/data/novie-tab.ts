@@ -652,24 +652,32 @@ export class NovieTab {
     this.tellUnread();
     void this.tellSeen();
   }
-  /** Her door is told how far he has seen: up to the last one before the first that he hasn't. When that doesn't arrive, it is told with the next look at her. */
-  private async tellSeen(): Promise<void> {
-    if (this.telling || this.closed) return;
+  /** How far he has seen: up to the last one before the first that he hasn't. */
+  private seenUpTo(): string | null {
     let mark: string | null = null;
     for (const [id, m] of [...this.news].sort(([, a], [, b]) => (a < b ? -1 : 1))) { if (!this.viewed.has(id)) break; mark = m; }
+    return mark;
+  }
+  /** Her door is told that. When it doesn't arrive, it is told with the next look at her; when he has seen more meanwhile (two come into view together), at once. */
+  private async tellSeen(): Promise<void> {
+    if (this.telling || this.closed) return;
+    const mark = this.seenUpTo();
     if (!mark) return;
+    let arrived = false;
     this.telling = true;
     try {
       const { mark: upTo } = await this.ask<{ mark: string }>('POST', '/seen', { mark, ...(this.chat ? { chat: this.chat } : {}) });
       if (this.closed) return;
       this.forget(upTo);
       this.tellUnread();
+      arrived = true;
     } catch (e) {
       const { code } = codeOf(e);
       if (code === 'locked' && this.state.at === 'open') this.lock();
       // Another chat is open there, or the door knows no such thing: nothing to tell any more.
       if (code === 'not_found' || code === 'bad_request') this.forget(mark);
     } finally { this.telling = false; }
+    if (arrived && (this.seenUpTo() ?? '') > mark) void this.tellSeen();
   }
 
   async loadOlder(): Promise<void> {

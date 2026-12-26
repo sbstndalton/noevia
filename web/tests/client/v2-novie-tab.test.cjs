@@ -2745,6 +2745,22 @@ const wrote = (m, n, text = `Hers ${n}`) => { const id = `m_b${n}`; m.she.messag
 const toldSeen = (m) => m.asked.filter((a) => a.p === '/seen').map((a) => a.body);
 const unread = (tab) => tab.snapshot().unread;
 
+test('she writes first: two of them come before him together, and her door is told of both at once, not only with the next look', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
+    m.she.messages = many(100, 104); m.she.began = null; m.she.chat = 't_1';
+    const tab = new (await load(d))('u1', m.deps), look = async () => { clock.now += 25_000; await tab.look(); await tick(); };
+    await tab.open(); wrote(m, 1); await look(); wrote(m, 2); await look();
+    assert.deepEqual(unread(tab), ['m_b1', 'm_b2']);
+    tab.saw('m_b1'); tab.saw('m_b2'); await tick(); await tick();
+    assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], ['1798000000001', '1798000000002']]);
+    // Her door's clock is behind: it takes less than it was told, and is not asked again and again.
+    wrote(m, 3); await look(); let asked = 0; m.she.answer['/seen'] = () => ((asked += 1) > 9 ? refuse('door_failed') : new Response(JSON.stringify({ mark: '1798000000002' }), { status: 200 })); tab.saw('m_b3'); await tick(); await tick();
+    assert.equal(asked, 1);
+    tab.close();
+  });
+});
+
 test('she writes first: it is there with the next look, unread until he has seen it, and her door is told once, with the mark and the chat', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now;
