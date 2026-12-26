@@ -6,9 +6,9 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const PORT = Number(process.env.QA_PORT || 31931);
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let failed = 0;
@@ -110,8 +110,7 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
   const jobs = [];
   for (const [width, height] of [[390, 844], [1440, 900]]) for (const scheme of ['dark', 'light']) jobs.push({ width, height, scheme });
   for (const locale of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) jobs.push({ width: 320, height: 568, scheme: 'dark', locale });
-  let port = PORT;
-  await Promise.all([0, 1, 2].map(async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await run(browser, port++, job); }));
+  await Promise.all([0, 1, 2].map(async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await run(browser, takePort(), job); }));
   await browser.close();
   console.log(failed ? `${failed} check(s) failed` : 'v2-novie-in-noevia: all checks passed');
   process.exit(failed ? 1 : 0);
