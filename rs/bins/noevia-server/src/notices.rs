@@ -653,7 +653,7 @@ impl Service {
 }
 
 /// Separate "never asked yet" from "asked, she has no proactive message yet (`mark: null`)".
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum DoorMark {
     Unasked,
     NoneYet,
