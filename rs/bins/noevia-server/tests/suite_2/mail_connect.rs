@@ -1004,11 +1004,15 @@ async fn traversal_dup_params_oversized_query_race_parallel_delete_and_no_origin
     });
     let on = Front::start(data.path(), Some(&svc.socket_path)).await;
 
-    let start_mb = |mb: &str| async move {
-        let r = call(on.addr, "POST", &format!("/api/mail/accounts/{mb}/connect"), &owner_write(), "").await;
-        assert_eq!(r.status, 200);
-        let (_, q) = parse_auth_url(r.json()["url"].as_str().unwrap());
-        q["state"].clone()
+    let start_mb = |mb: &str| {
+        let addr = on.addr;
+        let path = format!("/api/mail/accounts/{mb}/connect");
+        async move {
+            let r = call(addr, "POST", &path, &owner_write(), "").await;
+            assert_eq!(r.status, 200);
+            let (_, q) = parse_auth_url(r.json()["url"].as_str().unwrap());
+            q["state"].clone()
+        }
     };
 
     // 1. Non-canonical traversal paths are rejected with 404 and do not consume state.
@@ -1056,9 +1060,11 @@ async fn traversal_dup_params_oversized_query_race_parallel_delete_and_no_origin
     let p_race = format!("/api/mail/google/back?code=c&state={s_race}");
     let addr = on.addr;
     let p1 = p_race.clone();
+    let h1 = nav_headers(ADMIN);
+    let h2 = nav_headers(ADMIN);
     let (r1, r2) = tokio::join!(
-        call(addr, "GET", &p1, &nav_headers(ADMIN), ""),
-        call(addr, "GET", &p_race, &nav_headers(ADMIN), ""),
+        call(addr, "GET", &p1, &h1, ""),
+        call(addr, "GET", &p_race, &h2, ""),
     );
     let mut locs = vec![r1.location().unwrap_or(""), r2.location().unwrap_or("")];
     locs.sort();
@@ -1263,7 +1269,7 @@ async fn silent_slow_oversized_half_line_and_lying_service_are_dropped_cleanly()
         // Half-line EOF without trailing '\n' (even though it is valid JSON!).
         ReplyMode::Raw(r#"{"accounts":[]}"#.into()),
         // Duplicate JSON key over the live socket.
-        ReplyMode::Raw(r#"{"accounts":[],"accounts":[]}"#.into() + "\n"),
+        ReplyMode::Raw("{\"accounts\":[],\"accounts\":[]}\n".into()),
         ReplyMode::Raw(format!(
             "{{\"accounts\":[{{\"id\":\"his\",\"state\":\"connected\",\"address\":\"a@example.test\",\"since\":null,\"lastRead\":null,\"endedAt\":null,\"reason\":null,\"rights\":[\"read\"],\"client\":\"{HIS_CLIENT_MARKER}\",\"refresh_token\":\"{SECRET_MARKER}\"}}]}}\n"
         )),
