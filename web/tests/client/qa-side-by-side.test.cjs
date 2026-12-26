@@ -106,6 +106,24 @@ test('a script that dies, or checks nothing, is red', () => {
   } finally { r.end(); }
 });
 
+test('a script that the time limit ends while all its checks had passed is red, and is said to be cut off; one with a failed check is not', () => {
+  const r = run({ slow: "console.log('PASS: a'); console.log('PASS: b'); setInterval(() => {}, 1000)", wrong: "console.log('PASS: a'); console.log('FAIL: b'); setInterval(() => {}, 1000)", none: 'setInterval(() => {}, 1000)' }, ['--jobs', '3', '--timeout', '2']);
+  try {
+    assert.equal(r.status, 1, 'still red');
+    assert.match(line(r, 'slow'), /^FAIL +slow +2 +0 +\d+ +CUT OFF after 2s: all 2 checks until then passed/);
+    assert.match(line(r, 'none'), /^FAIL +none +0 +0 +\d+ +CUT OFF after 2s: no check was done yet/);
+    assert.match(line(r, 'wrong'), /^FAIL +wrong +1 +1 +\d+ +timed out after 2s; FAIL: b/); assert.doesNotMatch(line(r, 'wrong'), /CUT OFF/);
+    assert.match(r.stdout, /done slow\.cjs: CUT OFF/); assert.match(r.stdout, /0 passed, 3 failed \(2 of them only cut off\)/);
+  } finally { r.end(); }
+});
+
+test('the three scripts about Settings are the whole of it: measuring, the controls on a phone, the controls on a computer', () => {
+  const src = (n) => fs.readFileSync(path.join(QA, `${n}.cjs`), 'utf8');
+  assert.match(src('v2-settings-visible'), /process\.env\.QA_PART \|\| 'measure'\)/);
+  for (const size of ['phone', 'computer']) { assert.match(src(`v2-settings-controls-${size}`), new RegExp(`QA_PART = 'controls'; process\\.env\\.QA_SIZE = '${size}';\\nrequire\\('\\./v2-settings-visible\\.cjs'\\)`)); }
+  const skip = fs.readFileSync(path.join(QA, '../scripts/qa-ci/skip.txt'), 'utf8'); assert.doesNotMatch(skip, /v2-settings-(?:visible|controls)/);
+});
+
 test('a pictures folder with somebody else’s files in it is left alone', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-mine-'));
   fs.writeFileSync(path.join(dir, 'letter.txt'), 'x');
