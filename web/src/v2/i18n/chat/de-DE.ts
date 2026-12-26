@@ -515,7 +515,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.knowsMore": "Andere Antworten, Dateien, Projektanweisungen und Erinnerungen werden nicht mitgeschickt. Jedes Konto nutzt seinen eigenen Tarif.",
   "chat.model.othersShort": "Kann frühere Antworten im Chat lesen",
   "chat.model.othersNote": "Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen mit ihren Antworten im selben Chat sehen, auch Antworten anderer Modelle.",
-  "chat.model.othersMore": "Antworten, die mit einem Werkzeug oder einer Datei entstanden, Projektanweisungen und Erinnerungen werden ihnen nicht geschickt, aber eine Antwort kann wiederholen, was ihr Modell daraus wusste. Jedes Konto nutzt seinen eigenen Tarif.",
+  "chat.model.othersMore": "Hier bleiben: Antworten, die gestoppt wurden, mit einem Werkzeug oder einer Datei entstanden, von einem hinzugefügten Modell stammen oder lokal gehalten wurden, und was andere Modelle nach einer solchen Antwort sagen. Nur eine Websuche hält allein ihre eigene Antwort zurück. Deine Anweisungen, Projektziele und Erinnerungen werden nicht geschickt, aber eine Antwort kann sie widerspiegeln. Jedes Konto nutzt seinen eigenen Tarif.",
   "chat.model.accountsNever": "Dateien, Projektanweisungen und Erinnerungen werden deinen Konten nicht geschickt. Jedes Konto nutzt seinen eigenen Tarif.",
   "chat.model.modelsUnknown": "Seine Modelle sind noch nicht bekannt",
   "chat.overflow.busyUsing": "Ausgelastet, nutze {label}",

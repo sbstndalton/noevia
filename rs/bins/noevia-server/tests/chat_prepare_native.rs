@@ -170,6 +170,8 @@ struct MockEngine {
     held: std::sync::atomic::AtomicUsize,
     /// Optional custom SSE body for streaming `/v1/chat/completions` replies (e.g. looping/CSV fake model).
     stream_override: Mutex<Option<String>>,
+    /// Streaming replies given first, one each, before the usual one.
+    stream_queue: Mutex<std::collections::VecDeque<String>>,
     /// noevia#4497: a streaming reply sends its first words and then nothing more.
     stream_stays_open: AtomicBool,
 }
@@ -196,6 +198,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         hold: tokio::sync::watch::Sender::new(None),
         held: std::sync::atomic::AtomicUsize::new(0),
         stream_override: Mutex::new(None),
+        stream_queue: Mutex::default(),
         stream_stays_open: AtomicBool::new(false),
     });
     let e = Arc::clone(&eng);
@@ -354,11 +357,9 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                                     .body(body.boxed())
                                     .unwrap());
                             }
-                            let sse = e
-                                .stream_override
-                                .lock()
-                                .unwrap()
-                                .clone()
+                            let next = e.stream_queue.lock().unwrap().pop_front();
+                            let sse = next
+                                .or_else(|| e.stream_override.lock().unwrap().clone())
                                 .unwrap_or_else(|| format!(
                                     "data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Hello from native prepare.\"}},\"finish_reason\":null}}]}}\n\ndata: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}}}\n\ndata: [DONE]\n\n"
                                 ));
@@ -7308,4 +7309,247 @@ async fn stable_prefix_flags_account_only_and_memory_only_inner() {
     let (ws, wr, stored_in_sys, dyn_in_user) =
         tool_order(&f.engine.chat_requests.lock().unwrap()[0]);
     assert!(ws < wr && stored_in_sys && !dyn_in_user, "account-only MAX_REQUEST_NODES+1 must trip OFF: ws={ws} wr={wr} stored={stored_in_sys} dyn={dyn_in_user}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Answers of other models for a sign-in (`signInOthers`): whole turns, with the messages the page itself sends and saves
+// (core/contracts/sign-in-others.v1.json, written by web/tests/client/v2-sign-in-others-contract.test.cjs). The receipts are the
+// ones the turns really leave.
+// ---------------------------------------------------------------------------------------------
+
+async fn others_front() -> TestFront {
+    spawn_front(
+        true,
+        true,
+        true,
+        &[
+            ("NOEVIA_FEATURE_SIGN_IN_HISTORY", "1"),
+            ("NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS", "1"),
+            ("NOEVIA_FEATURE_ROUTING_MODES", "1"),
+        ],
+    )
+    .await
+}
+
+/// The chat `c1` in the free list, or in the project `p1` with these `files`.
+fn put_chat(f: &TestFront, files: Option<&str>, more: &str) {
+    let chat = format!(r#"[{{"id":"c1","title":"t"{more}}}]"#);
+    let (free, projects) = match files {
+        None => (chat, r#"{"projects":[]}"#.to_owned()),
+        Some(files) => (
+            "[]".to_owned(),
+            format!(
+                r#"{{"projects":[{{"id":"p1","name":"P","routing":"manual","model":"good","toolsMode":"manual","toolboxes":[],"files":{files},"chats":{chat},"instructionSkills":{{}},"assets":[]}}]}}"#
+            ),
+        ),
+    };
+    std::fs::write(f.user_dir.join("free-chats.json"), free).unwrap();
+    std::fs::write(f.user_dir.join("projects.json"), projects).unwrap();
+}
+
+fn put_history(f: &TestFront, history: &serde_json::Value) {
+    let text = serde_json::json!({ "history": history }).to_string();
+    std::fs::write(f.user_dir.join("history-c1.json"), text).unwrap();
+}
+
+fn sse_of(delta: serde_json::Value, reason: &str) -> String {
+    let chunk = |delta: serde_json::Value, reason: Option<&str>| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"id": "q", "object": "chat.completion.chunk", "created": 0, "model": "good",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]})
+        )
+    };
+    let end = chunk(serde_json::json!({}), Some(reason));
+    format!("{}{end}data: [DONE]\n\n", chunk(delta, None))
+}
+
+/// One turn of a case, as the page asked it: the engine calls `tool` first if there is one, then says `says`.
+async fn page_turn(f: &TestFront, turn: &serde_json::Value, project: bool) -> String {
+    put_history(f, &turn["saved"]);
+    if let Some(tool) = turn["tool"].as_str() {
+        let call = serde_json::json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "t1", "type": "function",
+            "function": {"name": tool, "arguments": "{\"path\":\"a.md\"}"}}]});
+        f.engine.stream_queue.lock().unwrap().push_back(sse_of(call, "tool_calls"));
+    }
+    let says = serde_json::json!({"role": "assistant", "content": turn["says"]});
+    f.engine.stream_queue.lock().unwrap().push_back(sse_of(says, "stop"));
+    let mut body = serde_json::json!({"chatId": "c1", "message": turn["message"], "history": turn["given"]});
+    if project {
+        body["projectId"] = "p1".into();
+    }
+    let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body.to_string()).await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(turn["says"].as_str().unwrap()), "{sse}");
+    assert!(f.engine.stream_queue.lock().unwrap().is_empty(), "{sse}");
+    assert!(f.node.hits.lock().unwrap().is_empty(), "prepared here: {sse}");
+    sse
+}
+
+/// How many answers of other models would go along now.
+fn others_now(f: &TestFront) -> usize {
+    let data = f.user_dir.parent().unwrap().parent().unwrap();
+    let e = server_projects::sign_in_history::read(
+        data,
+        &f.user,
+        "c1",
+        None,
+        &|_| false,
+        &|_| Some(false),
+        true,
+    );
+    assert_eq!((e.state, e.old), (server_projects::sign_in_history::State::Ok, Some(false)));
+    e.others()
+}
+
+fn page_cases() -> Vec<serde_json::Value> {
+    const SAVED: &str = include_str!("../../../../core/contracts/sign-in-others.v1.json");
+    let all: serde_json::Value = serde_json::from_str(SAVED).unwrap();
+    all["cases"].as_array().unwrap().clone()
+}
+
+fn page_case(name: &str) -> serde_json::Value {
+    page_cases().into_iter().find(|c| c["name"] == name).unwrap()
+}
+
+/// A person whose Automatic turns stay here when they look sensitive.
+fn hybrid(f: &TestFront, on: bool) {
+    cloud_routing(&f.user_dir, "hybrid");
+    let file = f.user_dir.join("routing-mode.json");
+    let text = std::fs::read_to_string(&file).unwrap().replace("ask", "local");
+    std::fs::write(&file, text).unwrap();
+    let roles = f.user_dir.join("auto-roles.json");
+    if on {
+        std::fs::write(roles, r#"{"fast":"good","smart":"good","code":"good"}"#).unwrap();
+    } else {
+        std::fs::remove_file(file).unwrap();
+        let _ = std::fs::remove_file(roles);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_goes_along_of_the_chats_the_page_really_makes() {
+    let f = others_front().await;
+    let cases = page_cases();
+    assert!(cases.len() >= 9);
+    for case in &cases {
+        let _ = std::fs::remove_file(f.user_dir.join("sign-in-receipts-c1.json"));
+        put_chat(&f, None, "");
+        for turn in case["turns"].as_array().unwrap() {
+            let held = turn["held"] == true;
+            hybrid(&f, held);
+            let sse = page_turn(&f, turn, false).await;
+            assert_eq!(sse.contains("sensitive-rule"), held, "{sse}");
+            if let Some(tool) = turn["tool"].as_str() {
+                assert!(sse.contains(&format!(r#""name":"{tool}""#)), "{sse}");
+            }
+        }
+        put_history(&f, &case["history"]);
+        assert_eq!(case["goes"], others_now(&f), "{}", case["name"]);
+    }
+}
+
+/// What a model was given counts, not only the turn itself: a later plain answer can repeat a file, a sensitive message or another
+/// model's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_an_answer_that_had_to_stay_the_next_one_stays_too() {
+    let f = others_front().await;
+    let case = page_case("two plain answers");
+    let turns = case["turns"].as_array().unwrap();
+    let fresh = |files: Option<&str>, more: &str| {
+        let _ = std::fs::remove_file(f.user_dir.join("sign-in-receipts-c1.json"));
+        put_chat(&f, files, more);
+    };
+    const FILE: &str = r#"[{"name":"a.md","content":"QA synthetic: 4711"}]"#;
+    let end = || {
+        put_history(&f, &case["history"]);
+        others_now(&f)
+    };
+    // The project's file is taken out again, or the chat is moved out of the project.
+    for later in [Some("[]"), None] {
+        fresh(Some(FILE), "");
+        page_turn(&f, &turns[0], true).await;
+        put_chat(&f, later, "");
+        page_turn(&f, &turns[1], later.is_some()).await;
+        assert_eq!(end(), 0, "{later:?}");
+    }
+    // Without a file both go: it is the file that kept them.
+    fresh(Some("[]"), "");
+    page_turn(&f, &turns[0], true).await;
+    page_turn(&f, &turns[1], true).await;
+    assert_eq!(end(), 2);
+    // An answer this server did not give (imported, or of a model at an added address), then a plain one.
+    fresh(None, "");
+    page_turn(&f, &turns[1], false).await;
+    assert_eq!(end(), 0);
+    // A question with a password for a model picked by hand.
+    fresh(None, "");
+    let text = turns[1].to_string().replace("Question 1?", "My password: hunter2xyz9");
+    let mut second: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut first = turns[0].clone();
+    first["message"] = "My password: hunter2xyz9".into();
+    first["saved"] = serde_json::json!([second["given"][0].clone()]);
+    page_turn(&f, &first, false).await;
+    page_turn(&f, &second, false).await;
+    put_history(&f, &second["saved"].take());
+    assert_eq!(others_now(&f), 0);
+}
+
+/// A summary of earlier turns can hold what the messages shown no longer do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_given_a_summary_of_earlier_turns_stays() {
+    let f = others_front().await;
+    put_chat(&f, None, "");
+    let mut given = Vec::new();
+    let at = 1_798_286_400_000_u64;
+    let mut ask = |n: usize| {
+        let message = format!("Question {n}? {}", "word ".repeat(200));
+        let q = serde_json::json!({"role": "user", "content": message, "at": at});
+        let mut saved = given.clone();
+        saved.push(q.clone());
+        let turn = serde_json::json!({"message": message, "says": format!("Answer {n}."), "given": given, "saved": saved});
+        given.push(q);
+        given.push(serde_json::json!({"role": "assistant", "content": format!("Answer {n}.")}));
+        (turn, given.clone())
+    };
+    let mut all = Vec::new();
+    for n in 1..=6 {
+        let (turn, now) = ask(n);
+        page_turn(&f, &turn, false).await;
+        all = now;
+    }
+    put_history(&f, &all.clone().into());
+    assert_eq!(others_now(&f), 6);
+    let body = serde_json::json!({"chatId": "c1", "compactOnly": true, "message": "", "history": all}).to_string();
+    let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body).await;
+    assert_eq!(st, 200, "{sse}");
+    let (turn, now) = ask(7);
+    let sse = page_turn(&f, &turn, false).await;
+    assert!(sse.contains(r#""covered":"#) && !sse.contains(r#""covered":0"#), "a summary was used: {sse}");
+    put_history(&f, &now.into());
+    assert_eq!(others_now(&f), 6, "the seventh stays");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_of_another_model_leaves_a_chat_that_is_kept_local() {
+    let f = others_front().await;
+    let case = page_case("two plain answers");
+    let turns = case["turns"].as_array().unwrap();
+    // Marked after the answers were given.
+    put_chat(&f, None, "");
+    for turn in turns {
+        page_turn(&f, turn, false).await;
+    }
+    put_history(&f, &case["history"]);
+    assert_eq!(others_now(&f), 2);
+    put_chat(&f, None, r#","forceLocal":true"#);
+    assert_eq!(others_now(&f), 0);
+    // Marked while they were given, by a model picked by hand; then no longer.
+    std::fs::remove_file(f.user_dir.join("sign-in-receipts-c1.json")).unwrap();
+    for turn in turns {
+        page_turn(&f, turn, false).await;
+    }
+    put_chat(&f, None, "");
+    put_history(&f, &case["history"]);
+    assert_eq!(others_now(&f), 0);
 }

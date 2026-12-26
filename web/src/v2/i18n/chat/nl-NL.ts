@@ -515,7 +515,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.knowsMore": "Andere antwoorden, bestanden, projectinstructies en herinneringen worden niet meegestuurd. Elk account gebruikt zijn eigen abonnement.",
   "chat.model.othersShort": "Kan eerdere antwoorden in de chat lezen",
   "chat.model.othersNote": "Je accounts zien het bericht dat je nu typt en kunnen eerdere vragen met hun antwoorden in dezelfde chat zien, ook antwoorden van andere modellen.",
-  "chat.model.othersMore": "Antwoorden die met een hulpmiddel of bestand zijn gemaakt, projectinstructies en herinneringen worden niet naar ze gestuurd, maar een antwoord kan herhalen wat het model daaruit wist. Elk account gebruikt zijn eigen abonnement.",
+  "chat.model.othersMore": "Dit blijft hier: antwoorden die zijn gestopt, met een hulpmiddel of bestand zijn gemaakt, van een door jou toegevoegd model komen of lokaal zijn gehouden, en wat andere modellen na zo’n antwoord zeggen. Alleen een zoekopdracht op het web houdt enkel het eigen antwoord tegen. Je instructies, projectdoelen en herinneringen worden niet verstuurd, maar een antwoord kan ze weerspiegelen. Elk account gebruikt zijn eigen abonnement.",
   "chat.model.accountsNever": "Bestanden, projectinstructies en herinneringen worden niet naar je accounts gestuurd. Elk account gebruikt zijn eigen abonnement.",
   "chat.model.modelsUnknown": "De modellen zijn nog niet bekend",
   "chat.overflow.busyUsing": "Bezet, gebruikt {label}",

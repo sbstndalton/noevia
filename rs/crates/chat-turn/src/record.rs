@@ -228,6 +228,9 @@ fn shown_figures(ev: &JValue) -> Vec<(String, JValue)> {
     out
 }
 
+/// The searches of the public web. A turn that called anything else, known or not, does not rest on the chat alone.
+pub const LOOKUPS: [&str; 3] = ["tavily_search", "tavily_extract", "tavily_research"];
+
 /// Follows one reply's stream events and builds the transcript entry the client would have saved
 /// (`createTurnRecord`).
 pub struct TurnRecord {
@@ -323,6 +326,8 @@ impl TurnRecord {
         match kind {
             "meta" => self.meta(ev),
             "chatOnly" => self.chat_only = false,
+            // A summary of earlier messages stood for them: nobody can tell any more what it rests on.
+            "context" if ev.get("covered").as_num() != Some(0.0) => self.chat_only = false,
             "sources" => {
                 if let JValue::Arr(list) = ev.get("sources") {
                     self.sources = Some(list.clone());
@@ -427,19 +432,22 @@ impl TurnRecord {
         Some(JValue::Obj(stats))
     }
 
-    /// The answer of a whole turn that rests on the chat alone: no tool, no source, no card, no failure or pause, and the server's
-    /// own `chatOnly`. Never part of the entry: what a saved message says about itself proves nothing.
-    pub fn chat_alone(&self) -> Option<&str> {
+    /// The answer of a whole turn that rests on the chat alone, and whether it looked something up on the public web ([`LOOKUPS`]):
+    /// no other tool, no source, no card, no failure or pause, and the server's own `chatOnly`. Never part of the entry: what a
+    /// saved message says about itself proves nothing.
+    pub fn chat_alone(&self) -> Option<(&str, bool)> {
+        // The name alone is not enough: a server the person added can have a tool of that name. `public` is this server's word.
+        let looked_up = |t: &Slot| t.public && LOOKUPS.contains(&t.name.as_str());
         let bare = self.chat_only
             && !self.failed
             && self.repetition_failure.is_none()
             && self.paused.is_none()
             && self.card.is_none()
             && self.sources.as_ref().is_none_or(Vec::is_empty)
-            && self.tools.is_empty()
-            && self.len == 0;
-        let text = js_trim(&self.content);
-        (bare && !text.is_empty()).then_some(text)
+            && self.tools.len() as u64 == self.len
+            && self.tools.values().all(looked_up);
+        let text = self.content.trim();
+        (bare && !text.is_empty()).then_some((text, self.len > 0))
     }
 
     fn meta(&mut self, ev: &JValue) {
@@ -1302,22 +1310,26 @@ mod tests {
             if let Some(e) = r.assistant_entry() {
                 assert_eq!(e.get("chatOnly"), &JValue::Undefined);
             }
-            r.chat_alone().map(str::to_owned)
+            r.chat_alone().map(|(text, web)| (text.to_owned(), web))
         };
+        let said = |web| Some(("Hi".to_owned(), web));
         let meta = r#"{"type":"meta","model":"m","chatOnly":true}"#;
         let text = r#"{"type":"delta","text":"\n Hi\n"}"#;
-        assert_eq!(told(&[meta, text]).as_deref(), Some("Hi"));
+        let whole = r#"{"type":"context","model":"m","covered":0}"#;
+        assert_eq!(told(&[meta, whole, text]), said(false));
         assert_eq!(told(&[r#"{"type":"meta","model":"m"}"#, text]), None);
         let word = r#"{"type":"meta","model":"m","chatOnly":"true"}"#;
         assert_eq!(told(&[word, text]), None);
         assert_eq!(told(&[meta]), None, "nothing was said");
         let how = r#"{"type":"meta","reasoning":"off","outputBudget":2048}"#;
-        assert_eq!(told(&[meta, how, text]).as_deref(), Some("Hi"));
+        assert_eq!(told(&[meta, how, text]), said(false));
         assert_eq!(told(&[how, text]), None);
         let anew = r#"{"type":"meta","model":"n"}"#;
         assert_eq!(told(&[meta, anew, text]), None, "another model took over");
         for more in [
             r#"{"type":"chatOnly"}"#,
+            r#"{"type":"context","model":"m","covered":2}"#,
+            r#"{"type":"context","model":"m"}"#,
             r#"{"type":"tool","index":0,"name":"x"}"#,
             r#"{"type":"sources","sources":[{"n":1}]}"#,
             r#"{"type":"ui","v":1,"uiId":"u"}"#,
@@ -1325,6 +1337,30 @@ mod tests {
             r#"{"type":"error","text":"x"}"#,
         ] {
             assert_eq!(told(&[meta, more, text]), None, "{more}");
+        }
+        // A look at the public web, by this server's word and not by the name alone.
+        let call = |name: &str, public: &str| {
+            let ran = format!(r#"{{"type":"tool","index":0,"name":"{name}"}}"#);
+            let result =
+                format!(r#"{{"type":"tool_result","index":0,"name":"{name}","result":"r"{public}}}"#);
+            told(&[meta, &ran, &result, text])
+        };
+        for name in LOOKUPS {
+            assert_eq!(call(name, r#","public":true"#), said(true));
+            assert_eq!(call(name, ""), None, "a tool that is only called so");
+        }
+        assert_eq!(call("wiki_search", r#","public":true"#), None);
+    }
+
+    /// Exactly three tools of the public web's box. One more is a decision, not an addition: it has to be made here, too.
+    #[test]
+    fn the_lookups_are_searches_of_the_public_web_and_nothing_else() {
+        const BOXES: &str = include_str!("../../../../core/server/mcp-toolbox-manifest.cjs");
+        assert_eq!(LOOKUPS, ["search", "extract", "research"].map(|t| format!("tavily_{t}")));
+        for name in LOOKUPS {
+            let at = BOXES.find(&format!("'{name}'")).unwrap();
+            let server = BOXES[..at].rfind("server: '").unwrap();
+            assert!(BOXES[server..].starts_with("server: 'tavily'"), "{name}");
         }
     }
 }

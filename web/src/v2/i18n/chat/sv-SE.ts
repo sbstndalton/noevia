@@ -515,7 +515,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.knowsMore": "Andra svar, filer, projektinstruktioner och minnen skickas inte till dem. Varje konto använder sitt eget abonnemang.",
   "chat.model.othersShort": "Kan läsa tidigare svar i chatten",
   "chat.model.othersNote": "Dina konton ser meddelandet du skriver nu och kan se tidigare frågor med svaren i samma chatt, även svar från andra modeller.",
-  "chat.model.othersMore": "Svar som gjorts med ett verktyg eller en fil, projektinstruktioner och minnen skickas inte till dem, men ett svar kan upprepa det som modellen visste från dem. Varje konto använder sitt eget abonnemang.",
+  "chat.model.othersMore": "Det här stannar här: svar som stoppades, gjordes med ett verktyg eller en fil, kom från en modell du har lagt till eller hölls lokalt, och det andra modeller säger efter ett sådant svar. Bara en webbsökning håller enbart tillbaka sitt eget svar. Dina instruktioner, projektmål och minnen skickas inte, men ett svar kan spegla dem. Varje konto använder sitt eget abonnemang.",
   "chat.model.accountsNever": "Filer, projektinstruktioner och minnen skickas inte till dina konton. Varje konto använder sitt eget abonnemang.",
   "chat.model.modelsUnknown": "Modellerna är inte kända än",
   "chat.overflow.busyUsing": "Upptagen, använder {label}",

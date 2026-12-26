@@ -3779,7 +3779,10 @@ async fn serve(
             meta.push(("routing".to_string(), t.meta_routing()));
         }
         let route = route_target.as_ref().map(|t| t.meta_routing());
-        if app.config.sign_in_others && chat_only(project_for_prep, route.as_ref()) {
+        if app.config.sign_in_others
+            && chat_only(project_for_prep, route.as_ref())
+            && crate::chat_native::given_is_proven(app, &authn.user.id, &body).await
+        {
             meta.push(("chatOnly".to_string(), JValue::Bool(true)));
         }
         if let Some(d) = &routing_decision {

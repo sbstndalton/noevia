@@ -271,9 +271,10 @@ test('after an answer the old line stands until the new number is here, and goes
   });
 });
 
-test('at the reply: what went along with it, in its own numbers; nothing when all of it did', async () => {
+test('at the reply: what went along with it, in its own numbers; nothing when all of it did and no other model spoke in it', async () => {
   for (const [earlier, want] of [
     [some, 'Claude read 3 of your 5 earlier questions here.'], [alone, 'Claude saw only this message.'], [all, null],
+    [{ ...all, others: 0, old: false }, null], [{ ...all, others: 1, old: false }, `Claude read ${all.sent} of your ${all.total} earlier questions here. 1 answer is by another model.`],
     [undefined, 'Claude doesn’t see earlier messages. Every message starts fresh.'],
   ]) {
     const history = [HISTORY[0], { ...HISTORY[1], answeredBy: claude(earlier ? { earlier } : {}) }];
@@ -287,7 +288,7 @@ test('at the reply: what went along with it, in its own numbers; nothing when al
 const NOTES = {
   on: { short: 'Can read earlier answers from your accounts', first: 'Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat.', more: 'Other answers, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
   off: { short: 'Starts fresh with every message', first: 'Your accounts see only the message you type now.', more: 'Earlier messages, files, project instructions and memories are not sent to them. Each account uses its own plan.' },
-  others: { short: 'Can read earlier answers in the chat', first: 'Your accounts see the message you type now and can see earlier questions with their answers in the same chat, also answers of other models.', more: 'Answers made with a tool or a file, project instructions and memories are not sent to them, but an answer can repeat what its model knew from them. Each account uses its own plan.' },
+  others: { short: 'Can read earlier answers in the chat', first: 'Your accounts see the message you type now and can see earlier questions with their answers in the same chat, also answers of other models.', more: 'These stay here: answers that were stopped, made with a tool or a file, given by a model you added or kept local, and what other models say after one of these. Only a web search holds back just its own answer. Your instructions, project goals and memories are not sent, but an answer can reflect them. Each account uses its own plan.' },
   // The server has not said how it is switched: only what holds either way.
   unknown: { short: null, first: 'Files, project instructions and memories are not sent to your accounts. Each account uses its own plan.', more: null },
 };

@@ -10,7 +10,9 @@
 //! - One receipt per pair ([`Receipts::take`]); a pair without one stays here, whatever the page says about it.
 //! - With `others` a pair goes as well when the server gave it a receipt as another model's and it is a plain answer ([`plain`]) in a
 //!   chat for which it is on record from its first message whether the Diary was used ([`SURE_SINCE_MS`]). Those count as [`OTHER`].
-//!   After a tool that is not on a short list ([`LOOKUPS`]) none of them goes: a later answer can repeat what the tool read.
+//!   From the first pair without a receipt on none of them goes: a later answer can repeat what that one rested on. The same is
+//!   asked when such a receipt is given, of what the model was given then ([`proven`]); the page can show another version later.
+//! - None of them goes in a chat the person keeps on their own machines ([`stays_here`]).
 //! - The newest pairs that fit into [`MAX_BYTES`] go; none is cut and none is skipped to make room for an older one.
 
 use crate::history::{history_file, safe_chat_id};
@@ -29,17 +31,6 @@ pub const MAX_BYTES: usize = 48 * 1024;
 /// The Diary's own tools mark their chat since a few days earlier, file tools that touch its folder only since the evening
 /// before (diary-place.cjs, `diary_place.rs`). For an older chat nobody can be sure, so what other models said in it stays.
 pub const SURE_SINCE_MS: f64 = 1_798_286_400_000.0;
-
-/// Tools that read nothing of the person's: the public web, the clock. After any other one, known or not, what other models say
-/// later in the chat stays here. A new tool is not on the list until somebody puts it there.
-pub const LOOKUPS: [&str; 6] = [
-    "get_current_time",
-    "tavily_search",
-    "tavily_extract",
-    "tavily_research",
-    "tavily_crawl",
-    "tavily_map",
-];
 
 /// One earlier question with its answer, and the program that gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,28 +117,46 @@ fn asked(m: &JValue) -> bool {
     m.get("role").as_str() == Some("user")
 }
 
+/// How deep versions of messages are looked into; what lies deeper counts as unsure.
+const DEEPEST: usize = 32;
+
 /// Whether the message, or one in an earlier version of it, is from before [`SURE_SINCE_MS`] or does not say when it was sent.
 fn unsure(m: &JValue) -> bool {
-    let any = |list: &JValue, test: &dyn Fn(&JValue) -> bool| matches!(list, JValue::Arr(items) if items.iter().any(test));
-    asked(m)
-        && (!m.get("at").as_num().is_some_and(|at| at >= SURE_SINCE_MS)
-            // A version kept from an edit: its own time counts too, the edited message carries a new one.
-            || any(m.get("branches"), &|b| {
-                !b.get("at").as_num().is_some_and(|at| at >= SURE_SINCE_MS)
-                    || any(b.get("tail"), &unsure)
-            }))
+    unsure_at(m, 0)
 }
 
-/// Whether a tool that is not one of [`LOOKUPS`] was called for the message, for another version of it, or after one.
-fn tooled(m: &JValue) -> bool {
+fn unsure_at(m: &JValue, depth: usize) -> bool {
+    let late = |v: &JValue| v.get("at").as_num().is_some_and(|at| at >= SURE_SINCE_MS);
     let any = |list: &JValue, test: &dyn Fn(&JValue) -> bool| match list {
         JValue::Arr(items) => items.iter().any(test),
         list => list.truthy(),
     };
-    any(m.get("toolCalls"), &|t| {
-        !t.get("name").as_str().is_some_and(|n| LOOKUPS.contains(&n))
-    }) || any(m.get("variants"), &tooled)
-        || any(m.get("branches"), &|b| any(b.get("tail"), &tooled))
+    depth > DEEPEST
+        || asked(m)
+            && (!late(m)
+                // A version kept from an edit: its own time counts too, the edited message carries a new one.
+                || any(m.get("branches"), &|b| {
+                    !late(b) || any(b.get("tail"), &|m| unsure_at(m, depth.saturating_add(1)))
+                }))
+}
+
+/// Whether everything a model is given of the chat has a receipt: `given` is the `history` of the chat request, questions and
+/// their answers by turns. A question without an answer, an answer without a receipt, a tool's result or anything else in it: no.
+pub fn proven(data_dir: &Path, user: &str, chat: &str, given: &JValue) -> bool {
+    let JValue::Arr(items) = given else {
+        return false;
+    };
+    let mut receipts = Receipts::of(data_dir, user, chat);
+    items.chunks(2).all(|two| {
+        let [q, a] = two else { return false };
+        let texts = (q.get("content").as_str(), a.get("content").as_str());
+        let (Some(question), Some(answer)) = texts else {
+            return false;
+        };
+        asked(q)
+            && a.get("role").as_str() == Some("assistant")
+            && (receipts.take(question, answer) || receipts.take_other(question, answer).is_some())
+    })
 }
 
 /// Whether a message holds nothing but `known` fields; an empty one is as good as none.
@@ -193,6 +202,17 @@ fn plain(q: &JValue, a: &JValue) -> bool {
         && a.get("content")
             .as_str()
             .is_some_and(|t| !t.trim().is_empty())
+}
+
+/// Whether a list says of the chat that it is kept on the person's own machines (`forceLocal`).
+pub(crate) fn stays_here(dir: &Path, chat: &str) -> Result<bool, StoreError> {
+    let kept = |list: &JValue| {
+        matches!(list, JValue::Arr(items) if items.iter().any(|c| c.get("id").as_str() == Some(chat) && c.get("forceLocal").truthy()))
+    };
+    Ok(
+        store::read_json(&dir.join("free-chats.json"))?.is_some_and(|l| kept(&l))
+            || store::read(dir)?.iter().any(|p| kept(p.get("chats"))),
+    )
 }
 
 /// The ids of the projects that list the chat, and whether any list does.
@@ -283,32 +303,35 @@ fn locked(
     } else {
         None
     };
-    // From the first such tool on, nothing another model said goes; one in the archive was before everything here.
-    let clean = if old != Some(false) {
-        0
-    } else {
-        match archive_any(data_dir, user, chat, tooled) {
-            Ok(false) => before.iter().position(tooled).unwrap_or(before.len()),
-            Ok(true) => 0,
-            Err(_) => return Ok(Earlier::none(State::Unchecked)),
-        }
-    };
+    // Whether every pair so far has a receipt; answers of other models go only as long as it is so.
+    let mut proven = old == Some(false) && !stays_here(&dir, chat)?;
     let mut receipts = Receipts::of(data_dir, user, chat);
     let total = before.iter().filter(|m| asked(m)).count();
     let mut going: Vec<Pair> = Vec::new();
-    for (at, two) in before.windows(2).enumerate() {
-        let [q, a] = two else { continue };
-        if !asked(q) || a.get("role").as_str() != Some("assistant") {
-            continue;
-        }
-        let (Some(question), Some(answer)) = (q.get("content").as_str(), a.get("content").as_str())
-        else {
+    let mut rest = before;
+    while let [q, more @ ..] = rest {
+        let a = more
+            .first()
+            .filter(|a| asked(q) && a.get("role").as_str() == Some("assistant"));
+        let Some(a) = a else {
+            proven = false;
+            rest = more;
             continue;
         };
-        let cli = receipts.take_from(question, answer).or_else(|| {
-            (at.saturating_add(1) < clean && plain(q, a) && receipts.take_other(question, answer))
-                .then(|| OTHER.to_owned())
-        });
+        rest = more.get(1..).unwrap_or_default();
+        let (Some(question), Some(answer)) = (q.get("content").as_str(), a.get("content").as_str())
+        else {
+            proven = false;
+            continue;
+        };
+        let cli = match receipts.take_from(question, answer) {
+            Some(cli) => Some(cli),
+            None => {
+                let given = receipts.take_other(question, answer);
+                proven = proven && given.is_some();
+                given.filter(|cli| proven && cli == OTHER && plain(q, a))
+            }
+        };
         if let Some(cli) = cli {
             going.push(Pair {
                 question: question.to_owned(),
@@ -757,85 +780,78 @@ mod tests {
     }
 
     #[test]
-    fn after_a_tool_that_could_read_the_persons_files_no_other_model_is_quoted() {
+    fn from_the_first_pair_without_a_receipt_on_no_other_model_is_quoted() {
         let c = Chat::new(None);
-        let with = |name: &str| {
-            A.replace(
-                r#""reasoning":"hm""#,
-                &format!(r#""toolCalls":[{{"name":"{name}","status":"done"}}]"#),
-            )
+        let q = |t: &str| Q.replace("Home?", t);
+        let a = |t: &str| A.replace("HOME", t);
+        let all = [q("One?"), a("1"), q("Two?"), a("2"), q("Three?"), a("3")];
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        vouch(&c, &all);
+        assert_eq!(as_stored(&c, &all).others(), 3);
+        // The second pair is another one now: the third could repeat what it rested on.
+        let (other, lone) = (a("2, from a file"), q("Two and a half?"));
+        let mut changed = all.clone();
+        changed[3] = &other;
+        assert_eq!(as_stored(&c, &changed).others(), 1);
+        changed.splice(2..4, [lone.as_str()]);
+        assert_eq!(as_stored(&c, &changed).others(), 1, "a question nobody answered");
+        // An answer that looked something up stays, what follows it goes; a sign-in's own pair is none of it.
+        let give = |cli: &str, q: &str, a: &str| {
+            let text = format!(r#"{{"history":[{{"role":"user","content":"{q}"}}]}}"#);
+            std::fs::write(history_file(&c.dir(), "c1"), text).unwrap();
+            assert_eq!(issue(c.root.path(), ANNA, "c1", cli, q, a).unwrap(), Issued::Kept);
         };
-        for name in LOOKUPS {
-            assert_eq!(with_others(&c, &[Q, A, Q, &with(name), Q, A]).others(), 2);
-        }
-        for name in ["storage_read_file", "nc_notes_get_note", "added_last_week"] {
-            let e = with_others(&c, &[Q, A, Q, &with(name), Q, A]);
-            assert_eq!((e.others(), e.unproven()), (1, 2), "{name}");
-        }
-        let call = r#"{"role":"assistant","content":"v","toolCalls":[{"name":"x"}]}"#;
-        let variant = A.replace(r#""reasoning":"hm""#, &format!(r#""variants":[{call}]"#));
-        let nameless = A.replace(r#""reasoning":"hm""#, r#""toolCalls":[{}]"#);
-        let version = Q.replace(
-            r#""at""#,
-            &format!(r#""branches":[{{"content":"v","at":1798286400000,"tail":[{call}]}}],"at""#),
-        );
-        for first in [[Q, variant.as_str()], [Q, &nameless], [&version, A]] {
-            let e = with_others(&c, &[first[0], first[1], Q, A]);
-            assert_eq!(e.others(), 0, "{first:?}");
-        }
-        std::fs::write(
-            c.dir().join("history-c1.archive.jsonl"),
-            format!("{Q}\n{call}\n"),
-        )
-        .unwrap();
-        let e = with_others(&c, &[Q, A]);
-        assert_eq!((e.others(), e.old), (0, Some(false)));
+        std::fs::remove_file(file_for(&c.dir(), "c1")).unwrap();
+        give(crate::sign_in_receipts::LOOKED_UP, "One?", "1");
+        give("claude", "Two?", "2");
+        give(OTHER, "Three?", "3");
+        let e = as_stored(&c, &all);
+        assert_eq!((e.pairs.len(), e.others(), e.unproven()), (2, 1, 1));
+        assert_eq!(c.read(None).pairs.len(), 1, "without the switch as before");
     }
 
-    /// Exactly the clock and the tools of the public web's box. One more is a decision, not an addition: it has to be made here, too.
     #[test]
-    fn the_lookups_are_the_clock_and_the_public_web_and_nothing_else() {
-        let web = ["search", "extract", "research", "crawl", "map"].map(|t| format!("tavily_{t}"));
-        let pinned: Vec<&str> = std::iter::once("get_current_time")
-            .chain(web.iter().map(String::as_str))
-            .collect();
-        assert_eq!(LOOKUPS.as_slice(), pinned.as_slice());
-        const BOXES: &str = include_str!("../../../../core/server/mcp-toolbox-manifest.cjs");
-        for name in LOOKUPS.iter().filter(|n| **n != "get_current_time") {
-            let at = BOXES.find(&format!("'{name}'")).unwrap();
-            let server = BOXES[..at].rfind("server: '").unwrap();
-            assert!(BOXES[server..].starts_with("server: 'tavily'"), "{name}");
+    fn a_model_was_given_only_proven_pairs_or_its_answer_gets_no_receipt() {
+        let c = Chat::new(None);
+        let given = |entries: &[&str]| {
+            let list = js_json::parse(&format!("[{}]", entries.join(","))).unwrap();
+            proven(c.root.path(), ANNA, "c1", &list)
+        };
+        vouch(&c, &[Q, A]);
+        assert!(given(&[]) && given(&[Q, A]));
+        let tool = r#"{"role":"tool","name":"x","content":"read","applied":true}"#;
+        for more in [
+            &[Q][..],
+            &[A],
+            &[A, Q],
+            &[Q, A, Q],
+            &[Q, A, Q, A],
+            &[Q, A, tool],
+            &[Q, tool, A],
+            &[Q, &A.replace("HOME", "from a file")],
+        ] {
+            assert!(!given(more), "{more:?}");
         }
+        assert!(!proven(c.root.path(), ANNA, "c1", &JValue::Undefined));
+        assert!(!proven(c.root.path(), ANNA, "c2", &js_json::parse(&format!("[{Q},{A}]")).unwrap()));
     }
 
-    /// The chats as the page itself saves them (web/tests/client/v2-sign-in-others-contract.test.cjs writes and checks the file):
-    /// a hand-made message once lacked a field every real one has.
     #[test]
-    fn the_messages_the_page_really_saves_are_read_the_same_way() {
-        const SAVED: &str = include_str!("../../../../core/contracts/sign-in-others.v1.json");
-        let cases = js_json::parse(SAVED).unwrap();
-        let list = |v: &JValue| match v {
-            JValue::Arr(items) => items.clone(),
-            _ => Vec::new(),
-        };
-        let cases = list(cases.get("cases"));
-        assert!(cases.len() >= 6);
-        let c = Chat::new(None);
-        for case in &cases {
-            let items = list(case.get("history"));
-            assert!(items.len() >= 2);
-            let items: Vec<String> = items
-                .iter()
-                .map(|m| js_json::wtf16::stringify(m).unwrap())
-                .collect();
-            let e = with_others(&c, &items.iter().map(String::as_str).collect::<Vec<_>>());
-            let name = case.get("name").as_str().unwrap();
-            assert_eq!(e.old, Some(false), "{name}");
-            assert_eq!(
-                Some(e.others() as f64),
-                case.get("goes").as_num(),
-                "{name}: {items:?}"
-            );
+    fn in_a_chat_kept_on_the_persons_machines_no_other_model_is_quoted() {
+        for project in [None, Some("work")] {
+            let c = Chat::new(project);
+            assert_eq!(with_others(&c, &[Q, A]).others(), 1);
+            let file = c.dir().join(project.map_or("free-chats.json", |_| "projects.json"));
+            let list = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, list.replace(r#""id":"c1""#, r#""id":"c1","forceLocal":true"#)).unwrap();
+            let e = as_stored(&c, &[Q, A]);
+            assert_eq!((e.others(), e.unproven(), e.old), (0, 1, Some(false)));
+            // No receipt is given there either, so none is left when the person changes that again.
+            let asked = r#"{"history":[{"role":"user","content":"Home?"}]}"#;
+            std::fs::write(history_file(&c.dir(), "c1"), asked).unwrap();
+            let give = |cli| issue(c.root.path(), ANNA, "c1", cli, "Home?", "HOME").unwrap();
+            assert_eq!(give(OTHER), Issued::StaysHere);
+            assert_eq!(give("claude"), Issued::Kept);
         }
     }
 
@@ -855,7 +871,16 @@ mod tests {
         );
         let undated_version =
             Q.replace(r#""at""#, r#""branches":[{"content":"v","tail":[]}],"at""#);
+        let odd = Q.replace(r#""at""#, r#""branches":"x","at""#);
+        let deep = (0..34).fold(Q.to_owned(), |inner, _| {
+            Q.replace(
+                r#""at""#,
+                &format!(r#""branches":[{{"at":1798286400000,"tail":[{inner}]}}],"at""#),
+            )
+        });
         for old in [
+            odd.as_str(),
+            deep.as_str(),
             early.as_str(),
             undated,
             version.as_str(),

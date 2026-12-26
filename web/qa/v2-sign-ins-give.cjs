@@ -232,7 +232,7 @@ async function run(browser, { width, height, scheme }) {
       check(first.test((await note.innerText()).trim()), `${state}: what they see is in view without a press`);
       if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-${history === 'others' ? 'others' : history ? 'on' : 'off'}-${w}-${locale}-${scheme}-short.png`) });
       await press(note); await n.waitForTimeout(250);
-      const rest = { 'en-GB': [/Earlier messages, files/, /Other answers, files/, /an answer can repeat what its model knew/], 'de-DE': [/Frühere Nachrichten, Dateien/, /Andere Antworten, Dateien/, /eine Antwort kann wiederholen/] }[locale][history === 'others' ? 2 : history ? 1 : 0];
+      const rest = { 'en-GB': [/Earlier messages, files/, /Other answers, files/, /an answer can reflect them/], 'de-DE': [/Frühere Nachrichten, Dateien/, /Andere Antworten, Dateien/, /eine Antwort kann sie widerspiegeln/] }[locale][history === 'others' ? 2 : history ? 1 : 0];
       check(rest.test(await note.innerText()), `${state}: the rest is there in its language`);
       const cut = await n.locator('[data-model-subscriptions]').evaluate((box) => [...box.querySelectorAll('p, span')].filter((e) => e.getClientRects().length && getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 40)));
       const wide = await n.locator('[data-model-subscriptions]').evaluate((box) => { const right = box.getBoundingClientRect().right + 1; return [...box.querySelectorAll('p, span, button')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > right).map((e) => e.textContent.slice(0, 40)); });
