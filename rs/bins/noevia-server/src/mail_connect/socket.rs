@@ -1,8 +1,10 @@
 //! Unix-socket client for the isolated mail service (`MAIL-PLAN.md`, section "final").
 //!
 //! One JSON line each way, one fresh connection per request, strict size and time limits
-//! (at most 20 s). Every answer object denies unknown and duplicate fields; any unexpected
-//! word, shape, type, or extra field drops the entire answer and returns only a fixed code.
+//! (at most 20 s). Before sending any bytes, verifies the path is a non-symlink Unix socket
+//! (parent walk with `O_NOFOLLOW`) and that `SO_PEERCRED` matches [`MAIL_SERVICE_UID`].
+//! Every answer object denies unknown and duplicate fields; any unexpected word, shape,
+//! type, extra field, or unterminated line drops the entire answer and returns only a fixed code.
 //!
 //! The long-lived key and client secret never reach this server. Response bytes and serde
 //! error strings (which can quote input) are never logged or returned.
@@ -14,9 +16,13 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use zeroize::Zeroizing;
 
+/// UID of the isolated mail service process that must own the peer end of the control socket.
+/// Checked via `SO_PEERCRED` (`stream.peer_cred()`) after connecting and before sending any bytes.
+pub const MAIL_SERVICE_UID: u32 = 10101;
+
 /// Hard cap on the serialized request line sent to the mail service.
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
-/// Hard cap on a single JSON response line from the mail service.
+/// Hard cap on a single JSON response line (content bytes, excluding the trailing `\n`).
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 /// Maximum allowed timeout for any single mail-service request.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(20);
@@ -109,6 +115,8 @@ pub enum Right {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
     IoError,
+    BadSocket,
+    PeerRefused,
     Timeout,
     Oversized,
     BadAnswer,
@@ -118,6 +126,8 @@ impl ServiceError {
     pub fn code(self) -> &'static str {
         match self {
             Self::IoError => "io_error",
+            Self::BadSocket => "bad_socket",
+            Self::PeerRefused => "peer_refused",
             Self::Timeout => "timeout",
             Self::Oversized => "oversized",
             Self::BadAnswer => "bad_answer",
@@ -303,12 +313,13 @@ impl<'de> serde::de::DeserializeSeed<'de> for NoDupKeys {
 }
 
 fn parse_strict<T: serde::de::DeserializeOwned>(line: &[u8]) -> Result<T, ServiceError> {
-    if line.is_empty() || line.len() > MAX_RESPONSE_BYTES {
-        return Err(ServiceError::BadAnswer);
-    }
     let text = std::str::from_utf8(line).map_err(|_| ServiceError::BadAnswer)?;
     let trimmed = text.trim_end_matches(['\r', '\n']);
-    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_RESPONSE_BYTES
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
         return Err(ServiceError::BadAnswer);
     }
     // Check unique keys across the entire JSON document first.
@@ -324,9 +335,7 @@ fn valid_text(v: &str, max_len: usize) -> bool {
 }
 
 fn valid_client_id(v: &str) -> bool {
-    !v.is_empty()
-        && v.len() <= 256
-        && v.bytes().all(|b| b.is_ascii_graphic())
+    !v.is_empty() && v.len() <= 256 && v.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn valid_address(v: &str) -> bool {
@@ -407,10 +416,52 @@ pub fn validate_disconnect_json(line: &[u8]) -> Result<DisconnectReply, ServiceE
     parse_strict(line)
 }
 
-/// Sends one JSON line over a fresh Unix socket connection and reads one JSON line back.
+/// Walks every parent directory with `O_DIRECTORY | O_NOFOLLOW` and checks with `SYMLINK_NOFOLLOW`
+/// that the leaf is a real Unix socket (not a symlink, regular file, FIFO, or directory).
+fn check_socket_path_nofollow(path: &std::path::Path) -> Result<(), ServiceError> {
+    use rustix::fs::{open, openat, statat, AtFlags, FileType, Mode, OFlags};
+    use std::path::Component;
+
+    let mut comps: Vec<&std::ffi::OsStr> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::RootDir => {}
+            Component::Normal(seg) => comps.push(seg),
+            _ => return Err(ServiceError::BadSocket),
+        }
+    }
+    let Some((leaf, parents)) = comps.split_last() else {
+        return Err(ServiceError::BadSocket);
+    };
+    let mut dir_fd = open(
+        "/",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| ServiceError::BadSocket)?;
+    for seg in parents {
+        dir_fd = openat(
+            &dir_fd,
+            *seg,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| ServiceError::BadSocket)?;
+    }
+    let st = statat(&dir_fd, *leaf, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|_| ServiceError::BadSocket)?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::Socket {
+        return Err(ServiceError::BadSocket);
+    }
+    Ok(())
+}
+
+/// Sends one JSON line over a fresh Unix socket connection and reads one `\n`-terminated JSON
+/// line back. Verifies path type/no-symlink and `SO_PEERCRED` UID before sending any bytes.
 /// Bounded by `timeout` (clamped to [`MAX_TIMEOUT`]) and [`MAX_RESPONSE_BYTES`].
 async fn exchange(
     socket_path: &std::path::Path,
+    expected_peer_uid: u32,
     timeout: Duration,
     req: &RequestWire<'_>,
 ) -> Result<Zeroizing<Vec<u8>>, ServiceError> {
@@ -422,9 +473,21 @@ async fn exchange(
     payload.push(b'\n');
 
     let io_fut = async {
+        let path_owned = socket_path.to_path_buf();
+        tokio::task::spawn_blocking(move || check_socket_path_nofollow(&path_owned))
+            .await
+            .map_err(|_| ServiceError::BadSocket)??;
+
         let mut stream = UnixStream::connect(socket_path)
             .await
             .map_err(|_| ServiceError::IoError)?;
+
+        // Check peer credentials BEFORE writing a single byte (authoritative over path checks).
+        let cred = stream.peer_cred().map_err(|_| ServiceError::PeerRefused)?;
+        if cred.uid() != expected_peer_uid {
+            return Err(ServiceError::PeerRefused);
+        }
+
         stream
             .write_all(&payload)
             .await
@@ -435,18 +498,19 @@ async fn exchange(
 
         let mut reader = BufReader::new(stream);
         let mut buf = Zeroizing::new(Vec::with_capacity(512));
+        let mut saw_nl = false;
         loop {
             let available = reader.fill_buf().await.map_err(|_| ServiceError::IoError)?;
             if available.is_empty() {
                 break;
             }
             if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-                let take = pos + 1;
-                if buf.len() + take > MAX_RESPONSE_BYTES + 1 {
+                if buf.len() + pos > MAX_RESPONSE_BYTES {
                     return Err(ServiceError::Oversized);
                 }
-                buf.extend_from_slice(&available[..take]);
-                reader.consume(take);
+                buf.extend_from_slice(&available[..pos]);
+                reader.consume(pos + 1);
+                saw_nl = true;
                 break;
             }
             if buf.len() + available.len() > MAX_RESPONSE_BYTES {
@@ -455,6 +519,12 @@ async fn exchange(
             let len = available.len();
             buf.extend_from_slice(available);
             reader.consume(len);
+        }
+        if !saw_nl {
+            return Err(ServiceError::BadAnswer);
+        }
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
         }
         if buf.is_empty() {
             return Err(ServiceError::BadAnswer);
@@ -469,14 +539,22 @@ async fn exchange(
 
 pub async fn fetch_accounts(
     socket_path: &std::path::Path,
+    expected_peer_uid: u32,
     timeout: Duration,
 ) -> Result<Vec<AccountRow>, ServiceError> {
-    let raw = exchange(socket_path, timeout, &RequestWire::Accounts {}).await?;
+    let raw = exchange(
+        socket_path,
+        expected_peer_uid,
+        timeout,
+        &RequestWire::Accounts {},
+    )
+    .await?;
     validate_accounts_json(&raw)
 }
 
 pub async fn connect_mailbox(
     socket_path: &std::path::Path,
+    expected_peer_uid: u32,
     timeout: Duration,
     id: MailboxId,
     code: &str,
@@ -485,6 +563,7 @@ pub async fn connect_mailbox(
 ) -> Result<ConnectOutcome, ServiceError> {
     let raw = exchange(
         socket_path,
+        expected_peer_uid,
         timeout,
         &RequestWire::Connect {
             id,
@@ -499,9 +578,16 @@ pub async fn connect_mailbox(
 
 pub async fn disconnect_mailbox(
     socket_path: &std::path::Path,
+    expected_peer_uid: u32,
     timeout: Duration,
     id: MailboxId,
 ) -> Result<DisconnectReply, ServiceError> {
-    let raw = exchange(socket_path, timeout, &RequestWire::Disconnect { id }).await?;
+    let raw = exchange(
+        socket_path,
+        expected_peer_uid,
+        timeout,
+        &RequestWire::Disconnect { id },
+    )
+    .await?;
     validate_disconnect_json(&raw)
 }

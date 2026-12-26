@@ -14,7 +14,7 @@ fn settings_off_when_unset_or_empty() {
 #[test]
 fn settings_require_account_and_safe_absolute_socket_path() {
     let err = Settings::read(|k| match k {
-        SOCKET_ENV => Some("/run/mail/server.sock".into()),
+        SOCKET_ENV => Some("/run/mail-server/control.sock".into()),
         _ => None,
     })
     .unwrap_err();
@@ -23,6 +23,12 @@ fn settings_require_account_and_safe_absolute_socket_path() {
     for bad in [
         "relative/path.sock",
         "/run/../etc/passwd",
+        "/run/./control.sock",
+        "/run/mail-server/",
+        "/run//control.sock",
+        "///",
+        "/.",
+        "/..",
         "/run/has space.sock",
         "/run/$bad.sock",
         "/",
@@ -36,7 +42,7 @@ fn settings_require_account_and_safe_absolute_socket_path() {
     }
 
     let ok = Settings::read(|k| match k {
-        SOCKET_ENV => Some("/run/mail/server.sock".into()),
+        SOCKET_ENV => Some("/run/mail-server/control.sock".into()),
         k if k == novie_tab::ACCOUNT_ENV => Some("acc-1".into()),
         _ => None,
     })
@@ -44,6 +50,8 @@ fn settings_require_account_and_safe_absolute_socket_path() {
     .unwrap();
     assert!(ok.is_for("acc-1"));
     assert!(!ok.is_for("acc-2"));
+    assert_eq!(ok.expected_peer_uid(), socket::MAIL_SERVICE_UID);
+    assert_eq!(socket::MAIL_SERVICE_UID, 10101);
 }
 
 #[test]
@@ -192,4 +200,49 @@ fn public_origin_validation() {
     assert!(validate_public_origin("http://noevia.example").is_none());
     assert!(validate_public_origin("https://noevia.example/sub").is_none());
     assert!(validate_public_origin("https://user@noevia.example").is_none());
+}
+
+#[test]
+fn session_cookie_is_samesite_lax_for_oauth_return() {
+    let cookies = server_account::util::session_cookies("tok", "csrf", true);
+    let Some(session) = cookies.iter().find(|c| c.starts_with("cowork_session=")) else {
+        assert!(false, "missing cowork_session cookie");
+        return;
+    };
+    assert!(
+        session.contains("SameSite=Lax"),
+        "GET /api/mail/google/back requires SameSite=Lax on cowork_session: {session}"
+    );
+    assert!(!session.contains("SameSite=Strict"));
+}
+
+#[test]
+fn duplicate_keys_and_64kib_boundary_are_exact() {
+    let dup_accts = br#"{"accounts":[],"accounts":[]}"#;
+    assert_eq!(
+        validate_accounts_json(dup_accts).unwrap_err(),
+        ServiceError::BadAnswer
+    );
+    let dup_disc = br#"{"disconnected":false,"disconnected":true,"revokedAtGoogle":true}"#;
+    assert_eq!(
+        validate_disconnect_json(dup_disc).unwrap_err(),
+        ServiceError::BadAnswer
+    );
+
+    let base = br#"{"accounts":[]}"#;
+    let pad_ok = vec![b' '; socket::MAX_RESPONSE_BYTES - base.len()];
+    let mut exact = pad_ok;
+    exact.extend_from_slice(base);
+    exact.push(b'\n');
+    assert_eq!(exact.len(), socket::MAX_RESPONSE_BYTES + 1);
+    assert!(validate_accounts_json(&exact).is_ok());
+
+    let mut over = vec![b' '; socket::MAX_RESPONSE_BYTES - base.len() + 1];
+    over.extend_from_slice(base);
+    over.push(b'\n');
+    assert_eq!(over.len(), socket::MAX_RESPONSE_BYTES + 2);
+    assert_eq!(
+        validate_accounts_json(&over).unwrap_err(),
+        ServiceError::BadAnswer
+    );
 }

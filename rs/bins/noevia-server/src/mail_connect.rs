@@ -21,6 +21,7 @@ use socket::{AccountRow, ConnectFailCode, ConnectOutcome, EndReason, MailState, 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 /// Absolute path to the isolated mail service's Unix socket. Unset or empty = feature off.
@@ -46,6 +47,7 @@ const MAX_STATE_LEN: usize = 256;
 pub struct Settings {
     account: String,
     socket: PathBuf,
+    expected_peer_uid: u32,
     timeout: Duration,
 }
 
@@ -82,6 +84,7 @@ impl Settings {
         Ok(Some(Self {
             account,
             socket: PathBuf::from(socket_trimmed),
+            expected_peer_uid: socket::MAIL_SERVICE_UID,
             timeout: socket::MAX_TIMEOUT,
         }))
     }
@@ -96,6 +99,16 @@ impl Settings {
         self.timeout = timeout.clamp(Duration::from_millis(50), socket::MAX_TIMEOUT);
     }
 
+    /// Overrides the expected `SO_PEERCRED` UID for tests against an unprivileged synthetic service.
+    /// Production always uses [`socket::MAIL_SERVICE_UID`].
+    pub fn set_expected_peer_uid_for_test(&mut self, uid: u32) {
+        self.expected_peer_uid = uid;
+    }
+
+    pub fn expected_peer_uid(&self) -> u32 {
+        self.expected_peer_uid
+    }
+
     pub fn socket(&self) -> &std::path::Path {
         &self.socket
     }
@@ -107,9 +120,13 @@ impl Settings {
 
 fn valid_socket_path(p: &str) -> bool {
     p.starts_with('/')
+        && !p.ends_with('/')
         && p.len() > 1
         && p.len() <= 107
-        && !p.split('/').any(|seg| seg == "..")
+        && !p
+            .split('/')
+            .skip(1)
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
         && p.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
 }
@@ -219,6 +236,10 @@ type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 /// In-memory state owned by `App`. Nothing here is persisted to disk or database.
 pub struct State {
     inner: Mutex<Inner>,
+    /// One concurrent slot for `GET /api/mail/accounts` polls; never blocks actions.
+    poll_slot: Arc<Semaphore>,
+    /// One concurrent slot for Connect / Disconnect / callback exchanges.
+    action_slot: Arc<Semaphore>,
     clock_offset_ms: std::sync::atomic::AtomicI64,
     log: Mutex<Option<LogFn>>,
 }
@@ -237,6 +258,8 @@ impl State {
                 snapshots: [None, None],
                 last_tries: [None, None],
             }),
+            poll_slot: Arc::new(Semaphore::new(1)),
+            action_slot: Arc::new(Semaphore::new(1)),
             clock_offset_ms: std::sync::atomic::AtomicI64::new(0),
             log: Mutex::new(None),
         }
@@ -591,7 +614,7 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             };
             let owner = _owner;
             match other {
-                Route::Accounts => handle_accounts(app, &settings).await,
+                Route::Accounts => handle_accounts(app, &settings, &owner).await,
                 Route::Connect(_id) => handle_connect(app, &settings, owner, req).await,
                 Route::Disconnect(id) => handle_disconnect(app, &settings, id).await,
                 Route::Back => unreachable!(),
@@ -629,10 +652,117 @@ fn account_json(
     })
 }
 
-async fn handle_accounts(app: &Arc<App>, settings: &Settings) -> Response<Body> {
+/// Checks whether a pending flow's owning session is still live, unexpired, unblocked, and admin.
+fn session_still_live(app: &App, session_hash: &str, now_ms: i64) -> bool {
+    use server_auth::js;
+    use server_store::rusqlite::types::Value as SqlVal;
+    let Ok(store) = app.identity.store_blocking() else {
+        return false;
+    };
+    let found = store.read(|r| {
+        r.row(
+            "SELECT u.disabled_at, u.role, s.expires_at, s.last_seen_at \
+             FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=?1",
+            [session_hash],
+            |row| {
+                Ok((
+                    row.get::<_, SqlVal>(0)?,
+                    row.get::<_, SqlVal>(1)?,
+                    row.get::<_, SqlVal>(2)?,
+                    row.get::<_, SqlVal>(3)?,
+                ))
+            },
+        )
+    });
+    let Ok(Some((disabled_at, role, expires_at, last_seen_at))) = found else {
+        return false;
+    };
+    let now_f = now_ms as f64;
+    let is_admin = js::text(&role) == Some("admin");
+    let not_disabled = !js::truthy(&disabled_at);
+    let not_expired = js::number(&expires_at).is_some_and(|e| e > now_f);
+    let not_idle =
+        js::number(&last_seen_at).is_some_and(|l| l + server_auth::identity::IDLE_MS > now_f);
+    is_admin && not_disabled && not_expired && not_idle
+}
+
+/// Drops any pending flow belonging to a session that is signing out (`POST /api/auth/logout`).
+pub async fn before_sign_out(app: &Arc<App>, creds: &Creds) -> Option<String> {
+    app.config.mail_connect.as_ref()?;
+    let owner = check_owner(app, creds, novie_tab::SIGN_OUT).await?;
+    Some(owner.session_hash)
+}
+
+/// Clears any pending tries owned by the signed-out session.
+pub fn after_sign_out(app: &Arc<App>, session_hash: &str) {
+    if let Ok(mut inner) = app.mail_connect.inner.lock() {
+        for slot in &mut inner.pending {
+            if slot
+                .as_ref()
+                .is_some_and(|p| ct_eq(p.session_hash.as_bytes(), session_hash.as_bytes()))
+            {
+                *slot = None;
+            }
+        }
+    }
+}
+
+async fn prune_stale_pending(app: &Arc<App>, owner_session_hash: &str, now: i64) {
+    let mut to_check: Vec<(usize, String)> = Vec::new();
+    if let Ok(mut inner) = app.mail_connect.inner.lock() {
+        for (idx, slot) in inner.pending.iter_mut().enumerate() {
+            let expired = slot.as_ref().is_some_and(|p| now > p.expires_at_ms);
+            if expired {
+                *slot = None;
+            } else if let Some(p) = slot.as_ref() {
+                if !ct_eq(p.session_hash.as_bytes(), owner_session_hash.as_bytes()) {
+                    to_check.push((idx, p.session_hash.clone()));
+                }
+            }
+        }
+        for slot in &mut inner.last_tries {
+            if slot.as_ref().is_some_and(|lt| now > lt.expires_at_ms) {
+                *slot = None;
+            }
+        }
+    }
+    for (idx, sess_hash) in to_check {
+        let app_c = Arc::clone(app);
+        let hash_c = sess_hash.clone();
+        let live = tokio::task::spawn_blocking(move || session_still_live(&app_c, &hash_c, now))
+            .await
+            .unwrap_or(false);
+        if !live {
+            if let Ok(mut inner) = app.mail_connect.inner.lock() {
+                if inner.pending[idx]
+                    .as_ref()
+                    .is_some_and(|p| ct_eq(p.session_hash.as_bytes(), sess_hash.as_bytes()))
+                {
+                    inner.pending[idx] = None;
+                }
+            }
+        }
+    }
+}
+
+async fn handle_accounts(app: &Arc<App>, settings: &Settings, owner: &Owner) -> Response<Body> {
     let since = Instant::now();
-    let fetched = socket::fetch_accounts(settings.socket(), settings.timeout()).await;
     let now = app.mail_connect.now_ms();
+    prune_stale_pending(app, &owner.session_hash, now).await;
+
+    let permit = Arc::clone(&app.mail_connect.poll_slot).try_acquire_owned();
+    let (fetched, outcome_override) = match permit {
+        Ok(_permit) => (
+            socket::fetch_accounts(
+                settings.socket(),
+                settings.expected_peer_uid(),
+                settings.timeout(),
+            )
+            .await,
+            None,
+        ),
+        Err(_) => (Err(socket::ServiceError::IoError), Some("busy")),
+    };
     let now_rfc = format_rfc3339_secs(now);
 
     let mut out = Vec::new();
@@ -642,18 +772,6 @@ async fn handle_accounts(app: &Arc<App>, settings: &Settings) -> Response<Body> 
                 Ok(g) => g,
                 Err(_) => return no_store_json(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "Unavailable", "code": "service"})),
             };
-            // Drop expired pending flows and lastTry entries.
-            for slot in &mut inner.pending {
-                if slot.as_ref().is_some_and(|p| now > p.expires_at_ms) {
-                    *slot = None;
-                }
-            }
-            for slot in &mut inner.last_tries {
-                if slot.as_ref().is_some_and(|lt| now > lt.expires_at_ms) {
-                    *slot = None;
-                }
-            }
-
             let mut present = [false; 2];
             for row in &rows {
                 present[row.id.index()] = true;
@@ -711,16 +829,6 @@ async fn handle_accounts(app: &Arc<App>, settings: &Settings) -> Response<Body> 
                 Ok(g) => g,
                 Err(_) => return no_store_json(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "Unavailable", "code": "service"})),
             };
-            for slot in &mut inner.pending {
-                if slot.as_ref().is_some_and(|p| now > p.expires_at_ms) {
-                    *slot = None;
-                }
-            }
-            for slot in &mut inner.last_tries {
-                if slot.as_ref().is_some_and(|lt| now > lt.expires_at_ms) {
-                    *slot = None;
-                }
-            }
             for id in MailboxId::ALL {
                 let idx = id.index();
                 let snap = inner.snapshots[idx].as_ref();
@@ -741,7 +849,13 @@ async fn handle_accounts(app: &Arc<App>, settings: &Settings) -> Response<Body> 
                 let lt = inner.last_tries[idx].as_ref();
                 out.push(account_json(id, &view, MailState::Unknown, last, lt));
             }
-            note_op(&app.mail_connect, "accounts", err.code(), None, since);
+            note_op(
+                &app.mail_connect,
+                "accounts",
+                outcome_override.unwrap_or_else(|| err.code()),
+                None,
+                since,
+            );
         }
     }
 
@@ -790,8 +904,22 @@ async fn handle_connect(
         );
     };
 
+    let Ok(_action_permit) = Arc::clone(&app.mail_connect.action_slot).try_acquire_owned() else {
+        note_op(&app.mail_connect, "connect", "busy", Some(id), since);
+        return no_store_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error": "The mail service is busy. Try again in a moment.", "code": "service"}),
+        );
+    };
+
     // Check the mail service is alive, fetch the client ID, and verify not already connected.
-    let rows = match socket::fetch_accounts(settings.socket(), settings.timeout()).await {
+    let rows = match socket::fetch_accounts(
+        settings.socket(),
+        settings.expected_peer_uid(),
+        settings.timeout(),
+    )
+    .await
+    {
         Ok(rows) => rows,
         Err(err) => {
             note_op(&app.mail_connect, "connect", err.code(), Some(id), since);
@@ -867,7 +995,21 @@ async fn handle_connect(
 
 async fn handle_disconnect(app: &Arc<App>, settings: &Settings, id: MailboxId) -> Response<Body> {
     let since = Instant::now();
-    match socket::disconnect_mailbox(settings.socket(), settings.timeout(), id).await {
+    let Ok(_action_permit) = Arc::clone(&app.mail_connect.action_slot).try_acquire_owned() else {
+        note_op(&app.mail_connect, "disconnect", "busy", Some(id), since);
+        return no_store_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error": "The mail service is busy. Try again in a moment.", "code": "service"}),
+        );
+    };
+    match socket::disconnect_mailbox(
+        settings.socket(),
+        settings.expected_peer_uid(),
+        settings.timeout(),
+        id,
+    )
+    .await
+    {
         Ok(reply) if reply.disconnected => {
             let now = app.mail_connect.now_ms();
             if let Ok(mut inner) = app.mail_connect.inner.lock() {
@@ -1054,8 +1196,13 @@ async fn handle_back(
     };
 
     // 6. Ask the mail service to swap code + PKCE verifier at Google.
+    let Ok(_action_permit) = Arc::clone(&app.mail_connect.action_slot).try_acquire_owned() else {
+        note_op(&app.mail_connect, "back", "busy", Some(flow.mailbox), since);
+        return redirect_back(Some(flow.mailbox), BackResult::Service);
+    };
     let outcome = socket::connect_mailbox(
         settings.socket(),
+        settings.expected_peer_uid(),
         settings.timeout(),
         flow.mailbox,
         &code,
@@ -1092,7 +1239,13 @@ async fn handle_back(
             ConnectFailCode::Away => (BackResult::Service, "svc_away"),
             ConnectFailCode::ConnectedAlready => {
                 // Spec: `connected_already` = `connected` after a fresh look at `accounts`.
-                match socket::fetch_accounts(settings.socket(), settings.timeout()).await {
+                match socket::fetch_accounts(
+                    settings.socket(),
+                    settings.expected_peer_uid(),
+                    settings.timeout(),
+                )
+                .await
+                {
                     Ok(rows) => {
                         let is_connected = rows
                             .iter()

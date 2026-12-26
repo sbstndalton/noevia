@@ -249,9 +249,15 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         }
     };
     request.body = body;
-    // Signing out also ends the unlock of the Agents tab in this browser (novie_tab.rs).
+    // Signing out also ends the unlock of the Agents tab in this browser (novie_tab.rs)
+    // and any pending Connect Gmail try owned by this session (mail_connect.rs).
     let novie_pass = if path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
         crate::novie_tab::before_sign_out(app, &request.creds).await
+    } else {
+        None
+    };
+    let mail_session = if path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
+        crate::mail_connect::before_sign_out(app, &request.creds).await
     } else {
         None
     };
@@ -431,6 +437,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
                 crate::novie_tab::after_sign_out(app, pass, &mut res);
+            }
+            if let Some(session_hash) = mail_session.filter(|_| signed_out) {
+                crate::mail_connect::after_sign_out(app, &session_hash);
             }
             res
         }

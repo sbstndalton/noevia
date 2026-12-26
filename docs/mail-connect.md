@@ -8,7 +8,12 @@ on Noevia's web server. It is off by default.
 
 | Variable | Value |
 |---|---|
-| `NOEVIA_MAIL_SOCKET` | Absolute path of the mail service's Unix socket (e.g. `/run/mail-service/server.sock`). Unset or empty = off. |
+| `NOEVIA_MAIL_SOCKET` | Absolute path of the mail service's Unix socket (`/run/mail-server/control.sock`). Unset or empty = off. |
+
+The socket directory is `2750` owned by `10101:10201`, the socket itself is `0660`, and the web app
+joins supplementary group `10201`. Before sending any bytes, `noevia-server` walks the parent
+directories with `O_NOFOLLOW`, verifies the target is a non-symlink Unix socket, and checks
+`SO_PEERCRED` matches UID `10101` (`MAIL_SERVICE_UID`).
 
 The allowed account is the same account id configured for Novie's page
 (`NOEVIA_NOVIE_TAB_ACCOUNT`). It must be an administrator in a browser session. When
@@ -41,9 +46,12 @@ same `Origin` and CSRF checks as other browser-session writes.
   are rejected with `403` without consuming pending state. `HEAD` is never converted to `GET`.
   A `not_here` return still removes any matching pending try at once without using `code` or
   revealing whether the try was known.
-- The mail service socket exchanges one JSON line per fresh connection, with a 64 KiB response cap
-  and a 20 s maximum timeout. Unknown words, duplicate keys, wrong shapes, or extra fields drop the
-  entire answer and are treated as not answered.
+- The mail service socket exchanges one `\n`-terminated JSON line per fresh connection, with a
+  64 KiB content limit on both read and parse, a 20 s maximum timeout, and at most 2 concurrent
+  exchanges (1 poll slot for `GET /api/mail/accounts` and 1 action slot for connect/disconnect/back;
+  extra calls return immediately as unavailable/busy without waiting, so a poll never blocks Connect
+  or Disconnect). Unterminated EOF, unknown words, duplicate keys, wrong shapes, extra fields,
+  symlinks, non-sockets, or wrong peer UIDs drop the exchange and log only a fixed code.
 - `code`, `state`, `verifier`, `client`, and error descriptions are never logged, stored, or placed
   in redirect URLs. Any reverse proxy in front of `noevia-server` must likewise omit query strings
   from access logs for `/api/mail/google/back`.

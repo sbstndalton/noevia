@@ -23,8 +23,9 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UnixListener};
 
@@ -66,6 +67,7 @@ struct FakeMailService {
     _dir: tempfile::TempDir,
     socket_path: PathBuf,
     state: Arc<Mutex<FakeMailState>>,
+    bytes_in: Arc<AtomicUsize>,
     _task: tokio::task::AbortHandle,
 }
 
@@ -106,7 +108,7 @@ fn default_novie_row(state: &str, client: Option<&str>) -> Value {
 impl FakeMailService {
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let socket_path = dir.path().join("mail.sock");
+        let socket_path = dir.path().join("control.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
         let state = Arc::new(Mutex::new(FakeMailState {
             accounts_mode: ReplyMode::Normal,
@@ -124,15 +126,22 @@ impl FakeMailService {
             saw_connect_after: false,
             received: Vec::new(),
         }));
+        let bytes_in = Arc::new(AtomicUsize::new(0));
         let st = Arc::clone(&state);
+        let bi = Arc::clone(&bytes_in);
         let handle = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let st = Arc::clone(&st);
+                let bi = Arc::clone(&bi);
                 tokio::spawn(async move {
                     let (rd, mut wr) = stream.into_split();
                     let mut reader = BufReader::new(rd);
                     let mut line = String::new();
-                    if reader.read_line(&mut line).await.is_err() || line.is_empty() {
+                    let Ok(n) = reader.read_line(&mut line).await else {
+                        return;
+                    };
+                    bi.fetch_add(n, Ordering::SeqCst);
+                    if n == 0 || line.is_empty() {
                         return;
                     }
                     let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
@@ -166,9 +175,7 @@ impl FakeMailService {
                         ReplyMode::Normal => {
                             let _ = wr.write_all(format!("{body}\n").as_bytes()).await;
                         }
-                        ReplyMode::Silent => {
-                            // Close immediately with zero bytes.
-                        }
+                        ReplyMode::Silent => {}
                         ReplyMode::Slow(d) => {
                             tokio::time::sleep(d).await;
                             let _ = wr.write_all(format!("{body}\n").as_bytes()).await;
@@ -189,6 +196,7 @@ impl FakeMailService {
             _dir: dir,
             socket_path,
             state,
+            bytes_in,
             _task: handle.abort_handle(),
         }
     }
@@ -199,6 +207,11 @@ impl FakeMailService {
 
     fn clear_received(&self) {
         self.state.lock().unwrap().received.clear();
+        self.bytes_in.store(0, Ordering::SeqCst);
+    }
+
+    fn bytes_received(&self) -> usize {
+        self.bytes_in.load(Ordering::SeqCst)
     }
 }
 
@@ -248,7 +261,17 @@ impl Drop for Front {
 
 impl Front {
     async fn start(data: &Path, socket: Option<&Path>) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
+        let uid = rustix::process::getuid().as_raw();
+        Self::start_with(data, socket, Some(uid), Some(OURS), Duration::from_millis(400)).await
+    }
+
+    async fn start_with(
+        data: &Path,
+        socket: Option<&Path>,
+        peer_uid_override: Option<u32>,
+        public_origin: Option<&str>,
+        timeout: Duration,
+    ) -> Self {
         static START_SEQ: AtomicU64 = AtomicU64::new(1);
         let start_id = format!("{:032x}", START_SEQ.fetch_add(1, Ordering::Relaxed));
         let mut env: HashMap<&str, String> = HashMap::from([
@@ -256,18 +279,23 @@ impl Front {
             ("UI_PORT", "1".into()),
             ("UI_DATA_DIR", data.display().to_string()),
             ("NOEVIA_WEB_DIST", data.join("dist").display().to_string()),
-            ("PUBLIC_ORIGIN", OURS.into()),
             ("LEGACY_AUTH_COMPAT", "true".into()),
             ("UI_AUTH_TOKEN", SHARED.replace("Bearer ", "")),
             ("NOEVIA_NOVIE_TAB_ACCOUNT", A.into()),
             ("NOEVIA_START_ID", start_id),
         ]);
+        if let Some(o) = public_origin {
+            env.insert("PUBLIC_ORIGIN", o.into());
+        }
         if let Some(s) = socket {
             env.insert("NOEVIA_MAIL_SOCKET", s.display().to_string());
         }
         let mut cfg = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
         if let Some(mc) = cfg.mail_connect.as_mut() {
-            mc.set_timeout(Duration::from_millis(400));
+            mc.set_timeout(timeout);
+            if let Some(uid) = peer_uid_override {
+                mc.set_expected_peer_uid_for_test(uid);
+            }
         }
         let app = App::new(cfg);
         // Register native feature context so GET /api/features answers 200 instead of 503.
@@ -276,7 +304,6 @@ impl Front {
                 source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason,
                 ContextSource, Control, Registration, Reply, Snapshot, Uuid,
             };
-            use std::time::Instant;
             let layer = app.feature_context.clone().unwrap();
             let controller = layer.controller();
             let writer = app.writes.writer().unwrap();
@@ -495,15 +522,16 @@ async fn feature_flag_and_access_gate_are_strictly_owner_browser_session() {
         ("missing csrf", vec![("cookie", ADMIN), ("origin", OURS), ("sec-fetch-site", "same-origin")]),
         ("wrong csrf", vec![("cookie", ADMIN), ("origin", OURS), ("sec-fetch-site", "same-origin"), ("x-csrf-token", "wrong")]),
         ("wrong origin", vec![("cookie", ADMIN), ("origin", "https://evil.test"), ("sec-fetch-site", "same-origin"), ("x-csrf-token", "csrf")]),
+        ("write no origin or fetch site", vec![("cookie", ADMIN), ("x-csrf-token", "csrf")]),
     ];
 
     for (who, hdrs) in &others {
-        if matches!(*who, "member" | "other admin") {
+        if matches!(*who, "member" | "other admin" | "device token" | "legacy shared token") {
             let f = call(on.addr, "GET", "/api/features", hdrs, "").await;
-            assert_eq!(f.status, 200, "{who}");
+            assert_eq!(f.status, 200, "{who}: {}", f.body);
             assert!(!f.body.contains("\"mail\""), "{who}: {}", f.body);
         }
-        if !matches!(*who, "missing csrf" | "wrong csrf" | "wrong origin") {
+        if !matches!(*who, "missing csrf" | "wrong csrf" | "wrong origin" | "write no origin or fetch site") {
             let r = call(on.addr, "GET", "/api/mail/accounts", hdrs, "").await;
             assert_eq!(r.status, 404, "{who} GET accounts");
             assert_eq!(r.cache_control(), Some("no-store"));
@@ -568,10 +596,13 @@ async fn full_flow_pkce_host_header_independence_and_no_secret_leaks() {
     assert_eq!(waiting.json()["accounts"][0]["state"], "waiting");
     assert!(waiting.json()["accounts"][0]["last"].is_null());
 
-    // Embedded / fetched / HEAD callback requests are rejected and DO NOT consume state.
+    // Embedded / fetched / HEAD / POST / DELETE callback requests are rejected and DO NOT consume state.
     let back_path = format!("/api/mail/google/back?code={CODE_MARKER}&state={state}");
-    let head_res = call(on.addr, "HEAD", &back_path, &nav_headers(ADMIN), "").await;
-    assert_eq!(head_res.status, 405);
+    for method in ["HEAD", "POST", "DELETE"] {
+        let res = call(on.addr, method, &back_path, &nav_headers(ADMIN), "").await;
+        assert_eq!(res.status, 405, "{method}");
+        assert_eq!(res.headers.get("allow").and_then(|v| v.to_str().ok()), Some("GET"));
+    }
     for (mode, dest, site) in [
         ("navigate", "iframe", "cross-site"),
         ("cors", "empty", "cross-site"),
@@ -628,6 +659,120 @@ async fn full_flow_pkce_host_header_independence_and_no_secret_leaks() {
         &[CODE_MARKER, &state, verifier, HIS_CLIENT_MARKER, NOVIE_CLIENT_MARKER, SECRET_MARKER, CLIENT_SECRET_MARKER],
         "logs and answers",
     );
+}
+
+#[tokio::test]
+async fn socket_peer_cred_symlink_and_non_socket_are_refused_without_sending_bytes() {
+    let data = tempfile::tempdir().unwrap();
+    accounts_seed(data.path());
+    let svc = FakeMailService::start().await;
+
+    // 1. Default peer UID (10101) rejects a listener owned by the test user, sending 0 bytes.
+    let wrong_peer = Front::start_with(
+        data.path(),
+        Some(&svc.socket_path),
+        None, // production default: MAIL_SERVICE_UID (10101)
+        Some(OURS),
+        Duration::from_millis(400),
+    )
+    .await;
+    svc.clear_received();
+    let r = call(wrong_peer.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json()["accounts"][0]["state"], "unknown");
+    let c = call(wrong_peer.addr, "POST", "/api/mail/accounts/his/connect", &owner_write(), "").await;
+    assert_eq!(c.status, 503);
+    assert_eq!(c.json()["code"], "service");
+    let d = call(wrong_peer.addr, "DELETE", "/api/mail/accounts/his", &owner_write(), "").await;
+    assert_eq!(d.status, 503);
+    assert_eq!(d.json()["code"], "service");
+    assert_eq!(svc.bytes_received(), 0, "must send zero bytes before peer_cred check passes");
+    assert!(wrong_peer.all_logs().contains("peer_refused"));
+    drop(wrong_peer);
+
+    // 2. Symlink pointing to the real socket is refused with zero bytes sent.
+    let link_dir = tempfile::tempdir().unwrap();
+    let symlink_path = link_dir.path().join("link.sock");
+    std::os::unix::fs::symlink(&svc.socket_path, &symlink_path).unwrap();
+    let sym_front = Front::start(data.path(), Some(&symlink_path)).await;
+    svc.clear_received();
+    let r = call(sym_front.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(r.json()["accounts"][0]["state"], "unknown");
+    let c = call(sym_front.addr, "POST", "/api/mail/accounts/his/connect", &owner_write(), "").await;
+    assert_eq!(c.status, 503);
+    assert_eq!(c.json()["code"], "service");
+    assert_eq!(svc.bytes_received(), 0, "must send zero bytes through symlink");
+    assert!(sym_front.all_logs().contains("bad_socket"));
+    drop(sym_front);
+
+    // 3. Regular file at socket path is refused.
+    let file_path = link_dir.path().join("not-a-socket");
+    std::fs::write(&file_path, "nope").unwrap();
+    let file_front = Front::start(data.path(), Some(&file_path)).await;
+    let r = call(file_front.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(r.json()["accounts"][0]["state"], "unknown");
+    assert!(file_front.all_logs().contains("bad_socket"));
+}
+
+#[tokio::test]
+async fn concurrency_caps_at_one_poll_and_one_action_and_poll_never_blocks_action() {
+    let data = tempfile::tempdir().unwrap();
+    accounts_seed(data.path());
+    let svc = FakeMailService::start().await;
+    let uid = rustix::process::getuid().as_raw();
+    let on = Front::start_with(
+        data.path(),
+        Some(&svc.socket_path),
+        Some(uid),
+        Some(OURS),
+        Duration::from_millis(1500),
+    )
+    .await;
+
+    // Hold poll_slot with a slow accounts poll.
+    svc.state.lock().unwrap().accounts_mode = ReplyMode::Slow(Duration::from_millis(600));
+    let addr = on.addr;
+    let poll1 = tokio::spawn(async move {
+        call(addr, "GET", "/api/mail/accounts", &owner_read(), "").await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Second poll fails fast as unknown / busy (never waits behind poll1).
+    let t0 = Instant::now();
+    let poll2 = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert!(t0.elapsed() < Duration::from_millis(250), "second poll waited: {:?}", t0.elapsed());
+    assert_eq!(poll2.json()["accounts"][0]["state"], "unknown");
+    assert!(on.all_logs().contains("accounts busy"));
+
+    // Action (DELETE) is NOT blocked by the hung poll.
+    let t1 = Instant::now();
+    let del = call(on.addr, "DELETE", "/api/mail/accounts/his", &owner_write(), "").await;
+    assert!(t1.elapsed() < Duration::from_millis(250), "action waited for poll: {:?}", t1.elapsed());
+    assert_eq!(del.status, 200);
+    assert_eq!(poll1.await.unwrap().status, 200);
+
+    // Hold action_slot with a slow disconnect.
+    {
+        let mut g = svc.state.lock().unwrap();
+        g.accounts_mode = ReplyMode::Normal;
+        g.disconnect_mode = ReplyMode::Slow(Duration::from_millis(600));
+    }
+    let del1 = tokio::spawn(async move {
+        call(addr, "DELETE", "/api/mail/accounts/his", &owner_write(), "").await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Second action (DELETE + POST connect) fails fast as 503 service / busy.
+    let t2 = Instant::now();
+    let del2 = call(on.addr, "DELETE", "/api/mail/accounts/his", &owner_write(), "").await;
+    assert!(t2.elapsed() < Duration::from_millis(250), "second action waited: {:?}", t2.elapsed());
+    assert_eq!(del2.status, 503);
+    assert_eq!(del2.json()["code"], "service");
+    let conn2 = call(on.addr, "POST", "/api/mail/accounts/his/connect", &owner_write(), "").await;
+    assert_eq!(conn2.status, 503);
+    assert!(on.all_logs().contains("disconnect busy"));
+    assert!(on.all_logs().contains("connect busy"));
+    assert_eq!(del1.await.unwrap().status, 200);
 }
 
 #[tokio::test]
@@ -728,6 +873,243 @@ async fn state_binding_expiry_replace_cancel_and_session_rules() {
 }
 
 #[tokio::test]
+async fn session_ended_expired_blocked_or_demoted_blocks_return_and_clears_waiting() {
+    let data = tempfile::tempdir().unwrap();
+    accounts_seed(data.path());
+    let svc = FakeMailService::start().await;
+    let on = Front::start(data.path(), Some(&svc.socket_path)).await;
+    let db_path = data.path().join("cowork.db");
+
+    let start_in = |cookie: &'static str| async move {
+        let h = vec![
+            ("cookie", cookie),
+            ("origin", OURS),
+            ("sec-fetch-site", "same-origin"),
+            ("x-csrf-token", "csrf"),
+        ];
+        let r = call(on.addr, "POST", "/api/mail/accounts/his/connect", &h, "").await;
+        assert_eq!(r.status, 200);
+        let (_, q) = parse_auth_url(r.json()["url"].as_str().unwrap());
+        q["state"].clone()
+    };
+
+    // 1. Sign-out via POST /api/auth/logout clears waiting immediately and blocks return.
+    let s_logout = start_in(SECOND_SESSION).await;
+    let logout_h = vec![
+        ("cookie", SECOND_SESSION),
+        ("origin", OURS),
+        ("sec-fetch-site", "same-origin"),
+        ("x-csrf-token", "csrf"),
+    ];
+    let lo = call(on.addr, "POST", "/api/auth/logout", &logout_h, "").await;
+    assert_eq!(lo.status, 200);
+    assert_eq!(
+        call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await.json()["accounts"][0]["state"],
+        "none",
+        "waiting must clear on sign-out"
+    );
+    svc.clear_received();
+    let ret = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s_logout}"), &nav_headers(SECOND_SESSION), "").await;
+    assert_eq!(ret.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert!(svc.received().is_empty());
+
+    // Re-insert second-session for remaining checks.
+    let now = noevia_server::identity::now_ms();
+    let later = now + 86_400_000;
+    let reinsert = || {
+        Connection::open(&db_path)
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+                (hex("second-session"), A, hex("csrf"), now, later),
+            )
+            .unwrap();
+    };
+
+    // 2. Deleted session row clears waiting when polled from another live session and refuses return.
+    reinsert();
+    let s_del = start_in(SECOND_SESSION).await;
+    Connection::open(&db_path)
+        .unwrap()
+        .execute("DELETE FROM sessions WHERE id_hash=?1", [hex("second-session")])
+        .unwrap();
+    assert_eq!(
+        call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await.json()["accounts"][0]["state"],
+        "none",
+        "waiting must clear when owning session was deleted"
+    );
+    svc.clear_received();
+    let ret_del = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s_del}"), &nav_headers(SECOND_SESSION), "").await;
+    assert_eq!(ret_del.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert!(svc.received().is_empty());
+
+    // 3. Expired session row clears waiting and refuses return.
+    reinsert();
+    let s_exp = start_in(SECOND_SESSION).await;
+    Connection::open(&db_path)
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET expires_at=?1 WHERE id_hash=?2",
+            (now - 1000, hex("second-session")),
+        )
+        .unwrap();
+    assert_eq!(
+        call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await.json()["accounts"][0]["state"],
+        "none",
+        "waiting must clear when owning session expired"
+    );
+    svc.clear_received();
+    let ret_exp = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s_exp}"), &nav_headers(SECOND_SESSION), "").await;
+    assert_eq!(ret_exp.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert!(svc.received().is_empty());
+
+    // 4. Blocked user (disabled_at) between start and return: refused, nothing handed on.
+    reinsert();
+    let s_blk = start_in(SECOND_SESSION).await;
+    Connection::open(&db_path)
+        .unwrap()
+        .execute("UPDATE users SET disabled_at=?1 WHERE id=?2", (now, A))
+        .unwrap();
+    svc.clear_received();
+    let ret_blk = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s_blk}"), &nav_headers(SECOND_SESSION), "").await;
+    assert_eq!(ret_blk.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert!(svc.received().is_empty());
+    Connection::open(&db_path)
+        .unwrap()
+        .execute("UPDATE users SET disabled_at=NULL WHERE id=?1", [A])
+        .unwrap();
+
+    // 5. Demoted user (role='member') between start and return: refused, nothing handed on.
+    let s_dem = start_in(SECOND_SESSION).await;
+    Connection::open(&db_path)
+        .unwrap()
+        .execute("UPDATE users SET role='member' WHERE id=?1", [A])
+        .unwrap();
+    svc.clear_received();
+    let ret_dem = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s_dem}"), &nav_headers(SECOND_SESSION), "").await;
+    assert_eq!(ret_dem.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert!(svc.received().is_empty());
+}
+
+#[tokio::test]
+async fn traversal_dup_params_oversized_query_race_parallel_delete_and_no_origin() {
+    let data = tempfile::tempdir().unwrap();
+    accounts_seed(data.path());
+    let svc = FakeMailService::start().await;
+    svc.state.lock().unwrap().accounts_json = json!({
+        "accounts": [
+            default_his_row("none", Some(HIS_CLIENT_MARKER)),
+            default_novie_row("none", Some(NOVIE_CLIENT_MARKER)),
+        ]
+    });
+    let on = Front::start(data.path(), Some(&svc.socket_path)).await;
+
+    let start_mb = |mb: &str| async move {
+        let r = call(on.addr, "POST", &format!("/api/mail/accounts/{mb}/connect"), &owner_write(), "").await;
+        assert_eq!(r.status, 200);
+        let (_, q) = parse_auth_url(r.json()["url"].as_str().unwrap());
+        q["state"].clone()
+    };
+
+    // 1. Non-canonical traversal paths are rejected with 404 and do not consume state.
+    let s_trav = start_mb("his").await;
+    svc.clear_received();
+    assert_eq!(call(on.addr, "GET", "/api/x/../mail/accounts", &owner_read(), "").await.status, 404);
+    assert_eq!(
+        call(on.addr, "GET", &format!("/api/x/../mail/google/back?code=c&state={s_trav}"), &nav_headers(ADMIN), "").await.status,
+        404
+    );
+    assert_eq!(
+        call(on.addr, "HEAD", &format!("/api/x/../mail/google/back?code=c&state={s_trav}"), &nav_headers(ADMIN), "").await.status,
+        404
+    );
+    assert!(svc.received().is_empty());
+
+    // 2. Duplicate query params and oversized query string are rejected without calling connect.
+    let dup_code = call(
+        on.addr,
+        "GET",
+        &format!("/api/mail/google/back?code=a&code=b&state={s_trav}"),
+        &nav_headers(ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(dup_code.location(), Some("/#/settings/accounts-ai?mail=his&result=failed"));
+    let s_dup = start_mb("his").await;
+    let dup_state = call(
+        on.addr,
+        "GET",
+        &format!("/api/mail/google/back?code=a&state={s_dup}&state=extra"),
+        &nav_headers(ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(dup_state.location(), Some("/#/settings/accounts-ai?mail=his&result=failed"));
+    let big_q = format!("/api/mail/google/back?code={}&state=s", "a".repeat(4200));
+    let too_big = call(on.addr, "GET", &big_q, &nav_headers(ADMIN), "").await;
+    assert_eq!(too_big.location(), Some("/#/settings/accounts-ai?result=failed"));
+    assert!(svc.received().is_empty());
+
+    // 3. Concurrent callback race with identical state: exactly one succeeds, one gets too_old.
+    let s_race = start_mb("his").await;
+    svc.clear_received();
+    let p_race = format!("/api/mail/google/back?code=c&state={s_race}");
+    let addr = on.addr;
+    let p1 = p_race.clone();
+    let (r1, r2) = tokio::join!(
+        call(addr, "GET", &p1, &nav_headers(ADMIN), ""),
+        call(addr, "GET", &p_race, &nav_headers(ADMIN), ""),
+    );
+    let mut locs = vec![r1.location().unwrap_or(""), r2.location().unwrap_or("")];
+    locs.sort();
+    assert_eq!(
+        locs,
+        vec![
+            "/#/settings/accounts-ai?mail=his&result=connected",
+            "/#/settings/accounts-ai?result=too_old",
+        ]
+    );
+    assert_eq!(
+        svc.received().iter().filter(|v| v["do"] == "connect").count(),
+        1
+    );
+
+    // 4. Parallel his + novie flows do not clobber each other.
+    let s_his = start_mb("his").await;
+    let s_novie = start_mb("novie").await;
+    let h_done = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s_his}"), &nav_headers(ADMIN), "").await;
+    assert_eq!(h_done.location(), Some("/#/settings/accounts-ai?mail=his&result=connected"));
+    let list_mid = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(list_mid.json()["accounts"][1]["state"], "waiting");
+    let n_done = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s_novie}"), &nav_headers(ADMIN), "").await;
+    assert_eq!(n_done.location(), Some("/#/settings/accounts-ai?mail=novie&result=connected"));
+
+    // 5. DELETE clears an active waiting flow.
+    let s_del = start_mb("his").await;
+    let del = call(on.addr, "DELETE", "/api/mail/accounts/his", &owner_write(), "").await;
+    assert_eq!(del.status, 200);
+    let after_del = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(after_del.json()["accounts"][0]["state"], "none");
+    let stale = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s_del}"), &nav_headers(ADMIN), "").await;
+    assert_eq!(stale.location(), Some("/#/settings/accounts-ai?result=too_old"));
+    drop(on);
+
+    // 6. Missing PUBLIC_ORIGIN returns 409 code=no_origin.
+    let uid = rustix::process::getuid().as_raw();
+    let no_origin = Front::start_with(
+        data.path(),
+        Some(&svc.socket_path),
+        Some(uid),
+        None,
+        Duration::from_millis(400),
+    )
+    .await;
+    let res = call(no_origin.addr, "POST", "/api/mail/accounts/his/connect", &owner_write(), "").await;
+    assert_eq!(res.status, 409);
+    assert_eq!(res.json()["code"], "no_origin");
+}
+
+#[tokio::test]
 async fn every_connect_result_last_try_and_disconnect() {
     let data = tempfile::tempdir().unwrap();
     accounts_seed(data.path());
@@ -815,6 +1197,12 @@ async fn every_connect_result_last_try_and_disconnect() {
     let lying_del = call(on.addr, "DELETE", "/api/mail/accounts/his", &owner_write(), "").await;
     assert_eq!(lying_del.status, 503);
     assert_eq!(lying_del.json()["code"], "service");
+
+    // Duplicate JSON key on live disconnect answer returns 503.
+    svc.state.lock().unwrap().disconnect_mode =
+        ReplyMode::Raw("{\"disconnected\":false,\"disconnected\":true,\"revokedAtGoogle\":true}\n".into());
+    let dup_del = call(on.addr, "DELETE", "/api/mail/accounts/his", &owner_write(), "").await;
+    assert_eq!(dup_del.status, 503);
     svc.state.lock().unwrap().disconnect_mode = ReplyMode::Normal;
 
     // Confirmed disconnect returns 200.
@@ -838,7 +1226,7 @@ async fn every_connect_result_last_try_and_disconnect() {
 }
 
 #[tokio::test]
-async fn silent_slow_oversized_and_lying_service_are_dropped_cleanly() {
+async fn silent_slow_oversized_half_line_and_lying_service_are_dropped_cleanly() {
     let data = tempfile::tempdir().unwrap();
     accounts_seed(data.path());
     let svc = FakeMailService::start().await;
@@ -855,10 +1243,27 @@ async fn silent_slow_oversized_and_lying_service_are_dropped_cleanly() {
     let good_checked_at = good.json()["accounts"][0]["checkedAt"].as_str().unwrap().to_owned();
     assert_eq!(good.json()["accounts"].as_array().unwrap().len(), 2);
 
+    // Exact 64 KiB boundary: 65,536 content bytes + '\n' MUST succeed.
+    let base_ok = json!({"accounts": [default_his_row("connected", Some(HIS_CLIENT_MARKER))]}).to_string();
+    let pad_64k = " ".repeat(64 * 1024 - base_ok.len());
+    svc.state.lock().unwrap().accounts_mode = ReplyMode::Raw(format!("{pad_64k}{base_ok}\n"));
+    let exact_ok = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(exact_ok.json()["accounts"][0]["state"], "connected");
+
+    // Exact 64 KiB + 1 boundary: 65,537 content bytes + '\n' MUST fail as oversized.
+    let pad_over = " ".repeat(64 * 1024 - base_ok.len() + 1);
+    svc.state.lock().unwrap().accounts_mode = ReplyMode::Raw(format!("{pad_over}{base_ok}\n"));
+    let exact_over = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(exact_over.json()["accounts"][0]["state"], "unknown");
+
     let faults = vec![
         ReplyMode::Silent,
         ReplyMode::Slow(Duration::from_millis(800)),
         ReplyMode::Oversized,
+        // Half-line EOF without trailing '\n' (even though it is valid JSON!).
+        ReplyMode::Raw(r#"{"accounts":[]}"#.into()),
+        // Duplicate JSON key over the live socket.
+        ReplyMode::Raw(r#"{"accounts":[],"accounts":[]}"#.into() + "\n"),
         ReplyMode::Raw(format!(
             "{{\"accounts\":[{{\"id\":\"his\",\"state\":\"connected\",\"address\":\"a@example.test\",\"since\":null,\"lastRead\":null,\"endedAt\":null,\"reason\":null,\"rights\":[\"read\"],\"client\":\"{HIS_CLIENT_MARKER}\",\"refresh_token\":\"{SECRET_MARKER}\"}}]}}\n"
         )),
@@ -883,32 +1288,36 @@ async fn silent_slow_oversized_and_lying_service_are_dropped_cleanly() {
         assert_eq!(start.json()["code"], "service");
     }
 
-    // Lying connect answer with extra refresh_token MUST be dropped as service error.
-    {
-        let mut g = svc.state.lock().unwrap();
-        g.accounts_mode = ReplyMode::Normal;
-        g.accounts_json = json!({"accounts": [default_his_row("none", Some(HIS_CLIENT_MARKER))]});
-        g.connect_mode = ReplyMode::Raw(format!(
-            "{{\"result\":\"connected\",\"refresh_token\":\"{SECRET_MARKER}\",\"client_secret\":\"{CLIENT_SECRET_MARKER}\"}}\n"
-        ));
+    // Lying connect answer with extra refresh_token, duplicate key, or unterminated EOF -> service error.
+    for raw in [
+        format!("{{\"result\":\"connected\",\"refresh_token\":\"{SECRET_MARKER}\",\"client_secret\":\"{CLIENT_SECRET_MARKER}\"}}\n"),
+        "{\"result\":\"rights\",\"result\":\"connected\"}\n".into(),
+        "{\"result\":\"connected\"}".into(),
+    ] {
+        {
+            let mut g = svc.state.lock().unwrap();
+            g.accounts_mode = ReplyMode::Normal;
+            g.accounts_json = json!({"accounts": [default_his_row("none", Some(HIS_CLIENT_MARKER))]});
+            g.connect_mode = ReplyMode::Raw(raw);
+        }
+        let start = call(on.addr, "POST", "/api/mail/accounts/his/connect", &owner_write(), "").await;
+        assert_eq!(start.status, 200);
+        let (_, q) = parse_auth_url(start.json()["url"].as_str().unwrap());
+        let back = call(
+            on.addr,
+            "GET",
+            &format!("/api/mail/google/back?code={CODE_MARKER}&state={}", q["state"]),
+            &nav_headers(ADMIN),
+            "",
+        )
+        .await;
+        assert_eq!(back.location(), Some("/#/settings/accounts-ai?mail=his&result=service"));
+        assert_no_secrets_anywhere(
+            &on.all_logs(),
+            &[SECRET_MARKER, CLIENT_SECRET_MARKER, CODE_MARKER, &q["state"]],
+            "logs after lying connect",
+        );
     }
-    let start = call(on.addr, "POST", "/api/mail/accounts/his/connect", &owner_write(), "").await;
-    assert_eq!(start.status, 200);
-    let (_, q) = parse_auth_url(start.json()["url"].as_str().unwrap());
-    let back = call(
-        on.addr,
-        "GET",
-        &format!("/api/mail/google/back?code={CODE_MARKER}&state={}", q["state"]),
-        &nav_headers(ADMIN),
-        "",
-    )
-    .await;
-    assert_eq!(back.location(), Some("/#/settings/accounts-ai?mail=his&result=service"));
-    assert_no_secrets_anywhere(
-        &on.all_logs(),
-        &[SECRET_MARKER, CLIENT_SECRET_MARKER, CODE_MARKER, &q["state"]],
-        "logs after lying connect",
-    );
 }
 
 #[tokio::test]
