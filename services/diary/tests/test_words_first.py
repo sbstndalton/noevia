@@ -1087,7 +1087,6 @@ def test_the_page_is_told_once_the_busy_engine_took_the_message(diary, model, mo
     monkeypatch.setattr(llm, "BUSY_GAP_S", 0.2)
     monkeypatch.setattr(llm, "TAKEN_AFTER_S", 0.3)
     monkeypatch.setattr(appmod, "TALK_SILENCE_S", 0.2)
-    model.busy, model.busy_until = how, time.monotonic() + 1
     seen = {}
 
     def slowly(body):
@@ -1106,6 +1105,14 @@ def test_the_page_is_told_once_the_busy_engine_took_the_message(diary, model, mo
         return real(told, on_closed=on_closed)
     monkeypatch.setattr(appmod, "exchange_stream", watched)
     xid, _ = diary.words("the words")
+    # Busy from the first request on, however long the reading before it takes.
+    first = diary.st.llm_main._stream_completion
+
+    def busy_now(*a, **k):
+        if not model.busy_until:
+            model.busy, model.busy_until = how, time.monotonic() + 1
+        return first(*a, **k)
+    monkeypatch.setattr(diary.st.llm_main, "_stream_completion", busy_now)
     codes = [e.get("code") or e["type"] for e in diary.answer("the words", xid) if e.get("code") or e["type"] == "delta"]
     assert codes[0] == "busyModel" and codes.index("thinking") < codes.index("delta") and "busyModel" not in codes[codes.index("thinking"):], codes
     if how == "refuses":  # nothing has come back from the engine yet, and he is told all the same
