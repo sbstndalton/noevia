@@ -54,15 +54,6 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt .nt-why { color: var(--danger); font-size: 14px }
 .nt-why:empty { display: none }
 
-.nt-reason { color: var(--text-muted); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere }
-.nt-reason bdi { color: var(--text) }
-.nt-command { padding: var(--sp-3); border-radius: var(--radius-md); background: var(--bg); font-family: var(--font-mono); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere }
-.nt-end { display: block; height: 1px; margin-top: calc(var(--sp-3) * -1) }
-/* The row with the answers stays in sight while the command is longer than the page. */
-.nt-foot { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: var(--sp-2); margin: 0 calc(var(--sp-4) * -1) calc(var(--sp-4) * -1); padding: var(--sp-3) var(--sp-4) var(--sp-4); border-radius: 0 0 var(--radius-lg) 0; background: var(--surface) }
-.nt-more { display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; color: var(--warning); font-size: 14px; font-weight: 600; text-align: start }
-.nt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3) }
-.nt-left { color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums }
 
 /* What waits for her, above the box. */
 .nt-queue { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); width: 100%; max-width: var(--prose-max); max-height: 34dvh; margin-inline: auto; padding: var(--sp-2) var(--sp-5) var(--sp-3); overflow-y: auto }
@@ -111,7 +102,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-box .comp-row .nt-acts { flex: 1; justify-content: flex-end; gap: var(--sp-2) }
 .nt-send-now, .nt-send-later { min-height: 44px; padding-inline: var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 15px; font-weight: 600; text-wrap: balance }
 .nt-send-now { border: 1px solid var(--border-strong, var(--text-muted)); background: transparent; color: var(--text) }
-@media (pointer: coarse) { .nt-more, .nt-below button, .nt-queue button, .nt-stop .nav-i { min-height: 44px } }
+@media (pointer: coarse) { .nt-below button, .nt-queue button, .nt-stop .nav-i { min-height: 44px } }
 /* The keyboard is open and she asks something: its beginning and the row with "Deny" need the height of the quiet place. */
 :root[data-short-viewport] .nt[data-asks] .nt-sky { display: none }
 :root[data-short-viewport] .nt[data-asks] .nt-foot { gap: var(--sp-1); padding-block: var(--sp-2) }

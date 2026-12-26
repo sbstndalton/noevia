@@ -6,7 +6,7 @@ import { DIARY_DRAFT_PREFIXES } from '../../shared/diary-draft-keys';
 import { localTimestamp } from '../../shared/diary-data';
 import { randomSessionId } from '../../shared/diary-workspace';
 import { safeSession, type StorageLike } from '../../shared/safe-storage';
-import { BUSY_MODEL, conversation, readDay, readExchange, type DayEntry, type Exchange, type Kept, type Turn } from '../lib/diary-talk';
+import { BUSY_MODEL, conversation, readCard, readDay, readExchange, readOutcome, type DayEntry, type Exchange, type Kept, type Turn, type Who } from '../lib/diary-talk';
 import { Refused, talkApi, type TalkApi } from './diary-talk-api';
 import { forgetTalkSwitch, talkSwitch, tellTalkSwitch } from './diary-talk-switch';
 
@@ -17,7 +17,7 @@ export function readKept(store: Pick<StorageLike, 'getItem'>, user: string, day:
   try {
     const v = JSON.parse(store.getItem(outboxKey(user, day)) ?? '[]') as unknown;
     return (Array.isArray(v) ? v as Partial<Kept>[] : []).filter((k) => typeof k?.id === 'string' && typeof k.words === 'string' && k.words.trim())
-      .map((k) => ({ id: k.id!, day, words: k.words!, at: typeof k.at === 'number' ? k.at : 0, entryTime: typeof k.entryTime === 'string' ? k.entryTime : '', state: k.state === 'saved' || k.state === 'queued' || k.state === 'unsaved' ? k.state : 'sending', code: typeof k.code === 'string' ? k.code : null }));
+      .map((k) => ({ id: k.id!, day, words: k.words!, at: typeof k.at === 'number' ? k.at : 0, entryTime: typeof k.entryTime === 'string' ? k.entryTime : '', state: k.state === 'saved' || k.state === 'queued' || k.state === 'unsaved' ? k.state : 'sending', code: typeof k.code === 'string' ? k.code : null, ...(k.who === 'novie' ? { who: 'novie' as const } : {}) }));
   } catch { return []; }
 }
 
@@ -63,6 +63,9 @@ const EVENING_MS = 3 * 3_600_000;
 /** A line that says nothing for this long is taken for broken: before his words are saved, and after. The same id finds the running exchange again. */
 const WORDS_MS = 60_000, QUIET_MS = 300_000;
 
+/** She has it or will get it, and nothing is written now: no line stays open for these, the day is looked at now and then. */
+const WAITS: ReadonlySet<string> = new Set(['asleep', 'behind', 'kept', 'approval', 'again', 'locked', 'sendAgain']);
+
 const canSend = (): boolean => { const { says } = talkSwitch(); return says !== 'off' && says !== 'old'; };
 
 const unsaved = new Set<DiaryTalk>();
@@ -99,6 +102,8 @@ export class DiaryTalk {
   /** To be sent again, but another answer was being written: they go out right after it. */
   private readonly next = new Set<string>();
   private watched = 0;
+  /** Sent to her again by this page because they never reached her: once by itself, after that only when he presses. */
+  private readonly resent = new Set<string>();
 
   constructor(private readonly user: string, readonly day: string, private readonly api: TalkApi = talkApi, private readonly store: StorageLike & { kept?: (key: string) => boolean } = safeSession, private readonly clock: Clock = realClock) {
     this.kept = readKept(store, user, day);
@@ -136,7 +141,7 @@ export class DiaryTalk {
   read(): Promise<void> {
     this.reading ??= (async () => {
       const started = ++this.reads;
-      const got = await this.api.records(this.day).catch(() => null);
+      const got = await this.api.records(this.day, talkSwitch().novie).catch(() => null);
       let records = got && got.rows.map(readExchange).filter((x): x is Exchange => !!x);
       const text = await this.api.text(this.day).catch(() => null);
       if (this.closed) { this.reading = null; return; }
@@ -157,6 +162,8 @@ export class DiaryTalk {
       if (records && text !== null) for (const [id, line] of this.lines) if (!line.open && line.since < started && (known.has(id) || inFile.has(id))) this.lines.delete(id);
       this.set({ ready: this.state.ready || text !== null, readFailed: text === null, answersMissing: !got?.all });
       this.reading = null;
+      const lost = this.watched && !this.state.answering ? this.records.find((x) => x.who === 'novie' && x.answer.state === 'waiting' && x.answer.code === 'sendAgain' && !this.resent.has(x.id)) : undefined;
+      if (lost) { this.resent.add(lost.id); void this.deliver(lost.id); return; }
       this.plan();
     })();
     return this.reading;
@@ -175,14 +182,14 @@ export class DiaryTalk {
       return;
     }
     const waits = !!running || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
-      || this.state.turns.some((t) => t.wordsState === 'saved' && t.summaryState === 'failed');
+      || this.state.turns.some((t) => t.wordsState === 'saved' && (t.summaryState === 'failed' || t.answerState === 'waiting'));
     if (!waits) { this.looks = 0; return; }
     this.follow = this.clock.later(() => { void this.read(); }, ++this.looks * LOOK_MS <= LATER_MS ? LOOK_MS : LATER_MS);
   }
 
   /** Listens to what runs on another device or went on without this page. It is looked at once more right before: an answer he has stopped meanwhile stays stopped. */
   private async join(id: string): Promise<void> {
-    const got = await this.api.records(this.day).catch(() => null);
+    const got = await this.api.records(this.day, talkSwitch().novie).catch(() => null);
     if (this.closed || !this.watched) return;
     const now = got?.rows.map(readExchange).find((x) => x?.id === id);
     // What the record says now, not what it said when the day was read: the model may have become free since.
@@ -191,14 +198,14 @@ export class DiaryTalk {
   }
 
   /** Takes his words. False: nothing was taken, and they stay in the box. */
-  send(words: string): boolean {
+  send(words: string, who: Who = 'home'): boolean {
     // Exactly as typed, blank lines and spaces too: what the file does with them is the server's to say.
     if (!words.trim() || this.state.answering || this.gone()) return false;
     const id = randomSessionId().toLowerCase();
     this.fresh.add(id);
     if (this.state.deleted) this.set({ deleted: false });
     const now = this.clock.now();
-    this.keep([...this.kept, { id, day: this.day, words, at: now.getTime(), entryTime: localTimestamp(now), state: 'sending', code: null }]);
+    this.keep([...this.kept, { id, day: this.day, words, at: now.getTime(), entryTime: localTimestamp(now), state: 'sending', code: null, ...(who === 'novie' ? { who } : {}) }]);
     void this.deliver(id);
     return true;
   }
@@ -220,6 +227,13 @@ export class DiaryTalk {
     return k.words;
   }
 
+  /** She doesn't answer here, and nothing was saved: the same message goes to the home model, only because he pressed. */
+  toHome(id: string): void {
+    if (this.kept.find((k) => k.id === id)?.code !== 'novieOff') return;
+    this.keep(this.kept.map((k) => (k.id === id ? { ...k, who: 'home' as const } : k)));
+    this.retry(id);
+  }
+
   /** He puts a message away that the server refused before keeping anything of it. */
   putAway(id: string): void {
     const a = this.again.get(id);
@@ -227,12 +241,12 @@ export class DiaryTalk {
     this.keep(this.kept.filter((k) => k.id !== id || k.state !== 'unsaved'));
   }
 
-  async stop(): Promise<void> {
-    const id = this.state.live;
+  /** `id`: one that waits for her, which is taken back from her. */
+  async stop(id: string | null = this.state.live): Promise<void> {
     if (!id) return;
     this.set({ stopFailed: false });
     try {
-      if (await this.api.stop({ exchangeId: id, entryDay: this.day })) return;
+      if (await this.api.stop({ exchangeId: id, entryDay: this.day }, this.whoOf(id))) { if (this.state.live !== id) { await this.reading; await this.read(); } return; }
       // Nothing ran there any more: the record says how it ended.
       await this.reading; await this.read();
       if (this.state.live === id && this.state.answering) this.set({ stopFailed: true });
@@ -274,6 +288,8 @@ export class DiaryTalk {
     this.again.clear();
   }
 
+  private whoOf(id: string): Who { return this.records.find((r) => r.id === id)?.who ?? this.kept.find((k) => k.id === id)?.who ?? 'home'; }
+
   private async deliver(id: string, join = false): Promise<void> {
     if (this.gone()) return;
     const kept = this.kept.find((k) => k.id === id), turn = this.state.turns.find((t) => t.id === id);
@@ -306,7 +322,8 @@ export class DiaryTalk {
     /** His words are safe already; this is about the answer or the summary. */
     const known = this.confirmed.has(id) || recorded === 'saved' || recorded === 'queued' || this.entries.some((e) => e.xid === id);
     const before = this.lines.get(id)?.x ?? this.records.find((r) => r.id === id);
-    const x: Exchange = { id, message: words, entryTime: this.sentAt(id), startedAt: before?.startedAt ?? this.kept.find((k) => k.id === id)?.at ?? this.clock.now().getTime(), running: true, words: known ? null : { state: 'pending', code: null },
+    const who = this.whoOf(id);
+    const x: Exchange = { id, who, card: null, outcome: null, message: words, entryTime: this.sentAt(id), startedAt: before?.startedAt ?? this.kept.find((k) => k.id === id)?.at ?? this.clock.now().getTime(), running: true, words: known ? null : { state: 'pending', code: null },
       answer: { state: before?.answer.state === 'complete' ? 'complete' : 'running', by: before?.answer.by ?? null, shortened: before?.answer.shortened ?? false, code: join && before?.answer.code === BUSY_MODEL ? BUSY_MODEL : null, reason: null }, summary: { state: 'none', text: '', edited: false, code: null }, content: join || before?.answer.state === 'complete' ? before?.content ?? '' : '' };
     const line = { x, open: true, since: this.reads };
     this.lines.set(id, line);
@@ -318,7 +335,7 @@ export class DiaryTalk {
     const quiet = () => { this.clock.cancel(still); still = this.clock.later(() => cut.abort(), saved ? QUIET_MS : WORDS_MS); };
     quiet();
     try {
-      for await (const ev of this.api.answer({ exchangeId: id, entryDay: this.day, entryTime: this.sentAt(id), message: words, ...(join ? { follow: true as const } : {}) }, cut.signal)) {
+      for await (const ev of this.api.answer({ exchangeId: id, entryDay: this.day, entryTime: this.sentAt(id), message: words, ...(join ? { follow: true as const } : {}) }, cut.signal, who)) {
         quiet();
         // The server took this page's token: whatever was remembered of a refusal is over, also from before a reload.
         if (tokenInDoubt()) tokenWorks();
@@ -327,7 +344,12 @@ export class DiaryTalk {
         if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); }
         else if (ev.type === 'words_failed') { this.lines.delete(id); this.fail(id, ev.code ?? 'lost'); ended = true; return; }
         // Busy is said again and again while the model works for somebody else; any other status, or the first word of the answer, means that it has begun.
-        else if (ev.type === 'status') { if (line.x.answer.state === 'running') say({ answer: { ...line.x.answer, code: ev.code === BUSY_MODEL ? BUSY_MODEL : null } }); }
+        else if (ev.type === 'status') {
+          const waits = who === 'novie' && WAITS.has(ev.code ?? '');
+          if (['running', 'waiting'].includes(line.x.answer.state)) say({ answer: { ...line.x.answer, state: waits ? 'waiting' : 'running', code: waits || ev.code === BUSY_MODEL ? ev.code! : null, until: waits ? ev.until ?? null : null }, ...(ev.code === 'approval' ? {} : { card: null }) });
+        }
+        else if (ev.type === 'approval') say({ card: readCard(ev), outcome: null });
+        else if (ev.type === 'approval_over') say({ card: null, outcome: readOutcome(ev.result) });
         else if (ev.type === 'delta') { say({ content: (fresh && line.x.answer.state !== 'complete' ? '' : line.x.content) + (ev.text ?? '') }); fresh = false; }
         else if (ev.type === 'answer') { say({ content: ev.text ?? '' }); fresh = false; }
         else if (ev.type === 'answered') {
@@ -337,7 +359,7 @@ export class DiaryTalk {
         else if (ev.type === 'answer_failed' && ev.code === 'entryGone') { ended = true; this.lines.delete(id); this.letGo(id); return; }
         // The words never got into the file, found out only now: not saved, whatever was said before. The server keeps their text and the answer for the next try.
         else if (ev.type === 'answer_failed' && ev.code === 'notSaved') { ended = true; this.lines.delete(id); this.fail(id, ev.code); return; }
-        else if (ev.type === 'answer_failed') say({ answer: { ...line.x.answer, state: ev.code === 'stopped' ? 'stopped' : 'failed', code: ev.code ?? null, reason: ev.reason ?? null } });
+        else if (ev.type === 'answer_failed') say({ card: null, answer: { ...line.x.answer, state: ev.code === 'stopped' || ev.code === 'takenBack' ? 'stopped' : who === 'novie' && WAITS.has(ev.code ?? '') ? 'waiting' : 'failed', code: ev.code ?? null, reason: ev.reason ?? null } });
         else if (ev.type === 'saved' && ev.part === 'summary') say({ summary: { state: 'saved', text: ev.text ?? '', edited: ev.edited === true, code: null } });
         else if (ev.type === 'summary_failed') say({ summary: { state: ev.code === 'entryGone' ? 'gone' : 'failed', text: '', edited: false, code: ev.code ?? null } });
         else if (ev.type === 'done') ended = true;
@@ -350,7 +372,10 @@ export class DiaryTalk {
         if (join) { this.lines.delete(id); return; }
         const code = e.status === 401 ? 'signedOut' : e.status === 403 ? (e.code === 'reload' ? e.code : 'locked') : e.status === 429 || e.status === 503 ? 'busy' : e.code ?? 'refused';
         if (e.code === 'serviceTooOld' || e.code === 'off') tellTalkSwitch(e.code === 'off' ? 'off' : 'old');
-        if (e.status === 409 && e.code === 'differentText') { this.lines.delete(id); this.rename(id); return; }
+        // The record says whose it is, and that stays so.
+        if (e.status === 409 && (e.code === 'answeredByNovie' || e.code === 'answeredByHome')) { this.lines.delete(id); if (saved || this.records.some((r) => r.id === id)) return; }
+        // Words that are saved never get a new id: they would stand there twice.
+        if (e.status === 409 && e.code === 'differentText' && !saved) { this.lines.delete(id); this.rename(id); return; }
         if (code === 'reload') this.set({ token: tokenRefused() });
         if (saved) say({ answer: { ...line.x.answer, state: 'failed', code, reason: null } }); else { this.lines.delete(id); this.fail(id, code); }
       }

@@ -33,3 +33,9 @@
 .dt-who { margin-bottom: var(--sp-2); color: var(--text-subtle); font-size: 12px; line-height: 16px; text-align: center; text-wrap: balance }
 .dt-go-on { display: flex; width: 100%; min-height: 48px; border-radius: var(--radius-full) }
 @media (pointer: coarse) { .dt-fold { min-height: var(--tap) } :is([data-diary-talk], .top:has(.dt-day)) button { min-width: var(--tap); min-height: var(--tap) } }
+/* Who answers: a word above her answers, and the line over the box that opens the choice. */
+.dt-by { color: var(--text-subtle); font-size: 12px; line-height: 16px }
+.dt-choose { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding-inline: var(--sp-2); border-radius: var(--radius-full); color: inherit }
+.dt-choose svg { width: 14px; height: 14px; flex: none }
+@media (hover: hover) { .dt-choose:hover { color: var(--text) } }
+@media (pointer: coarse) { .dt-choose { min-height: 44px } }

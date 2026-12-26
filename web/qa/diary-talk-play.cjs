@@ -7,20 +7,20 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const longDate = (day) => { const [y, m, d] = day.split('-').map(Number); return `${MONTHS[m - 1]} ${d}, ${y}`; };
 /** services/diary/agent/corpus.py escape_entry_text */
-const escapeText = (text) => text.replace(/<!--(?=\s*xid:)/g, '<\\!--').split('\n').map((line, i) => (i && /^#{1,6}(?:[ \t]|$)/.test(line) ? `\\${line}` : line.replace(/^\*\*(?=(?:Me|Assistant|Claude):\*\*)/, '\\*\\*'))).join('\n');
+const escapeText = (text) => text.replace(/<!--(?=\s*xid:)/g, '<\\!--').split('\n').map((line, i) => (i && /^#{1,6}(?:[ \t]|$)/.test(line) ? `\\${line}` : line.replace(/^\*\*(?=(?:Me|Assistant|Claude|Novie):\*\*)/, '\\*\\*'))).join('\n');
 /** As it stands in the file: not a blank of his is trimmed (corpus.py render_words). The hash is of the stripped block. */
-const block = (e) => `**Me:** ${escapeText(e.me)}\n\n**Assistant:** ${escapeText(e.assistant.trim())}`;
+const block = (e) => `**Me:** ${escapeText(e.me)}\n\n**${e.hers ? 'Novie' : 'Assistant'}:** ${escapeText(e.assistant.trim())}`;
 const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 /**
  * `next` holds what happens to the coming exchanges, one step per request that runs something; an empty list means that all goes well:
  *   {refuse:{status,code}} said before anything is done; {wordsFail:code}; {queued:true}; {answer:'…'|''}; {fail:{code,reason}} after the words;
- *   {busy:promise} until then the model works for somebody else, said again and again; with {fail:{code:'busyModel'}} it never gets free. {recordSays:false}: the record doesn't say so while it lasts; {every:ms} how often it is said; {taken:code|''} the status said once the model has taken the request;
+ *   {busy:promise} until then the model works for somebody else, said again and again; with {fail:{code:'busyModel'}} it never gets free. {recordSays:false}: the record doesn't say so while it lasts; {every:ms} how often it is said; {hers:{…}} what Novie does with it (`hers` below); {taken:code|''} the status said once the model has taken the request;
  *   {summary:'…'|null} null: it fails; {cut:'words'|'saved'|'answer'} the line breaks before the words are saved (and they are lost with it), right after them, or in the middle of the answer;
  *   {hold:{words,answer,summary}} promises to wait for.
  */
-function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = {}, slow = 0 } = {}) {
-  const st = { first, why, wordsRoute, days, records: new Map(), next: [], asked: [], writes: [], refuseReads: null, slow };
+function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = {}, slow = 0, novie = false, unlocked = true } = {}) {
+  const st = { first, why, wordsRoute, days, records: new Map(), next: [], asked: [], writes: [], refuseReads: null, slow, novie, unlocked, at: [] };
   const runs = new Map();
   const entry = (id) => { for (const day of Object.keys(st.days)) { const e = st.days[day].find((x) => x.xid === id); if (e) return e; } return null; };
   const fileOf = (day) => {
@@ -93,6 +93,35 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
     })().catch(() => undefined).finally(() => { if (rec.state === 'running') rec.state = rec.answer.state === 'complete' ? 'complete' : 'failed'; if (run.cut === null) say({ type: 'done' }); run.done = true; for (const w of run.wake.splice(0)) w(); });
     return run;
   }
+  // ── Novie (POST /api/novie-tab/diary). `step.hers`: { waits: code, until } | { card } | { sendAgain: true } | { away: true }; nothing: she answers. What waits
+  // stands in the record, its line ends, and `goOn(id)` is she herself, later.
+  const HER = 'Novie: a made-up answer of hers.';
+  function hers(b, step) {
+    const had = st.records.get(b.exchangeId), out = [], say = (ev) => { out.push(ev); };
+    const rec = had ?? { id: b.exchangeId, day: b.entryDay, kind: 'capture', save: 'words-first', by: 'novie', message: b.message, entryTime: b.entryTime, startedAt: Date.now(), words: { state: 'saved' }, answer: { state: 'none', by: 'novie' }, summary: { state: 'none' }, content: '' };
+    if (!had) { st.records.set(rec.id, rec); (st.days[rec.day] ??= []).push({ xid: rec.id, time: rec.entryTime.slice(11, 16), added: null, me: rec.message, assistant: '', hers: true }); st.writes.push({ id: rec.id, day: rec.day, me: rec.message }); }
+    say({ type: 'saved', part: 'words', xid: rec.id, queued: false });
+    const wait = (code, until = null) => { rec.state = 'waiting'; rec.answer = { state: 'waiting', by: 'novie', code, until }; };
+    const h = step.hers ?? {};
+    if (!st.unlocked) { wait('locked'); say({ type: 'answer_failed', code: 'locked', text: 'x' }); }
+    else if (h.sendAgain) { wait('sendAgain'); say({ type: 'answer_failed', code: 'sendAgain', text: 'x' }); }
+    else if (h.away) { rec.state = 'failed'; rec.answer = { state: 'failed', by: 'novie', code: 'novieAway', reason: 'door' }; say({ type: 'answer_failed', code: 'novieAway', reason: 'door', text: 'x' }); }
+    else if (h.card) { rec.approval = h.card; wait('approval', h.card.expires); say({ type: 'approval', ...h.card }); say({ type: 'status', code: 'approval', until: h.card.expires, text: 'x' }); }
+    else if (h.waits) { wait(h.waits, h.until ?? null); say({ type: 'status', code: h.waits, ...(h.until ? { until: h.until } : {}), text: 'x' }); }
+    else { st.asked.push({ id: rec.id, words: rec.message, who: 'novie' }); goOn(rec.id); say({ type: 'status', code: 'thinking', text: 'x' }); for (const part of rec.content.match(/\s*\S+/g)) say({ type: 'delta', text: part }); say({ type: 'answered', by: 'novie', shortened: false }); say({ type: 'saved', part: 'summary', xid: rec.id, text: rec.summary.text, edited: false }); }
+    say({ type: 'done' });
+    return { events: (async function* () { for (const ev of out) { yield ev; await pause(st.slow); } })() };
+  }
+  /** She answers what has waited; `result`: what became of her question. */
+  function goOn(id, result) {
+    const rec = st.records.get(id);
+    rec.content = HER; rec.state = 'complete'; rec.answer = { state: 'complete', by: 'novie', shortened: false };
+    if (rec.approval) rec.approval = result ? { ...rec.approval, result } : undefined;
+    finish(id, 'She took it up, and said a made-up thing.');
+  }
+  /** Her question is over, and she is at it again. */
+  function decided(id, result) { const rec = st.records.get(id); rec.approval = { ...rec.approval, result }; rec.answer = { state: 'waiting', by: 'novie', code: 'kept', until: null }; }
+
   /** The summary comes: into the file, under his words. */
   function finish(id, text) {
     const rec = st.records.get(id), e = entry(id);
@@ -115,8 +144,19 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
   }
   /** `{status, json}` or `{events}`; null: not a request of the conversation. */
   function handle(url, method, b) {
+    if (url === '/api/novie-tab/diary' && b?.save === 'words-first') {
+      st.at.push(b.read ? 'read' : b.stop ? 'stop' : b.follow ? 'follow' : b.probe ? 'probe' : 'send');
+      if (b.probe) return { status: 200, json: { novie: st.novie, unlocked: st.unlocked } };
+      if (b.read) return { status: 200, json: { exchanges: rows(b.entryDay) } };
+      if (!st.novie) return { status: 409, json: { code: 'novieOff' } };
+      const rec = st.records.get(b.exchangeId);
+      if (b.stop) { const on = rec?.answer.state === 'waiting'; if (on) { rec.state = 'failed'; rec.answer = { state: 'stopped', by: 'novie', code: 'takenBack' }; delete rec.approval; } return { status: 200, json: { stopped: on } }; }
+      if (rec && rec.by !== 'novie') return { status: 409, json: { code: 'answeredByHome' } };
+      if (rec && rec.message !== b.message) return { status: 409, json: { code: 'differentText' } };
+      return hers(b, st.next.shift() ?? {});
+    }
     if (url === '/api/chat' && b?.spaceId === 'diary' && b.save === 'words-first') {
-      if (b.probe) return { status: 200, json: { wordsFirst: st.first, wordsRoute: st.first && st.wordsRoute, ...(st.first ? {} : { why: st.why }) } };
+      if (b.probe) return { status: 200, json: { wordsFirst: st.first, wordsRoute: st.first && st.wordsRoute, ...(st.novie ? { novie: true } : {}), ...(st.first ? {} : { why: st.why }) } };
       if (b.read && st.refuseWhole) return { status: st.refuseWhole, json: { error: 'x' } };
       if (b.read) return st.refuseReads || st.refuseRecords ? { status: st.refuseReads || st.refuseRecords, json: { error: 'x' } } : { status: 200, json: { exchanges: rows(b.entryDay) } };
       if (b.stop) { const run = runs.get(b.exchangeId); const on = !!run && !run.done; if (on) run.end(); return { status: 200, json: { stopped: on } }; }
@@ -124,6 +164,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       const on = runs.get(b.exchangeId);
       if (on && !on.done) return { events: follow(on, true) };
       if (b.follow && st.records.get(b.exchangeId)?.answer.state !== 'complete') return { events: (async function* () { yield { type: 'idle' }; yield { type: 'done' }; })() };
+      if (st.records.get(b.exchangeId)?.by === 'novie') return { status: 409, json: { code: 'answeredByNovie' } };
       const step = st.next.shift() ?? {};
       if (step.busyMs) step.busy = pause(step.busyMs); // over the wire, where no promise fits
       if (step.refuse) return { status: step.refuse.status, json: { error: 'x', code: step.refuse.code } };
@@ -145,7 +186,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
     }
     return null;
   }
-  return { st, handle, finish, storageBack, fileOf, entry, block };
+  return { st, goOn, decided, handle, finish, storageBack, fileOf, entry, block };
 }
 /** The events as the stream the app reads. */
 const line = (ev) => `data: ${JSON.stringify(ev)}\n\n`;

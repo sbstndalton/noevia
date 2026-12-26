@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, Suspense, type ReactNode } from 'react';
 import { ArrowDown, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Composer } from '../components/Composer';
@@ -11,7 +11,10 @@ import { useTabDraft } from '../data/diary-talk-draft';
 import { CopyWords, DiaryWaiting, Discard } from './DiaryWaiting';
 import { safeSession } from '../../shared/safe-storage';
 import { SIGN_IN_AGAIN_EVENT } from '../../shared/account-device-state';
-import { BUSY_MODEL, type Turn } from '../lib/diary-talk';
+import { BUSY_MODEL, type Turn, type Who } from '../lib/diary-talk';
+import { useTalkSwitch } from '../data/diary-talk-switch';
+import { usePref } from '../lib/persist';
+import { lazyNamed } from '../shell/lazy';
 import { useRunFoot } from '../lib/run-foot';
 import { localDay, shiftDay } from '../../shared/diary-data';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -24,11 +27,14 @@ import './diary-talk.css';
 
 /** Said by the server and worth another word than "Not saved yet". */
 const WORDS_WHY: Record<string, V2Key> = {
-  notSaved: 'diary.talk.why.locked', offline: 'diary.talk.why.offline', signedOut: 'diary.talk.why.signedOut', locked: 'diary.talk.why.locked', reload: 'diary.talk.why.reload', tooLong: 'diary.talk.why.tooLong', storageLogin: 'diary.talk.why.storageLogin', storageAway: 'diary.talk.why.storageAway',
+  novieOff: 'diary.talk.novie.off', notSaved: 'diary.talk.why.locked', offline: 'diary.talk.why.offline', signedOut: 'diary.talk.why.signedOut', locked: 'diary.talk.why.locked', reload: 'diary.talk.why.reload', tooLong: 'diary.talk.why.tooLong', storageLogin: 'diary.talk.why.storageLogin', storageAway: 'diary.talk.why.storageAway',
 };
 /** These are sent again by themselves (data/diary-talk.ts). */
 const BY_ITSELF = new Set(['lost', 'offline', 'busy', 'stillBusy', 'storageAway', 'interrupted', 'companionAway']);
 const ANSWER_WHY: Record<string, V2Key> = { chat_timeout: 'diary.talk.why.slow', length_cap: 'diary.talk.why.long', modelNotServed: 'diary.talk.why.model', contextFailed: 'diary.talk.why.context', busy: 'diary.talk.why.busy' };
+/** Her part is fetched only when something waits for her, or did. */
+const HersWaits = lazyNamed(() => import('./DiaryNovie'), 'HersWaits');
+const HersOutcome = lazyNamed(() => import('./DiaryNovie'), 'HersOutcome');
 const NEAR_END = 80;
 
 const at = (day: string) => new Date(`${day}T12:00:00`);
@@ -59,6 +65,10 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
   const yesterday = shiftDay(today, -1);
   const name = (d: string) => (d === today ? t('diary.cal.today') : d === yesterday ? t('diary.talk.yesterday') : shiftDay(today, -7) < d ? formatWeekdayLong(at(d), t.locale) : formatMonthDay(at(d), t.locale));
   const box = useRef<HTMLTextAreaElement>(null);
+  // Who is asked with the next message: chosen on this device, and only where she may answer.
+  const { novie } = useTalkSwitch();
+  const [chosen, choose] = usePref<Who>('diaryAnswers', 'home');
+  const who: Who = novie && chosen === 'novie' ? 'novie' : 'home';
 
   // The page stays at its end while he is there: his own scrolling up leaves it, coming back to the end takes it up again.
   const view = useRef<HTMLDivElement>(null);
@@ -82,12 +92,12 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
   const turnOver = (words: string | null): boolean => {
     const now = localDay();
     if (!isToday || now === today) return false;
-    if (words !== null && !diaryTalkOf(userId, now).send(words)) return false;
+    if (words !== null && !diaryTalkOf(userId, now).send(words, who)) return false;
     onNewDay(now, shiftDay(now, -1) === day && talk.lastWithin(Date.now()) ? day : null);
     return true;
   };
   const send = (words: string): boolean => {
-    const taken = isToday && localDay() !== today ? turnOver(words) : talk.send(words);
+    const taken = isToday && localDay() !== today ? turnOver(words) : talk.send(words, who);
     if (taken) { end.current = true; pin(); }
     return taken;
   };
@@ -164,7 +174,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
             {writing ? (
               <div>
                 {state.stopFailed && <p role="alert" className="dt-quiet">{t('diary.talk.stopFailed')}</p>}
-                <p className="dt-who">{t('diary.talk.who')}</p>
+                {novie ? <WhoAnswers who={who} onChoose={choose} /> : <p className="dt-who">{t('diary.talk.who')}</p>}
                 <Composer exact showModel={false} placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} onStop={() => void talk.stop()} />
               </div>
             ) : (
@@ -174,6 +184,21 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
         </div>
       </section>
     </SurfaceLayout>
+  );
+}
+
+/** Who answers here, and the way to the other one and back. */
+function WhoAnswers({ who, onChoose }: { who: Who; onChoose: (who: Who) => void }) {
+  const t = useT();
+  return (
+    <p className="dt-who">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild><button type="button" className="dt-choose" data-who={who}>{t(who === 'novie' ? 'diary.talk.whoNovie' : 'diary.talk.who')} <ChevronDown aria-hidden /></button></DropdownMenuTrigger>
+        <DropdownMenuContent align="center">
+          {(['home', 'novie'] as const).map((x) => <DropdownMenuItem key={x} role="menuitemradio" aria-checked={x === who} data-choose={x} onSelect={() => onChoose(x)}><Check className={x === who ? undefined : 'invisible'} /> {t(x === 'novie' ? 'diary.talk.chooseNovie' : 'diary.talk.chooseHome')}</DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </p>
   );
 }
 
@@ -253,16 +278,16 @@ function Row({ turn, fresh, day, userId, talk, state, onPage, toBox, onGrow }: {
           </DropdownMenu>
         </div>
         {aside && <SetAside draftKey={draftKey} gone={false} onAway={() => again((n) => n + 1)} />}
-        {turn.wordsState === 'unsaved' && <NotSaved day={day} words={turn.words} keeps={state.keeps} token={state.token} onAway={turn.recorded ? undefined : () => talk.putAway(turn.id)} code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
+        {turn.wordsState === 'unsaved' && <NotSaved day={day} words={turn.words} keeps={state.keeps} token={state.token} onHome={() => talk.toHome(turn.id)} onAway={turn.recorded ? undefined : () => talk.putAway(turn.id)} code={turn.wordsCode ?? 'lost'} onAgain={() => talk.retry(turn.id)} onBack={() => { const words = talk.takeBack(turn.id); if (words !== null) toBox(words); }} />}
       </div>
       {/* An answer that is there stays in view, also when the words turn out not to be saved. */}
       {turn.kind === 'talk' && !safe && turn.answer.trim() && turn.answerState === 'complete' && <div className="msg-a min-w-0" data-role="assistant"><ReplyProse text={turn.answer} live={false} /></div>}
-      {turn.kind === 'talk' && safe && <Answer turn={turn} mine={mine} busy={state.answering} token={state.token} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
+      {turn.kind === 'talk' && safe && <Answer turn={turn} userId={userId} talk={talk} mine={mine} busy={state.answering} token={state.token} unknown={state.answersMissing && !turn.recorded} onGrow={onGrow} onAgain={() => talk.retry(turn.id)} />}
     </>
   );
 }
 
-function NotSaved({ code, day, words, keeps, token, onAgain, onBack, onAway }: { code: string; day: string; words: string; keeps: boolean; token: TalkState['token']; /** Unset: the server has a record of it, and it would come back. */ onAway?: () => void; onAgain: () => void; onBack: () => void }) {
+function NotSaved({ code, day, words, keeps, token, onHome, onAgain, onBack, onAway }: { code: string; day: string; words: string; keeps: boolean; token: TalkState['token']; onHome: () => void; /** Unset: the server has a record of it, and it would come back. */ onAway?: () => void; onAgain: () => void; onBack: () => void }) {
   const t = useT();
   if (code === 'busy') return <p role="status" className="dt-quiet" data-not-saved={code}>{t('diary.talk.why.moment')}</p>;
   return (
@@ -270,6 +295,7 @@ function NotSaved({ code, day, words, keeps, token, onAgain, onBack, onAway }: {
       <p>{t(code === 'reload' && token === 'signIn' ? 'diary.talk.why.signInAgain' : code === 'reload' && !keeps ? 'diary.talk.why.reloadCopy' : WORDS_WHY[code] ?? (BY_ITSELF.has(code) ? 'diary.talk.notYet' : 'diary.talk.notSaved'))}</p>
       <span className="flex flex-wrap gap-2">
         {code === 'reload' && (token === 'signIn' || !keeps) && <CopyWords words={words} />}
+        {code === 'novieOff' && <Button size="sm" variant="outline" data-ask-home="" onClick={onHome}>{t('diary.talk.novie.askHome')}</Button>}
         {code === 'reload' ? <NewToken token={token} /> : code !== 'tooLong' && <Button size="sm" variant="outline" onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>}
         {NEEDS_CHANGE.has(code) && <Button size="sm" variant="ghost" onClick={onBack}>{t('diary.talk.toBox')}</Button>}
         {/* Only where the server has said no: of the others it may have the words, and nothing here could take those back. */}
@@ -287,34 +313,37 @@ function NewToken({ token }: { token: TalkState['token'] }) {
     : <Button size="sm" variant="outline" onClick={() => window.location.reload()}><RotateCcw /> {t('diary.tr.reload')}</Button>;
 }
 
-function Answer({ turn, mine, busy, token, unknown, onGrow, onAgain }: { turn: Turn; mine: boolean; busy: boolean; token: TalkState['token']; unknown: boolean; onGrow: () => void; onAgain: () => void }) {
+function Answer({ turn, userId, talk, mine, busy, token, unknown, onGrow, onAgain }: { turn: Turn; userId: string; talk: Talk; mine: boolean; busy: boolean; token: TalkState['token']; unknown: boolean; onGrow: () => void; onAgain: () => void }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const id = useId();
   useLayoutEffect(() => { if (open) onGrow(); }, [open, onGrow]);
   const again = token ? <><p>{t(token === 'signIn' ? 'diary.talk.why.answerSignIn' : 'diary.talk.why.answerReload')}</p><NewToken token={token} /></> : <Button size="sm" variant="outline" disabled={busy} onClick={onAgain}><RotateCcw /> {t('common.tryAgain')}</Button>;
   const { answerState: s } = turn;
-  const running = s === 'running';
+  const running = s === 'running', hers = turn.who === 'novie';
   const whole = !!turn.answer.trim() && s !== 'none' && s !== 'failed' && !(s === 'partial' && turn.summary.trim());
   if (!whole && turn.summary.trim()) {
-    return <div className="msg-a dt-summary" data-role="assistant" data-summary=""><small>{t(unknown ? 'diary.talk.summaryInstead' : 'diary.talk.summary')}</small><ReplyProse text={turn.summary} live={false} /></div>;
+    return <div className="msg-a dt-summary" data-role="assistant" data-summary="">{turn.by === 'novie' && <NoviesName />}<small>{t(unknown ? 'diary.talk.summaryInstead' : 'diary.talk.summary')}</small><ReplyProse text={turn.summary} live={false} /></div>;
   }
   // Nothing is said about an answer where nobody can ask for one any more (an old entry), or nobody knows whether there is one.
   if (s === 'none' && (turn.old || unknown || turn.id.startsWith('entry-'))) return null;
   return (
     <div className="msg-a flex min-w-0 flex-col gap-2" data-role="assistant" data-streaming={running && mine ? 'true' : undefined} data-answer={s}>
+      {hers && <NoviesName />}
       {(whole || (s === 'failed' && turn.answer.trim())) && <ReplyProse text={turn.answer} live={running} />}
       {running && !turn.answer.trim() && (turn.answerCode === BUSY_MODEL
         ? <p role="status" className="dt-quiet" data-model-busy="">{t('diary.talk.modelBusy')}</p>
         : <p role="status" className="dt-quiet motion-safe:animate-pulse">{t('diary.talk.thinking')}</p>)}
+      {turn.outcome && <Suspense fallback={null}><HersOutcome outcome={turn.outcome} /></Suspense>}
+      {s === 'waiting' && <Suspense fallback={null}><HersWaits turn={turn} userId={userId} talk={talk} /></Suspense>}
       {turn.shortened && <p className="dt-quiet">{t('diary.talk.shortened')}</p>}
       {(s === 'failed' || s === 'none') && (
         <div className="dt-note" data-no-answer={turn.answerCode ?? ''}>
-          <p>{turn.answerCode === BUSY_MODEL ? t(turn.wordsState === 'queued' ? 'diary.talk.modelBusyAllQueued' : 'diary.talk.modelBusyAll') : <>{t(turn.wordsState === 'queued' ? 'diary.talk.noAnswerQueued' : 'diary.talk.noAnswer')}{(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']) && <> {t(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']!)}</>}</>}</p>
+          <p>{hers && turn.answerCode === 'novieAway' ? t('diary.talk.novie.away') : turn.answerCode === BUSY_MODEL ? t(turn.wordsState === 'queued' ? 'diary.talk.modelBusyAllQueued' : 'diary.talk.modelBusyAll') : <>{t(turn.wordsState === 'queued' ? 'diary.talk.noAnswerQueued' : 'diary.talk.noAnswer')}{(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']) && <> {t(ANSWER_WHY[turn.answerReason ?? ''] ?? ANSWER_WHY[turn.answerCode ?? '']!)}</>}</>}</p>
           {again}
         </div>
       )}
-      {s === 'stopped' && <div className="dt-note" data-stopped=""><p>{t('diary.talk.stopped')}</p>{again}</div>}
+      {s === 'stopped' && <div className="dt-note" data-stopped=""><p>{t(turn.answerCode === 'takenBack' ? 'diary.talk.novie.takenBack' : 'diary.talk.stopped')}</p>{again}</div>}
       {s === 'complete' && (turn.summaryState === 'running' ? <p className="dt-quiet" role="status">{t('diary.talk.summing')}</p>
         : turn.summaryState === 'saved' && turn.summary.trim() ? (
           <div className="flex flex-col gap-1">
@@ -325,6 +354,9 @@ function Answer({ turn, mine, busy, token, unknown, onGrow, onAgain }: { turn: T
     </div>
   );
 }
+
+/** Whose words follow: his days can hold answers of both. */
+const NoviesName = () => <small className="dt-by" data-by="novie">Novie</small>;
 
 /** One entry, changed in its place: his words and, if there is one, the summary under them. Nothing is written over a version he hasn't seen. */
 function Edit({ turn: now, draftKey: key, talk, token, onClose }: { turn: Turn; draftKey: string; talk: Talk; token: TalkState['token']; onClose: () => void }) {

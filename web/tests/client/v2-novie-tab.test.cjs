@@ -2872,7 +2872,9 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const root = path.join(__dirname, '..', '..', 'src');
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
-  assert.deepEqual(users, ['v2/data/novie-tab.ts', 'v2/surfaces/NovieChat.tsx']);
+  // In the Diary: the address (data/diary-talk-api.ts), and what waits for her, which is fetched only when something does.
+  assert.deepEqual(users, ['v2/components/NovieAsk.tsx', 'v2/data/diary-talk-api.ts', 'v2/data/novie-tab.ts', 'v2/surfaces/DiaryNovie.tsx', 'v2/surfaces/NovieChat.tsx']);
+  assert.match(src('surfaces/DiaryTalk.tsx'), /const HersWaits = lazyNamed\(/); assert.match(src('surfaces/DiaryTalk.tsx'), /\{s === 'waiting' && <Suspense/);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */

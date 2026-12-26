@@ -1285,17 +1285,32 @@ export class NovieTab {
   /** "Deny": one press, no touch. */
   deny = (): Promise<void> => this.answer('deny');
 
+  /** His answer to a question, by her own way. False: `still` says that it is another question by now, and nothing was said. */
+  private async tellDoor(card: Card, choice: 'once' | 'deny', still: () => boolean): Promise<boolean> {
+    const which = { run: card.run, request: card.request, generation: card.generation, choice };
+    const touch = choice === 'once' ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which })) : {};
+    if (!still()) return false;
+    const done = await this.ask<{ choice?: string }>('POST', '/approval', { step: 'answer', ...which, ...touch });
+    if (done.choice !== choice) throw new Refused('door_failed');
+    return true;
+  }
+  /** The same for a question that stands on another page (the Diary). Null: she has his answer, or it is another question by now. */
+  async decide(card: Card, choice: 'once' | 'deny', still: () => boolean): Promise<Code | null> {
+    if (!card.choices.includes(choice)) return 'not_found';
+    try { await this.tellDoor(card, choice, still); return null; } catch (e) {
+      const { code } = codeOf(e);
+      if (code === 'locked') this.lock();
+      return code;
+    }
+  }
+
   private async answer(choice: 'once' | 'deny'): Promise<void> {
     const card = this.state.card;
     if (!card || this.state.cardBusy || !card.choices.includes(choice)) return;
-    const which = { run: card.run, request: card.request, generation: card.generation, choice };
     this.set({ cardBusy: true, cardWhy: null });
     try {
-      const touch = choice === 'once' ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which })) : {};
       // She asks something else by now: his yes was for the words he had read.
-      if (this.state.card && !this.shows(card)) return;
-      const done = await this.ask<{ choice?: string }>('POST', '/approval', { step: 'answer', ...which, ...touch });
-      if (done.choice !== choice) throw new Refused('door_failed');
+      if (!await this.tellDoor(card, choice, () => !this.state.card || this.shows(card))) return;
       if (!this.state.card || this.shows(card)) this.decided(card, choice);
     } catch (e) {
       const { code } = codeOf(e);

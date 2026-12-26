@@ -1,6 +1,7 @@
 // The requests of the Diary's conversation. His words go first, in a request of their own that asks no model; then the answer and its summary.
 import { apiFetch, fetchDiaryMonth } from '../../shared/api';
 import { splitDays } from '../../shared/diary-data';
+import type { Who } from '../lib/diary-talk';
 
 export type WordsAnswer =
   | { kind: 'saved' } | { kind: 'queued' }
@@ -11,20 +12,20 @@ export type WordsAnswer =
   /** Nobody can say. The same id may be sent again at any time. */
   | { kind: 'unsure'; code: string };
 
-export interface TalkEvent { type: string; text?: string; part?: string; code?: string; reason?: string; by?: string; queued?: boolean; shortened?: boolean; edited?: boolean }
+export interface TalkEvent { type: string; text?: string; part?: string; code?: string; reason?: string; by?: string; queued?: boolean; shortened?: boolean; edited?: boolean; until?: string; result?: string }
 export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime: string; message: string;
   /** Only listens to what runs, or gets what is finished; it never starts anything. */
   follow?: true }
 
 export interface TalkApi {
   /** Whether this server saves his words before a model is asked, and whether it takes them alone. Null: not known, whatever the reason. */
-  able(): Promise<{ first: boolean; alone: boolean; off: boolean } | null>;
+  able(): Promise<{ first: boolean; alone: boolean; off: boolean; /** Novie may answer for this account. */ novie?: boolean } | null>;
   words(m: { id: string; text: string; entryDay: string; entryTime: string }): Promise<WordsAnswer>;
   /** Throws `Refused` when the server says no before the first word; any other end without `done` is a broken line. */
-  answer(m: AnswerRequest, signal: AbortSignal): AsyncGenerator<TalkEvent>;
-  stop(m: { exchangeId: string; entryDay: string }): Promise<boolean>;
-  /** `all`: false when older ones of a long day may be missing here. */
-  records(day: string): Promise<{ rows: unknown[]; all: boolean }>;
+  answer(m: AnswerRequest, signal: AbortSignal, who?: Who): AsyncGenerator<TalkEvent>;
+  stop(m: { exchangeId: string; entryDay: string }, who?: Who): Promise<boolean>;
+  /** `hers`: at her address, so that what is still open there goes on. `all`: false when older ones of a long day may be missing here. */
+  records(day: string, hers?: boolean): Promise<{ rows: unknown[]; all: boolean }>;
   text(day: string): Promise<string>;
   /** Changes one entry, only while it still is what `block` says. `conflict`: it isn't, and nothing was written. `later`: the server has the change and writes it once the storage is back. */
   edit(m: { xid: string; day: string; block: string; me: string; assistant: string }): Promise<'saved' | 'conflict' | 'later'>;
@@ -36,6 +37,8 @@ const post = (path: string, body: unknown, signal?: AbortSignal) => apiFetch(pat
 /** `reload`: this page's token is no longer the session's (another tab, or a release, renewed it). Nothing was done, and only a loaded page gets the new one. */
 const codeOf = async (r: Response): Promise<string | null> => { const v = await r.json().catch(() => null) as { code?: unknown; error?: unknown } | null; if (r.status === 403 && typeof v?.error === 'string' && /invalid csrf token/i.test(v.error)) return 'reload'; return typeof v?.code === 'string' && /^[a-z0-9_]{1,40}$/i.test(v.code) ? v.code : null; };
 const WORDS = '/api/diary/entries/words';
+/** The address says who answers; everything else is the same. */
+const AT: Record<Who, string> = { home: '/api/chat', novie: '/api/novie-tab/diary' };
 
 export const talkApi: TalkApi = {
   async able() {
@@ -46,10 +49,10 @@ export const talkApi: TalkApi = {
       // A locked account or a server in trouble says nothing about what it can do.
       if (!r.ok) return null;
       // A page of somebody else's (a public Wi-Fi wants a sign-in) is no answer.
-      const v = await r.json().catch(() => undefined) as { wordsFirst?: unknown; wordsRoute?: unknown; why?: unknown } | null;
+      const v = await r.json().catch(() => undefined) as { wordsFirst?: unknown; wordsRoute?: unknown; why?: unknown; novie?: unknown } | null;
       if (v === undefined) return null;
       if (typeof v?.wordsFirst !== 'boolean') return { first: false, alone: false, off: true };
-      return { first: v.wordsFirst, alone: v.wordsFirst && v.wordsRoute === true, off: v.why === 'off' };
+      return { first: v.wordsFirst, alone: v.wordsFirst && v.wordsRoute === true, off: v.why === 'off', novie: v.novie === true };
     } catch { return null; }
   },
   async words({ id, text, entryDay, entryTime }) {
@@ -65,8 +68,8 @@ export const talkApi: TalkApi = {
     if (r.status === 400 || r.status === 413) return { kind: 'refused', code: code ?? (r.status === 413 ? 'tooLong' : 'invalid') };
     return { kind: 'unsure', code: r.status === 401 ? 'signedOut' : r.status === 403 ? (code === 'reload' ? code : 'locked') : code ?? 'lost' };
   },
-  async *answer(m, signal) {
-    const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', stream: true, ...m }, signal);
+  async *answer(m, signal, who = 'home') {
+    const r = await post(AT[who], { spaceId: 'diary', save: 'words-first', stream: true, ...m }, signal);
     if (!r.ok || !r.body) throw new Refused(r.status, await codeOf(r));
     const reader = r.body.getReader(), decoder = new TextDecoder();
     signal.addEventListener('abort', () => { void reader.cancel().catch(() => undefined); }, { once: true });
@@ -87,13 +90,15 @@ export const talkApi: TalkApi = {
       }
     } finally { void reader.cancel().catch(() => undefined); }
   },
-  async stop(m) {
-    const r = await post('/api/chat', { spaceId: 'diary', save: 'words-first', stop: true, ...m });
+  async stop(m, who = 'home') {
+    const r = await post(AT[who], { spaceId: 'diary', save: 'words-first', stop: true, ...m });
     if (!r.ok) throw new Refused(r.status, await codeOf(r));
     return (await r.json().catch(() => null) as { stopped?: unknown } | null)?.stopped === true;
   },
-  async records(day) {
-    const whole = await post('/api/chat', { spaceId: 'diary', save: 'words-first', entryDay: day, read: true });
+  async records(day, hers = false) {
+    const ask = (who: Who) => post(AT[who], { spaceId: 'diary', save: 'words-first', entryDay: day, read: true });
+    // Both addresses give the whole day; if hers can't, the other one still does.
+    const first = hers ? await ask('novie').catch(() => null) : null, whole = first?.ok ? first : await ask('home');
     // Locked, too many requests, or the engine is being set up: the old address still gives the newest hundred.
     const r = [403, 429, 503].includes(whole.status) ? await apiFetch(`/api/diary/exchanges?day=${encodeURIComponent(day)}`) : whole;
     if (!r.ok) throw new Refused(r.status, await codeOf(r));

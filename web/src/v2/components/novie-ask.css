@@ -1,0 +1,11 @@
+/* Her question before she runs something (NovieAsk.tsx), in "Our talk" and in the Diary. What only one of the pages needs stands in that page's own file. */
+.nt-reason { color: var(--text-muted); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere }
+.nt-reason bdi { color: var(--text) }
+.nt-command { padding: var(--sp-3); border-radius: var(--radius-md); background: var(--bg); font-family: var(--font-mono); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere }
+.nt-end { display: block; height: 1px; margin-top: calc(var(--sp-3) * -1) }
+/* The row with the answers stays in sight while the command is longer than the page. */
+.nt-foot { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: var(--sp-2); margin: 0 calc(var(--sp-4) * -1) calc(var(--sp-4) * -1); padding: var(--sp-3) var(--sp-4) var(--sp-4); border-radius: 0 0 var(--radius-lg) 0; background: var(--surface) }
+.nt-more { display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; color: var(--warning); font-size: 14px; font-weight: 600; text-align: start }
+.nt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3) }
+.nt-left { color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums }
+@media (pointer: coarse) { .nt-more { min-height: 44px } }
