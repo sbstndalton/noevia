@@ -80,6 +80,7 @@ async function twoTabs(fn) {
       drafts: await load('/src/shared/chat-drafts.ts'),
       cache: await load('/src/shared/request-cache.ts'),
       prefs: await load('/src/shared/user-preferences.ts'),
+      load,
       flags: await load('/src/shared/features/useFeatureFlags.ts'),
       features: await load('/src/shared/features/api.ts'),
       // Run code "inside" a tab: the module under test reads window/document at call time.
@@ -131,6 +132,49 @@ test('another tab signing in as a different user stops this tab: nothing sent, n
   assert.equal(sent.length, 1);
   b.in(() => b.drafts.writeDraft('chat-of-b', 'b text'));
   assert.match(storage.peek('noevia:chat-drafts'), /b text/);
+}));
+
+/** His page of the talk with Novie in one tab, as the app makes it. Nothing is asked of anybody here. */
+const novieIn = async (tab, user) => {
+  const { NovieTab } = await tab.in(() => tab.load('/src/v2/data/novie-tab.ts'));
+  return tab.in(() => new NovieTab(user, { fetch: () => { throw new Error('nobody is asked here'); }, touch: async () => null, uuid: () => 'id-1', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false } }));
+};
+const NOVIE_KEYS = ['noevia.v2.novieTab.draft', 'noevia.v2.novieTab.hints'];
+
+test('what account A typed to Novie is never before account B: its sign-in drops it, and B\'s page shows nothing of A\'s even if it were still there', () => twoTabs(async ({ tabs, storage }) => {
+  const { a, b } = tabs;
+  a.in(() => a.device.claimDeviceState('user-a'));
+  const his = await novieIn(a, 'user-a');
+  a.in(() => his.type('SYNTHETIC words of A to Novie'));
+  const hints = await a.load('/src/shared/novie-hints.ts');
+  a.in(() => hints.keepHint('user-a', { id: 'id-9', text: 'SYNTHETIC hint of A', since: Date.now(), run: 'r_1' }));
+  const left = NOVIE_KEYS.map((k) => storage.peek(k));
+  assert.ok(left.every((x) => /SYNTHETIC/.test(x)), 'both were written down');
+  // A's session ran out without a sign-out; B signs in in the other tab.
+  b.in(() => b.device.claimDeviceState('user-b'));
+  assert.deepEqual(NOVIE_KEYS.map((k) => storage.peek(k)), [null, null]);
+  NOVIE_KEYS.forEach((k, i) => storage.setItem(k, left[i]));
+  const other = await novieIn(b, 'user-b');
+  assert.deepEqual([other.snapshot().draft, other.snapshot().told], ['', []]);
+  b.in(() => other.close()); a.in(() => his.close());
+}));
+
+test('a tab whose account another tab replaced writes nothing more of what is typed to Novie, and leaves alone what B typed', () => twoTabs(async ({ tabs, storage }) => {
+  const { a, b } = tabs;
+  a.in(() => a.device.claimDeviceState('user-a'));
+  const his = await novieIn(a, 'user-a');
+  a.in(() => his.type('SYNTHETIC words of A to Novie'));
+  assert.match(storage.peek(NOVIE_KEYS[0]), /words of A/);
+  b.in(() => { b.device.clearDeviceState(); b.device.claimDeviceState('user-b'); });
+  const hints = await a.load('/src/shared/novie-hints.ts');
+  const more = () => a.in(() => { his.type('SYNTHETIC more words of A to Novie'); hints.keepHint('user-a', { id: 'id-9', text: 'SYNTHETIC hint of A', since: Date.now(), run: 'r_1' }); });
+  more();
+  assert.deepEqual(NOVIE_KEYS.map((k) => storage.peek(k)), [null, null]);
+  const hers = await novieIn(b, 'user-b');
+  b.in(() => hers.type('SYNTHETIC words of B'));
+  a.in(() => his.type('')); more();
+  assert.match(storage.peek(NOVIE_KEYS[0]), /"user":"user-b","text":"SYNTHETIC words of B"/);
+  assert.equal(storage.peek(NOVIE_KEYS[1]), null);
 }));
 
 test('signing out in another tab also stops this tab', () => twoTabs(async ({ tabs, sent, storageEvent }) => {
