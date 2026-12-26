@@ -173,6 +173,7 @@ export default function NovieNotesMap({
   const [focusedId, setFocusedId] = useState<string | null>(routeNoteId);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [neighbourhoodLimit, setNeighbourhoodLimit] = useState(DEFAULT_NEIGHBOURHOOD_LIMIT);
+  const [neighbourhoodExpanded, setNeighbourhoodExpanded] = useState(false);
   const [centerId, setCenterId] = useState<string | null>(null);
 
   const reducedMotion = useMemo(() => (
@@ -193,6 +194,7 @@ export default function NovieNotesMap({
     setFilterKind(null);
     setCenterId(null);
     setNeighbourhoodLimit(DEFAULT_NEIGHBOURHOOD_LIMIT);
+    setNeighbourhoodExpanded(false);
   }, [tab]);
 
   useEffect(() => {
@@ -204,6 +206,7 @@ export default function NovieNotesMap({
       setFilterKind(null);
       setCenterId(null);
       setNeighbourhoodLimit(DEFAULT_NEIGHBOURHOOD_LIMIT);
+      setNeighbourhoodExpanded(false);
     }
   }, [at]);
 
@@ -230,8 +233,8 @@ export default function NovieNotesMap({
     if (notes.length <= MAX_WHOLE_MAP_NOTES || !effectiveCenterId) {
       return { notes: [...notes], hasMore: false, total: notes.length };
     }
-    return buildNeighbourhood(notes, effectiveCenterId, 2, neighbourhoodLimit);
-  }, [notes, effectiveCenterId, neighbourhoodLimit]);
+    return buildNeighbourhood(notes, effectiveCenterId, 2, neighbourhoodLimit, neighbourhoodExpanded);
+  }, [notes, effectiveCenterId, neighbourhoodLimit, neighbourhoodExpanded]);
 
   const searchHits = useMemo(() => {
     if (!needle) return null;
@@ -253,6 +256,7 @@ export default function NovieNotesMap({
     [neighbourhood.notes, laidSet],
   );
 
+  const paintRef = useRef<() => void>(() => {});
   const paint = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || size.w <= 0 || size.h <= 0) return;
@@ -283,6 +287,7 @@ export default function NovieNotesMap({
       filterKind,
     });
   }, [size, palette, laidSet, focusedId, routeNoteId, hoverId, searchHits, filterKind, onFallbackToList]);
+  paintRef.current = paint;
 
   // Keep stage size synced cleanly via ResizeObserver.
   useEffect(() => {
@@ -326,7 +331,7 @@ export default function NovieNotesMap({
       if (canvas && zb) {
         select(canvas).property('__zoom', zoomIdentity.translate(next.x, next.y).scale(next.k));
       }
-      paint();
+      paintRef.current();
     };
     if (!animate || reducedMotion) {
       setInstant(tr);
@@ -347,7 +352,7 @@ export default function NovieNotesMap({
       else flyRafRef.current = null;
     };
     flyRafRef.current = requestAnimationFrame(step);
-  }, [paint, reducedMotion]);
+  }, [reducedMotion]);
 
   const flyToNode = useCallback((id: string) => {
     const n = nodesRef.current.find((x) => x.id === id);
@@ -371,7 +376,7 @@ export default function NovieNotesMap({
     if (!neighbourhood.notes.length) {
       nodesRef.current = [];
       edgesRef.current = [];
-      paint();
+      paintRef.current();
       return;
     }
 
@@ -387,7 +392,7 @@ export default function NovieNotesMap({
       if (canvasRef.current && zoomRef.current) {
         select(canvasRef.current).property('__zoom', zoomIdentity.translate(res.transform.x, res.transform.y).scale(res.transform.k));
       }
-      paint();
+      paintRef.current();
       if (!res.done) {
         layoutRafRef.current = requestAnimationFrame(tick);
       } else {
@@ -406,22 +411,23 @@ export default function NovieNotesMap({
         layoutRafRef.current = null;
       }
     };
-  }, [neighbourhood.notes, size.w, size.h, paint]);
+  }, [neighbourhood.notes, size.w, size.h]);
 
   // Redraw when visual state changes (no idle animation loop).
   useEffect(() => {
     paint();
   }, [palette, focusedId, routeNoteId, hoverId, searchHits, filterKind, laidSet, paint]);
 
-  // Wire d3-zoom (drag pan, wheel, pinch, double tap/click).
+  // Wire d3-zoom (drag pan, wheel, pinch, double tap/click) once per mounted canvas.
+  const hasCanvas = notes.length > 0 && !(loading && !notes.length);
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !hasCanvas) return;
     const zb = zoom<HTMLCanvasElement, unknown>()
-      .scaleExtent([0.22, 4.5])
+      .scaleExtent([0.12, 4.5])
       .on('zoom', (event: D3ZoomEvent<HTMLCanvasElement, unknown>) => {
         transformRef.current = { x: event.transform.x, y: event.transform.y, k: event.transform.k };
-        paint();
+        paintRef.current();
       });
     zoomRef.current = zb;
     const sel = select(canvas);
@@ -435,7 +441,7 @@ export default function NovieNotesMap({
         flyRafRef.current = null;
       }
     };
-  }, [paint]);
+  }, [hasCanvas]);
 
   // Fly smoothly to newly selected note when clicked inside a note view.
   useEffect(() => {
@@ -604,7 +610,10 @@ export default function NovieNotesMap({
                   type="button"
                   className="nn-map-edge-btn"
                   data-map-show-more=""
-                  onClick={() => setNeighbourhoodLimit((prev) => prev + NEIGHBOURHOOD_STEP)}
+                  onClick={() => {
+                    setNeighbourhoodExpanded(true);
+                    setNeighbourhoodLimit(neighbourhood.notes.length + NEIGHBOURHOOD_STEP);
+                  }}
                 >
                   {t('novie.notes.map.showMore')}
                 </button>

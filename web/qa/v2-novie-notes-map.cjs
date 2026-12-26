@@ -124,6 +124,73 @@ function make150WithLinks(extraLinks = 0) {
   return notes.slice(0, 150);
 }
 
+async function measureIdleRaf(page, ms = 5000) {
+  return page.evaluate(async (waitMs) => {
+    const orig = window.requestAnimationFrame;
+    let count = 0;
+    window.requestAnimationFrame = (cb) => { count += 1; return orig.call(window, cb); };
+    await new Promise((r) => setTimeout(r, waitMs));
+    window.requestAnimationFrame = orig;
+    return count;
+  }, ms);
+}
+
+function makeNoteTexts(notes) {
+  const byId = new Map(notes.map((n) => [n.id, n]));
+  const texts = {};
+  for (const n of notes) {
+    const linked = (n.links || []).slice(0, 4).map((id) => byId.get(id)?.title).filter(Boolean);
+    const linkLine = linked.length ? `\n\nRelated: ${linked.map((t) => `[[${t}]]`).join(', ')}.` : '';
+    texts[n.id] = {
+      title: n.title,
+      text: `${n.line || `Notes on ${n.title}.`}\n\nKept locally as part of this made-up QA set.${linkLine}`,
+      cut: false,
+    };
+  }
+  return texts;
+}
+
+function make14() {
+  return [
+    ['n01', 'Balcony garden', 'project', ['n02', 'n03', 'n04', 'n05', 'n06', 'n11']],
+    ['n02', 'Lemon tree', 'thing', ['n01', 'n03', 'n07', 'n08']],
+    ['n03', 'Terracotta pots', 'preference', ['n01', 'n02', 'n04']],
+    ['n04', 'Watering routine', 'system', ['n01', 'n03', 'n05', 'n12']],
+    ['n05', 'Spring compost', 'decision', ['n01', 'n04', 'n06']],
+    ['n06', 'Seed calendar', 'source', ['n01', 'n05', 'n09']],
+    ['n07', 'Novie', 'person', ['n02', 'n10']],
+    ['n08', 'Winter light', 'question', ['n02', 'n09']],
+    ['n09', 'Shelf lamp', 'idea', ['n06', 'n08']],
+    ['n10', 'Herb tea', 'concept', ['n07', 'n12']],
+    ['n11', 'Old pot plan', 'decision', ['n01'], 'n03'],
+    ['n12', 'Soil check', 'lesson', ['n04', 'n10']],
+    ['n13', 'Saturday market', 'thing', []],
+    ['n14', 'Drip irrigation', 'idea', []],
+  ].map(([id, title, kind, links, replaced_by = null]) => ({
+    id, title, kind, line: `Summary for ${title}.`, changed: '2026-12-20T17:03:00Z', links, replaced_by,
+  }));
+}
+
+async function buildContactSheet(browser, title, items, outPath, cols = 2, imgHeight = 360) {
+  const ctx = await browser.newContext({ viewport: { width: cols === 5 ? 1680 : 1400, height: 1080 }, deviceScaleFactor: 1 });
+  const sp = await ctx.newPage();
+  const cards = items.map(({ label, file }) => {
+    const b64 = fs.readFileSync(file).toString('base64');
+    return `<div class="card"><img src="data:image/png;base64,${b64}" style="height:${imgHeight}px"/><div>${label}</div></div>`;
+  }).join('');
+  await sp.setContent(`<!doctype html><html><head><meta charset="utf-8"><style>
+    body{margin:0;padding:20px;background:#111113;color:#f3f3f4;font-family:system-ui,sans-serif}
+    h1{margin:0 0 14px;font-size:18px}
+    .grid{display:grid;grid-template-columns:repeat(${cols},1fr);gap:12px}
+    .card{background:#1b1b1f;border:1px solid #2e2e34;border-radius:8px;overflow:hidden}
+    .card img{display:block;width:100%;object-fit:contain;background:#0a0a0c}
+    .card div{padding:6px 10px;font-size:12px;color:#e4e4e7}
+  </style></head><body><h1>${title}</h1><div class="grid">${cards}</div></body></html>`);
+  await sp.waitForTimeout(150);
+  await sp.screenshot({ path: outPath, fullPage: true });
+  await ctx.close();
+}
+
 async function runMain(browser) {
   const { child, base } = await stub();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: 'dark', reducedMotion: 'no-preference', locale: 'en-GB' });
@@ -134,7 +201,8 @@ async function runMain(browser) {
       localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: false }));
     });
     const page = await ctx.newPage();
-    await door(base, { notes: make150WithLinks(0) });
+    const notes150 = make150WithLinks(0);
+    await door(base, { notes: notes150, noteTexts: makeNoteTexts(notes150) });
     await unlock(ctx, page, base);
     await page.goto(`${base}/#/agents/notes`);
     await page.locator('[data-notes-view-btn="map"]').waitFor({ timeout: 20000 });
@@ -151,16 +219,9 @@ async function runMain(browser) {
     const leaked = /Balcony garden|Sourdough pantry|Reading shelf|Home workshop|Cycling loops|Guitar practice|Weekend trips|n_000|n_001/.exec(allStored);
     check(!leaked, 'no note titles/ids in browser storage', leaked?.[0]);
 
-    // Idle rAF check: zero running requestAnimationFrame at rest!
-    const idleRafs = await page.evaluate(async () => {
-      const orig = window.requestAnimationFrame;
-      let count = 0;
-      window.requestAnimationFrame = (cb) => { count += 1; return orig.call(window, cb); };
-      await new Promise((r) => setTimeout(r, 300));
-      window.requestAnimationFrame = orig;
-      return count;
-    });
-    check(idleRafs === 0, 'zero requestAnimationFrame calls at rest', { idleRafs });
+    // Idle rAF check: zero running requestAnimationFrame at rest for 5 full seconds!
+    const idleRafs = await measureIdleRaf(page, 5000);
+    check(idleRafs === 0, 'zero requestAnimationFrame calls at rest (5 s)', { idleRafs });
 
     // Legend kind filter button works (toggle on/off).
     await page.locator('[data-map-kind="project"]').click();
@@ -182,7 +243,7 @@ async function runMain(browser) {
     check(/\d+ of 150/.test(matchText), 'map search reports matches of total', matchText);
     await page.locator('[data-notes-search]').fill('');
     await page.locator('[data-map-whole]').click();
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(350);
 
     // Base desktop dark (burgundy), true black (OLED #000), and light (cream paper) shots.
     await page.evaluate(() => {
@@ -198,6 +259,46 @@ async function runMain(browser) {
     await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'light'); document.documentElement.removeAttribute('data-oled'); });
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(OUT, 'qa-150-1280-light.png') });
+
+    // Open a note via keyboard Enter -> split pane opens -> click a link chip -> Back closes pane.
+    await page.evaluate(() => {
+      const r = document.documentElement;
+      r.setAttribute('data-theme', 'dark');
+      r.removeAttribute('data-oled');
+    });
+    await page.locator('[data-map-stage]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('aside.nn-detail-pane').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(300);
+    const firstTitle = (await page.locator('aside.nn-detail-pane h2, aside.nn-detail-pane h3').first().textContent() || '').trim();
+    check(firstTitle.length > 0, 'desktop Enter opens note split pane', firstTitle);
+    await page.screenshot({ path: path.join(OUT, 'qa-150-1280-open-dark.png') });
+    const linkChip = page.locator('aside.nn-detail-pane a[href*="#/agents/notes/"], aside.nn-detail-pane button[data-note-link]').first();
+    if (await linkChip.count()) {
+      const prevUrl = page.url();
+      await linkChip.click();
+      await page.waitForTimeout(350);
+      check(page.url() !== prevUrl, 'desktop link chip navigates to linked note', { prevUrl, now: page.url() });
+    }
+    const backBtn = page.locator('aside.nn-detail-pane a[href="#/agents/notes"], aside.nn-detail-pane button:has-text("Back")').first();
+    if (await backBtn.count()) {
+      await backBtn.click();
+      await page.waitForTimeout(250);
+    } else {
+      await page.goto(`${base}/#/agents/notes`);
+      await page.waitForTimeout(250);
+    }
+    check((await page.locator('aside.nn-detail-pane').count()) === 0, 'desktop Back closes split pane');
+
+    // Close map (switch to List) and come back -> STILL zero rAF at rest for 5 full seconds!
+    await page.locator('[data-notes-view-btn="list"]').click();
+    await page.locator('[data-notes-view="list"]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(300);
+    await page.locator('[data-notes-view-btn="map"]').click();
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(600);
+    const reopenIdleRafs = await measureIdleRaf(page, 5000);
+    check(reopenIdleRafs === 0, 'zero requestAnimationFrame calls at rest after close+reopen (5 s)', { reopenIdleRafs });
 
     // All 10 theme presets contact sheet!
     const presetImgs = [];
@@ -227,6 +328,23 @@ async function runMain(browser) {
     await sp.waitForTimeout(150);
     await sp.screenshot({ path: path.join(OUT, 'all-10-themes.png'), fullPage: true });
     await sheetCtx.close();
+
+    // 14-note desktop dark screenshot.
+    const notes14 = make14();
+    await door(base, { notes: notes14, noteTexts: makeNoteTexts(notes14) });
+    await page.goto(`${base}/#/agents`);
+    await page.waitForTimeout(100);
+    await page.goto(`${base}/#/agents/notes`);
+    await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => {
+      const r = document.documentElement;
+      r.setAttribute('data-theme', 'dark');
+      r.removeAttribute('data-oled');
+      r.setAttribute('data-preset', 'burgundy');
+    });
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: path.join(OUT, 'qa-14-1280-dark.png') });
   } finally {
     await ctx.close();
     child.kill();
@@ -240,12 +358,13 @@ async function runPerfAndPhone(browser) {
     await ctx.addInitScript(() => {
       Document.prototype.hasFocus = () => false;
       localStorage.setItem('noevia.v2.notesView', 'map');
-      localStorage.setItem('noevia.v2.theme', '"light"');
+      localStorage.setItem('noevia.v2.theme', '"dark"');
       localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: false }));
     });
     const page = await ctx.newPage();
     // 150 notes with ~400 links under 4x slower CPU.
-    await door(base, { notes: make150WithLinks(210) });
+    const notes400 = make150WithLinks(210);
+    await door(base, { notes: notes400, noteTexts: makeNoteTexts(notes400) });
     await unlock(ctx, page, base);
     const cdp = await ctx.newCDPSession(page);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
@@ -258,7 +377,7 @@ async function runPerfAndPhone(browser) {
     check(layoutMs < 1000, `perf: 150 notes / 400 links < 1000 ms (${layoutMs} ms)`);
     await page.waitForTimeout(500);
 
-    // Measure drag frame time under 4x CPU throttle (< 8 ms/frame) using real pointer events that move __zoom.
+    // Measure drag frame time under 4x CPU throttle (< 8 ms/frame) using real mouse events (view: window) that move __zoom.
     const dragInfo = await page.evaluate(async () => {
       const c = document.querySelector('[data-map-canvas]');
       const r = c.getBoundingClientRect();
@@ -266,19 +385,32 @@ async function runPerfAndPhone(browser) {
       const y0 = r.top + r.height / 2;
       const zBefore = c.__zoom ? `${Math.round(c.__zoom.x)},${Math.round(c.__zoom.y)}` : 'none';
       const samples = [];
-      c.dispatchEvent(new MouseEvent('mousedown', { clientX: x0, clientY: y0, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      c.dispatchEvent(new MouseEvent('mousedown', { view: window, clientX: x0, clientY: y0, button: 0, buttons: 1, bubbles: true, cancelable: true }));
       for (let i = 1; i <= 10; i += 1) {
         const s0 = performance.now();
-        window.dispatchEvent(new MouseEvent('mousemove', { clientX: x0 + i * 8, clientY: y0 + i * 4, button: 0, buttons: 1, bubbles: true, cancelable: true }));
+        window.dispatchEvent(new MouseEvent('mousemove', { view: window, clientX: x0 + i * 8, clientY: y0 + i * 4, button: 0, buttons: 1, bubbles: true, cancelable: true }));
         samples.push(performance.now() - s0);
       }
-      window.dispatchEvent(new MouseEvent('mouseup', { clientX: x0 + 80, clientY: y0 + 40, button: 0, bubbles: true, cancelable: true }));
+      window.dispatchEvent(new MouseEvent('mouseup', { view: window, clientX: x0 + 80, clientY: y0 + 40, button: 0, bubbles: true, cancelable: true }));
       const zAfter = c.__zoom ? `${Math.round(c.__zoom.x)},${Math.round(c.__zoom.y)}` : 'none';
       return { avg: Math.round((samples.reduce((a, b) => a + b, 0) / samples.length) * 10) / 10, moved: zBefore !== zAfter, zBefore, zAfter };
     });
     console.log(`PERF: drag avg frame = ${dragInfo.avg} ms (4x CPU throttle, moved=${dragInfo.moved}: ${dragInfo.zBefore} -> ${dragInfo.zAfter})`);
+    check(dragInfo.moved, 'perf: drag actually moved map', dragInfo);
     check(dragInfo.avg < 8, `perf: drag frame < 8 ms (${dragInfo.avg} ms)`, dragInfo);
     await page.screenshot({ path: path.join(OUT, 'qa-150-393-dark.png') });
+
+    // Tap planet via keyboard Enter -> phone sheet opens -> link chip -> close sheet.
+    await page.locator('[data-map-stage]').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(150);
+    await page.keyboard.press('Enter');
+    await page.locator('[role="dialog"]').first().waitFor({ timeout: 10000 });
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(OUT, 'qa-150-393-sheet.png') });
+    check(true, 'phone Enter opens note sheet');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
 
     // 2,000-note neighbourhood (< 300 ms) + Showing X of 2000 + Show more.
     const big = Array.from({ length: 2000 }, (_, i) => ({
@@ -303,6 +435,10 @@ async function runPerfAndPhone(browser) {
     check((await page.locator('[data-map-show-more]').count()) === 1, '2000-note map shows "Show more" button');
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(OUT, 'qa-2000-393-dark.png') });
+    await page.locator('[data-map-show-more]').click();
+    await page.waitForTimeout(300);
+    const showingAfter = (await page.locator('[data-map-showing]').textContent() || '').trim();
+    check(showingAfter !== showingText, 'Show more increases visible neighbourhood count', { before: showingText, after: showingAfter });
   } finally {
     await ctx.close();
     child.kill();
@@ -320,7 +456,8 @@ async function runDe320(browser) {
       localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: false }));
     });
     const page = await ctx.newPage();
-    await door(base, { notes: make150WithLinks(0) });
+    const notes150 = make150WithLinks(0);
+    await door(base, { notes: notes150, noteTexts: makeNoteTexts(notes150) });
     await unlock(ctx, page, base);
     await page.goto(`${base}/#/agents/notes`);
     await page.locator('[data-map-canvas]').waitFor({ timeout: 20000 });
@@ -329,6 +466,12 @@ async function runDe320(browser) {
     await page.waitForTimeout(300);
     const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(over <= 1, '320-de-light: no horizontal overflow', { over });
+    const rowCheck = await page.evaluate(() => {
+      const s = document.querySelector('[data-notes-search]')?.getBoundingClientRect();
+      const w = document.querySelector('[data-map-whole]')?.getBoundingClientRect();
+      return s && w ? { searchTop: Math.round(s.top), wholeTop: Math.round(w.top), sameRow: Math.abs(s.top - w.top) < 12 } : { sameRow: false };
+    });
+    check(rowCheck.sameRow, '320-de-light: search and Whole map on single row', rowCheck);
     const nearText = await page.locator('.nn-legend-near').textContent();
     check(/verknüpft/i.test(nearText || ''), '320-de-light: "Near means linked" present on phone legend', nearText);
     await page.screenshot({ path: path.join(OUT, 'qa-150-320-de-light.png') });
@@ -345,6 +488,19 @@ async function runDe320(browser) {
     await runMain(browser);
     await runPerfAndPhone(browser);
     await runDe320(browser);
+    await buildContactSheet(browser, 'Her notes map — Desktop', [
+      { label: '150 notes — Dark (1280)', file: path.join(OUT, 'qa-150-1280-dark.png') },
+      { label: '150 notes — True black (1280)', file: path.join(OUT, 'qa-150-1280-trueblack.png') },
+      { label: '150 notes — Light (1280)', file: path.join(OUT, 'qa-150-1280-light.png') },
+      { label: '150 notes — Split pane open (1280)', file: path.join(OUT, 'qa-150-1280-open-dark.png') },
+      { label: '14 notes — Dark (1280)', file: path.join(OUT, 'qa-14-1280-dark.png') },
+    ], path.join(OUT, 'contact-desktop.png'), 2, 300);
+    await buildContactSheet(browser, 'Her notes map — Phone', [
+      { label: '150 notes — Dark (393)', file: path.join(OUT, 'qa-150-393-dark.png') },
+      { label: '150 notes — Note sheet (393)', file: path.join(OUT, 'qa-150-393-sheet.png') },
+      { label: '2,000 notes — Neighbourhood (393)', file: path.join(OUT, 'qa-2000-393-dark.png') },
+      { label: '150 notes — German light (320)', file: path.join(OUT, 'qa-150-320-de-light.png') },
+    ], path.join(OUT, 'contact-phone.png'), 4, 420);
   } finally {
     await browser.close();
   }

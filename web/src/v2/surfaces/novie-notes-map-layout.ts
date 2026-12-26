@@ -1,6 +1,6 @@
 // Deterministic d3-force layout + neighbourhood + keyboard helpers for "Her notes" map (`NovieNotesMap.tsx`).
 // Pure module (no React, no DOM, no Math.random): same notes always produce the same places.
-import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
+import { forceCollide, forceLink, forceManyBody, forceX, forceY, type SimulationLinkDatum, type SimulationNodeDatum } from 'd3-force';
 
 export const MAX_WHOLE_MAP_NOTES = 150;
 export const DEFAULT_NEIGHBOURHOOD_LIMIT = 60;
@@ -169,6 +169,7 @@ export function buildNeighbourhood(
   centerId: string,
   depth = 2,
   limit = DEFAULT_NEIGHBOURHOOD_LIMIT,
+  expandBeyondDepth = false,
 ): { notes: MapNoteInput[]; hasMore: boolean; total: number } {
   const total = allNotes.length;
   if (total <= MAX_WHOLE_MAP_NOTES) {
@@ -196,7 +197,7 @@ export function buildNeighbourhood(
   let frontier: string[] = [start];
   let hasMore = false;
 
-  for (let d = 0; d < depth && frontier.length > 0; d += 1) {
+  for (let d = 0; (expandBeyondDepth || d < depth) && frontier.length > 0; d += 1) {
     const next: string[] = [];
     for (const id of frontier) {
       const nbrs = [...(adj.get(id) ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -212,6 +213,7 @@ export function buildNeighbourhood(
       }
     }
     frontier = next;
+    if (expandBeyondDepth && chosen.length >= limit) break;
   }
   if (!hasMore && chosen.length < total) {
     // Check whether any chosen node still has unshown neighbours beyond `depth` or `limit`.
@@ -337,6 +339,52 @@ function initialNodes(
   });
 }
 
+/**
+ * Run d3-force's exact force modules (link, many-body, collide, x, y, hubs, hubLabels)
+ * without calling `forceSimulation()`, because d3-force's constructor unconditionally starts
+ * `d3-timer` (`setInterval(poke, 1000)` + `requestAnimationFrame(wake)`). Calling `.stop()`
+ * on a simulation does NOT cancel a pending frame in jsdom/Node after window close, and
+ * leaves a needless 1 s poke interval active during synchronous/sliced runs.
+ */
+type MapForce = { (alpha: number): void; initialize?: (nodes: MapNode[], random: () => number) => void };
+
+function createForceStepper(nodes: MapNode[], ticks: number, velocityDecayFrac: number, forces: MapForce[]) {
+  // Match d3-force's seeded LCG (a=1664525, c=1013904223, m=2^32, seed=1) for bit-identical determinism.
+  let lcgState = 1;
+  const random = () => (lcgState = (1664525 * lcgState + 1013904223) % 4294967296) / 4294967296;
+  const alphaDecay = 1 - Math.pow(0.001, 1 / Math.max(1, ticks));
+  const velocityDecay = 1 - velocityDecayFrac;
+  let alpha = 1;
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!;
+    node.index = i;
+    if (Number.isNaN(node.vx) || Number.isNaN(node.vy)) {
+      node.vx = 0;
+      node.vy = 0;
+    }
+  }
+  for (const force of forces) {
+    if (typeof force.initialize === 'function') force.initialize(nodes, random);
+  }
+
+  return {
+    tick(iterations = 1) {
+      for (let k = 0; k < iterations; k += 1) {
+        alpha += (0 - alpha) * alphaDecay;
+        for (const force of forces) force(alpha);
+        for (let i = 0; i < nodes.length; i += 1) {
+          const node = nodes[i]!;
+          if (node.fx == null) node.x += node.vx *= velocityDecay;
+          else { node.x = node.fx; node.vx = 0; }
+          if (node.fy == null) node.y += node.vy *= velocityDecay;
+          else { node.y = node.fy; node.vy = 0; }
+        }
+      }
+    },
+  };
+}
+
 function createSimulation(
   nodes: MapNode[],
   edges: readonly MapEdge[],
@@ -381,34 +429,22 @@ function createSimulation(
   const collidePad = sparse ? (compact ? 22 : 28) : (compact ? 14 : 18);
   const hubGap = sparse ? 115 : compact ? 115 : 160;
 
-  return forceSimulation<MapNode, ForceLink>(connected)
-    .stop()
-    .alpha(1)
-    .alphaDecay(1 - Math.pow(0.001, 1 / Math.max(1, ticks)))
-    .velocityDecay(0.38)
-    .force(
-      'link',
-      forceLink<MapNode, ForceLink>(forceLinks)
-        .distance((l) => l.distance)
-        .strength((l) => l.strength),
-    )
-    .force(
-      'charge',
-      forceManyBody<MapNode>()
-        .strength((d) => charge - d.degree * (sparse ? 22 : 14))
-        .distanceMin(16)
-        .distanceMax(sparse ? 900 : 620),
-    )
-    .force(
-      'collide',
-      forceCollide<MapNode>()
-        .radius((d) => d.radius + collidePad)
-        .iterations(3),
-    )
-    .force('hubs', forceHubSeparation(connected, hubGap, sparse ? 18 : 28))
-    .force('hubLabels', forceReserveHubLabels(connected, compact))
-    .force('x', forceX<MapNode>(cx).strength(xPull))
-    .force('y', forceY<MapNode>(cy).strength(yPull));
+  return createForceStepper(connected, ticks, 0.38, [
+    forceLink<MapNode, ForceLink>(forceLinks)
+      .distance((l) => l.distance)
+      .strength((l) => l.strength),
+    forceManyBody<MapNode>()
+      .strength((d) => charge - d.degree * (sparse ? 22 : 14))
+      .distanceMin(16)
+      .distanceMax(sparse ? 900 : 620),
+    forceCollide<MapNode>()
+      .radius((d) => d.radius + collidePad)
+      .iterations(3),
+    forceHubSeparation(connected, hubGap, sparse ? 18 : 28),
+    forceReserveHubLabels(connected, compact),
+    forceX<MapNode>(cx).strength(xPull),
+    forceY<MapNode>(cy).strength(yPull),
+  ]);
 }
 
 /**
@@ -586,7 +622,7 @@ export function fitBoundsTransform(
   const bh = Math.max(1, maxY - minY);
   const availW = Math.max(80, width - p.left - p.right);
   const availH = Math.max(80, height - p.top - p.bottom);
-  const k = Math.max(0.25, Math.min(1.55, Math.min(availW / bw, availH / bh)));
+  const k = Math.max(0.12, Math.min(1.55, Math.min(availW / bw, availH / bh)));
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   return { k, x: p.left + availW / 2 - cx * k, y: p.top + availH / 2 - cy * k };

@@ -266,6 +266,10 @@ test('2,000-note neighbourhood caps cleanly at 2 steps and directional keyboard 
     assert.equal(nb.total, 2000);
     assert.ok(nb.notes.length <= 60 && nb.notes.length >= 2);
     assert.equal(nb.hasMore, true);
+    // Regression guard: "Show more" expands beyond depth=2 when depth=2 has fewer notes than limit.
+    const nbExpanded = layout.buildNeighbourhood(all, 'n_0000', 2, nb.notes.length + 30, true);
+    assert.ok(nbExpanded.notes.length > nb.notes.length, `expected expanded neighbourhood > ${nb.notes.length}, got ${nbExpanded.notes.length}`);
+    assert.equal(nbExpanded.hasMore, true);
 
     const nodes = [
       { id: 'c', title: 'Centre', kind: 'project', line: null, replaced: false, degree: 4, radius: 12, x: 100, y: 100, vx: 0, vy: 0 },
@@ -304,6 +308,7 @@ test('sliced layout finishes deterministically without timers or leaving work at
   await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
     const layout = await d.ssr('/src/v2/surfaces/novie-notes-map-layout.ts');
     const a = makeSample();
+    const before = process.getActiveResourcesInfo().filter((r) => r === 'Timeout' || r === 'Immediate').length;
     const sync = layout.layoutNotes(a, 800, 600);
     const runner = layout.createSlicedLayout(a, 800, 600);
     let res = { done: false, ticksRun: 0, transform: sync.transform };
@@ -313,6 +318,10 @@ test('sliced layout finishes deterministically without timers or leaving work at
       guard += 1;
     }
     assert.equal(res.done, true);
+    const after = process.getActiveResourcesInfo().filter((r) => r === 'Timeout' || r === 'Immediate').length;
+    // Regression guard: d3-force's forceSimulation() starts d3-timer's setInterval(poke, 1000) even when stopped,
+    // which keeps Node alive forever after jsdom closes its window. createForceStepper leaves zero extra timers.
+    assert.ok(after <= before, `expected no lingering timers after layout (${before} -> ${after})`);
     for (let i = 0; i < sync.nodes.length; i += 1) {
       assert.equal(runner.nodes[i].id, sync.nodes[i].id);
       assert.equal(runner.nodes[i].x, sync.nodes[i].x);
