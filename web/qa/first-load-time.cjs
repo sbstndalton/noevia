@@ -3,7 +3,7 @@
 //   node qa/first-load-time.cjs <web folder> <runs> <json out> name=dist [name=dist ...]      ONLY=novie,chat,code,long  SHOTS=<folder>  WATERFALL=1
 // A phone (390x844) with a 4 times slower processor and Chrome's own "Slow 4G" (1.44 Mbit/s, 562 ms). Builds take turns, so load on the computer hits all of them alike.
 'use strict';
-const fs = require('fs'), path = require('path'), http = require('http'), zlib = require('zlib'), { spawn } = require('child_process');
+const fs = require('fs'), path = require('path'), http = require('http'), http2 = require('http2'), os = require('os'), { execFileSync } = require('child_process'), zlib = require('zlib'), { spawn } = require('child_process');
 const [web, runsArg, outFile, ...builds] = process.argv.slice(2);
 const only = (process.env.ONLY || 'novie,chat,code,long').split(',');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -24,10 +24,22 @@ const keepFor = (p, ext) => {
   if (HEADERS === 'kept' && /^\/v2-assets\/[^/]+$/.test(p)) return 'public, max-age=31536000, immutable';
   return HEADERS === 'late' ? 'max-age=0' : 'max-age=14400';
 };
+// Chrome is told to trust this one key: behind a certificate it only puts up with, it keeps no file.
+const trusted = () => require('crypto').createHash('sha256').update(new (require('crypto').X509Certificate)(CERT.cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+/** The public site speaks HTTP/2: many requests side by side. HTTP/1.1 allows six at a time, and the seventh waits, which looks like a slow page. A made-up certificate for this run only. */
+const CERT = (() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'first-load-'));
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-keyout', path.join(dir, 'k'), '-out', path.join(dir, 'c')], { stdio: 'ignore' });
+    return { key: fs.readFileSync(path.join(dir, 'k')), cert: fs.readFileSync(path.join(dir, 'c')) };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+})();
+const ONE = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection']);
+const plain = (headers) => Object.fromEntries(Object.entries(headers).filter(([k]) => !k.startsWith(':') && !ONE.has(k)));
 /** The files as the public site sends them; the rest goes to the stub. */
 function front(dist, port, stubPort) {
   const kept = new Map();
-  const srv = http.createServer((req, res) => {
+  const srv = http2.createSecureServer({ ...CERT, allowHTTP1: true }, (req, res) => {
     const p = decodeURIComponent(req.url.split('?')[0]);
     if (p === '/api/chats/big/history' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ history: HISTORY, revision: 'r1', archived: 0 })); return; }
     if (p === '/api/chat' && req.method === 'POST') {
@@ -45,7 +57,7 @@ function front(dist, port, stubPort) {
       if (req.headers['if-none-match'] === etag) { res.writeHead(304, h); res.end(); return; }
       res.writeHead(200, { ...h, 'content-length': k.b.length }); res.end(k.b); return;
     }
-    const up = http.request({ port: stubPort, host: '127.0.0.1', path: req.url, method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+    const up = http.request({ port: stubPort, host: '127.0.0.1', path: req.url, method: req.method, headers: { host: `localhost:${stubPort}`, ...plain(req.headers) } }, (r) => { res.writeHead(r.statusCode, plain(r.headers)); r.pipe(res); });
     up.on('error', () => { res.destroy(); }); req.pipe(up);
   });
   return new Promise((r) => srv.listen(port, '127.0.0.1', () => r(srv)));
@@ -61,21 +73,21 @@ const HASH = { novie: '#/agents', chat: '#/chat', code: '#/code' };
 const metrics = async (cdp) => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
+  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined, args: [`--ignore-certificate-errors-spki-list=${trusted()}`] });
   const results = []; const sites = [];
   for (const b of builds) {
     const i = b.indexOf('='), name = b.slice(0, i), dist = path.resolve(b.slice(i + 1)), port = await free(), stubPort = await free();
     const srv = await front(dist, port, stubPort);
     const stub = spawn(process.execPath, [path.join(web, 'qa/v2-stub-server.cjs'), String(stubPort)], { env: { ...process.env, QA_DIST: dist, QA_NOVIE_TAB: '1', QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
     for (let n = 0; n < 100; n++) { try { await fetch(`http://127.0.0.1:${stubPort}/api/ready`); break; } catch { await sleep(100); } }
-    const base = `http://localhost:${port}`, ctx = await browser.newContext({ locale: 'en-GB', serviceWorkers: 'block' });
+    const base = `https://localhost:${port}`, ctx = await browser.newContext({ locale: 'en-GB', serviceWorkers: 'block' });
     const p = await ctx.newPage(); await p.goto(base + '/');
     await p.evaluate(() => fetch('/api/auth/login/password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }) }).then((r) => r.json()));
     await p.goto(base + '/#/agents'); await p.reload(); await sleep(2500);
     if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, `${name}-signedin.png`) });
     sites.push({ name, base, srv, stub, state: await ctx.storageState() }); await ctx.close();
   }
-  const phone = (s, state) => browser.newContext({ locale: process.env.LOCALE || 'en-GB', viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, serviceWorkers: 'block', storageState: s.state });
+  const phone = (s) => browser.newContext({ locale: process.env.LOCALE || 'en-GB', viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, serviceWorkers: 'block', storageState: s.state });
   const slow = async (cdp, net) => { await cdp.send('Network.enable'); await cdp.send('Performance.enable'); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 }); if (net) await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 562.5, downloadThroughput: 1.44e6 / 8, uploadThroughput: 675e3 / 8 }); };
   const load = async (s, page, kind, ctx) => {
     const p = await ctx.newPage(), cdp = await ctx.newCDPSession(p); await slow(cdp, true);
