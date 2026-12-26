@@ -26,9 +26,10 @@ pub const MAX_BYTES: usize = 48 * 1024;
 /// [`Pair::cli`] of an answer another model gave (the home model or any other that is not a sign-in's).
 pub const OTHER: &str = "other";
 
-/// Since when a chat's use of the Diary is kept apart from its messages (the mark, live before this), epoch milliseconds:
-/// 2026-12-23 05:00 UTC. An older chat may have lost a call with a deleted message, so for it nobody can be sure.
-pub const SURE_SINCE_MS: f64 = 1_798_002_000_000.0;
+/// Since when every way a chat can read the Diary is kept apart from its messages, epoch milliseconds: 2026-12-26 12:00 UTC.
+/// The Diary's own tools mark their chat since a few days earlier, file tools that touch its folder only since the evening
+/// before (diary-place.cjs, `diary_place.rs`). For an older chat nobody can be sure, so what other models said in it stays.
+pub const SURE_SINCE_MS: f64 = 1_798_286_400_000.0;
 
 /// One earlier question with its answer, and the program that gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,7 +601,7 @@ mod tests {
             true,
         )
     }
-    const Q: &str = r#"{"role":"user","content":"Home?","at":1798002000000}"#;
+    const Q: &str = r#"{"role":"user","content":"Home?","at":1798286400000}"#;
     const A: &str = r#"{"role":"assistant","content":"HOME","model":"Synth-8B","stats":{"tokens":3},"reasoning":"hm"}"#;
 
     #[test]
@@ -661,7 +662,7 @@ mod tests {
     #[test]
     fn in_a_chat_from_before_the_mark_only_proven_pairs_go() {
         let c = Chat::new(None);
-        let early = Q.replace("1798002000000", "1798001999999");
+        let early = Q.replace("1798286400000", "1798286399999");
         let undated = r#"{"role":"user","content":"Home?"}"#;
         let version = Q.replace(
             r#""at""#,
