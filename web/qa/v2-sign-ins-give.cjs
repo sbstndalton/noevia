@@ -253,13 +253,11 @@ async function run(browser, { width, height, scheme }) {
       await note.waitFor({ timeout: 8000 }); await n.waitForTimeout(500);
       const letters = () => note.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
       const before = await letters();
-      // The text sizes are tokens in px, so a larger root font would only move the gaps: the tokens themselves are doubled.
+      // The text sizes are px in the rules themselves, so a larger root font would only move the gaps: every rule's letters and lines are doubled.
       if (big) await n.evaluate(() => {
-        const root = getComputedStyle(document.documentElement); const names = new Set();
-        const walk = (rules) => { for (const r of rules) { if (r.cssRules) walk(r.cssRules); for (const k of r.style ?? []) if (/^--text-[a-z0-9]+$/.test(k)) names.add(k); } };
+        const twice = (v) => (/^[\d.]+px$/.test(v) ? `${parseFloat(v) * 2}px` : v);
+        const walk = (rules) => { for (const r of rules) { if (r.style?.fontSize) r.style.fontSize = twice(r.style.fontSize); if (r.style?.lineHeight) r.style.lineHeight = twice(r.style.lineHeight); if (r.cssRules) walk(r.cssRules); } };
         for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* another origin's */ } }
-        for (const k of names) { const v = /^([\d.]+)(px|rem)$/.exec(root.getPropertyValue(k).trim()); if (v) document.documentElement.style.setProperty(k, `${v[1] * 2}${v[2]}`); }
-        document.documentElement.style.setProperty('line-height', '1.4');
       });
       check(Math.abs((await letters()) - before * (big ? 2 : 1)) < 0.6, `${state}: the letters are ${await letters()} px (${before} before)`);
       await note.scrollIntoViewIfNeeded(); await note.tap(); await n.waitForTimeout(300);
