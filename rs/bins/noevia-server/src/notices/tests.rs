@@ -448,7 +448,7 @@ async fn spawn_fake_push(
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_bg = Arc::clone(&seen);
-    tokio::spawn(async move {
+    crate::egress::spawn_in_context(async move {
         let mut idx = 0usize;
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
@@ -773,7 +773,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
     let _ = &mut svc_mut;
     let svc = Arc::new(svc_mut);
     let svc_worker = Arc::clone(&svc);
-    let worker = tokio::spawn(async move { svc_worker.run_worker(rx).await });
+    let worker = crate::egress::spawn_in_context(async move { svc_worker.run_worker(rx).await });
 
     let in_flight = Arc::new(AtomicUsize::new(0));
     let max_in_flight = Arc::new(AtomicUsize::new(0));
@@ -784,7 +784,7 @@ async fn door_listener_sets_initial_mark_without_sending_and_backs_off() {
     let max_f = Arc::clone(&max_in_flight);
     let after_log = Arc::clone(&seen_after);
     let step_c = Arc::clone(&step);
-    let listener = tokio::spawn(run_door_listener(
+    let listener = crate::egress::spawn_in_context(run_door_listener(
         Arc::clone(&svc),
         "u1".into(),
         DoorTiming {

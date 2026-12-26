@@ -4,7 +4,7 @@
 //! `base64`, `rand_core`, and `zeroize`.
 
 use aes_gcm::aead::{AeadInPlace, KeyInit};
-use aes_gcm::{Aes128Gcm, Nonce, Tag};
+use aes_gcm::{Aes128Gcm, Nonce};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -401,7 +401,7 @@ pub fn decrypt_aes128gcm(
     let nonce = Nonce::from_slice(&nonce_bytes);
     let (ct, tag_bytes) = ciphertext.split_at(ciphertext.len() - 16);
     let mut padded = ct.to_vec();
-    let tag = Tag::from_slice(tag_bytes);
+    let tag = aes_gcm::Tag::from_slice(tag_bytes);
     cipher
         .decrypt_in_place_detached(nonce, &[], &mut padded, tag)
         .map_err(|_| "decryption failed")?;
