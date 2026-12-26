@@ -3,6 +3,7 @@ import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { askAtStart, metByHim } from '../lib/ask-at-start';
+import { useRunFoot } from '../lib/run-foot';
 import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
@@ -583,16 +584,22 @@ const AssistantRow = memo(AssistantMessage, sameRow);
 const UserRow = memo(UserMessage, sameRow);
 
 /** The docked box grows (a long draft, attachments, the "engine is down" line). The page keeps its real height, so a starter reached with the keyboard scrolls clear of
- *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further. */
-function homeBoxHeight(box: HTMLDivElement | null) {
+ *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further.
+ *  The browser scrolls a starter into view once, when it gets the focus. If there is less room a moment later, it is behind the box again: leaving the message box can bring
+ *  the bottom bar back (use-keyboard-open.ts). So the starter that has the focus is brought back whenever the room changes. */
+export function homeBoxHeight(box: HTMLDivElement | null) {
   if (!box || typeof ResizeObserver === 'undefined') return undefined;
+  const room = box.closest('[data-home-docked]');
   const watch = new ResizeObserver(() => {
     const height = box.getBoundingClientRect().height;
     const draft = box.querySelector('textarea')?.getBoundingClientRect().height ?? 0;
     box.parentElement?.style.setProperty('--home-box-h', `${Math.ceil(height)}px`);
     box.parentElement?.style.setProperty('--home-box-rest', `${Math.ceil(height - draft)}px`);
+    const focused = document.activeElement;
+    if (focused?.closest('.suggest') && room?.contains(focused)) focused.scrollIntoView?.({ block: 'nearest' });
   });
   watch.observe(box);
+  if (room) watch.observe(room);
   return () => watch.disconnect();
 }
 
@@ -800,6 +807,7 @@ function ChatScreen() {
     lastTop.current = el.scrollTop;
     lastHeight.current = el.clientHeight;
   };
+  const foot = useRunFoot(pin);
   const leaveEnd = () => { away.current = true; stick.current = false; setAtEnd(false); };
   const onScroll = () => {
     const el = viewport.current;
@@ -942,7 +950,7 @@ function ChatScreen() {
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
-    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>
+    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare runs>
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
@@ -952,7 +960,7 @@ function ChatScreen() {
       ) : empty ? (
         // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it at the bottom
         // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending.
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" onMouseDown={keepMessageFocus}>
+        <div className="run-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" onMouseDown={keepMessageFocus}>
           <div className="chat-home">
             <div className="chat-home-body">
               <Greet className="greet">
@@ -997,7 +1005,7 @@ function ChatScreen() {
           <div className="relative flex min-h-0 flex-1 flex-col">
             <h1 className="sr-only">{title}</h1>
             <p role="status" aria-live="polite" data-chat-announcer className="sr-only">{announcement}</p>
-            <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
+            <ScrollArea className="run-talk flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
               <div className="thread">
                 {chat.loading && (
                   <div role="status" data-chat-loading className="flex flex-col gap-5 py-1">
@@ -1048,6 +1056,7 @@ function ChatScreen() {
               </div>
             )}
           </div>
+          <div ref={foot} className="run-foot">
           {chat.tooLong ? (
             // #311: the server will not save more of this chat. Not an error: the chat is kept; the next message goes to a new chat (same project).
             <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-4 pb-2 text-center text-sm text-fg-muted">
@@ -1062,6 +1071,7 @@ function ChatScreen() {
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
               <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
+          </div>
           </div>
         </>
       )}

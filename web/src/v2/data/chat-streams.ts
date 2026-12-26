@@ -6,7 +6,7 @@ import { turnImageIdsToSend } from '../../shared/turn-images';
 import { storablePin } from '../../shared/skill-pin-store';
 import type { SkillPin } from '../../shared/api-contract';
 import { notifyIfAway } from '../../shared/notify';
-import { declinedNames, modelHistory } from '../../shared/applied-writes';
+import { declinedNames, modelHistory, persistableMessage } from '../../shared/applied-writes';
 import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../shared/chat-title';
 import { STOPPED_SENDER, CODE_TASK_SENDER, statusDetail } from '../../shared/chat-labels';
 import { endsQueue, isPrefill, parseQueueEvent } from './inference-queue';
@@ -19,7 +19,7 @@ import '../i18n/chat';
 import { t } from '../i18n';
 import type { ResendOutcome } from '../../shared/regenerate';
 import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from '../../shared/tool-call-state';
-import { fromServerStart, mergeTranscripts, sameSent } from '../../shared/transcript-merge';
+import { forOldPages, keptMark, lacksStart, markOf, mergeTranscripts, sameChat } from '../../shared/transcript-merge';
 import { declineOnStop } from '../../shared/stop-approvals';
 import { contextMeterFromEvent, utf8Bytes } from '../../shared/context-meter';
 import { isRouteTarget } from '../../shared/route-target';
@@ -31,14 +31,14 @@ import {
   answersBeforeRegenerate, branchesBeforeEdit, entriesFor, messageFromEntry, withStoredAnswers,
   type VariantSource,
 } from '../../shared/transcript-variants';
-import type { ChatMeta, Message, ReplyPause, ToolCallView } from '../../shared/types';
+import type { ChatMeta, HistoryEntry, Message, ReplyPause, ToolCallView } from '../../shared/types';
 import { metaFields, requestFields, type ChatModelChoice } from '../lib/chat-model-choice';
 import { loopDepthRequest } from '../../shared/loop-adapter';
 import { clientTimeFields } from '../../shared/turn-time';
 import { loopDepthForTurn } from './loop-depth';
+import { forgetServerCopies, goneFrom, needServerCopy, noteArchive, rememberServerCopy, serverCopyAt, serverHad } from './server-copy';
 import { createStepLog, endSteps } from '../lib/live-steps';
 import { endedEngine, nextEngine, withQueue } from '../lib/engine-line';
-import { rememberServerCopy } from './server-copy';
 import { markChatStreaming, registerChatStreamClearer, resetStreamingState } from './streaming-state';
 import type { ChatRow } from './workspace';
 
@@ -109,7 +109,7 @@ export function clearGeneratedTitle(chatId: string): void {
 }
 
 /** `files` and `turnImageIds` are the message's attachments (shown on it, and the pictures the model looks at). */
-export interface Turn { resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin; /** This turn answers a card (plan §5); its text is the readable line. */ uiAnswer?: UiAnswer }
+export interface Turn { /** The same message sent again (Retry): it keeps its mark, so another device's copy of it is known as this one. */ again?: Message; resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin; /** This turn answers a card (plan §5); its text is the readable line. */ uiAnswer?: UiAnswer }
 
 /** What became of a send. `started` is false when nothing was sent (a reply was already streaming, or the chat takes no more messages).
  *  `refused`: a card answer the server refused, or that never reached it, before any reply began. The turn is then taken back out of
@@ -383,10 +383,14 @@ export function replaceChatStreamMessages(chatId: string, messages: Message[]): 
   emitEntry(entry);
 }
 
-/** web#301: the saved copy's revision, when the chat on screen already shows what it holds (a kept reply that finished here). */
-export function setChatStreamRevision(chatId: string, revision: string | null): void {
+/** web#301: the saved copy of a chat whose reply finished here. The page keeps its own copy of the reply (its speed, its sources) and shows what another
+ *  device added meanwhile. */
+export function takeSavedCopy(chatId: string, history: HistoryEntry[], revision: string | null): void {
   const entry = entries.get(chatId);
-  if (entry) entry.revision = revision;
+  if (!entry) return;
+  entry.revision = revision;
+  entry.messages = takeOver(chatId, entry.messages, history);
+  emitEntry(entry);
 }
 
 export function adoptChatStream(chatId: string, messages: Message[], revision: string | null): void {
@@ -397,61 +401,79 @@ export function adoptChatStream(chatId: string, messages: Message[], revision: s
   emitEntry(entry);
 }
 
-/** Shared history save loop with 3-attempt revision-conflict merge. A chat the server called too long (413) is marked
- *  so and is not saved again: every later save would send the same transcript and be refused the same way.
- *  #4581: when the server's copy seems to begin later than ours, the server is asked, once, whether the chat has an archive.
- *  Only then is ours merged from that place on; otherwise the merge keeps all of both. `overtaken` says that a newer save of
- *  the chat is queued behind this one: after the question this one then gives way, because the newer one was listed without
- *  the other device's turns and would write over them. It still has the old revision, so it meets the conflict itself.
- *  A caller that cannot tell leaves `overtaken` out, and the server is not asked. */
+/** The messages on screen once `merged`, a copy that another device has a part in, is taken over. What this page has stays the same message (its id, its
+ *  attachments, the reply still being written: `live`). */
+function takeOver(chatId: string, shown: Message[], merged: HistoryEntry[], live?: Message): Message[] {
+  const savable = shown.filter((m) => persistableMessage(m) !== null);
+  const listed = entriesFor(shown); // one entry for each savable message, in the same order
+  const own = new Map(listed.map((entry, i) => [entry, savable[i]]));
+  const byMark = new Map(savable.filter((m) => m.role === 'user').map((m) => [markOf(m) ?? m.content, m]));
+  const messages = mergeTranscripts(merged, listed, { gone: goneFrom(chatId), live: live && listed[savable.indexOf(live)] }).map((entry) => {
+    const same = own.get(entry);
+    if (same) return same;
+    const mine = entry.role === 'user' ? byMark.get(markOf(entry) ?? entry.content) : undefined;
+    return mine ? { ...mine, ...messageFromEntry(entry, mine.id) } : messageFromEntry(entry, uid());
+  });
+  // A task that did not start is never saved. Its card with Retry stays on screen, behind its own message; not once that message has a reply.
+  shown.forEach((m, i) => {
+    if (savable.includes(m)) return;
+    const asked = messages.findIndex((x) => x.id === shown[i - 1]?.id);
+    if (asked >= 0 && messages[asked + 1]?.role !== 'assistant') messages.splice(asked + 1, 0, m);
+  });
+  return withStoredAnswers(messages, uid);
+}
+
+/** Saves a chat, with up to three tries when another device saves in between. A chat the server called too long (413) is marked so and is not saved again:
+ *  every later save would send the same transcript and be refused the same way.
+ *
+ *  A save names the revision it is made from, and the server takes it only while that is its newest. So the list is first merged with the copy that
+ *  revision stands for: whatever this page has not shown yet is then in it (#4638), however long the save waited in line. Merging twice changes nothing.
+ *
+ *  #4581: when the server's copy lacks turns at the start that it once had, it is asked, once, whether the chat has an archive. Only then are they left out,
+ *  and never a message the server is not known to have had. */
 export async function runTranscriptSave(opts: {
   chatId: string;
   messages: Message[];
   getRevision: () => string | null;
   setRevision: (rev: string | null) => void;
-  onMerged: (msgs: Message[]) => void;
+  /** Another device's part came in: `merged` is what is saved now. */
+  onMerged: (messages: Message[], merged: HistoryEntry[]) => void;
   onError: (err: string | null) => void;
   isCancelled?: () => boolean;
-  overtaken?: () => boolean;
 }): Promise<void> {
-  let next = entriesFor(opts.messages);
-  let archived: boolean | undefined;
+  const { chatId } = opts;
+  const known = serverCopyAt(chatId, opts.getRevision());
+  const own = entriesFor(opts.messages);
+  let next = known ? mergeTranscripts([...known], own, { gone: goneFrom(chatId) }) : own;
+  // What the server had and this page did not show yet (its copy was read for a reply only) is on screen from now on, too.
+  if (!sameChat(next, own)) opts.onMerged(withStoredAnswers(next.map((h) => messageFromEntry(h, uid())), uid), next);
+  let asked = false;
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (opts.isCancelled?.() || tooLong.has(opts.chatId)) return;
-    const result = await saveChatHistory(opts.chatId, next, opts.getRevision());
+    if (opts.isCancelled?.() || tooLong.has(chatId)) return;
+    const result = await saveChatHistory(chatId, goneFrom(chatId) ? next : forOldPages(next), opts.getRevision());
     if (opts.isCancelled?.()) return;
-    if (result.ok) { rememberServerCopy(opts.chatId, next); opts.setRevision(result.revision); opts.onError(null); return; }
-    if ('tooLong' in result) { opts.onError(null); markTooLong(opts.chatId); return; }
+    if (result.ok) { rememberServerCopy(chatId, next, result.revision); opts.setRevision(result.revision); opts.onError(null); return; }
+    if ('tooLong' in result) { opts.onError(null); markTooLong(chatId); return; }
     // Another device saved first: merge (nothing either side wrote is dropped) and save that.
-    const theirs = result.conflict.history;
-    const aligned = opts.overtaken ? fromServerStart(theirs, next) : next;
-    if (aligned !== next) {
-      archived ??= await fetchChatHistoryRevision(opts.chatId).then((saved) => saved.archived > 0, () => false);
-      if (opts.isCancelled?.() || opts.overtaken?.()) return;
+    const { history: theirs, revision } = result.conflict;
+    if (!asked && !goneFrom(chatId) && lacksStart(theirs, next, (message) => serverHad(chatId, message))) {
+      asked = true;
+      if (await fetchChatHistoryRevision(chatId).then((saved) => saved.archived > 0, () => false)) noteArchive(chatId);
+      if (opts.isCancelled?.()) return;
     }
-    opts.setRevision(result.conflict.revision);
-    const merged = mergeTranscripts(theirs, archived ? aligned : next);
-    if (merged !== next) {
-      next = merged;
-      opts.onMerged(withStoredAnswers(merged.map((h) => messageFromEntry(h, uid())), uid));
-    }
+    next = mergeTranscripts(theirs, next, { gone: goneFrom(chatId) });
+    rememberServerCopy(chatId, theirs, revision);
+    opts.setRevision(revision);
+    opts.onMerged(withStoredAnswers(next.map((h) => messageFromEntry(h, uid())), uid), next);
   }
   // Three conflicts in a row: nothing was saved. Throwing reaches the save error line below.
   throw new Error('conflict');
 }
 
-/** #4581: whether a merged copy brought the reply to `asked`. An older answer of a regenerated turn is not that reply. */
-function repliedIn(merged: Message[], asked: Message): boolean {
-  const index = merged.map((m) => sameSent(m, asked)).lastIndexOf(true);
-  const next = index < 0 ? undefined : merged[index + 1];
-  return !!next && !asked.answers?.some((a) => a.content === next.content);
-}
-
 function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
   if (entries.get(entry.chatId) !== entry) return;
-  // The reply on screen that this save leaves out, if any.
-  const replyId = entry.messages[msgs.length]?.id;
   entry.pendingSaves += 1;
+  needServerCopy(entry.chatId, true);
   entry.saveQueue = entry.saveQueue
     .then(() => {
       if (entries.get(entry.chatId) !== entry) return;
@@ -460,12 +482,11 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
         messages: msgs,
         getRevision: () => entry.revision,
         setRevision: (rev) => { entry.revision = rev; },
-        onMerged: (merged) => {
+        onMerged: (_messages, merged) => {
           if (entries.get(entry.chatId) !== entry) return;
-          const live = entry.streaming ? entry.streamingReplyId : null;
-          const reply = entry.messages.find((m) => m.id === (live ?? replyId));
-          // #4581: a reply that ended since this save was queued stays too, unless the server's copy brought it.
-          entry.messages = reply && (live || !repliedIn(merged, msgs[msgs.length - 1])) ? [...merged, reply] : merged;
+          // A task's reply has no id of its own in the entry; it is the last message.
+          const live = entry.streaming ? entry.messages.find((m) => m.id === entry.streamingReplyId) ?? entry.messages[entry.messages.length - 1] : undefined;
+          entry.messages = takeOver(entry.chatId, entry.messages, merged, live);
           emitEntry(entry);
         },
         onError: (err) => {
@@ -473,7 +494,6 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
           if (entry.saveError !== err) { entry.saveError = err; emitEntry(entry); }
         },
         isCancelled: () => entries.get(entry.chatId) !== entry,
-        overtaken: () => entry.pendingSaves > 1,
       });
     })
     .catch(() => {
@@ -483,9 +503,22 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
     })
     .finally(() => {
       entry.pendingSaves -= 1;
-      if (entry.pendingSaves === 0) emitEntry(entry); // the page may now say what is saved (data/server-copy.ts)
+      if (entry.pendingSaves === 0) { needServerCopy(entry.chatId, false); emitEntry(entry); } // the page may now say what is saved (data/server-copy.ts)
       maybeDropEntry(entry.chatId, entry);
     });
+}
+
+/** Shows and saves `messages` of a chat outside a reply (another answer or version was chosen). A chat without a stream yet gets one here, so that every
+ *  save of a chat goes through one line. */
+export function saveShown(chatId: string, messages: Message[], revision: string | null): void {
+  let entry = entries.get(chatId);
+  if (!entry) {
+    entry = { chatId, controller: null, runToken: null, run: null, messages, streaming: false, streamingReplyId: null, revision, saveQueue: Promise.resolve(), pendingSaves: 0, saveError: null };
+    entries.set(chatId, entry);
+  }
+  entry.messages = messages;
+  emitEntry(entry);
+  persistEntry(entry, messages);
 }
 
 export function persistChatStream(chatId: string, msgs: Message[]): void {
@@ -565,7 +598,13 @@ export async function startChatStream(opts: {
   const sentImages = turnImageIdsToSend(turn.turnImageIds);
   // The attachments stay on the message in this session, so Retry, Regenerate and Edit send them again.
   const sentPin = storablePin(turn.skill);
-  const userMsg: Message = { id: uid(), role: 'user', content: text, at: Date.now(), ...(sentPin ? { skill: sentPin } : {}), ...(sentImages.length ? { turnImageIds: sentImages } : {}), ...(turn.files?.length ? { files: turn.files } : {}), ...(turn.uiAnswer ? { uiAnswer: turn.uiAnswer, uiAnswerPending: true } : {}), ...variantFields };
+  // Regenerate and Retry send the same message again, unless it stays in the chat above (with the record of what its reply changed, #658).
+  const again = turn.again ?? (turn.variantOf?.kind === 'answer' ? turn.variantOf.user : undefined);
+  const resent = again && !before.some((m) => m.role === 'user' && m.content === again.content && markOf(m) === markOf(again)) ? again : undefined;
+  const mid = resent ? keptMark(resent) : uid();
+  // A Retry keeps the answers and versions its message had.
+  const kept = resent && resent === turn.again ? { ...(resent.answers !== undefined ? { answers: resent.answers, answer: resent.answer } : {}), ...(resent.branches !== undefined ? { branches: resent.branches, branch: resent.branch } : {}) } : {};
+  const userMsg: Message = { id: uid(), role: 'user', content: text, mid, at: Date.now(), ...(sentPin ? { skill: sentPin } : {}), ...(sentImages.length ? { turnImageIds: sentImages } : {}), ...(turn.files?.length ? { files: turn.files } : {}), ...(turn.uiAnswer ? { uiAnswer: turn.uiAnswer, uiAnswerPending: true } : {}), ...kept, ...variantFields };
   const history = modelHistory(before);
   const replyId = uid();
   const controller = new AbortController();
@@ -837,8 +876,8 @@ export async function startChatStream(opts: {
 /** #342: the saved chat, when it already holds the user turn answering card `uiId`; null when it does not or cannot be read. */
 async function savedAnswerChat(chatId: string, uiId: string): Promise<{ messages: Message[]; revision: string | null } | null> {
   try {
-    const { history, revision } = await fetchChatHistoryRevision(chatId);
-    rememberServerCopy(chatId, history);
+    const { history, revision, archived } = await fetchChatHistoryRevision(chatId);
+    rememberServerCopy(chatId, history, revision, archived);
     if (!history.some((h) => h.role === 'user' && readUiAnswer(h.uiAnswer)?.uiId === uiId)) return null;
     return { messages: withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid), revision };
   } catch {
@@ -967,6 +1006,8 @@ export async function startTaskTurn(opts: {
   initialSaveQueue: Promise<void>;
   getLatestInitialRevision?: () => string | null;
   upsertChat: UpsertChatFn;
+  /** The same task sent again (Retry). */
+  again?: Message;
 }): Promise<void> {
   ensurePageHideListener();
   const { chatId, projectId, text, repository } = opts;
@@ -975,7 +1016,7 @@ export async function startTaskTurn(opts: {
   const before = opts.base ?? existingEntry?.messages ?? opts.fallbackMessages;
   const replyId = uid();
   const runToken = Symbol('task-turn');
-  const initialMessages: Message[] = [...before, { id: uid(), role: 'user', content: text }, { id: replyId, role: 'assistant', content: '', senderLabel: CODE_TASK_SENDER, processingStatus: t('chat.taskStarting') }];
+  const initialMessages: Message[] = [...before, { id: uid(), role: 'user', content: text, mid: opts.again ? keptMark(opts.again) : uid() }, { id: replyId, role: 'assistant', content: '', senderLabel: CODE_TASK_SENDER, processingStatus: t('chat.taskStarting') }];
   const entry = acquireEntry(chatId, initialMessages, null, runToken, null, null, opts.initialRevision, opts.initialSaveQueue);
   if (!existingEntry && opts.getLatestInitialRevision) {
     const getRev = opts.getLatestInitialRevision;
@@ -1044,6 +1085,7 @@ export function clearChatStreams(): void {
   entries.clear();
   snapshots.clear();
   tooLong.clear();
+  forgetServerCopies();
   autoTitles.clear();
   safeSession.remove(AUTO_TITLES_KEY);
   clearAllKeptTurns();

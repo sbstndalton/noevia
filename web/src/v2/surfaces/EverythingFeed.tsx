@@ -40,7 +40,8 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
-import { askAtStart, metByHim } from '../lib/ask-at-start';
+import { askAtStart, belowHim, metByHim, talkHeight } from '../lib/ask-at-start';
+import { useRunFoot } from '../lib/run-foot';
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { useAgentStop } from '../shell/AgentStop';
@@ -474,6 +475,9 @@ export function EverythingFeed({
   const liveCode = useActiveTasks();
   const fileInput = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  // The box grows over the end of the feed (a long draft, a file): whoever is there stays there. While something asks nobody is moved.
+  const foot = useRunFoot(() => { const el = scrollRef.current; if (el && atEnd.current && !el.querySelector('[data-asks]')) el.scrollTop = el.scrollHeight; });
   const heightRef = useRef(0);
   const metRef = useRef(new Set<string>());
   const prevLenRef = useRef(0);
@@ -625,10 +629,10 @@ export function EverythingFeed({
     const el = scrollRef.current;
     if (el && timeline.length > prevLenRef.current) {
       // While a question waits, something new doesn't take him away from where he reads; what he sent himself does.
-      const reads = prevLenRef.current > 0 && timeline[timeline.length - 1]?.kind !== 'user' && !!el.querySelector('[data-asks]') && heightRef.current - el.scrollTop - el.clientHeight > 80;
+      const reads = prevLenRef.current > 0 && timeline[timeline.length - 1]?.kind !== 'user' && !!el.querySelector('[data-asks]') && belowHim(el, heightRef.current) > 80;
       if (!reads && !askAtStart(el, metRef.current)) el.scrollTop = el.scrollHeight;
     }
-    heightRef.current = el?.scrollHeight ?? 0;
+    heightRef.current = el ? talkHeight(el) : 0;
     prevLenRef.current = timeline.length;
   }, [timeline.length, scopeKey]);
   const tasksSummary = useMemo(
@@ -799,7 +803,7 @@ export function EverythingFeed({
         </div>
       )}
 
-      <div ref={scrollRef} onScroll={(e) => metByHim(e.currentTarget, metRef.current)} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 md:px-6">
+      <div ref={scrollRef} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; metByHim(el, metRef.current); }} className="run-scroll run-scroll-feed min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
         <div className="mx-auto flex w-full max-w-chat flex-col gap-5">
           {errorText && (
             <div data-agent-banner="" data-tone="error" role="alert" className="flex items-center gap-2.5 rounded-xl bg-danger/10 px-4 py-3 text-sm text-danger">
@@ -1052,7 +1056,7 @@ export function EverythingFeed({
       </div>
 
       {/* Bottom-pinned bare composer: + | Message Noevia | mic (unavailable) | send */}
-      <div className="shrink-0 px-4 pb-4 pt-2 md:px-6">
+      <div ref={foot} className="run-foot px-4 pb-4 pt-2 md:px-6">
         <div className="mx-auto flex w-full max-w-chat flex-col gap-1.5">
           {files.length > 0 && (
             <div data-draft-files="" className="flex flex-wrap gap-1.5 px-1">

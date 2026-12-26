@@ -78,7 +78,8 @@ async function fakeStore(t, { status = 200, events = [{ type: 'text', text: 'fro
 async function send(t, { user = 'alice', source, model, body = {}, device, req, chatgpt = 'connected', roles = null, deps = {}, stored, marked } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-provider-pick-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const replies = [], upstream = [];
-  if (marked) require('./diary-scope.cjs').markDiaryTouched(dir, marked === true ? 'fixture-chat' : marked);
+  if (typeof marked === 'function') await marked(dir);
+  else if (marked) require('./diary-scope.cjs').markDiaryTouched(dir, marked === true ? 'fixture-chat' : marked);
   const fetch = async (url, init) => {
     upstream.push({ url: String(url), authorization: init?.headers?.Authorization, body: init?.body ? JSON.parse(init.body) : null });
     const sse = 'data: {"choices":[{"index":0,"delta":{"content":"from the provider"}}]}\n\ndata: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
@@ -281,6 +282,35 @@ test('a chat that read the Diary refuses a pick, whatever shape its history come
   // Controls: the same chat still answers on this box, and a chat whose transcript holds no Diary call may pick.
   assert.equal((await send(t, { source: 'local', model: 'synthetic-loaded', body: { history: PLAIN_HISTORY }, stored: STORED_DIARY_TRANSCRIPT })).refusal, undefined);
   const clean = await send(t, { source: 'provider:alice-api', model: 'm', body: { history: PLAIN_HISTORY }, stored: () => ({ history: PLAIN_HISTORY }) });
+  assert.equal(clean.refusal, undefined, JSON.stringify(clean.refusal));
+  assert.ok(completions(clean).length >= 1);
+});
+
+// noevia#4670: the mark a file tool leaves, through the real executor. Made-up places.
+const FILE_READ = (at) => async (dir) => {
+  const boxes = require('./toolboxes.cjs').createToolboxes({ workspace: () => ({ dir }), serverRemote: () => false, executeMcp: async () => 'made-up text',
+    storageConnection: () => ({ kind: 'nextcloud', baseUrl: 'https://cloud.example/remote.php/dav/files/qa', corpusRoot: 'Papers/Diary' }) });
+  assert.equal(await boxes.executeToolCall(null, 'nc_webdav_read_file', JSON.stringify({ path: at }), null, undefined, {}, { chatKey: 'fixture-chat', routes: new Map([['nc_webdav_read_file', 'nc']]) }), 'made-up text');
+};
+const STORED_FILE_CALL = () => ({ history: [{ role: 'user', content: 'read it' }, { role: 'assistant', content: 'made-up answer', toolCalls: [{ name: 'nc_webdav_read_file', status: 'done' }] }] });
+
+test('a chat whose file tool read the Diary folder stays on this server, whatever a page or a second device sends along', async (t) => {
+  const seen = await fakeStore(t);
+  const inside = FILE_READ('Papers/Diary/a.md'), beside = FILE_READ('Papers/Work/a.md');
+  // Each turn has a handler and a workspace of its own: all it knows of the call is what is on disk. The transcript names a
+  // file tool only, and the page sends plain text (a reload) or nothing (another device).
+  for (const history of [PLAIN_HISTORY, []]) {
+    for (const [source, model] of PICKS) assertDiaryRefused(await send(t, { source, model, marked: inside, stored: STORED_FILE_CALL, body: { history } }), source, choice.PICK_DIARY_CHAT_TEXT);
+  }
+  assert.equal(seen.length, 0);
+  // Cloud routing keeps it here too.
+  const routingModes = { enabled: () => true, settings: () => ({ mode: 'cloud', whenSensitive: 'local', cloud: { providerId: 'alice-ext', fast: 'cloud-fast', smart: 'cloud-smart' } }),
+    sensitivity: async () => ({ flagged: false }), chunkChars: () => 1000, maxChunks: () => 1, log() {}, awaitChoice: async () => ({ choice: 'cloud' }), setChatFlags() {} };
+  const routed = async (marked) => completions(await send(t, { roles: { fast: 'synthetic-fast', smart: 'synthetic-smart' }, deps: { routingModes }, marked, stored: STORED_FILE_CALL, body: { routing: 'auto', history: PLAIN_HISTORY } })).map((u) => new URL(u.url).host);
+  assert.ok(!(await routed(inside)).includes('ext.invalid'));
+  // Controls: after a file beside it the same chat may leave, both ways.
+  assert.ok((await routed(beside)).includes('ext.invalid'));
+  const clean = await send(t, { source: 'provider:alice-api', model: 'm', marked: beside, stored: STORED_FILE_CALL, body: { history: PLAIN_HISTORY } });
   assert.equal(clean.refusal, undefined, JSON.stringify(clean.refusal));
   assert.ok(completions(clean).length >= 1);
 });

@@ -28,3 +28,10 @@ function unmet(box: HTMLElement, met: Set<string>): { id: string; start: number;
     return met.has(id) || !start || !end ? [] : [{ id, start: place(start), end: place(end) }];
   });
 }
+
+/** The room a page keeps free inside itself for the bars and the message box that lie over it (tokens.css, .run-scroll). */
+const kept = (box: HTMLElement): number => { const s = getComputedStyle(box); return (parseFloat(s.paddingTop) || 0) + (parseFloat(s.paddingBottom) || 0); };
+/** How high the talk itself is. A question takes that room away, because nothing may lie over it: heights from before and after are compared without it. */
+export const talkHeight = (box: HTMLElement): number => box.scrollHeight - kept(box);
+/** How much of a talk that was `was` high he still had below him. */
+export const belowHim = (box: HTMLElement, was: number): number => was + kept(box) - box.scrollTop - box.clientHeight;
