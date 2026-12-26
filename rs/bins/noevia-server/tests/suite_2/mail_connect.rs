@@ -265,6 +265,54 @@ impl Front {
             mc.set_timeout(Duration::from_millis(400));
         }
         let app = App::new(cfg);
+        // Register native feature context so GET /api/features answers 200 instead of 503.
+        {
+            use server_account::feature_context::{
+                source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason,
+                ContextSource, Control, Registration, Reply, Snapshot, Uuid,
+            };
+            use std::time::Instant;
+            let layer = app.feature_context.clone().unwrap();
+            let controller = layer.controller();
+            let writer = app.writes.writer().unwrap();
+            let initial_snapshot = writer
+                .read(|r| {
+                    Ok(Snapshot {
+                        decision: source_fingerprint(r, ContextSource::Decision)?,
+                        machines: source_fingerprint(r, ContextSource::InferenceMachines)?,
+                        choice: Some(ChoiceReason::Unconfigured),
+                        system_one_unconfigured: true,
+                    })
+                })
+                .unwrap();
+            let facts = BootFacts {
+                env: app.config.feature_context_env,
+                restart: [false, false],
+                browser: BrowserFact::Available,
+                code: false,
+                trust_proxy: false,
+            };
+            let cancel = Cancellation::default();
+            let control = Control {
+                request: Uuid::new_v4(),
+                deadline: Instant::now() + Duration::from_secs(5),
+                cancelled: cancel.signal(),
+            };
+            let reg = Registration {
+                boot: Uuid::new_v4(),
+                session: Uuid::new_v4(),
+                facts: facts.clone(),
+                snapshot: initial_snapshot,
+            };
+            assert!(matches!(
+                controller
+                    .register(&writer, &control, reg, |tx| {
+                        startup::initialize(tx, &facts, 1_700_000_000_000)
+                    })
+                    .unwrap(),
+                Reply::Ready(_)
+            ));
+        }
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
         let logs_sink = Arc::clone(&logs);
         app.mail_connect.set_log_sink(Arc::new(move |line| {
@@ -737,9 +785,14 @@ async fn every_connect_result_last_try_and_disconnect() {
     }
 
     // Connected account refuses new connect with 409 code=connected.
-    svc.state.lock().unwrap().accounts_json = json!({
-        "accounts": [default_his_row("connected", Some(HIS_CLIENT_MARKER))]
-    });
+    {
+        let mut g = svc.state.lock().unwrap();
+        g.accounts_json = json!({
+            "accounts": [default_his_row("connected", Some(HIS_CLIENT_MARKER))]
+        });
+        g.after_connect_accounts_json = None;
+        g.saw_connect_after = false;
+    }
     let conflict = call(on.addr, "POST", "/api/mail/accounts/his/connect", &owner_write(), "").await;
     assert_eq!(conflict.status, 409);
     assert_eq!(conflict.json()["code"], "connected");
