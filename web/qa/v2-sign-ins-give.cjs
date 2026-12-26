@@ -240,6 +240,35 @@ async function run(browser, { width, height, scheme }) {
       if (SHOTS) { await note.scrollIntoViewIfNeeded(); await n.screenshot({ path: path.join(SHOTS, `13-note-${history === 'others' ? 'others' : history ? 'on' : 'off'}-${w}-${locale}-${scheme}.png`) }); }
       await c2.close();
     }
+    // The longest of the nine languages, also with text twice as large: every word of the note can be brought into view.
+    for (const big of [false, true]) {
+      const state = `393 nl-NL other models too${big ? ', text twice as large' : ''}`;
+      const c3 = await browser.newContext({ viewport: { width: 393, height: 844 }, colorScheme: scheme, hasTouch: true, isMobile: true, reducedMotion: 'reduce', locale: 'nl-NL', storageState });
+      if (big) await c3.addInitScript(() => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; }));
+      const n = await c3.newPage();
+      await n.route(/\/api\/features$/, async (q) => { const res = await q.fetch(); const v = await res.json(); v.flags = { ...v.flags, signInHistory: true, signInOthers: true }; await q.fulfill({ response: res, json: v }); });
+      await n.goto(`${base}/ui-v2.html#/chat`);
+      const b = n.locator('[data-control="model"] button').first();
+      await b.waitFor({ timeout: 15000 }); await n.waitForTimeout(700); await b.tap();
+      const note = n.locator('[data-accounts-note]');
+      await note.waitFor({ timeout: 8000 }); await n.waitForTimeout(500);
+      await note.scrollIntoViewIfNeeded(); await note.tap(); await n.waitForTimeout(300);
+      const seen = await note.evaluate(async (el) => {
+        const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let last = null; while (walk.nextNode()) if (walk.currentNode.textContent.trim()) last = walk.currentNode;
+        const at = (from) => { const r = document.createRange(); r.setStart(last, from); r.setEnd(last, from + 1); return r.getBoundingClientRect(); };
+        const out = {};
+        for (const [name, from] of [['first', 0], ['last', last.textContent.trimEnd().length - 1]]) {
+          let r = at(from); let box = el.parentElement; while (box && !(box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+          if (box) { const v = box.getBoundingClientRect(); box.scrollTop += r.top - v.top - v.height / 2; await new Promise((ok) => setTimeout(ok, 120)); r = at(from); }
+          const v = box?.getBoundingClientRect() ?? { left: 0, right: innerWidth, top: 0, bottom: innerHeight };
+          out[name] = r.top >= Math.max(0, v.top) - 1 && r.bottom <= Math.min(innerHeight, v.bottom) + 1 && r.left >= v.left - 1 && r.right <= Math.min(innerWidth, v.right) + 1;
+        }
+        return { ...out, words: last.textContent.length, cut: [el, ...el.querySelectorAll('*')].some((e) => getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1) };
+      });
+      check(seen.first && seen.last && !seen.cut && seen.words > 100, `${state}: the whole note can be read (${JSON.stringify(seen)})`);
+      if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-others-393-longest${big ? '-large-text' : ''}.png`) });
+      await c3.close();
+    }
   }
   await ctx.close();
   child.kill();

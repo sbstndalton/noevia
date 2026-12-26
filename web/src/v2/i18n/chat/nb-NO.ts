@@ -515,7 +515,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.knowsMore": "Andre svar, filer, prosjektinstruksjoner og minner sendes ikke til dem. Hver konto bruker sitt eget abonnement.",
   "chat.model.othersShort": "Kan lese tidligere svar i chatten",
   "chat.model.othersNote": "Kontoene dine ser meldingen du skriver nå, og kan se tidligere spørsmål med svarene i samme chat, også svar fra andre modeller.",
-  "chat.model.othersMore": "Dette blir her: svar som ble stoppet, laget med et verktøy eller en fil, gitt av en modell du har lagt til eller holdt lokalt, og det andre modeller sier etter et slikt svar. Bare et nettsøk holder tilbake kun sitt eget svar. Instruksjonene, prosjektmålene og minnene dine sendes ikke, men et svar kan gjenspeile dem. Hver konto bruker sitt eget abonnement.",
+  "chat.model.othersMore": "Sendes ikke: svar som ble stoppet, ble holdt lokalt, brukte et verktøy eller en fil eller kom fra en modell du har lagt til, og alt andre modeller sa etter dem. Etter et nettsøk blir bare det ene svaret her. Instruksjonene, prosjektmålene og minnene dine sendes heller ikke, men et svar kan gjenspeile dem. Hver konto bruker sitt eget abonnement.",
   "chat.model.accountsNever": "Filer, prosjektinstruksjoner og minner sendes ikke til kontoene dine. Hver konto bruker sitt eget abonnement.",
   "chat.model.modelsUnknown": "Modellene er ikke kjent ennå",
   "chat.overflow.busyUsing": "Opptatt, bruker {label}",

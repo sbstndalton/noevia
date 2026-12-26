@@ -515,7 +515,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.model.knowsMore": "Altre risposte, file, istruzioni del progetto e ricordi non vengono inviati. Ogni account usa il proprio piano.",
   "chat.model.othersShort": "Può leggere le risposte precedenti della chat",
   "chat.model.othersNote": "I tuoi account vedono il messaggio che scrivi ora e possono vedere le domande precedenti con le risposte nella stessa chat, anche le risposte di altri modelli.",
-  "chat.model.othersMore": "Restano qui: le risposte interrotte, fatte con uno strumento o un file, date da un modello che hai aggiunto o tenute in locale, e ciò che altri modelli dicono dopo una di queste. Solo una ricerca web trattiene soltanto la propria risposta. Le tue istruzioni, gli obiettivi del progetto e i ricordi non vengono inviati, ma una risposta può rifletterli. Ogni account usa il proprio piano.",
+  "chat.model.othersMore": "Non vengono inviate: le risposte interrotte, tenute in locale, che hanno usato uno strumento o un file o che vengono da un modello che hai aggiunto, né ciò che altri modelli hanno detto dopo. Dopo una ricerca web, solo quella risposta resta qui. Neanche le tue istruzioni, gli obiettivi del progetto e i ricordi vengono inviati, ma una risposta può rifletterli. Ogni account usa il proprio piano.",
   "chat.model.accountsNever": "File, istruzioni del progetto e ricordi non vengono inviati ai tuoi account. Ogni account usa il proprio piano.",
   "chat.model.modelsUnknown": "I suoi modelli non sono ancora noti",
   "chat.overflow.busyUsing": "Occupato, uso {label}",

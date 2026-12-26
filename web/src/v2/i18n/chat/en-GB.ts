@@ -514,7 +514,7 @@ export const EN_GB_CHAT = {
   "chat.model.knowsMore": "Other answers, files, project instructions and memories are not sent to them. Each account uses its own plan.",
   "chat.model.othersShort": "Can read earlier answers in the chat",
   "chat.model.othersNote": "Your accounts see the message you type now and can see earlier questions with their answers in the same chat, also answers of other models.",
-  "chat.model.othersMore": "These stay here: answers that were stopped, made with a tool or a file, given by a model you added or kept local, and what other models say after one of these. Only a web search holds back just its own answer. Your instructions, project goals and memories are not sent, but an answer can reflect them. Each account uses its own plan.",
+  "chat.model.othersMore": "Not sent: answers that were stopped, kept local, used a tool or a file, or came from a model you added, and anything other models said after those. After a web search, only that one answer stays here. Your instructions, project goals and memories aren’t sent either, but an answer can reflect them. Each account uses its own plan.",
   "chat.model.accountsNever": "Files, project instructions and memories are not sent to your accounts. Each account uses its own plan.",
   "chat.model.modelsUnknown": "Its models aren’t known yet",
   "chat.overflow.busyUsing": "Busy, using {label}",

@@ -515,7 +515,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.model.knowsMore": "Les autres réponses, les fichiers, les instructions du projet et les souvenirs ne leur sont pas envoyés. Chaque compte utilise son propre forfait.",
   "chat.model.othersShort": "Peut lire les réponses précédentes de la discussion",
   "chat.model.othersNote": "Vos comptes voient le message que vous écrivez maintenant et peuvent voir les questions précédentes avec leurs réponses dans la même discussion, y compris les réponses d’autres modèles.",
-  "chat.model.othersMore": "Restent ici : les réponses arrêtées, faites avec un outil ou un fichier, données par un modèle que vous avez ajouté ou gardées en local, et ce que d’autres modèles disent après l’une d’elles. Seule une recherche web ne retient que sa propre réponse. Vos instructions, objectifs de projet et souvenirs ne sont pas envoyés, mais une réponse peut les refléter. Chaque compte utilise son propre forfait.",
+  "chat.model.othersMore": "Ne sont pas envoyées : les réponses arrêtées, gardées en local, qui ont utilisé un outil ou un fichier ou viennent d’un modèle que vous avez ajouté, ni ce que d’autres modèles ont dit ensuite. Après une recherche web, seule cette réponse reste ici. Vos instructions, objectifs de projet et souvenirs ne sont pas envoyés non plus, mais une réponse peut les refléter. Chaque compte utilise son propre forfait.",
   "chat.model.accountsNever": "Les fichiers, les instructions du projet et les souvenirs ne sont pas envoyés à vos comptes. Chaque compte utilise son propre forfait.",
   "chat.model.modelsUnknown": "Ses modèles ne sont pas encore connus",
   "chat.overflow.busyUsing": "Occupé, utilisation de {label}",
