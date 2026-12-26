@@ -597,7 +597,8 @@ async fn state_binding_expiry_replace_cancel_and_session_rules() {
     let old = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s1}"), &nav_headers(ADMIN), "").await;
     assert_eq!(old.location(), Some("/#/settings/accounts-ai?result=too_old"));
 
-    // Signed-out callback yields not_here and does NOT consume s2.
+    // Signed-out callback yields not_here, ends s2, and does not call the mail service.
+    svc.clear_received();
     let out = call(
         on.addr,
         "GET",
@@ -611,16 +612,27 @@ async fn state_binding_expiry_replace_cancel_and_session_rules() {
     )
     .await;
     assert_eq!(out.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert!(svc.received().is_empty());
+    let after_out = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(after_out.json()["accounts"][0]["state"], "none");
 
-    // Another account yields not_here and does NOT consume s2.
-    let other = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s2}"), &nav_headers(OTHER_ADMIN), "").await;
+    // Another account yields not_here and ends a fresh try without calling connect.
+    let s2b = start_one().await;
+    svc.clear_received();
+    let other = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s2b}"), &nav_headers(OTHER_ADMIN), "").await;
     assert_eq!(other.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert!(svc.received().is_empty());
+    let after_other = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(after_other.json()["accounts"][0]["state"], "none");
 
-    // Another session of the same account yields not_here and consumes s2.
-    let sess2 = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s2}"), &nav_headers(SECOND_SESSION), "").await;
+    // Another session of the same account yields not_here and ends a fresh try.
+    let s2c = start_one().await;
+    svc.clear_received();
+    let sess2 = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s2c}"), &nav_headers(SECOND_SESSION), "").await;
     assert_eq!(sess2.location(), Some("/#/settings/accounts-ai?result=not_here"));
-    let s2_again = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s2}"), &nav_headers(ADMIN), "").await;
-    assert_eq!(s2_again.location(), Some("/#/settings/accounts-ai?result=too_old"));
+    assert!(svc.received().is_empty());
+    let s2c_again = call(on.addr, "GET", &format!("/api/mail/google/back?code=c&state={s2c}"), &nav_headers(ADMIN), "").await;
+    assert_eq!(s2c_again.location(), Some("/#/settings/accounts-ai?result=too_old"));
 
     // Expired state (> 10 min) ends waiting and returns too_old with mail id.
     let s3 = start_one().await;
@@ -835,6 +847,145 @@ async fn silent_slow_oversized_and_lying_service_are_dropped_cleanly() {
         &[SECRET_MARKER, CLIENT_SECRET_MARKER, CODE_MARKER, &q["state"]],
         "logs after lying connect",
     );
+}
+
+#[tokio::test]
+async fn not_here_ends_the_try_without_using_code_or_leaking_whether_known() {
+    let data = tempfile::tempdir().unwrap();
+    accounts_seed(data.path());
+    let svc = FakeMailService::start().await;
+    let on = Front::start(data.path(), Some(&svc.socket_path)).await;
+
+    let start_one = || async {
+        let r = call(on.addr, "POST", "/api/mail/accounts/his/connect", &owner_write(), "").await;
+        assert_eq!(r.status, 200);
+        let (_, q) = parse_auth_url(r.json()["url"].as_str().unwrap());
+        q["state"].clone()
+    };
+    let signed_out_nav = &[
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+    ];
+
+    // 1. Underlying `none`: waiting -> signed-out not_here -> none -> second return same shape / too_old for owner.
+    let s1 = start_one().await;
+    let before = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(before.json()["accounts"][0]["state"], "waiting");
+
+    svc.clear_received();
+    let first = call(
+        on.addr,
+        "GET",
+        &format!("/api/mail/google/back?code={CODE_MARKER}&state={s1}"),
+        signed_out_nav,
+        "",
+    )
+    .await;
+    assert_eq!(first.status, 303);
+    assert_eq!(first.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert_eq!(first.referrer_policy(), Some("no-referrer"));
+    assert_eq!(first.cache_control(), Some("no-store"));
+    assert!(first.body.is_empty());
+    assert!(
+        svc.received().is_empty(),
+        "not_here must not pass code to the mail service"
+    );
+
+    let after = call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await;
+    assert_eq!(after.json()["accounts"][0]["state"], "none");
+
+    svc.clear_received();
+    let second_out = call(
+        on.addr,
+        "GET",
+        &format!("/api/mail/google/back?code={CODE_MARKER}&state={s1}"),
+        signed_out_nav,
+        "",
+    )
+    .await;
+    assert_eq!(second_out.status, 303);
+    assert_eq!(second_out.location(), first.location());
+    assert_eq!(second_out.body, first.body);
+    let second_owner = call(
+        on.addr,
+        "GET",
+        &format!("/api/mail/google/back?code={CODE_MARKER}&state={s1}"),
+        &nav_headers(ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(second_owner.status, 303);
+    assert_eq!(second_owner.location(), Some("/#/settings/accounts-ai?result=too_old"));
+    assert!(svc.received().is_empty());
+
+    // 2. Underlying `ended`: waiting -> other-account not_here -> ended -> second return too_old for owner.
+    svc.state.lock().unwrap().accounts_json = json!({
+        "accounts": [default_his_row("ended", Some(HIS_CLIENT_MARKER))]
+    });
+    let s2 = start_one().await;
+    assert_eq!(
+        call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await.json()["accounts"][0]["state"],
+        "waiting"
+    );
+    svc.clear_received();
+    let other_ret = call(
+        on.addr,
+        "GET",
+        &format!("/api/mail/google/back?code={CODE_MARKER}&state={s2}"),
+        &nav_headers(OTHER_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(other_ret.status, 303);
+    assert_eq!(other_ret.location(), Some("/#/settings/accounts-ai?result=not_here"));
+    assert!(svc.received().is_empty());
+    assert_eq!(
+        call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await.json()["accounts"][0]["state"],
+        "ended"
+    );
+    assert_eq!(
+        call(
+            on.addr,
+            "GET",
+            &format!("/api/mail/google/back?code={CODE_MARKER}&state={s2}"),
+            &nav_headers(ADMIN),
+            "",
+        )
+        .await
+        .location(),
+        Some("/#/settings/accounts-ai?result=too_old")
+    );
+
+    // 3. Unknown or already-used state returning not_here leaves a different active try untouched.
+    let s_live = start_one().await;
+    let unknown_ret = call(
+        on.addr,
+        "GET",
+        "/api/mail/google/back?code=c&state=unknown-state",
+        signed_out_nav,
+        "",
+    )
+    .await;
+    assert_eq!(unknown_ret.status, first.status);
+    assert_eq!(unknown_ret.location(), first.location());
+    assert_eq!(unknown_ret.body, first.body);
+    let used_ret = call(
+        on.addr,
+        "GET",
+        &format!("/api/mail/google/back?code=c&state={s2}"),
+        signed_out_nav,
+        "",
+    )
+    .await;
+    assert_eq!(used_ret.status, first.status);
+    assert_eq!(used_ret.location(), first.location());
+    assert_eq!(
+        call(on.addr, "GET", "/api/mail/accounts", &owner_read(), "").await.json()["accounts"][0]["state"],
+        "waiting"
+    );
+    assert_ne!(s_live, s2);
+    assert_no_secrets_anywhere(&on.all_logs(), &[CODE_MARKER, &s1, &s2, &s_live], "logs after not_here");
 }
 
 #[tokio::test]

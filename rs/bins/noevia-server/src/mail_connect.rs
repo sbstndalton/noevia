@@ -975,33 +975,44 @@ async fn handle_back(
     }
 
     // 2. Check signed-in owner browser session (cross-site GET allowed here because navigation check passed).
-    let Some(owner) = check_owner(app, &creds, BACK_PATH).await else {
-        note_op(&app.mail_connect, "back", "not_here", None, since);
-        return redirect_back(None, BackResult::NotHere);
-    };
+    let owner = check_owner(app, &creds, BACK_PATH).await;
 
-    // 3. Look up and atomically REMOVE the matching pending flow BEFORE anything else happens.
-    let Some(raw_state) = param_state.filter(|s| !s.is_empty() && s.len() <= MAX_STATE_LEN) else {
-        note_op(&app.mail_connect, "back", "no_state", None, since);
-        return redirect_back(None, BackResult::TooOld);
-    };
-    let incoming_hash = sha256_bytes(&raw_state);
-    drop(raw_state);
-
-    let taken: Option<PendingFlow> = {
-        let Ok(mut inner) = app.mail_connect.inner.lock() else {
-            note_op(&app.mail_connect, "back", "lock_error", None, since);
-            return redirect_back(None, BackResult::Service);
-        };
-        let mut matched_idx = None;
-        for (idx, slot) in inner.pending.iter().enumerate() {
-            if let Some(p) = slot.as_ref() {
-                if ct_eq(&p.state_hash, &incoming_hash) {
-                    matched_idx = Some(idx);
+    // 3. Look up and atomically REMOVE any matching pending flow BEFORE anything else happens
+    //    (including on `not_here`, so a try that returned in the wrong window stops waiting at once).
+    let incoming_hash = param_state
+        .filter(|s| !s.is_empty() && s.len() <= MAX_STATE_LEN)
+        .map(|raw_state| sha256_bytes(&raw_state));
+    let taken: Option<PendingFlow> = match incoming_hash {
+        Some(hash) => {
+            let Ok(mut inner) = app.mail_connect.inner.lock() else {
+                note_op(&app.mail_connect, "back", "lock_error", None, since);
+                return redirect_back(
+                    None,
+                    if owner.is_none() {
+                        BackResult::NotHere
+                    } else {
+                        BackResult::Service
+                    },
+                );
+            };
+            let mut matched_idx = None;
+            for (idx, slot) in inner.pending.iter().enumerate() {
+                if let Some(p) = slot.as_ref() {
+                    if ct_eq(&p.state_hash, &hash) {
+                        matched_idx = Some(idx);
+                    }
                 }
             }
+            matched_idx.and_then(|idx| inner.pending[idx].take())
         }
-        matched_idx.and_then(|idx| inner.pending[idx].take())
+        None => None,
+    };
+
+    let Some(owner) = owner else {
+        // End any matched try without calling the mail service or revealing whether it existed.
+        drop(taken);
+        note_op(&app.mail_connect, "back", "not_here", None, since);
+        return redirect_back(None, BackResult::NotHere);
     };
     let Some(flow) = taken else {
         note_op(&app.mail_connect, "back", "too_old", None, since);
@@ -1012,7 +1023,7 @@ async fn handle_back(
     if !ct_eq(flow.session_hash.as_bytes(), owner.session_hash.as_bytes())
         || flow.account_id != owner.account_id
     {
-        note_op(&app.mail_connect, "back", "wrong_session", None, since);
+        note_op(&app.mail_connect, "back", "not_here", None, since);
         return redirect_back(None, BackResult::NotHere);
     }
 

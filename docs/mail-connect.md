@@ -39,6 +39,8 @@ same `Origin` and CSRF checks as other browser-session writes.
 - `GET /api/mail/google/back` accepts cross-site `GET` only as a top-level document navigation
   (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`). Embedded frames and `fetch`/XHR calls
   are rejected with `403` without consuming pending state. `HEAD` is never converted to `GET`.
+  A `not_here` return still removes any matching pending try at once without using `code` or
+  revealing whether the try was known.
 - The mail service socket exchanges one JSON line per fresh connection, with a 64 KiB response cap
   and a 20 s maximum timeout. Unknown words, duplicate keys, wrong shapes, or extra fields drop the
   entire answer and are treated as not answered.
