@@ -1,11 +1,16 @@
 """Tenant-relative Markdown files, guarded writes, and ephemeral browser corpora."""
 import hashlib
+import logging
 import re
+import sqlite3
 from contextlib import contextmanager
 import httpx
 from fastapi import HTTPException
 
 from .storage_backoff import StorageBackoff, StorageReply, StorageThrottled, StorageUpstreamError, as_response_error  # noqa: F401
+from .tenant_writer import WriterBusy
+
+log = logging.getLogger(__name__)
 
 MAX_FILE = 512 * 1024
 MAX_TOTAL = 12 * 1024 * 1024
@@ -117,6 +122,15 @@ def file_write(store, body):
         if current is not None and not etag:
             raise HTTPException(409, 'Storage did not return a version; refusing an unguarded overwrite')
         dirty_list = getattr(store.journal, 'dirty_documents', None)
+        settle = getattr(store, 'before_a_page_is_saved', None)
+        if settle and current is not None:
+            try:
+                settle(current, content)
+            except WriterBusy:
+                raise
+            except sqlite3.Error as exc:
+                log.error('a page was not saved: the journal does not take what stands in it (%s)', type(exc).__name__)
+                raise HTTPException(503, 'The Diary could not be changed just now. Nothing was saved; your draft has been kept.')
         was_dirty = full in (dirty_list() if dirty_list else [])
         store.journal.mark_dirty(full)
         try:
@@ -128,6 +142,11 @@ def file_write(store, body):
             raise HTTPException(409, 'A directory or file already occupies this path; your draft has been kept')
         if not ok:
             raise HTTPException(409 if status == 412 else 502, 'Storage write failed or conflicted; your draft has been kept')
+        if settle and current is not None:
+            try:
+                store.after_a_page_was_saved(current, content)
+            except sqlite3.Error as exc:  # the page is saved, that stands
+                log.error('an older correction still waits after a page was saved (%s)', type(exc).__name__)
     return {'path': path, 'content': content, 'version': version(content)}
 
 
