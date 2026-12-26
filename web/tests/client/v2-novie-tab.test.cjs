@@ -19,8 +19,8 @@ const refuse = (code, status = 409, more = {}) => new Response(JSON.stringify({ 
 const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('');
 
 /** The server as the page sees it. `she` is changed by a test; `asked` is everything that was asked. */
-function madeUp() {
-  global.localStorage?.removeItem('noevia.v2.novieTab.draft'); // a new made-up server is a new start
+function madeUp(more = false) {
+  if (!more) for (const k of Object.keys(global.localStorage ?? {})) if (k.startsWith('noevia.v2.novieTab.draft:')) global.localStorage.removeItem(k); // a new made-up server is a new start, unless it is another tab of his
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
   const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: undefined, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
@@ -51,6 +51,7 @@ function madeUp() {
     },
     touch: async (options) => { touches.push(options); return { id: 'k' }; },
     uuid: (() => { let n = 0; return () => `id-${n += 1}`; })(),
+    tab: () => 't1',
     now: () => Date.now(),
     later: (fn, ms) => { const w = { fn, ms, off: false }; waits.push(w); return () => { w.off = true; }; },
     visible: () => true,
@@ -729,7 +730,7 @@ test('a hint she has not read outlives a reload and a closed tab on this device,
     // An ordinary message is no hint. Until she has it, it is kept with his draft and nowhere else; then it is on the device no more.
     const plain = await busy(NovieTab), where = () => Array.from({ length: d.w.localStorage.length }, (_, i) => d.w.localStorage.key(i)).filter((k) => /Two|"One/.test(d.w.localStorage.getItem(k)));
     plain.tab.type('Two'); void plain.tab.send(); await tick();
-    assert.deepEqual([where(), stored()], [['noevia.v2.novieTab.draft'], []]);
+    assert.deepEqual([where(), stored()], [['noevia.v2.novieTab.draft:t1'], []]);
     plain.m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
     assert.deepEqual(where(), []);
     plain.tab.close();
@@ -2459,7 +2460,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
 
 test('what he typed outlives a reload, for his account only, at most a day, and is gone once she has it', async () => {
   await withDom(server, {}, async (d) => {
-    const NovieTab = await load(d), KEY = 'noevia.v2.novieTab.draft', m = madeUp();
+    const NovieTab = await load(d), KEY = 'noevia.v2.novieTab.draft:t1', m = madeUp();
     const stored = () => d.w.localStorage.getItem(KEY), words = () => JSON.parse(stored())?.text ?? null;
     let tab = new NovieTab('u1', m.deps);
     await tab.open();
@@ -2505,7 +2506,7 @@ test('what he typed outlives a reload, for his account only, at most a day, and 
 
 test('a draft that has no room, or is longer than anything she takes, leaves no older one to come back after a reload', async () => {
   await withDom(server, {}, async (d) => {
-    const NovieTab = await load(d), { MOST_DRAFT } = await d.ssr('/src/shared/novie-hints.ts'), KEY = 'noevia.v2.novieTab.draft', m = madeUp();
+    const NovieTab = await load(d), { MOST_DRAFT } = await d.ssr('/src/shared/novie-hints.ts'), KEY = 'noevia.v2.novieTab.draft:t1', m = madeUp();
     const stored = () => d.w.localStorage.getItem(KEY), again = () => new NovieTab('u1', m.deps).snapshot().draft;
     const tab = new NovieTab('u1', m.deps);
     await tab.open();
@@ -2528,7 +2529,7 @@ test('a draft that has no room, or is longer than anything she takes, leaves no 
 
 test('a message of which nobody knows keeps its number over a second reload too, and one that came back without a reload as well', async () => {
   await withDom(server, {}, async (d) => {
-    const NovieTab = await load(d), stored = () => JSON.parse(d.w.localStorage.getItem('noevia.v2.novieTab.draft'));
+    const NovieTab = await load(d), stored = () => JSON.parse(d.w.localStorage.getItem('noevia.v2.novieTab.draft:t1'));
     for (const how of ['reloaded twice', 'the line broke, then a reload']) {
       const m = madeUp(); let tab = new NovieTab('u1', m.deps);
       await tab.open(); tab.type('One'); void tab.send(); await tick();
@@ -2546,24 +2547,77 @@ test('a message of which nobody knows keeps its number over a second reload too,
   });
 });
 
-test('two tabs of his show one draft: what is typed or sent in one is so in the other, and neither says it a second time', async () => {
-  await withDom(server, { handler: accountServer({ answer: (p) => (p === '/status' ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null } : { messages: [], older: null }) }) }, async (d) => {
-    const NovieTab = await load(d), KEY = 'noevia.v2.novieTab.draft', m = madeUp();
-    const { novieTabOf } = await d.ssr('/src/v2/data/novie-tab.ts'), here = novieTabOf('u1'), there = new NovieTab('u1', m.deps), box = () => here.snapshot().draft;
-    /** Something happens in the other tab, and the browser tells this one. */
-    const other = async (does) => { const was = d.w.localStorage.getItem(KEY); does(); await tick(); const now = d.w.localStorage.getItem(KEY); if (now !== was) d.w.dispatchEvent(new d.w.StorageEvent('storage', { key: KEY, oldValue: was, newValue: now })); };
-    await here.open(); await there.open(); await tick();
-    await other(() => there.type('Pay the bill')); assert.equal(box(), 'Pay the bill');
-    await other(() => void there.send());
-    const { id } = JSON.parse(d.w.localStorage.getItem(KEY)).sent;
-    assert.deepEqual([box(), here.unsent().kept.id], ['Pay the bill', id], 'on its way there: under the same number it can only be said once');
-    await other(() => m.say({ event: 'accepted', run: 'r_1' })); assert.equal(box(), '', 'she has it');
-    // This box holds something else: it stays, and so does another account's draft.
-    here.type('Mine'); const mine = d.w.localStorage.getItem(KEY);
-    const tell = (was, now) => d.w.dispatchEvent(new d.w.StorageEvent('storage', { key: KEY, oldValue: was, newValue: now }));
-    tell(null, JSON.stringify({ user: 'u1', text: 'Hi', at: Date.now() })); assert.equal(box(), 'Mine');
-    tell(mine, JSON.stringify({ user: 'u2', text: 'Hi', at: Date.now() })); assert.equal(box(), 'Mine');
-    there.close(); here.close(); (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams();
+/** Several tabs of his: `open` are those whose page is there. */
+const withTabs = (fn) => withDom(server, {}, async (d) => {
+  const open = new Set(['t1']), kept = (tab) => JSON.parse(d.w.localStorage.getItem(`noevia.v2.novieTab.draft:${tab}`));
+  Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: { query: async () => ({ held: [...open].map((t) => ({ name: `noevia.v2.novieTab.draft:${t}` })) }) } });
+  const NovieTab = await load(d);
+  /** The page of this tab, new or loaded again. */
+  const at = async (name, more = {}) => { const m = madeUp(true); m.deps.tab = () => name; Object.assign(m.she, more); open.add(name); const tab = new NovieTab('u1', m.deps); await tick(); await tab.open(); await tick(); return { m, tab, box: () => tab.snapshot().draft }; };
+  try { await fn({ d, open, kept, at }); } finally { delete globalThis.navigator.locks; }
+});
+
+test('two tabs of his: each has a draft of its own; whatever is typed, sent, loaded again or closed in one, the other keeps its words', async () => {
+  await withTabs(async ({ kept, at }) => {
+    let one = await at('t1'); one.tab.type('My long message');
+    const two = await at('t2');
+    assert.deepEqual([two.box(), two.tab.snapshot().note], ['', null], 'it says nothing of the other one');
+    two.tab.type('One'); void two.tab.send(); await tick(); one.tab.type('My longer message');
+    two.m.say({ event: 'accepted', run: 'r_1' }); await tick();
+    assert.deepEqual([one.box(), two.box(), kept('t1').text, kept('t2')], ['My longer message', '', 'My longer message', null], 'she has that one');
+    // Loaded again while the other one is open: a plain reload loses nothing, and nothing changes places.
+    one = await at('t1'); assert.deepEqual([one.box(), two.box()], ['My longer message', '']);
+    two.tab.type('Two'); const again = await at('t2'); assert.deepEqual([again.box(), one.box()], ['Two', 'My longer message']);
+    // What he sends here is never typed into the other one.
+    void one.tab.send(); await tick(); one.m.say({ event: 'accepted', run: 'r_2' }); await tick();
+    assert.deepEqual([one.box(), again.box(), kept('t1'), kept('t2').text], ['', 'Two', null, 'Two']);
+    again.tab.close(); assert.equal(kept('t2'), null);
+  });
+});
+
+test('a tab that is gone leaves its draft to the next new one, the newest first; never over anything in the box, and never one of a tab that is open', async () => {
+  await withTabs(async ({ d, open, kept, at }) => {
+    const one = await at('t1'), two = await at('t2');
+    one.tab.type('Pay the bill'); await new Promise((r) => setTimeout(r, 5)); two.tab.type('Call him'); void two.tab.send(); await tick();
+    const { id } = kept('t2').sent;
+    assert.equal((await at('t3')).box(), '', 'both are open');
+    open.delete('t1'); open.delete('t2');
+    // He was quicker than the browser: his words stay, and what was left waits for the next one.
+    const m = madeUp(true); m.deps.tab = () => 't4'; open.add('t4');
+    const four = new (await load(d))('u1', m.deps); four.type('New words'); await tick(10);
+    assert.deepEqual([four.snapshot().draft, kept('t1').text, kept('t2').text], ['New words', 'Pay the bill', 'Call him']);
+    // Its number comes along, so it can't be said twice.
+    const five = await at('t5'); assert.deepEqual([five.box(), kept('t5').sent.id, kept('t2')], ['Call him', id, null]);
+    // And here she has it by now.
+    five.tab.type(''); open.delete('t5'); two.tab.type(''); d.w.localStorage.setItem('noevia.v2.novieTab.draft:t2', JSON.stringify({ user: 'u1', text: 'Call him', at: Date.now(), sent: { id: 'id-7', text: 'Call him', since: Date.now() } }));
+    const six = await at('t6', { messages: [line('m_1', 'him', 'Call him'), line('m_2', 'novie', 'I will.')] });
+    assert.deepEqual([six.box(), kept('t6'), kept('t2')], ['', null, null]);
+    assert.equal((await at('t7')).box(), 'Pay the bill', 'the older one after it');
+    // The browser is slow to say which tabs are open, and the page is there by then.
+    d.w.localStorage.setItem('noevia.v2.novieTab.draft:t2', JSON.stringify({ user: 'u1', text: 'Call him', at: Date.now(), sent: { id: 'id-7', text: 'Call him', since: Date.now() } }));
+    const locks = globalThis.navigator.locks, slow = held(() => ({ held: [] })); locks.query = slow.answer;
+    const late = await at('t9', { messages: [line('m_1', 'him', 'Call him'), line('m_2', 'novie', 'I will.')] });
+    assert.deepEqual([late.tab.snapshot().at, late.box()], ['open', '']);
+    slow.go(); await tick(10); assert.deepEqual([late.box(), kept('t9'), kept('t2')], ['', null, null], 'she has it, so it leaves the box at once');
+    for (const k of Object.keys(d.w.localStorage)) if (k.startsWith('noevia.v2.novieTab.draft:')) d.w.localStorage.removeItem(k);
+    locks.query = async () => ({ held: [] });
+    // Another account's, or one from the day before yesterday, is no draft of his.
+    for (const [k, more] of [['a', { user: 'u2' }], ['b', { at: Date.now() - 25 * 3_600_000 }]]) d.w.localStorage.setItem(`noevia.v2.novieTab.draft:${k}`, JSON.stringify({ user: 'u1', text: 'Not this', at: Date.now(), ...more }));
+    assert.deepEqual([(await at('t8')).box(), kept('a'), kept('b')], ['', null, null]);
+  });
+});
+
+test('the name of a tab: the same after a reload, another one in a tab he duplicates, and a lock of that name while the page is there', async () => {
+  await withDom(server, {}, async (d) => {
+    const asked = []; Object.defineProperty(globalThis.navigator, 'locks', { configurable: true, value: { request: (n) => { asked.push(n); return Promise.reject(new Error('SecurityError')); } } });
+    try {
+      const KEY = 'noevia.v2.novieTab.tab'; d.w.sessionStorage.setItem(KEY, 'abcdefgh123');
+      const { thisTab } = await d.ssr('/src/shared/novie-hints.ts'), name = thisTab(), there = () => d.w.sessionStorage.getItem(KEY), says = (what) => d.w.dispatchEvent(new d.w.Event(what));
+      assert.deepEqual([name, thisTab()], ['abcdefgh123', name], 'as before the reload');
+      assert.deepEqual([there(), asked], [null, [`noevia.v2.novieTab.draft:${name}`]], 'a copy of this tab finds no name');
+      says('pagehide'); assert.equal(there(), name, 'the page is going: the next one here has it');
+      says('pageshow'); assert.equal(there(), null, 'back again');
+    } finally { delete globalThis.navigator.locks; }
   });
 });
 
@@ -2925,6 +2979,20 @@ test('two of hers before one look: both count, so a short one does not make a lo
       assert.deepEqual([unread(tab), toldSeen(m).map((x) => x.mark)], [[], [mark(2)]], upTo);
       tab.close();
     }
+  });
+});
+
+test('while her door is asked how far he has seen he sees the first one: it is not new again when the answer comes', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), clock = { now: Date.now() }; m.deps.now = () => clock.now; m.she.began = null; m.she.chat = 't_1';
+    const tab = new (await load(d))('u1', m.deps); await tab.open();
+    wrote(m, 1); clock.now += 25_000; await tab.look(); await tick(); assert.deepEqual(unread(tab), ['m_b1']);
+    const slow = held(() => new Response(JSON.stringify({ mark: '0000000000001' }), { status: 200 }));
+    m.she.answer['/seen'] = () => { const { body } = m.asked.at(-1); return body.mark === '0000000000001' ? slow.answer() : new Response(JSON.stringify({ mark: body.mark }), { status: 200 }); };
+    wrote(m, 2); clock.now += 25_000; const looks = tab.look(); await tick(10);
+    tab.saw('m_b1'); await tick(); assert.deepEqual(unread(tab), []);
+    slow.go(); await looks; await tick(10); assert.deepEqual(unread(tab), ['m_b2']);
+    tab.close();
   });
 });
 

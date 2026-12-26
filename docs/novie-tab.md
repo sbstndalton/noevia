@@ -162,11 +162,12 @@ the passkey was read, when unlocking last came to nothing, and his own words tha
 
 - a hint in the middle of an answer (`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It goes as
   soon as she has read it, it has become a message of its own, or it is back in the box;
-- his draft (`noevia.v2.novieTab.draft`): what stands in her box, and a message that may not have arrived yet, with its
-  number, so that it can't be said twice. It goes as soon as she has it and a day after he last wrote. A locked page says
-  nothing about it. A message that came back keeps its
-  number for as long as it stands in the box. When the browser has no room, or the draft is longer than anything she takes (400,000 letters),
-  nothing is written down, and no older draft stays in its place. Two tabs of his share the one draft.
+- his draft (`noevia.v2.novieTab.draft:` and the tab's name): what stands in her box, and a message that may not have arrived
+  yet, with its number, so that it can't be said twice. A message that came back keeps its number for as long as it stands in the
+  box. The draft goes as soon as she has it and a day after he last wrote. A locked page says nothing about it. When the browser
+  has no room, or the draft is longer than 400,000 letters, nothing is written down, and no older draft stays in its place.
+  Each of his tabs has a draft of its own and never touches another's. When a tab is gone, the next new one takes over what it
+  left, into an empty box only; which tabs are still there, the browser's locks say. Without them, one tab is assumed.
 
 Both go with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
