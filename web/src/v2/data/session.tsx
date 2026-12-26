@@ -7,6 +7,7 @@ import { t } from '../i18n';
 import { addressWithoutEntryParams, currentPasskeySupport, entryLinkErrorMessage, hasEntryParams, readEntryLink, type EntryLink, type PasskeySupport } from '../lib/get-in-model';
 import { passkeyStepDeferred } from '../../shared/passkey-later';
 import { claimDeviceState, clearDeviceState } from '../../shared/account-device-state';
+import { clearPhoneNoticeBrowser } from '../../shared/phone-notice';
 import { ACCOUNT_CHANGED_EVENT, ACCOUNT_RELOAD_BLOCKED_EVENT, beginSignIn, watchAccountSession } from '../../shared/account-session';
 import { AccountChangedScreen, LinkWhileSignedInScreen } from '../shell/GetIn';
 import { StartupMark } from '../shell/StartupMark';
@@ -145,6 +146,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
       if (phaseKind.current === 'signed-out' || phaseKind.current === 'mfa') return;
       // The session is gone, so what this account typed or opened must not wait on the device for the next person (as signing out does).
       clearDeviceState();
+      void clearPhoneNoticeBrowser();
       clearChatStreams('ran-out');
       setPhase({ kind: 'signed-out', error: t('auth.session.ended') });
     };
@@ -240,6 +242,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   // person can retry. logout (api.ts) releases the tab's account and device state only on success.
   const signOut = useCallback(async () => {
     await logout();
+    void clearPhoneNoticeBrowser();
     clearChatStreams();
     setPhase({ kind: 'signed-out' });
   }, []);

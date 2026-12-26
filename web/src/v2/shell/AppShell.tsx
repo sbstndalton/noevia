@@ -16,6 +16,7 @@ import { CommandPalette } from './CommandPalette';
 import { PhoneMenu, PhoneSettingsLinks } from './PhoneMenu';
 import { PageLead, SurfaceLayout } from './SurfaceLayout';
 import { FEATURES_CHANGED } from '../../shared/features/api';
+import { syncNoticeLanguage } from '../../shared/phone-notice';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
@@ -155,6 +156,17 @@ function Shell() {
   const canOpenAgent = surfaceVisible('agents', facts);
   const agentsProbed = useAgentsProbeSettled();
   useEffect(watchOpening, []);
+  const localeNow = t.locale;
+  useEffect(() => { void syncNoticeLanguage(localeNow); }, [localeNow]);
+  useEffect(() => {
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (!sw || typeof sw.addEventListener !== 'function') return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'noevia:open-novie') go('agents');
+    };
+    sw.addEventListener('message', onMessage);
+    return () => sw.removeEventListener('message', onMessage);
+  }, []);
   const novie = useNovieHome();
   const { failed: agentsFailed } = useAgentsProbeError();
   const userId = sessionUser?.id ?? '';

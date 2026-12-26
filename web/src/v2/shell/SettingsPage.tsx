@@ -484,7 +484,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const localWords: Record<AppearanceGroup, string> = { themes: t('settings.words.themes'), colors: t('settings.words.colors'), fonts: t('settings.words.fonts'), shape: t('settings.words.shape'), transparency: t('settings.words.transparency') };
   const keywords = withLocalWords(isAdmin
     ? adminKeywords((page) => [...switchWords(page), ...(page === 'Layout' && unfinishedOn ? [t('settings.unfinished.title'), t('settingsPage.advanced')] : [])])
-    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: t('settings.words.motion') });
+    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: `${t('settings.words.motion')} ${t('settings.words.phoneNotice')}` });
   queryNow.current = { q: query, words: localWords };
   const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords);
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
