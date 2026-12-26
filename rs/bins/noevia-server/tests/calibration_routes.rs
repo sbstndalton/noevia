@@ -442,8 +442,12 @@ async fn a_launch_that_outlives_the_bridge_deadline_is_unavailable_but_still_sta
     );
     let waited = started.elapsed();
     // Preparation's 5 s, then the launch's own 14 s bound. That there is a bound at all is the 503 above:
-    // without one the launch would have answered 202 two seconds later.
-    assert!(waited >= Duration::from_secs(19), "{waited:?}");
+    // without one the launch would have answered 202 two seconds later. The upper limit is for a bound that is
+    // there and far too long; it leaves a busy machine its room.
+    assert!(
+        waited >= Duration::from_secs(19) && waited < Duration::from_secs(35),
+        "{waited:?}"
+    );
     let mut job = Value::Null;
     for _ in 0..1200 {
         job = get(f.addr, PATH, ADMIN).await.1["job"].clone();

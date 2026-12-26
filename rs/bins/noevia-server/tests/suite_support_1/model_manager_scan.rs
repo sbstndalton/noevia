@@ -451,8 +451,10 @@ async fn native_scan_staleness_threshold_and_single_flight_background_refresh_bo
             judged = true;
             break;
         }
-        // The refresh this late read may have started ends before the next try.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // The refresh this late read may have started (before it answered) ends before the next try.
+        while format!("{:?}", f.app.model_scan_cache).contains("refresh_in_flight: true") {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
     assert!(judged, "twenty reads in a row took more than a second each");
     let asked = loader.seen().len();

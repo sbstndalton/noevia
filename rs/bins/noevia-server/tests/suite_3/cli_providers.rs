@@ -589,21 +589,21 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
         login.as_str()
     );
 
-    // Wait for the prompt and for the url, then attach fresh: the url first, then the whole buffer as a
-    // replay. The runner logs the output before the url it found in it: an attach that came in between
-    // (a busy machine, noevia#4580) rightly had no url to begin with.
+    // Wait for the prompt, then attach fresh: the url first, then the whole buffer as a replay.
+    // noevia#4580: on a busy machine this failed by chance, and the cause is not known. Neither a late reader nor 120
+    // rounds on three cores brought it back, so nothing here waits longer for it; a failure says what had arrived.
     let ev = events_path("claude", &login);
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let (status, text) = sse(addr, &ev, MEMBER, "", "\"t\":\"url\"", 2).await;
+        let (status, text) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 2).await;
         assert_eq!(status, 200);
-        if text.contains("\"t\":\"url\"") && text.contains("code here if prompted > ") {
+        if text.contains("code here if prompted > ") {
             break;
         }
-        assert!(Instant::now() < deadline, "no prompt with its url: {text}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(Instant::now() < deadline, "no prompt: {text}");
     }
-    let (_, first) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 60).await;
+    // That attach may have started before any output; attach afresh now that the url is out.
+    let (_, first) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 5).await;
     assert!(first
         .to_ascii_lowercase()
         .contains("content-type: text/event-stream"));
@@ -667,7 +667,7 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
     )
     .await;
     assert_eq!(r.status, 204, "{}", r.body);
-    let (_, done) = sse(addr, &ev, MEMBER, "", "\"t\":\"status\"", 60).await;
+    let (_, done) = sse(addr, &ev, MEMBER, "", "\"t\":\"status\"", 15).await;
     seen.push_str(&done);
     let d = frames(&done);
     let ids: Vec<u64> = d.iter().map(|(i, _)| *i).collect();

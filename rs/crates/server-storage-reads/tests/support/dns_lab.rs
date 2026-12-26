@@ -53,11 +53,23 @@ fn bind(v6: bool, port: u16) -> std::io::Result<TcpListener> {
 /// Ports already taken on the other family are skipped. A machine full of other tests' connections can be out of ports
 /// for a moment, so this goes on until one comes free; twenty seconds without one means no loopback.
 const PORT_WAIT: Duration = Duration::from_secs(20);
+/// A listener on any port of one family; `None`, after a moment, while the machine has none left.
+fn free(v6: bool) -> Option<TcpListener> {
+    match bind(v6, 0) {
+        Ok(listener) => Some(listener),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            std::thread::sleep(Duration::from_millis(1));
+            None
+        }
+        Err(_) => panic!("CONTROL IPv6/IPv4 loopback required"),
+    }
+}
 pub fn listener(v6: bool) -> Bound {
     let start = std::time::Instant::now();
     while start.elapsed() < PORT_WAIT {
-        let listener =
-            bind(v6, 0).unwrap_or_else(|_| panic!("CONTROL IPv6/IPv4 loopback required"));
+        let Some(listener) = free(v6) else {
+            continue;
+        };
         let port = listener
             .local_addr()
             .unwrap_or_else(|_| unreachable!())
@@ -86,7 +98,9 @@ pub fn listener(v6: bool) -> Bound {
 pub fn pair() -> (TcpListener, TcpListener) {
     let start = std::time::Instant::now();
     while start.elapsed() < PORT_WAIT {
-        let v4 = bind(false, 0).unwrap_or_else(|_| panic!("CONTROL IPv4 loopback required"));
+        let Some(v4) = free(false) else {
+            continue;
+        };
         let port = v4.local_addr().unwrap_or_else(|_| unreachable!()).port();
         match bind(true, port) {
             Ok(v6) => return (v4, v6),

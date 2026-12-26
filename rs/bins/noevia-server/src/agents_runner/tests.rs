@@ -786,8 +786,16 @@ async fn with_no_model_the_model_list_is_asked_with_backoff_then_the_run_fails()
             ..timing()
         },
     );
+    let began = Instant::now();
     let id = start(&svc);
     until("failed", || state(&svc, &id) == "failed").await;
+    // Looks 10, 20 and then 40 ms apart at least: this many fit into the time it really took, never more.
+    let most = began.elapsed().as_millis() / 40 + 3;
+    let made = mock.model_calls.load(Ordering::SeqCst);
+    assert!(
+        made >= 2 && made as u128 <= most,
+        "{made} looks at the model list, at most {most} fit"
+    );
     let run = svc.store.run(A, &id).unwrap().unwrap();
     assert_eq!(run.error_code.as_deref(), Some("no-model"));
     assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 0);

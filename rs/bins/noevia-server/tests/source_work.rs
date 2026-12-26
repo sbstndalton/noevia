@@ -506,45 +506,55 @@ async fn a_client_that_leaves_cannot_strand_the_job_and_the_slots_are_freed() {
     let ended = |f: &Front| journals(f).iter().all(|j| j.contains("job.completed"));
 
     // Two clients leave while their jobs are at work for certain: the project's source lock is held (on a
-    // thread of its own: a guard is not held across this test's awaits), so the jobs wait for it.
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let (held, ready) = std::sync::mpsc::channel::<()>();
-    let user = f.user.clone();
-    let holder = std::thread::spawn(move || {
-        let lock = server_projects::project_documents::source_lock(&user, "p 1");
-        let _held = lock.lock().unwrap();
-        held.send(()).unwrap();
-        let _ = released.recv();
-    });
-    ready.recv().unwrap();
-    let begun = std::time::Instant::now();
-    for n in 1..=2 {
-        let mut s = TcpStream::connect(f.addr).await.unwrap();
-        s.write_all(start(format!("left{n}.txt")).as_bytes())
-            .await
-            .unwrap();
-        while journals(&f).len() < n {
-            assert!(
-                begun.elapsed() < Duration::from_secs(60),
-                "start {n} never became a job"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    // thread of its own: a guard is not held across this test's awaits), so the jobs wait for it. A plain upload
+    // waits ten seconds for the lock: held for less, both have to get it. A longer hold (a busy machine) says
+    // nothing about the files, so it is done again.
+    let mut judged = false;
+    for attempt in 1..=5 {
+        let earlier = journals(&f).len();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, ready) = std::sync::mpsc::channel::<()>();
+        let user = f.user.clone();
+        let holder = std::thread::spawn(move || {
+            let lock = server_projects::project_documents::source_lock(&user, "p 1");
+            let _held = lock.lock().unwrap();
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        ready.recv().unwrap();
+        let begun = std::time::Instant::now();
+        let sent = [1, 2].map(|n| format!("left{attempt}-{n}.txt"));
+        for (n, name) in sent.iter().enumerate() {
+            let mut s = TcpStream::connect(f.addr).await.unwrap();
+            s.write_all(start(name.clone()).as_bytes()).await.unwrap();
+            while journals(&f).len() < earlier + n + 1 {
+                assert!(
+                    begun.elapsed() < Duration::from_secs(60),
+                    "the start of {name} never became a job"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            drop(s);
         }
-        drop(s);
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let in_time = begun.elapsed() < Duration::from_secs(9);
+        let waited = std::time::Instant::now();
+        while !ended(&f) && waited.elapsed() < Duration::from_secs(60) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ended(&f), "{:?}", journals(&f));
+        if in_time {
+            let names = file_names(&f);
+            assert!(
+                sent.iter().all(|name| names.contains(name)),
+                "both files are in the project: {names:?}"
+            );
+            judged = true;
+            break;
+        }
     }
-    release.send(()).unwrap();
-    holder.join().unwrap();
-    // A plain upload waits ten seconds for the lock; held for less, both have to get it.
-    let in_time = begun.elapsed() < Duration::from_secs(9);
-    let waited = std::time::Instant::now();
-    while !ended(&f) && waited.elapsed() < Duration::from_secs(60) {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(ended(&f), "{:?}", journals(&f));
-    if in_time {
-        let names = file_names(&f);
-        assert_eq!(names.len(), 2, "both files are in the project: {names:?}");
-    }
+    assert!(judged, "the lock was held for nine seconds, five times");
 
     // Six more send the start and go away at once, without reading the answer. How far the server got with
     // each is chance (the two-active cap may also say 429), so they are not counted.
