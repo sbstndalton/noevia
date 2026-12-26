@@ -95,6 +95,8 @@ pub mod decision_settings_routes;
 pub mod decision_state;
 pub mod delete_model;
 pub mod diary_backup;
+#[cfg(feature = "rust-storage-reads")]
+pub mod diary_place;
 pub mod diary_routes;
 pub mod diary_tag_suggest;
 pub mod document_workers;
@@ -160,7 +162,6 @@ pub mod mcp_manifest;
 pub mod mcp_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_tools;
-pub mod missions_routes;
 pub mod model_assignments;
 pub mod model_assignments_native;
 pub mod model_decider;
@@ -305,7 +306,6 @@ pub mod usage_writes;
 pub mod web_address_routes;
 pub mod web_chip_turns;
 pub mod web_search_routes;
-pub mod workflows_routes;
 pub mod write_fence;
 
 use axum::body::Body;
@@ -1740,7 +1740,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                     | routes::Native::Projects
                     | routes::Native::WebAddress
                     | routes::Native::Usage
-                    | routes::Native::Workflows
                     | routes::Native::Flows
                     | routes::Native::Constitution
                     | routes::Native::SamplingSettings
@@ -1885,14 +1884,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     {
         return secrets_rotate_routes::serve(&app, req).await;
     }
-    // Agent missions (missions_routes.rs, no routes-file row): Node has no such route.
-    if native.is_none() {
-        let asked = whatwg.as_deref().unwrap_or(&path);
-        if missions_routes::owns(asked) {
-            let asked = asked.to_owned();
-            return missions_routes::serve(&app, req, asked).await;
-        }
-    }
     let served_bundle = match native {
         Some(routes::Native::Ready) => true,
         Some(routes::Native::Static) => static_files::canonical(&path),
@@ -1901,7 +1892,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             | routes::Native::Projects
             | routes::Native::WebAddress
             | routes::Native::Usage
-            | routes::Native::Workflows
             | routes::Native::Flows
             | routes::Native::SamplingSettings
             | routes::Native::ReasoningSettings
@@ -2103,12 +2093,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             usage_routes::serve(&app, conn, req, p).await
-        }
-        Some(routes::Native::Workflows) => {
-            let Some(p) = whatwg else {
-                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
-            };
-            workflows_routes::serve(&app, conn, req, p).await
         }
         Some(routes::Native::Flows) => {
             let Some(p) = whatwg else {

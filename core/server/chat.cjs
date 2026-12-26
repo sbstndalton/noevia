@@ -2763,7 +2763,7 @@ function createChatHandler({
             try {
               const evt = JSON.parse(payload);
               if(evt.choices?.[0]?.finish_reason==='length')send({type:'warning',text:'The model reached its thinking/answer token budget. This reply may be incomplete; try Low thinking or a narrower question.'});
-              if(evt.error){const text=((chatgptProvider&&evt.error?.source==='chatgpt')||(cliTurn.isCliTurnProvider(provider)&&evt.error?.source==='account'))&&typeof evt.error.message==='string'?evt.error.message.slice(0,300):context.providerError(evt.error,undefined,{partial:shownText});send({type:'error',text});eventWire?.stop();res.end();return;}
+              if(evt.error){const text=((chatgptProvider&&evt.error?.source==='chatgpt')||(cliTurn.isCliTurnProvider(provider)&&evt.error?.source==='account'))&&typeof evt.error.message==='string'?evt.error.message.slice(0,300):context.providerError(evt.error,undefined,{partial:shownText});send({type:'error',text,...(cliTurn.isCliTurnProvider(provider)?cliTurn.failureCode(evt.error):{})});eventWire?.stop();res.end();return;}
               const delta = evt.choices?.[0]?.delta || {};
               const meaningfulToolFragment = Array.isArray(delta.tool_calls) && delta.tool_calls.some(tc => tc?.id || tc?.function?.name || tc?.function?.arguments);
               // Detect output before handling usage: a compact provider may put
