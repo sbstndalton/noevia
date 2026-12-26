@@ -121,8 +121,8 @@ async function panelCloses(p, opener, what) {
       for (const [name, numbers, words] of [
         ['some', { state: 'ok', sent: 12, total: 15, tooOld: 2, unproven: 1, from: ['claude', 'codex'] }, /reads 12 of your 15 earlier questions/],
         ['none', { state: 'alone', sent: 0, total: 0, tooOld: 0, unproven: 0, from: [] }, /Only this message goes along/],
-        ['others', { state: 'ok', sent: 7, total: 9, tooOld: 0, unproven: 2, from: ['claude'], others: 4, old: false, seal: 'ab'.repeat(32) }, /Answers of other models in this chat go to \w+ too: 4\.[\s\S]*Staying here/],
-        ['old', { state: 'ok', sent: 2, total: 9, tooOld: 0, unproven: 7, from: ['claude'], others: 0, old: true }, /this chat began before Noevia recorded/],
+        ['others', { state: 'ok', sent: 7, total: 9, tooOld: 0, unproven: 2, from: ['claude'], others: 4, old: false, seal: 'ab'.repeat(32) }, /reads 7 of your 9 earlier questions here, with their answers\. 4 answers are by other models\. 2 stay here:/],
+        ['old', { state: 'ok', sent: 2, total: 9, tooOld: 0, unproven: 7, from: ['claude'], others: 0, old: true }, /stay here: this chat began before that was possible/],
         ['unchecked', { state: 'unchecked', sent: 0, total: 0, tooOld: 0, unproven: 0, from: [] }, /couldn’t be checked just now, so nothing from it goes/],
       ]) {
         along = numbers;
@@ -136,6 +136,24 @@ async function panelCloses(p, opener, what) {
         if (name === 'some') { await box.locator('button').first().click({ timeout: 3000 }).catch(() => undefined); await p.waitForTimeout(350); check(await p.locator('[data-slot="popover-content"] li').count() === 3, `${label}: the press says what stays, and to whom answers go`); const free = await p.evaluate(() => { const d = document.querySelector('[data-slot="popover-content"]')?.getBoundingClientRect(); const b = document.querySelector('textarea[aria-label="Message"]').getBoundingClientRect(); return !!d && d.bottom <= b.top + 1; }); check(free, `${label}: the message box stays free under it`); await panelFits(p, `${label}: the panel over the line`); if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `panel-${where.replace(' ', '-')}-${scheme}.png`) }); await panelCloses(p, box.locator('button').first(), `${label}: the panel over the line`); }
         check(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${label}: ${name}: nothing sticks out sideways`);
         if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `earlier-${name}-${where.replace(' ', '-')}-${scheme}.png`) });
+      }
+      // The longest name and two-digit numbers in German and French on the smallest phone, also with little height (the keyboard up).
+      if (where === 'small phone') for (const [locale, says] of [['de-DE', /^ChatGPT liest 27 deiner 45 früheren Fragen hier, mit ihren Antworten\.\s*12 Antworten sind von anderen Modellen\. 15 bleiben hier:/], ['fr-FR', /^ChatGPT lit 27 de vos 45 questions précédentes ici, avec leurs réponses\.\s*12 réponses viennent d’autres modèles\. 15 restent ici/]]) for (const h of [640, 400]) {
+        const c2 = await browser.newContext({ viewport: { width: 320, height: h }, colorScheme: scheme, hasTouch: true, isMobile: true, locale, storageState: await ctx.storageState() });
+        const s = await c2.newPage();
+        await s.route(/\/api\/chats\/[^/]+\/history/, (r) => (r.request().method() === 'GET' ? r.fulfill({ json: { history: HISTORY, revision: 'r1' } }) : r.continue()));
+        await s.route(/\/api\/cli-providers\/earlier\//, (r) => r.fulfill({ json: { state: 'ok', sent: 27, total: 45, tooOld: 3, unproven: 15, from: ['codex'], others: 12, old: false, seal: 'ab'.repeat(32) } }));
+        await s.route(/\/api\/features$/, async (r) => { const res = await r.fetch(); const v = await res.json(); v.flags = { ...v.flags, signInHistory: true, signInOthers: true, perChatModel: true }; await r.fulfill({ response: res, json: v }); });
+        await s.route(/\/api\/workspace$/, async (r) => { const res = await r.fetch(); const v = await res.json(); for (const c of [...v.freeChats, ...v.projects.flatMap((x) => x.chats)]) Object.assign(c, { source: 'cli:codex-cli', model: 'gpt-6.3-astra' }); await r.fulfill({ response: res, json: v }); });
+        await s.goto(`${base}/#/chat/${chatId}`);
+        const box = s.locator('[data-account-earlier]');
+        await box.waitFor({ timeout: 12000 }).catch(() => undefined);
+        const text = (await box.innerText().catch(() => '')).replace(/\s+/g, ' ');
+        check(says.test(text), `320x${h} ${locale}: ${text}`);
+        const at = await s.evaluate(() => { const c = document.querySelector('.composer').getBoundingClientRect(), b = document.querySelector('[data-control="send"], button[type="submit"]')?.getBoundingClientRect() ?? c; return { top: Math.round(c.top), bottom: Math.round(c.bottom), send: Math.round(b.bottom), wide: document.documentElement.scrollWidth > innerWidth }; });
+        check(at.top >= 0 && at.bottom <= h && at.send <= h && !at.wide, `320x${h} ${locale}: the message box stays wholly in view (${JSON.stringify(at)})`);
+        if (SHOTS) await s.screenshot({ path: path.join(SHOTS, `earlier-others-320x${h}-${locale}.png`) });
+        await c2.close();
       }
       check(errors.length === 0, `${label}: no page error ${errors.join(' ')}`);
       await ctx.close();

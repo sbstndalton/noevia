@@ -25,12 +25,13 @@ export function AccountEarlier({ chatId, earlier, name, onNewChat }: { chatId: s
     tooOld > 0 ? t('chat.earlier.tooOld', { count: n(tooOld) }) : null,
     unproven > 0 && ofOthers === undefined ? t('chat.earlier.unproven', { count: n(unproven) }) : null,
     others.length > 0 ? t('chat.earlier.from', { others: others.join(', '), name }) : null,
+    old && unproven > 0 ? t('chat.earlier.oldWhy') : null,
   ].filter((d): d is string => d !== null);
-  // Where answers of other models may go along, what of them goes and what stays is said without a press.
-  const more = refused || ofOthers === undefined ? [] : [
-    ofOthers > 0 ? t('chat.earlier.others', { name, count: n(ofOthers) }) : null,
-    unproven > 0 ? (old ? t('chat.earlier.old') : t('chat.earlier.stay', { count: n(unproven) })) : null,
-  ].filter((d): d is string => d !== null);
+  // Where answers of other models may go along, how many of those that go are theirs and what stays is said without a press.
+  const more = refused || ofOthers === undefined ? '' : [
+    ofOthers > 0 ? t.plural('chat.earlier.others', ofOthers, { count: n(ofOthers) }) : null,
+    unproven > 0 ? (old ? t('chat.earlier.old') : t.plural('chat.earlier.stay', unproven, { count: n(unproven) })) : null,
+  ].filter((d): d is string => d !== null).join(' ');
   return (
     <div data-account-earlier={nothing ? (refused ? state : 'none') : 'some'} className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-fg-muted">
       {details.length > 0 ? (
@@ -42,8 +43,8 @@ export function AccountEarlier({ chatId, earlier, name, onNewChat }: { chatId: s
             <ul className="flex max-w-sm flex-col gap-1">{details.map((d) => <li key={d}>{d}</li>)}</ul>
           </PopoverContent>
         </Popover>
-      ) : <p role="status" className="min-w-0 px-1.5">{line}</p>}
-      {more.length > 0 && <p role="status" data-earlier-others="" className="order-last w-full px-1.5">{more.join(' ')}</p>}
+      ) : <p role="status" className="min-w-0 px-1.5">{line}{more && <span data-earlier-others=""> {more}</span>}</p>}
+      {details.length > 0 && more && <p role="status" data-earlier-others="" className="order-last w-full px-1.5">{more}</p>}
       {nothing && <Button type="button" size="sm" variant="ghost" className="-ml-1.5" onClick={onNewChat}>{t('chat.earlier.newChat', { name })}</Button>}
     </div>
   );

@@ -213,12 +213,12 @@ async function run(browser, { width, height, scheme }) {
     await post('/api/qa-sign-ins', NAMED);
     const storageState = await ctx.storageState();
     // What the accounts see of a chat, with earlier messages switched off and on (signInHistory): the words have to be true for the state the server is in.
-    for (const history of [false, true]) for (const w of [393, 320, 1280]) for (const locale of ['en-GB', 'de-DE']) {
+    for (const history of [false, true, 'others']) for (const w of [393, 320, 1280]) for (const locale of ['en-GB', 'de-DE']) {
       const narrow = w < 768;
-      const state = `${w} ${locale} ${history ? 'history on' : 'history off'}`;
+      const state = `${w} ${locale} ${history === 'others' ? 'other models too' : history ? 'history on' : 'history off'}`;
       const c2 = await browser.newContext({ viewport: { width: w, height: narrow ? 844 : 800 }, colorScheme: scheme, hasTouch: narrow, isMobile: narrow, reducedMotion: 'reduce', locale, storageState });
       const n = await c2.newPage();
-      await n.route(/\/api\/features$/, async (q) => { const res = await q.fetch(); const v = await res.json(); v.flags = { ...v.flags, signInHistory: history }; await q.fulfill({ response: res, json: v }); });
+      await n.route(/\/api\/features$/, async (q) => { const res = await q.fetch(); const v = await res.json(); v.flags = { ...v.flags, signInHistory: !!history, signInOthers: history === 'others' }; await q.fulfill({ response: res, json: v }); });
       const press = (loc) => (narrow ? loc.tap() : loc.click());
       await n.goto(`${base}/ui-v2.html#/chat`);
       const b = n.locator('[data-control="model"] button').first();
@@ -228,16 +228,16 @@ async function run(browser, { width, height, scheme }) {
       const note = n.locator('[data-accounts-note]');
       await note.waitFor({ timeout: 8000 });
       await n.waitForTimeout(500);
-      const first = { 'en-GB': [/^Your accounts see only the message you type now\.$/, /^Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat\.$/], 'de-DE': [/^Deine Konten sehen nur die Nachricht, die du jetzt schreibst\.$/, /^Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen sehen/] }[locale][history ? 1 : 0];
+      const first = { 'en-GB': [/^Your accounts see only the message you type now\.$/, /^Your accounts see the message you type now and can see earlier questions your accounts answered in the same chat\.$/, /^Your accounts see the message you type now and can see earlier questions with their answers in the same chat, also answers of other models\.$/], 'de-DE': [/^Deine Konten sehen nur die Nachricht, die du jetzt schreibst\.$/, /^Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen sehen/, /^Deine Konten sehen die Nachricht, die du jetzt schreibst, und können frühere Fragen mit ihren Antworten im selben Chat sehen, auch Antworten anderer Modelle\.$/] }[locale][history === 'others' ? 2 : history ? 1 : 0];
       check(first.test((await note.innerText()).trim()), `${state}: what they see is in view without a press`);
-      if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-${history ? 'on' : 'off'}-${w}-${locale}-${scheme}-short.png`) });
+      if (SHOTS) await n.screenshot({ path: path.join(SHOTS, `13-note-${history === 'others' ? 'others' : history ? 'on' : 'off'}-${w}-${locale}-${scheme}-short.png`) });
       await press(note); await n.waitForTimeout(250);
-      const rest = { 'en-GB': [/Earlier messages, files/, /Other answers, files/], 'de-DE': [/Frühere Nachrichten, Dateien/, /Andere Antworten, Dateien/] }[locale][history ? 1 : 0];
+      const rest = { 'en-GB': [/Earlier messages, files/, /Other answers, files/, /an answer can repeat what its model knew/], 'de-DE': [/Frühere Nachrichten, Dateien/, /Andere Antworten, Dateien/, /eine Antwort kann wiederholen/] }[locale][history === 'others' ? 2 : history ? 1 : 0];
       check(rest.test(await note.innerText()), `${state}: the rest is there in its language`);
       const cut = await n.locator('[data-model-subscriptions]').evaluate((box) => [...box.querySelectorAll('p, span')].filter((e) => e.getClientRects().length && getComputedStyle(e).overflowX !== 'visible' && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent.slice(0, 40)));
       const wide = await n.locator('[data-model-subscriptions]').evaluate((box) => { const right = box.getBoundingClientRect().right + 1; return [...box.querySelectorAll('p, span, button')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().right > right).map((e) => e.textContent.slice(0, 40)); });
       check(cut.length === 0 && wide.length === 0, `${state}: nothing is cut (${[...cut, ...wide].join('|')})`);
-      if (SHOTS) { await note.scrollIntoViewIfNeeded(); await n.screenshot({ path: path.join(SHOTS, `13-note-${history ? 'on' : 'off'}-${w}-${locale}-${scheme}.png`) }); }
+      if (SHOTS) { await note.scrollIntoViewIfNeeded(); await n.screenshot({ path: path.join(SHOTS, `13-note-${history === 'others' ? 'others' : history ? 'on' : 'off'}-${w}-${locale}-${scheme}.png`) }); }
       await c2.close();
     }
   }

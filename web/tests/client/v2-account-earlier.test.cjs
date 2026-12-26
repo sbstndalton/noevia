@@ -96,19 +96,29 @@ test('the whole chat, only the new message, a Diary chat and one that could not 
 const SEAL = 'ab'.repeat(32);
 const withOthers = { state: 'ok', sent: 2, total: 3, tooOld: 0, unproven: 1, from: ['claude'], others: 1, old: false, seal: SEAL };
 
-test('answers of other models: how many go and to whom, and what stays and why, stand there without a press', async () => {
-  for (const [earlier, want, not] of [
-    [withOthers, 'Answers of other models in this chat go to Claude too: 1. Staying here (stopped, made with a tool or file, sensitive, or not checkable): 1.', null],
-    [{ ...withOthers, sent: 3, unproven: 0, others: 2 }, 'Answers of other models in this chat go to Claude too: 2.', /Staying/],
-    [{ ...withOthers, sent: 0, unproven: 3, others: 0, seal: undefined }, 'Staying here (stopped, made with a tool or file, sensitive, or not checkable): 3.', /go to Claude/],
-    [{ ...withOthers, sent: 1, unproven: 2, others: 0, old: true, seal: undefined }, 'Answers of other models stay here: this chat began before Noevia recorded for sure whether the Diary was used.', /Staying/],
-    [some, null, null], [{ ...withOthers, state: 'diary' }, null, null],
+test('answers of other models: who gets them, how many they are, and what stays and why, stand there without a press', async () => {
+  const seven = { ...withOthers, sent: 7, total: 9, unproven: 2, others: 4 };
+  for (const [earlier, want, pressed] of [
+    [seven, 'Claude reads 7 of your 9 earlier questions here, with their answers. 4 answers are by other models. 2 stay here: stopped, with a tool or file, sensitive, or unsure.', null],
+    [withOthers, 'Claude reads 2 of your 3 earlier questions here, with their answers. 1 answer is by another model. 1 stays here: stopped, with a tool or file, sensitive, or unsure.', null],
+    [{ ...seven, sent: 9, unproven: 0 }, 'Claude reads this chat so far. 4 answers are by other models.', null],
+    [{ ...seven, sent: 0, unproven: 9, others: 0, seal: undefined }, 'Only this message goes along. Claude won’t know what was said before. 9 stay here: stopped, with a tool or file, sensitive, or unsure.', null],
+    // With something under the press the sentences stand outside it.
+    [{ ...seven, sent: 6, tooOld: 1 }, 'Claude reads 6 of your 9 earlier questions here, with their answers.4 answers are by other models. 2 stay here: stopped, with a tool or file, sensitive, or unsure.', /Left out because the chat is long: 1/],
+    [{ ...seven, sent: 2, unproven: 7, others: 0, old: true, seal: undefined }, 'Claude reads 2 of your 9 earlier questions here, with their answers.Answers of other models stay here: this chat began before that was possible.', /before Noevia recorded for sure whether the Diary was used/],
+    [some, 'Claude reads 3 of your 5 earlier questions here, with their answers.', /ChatGPT/], [{ ...seven, state: 'diary' }, 'This chat has used your Diary, so it stays here. Claude can’t answer in it.', null],
   ]) {
     await withDom(server, { hash: '#/chat/c1', handler: world({ earlier }).handler }, async (d) => {
       await mountChat(d);
       await d.waitFor(() => line(d), { what: 'the line' });
-      assert.equal(d.q('[data-earlier-others]')?.textContent ?? null, want);
-      if (not) assert.doesNotMatch(line(d), not);
+      assert.equal(line(d).replace('New chat with Claude', ''), want);
+      const press = d.qa('[data-account-earlier] button').find((b) => b.hasAttribute('aria-expanded'));
+      assert.equal(!!press, !!pressed, want);
+      if (!pressed) return;
+      assert.doesNotMatch(press.textContent, /other models|stay/i, 'outside the press');
+      await d.click(press);
+      await d.waitFor(() => d.q('[data-slot="popover-content"]'), { what: 'the details' });
+      assert.match(d.q('[data-slot="popover-content"]').textContent, pressed);
     });
   }
 });
