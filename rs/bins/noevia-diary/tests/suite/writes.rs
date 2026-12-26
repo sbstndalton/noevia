@@ -69,11 +69,20 @@ fn sha256(data: &[u8]) -> String {
 }
 
 async fn start(root: &Path, corpus_write_impl: &str) -> std::net::SocketAddr {
+    start_with(root, corpus_write_impl, "daily", "{year}-{month02}.md").await
+}
+
+async fn start_with(
+    root: &Path,
+    corpus_write_impl: &str,
+    layout: &str,
+    template: &str,
+) -> std::net::SocketAddr {
     let cfg = serde_json::json!({
         "port": 0, "control_token": "ctl", "forward_secret": SECRET, "auth_token": TOKEN, "tenant_key": "k",
         "data_root": root.to_str().unwrap(), "legacy_user_id": "",
-        "corpus": {"entry_layout": "daily", "entries_prefix": "Entries", "index_enabled": false,
-                   "month_file_template": "{year}-{month02}.md", "monthly_prefix": "", "index_file": "INDEX.md"},
+        "corpus": {"entry_layout": layout, "entries_prefix": "Entries", "index_enabled": false,
+                   "month_file_template": template, "monthly_prefix": "", "index_file": "INDEX.md"},
         "llm": {"main": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "chat-a", "setting_key": "LLM_CHAT_MODEL",
                           "fallback_setting_key": "LLM_CHAT_FALLBACK_MODEL"},
                 "aux": {"base_url": "http://127.0.0.1:9/v1", "chat_model": "aux-a", "setting_key": "LLM_AUX_MODEL",
@@ -345,6 +354,35 @@ async fn directory_create_matches_python() {
         assert_eq!((s, body.as_str()), (status, expected), "{b}");
     }
     assert_eq!(meta(dir.path(), "generation"), "3");
+}
+
+/// noevia#2549: a month template that cannot be listed (a field twice) refuses only the very first note, where the
+/// list decides about the scaffold. With an exchange in the journal the months are not asked for, as in Python.
+#[tokio::test]
+async fn append_lists_the_months_only_before_the_first_exchange() {
+    for (written_before, expected) in [(false, 500), (true, 200)] {
+        let dir = tempfile::tempdir().unwrap();
+        managed_tenant(dir.path(), &[]);
+        if written_before {
+            index(dir.path())
+                .execute(
+                    "INSERT INTO journal (id, created_at, kind, payload, applied) \
+                     VALUES ('qa-old', '2026-01-01T00:00:00+00:00', 'exchange', '{}', 1)",
+                    [],
+                )
+                .unwrap();
+        }
+        let addr = start_with(dir.path(), "rust", "monthly", "{year}-{year}.md").await;
+        let rid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeef";
+        let b = serde_json::json!({"text": "Synthetic note.", "title": "qa", "requestId": rid, "entryTime": now_iso()});
+        let (s, d, body) = send(addr, "POST", "/api/entries/append", &writer(), &b).await;
+        assert_eq!((s, d), (expected, false), "{written_before}: {body}");
+        if written_before {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let (text, _) = file_row(dir.path(), v["document"].as_str().unwrap()).unwrap();
+            assert!(String::from_utf8(text).unwrap().contains("Synthetic note."));
+        }
+    }
 }
 
 #[tokio::test]

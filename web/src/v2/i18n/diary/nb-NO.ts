@@ -36,6 +36,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.month": "Måned",
   "diary.readingMonth": "Leser den måneden …",
   "diary.emptyMonth": "Ingenting er skrevet denne måneden.",
+  "diary.monthWaiting": "Lagringen behandler fortsatt filer fra denne måneden. Det kan mangle dager her. Se igjen om et øyeblikk.",
   "diary.search.label": "Søk i denne måneden",
   "diary.search.count": "Dager vist: {shown} av {total}",
   "diary.search.none": "Ingen dag denne måneden har alle de ordene.",

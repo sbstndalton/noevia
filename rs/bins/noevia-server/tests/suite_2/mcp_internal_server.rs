@@ -607,6 +607,36 @@ fn result_text(r: &Reply) -> String {
     content[0].get("text").as_str().unwrap().to_owned()
 }
 
+/// noevia#2775: a month in which the storage is still processing files never reads as whole, nor as empty.
+#[tokio::test]
+async fn a_month_with_files_still_processing_says_that_days_may_be_missing() {
+    for (log, kept) in [(qa_month(), true), (String::new(), false)] {
+        let s = server(Stub {
+            diary: vec![(
+                "/api/day?month=2026-11",
+                JValue::obj([
+                    ("log", JValue::from(log)),
+                    ("stillProcessing", JValue::Num(1.0)),
+                ]),
+            )],
+            ..Stub::default()
+        });
+        let r = post(
+            &s,
+            &call("diary_read_month", r#"{"month":"2026-11"}"#),
+            Some(&mint(&user(None))),
+        )
+        .await;
+        let text = result_text(&r);
+        assert!(
+            text.starts_with("(The storage is still processing some files of this month"),
+            "{text}"
+        );
+        assert_eq!(text.contains("The newest entry is on 2026-11-24."), kept);
+        assert!(!text.contains("no entries"), "{text}");
+    }
+}
+
 #[tokio::test]
 async fn the_front_reads_the_diary_for_the_tokens_account_920() {
     let s = server(Stub {

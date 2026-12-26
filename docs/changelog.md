@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+The Diary: a new note is no longer refused because the list of months cannot be read, once the Diary has an entry (#2549). A file the storage is still processing is asked for again, up to three times within two seconds; when it stays that way, the month shows its other days and says that days may be missing, on the page and to a model that reads it (#2775). A queued note waits for such a file instead of being set aside.
+
 There is one logo, the planet. The choice in Settings, Appearance is gone; whoever had chosen the other one sees the planet in the app, on the sign-in page, in the tab and in notices. An icon already on a home screen can keep the old picture until Noevia is added again.
 
 Signed-in devices: "Signed out that device." stands there only once the server has said yes and the device is gone from the list; otherwise the page says what is so. While one is being signed out, the other buttons wait.

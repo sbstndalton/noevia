@@ -137,6 +137,16 @@ test('a missing file names what the project does have', { skip: skipWasm }, asyn
     /Available: notes\.md, synced\.md, scan\.pdf/);
 });
 
+test('a month with files the storage is still processing says that days may be missing (noevia#2775)', async () => {
+  let log = '# 2026-09-01\n\nSynthetic first day.';
+  const { tools } = harness({ diary: async () => ({ log, stillProcessing: 1 }) });
+  const read = () => tools.diary_read_month.handler({ month: '2026-09' }, CTX);
+  assert.match(await read(), /^\(The storage is still processing some files of this month[^\n]*\)\n\n# 2026-09-01\n\nSynthetic first day\.$/);
+  log = '';
+  assert.match(await read(), /^\(The storage is still processing [^\n]*\)$/);
+  assert.doesNotMatch(await read(), /no entries/, 'a month that was not read is not called empty');
+});
+
 test('diary reads pass through the sidecar shapes, and there is no diary write tool', async () => {
   const calls = [];
   const { tools } = harness({ diary: async (p) => {

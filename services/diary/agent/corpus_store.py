@@ -49,6 +49,7 @@ from . import corpus_write_native as native_write
 from .config import Config
 from .journal import Journal, JournalEntry
 from .storage import CorpusBackend
+from .storage_backoff import still_processing
 from . import tenant_writer
 
 log = logging.getLogger(__name__)
@@ -230,7 +231,7 @@ def is_transient_failure(exc: Optional[BaseException]) -> bool:
     Such errors never count towards quarantine: an outage of any length must
     not retire a user's exchange. Covers StorageUnavailable (an OSError),
     OSError/ConnectionError/TimeoutError, httpx transport errors and HTTP
-    5xx/429 responses surfaced via raise_for_status().
+    5xx/429/425 responses surfaced via raise_for_status().
     """
     seen = 0
     while exc is not None and seen < 8:
@@ -245,7 +246,7 @@ def is_transient_failure(exc: Optional[BaseException]) -> bool:
                 return True
             if isinstance(exc, httpx.HTTPStatusError):
                 code = exc.response.status_code if exc.response is not None else 0
-                return code == 429 or code >= 500
+                return code in (425, 429) or code >= 500
         exc = exc.__cause__ or exc.__context__
         seen += 1
     return False
@@ -537,7 +538,14 @@ class CorpusStore:
     # ---------------- month browsing (read-only) ----------------
 
     def read_month_text(self, year: int, month: int, include_xids: bool = False) -> str:
-        """A whole month's text for display across editor, daily, and monthly layouts.
+        """`read_month_days`'s text alone."""
+        return self.read_month_days(year, month, include_xids)[0]
+
+    def read_month_days(self, year: int, month: int, include_xids: bool = False) -> Tuple[str, int]:
+        """The month's text, and how many of its files storage was still processing (425, also after asking again):
+        those are left out and the other days are kept (noevia#2775).
+
+        A whole month's text for display across editor, daily, and monthly layouts.
 
         Precedence & dedup rule: never drop content. When the same day exists in
         more than one layout, identical content (after stripping any leading day
@@ -548,14 +556,18 @@ class CorpusStore:
         """
         docs = self.discover_documents(year=year, month=month)
         if not docs:
-            return ""
+            return "", 0
         texts = self._read_many([doc.path for doc in docs])
+        waiting = 0
 
         preamble_parts: List[str] = []
         kind_order = {"editor": 0, "daily": 1, "monthly": 2}
         per_day: Dict[int, List[Tuple[int, str]]] = {}
         try:
             for doc, raw in zip(docs, texts):
+                if still_processing(raw):
+                    waiting += 1
+                    continue
                 if isinstance(raw, Exception):
                     raise raw
                 if not raw:
@@ -588,7 +600,7 @@ class CorpusStore:
                     continue
                 seen_keys.add(key)
                 parts.append(block)
-        return "\n\n".join(part for part in parts if part)
+        return "\n\n".join(part for part in parts if part), waiting
 
     def _read_many(self, paths: List[str]) -> list:
         """Read files in order. Remote backends that declare concurrent_reads fetch
@@ -604,7 +616,7 @@ class CorpusStore:
             out = []
             for path in paths:
                 out.append(one(path))
-                if isinstance(out[-1], Exception):
+                if isinstance(out[-1], Exception) and not still_processing(out[-1]):
                     break
             return out
         from concurrent.futures import ThreadPoolExecutor

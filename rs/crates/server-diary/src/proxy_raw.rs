@@ -311,10 +311,17 @@ pub(crate) fn history(body: Doc) -> Reply {
         .or_else(|| body.get("today_log"))
         .filter(|v| v.truthy())
         .map_or("\"\"", |v| v.written);
+    // noevia#2775: how many files of the month storage is still processing; their days are missing in the text.
+    let waiting = body
+        .get("stillProcessing")
+        .filter(|v| v.number.is_some())
+        .map_or(String::new(), |v| {
+            format!(",\"stillProcessing\":{}", v.written)
+        });
     reply(
         200,
         format!(
-            "{{\"todayLog\":{log},\"standing\":{}}}",
+            "{{\"todayLog\":{log},\"standing\":{}{waiting}}}",
             body.pick(&["standing"], "\"\"")
         ),
     )

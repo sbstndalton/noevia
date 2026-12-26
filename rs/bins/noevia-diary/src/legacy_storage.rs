@@ -448,10 +448,10 @@ fn is_transient_backend_error(err: &BackendError) -> bool {
     match err {
         BackendError::StorageUnavailable(_) | BackendError::Os { .. } => true,
         BackendError::Http { status } => {
-            // `corpus_store.py::is_transient_failure`: only 429 and 5xx. A per-path 401/403 is not an
+            // `corpus_store.py::is_transient_failure`: only 425, 429 and 5xx. A per-path 401/403 is not an
             // outage (a gate-blocked login surfaces as BACKOFF_LOGIN_PREFIX below) and must not stall
             // the queue forever.
-            *status == 429 || *status >= 500
+            matches!(*status, 425 | 429) || *status >= 500
         }
         BackendError::Runtime(msg) => {
             msg == TRANSPORT_ERR_MARKER
@@ -2048,23 +2048,27 @@ pub fn list_daily_months_parallel(
     months
 }
 
+/// `CorpusStore.read_month_days`: the month's text, and how many of its files storage was still processing (425, also
+/// after asking again): those are left out and the other days are kept (noevia#2775).
 fn read_month_text_legacy(
     backend: &Arc<LegacyBackend>,
     layout: &LegacyLayout,
     year: i32,
     month: u32,
     include_xids: bool,
-) -> String {
+) -> (String, usize) {
     if !layout.layout.daily {
         let Some(day) = NaiveDate::from_ymd_opt(year, month, 1) else {
-            return String::new();
+            return (String::new(), 0);
         };
         let path = layout.document_path(day);
-        let Ok(Some((text, _))) = backend.get_text(&path) else {
-            return String::new();
+        let text = match backend.get_text(&path) {
+            Ok(Some((text, _))) => text,
+            Err(e) if e.still_processing() => return (String::new(), 1),
+            _ => return (String::new(), 0),
         };
         if text.is_empty() {
-            return String::new();
+            return (String::new(), 0);
         }
         let rendered = if include_xids {
             text
@@ -2072,13 +2076,13 @@ fn read_month_text_legacy(
             cw::strip_markers(&text)
         };
         // Python strips every document before joining, so a month text never ends in the file newline.
-        return py::strip(&rendered).to_owned();
+        return (py::strip(&rendered).to_owned(), 0);
     }
     let mname = corpus::month_name(month);
     let year_str = year.to_string();
     let month_dir = layout.join(&[&layout.layout.entries_prefix, &year_str, mname]);
     let Ok(entries) = backend.list_dir(&month_dir) else {
-        return String::new();
+        return (String::new(), 0);
     };
     let max_day = corpus::days_in_month(year, month);
     let mut dated: Vec<(u32, String)> = Vec::new();
@@ -2110,6 +2114,7 @@ fn read_month_text_legacy(
     };
     let texts = parallel_map(paths, workers, |p| backend.get_text(&p));
     let mut parts = Vec::new();
+    let mut waiting = 0;
     for res in texts {
         match res {
             Ok(Some((text, _))) if !text.is_empty() => {
@@ -2124,10 +2129,11 @@ fn read_month_text_legacy(
                 }
             }
             Ok(_) => {}
+            Err(e) if e.still_processing() => waiting += 1,
             Err(_) => break,
         }
     }
-    parts.join("\n\n")
+    (parts.join("\n\n"), waiting)
 }
 
 fn day_text_legacy(
@@ -4018,15 +4024,17 @@ fn dispatch_blocking(
                 if !(1..=12).contains(&mon) {
                     return server::error(400, "month out of range");
                 }
-                let log = read_month_text_legacy(&state.backend, &state.layout, year, mon, true);
-                return server::json_response(
-                    200,
-                    &json!({
-                        "month": month,
-                        "log": log,
-                        "standing": "",
-                    }),
-                );
+                let (log, waiting) =
+                    read_month_text_legacy(&state.backend, &state.layout, year, mon, true);
+                let mut body = json!({
+                    "month": month,
+                    "log": log,
+                    "standing": "",
+                });
+                if let (true, Some(fields)) = (waiting > 0, body.as_object_mut()) {
+                    fields.insert("stillProcessing".into(), json!(waiting));
+                }
+                return server::json_response(200, &body);
             }
             let tz = query_param(query, "tz");
             let day = server::today_for_tz(tz.as_deref());
@@ -5450,6 +5458,8 @@ mod tests {
         files: MockFileStore,
         dirs: Arc<Mutex<HashSet<String>>>,
         force_status: MockForcedStatus,
+        /// GETs of a path still to be answered 425 (noevia#2775).
+        too_early: Arc<Mutex<BTreeMap<String, usize>>>,
         propfind_delay_ms: u64,
         propfind_count: Arc<AtomicUsize>,
         in_flight_propfind: Arc<AtomicUsize>,
@@ -5552,6 +5562,12 @@ mod tests {
                     .unwrap()
             }
             "GET" => {
+                if let Some(left) = st.too_early.lock().unwrap().get_mut(&rel) {
+                    if *left > 0 {
+                        *left -= 1;
+                        return Response::builder().status(425).body(Body::empty()).unwrap();
+                    }
+                }
                 let files = st.files.lock().unwrap();
                 match files.get(&rel) {
                     Some((data, etag)) => Response::builder()
@@ -5632,6 +5648,7 @@ mod tests {
             files: Arc::new(Mutex::new(files)),
             dirs: Arc::new(Mutex::new(dirs)),
             force_status: Arc::new(Mutex::new(None)),
+            too_early: Arc::default(),
             propfind_delay_ms: 40,
             propfind_count: Arc::new(AtomicUsize::new(0)),
             in_flight_propfind: Arc::new(AtomicUsize::new(0)),
@@ -5679,6 +5696,49 @@ mod tests {
             max_in_flight >= 2,
             "expected parallelized PROPFINDs (max_in_flight >= 2), got {max_in_flight}"
         );
+
+        // noevia#2775: a file still being processed is asked for again; one that stays so is left out and counted.
+        let second = "Entries/2025/October/October 2, 2025.md";
+        dav_state.files.lock().unwrap().insert(
+            second.into(),
+            (
+                b"## Thursday, October 2, 2025\n\nSecond note\n".to_vec(),
+                "\"e2\"".into(),
+            ),
+        );
+        for (early, days, waiting) in [(2, [true, true], None), (99, [false, true], Some(1))] {
+            dav_state
+                .too_early
+                .lock()
+                .unwrap()
+                .insert("Entries/2025/October/October 1, 2025.md".into(), early);
+            let (st, val) = read_json(
+                handle_server(
+                    &app,
+                    LegacyRoute::Day,
+                    b"month=2025-10",
+                    &headers,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(st, 200);
+            let log = val["log"].as_str().unwrap();
+            assert_eq!(
+                [log.contains("Oct note"), log.contains("Second note")],
+                days,
+                "{early}"
+            );
+            assert_eq!(
+                val.get("stillProcessing").and_then(Value::as_u64),
+                waiting,
+                "{early}"
+            );
+        }
+        dav_state.too_early.lock().unwrap().clear();
 
         // PUT /api/file + GET /api/files + POST /api/file
         let (st, _) = read_json(
@@ -6285,13 +6345,17 @@ mod tests {
 
     #[test]
     fn r1_quarantine_marks_applied_1_and_quarantines_dependent_xid_and_only_429_5xx_transient() {
-        // `corpus_store.py::is_transient_failure`: 429 and 5xx only; a per-path 401/403 is not an
+        // `corpus_store.py::is_transient_failure`: 425, 429 and 5xx only; a per-path 401/403 is not an
         // outage (it would otherwise stall the FIFO queue forever behind a 30 s cooldown).
         assert!(!is_transient_backend_error(&BackendError::Http {
             status: 401
         }));
         assert!(!is_transient_backend_error(&BackendError::Http {
             status: 403
+        }));
+        // noevia#2775: a file the storage is still processing can be read shortly.
+        assert!(is_transient_backend_error(&BackendError::Http {
+            status: 425
         }));
         assert!(is_transient_backend_error(&BackendError::Http {
             status: 429
@@ -7428,6 +7492,7 @@ mod tests {
             files,
             dirs,
             force_status: Arc::new(Mutex::new(None)),
+            too_early: Arc::default(),
             propfind_delay_ms: 0,
             propfind_count: Arc::new(AtomicUsize::new(0)),
             in_flight_propfind: Arc::new(AtomicUsize::new(0)),
@@ -7636,6 +7701,7 @@ mod tests {
             )]))),
             dirs: Arc::new(Mutex::new(HashSet::new())),
             force_status: Arc::new(Mutex::new(None)),
+            too_early: Arc::default(),
             propfind_delay_ms: 0,
             propfind_count: Arc::new(AtomicUsize::new(0)),
             in_flight_propfind: Arc::new(AtomicUsize::new(0)),

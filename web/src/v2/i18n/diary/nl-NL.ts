@@ -36,6 +36,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.month": "Maand",
   "diary.readingMonth": "Die maand wordt gelezen…",
   "diary.emptyMonth": "Deze maand is niets geschreven.",
+  "diary.monthWaiting": "De opslag verwerkt nog bestanden van deze maand. Hier kunnen dagen ontbreken. Kijk zo nog eens.",
   "diary.search.label": "Zoeken in deze maand",
   "diary.search.count": "Getoonde dagen: {shown} van {total}",
   "diary.search.none": "Geen dag in deze maand bevat al die woorden.",

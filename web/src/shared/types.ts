@@ -655,6 +655,8 @@ export interface InstalledModel {
 export interface DiaryCorpus {
   todayLog: string;
   standing: string;
+  /** noevia#2775: how many files of the month the storage is still processing; their days are missing in todayLog. */
+  stillProcessing?: number;
 }
 
 

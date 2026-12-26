@@ -47,6 +47,11 @@ pub const UNAVAILABLE: &str =
 pub const INVALID: &str = "Dedicated Diary storage configuration is invalid.";
 
 impl Error {
+    /// Storage said that it is still processing the file (425 after an upload): it can be read shortly.
+    pub fn still_processing(&self) -> bool {
+        matches!(self, Self::Http { status: 425 })
+    }
+
     pub(crate) fn io(err: &io::Error, filename: &[u8]) -> Self {
         Self::io2(err, filename, None)
     }

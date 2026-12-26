@@ -345,3 +345,64 @@ fn a_key_that_leaves_the_base_is_refused_without_a_request() {
         }
     }
 }
+
+/// Answers 425 to the first `early` requests, then the file.
+struct Early {
+    early: usize,
+    asked: Mutex<usize>,
+}
+
+impl Transport for &Early {
+    fn send(&self, request: &HttpRequest, _: Option<usize>) -> Result<HttpResponse, Error> {
+        assert_eq!(request.method, "GET");
+        let mut asked = self.asked.lock().unwrap();
+        *asked += 1;
+        let ready = *asked > self.early;
+        Ok(HttpResponse {
+            status: if ready { 200 } else { 425 },
+            headers: vec![("ETag".into(), "\"qa1\"".into())],
+            body: if ready {
+                b"QA day".to_vec()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+}
+
+/// noevia#2775: a file the server is still processing is asked for again, at most three times more.
+#[test]
+fn a_file_still_being_processed_is_asked_for_again_within_a_limit() {
+    let cfg = WebDavConfig {
+        base_url: "https://dav.qa.example.invalid/dav/spaces/s1$p1/".into(),
+        username: "qa-user".into(),
+        password: "qa-app-token-value".into(),
+    };
+    for (early, pauses) in [
+        (0, vec![]),
+        (2, vec![0.3, 0.7]),
+        (3, vec![0.3, 0.7, 1.0]),
+        (9, vec![0.3, 0.7, 1.0]),
+    ] {
+        let dav = Early {
+            early,
+            asked: Mutex::new(0),
+        };
+        let slept: Arc<Mutex<Vec<f64>>> = Arc::default();
+        let recorder = slept.clone();
+        let backend = WebDavBackend::new(
+            &cfg,
+            &dav,
+            Box::new(move |s| recorder.lock().unwrap().push(s)),
+        )
+        .unwrap();
+        let got = backend.get("p.md");
+        if early > 3 {
+            assert!(got.is_err_and(|e| e.still_processing()), "{early}");
+        } else {
+            assert_eq!(got.unwrap().unwrap().0, b"QA day", "{early}");
+        }
+        assert_eq!(*slept.lock().unwrap(), pauses, "{early}");
+        assert_eq!(*dav.asked.lock().unwrap(), pauses.len() + 1, "{early}");
+    }
+}

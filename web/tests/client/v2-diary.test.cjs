@@ -135,7 +135,7 @@ async function withDom(fn, { files = {}, elsewhere = {} } = {}) {
       return json({ source: 'synthetic', months: [...ids].sort().reverse().map((id) => ({ id, label: id })) });
     }
     let m;
-    if ((m = /^\/api\/diary\/today\?month=(.+)$/.exec(u))) return json({ todayLog: monthLog(decodeURIComponent(m[1])), standing: '' });
+    if ((m = /^\/api\/diary\/today\?month=(.+)$/.exec(u))) return json({ todayLog: monthLog(decodeURIComponent(m[1])), standing: '', ...(world.stillProcessing ? { stillProcessing: world.stillProcessing } : {}) });
     if (u === '/api/diary/file' && method === 'POST') { const f = world.files[body.path]; return json({ path: body.path, content: f ? f.content : null, version: f ? f.version : null }); }
     if (u === '/api/diary/file' && method === 'PUT') {
       const fail = world.failNext; world.failNext = null;
@@ -249,6 +249,25 @@ test('past day: Edit opens that day with the heading kept out of the box, and sa
     await click(byText('button', 'Back to today'));
     await settle();
     assert.ok(qa('article').some((a) => a.textContent.includes('then rain')), 'the reader shows the saved change');
+  }, { files: PAST_FILE });
+});
+
+test('a month whose files the storage is still processing says that days may be missing, and is not called empty (noevia#2775)', async () => {
+  const waiting = /still processing files from this month\. Days may be missing here/;
+  await withDom(async ({ mount, unmount, screen, settle, click, q, qa, world }) => {
+    const list = async () => { await mount(await screen()); await settle(); await click(q('[data-journal-list]')); await settle(); };
+    await list();
+    assert.doesNotMatch(document.body.textContent, waiting, 'nothing is waiting');
+    await unmount();
+    world.stillProcessing = 1;
+    await list();
+    assert.match(q('p[role=status]').textContent, waiting);
+    assert.ok(qa('article').some((a) => a.textContent.includes('synthetic walk')), 'the other days are shown');
+    await unmount();
+    world.files = {};
+    await list();
+    assert.match(document.body.textContent, waiting);
+    assert.doesNotMatch(document.body.textContent, /Nothing written in this month/);
   }, { files: PAST_FILE });
 });
 

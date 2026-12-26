@@ -64,6 +64,7 @@ export function DiarySurface() {
   const [monthError, setMonthError] = useState('');
   const [tick, setTick] = useState(0);
   const [notice, setNotice] = useState('');
+  const [waiting, setWaiting] = useState(false);
   // List search (D3b): filters only the days of the month already read; it is cleared when the month changes and makes no request.
   const [query, setQuery] = useState('');
   const searchBox = useRef<HTMLInputElement>(null);
@@ -118,10 +119,12 @@ export function DiarySurface() {
         if (!live) return;
         const rows = Object.entries(splitDays(c.todayLog ?? '')).sort((a, b) => b[0].localeCompare(a[0]));
         setDays(rows);
+        const missing = Number(c.stillProcessing) > 0;
+        setWaiting(missing);
         // A saved day that the month does not list yet is said out loud rather than left to look lost.
         const day = justSaved.current;
         justSaved.current = null;
-        setNotice(day && day.startsWith(open) && !rows.some(([d]) => d === day) ? t('diary.savedNotListed') : '');
+        setNotice(missing ? t('diary.monthWaiting') : day && day.startsWith(open) && !rows.some(([d]) => d === day) ? t('diary.savedNotListed') : '');
       })
       .catch((e: unknown) => { if (live) setMonthError(plainError(e, t('diary.monthFailed'))); });
     return () => { live = false; };
@@ -261,7 +264,7 @@ export function DiarySurface() {
             </div>
           )}
           {open && days === null && !error && !monthError && <p className="text-sm text-fg-subtle">{t('diary.readingMonth')}</p>}
-          {days?.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.emptyMonth')}</p>}
+          {days?.length === 0 && !waiting && <p className="text-sm text-fg-subtle">{t('diary.emptyMonth')}</p>}
           {view === 'list' && days && days.length > 0 && (() => {
             const shown = days.filter(([, text]) => dayMatches(text, words, t.locale)).length;
             return (

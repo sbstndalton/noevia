@@ -36,6 +36,7 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.month": "Mese",
   "diary.readingMonth": "Lettura di quel mese…",
   "diary.emptyMonth": "Non c’è nulla di scritto in questo mese.",
+  "diary.monthWaiting": "L’archivio sta ancora elaborando dei file di questo mese. Qui possono mancare dei giorni. Ricontrolla tra poco.",
   "diary.search.label": "Cerca in questo mese",
   "diary.search.count": "Giorni mostrati: {shown} di {total}",
   "diary.search.none": "Nessun giorno di questo mese contiene tutte queste parole.",
