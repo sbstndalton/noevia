@@ -47,11 +47,13 @@ test('a mailbox is read field by field, and a value off its list is dropped', ()
 test('connected with other rights than the page promises is not shown as connected', () => {
   for (const rights of [[], ['modify'], ['read', 'modify'], ['read', 'send'], 'read', null]) {
     const a = parse({ state: 'connected', rights, checkedAt: '2026-12-30T18:06:00Z' });
-    assert.equal(a.state, 'unknown', JSON.stringify(rights));
-    assert.deepEqual(model.stateWords(t, a, NOW), ['Can’t be checked just now.']);
+    assert.equal(a.state, 'other_rights', JSON.stringify(rights));
+    assert.deepEqual(model.stateWords(t, a, NOW), ['Google gave other rights than planned. Please disconnect and connect again.']);
+    for (const r of back.MAIL_RESULTS) assert.equal(model.resultWords(t, r, a), '', `${r}: neither "that worked" nor "nothing was connected"`);
   }
   assert.equal(parse({ id: 'novie', state: 'connected', rights: ['modify'] }).state, 'connected');
-  assert.equal(parse({ id: 'novie', state: 'connected', rights: ['read'] }).state, 'unknown');
+  assert.equal(parse({ id: 'novie', state: 'connected', rights: ['read'] }).state, 'other_rights');
+  assert.equal(parse({ state: 'other_rights' }).state, 'unknown', 'a word of the page, not of the server');
 });
 
 test('each state has its sentence, and only what is known stands in it', () => {

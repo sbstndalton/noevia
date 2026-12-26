@@ -869,4 +869,5 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.mail.googleLink": "Öppna anslutningarna hos Google",
   "settings.mail.end.service": "E-posttjänsten svarade inte. Ingenting har ändrats: det är fortfarande anslutet.",
   "settings.mail.end.unsure": "Det kom inget tydligt svar. Det är inte säkert att det är frånkopplat.",
+  "settings.mail.otherRights": "Google gav andra rättigheter än planerat. Koppla från och anslut igen.",
 };

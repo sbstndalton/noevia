@@ -869,4 +869,5 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.mail.googleLink": "Koppelingen bij Google openen",
   "settings.mail.end.service": "De maildienst antwoordde niet. Er is niets veranderd: het is nog gekoppeld.",
   "settings.mail.end.unsure": "Er kwam geen duidelijk antwoord. Het is niet zeker dat het is losgekoppeld.",
+  "settings.mail.otherRights": "Google gaf andere rechten dan gepland. Koppel het los en koppel het opnieuw.",
 };

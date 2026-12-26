@@ -115,12 +115,12 @@ export function mailSummary(t: Translate, read: MailRead | null): string {
   if (!read) return t('common.loading');
   if (read.kind === 'hidden') return '';
   if (read.kind === 'failed') return t('settings.mail.unknown');
-  const word = (a: MailAccount) => t(a.state === 'connected' ? 'settings.mail.connected' : a.state === 'waiting' ? 'settings.mail.short.waiting' : a.state === 'ended' ? 'settings.mail.short.ended' : a.state === 'unknown' ? 'settings.mail.unknown' : 'settings.mail.none');
+  const word = (a: MailAccount) => t(a.state === 'connected' ? 'settings.mail.connected' : a.state === 'waiting' ? 'settings.mail.short.waiting' : a.state === 'ended' ? 'settings.mail.short.ended' : a.state === 'other_rights' ? 'settings.mail.otherRights' : a.state === 'unknown' ? 'settings.mail.unknown' : 'settings.mail.none');
   return read.accounts.length === 1 ? word(read.accounts[0]!) : read.accounts.map((a) => `${t(`settings.mail.name.${a.id}`)}: ${word(a)}`).join(' · ');
 }
 
 const BEFORE = ['settings.mail.before.who', 'settings.mail.before.chat', 'settings.mail.before.open', 'settings.mail.before.end'] as const;
-const DOT = { connected: 'bg-success', waiting: 'bg-fg-subtle', none: 'bg-fg-subtle', ended: 'bg-warning', unknown: 'bg-warning' } as const;
+const DOT = { connected: 'bg-success', waiting: 'bg-fg-subtle', none: 'bg-fg-subtle', ended: 'bg-warning', other_rights: 'bg-warning', unknown: 'bg-warning' } as const;
 
 function noteWords(t: Translate, n: Note | undefined, a: MailAccount | null): string {
   if (!n) return '';
@@ -136,6 +136,7 @@ function MailCard({ account: a, mail }: { account: MailAccount; mail: MailState 
   const said = noteWords(t, n, a);
   const busy = mail.busy[a.id];
   const name = t(`settings.mail.name.${a.id}`);
+  const promises = a.state !== 'unknown' && a.state !== 'other_rights';
   const offers = a.state === 'none' || a.state === 'ended' || a.state === 'waiting';
   const connectWord = busy === 'connect' ? t('settings.mail.opening') : t(a.state === 'waiting' ? 'settings.mail.startAgain' : a.state === 'ended' ? 'settings.mail.connectAgain' : 'settings.mail.connect');
   return (
@@ -153,8 +154,8 @@ function MailCard({ account: a, mail }: { account: MailAccount; mail: MailState 
         {said && n && 'end' in n && n.end === 'here' && <> <a data-mail-google="" className="text-brand underline-offset-4 hover:underline" href={GOOGLE_CONNECTIONS} target="_blank" rel="noopener noreferrer">{t('settings.mail.googleLink')}</a></>}
       </p>
       {/* With rights this page did not expect, or no answer, it promises nothing about them. */}
-      {a.state !== 'unknown' && <p data-mail-what="" className="max-w-prose text-sm text-fg-muted">{t(`settings.mail.${a.state === 'connected' ? 'can' : 'what'}.${a.id}`)}</p>}
-      {a.id === 'novie' && a.state !== 'unknown' && <p className="max-w-prose text-sm text-fg-muted">{t('settings.mail.novieDrafts')}</p>}
+      {promises && <p data-mail-what="" className="max-w-prose text-sm text-fg-muted">{t(`settings.mail.${a.state === 'connected' ? 'can' : 'what'}.${a.id}`)}</p>}
+      {a.id === 'novie' && promises && <p className="max-w-prose text-sm text-fg-muted">{t('settings.mail.novieDrafts')}</p>}
       {a.id === 'his' && a.state === 'none' && (
         <div data-mail-before="" className="flex flex-col gap-2">
           <h4 className="text-sm font-medium text-fg">{t('settings.mail.before.title')}</h4>
@@ -163,7 +164,7 @@ function MailCard({ account: a, mail }: { account: MailAccount; mail: MailState 
       )}
       <div className="flex flex-wrap gap-2">
         {offers && <Button size="sm" variant={a.state === 'waiting' ? 'secondary' : 'brand'} data-mail-connect="" aria-label={`${connectWord}: ${name}`} className="max-md:min-h-touch" disabled={!!busy} onClick={() => void mail.connect(a.id)}>{connectWord}</Button>}
-        {a.state === 'connected' && <Button size="sm" variant="secondary" data-mail-disconnect="" aria-label={`${t('settings.mail.disconnect')}: ${name}`} className="max-md:min-h-touch" disabled={!!busy} onClick={() => setAsk(true)}>{t(busy === 'disconnect' ? 'settings.mail.disconnecting' : 'settings.mail.disconnect')}</Button>}
+        {(a.state === 'connected' || a.state === 'other_rights') && <Button size="sm" variant="secondary" data-mail-disconnect="" aria-label={`${t('settings.mail.disconnect')}: ${name}`} className="max-md:min-h-touch" disabled={!!busy} onClick={() => setAsk(true)}>{t(busy === 'disconnect' ? 'settings.mail.disconnecting' : 'settings.mail.disconnect')}</Button>}
         {a.state === 'unknown' && <Button size="sm" variant="secondary" data-mail-retry="" aria-label={`${t('common.tryAgain')}: ${name}`} className="max-md:min-h-touch" onClick={() => void mail.reload()}>{t('common.tryAgain')}</Button>}
       </div>
       <AlertDialog open={ask} onOpenChange={setAsk}>

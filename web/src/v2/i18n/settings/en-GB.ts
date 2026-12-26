@@ -868,5 +868,6 @@ export const EN_GB_SETTINGS = {
   "settings.mail.googleLink": "Open the connections at Google",
   "settings.mail.end.service": "The mail service didn’t answer. Nothing has changed: it is still connected.",
   "settings.mail.end.unsure": "No clear answer came. It isn’t certain that it is disconnected.",
+  "settings.mail.otherRights": "Google gave other rights than planned. Please disconnect and connect again.",
 };
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;

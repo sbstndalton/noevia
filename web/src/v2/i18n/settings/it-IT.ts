@@ -869,4 +869,5 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.mail.googleLink": "Apri i collegamenti su Google",
   "settings.mail.end.service": "Il servizio di posta non ha risposto. Non è cambiato nulla: è ancora collegato.",
   "settings.mail.end.unsure": "Non è arrivata una risposta chiara. Non è certo che sia scollegato.",
+  "settings.mail.otherRights": "Google ha dato permessi diversi da quelli previsti. Scollegalo e collegalo di nuovo.",
 };

@@ -128,6 +128,7 @@ test('each state on screen, with its own button and no other', async () => {
   const cases = [
     [row(), 'Connect Gmail', null], [row({ state: 'waiting' }), 'Start again', null], [row(ON), null, 'Disconnect'],
     [row({ state: 'ended', reason: 'refused', endedAt: '2026-12-12T10:00:00Z' }), 'Connect again', null],
+    [row({ ...ON, rights: ['read', 'modify'] }), null, 'Disconnect'],
     [row({ state: 'unknown', last: 'connected', checkedAt: '2026-12-01T10:00:00Z' }), null, null], [row({ state: '<b>new</b>' }), null, null],
   ];
   for (const [account, connect, end] of cases) await withService(service([account]), async (d) => {
@@ -136,6 +137,7 @@ test('each state on screen, with its own button and no other', async () => {
     assert.equal(d.q('[data-mail-disconnect]')?.textContent ?? null, end, account.state);
     assert.equal(!!d.q('[data-mail-retry]'), !connect && !end, account.state);
     assert.ok(!d.text().includes('new'));
+    if (account.rights.length === 2) { assert.match(d.text(), /Google gave other rights than planned\. Please disconnect and connect again\./); assert.doesNotMatch(d.text(), /Can’t be checked|Connected since|can read it/); assert.ok(!d.q('[data-mail-what]')); }
     if (!connect && !end) assert.ok(!d.q('[data-mail-what]'), 'nothing is promised while it can’t be checked');
   });
 });

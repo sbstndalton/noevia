@@ -5,12 +5,13 @@ import { apiFetch } from './api';
 export const MAIL_IDS = ['his', 'novie'] as const;
 export type MailId = (typeof MAIL_IDS)[number];
 export const MAIL_STATES = ['none', 'waiting', 'connected', 'ended', 'unknown'] as const;
-export type MailState = (typeof MAIL_STATES)[number];
+/** `other_rights` is this page's own: connected, but with rights it did not plan for. The server never says it. */
+export type MailState = (typeof MAIL_STATES)[number] | 'other_rights';
 export const MAIL_REASONS = ['refused', 'project', 'rights', 'switched_off', 'us'] as const;
 export type MailReason = (typeof MAIL_REASONS)[number];
 const MAIL_RIGHTS = ['read', 'modify'] as const;
 type MailRight = (typeof MAIL_RIGHTS)[number];
-/** What each mailbox may have been given. Anything more or less and the page can't say what it otherwise says about it. */
+/** What each mailbox may have been given. With anything more or less nothing of what the page promises about it holds, and it says that instead. */
 const EXPECTED: Record<MailId, (rights: readonly MailRight[]) => boolean> = {
   his: (r) => r.length === 1 && r[0] === 'read',
   novie: (r) => r.includes('modify'),
@@ -53,10 +54,8 @@ export function parseMailAccount(v: unknown, now = Date.now()): MailAccount | nu
   const said = oneOf(MAIL_STATES, o.state) ?? 'unknown';
   const given = Array.isArray(o.rights) ? o.rights.map((r) => oneOf(MAIL_RIGHTS, r)) : [];
   const rightsKnown = !given.includes(null) && EXPECTED[id](given as MailRight[]);
-  // Connected, but with other rights than this page promises: then it promises nothing.
-  const state: MailState = said === 'connected' && !rightsKnown ? 'unknown' : said;
-  const known = state === said;
-  const last = known && state === 'unknown' ? oneOf(MAIL_STATES, o.last) : null;
+  const state: MailState = said === 'connected' && !rightsKnown ? 'other_rights' : said;
+  const last = state === 'unknown' ? oneOf(MAIL_STATES, o.last) : null;
   const tried = o.lastTry && typeof o.lastTry === 'object' ? mailAddress((o.lastTry as Record<string, unknown>).address) : null;
   return {
     id, state,
@@ -64,7 +63,7 @@ export function parseMailAccount(v: unknown, now = Date.now()): MailAccount | nu
     since: time(o.since, now), lastRead: time(o.lastRead, now), endedAt: time(o.endedAt, now),
     reason: state === 'ended' ? oneOf(MAIL_REASONS, o.reason) : null,
     last: last === 'unknown' ? null : last,
-    checkedAt: known ? time(o.checkedAt, now) : null,
+    checkedAt: time(o.checkedAt, now),
     lastTry: tried,
   };
 }

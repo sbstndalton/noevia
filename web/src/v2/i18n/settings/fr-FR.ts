@@ -869,4 +869,5 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.mail.googleLink": "Ouvrir les connexions chez Google",
   "settings.mail.end.service": "Le service de messagerie n’a pas répondu. Rien n’a changé : il est toujours connecté.",
   "settings.mail.end.unsure": "Aucune réponse claire n’est arrivée. Il n’est pas certain qu’il soit déconnecté.",
+  "settings.mail.otherRights": "Google a donné d’autres droits que prévu. Veuillez le déconnecter puis le reconnecter.",
 };

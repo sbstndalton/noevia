@@ -124,6 +124,10 @@ async function run(browser, name, { on = true, theme = 'light', ...opts }) {
     await open(); await shot('7-ended');
     await set({ accounts: { his: { ...on1, state: 'unknown', last: 'connected', checkedAt: ago(3600000) } } });
     await open(); await shot('8-unknown');
+    await set({ accounts: { his: { ...on1, rights: ['read', 'modify'] } } });
+    await open();
+    check((await card.getAttribute('data-mail-state')) === 'other_rights' && await p.locator('[data-mail-disconnect]').isVisible(), `${name}: other rights than planned are said, with Disconnect beside it`);
+    await shot('8b-other-rights');
     await set({ silent: true });
     await p.goto('about:blank'); await p.goto(`${base}/${place}`); await p.locator('[data-mail-failed]').waitFor({ timeout: 20000 }); await shot('9-no-answer');
     await set({ silent: false, connect: 'service', accounts: { his: { state: 'none' } } });

@@ -46,6 +46,7 @@ function words(t: Translate, a: MailAccount, now: number): string[] {
       const [on, plain] = ENDED[a.reason ?? 'other'];
       return [a.endedAt === null ? t(plain) : t(on, { date: day(a.endedAt, now) })];
     }
+    case 'other_rights': return [t('settings.mail.otherRights')];
     default: {
       const last = a.last === 'connected' || a.last === 'none' || a.last === 'ended' ? LAST[a.last] : null;
       return [t('settings.mail.unknown'), ...(last && a.checkedAt !== null ? [today(a.checkedAt, now) ? t(last[0], { time: formatTime(a.checkedAt) }) : t(last[1], { time: formatDateTime(a.checkedAt) })] : [])];
@@ -59,11 +60,11 @@ const RESULT = {
 } as const satisfies Record<Exclude<MailResult, 'connected'>, V2Key>;
 
 /** What is said once after coming back from Google. The word came through the address, so it never outweighs what the server says about the mailbox:
- *  "connected" only for one that is, and "nothing was connected" never beside one that is. */
+ *  "connected" only for one that is, and "nothing was connected" never beside one that is, with whatever rights. */
 export function resultWords(t: Translate, result: MailResult, a: MailAccount | null): string {
   if (result === 'connected') return a?.state === 'connected' ? t('settings.mail.result.connected') : '';
   // A word this page does not know counts as "failed"; while the mailbox can't be checked, that is not enough to say that nothing was connected.
-  if (a?.state === 'connected' || (a?.state === 'unknown' && result === 'failed')) return '';
+  if (a?.state === 'connected' || a?.state === 'other_rights' || (a?.state === 'unknown' && result === 'failed')) return '';
   if (result === 'other_account' && a?.lastTry) return t('settings.mail.result.otherAccountNamed', { address: a.lastTry });
   return t(RESULT[result]);
 }
