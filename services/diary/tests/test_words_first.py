@@ -1135,6 +1135,52 @@ def test_an_engine_that_stays_busy_is_called_busy_and_one_that_is_gone_behind_th
     assert [refusal(400, gate("invalid_model", False)), refusal(404, {}), refusal(409, gate("lease_model_mismatch", False)), refusal(500, {"error": "x"})] == [None] * 4
 
 
+@pytest.mark.parametrize("what", ["deletes an older message", "corrects this one", "deletes this one", "deletes a page of another day", "nothing"])
+def test_what_he_changes_while_the_engine_is_busy_counts(diary, model, monkeypatch, what):
+    """The wait may take five minutes. What he has deleted meanwhile is not sent to the model any more."""
+    from agent import llm
+    monkeypatch.setattr(llm, "BUSY_GAP_S", 0.2)
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
+    other = (datetime.now().astimezone() - timedelta(days=2)).date()
+    page = {"path": f"Entries/{other.isoformat()}.md", "content": "the secret of the harbour", "version": None}
+    saved = diary.client.put("/api/file", json=page).json()
+    first, _ = diary.words("the lamp by the door")
+    until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (300.0,) * 4)
+    xid, _ = diary.words("what now?")
+    talk = [{"id": first, "day": datetime.now().astimezone().date().isoformat(), "user": "the lamp by the door", "assistant": "A good lamp."}]
+    built, real = [], appmod.ContextAssembler.build
+    monkeypatch.setattr(appmod.ContextAssembler, "build", lambda self, *a, **k: built.append(1) or real(self, *a, **k))
+    model.busy_until = time.monotonic() + 600
+    got = []
+    asking = threading.Thread(target=lambda: got.extend(diary.answer("what now?", xid, talk=talk)))
+    asking.start()
+    until(lambda: model.refused >= 2)
+    if what == "deletes an older message":
+        rewrite(diary, without(first))
+    elif what == "corrects this one":
+        assert diary.client.post("/api/entries/edit", json={"xid": xid, "me": "what tomorrow?", "assistant": ""}).status_code == 200
+    elif what == "deletes this one":
+        rewrite(diary, without(xid))
+    elif what == "deletes a page of another day":
+        assert diary.client.put("/api/file", json={**page, "content": "empty now", "version": saved["version"]}).status_code == 200
+    if what != "deletes this one":  # that ends the waiting at once
+        asked = model.refused
+        until(lambda: model.refused >= asked + 2)
+        model.busy_until = 0
+    asking.join(20)
+    if what == "deletes this one":
+        assert [e["code"] for e in got if e["type"] == "error"] == ["entryGone"] and model.asked == []
+        return
+    assert [e["reply"] for e in got if e["type"] == "diary"] == [ANSWER], got
+    sent = json.dumps(model.asked[-1][1])
+    assert ("the lamp by the door" in sent) == (what != "deletes an older message") and ("A good lamp." in sent) == (what != "deletes an older message")
+    assert ("the secret of the harbour" in sent) == (what != "deletes a page of another day")
+    assert ("what tomorrow?" in sent) == (what == "corrects this one") and [e.get("words") for e in got if e["type"] == "diary"] == ["what tomorrow?" if what == "corrects this one" else None]
+    assert len(built) == (1 if what == "nothing" else 2), "put together anew only when something has changed"
+    assert diary.st.talk_prompt[:60] in model.asked[-1][1][0]["content"], "still in the talk's own voice"
+
+
 def test_stop_while_the_engine_is_busy_ends_the_waiting(diary, model):
     model.busy_until = time.monotonic() + 600
     xid, _ = diary.words("never mind")
