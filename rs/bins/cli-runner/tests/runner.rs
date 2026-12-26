@@ -146,7 +146,7 @@ impl Runner {
 
     /// Returns once this very runner serves: it says so in its log, which is empty at its start, after its key and its
     /// socket are in place. That the two files are there says nothing in a folder used before: a runner that was killed
-    /// leaves both behind (one told to stop before it listens for that signal, too).
+    /// leaves both behind.
     fn start_via(root: &Path, extra: &[(&str, &str)], then: &str) -> Runner {
         let log = root.join(format!("runner-{}.log", std::process::id()));
         let child = Runner::command_via(root, &log, extra, then)
