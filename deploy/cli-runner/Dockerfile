@@ -39,7 +39,15 @@ RUN --mount=type=bind,source=cli-pins,target=/cli-pins \
       install -m 0755 /tmp/codex/codex-x86_64-unknown-linux-musl /opt/noevia-cli/bin/codex; rm -rf /tmp/codex; fi; \
     if [ -n "${FREEBUFF_VERSION}" ]; then \
       echo "${FREEBUFF_SHA256}  /cli-pins/freebuff-${FREEBUFF_VERSION}" | sha256sum -c -; \
-      install -m 0755 "/cli-pins/freebuff-${FREEBUFF_VERSION}" /opt/noevia-cli/bin/freebuff; fi
+      install -m 0755 "/cli-pins/freebuff-${FREEBUFF_VERSION}" /opt/noevia-cli/bin/freebuff; fi; \
+    : > /opt/noevia-cli/pins.sha256; \
+    for cli in claude agy codex freebuff; do \
+      if [ -e "/opt/noevia-cli/bin/${cli}" ]; then \
+        sum="$(sha256sum "/opt/noevia-cli/bin/${cli}" | awk '{print $1}')"; \
+        printf '%s  %s\n' "${sum}" "${cli}" >> /opt/noevia-cli/pins.sha256; \
+      fi; \
+    done; \
+    chmod 0444 /opt/noevia-cli/pins.sha256
 
 # The turn sidecar (sign-in slice 3a/3c, deploy/cli-runner/sidecar): Node 22.24.0 and the glue with its locked
 # dependencies (`npm ci --ignore-scripts`: every package by integrity from package-lock.json, nothing runs at install;

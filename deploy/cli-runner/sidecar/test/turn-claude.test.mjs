@@ -160,6 +160,12 @@ test("classify: sign-in problems and other failures get fixed sentences", () => 
   for (const limit of [{ status: "rejected", isUsingOverage: false }, undefined]) assert.equal(classify("API Error: Server is temporarily limiting requests (not your usage limit) · x", limit).kind, "failed", "it says itself that it is no limit of the plan");
   for (const said of ["API Error: 429", "success"]) assert.equal(classify(said, { status: "rejected" }).kind, "turned_down", said);
   for (const said of ["529 overloaded_error", "The request was rejected"]) assert.equal(classify(said).kind, "failed", said);
+  for (const code of ["account_on_hold", "verification_required", "oauth_org_not_allowed", "billing_error"]) {
+    assert.equal(classify(`API Error: ${code}`).kind, "refused", code);
+    assert.ok(!JSON.stringify(classify(`${code} SECRET`)).includes("SECRET"));
+  }
+  assert.deepEqual(classify("API Error", { status: "allowed_warning", resetsAt: 1900000000 }), { kind: "pause", message: "Claude warned that the usage limit is reached.", resetsAt: 1900000000 });
+  assert.deepEqual(classify("API Error", { status: "allowed_warning" }), { kind: "pause", message: "Claude warned that the usage limit is reached." });
   assert.ok(!JSON.stringify(classify("429 SECRET")).includes("SECRET"));
 });
 

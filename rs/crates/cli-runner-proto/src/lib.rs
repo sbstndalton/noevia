@@ -342,6 +342,10 @@ pub struct Facts {
     /// answer). `None`: not known yet, or a runner from before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<models::Model>>,
+    /// Whether the installed binary matches the build-time checksum manifest. An older runner omits this field, which
+    /// deserializes as `false` so callers that require a verified binary fail closed.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// The runner's refusals (web maps each to the contract's status and code).
@@ -755,5 +759,19 @@ mod tests {
         })
         .unwrap();
         assert_eq!(o, r#"{"t":"out","id":1,"d":"x"}"#);
+    }
+
+    #[test]
+    fn facts_without_pinned_deserialize_as_unpinned() {
+        let old: Facts = serde_json::from_str(
+            r#"{"cli":"claude","installed":true,"version":"2.0.0","state":"signed_in","plan":null,"email":null,"checkedAt":null,"loginId":null,"turns":true}"#,
+        )
+        .unwrap();
+        assert!(!old.pinned);
+        let new: Facts = serde_json::from_str(
+            r#"{"cli":"claude","installed":true,"version":"2.0.0","state":"signed_in","plan":null,"email":null,"checkedAt":null,"loginId":null,"turns":true,"pinned":true}"#,
+        )
+        .unwrap();
+        assert!(new.pinned);
     }
 }

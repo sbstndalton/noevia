@@ -191,6 +191,8 @@ fn classify(text: &str) -> Value {
         )
     } else if text.contains("Error 401") || text.contains("UNAUTHENTICATED") {
         not_signed_in()
+    } else if text.contains("Error 403") || text.contains("PERMISSION_DENIED") {
+        error("refused", "Gemini refused this request.")
     } else {
         failed_event()
     }
@@ -905,6 +907,10 @@ mod tests {
             (
                 "Error 401, Message: SECRET, Status: UNAUTHENTICATED",
                 "not_signed_in",
+            ),
+            (
+                "Error 403, Message: SECRET, Status: PERMISSION_DENIED",
+                "refused",
             ),
             ("Error 500, Message: SECRET, Status: INTERNAL", "failed"),
         ] {

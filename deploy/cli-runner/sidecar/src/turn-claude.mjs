@@ -111,6 +111,8 @@ const NOT_THE_PLAN = /not your usage limit/i;
 const TURNED_DOWN = /rate.?limit|too many requests|\b429\b|quota/i;
 const AUTH = /not (logged|signed) in|\blogin\b|\b401\b|unauthori[sz]ed|invalid.*(credential|token)|authentication/i;
 
+// SDK codes indicating account/org refusal (no retry; caller switches off).
+const REFUSED = /\b(account_on_hold|verification_required|oauth_org_not_allowed|billing_error)\b/i;
 const FAILED = Object.freeze({ kind: "failed", message: "The Claude turn failed." });
 
 /** A fixed sentence for an error; the CLI's own text is looked at, never passed on. */
@@ -119,10 +121,18 @@ export function classify(text, limit) {
   // Claude Code reports "rejected" for every 429. It is the plan's limit only when it also names the window or when that ends.
   const rejected = limit?.status === "rejected";
   if (NOT_THE_PLAN.test(t)) return FAILED;
+  if (REFUSED.test(t)) return { kind: "refused", message: "Claude refused this request." };
   if (USAGE.test(t.replace(RATE, "")) || (rejected && (limit.resetsAt || limit.rateLimitType))) {
     return {
       kind: "usage_limit",
       message: "The subscription's usage limit is reached. Pick another provider until it resets.",
+      ...(limit?.resetsAt ? { resetsAt: limit.resetsAt } : {}),
+    };
+  }
+  if (limit?.status === "allowed_warning") {
+    return {
+      kind: "pause",
+      message: "Claude warned that the usage limit is reached.",
       ...(limit?.resetsAt ? { resetsAt: limit.resetsAt } : {}),
     };
   }

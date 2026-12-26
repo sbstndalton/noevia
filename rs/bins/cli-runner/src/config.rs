@@ -39,6 +39,8 @@ pub struct Config {
     /// The runner's own state (`<homes>/.runner`).
     pub state_dir: PathBuf,
     pub bins: BTreeMap<Cli, PathBuf>,
+    /// Build-time SHA-256 manifest for official CLI binaries (`<hex>  <cli>`).
+    pub pins_file: PathBuf,
     pub uid_base: u32,
     /// Root in the container: children get the account's uid.
     pub privileged: bool,
@@ -131,6 +133,7 @@ impl Config {
             state_dir: homes.join(".runner"),
             homes,
             bins,
+            pins_file: PathBuf::from("/opt/noevia-cli/pins.sha256"),
             uid_base: 20000,
             privileged: false,
             exec_helper: None,
@@ -180,6 +183,9 @@ impl Config {
         let mut cfg = Config::defaults(homes, run, bin_dir);
         if let Some(s) = get("CLI_RUNNER_STATE_DIR").filter(|v| !v.is_empty()) {
             cfg.state_dir = PathBuf::from(s);
+        }
+        if let Some(p) = get("CLI_RUNNER_PINS_FILE").filter(|v| !v.is_empty()) {
+            cfg.pins_file = PathBuf::from(p);
         }
         let num = |k: &str| -> Result<Option<u64>, String> {
             get(k)

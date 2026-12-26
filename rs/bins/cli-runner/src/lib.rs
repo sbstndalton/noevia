@@ -27,7 +27,7 @@ use cli_runner_proto::{
 use config::Config;
 use login::{Decoder, InputError, Login};
 use state::{account_hash, Known, State};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -94,6 +94,8 @@ struct Inner {
     in_flight: Mutex<HashSet<(u32, Cli)>>,
     /// A CLI's version, read once (`--version` is the same for every account).
     versions: Mutex<HashMap<Cli, String>>,
+    /// Whether each CLI binary matched the build-time SHA-256 manifest at startup.
+    pinned: BTreeMap<Cli, bool>,
     /// Slice 3a: each account's sidecar (sidecar.rs).
     sidecars: sidecar::Sidecars,
     /// The turn each account runs now (account hash -> turn id): one at a time per account, enforced here and not
@@ -451,6 +453,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         .flatten()
         .map(|uid| (Some(uid), Some(uid)));
     let listener = bind_private_socket(&cfg.socket, sock_owner)?;
+    let pinned = check_pinned(&cfg.pins_file, &cfg.bins);
     let inner = Arc::new(Inner {
         gate: Gate::new(cfg.admission.clone()),
         cfg,
@@ -462,6 +465,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         last_refresh: Mutex::new(HashMap::new()),
         in_flight: Mutex::new(HashSet::new()),
         versions: Mutex::new(HashMap::new()),
+        pinned,
         sidecars: sidecar::Sidecars::default(),
         turns: Mutex::new(HashMap::new()),
         turn_seq: std::sync::atomic::AtomicU64::new(0),
@@ -545,6 +549,85 @@ async fn write_line<T: serde::Serialize>(w: &mut (impl AsyncWriteExt + Unpin), v
     };
     s.push(b'\n');
     w.write_all(&s).await.is_ok() && w.flush().await.is_ok()
+}
+
+/// Verifies every installed binary against the build-time SHA-256 manifest (`<64 hex>  <cli>`).
+/// Fails closed: a missing, symlinked, unreadable, duplicate or malformed manifest marks all CLIs unpinned.
+pub fn check_pinned(pins_file: &Path, bins: &BTreeMap<Cli, PathBuf>) -> BTreeMap<Cli, bool> {
+    use sha2::{Digest, Sha256};
+    let mut out: BTreeMap<Cli, bool> = Cli::ALL.into_iter().map(|c| (c, false)).collect();
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(pins_file)
+    else {
+        return out;
+    };
+    let Ok(meta) = file.metadata() else {
+        return out;
+    };
+    if !meta.is_file() || meta.len() > 64 * 1024 {
+        return out;
+    }
+    let mut text = String::new();
+    if std::io::Read::read_to_string(&mut std::io::Read::take(file, 64 * 1024), &mut text).is_err()
+    {
+        return out;
+    }
+    let mut expected: BTreeMap<Cli, String> = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_ascii_whitespace();
+        let (Some(sum), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+            return out;
+        };
+        if sum.len() != 64 || !sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return out;
+        }
+        let Some(cli) = Cli::parse(name) else {
+            return out;
+        };
+        if expected.insert(cli, sum.to_owned()).is_some() {
+            return out;
+        }
+    }
+    for (cli, want) in expected {
+        let Some(bin) = bins.get(&cli) else {
+            continue;
+        };
+        let Ok(mut f) = std::fs::File::open(bin) else {
+            continue;
+        };
+        let Ok(m) = f.metadata() else {
+            continue;
+        };
+        if !m.is_file() {
+            continue;
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let ok = loop {
+            match std::io::Read::read(&mut f, &mut buf) {
+                Ok(0) => break true,
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(_) => break false,
+            }
+        };
+        if ok {
+            let got: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if got == want {
+                out.insert(cli, true);
+            }
+        }
+    }
+    out
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -913,6 +996,7 @@ impl Inner {
             login_id,
             turns: installed && matches!(cli, Cli::Claude | Cli::Codex | Cli::Agy),
             models: None,
+            pinned: installed && self.pinned.get(&cli).copied().unwrap_or(false),
         };
         if !installed {
             f.version = None;
@@ -2838,5 +2922,78 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with(".b"))
             .collect();
         assert!(leftovers.is_empty(), "leftover staging dirs: {leftovers:?}");
+    }
+
+    #[test]
+    fn a_changed_program_is_not_pinned() {
+        use sha2::{Digest, Sha256};
+        let hex = |b: &[u8]| -> String {
+            Sha256::digest(b)
+                .iter()
+                .map(|x| format!("{x:02x}"))
+                .collect()
+        };
+        let t = tempfile::tempdir().unwrap();
+        let bin_dir = t.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let claude = bin_dir.join("claude");
+        let codex = bin_dir.join("codex");
+        let agy_real = bin_dir.join("antigravity");
+        let agy = bin_dir.join("agy");
+        std::fs::write(&claude, b"good-claude").unwrap();
+        std::fs::write(&codex, b"good-codex").unwrap();
+        std::fs::write(&agy_real, b"good-agy").unwrap();
+        std::os::unix::fs::symlink(&agy_real, &agy).unwrap();
+        let bins = BTreeMap::from([
+            (Cli::Claude, claude.clone()),
+            (Cli::Codex, codex.clone()),
+            (Cli::Agy, agy.clone()),
+        ]);
+        let pins = t.path().join("pins.sha256");
+        std::fs::write(
+            &pins,
+            format!(
+                "{}  claude\n{}  codex\n{}  agy\n",
+                hex(b"good-claude"),
+                hex(b"good-codex"),
+                hex(b"good-agy")
+            ),
+        )
+        .unwrap();
+        let res = check_pinned(&pins, &bins);
+        assert!(res[&Cli::Claude] && res[&Cli::Codex] && res[&Cli::Agy]);
+        assert!(!res[&Cli::Freebuff]);
+
+        // Modifying a binary makes only that binary unpinned.
+        std::fs::write(&claude, b"tampered-claude").unwrap();
+        let res = check_pinned(&pins, &bins);
+        assert!(!res[&Cli::Claude]);
+        assert!(res[&Cli::Codex] && res[&Cli::Agy]);
+
+        // Missing or symlinked manifest marks everything unpinned.
+        assert!(check_pinned(&t.path().join("missing"), &bins)
+            .values()
+            .all(|v| !v));
+        let link = t.path().join("pins-link");
+        std::os::unix::fs::symlink(&pins, &link).unwrap();
+        assert!(check_pinned(&link, &bins).values().all(|v| !v));
+
+        // Duplicate entry fails closed for all.
+        let dup = t.path().join("dup.sha256");
+        std::fs::write(
+            &dup,
+            format!(
+                "{}  codex\n{}  codex\n",
+                hex(b"good-codex"),
+                hex(b"good-codex")
+            ),
+        )
+        .unwrap();
+        assert!(check_pinned(&dup, &bins).values().all(|v| !v));
+
+        // Malformed digest fails closed for all.
+        let bad = t.path().join("bad.sha256");
+        std::fs::write(&bad, "not-a-sha  codex\n").unwrap();
+        assert!(check_pinned(&bad, &bins).values().all(|v| !v));
     }
 }
