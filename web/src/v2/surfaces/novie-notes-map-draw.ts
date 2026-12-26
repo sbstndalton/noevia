@@ -1,7 +1,9 @@
 // Canvas renderer for "Her notes" map (`NovieNotesMap.tsx`).
-// Exact same 12 shapes as KindMark in NovieNotes.tsx, theme tokens read dynamically,
-// zero amber, true black ground on OLED, crisp ink-on-paper with zero glow on light.
+// Every note is a calm round planet lit from the upper left (matching the logo's planet).
+// On light themes: flat ink ball with one thin crescent of shade and zero glow/stars.
+// Kind sign sits small ON the planet from radius >= 9 px on. Zero amber anywhere.
 import type { MapEdge, MapNode, MapTransform } from './novie-notes-map-layout';
+import { seedFromId } from './novie-notes-map-layout';
 
 export interface MapPalette {
   bg: string;
@@ -26,12 +28,17 @@ export interface MapRenderState {
   laidIds?: ReadonlySet<string>;
   selectedId?: string | null;
   highlightIds?: ReadonlySet<string> | null;
+  filterKind?: string | null;
   fontFamily?: string;
 }
 
 interface RGB { r: number; g: number; b: number }
 
 const rgbCache = new Map<string, RGB>();
+// Matches web/src/v2/assets/logo/planet/ (16.svg / 48.svg): -20 deg tilt, 0.27 axis ratio.
+const LOGO_RING_TILT = (-20 * Math.PI) / 180;
+const LOGO_RING_RATIO = 0.27;
+const SIGN_MIN_RADIUS = 9;
 
 /** Parse hex or rgb(...) CSS color string into RGB bytes (cached per palette token). */
 function parseRgb(color: string): RGB {
@@ -81,6 +88,16 @@ function mixHex(a: string, b: string, weightA: number): string {
   return `rgb(${r}, ${g}, ${bl})`;
 }
 
+/** Read relative luminance (0..1) so signs drawn ON planets always contrast clearly. */
+function luminance(color: string): number {
+  const { r, g, b } = parseRgb(color);
+  const lin = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
 /** Read current CSS theme tokens directly from the root element so every preset/mode carries over. */
 export function readMapPalette(root: HTMLElement): MapPalette {
   const cs = getComputedStyle(root);
@@ -107,16 +124,16 @@ export function readMapPalette(root: HTMLElement): MapPalette {
 export function kindTone(kind: string, p: MapPalette): string {
   switch (kind) {
     case 'project': return p.accent;
-    case 'decision': return mixHex(p.accent, p.text, p.isLight ? 0.85 : 0.72);
-    case 'idea': return mixHex(p.accent, p.textMuted, p.isLight ? 0.72 : 0.62);
+    case 'decision': return mixHex(p.accent, p.text, p.isLight ? 0.85 : 0.7);
+    case 'idea': return mixHex(p.accent, p.textMuted, p.isLight ? 0.72 : 0.58);
     case 'person': return p.text;
-    case 'concept': return p.text;
-    case 'question': return mixHex(p.text, p.accent, 0.78);
-    case 'thing': return mixHex(p.text, p.textMuted, 0.74);
+    case 'concept': return mixHex(p.text, p.textMuted, 0.86);
+    case 'question': return mixHex(p.text, p.accent, 0.74);
+    case 'thing': return mixHex(p.text, p.textMuted, 0.68);
     case 'preference': return p.textMuted;
-    case 'system': return mixHex(p.textMuted, p.accent, 0.82);
+    case 'system': return mixHex(p.textMuted, p.accent, 0.78);
     case 'source': return p.textMuted;
-    case 'lesson': return mixHex(p.textMuted, p.textSubtle, 0.7);
+    case 'lesson': return mixHex(p.textMuted, p.textSubtle, 0.65);
     default: return p.textSubtle;
   }
 }
@@ -145,57 +162,57 @@ export function traceKindShape(ctx: CanvasRenderingContext2D, kind: string, cx: 
   const s = r * 2;
   switch (kind) {
     case 'project':
-      roundedRectPath(ctx, cx - r * 0.88, cy - r * 0.88, s * 0.88, s * 0.88, r * 0.36);
+      roundedRectPath(ctx, cx - r * 0.84, cy - r * 0.84, s * 0.84, s * 0.84, r * 0.34);
       break;
     case 'person':
       ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.94, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r * 0.9, 0, Math.PI * 2);
       break;
     case 'decision':
     case 'question':
       ctx.beginPath();
-      ctx.moveTo(cx, cy - r * 1.06);
-      ctx.lineTo(cx + r * 1.06, cy);
-      ctx.lineTo(cx, cy + r * 1.06);
-      ctx.lineTo(cx - r * 1.06, cy);
+      ctx.moveTo(cx, cy - r * 1.02);
+      ctx.lineTo(cx + r * 1.02, cy);
+      ctx.lineTo(cx, cy + r * 1.02);
+      ctx.lineTo(cx - r * 1.02, cy);
       ctx.closePath();
       break;
     case 'preference':
       ctx.beginPath();
-      ctx.moveTo(cx, cy - r * 0.98);
-      ctx.lineTo(cx + r * 1.04, cy + r * 0.82);
-      ctx.lineTo(cx - r * 1.04, cy + r * 0.82);
+      ctx.moveTo(cx, cy - r * 0.92);
+      ctx.lineTo(cx + r * 0.98, cy + r * 0.76);
+      ctx.lineTo(cx - r * 0.98, cy + r * 0.76);
       ctx.closePath();
       break;
     case 'lesson':
       ctx.beginPath();
-      ctx.moveTo(cx - r * 1.04, cy - r * 0.78);
-      ctx.lineTo(cx + r * 1.04, cy - r * 0.78);
-      ctx.lineTo(cx, cy + r * 0.98);
+      ctx.moveTo(cx - r * 0.98, cy - r * 0.74);
+      ctx.lineTo(cx + r * 0.98, cy - r * 0.74);
+      ctx.lineTo(cx, cy + r * 0.92);
       ctx.closePath();
       break;
     case 'system': {
-      const k = r * 1.02;
+      const k = r * 0.98;
       ctx.beginPath();
-      ctx.moveTo(cx - k * 0.56, cy - k * 0.9);
-      ctx.lineTo(cx + k * 0.56, cy - k * 0.9);
-      ctx.lineTo(cx + k * 1.02, cy);
-      ctx.lineTo(cx + k * 0.56, cy + k * 0.9);
-      ctx.lineTo(cx - k * 0.56, cy + k * 0.9);
-      ctx.lineTo(cx - k * 1.02, cy);
+      ctx.moveTo(cx - k * 0.56, cy - k * 0.88);
+      ctx.lineTo(cx + k * 0.56, cy - k * 0.88);
+      ctx.lineTo(cx + k * 1.0, cy);
+      ctx.lineTo(cx + k * 0.56, cy + k * 0.88);
+      ctx.lineTo(cx - k * 0.56, cy + k * 0.88);
+      ctx.lineTo(cx - k * 1.0, cy);
       ctx.closePath();
       break;
     }
     case 'concept':
       ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.86, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r * 0.84, 0, Math.PI * 2);
       break;
     case 'source':
-      roundedRectPath(ctx, cx - r * 0.94, cy - r * 0.72, r * 1.88, r * 1.44, r * 0.24);
+      roundedRectPath(ctx, cx - r * 0.9, cy - r * 0.68, r * 1.8, r * 1.36, r * 0.22);
       break;
     case 'idea': {
-      const outer = r * 1.1;
-      const inner = r * 0.48;
+      const outer = r * 1.06;
+      const inner = r * 0.46;
       ctx.beginPath();
       for (let i = 0; i < 10; i += 1) {
         const a = -Math.PI / 2 + (i * Math.PI) / 5;
@@ -210,13 +227,216 @@ export function traceKindShape(ctx: CanvasRenderingContext2D, kind: string, cx: 
     }
     case 'thing':
       ctx.beginPath();
-      ctx.rect(cx - r * 0.78, cy - r * 0.78, r * 1.56, r * 1.56);
+      ctx.rect(cx - r * 0.74, cy - r * 0.74, r * 1.48, r * 1.48);
       break;
     default:
       ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.68, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r * 0.64, 0, Math.PI * 2);
       break;
   }
+}
+
+/** Draw the thin tilted logo ring behind or in front of the note called "Novie". */
+function drawLogoRingHalf(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  color: string,
+  half: 'back' | 'front',
+  lineWidth: number,
+) {
+  const rx = r * 1.62;
+  const ry = rx * LOGO_RING_RATIO;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(LOGO_RING_TILT);
+  ctx.beginPath();
+  if (half === 'back') {
+    ctx.ellipse(0, 0, rx, ry, 0, Math.PI, Math.PI * 2);
+  } else {
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI);
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Draw faint deterministic dust in three sizes on dark/true-black skies only (zero on light). */
+function drawStarDust(ctx: CanvasRenderingContext2D, width: number, height: number, p: MapPalette) {
+  if (p.isLight) return;
+  let seed = 42197;
+  const next = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  const count = Math.min(165, Math.round((width * height) / 6200));
+  for (let i = 0; i < count; i += 1) {
+    const x = next() * width;
+    const y = next() * height;
+    // Three calm sizes: fine dust, small speck, rare soft star.
+    const tier = i % 15 === 0 ? 2 : i % 4 === 0 ? 1 : 0;
+    const r = tier === 2 ? 1.25 : tier === 1 ? 0.78 : 0.44;
+    const base = p.isTrueBlack ? (tier === 2 ? 0.24 : tier === 1 ? 0.16 : 0.1) : (tier === 2 ? 0.18 : tier === 1 ? 0.11 : 0.065);
+    const alpha = base + next() * 0.08;
+    ctx.fillStyle = rgba(p.text, alpha);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/**
+ * Draw a soft, gently curved, tapered edge sliver — wider & brighter near the hub,
+ * thinning to a whisper near its moon.
+ */
+function drawCurvedTaperedEdge(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  curveOffset: number,
+  wStart: number,
+  wEnd: number,
+  grad: CanvasGradient,
+) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const mx = (x1 + x2) / 2 + nx * curveOffset;
+  const my = (y1 + y2) / 2 + ny * curveOffset;
+
+  // Approximate the curved midline normal at the midpoint so the ribbon tapers smoothly.
+  const s = wStart / 2;
+  const e = wEnd / 2;
+  const m = (s + e) / 2;
+  ctx.beginPath();
+  ctx.moveTo(x1 + nx * s, y1 + ny * s);
+  ctx.quadraticCurveTo(mx + nx * m, my + ny * m, x2 + nx * e, y2 + ny * e);
+  ctx.lineTo(x2 - nx * e, y2 - ny * e);
+  ctx.quadraticCurveTo(mx - nx * m, my - ny * m, x1 - nx * s, y1 - ny * s);
+  ctx.closePath();
+  ctx.fillStyle = grad;
+  ctx.fill();
+}
+
+/** Render one calm round planet ball lit from the upper left (logo's light). */
+function drawPlanetBall(
+  ctx: CanvasRenderingContext2D,
+  n: MapNode,
+  cx: number,
+  cy: number,
+  r: number,
+  tone: string,
+  p: MapPalette,
+  isLaid: boolean,
+  isSel: boolean,
+) {
+  const isNovie = n.title.trim().toLowerCase() === 'novie';
+  const ringColor = isNovie
+    ? (p.isLight ? rgba(p.accent, 0.72) : rgba(p.accent, 0.88))
+    : '';
+  const ringWidth = Math.max(0.9, r * 0.085);
+
+  if (isNovie) drawLogoRingHalf(ctx, cx, cy, r, ringColor, 'back', ringWidth);
+
+  if (p.isLight) {
+    // Light theme: flat ink ball with ONE thin crescent line of shade, ZERO glow.
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = tone;
+    ctx.fill();
+    ctx.clip();
+    // Single thin shade crescent along lower-right inside the ball rim.
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.24, cy - r * 0.24, r * 0.94, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r * 1.05, 0, Math.PI * 2, true);
+    ctx.fillStyle = rgba(mixHex(p.text, p.bg, 0.85), 0.24);
+    ctx.fill('evenodd');
+    ctx.restore();
+  } else {
+    // Dark / True black: quiet soft rim glow only on large hubs, selected, or laid notes.
+    if (isLaid || isSel || (n.degree >= 6 && r >= 13)) {
+      const hr = isLaid || isSel ? r * 1.95 : r * 1.6;
+      const halo = ctx.createRadialGradient(cx, cy, r * 0.7, cx, cy, hr);
+      halo.addColorStop(0, rgba(tone, isLaid || isSel ? 0.22 : 0.1));
+      halo.addColorStop(1, rgba(tone, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(cx, cy, hr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Sphere lit from the upper left (same light as the logo's planet).
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    const bodyGrad = ctx.createRadialGradient(
+      cx - r * 0.36,
+      cy - r * 0.36,
+      r * 0.06,
+      cx + r * 0.08,
+      cy + r * 0.08,
+      r * 1.18,
+    );
+    const lit = mixHex(p.text, tone, 0.42);
+    const mid = tone;
+    const shadow = mixHex(tone, p.bg, 0.42);
+    const deep = mixHex(tone, p.bg, 0.18);
+    bodyGrad.addColorStop(0, lit);
+    bodyGrad.addColorStop(0.32, mid);
+    bodyGrad.addColorStop(0.76, shadow);
+    bodyGrad.addColorStop(1, deep);
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+
+    // Soft upper-left atmospheric light matching the logo's planet curvature (no harsh bubble edge).
+    const specGrad = ctx.createRadialGradient(
+      cx - r * 0.42,
+      cy - r * 0.44,
+      r * 0.04,
+      cx - r * 0.18,
+      cy - r * 0.18,
+      r * 0.9,
+    );
+    specGrad.addColorStop(0, rgba(p.text, 0.22));
+    specGrad.addColorStop(0.55, rgba(p.text, 0.06));
+    specGrad.addColorStop(1, rgba(p.text, 0));
+    ctx.clip();
+    ctx.fillStyle = specGrad;
+    ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    ctx.restore();
+  }
+
+  // Small kind sign ON the ball when radius >= 9 px (below that: clean ball only).
+  if (r >= SIGN_MIN_RADIUS) {
+    const signR = Math.max(3.6, Math.min(7.8, r * 0.39));
+    const lum = luminance(tone);
+    const signInk = lum > 0.42
+      ? rgba(mixHex(p.bg, '#100a0b', p.isLight ? 0.45 : 0.72), 0.72)
+      : rgba(p.isLight ? p.bg : p.text, 0.84);
+    ctx.save();
+    traceKindShape(ctx, n.kind, cx, cy, signR);
+    if (isHollowKind(n.kind)) {
+      ctx.strokeStyle = signInk;
+      ctx.lineWidth = Math.max(1.25, signR * 0.3);
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = signInk;
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  if (isNovie) drawLogoRingHalf(ctx, cx, cy, r, ringColor, 'front', ringWidth);
 }
 
 function wrapTitle(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
@@ -236,7 +456,6 @@ function wrapTitle(ctx: CanvasRenderingContext2D, text: string, maxWidth: number
     }
   }
   if (lines.length < 2 && cur) lines.push(cur);
-  // Ellipsize last line if still overflowing.
   const lastIdx = lines.length - 1;
   let last = lines[lastIdx]!;
   if (lines.length === 2 && words.join(' ') !== lines.join(' ')) {
@@ -267,35 +486,16 @@ function circleHitsBox(cx: number, cy: number, r: number, b: Box): boolean {
   return dx * dx + dy * dy < r * r;
 }
 
-/** Draw subtle deterministic star dust on dark/true-black skies only (never on light). */
-function drawStarDust(ctx: CanvasRenderingContext2D, width: number, height: number, p: MapPalette) {
-  if (p.isLight) return;
-  let seed = 42197;
-  const next = () => {
-    seed = (seed * 16807) % 2147483647;
-    return seed / 2147483647;
-  };
-  const count = Math.min(110, Math.round((width * height) / 9200));
-  for (let i = 0; i < count; i += 1) {
-    const x = next() * width;
-    const y = next() * height;
-    const r = i % 11 === 0 ? 1.05 : i % 4 === 0 ? 0.72 : 0.48;
-    const alpha = p.isTrueBlack ? 0.1 + next() * 0.18 : 0.06 + next() * 0.11;
-    ctx.fillStyle = rgba(p.text, alpha);
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
 /** Render one calm static frame onto a 2D canvas context. Zero timers, zero animation loop. */
 export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderState) {
   const { nodes, edges, transform: tr, width, height, palette: p } = state;
   const laid = state.laidIds ?? new Set<string>();
   const selectedId = state.selectedId ?? null;
   const highlight = state.highlightIds ?? null;
-  const fontFamily = state.fontFamily || 'system-ui, -apple-system, sans-serif';
+  const filterKind = state.filterKind ?? null;
+  const fontFamily = state.fontFamily || '"Inter Variable", Inter, system-ui, -apple-system, sans-serif';
   const sparse = nodes.length <= 28;
+  const compact = width < 500;
 
   ctx.save();
   // 1. Solid theme ground (exact #000000 on True black, warm paper on Light).
@@ -307,106 +507,109 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
   const sx = new Float64Array(nodes.length);
   const sy = new Float64Array(nodes.length);
   const sr = new Float64Array(nodes.length);
+  const minDrawR = compact ? 3 : 4;
+  const maxDrawR = compact ? 24 : 32;
   for (let i = 0; i < nodes.length; i += 1) {
     const n = nodes[i]!;
     sx[i] = n.x * tr.k + tr.x;
     sy[i] = n.y * tr.k + tr.y;
-    const rawR = n.radius * Math.pow(tr.k, 0.72);
-    sr[i] = Math.max(3.2, Math.min(26, rawR));
+    const rawR = n.radius * Math.pow(tr.k, 0.78);
+    sr[i] = Math.max(minDrawR, Math.min(maxDrawR * Math.max(1, tr.k * 0.75), rawR));
   }
 
-  // Build adjacency for selected/laid edge emphasis.
-  const focusNodes = new Set<string>();
-  if (selectedId) focusNodes.add(selectedId);
-  for (const id of laid) focusNodes.add(id);
+  const isHighlighted = (n: MapNode) => {
+    if (highlight !== null && !highlight.has(n.id)) return false;
+    if (filterKind !== null && n.kind !== filterKind) return false;
+    return true;
+  };
+  const anyDim = highlight !== null || filterKind !== null;
 
-  // 2. Thin link lines — clipped outside each planet so hollow shapes stay razor clean.
-  const baseEdgeColor = p.isLight ? p.borderStrong : p.textMuted;
-  const baseEdgeAlpha = p.isLight
-    ? (sparse ? 0.34 : 0.24)
-    : p.isTrueBlack
-      ? (sparse ? 0.26 : 0.17)
-      : (sparse ? 0.28 : 0.19);
-  const edgeWidth = sparse ? 1.05 : 0.78;
-
+  // 2. Soft slightly-curved, tapered lines — brighter near the hub, whisper thin toward the end.
+  const edgeInk = p.isLight ? p.borderStrong : p.textMuted;
   for (let i = 0; i < edges.length; i += 1) {
     const e = edges[i]!;
     const a = nodes[e.sourceIdx]!;
     const b = nodes[e.targetIdx]!;
-    const x1 = sx[e.sourceIdx]!;
-    const y1 = sy[e.sourceIdx]!;
-    const x2 = sx[e.targetIdx]!;
-    const y2 = sy[e.targetIdx]!;
+    // Put the higher-degree hub first so gradient + taper flow OUT from the sun.
+    const aIsHub = a.degree >= b.degree;
+    const hIdx = aIsHub ? e.sourceIdx : e.targetIdx;
+    const mIdx = aIsHub ? e.targetIdx : e.sourceIdx;
+    const hub = aIsHub ? a : b;
+    const moon = aIsHub ? b : a;
+
+    const x1 = sx[hIdx]!;
+    const y1 = sy[hIdx]!;
+    const x2 = sx[mIdx]!;
+    const y2 = sy[mIdx]!;
     const dx = x2 - x1;
     const dy = y2 - y1;
     const dist = Math.hypot(dx, dy);
-    const padA = sr[e.sourceIdx]! + (isHollowKind(a.kind) ? 3.5 : 2);
-    const padB = sr[e.targetIdx]! + (isHollowKind(b.kind) ? 3.5 : 2);
+    const padA = sr[hIdx]! + 2;
+    const padB = sr[mIdx]! + 2;
     if (dist <= padA + padB + 2) continue;
 
-    // Cull lines completely outside the viewport.
     if (
-      Math.max(x1, x2) < -20 ||
-      Math.min(x1, x2) > width + 20 ||
-      Math.max(y1, y2) < -20 ||
-      Math.min(y1, y2) > height + 20
+      Math.max(x1, x2) < -40 ||
+      Math.min(x1, x2) > width + 40 ||
+      Math.max(y1, y2) < -40 ||
+      Math.min(y1, y2) > height + 40
     ) {
       continue;
     }
 
     const ux = dx / dist;
     const uy = dy / dist;
-    const isFocus =
-      (selectedId !== null && (a.id === selectedId || b.id === selectedId)) ||
-      (laid.has(a.id) && laid.has(b.id));
-    const isDim = highlight !== null && (!highlight.has(a.id) || !highlight.has(b.id));
+    const px1 = x1 + ux * padA;
+    const py1 = y1 + uy * padA;
+    const px2 = x2 - ux * padB;
+    const py2 = y2 - uy * padB;
 
-    ctx.beginPath();
-    ctx.moveTo(x1 + ux * padA, y1 + uy * padA);
-    ctx.lineTo(x2 - ux * padB, y2 - uy * padB);
-    if (isFocus && !isDim) {
-      ctx.strokeStyle = rgba(p.accent, p.isLight ? 0.65 : 0.58);
-      ctx.lineWidth = sparse ? 1.5 : 1.2;
+    const isChosen = selectedId !== null && (hub.id === selectedId || moon.id === selectedId);
+    const isDim = anyDim && (!isHighlighted(hub) || !isHighlighted(moon));
+    const seed = seedFromId(`${hub.id}:${moon.id}`);
+    const sign = (seed & 1) === 0 ? 1 : -1;
+    const arcMag = 0.065 + ((seed >> 4) % 5) * 0.012;
+    const curveOffset = sign * Math.min(28, dist * arcMag);
+
+    const grad = ctx.createLinearGradient(px1, py1, px2, py2);
+    if (isChosen) {
+      const col = p.isLight ? p.text : p.text;
+      grad.addColorStop(0, rgba(col, p.isLight ? 0.62 : 0.68));
+      grad.addColorStop(1, rgba(col, p.isLight ? 0.24 : 0.28));
+      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, 2.2, 0.85, grad);
     } else if (isDim) {
-      ctx.strokeStyle = rgba(baseEdgeColor, baseEdgeAlpha * 0.28);
-      ctx.lineWidth = edgeWidth * 0.8;
+      grad.addColorStop(0, rgba(edgeInk, 0.07));
+      grad.addColorStop(1, rgba(edgeInk, 0.015));
+      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, 0.9, 0.35, grad);
     } else {
-      ctx.strokeStyle = rgba(baseEdgeColor, baseEdgeAlpha);
-      ctx.lineWidth = edgeWidth;
+      const hubAlpha = p.isLight ? (sparse ? 0.38 : 0.3) : p.isTrueBlack ? (sparse ? 0.36 : 0.28) : (sparse ? 0.34 : 0.26);
+      const endAlpha = p.isLight ? 0.09 : 0.05;
+      grad.addColorStop(0, rgba(edgeInk, hubAlpha));
+      grad.addColorStop(0.6, rgba(edgeInk, hubAlpha * 0.5));
+      grad.addColorStop(1, rgba(edgeInk, endAlpha));
+      const wStart = sparse ? 1.85 : 1.45;
+      const wEnd = sparse ? 0.55 : 0.38;
+      drawCurvedTaperedEdge(ctx, px1, py1, px2, py2, curveOffset, wStart, wEnd, grad);
     }
-    ctx.stroke();
   }
 
-  // 3. Planets (calm atmospheric shading on dark/true-black; crisp ink on paper with zero glow on light).
-  for (let i = 0; i < nodes.length; i += 1) {
+  // 3. Draw round planets (smaller moons first, largest suns on top).
+  const paintOrder = nodes.map((_, i) => i).sort((a, b) => nodes[a]!.degree - nodes[b]!.degree);
+  for (const i of paintOrder) {
     const n = nodes[i]!;
     const cx = sx[i]!;
     const cy = sy[i]!;
     const r = sr[i]!;
-    if (cx + r + 24 < 0 || cx - r - 24 > width || cy + r + 24 < 0 || cy - r - 24 > height) continue;
+    if (cx + r + 32 < 0 || cx - r - 32 > width || cy + r + 32 < 0 || cy - r - 32 > height) continue;
 
     const tone = kindTone(n.kind, p);
-    const hollow = isHollowKind(n.kind);
     const isLaid = laid.has(n.id);
     const isSel = selectedId === n.id;
-    const isDim = highlight !== null && !highlight.has(n.id);
+    const isDim = anyDim && !isHighlighted(n);
     const baseAlpha = n.replaced ? 0.44 : 1;
 
     ctx.save();
-    ctx.globalAlpha = isDim ? baseAlpha * 0.24 : baseAlpha;
-
-    // Quiet soft halo on dark/true-black ONLY for hubs, selected, or laid notes (zero glow on light).
-    if (!p.isLight && (isLaid || isSel || (n.degree >= 6 && r >= 10))) {
-      const hr = isLaid || isSel ? r * 2.4 : r * 2.0;
-      const g = ctx.createRadialGradient(cx, cy, r * 0.4, cx, cy, hr);
-      const peak = isLaid || isSel ? 0.26 : 0.14;
-      g.addColorStop(0, rgba(tone, peak));
-      g.addColorStop(1, rgba(tone, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, hr, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.globalAlpha = isDim ? baseAlpha * 0.22 : baseAlpha;
 
     // Quiet ring for notes laid beside his newest message (or selected).
     if (isLaid || isSel) {
@@ -417,7 +620,7 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
       ctx.arc(cx, cy, r + 5.5, 0, Math.PI * 2);
       ctx.stroke();
       if (isLaid && !isSel) {
-        ctx.strokeStyle = rgba(p.accent, p.isLight ? 0.34 : 0.3);
+        ctx.strokeStyle = rgba(p.accent, p.isLight ? 0.32 : 0.28);
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(cx, cy, r + 9.5, 0, Math.PI * 2);
@@ -426,162 +629,120 @@ export function drawNotesMap(ctx: CanvasRenderingContext2D, state: MapRenderStat
       ctx.restore();
     }
 
-    // Subtle dashed hairline halo around replaced notes so status reads even without color.
+    // Subtle dashed hairline halo around replaced notes so status reads even without colour.
     if (n.replaced) {
       ctx.save();
       ctx.setLineDash([2.5, 2.5]);
-      ctx.strokeStyle = rgba(p.textSubtle, p.isLight ? 0.65 : 0.55);
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = rgba(p.textSubtle, p.isLight ? 0.65 : 0.52);
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
       ctx.arc(cx, cy, r + 3.2, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    traceKindShape(ctx, n.kind, cx, cy, r);
-    if (hollow) {
-      ctx.fillStyle = p.bg;
-      ctx.fill();
-      ctx.strokeStyle = tone;
-      ctx.lineWidth = Math.max(1.8, r * 0.34);
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-    } else if (p.isLight) {
-      // Crisp ink on paper — no radial highlight or glow.
-      ctx.fillStyle = tone;
-      ctx.fill();
-      if (n.kind === 'person' || n.kind === 'thing') {
-        ctx.strokeStyle = rgba(p.bg, 0.7);
-        ctx.lineWidth = 0.8;
-        ctx.stroke();
-      }
-    } else {
-      // Gentle celestial top-left tone lift on dark/true-black skies.
-      const grad = ctx.createRadialGradient(
-        cx - r * 0.32,
-        cy - r * 0.34,
-        r * 0.08,
-        cx,
-        cy,
-        r * 1.15,
-      );
-      grad.addColorStop(0, mixHex(p.text, tone, 0.34));
-      grad.addColorStop(0.5, tone);
-      grad.addColorStop(1, mixHex(tone, p.bg, 0.78));
-      ctx.fillStyle = grad;
-      ctx.fill();
-    }
-
+    drawPlanetBall(ctx, n, cx, cy, r, tone, p, isLaid, isSel);
     ctx.restore();
   }
 
-  // 4. Collision-free labels: laid & selected first, then biggest hubs, then alphabetical id.
+  // 4. Labels: biggest hubs FIRST (larger & brighter), then laid notes, then others while room allows.
+  // 8 candidate anchor slots (cardinal + diagonal) and NEVER over a planet.
   const order = nodes.map((n, i) => ({ n, i })).sort((a, b) => {
-    const as = (a.n.id === selectedId ? 2 : 0) + (laid.has(a.n.id) ? 1 : 0);
-    const bs = (b.n.id === selectedId ? 2 : 0) + (laid.has(b.n.id) ? 1 : 0);
-    if (as !== bs) return bs - as;
+    const aSel = a.n.id === selectedId ? 1 : 0;
+    const bSel = b.n.id === selectedId ? 1 : 0;
+    if (aSel !== bSel) return bSel - aSel;
+    const aHub = a.n.degree >= 6 ? 1 : 0;
+    const bHub = b.n.degree >= 6 ? 1 : 0;
+    if (aHub !== bHub) return bHub - aHub;
+    if (aHub && bHub && a.n.degree !== b.n.degree) return b.n.degree - a.n.degree;
+    const aLaid = laid.has(a.n.id) ? 1 : 0;
+    const bLaid = laid.has(b.n.id) ? 1 : 0;
+    if (aLaid !== bLaid) return bLaid - aLaid;
     if (a.n.degree !== b.n.degree) return b.n.degree - a.n.degree;
     return a.n.id < b.n.id ? -1 : 1;
   });
 
-  const fontSize = sparse ? 12 : width < 480 ? 11 : 11.5;
-  const lineH = Math.round(fontSize * 1.24);
-  const maxLabelW = sparse ? 132 : 114;
   const placed: Box[] = [];
-  const margin = 6;
-  ctx.font = `500 ${fontSize}px ${fontFamily}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.lineJoin = 'round';
-
-  const maxLabels = sparse ? nodes.length : width < 480 ? Math.max(14, Math.round(16 * tr.k)) : Math.max(24, Math.round(28 * tr.k));
+  const margin = 8;
+  const maxLabels = sparse ? nodes.length : compact ? Math.max(14, Math.round(16 * tr.k)) : Math.max(24, Math.round(30 * tr.k));
   let drawnLabels = 0;
 
   for (const { n, i } of order) {
-    const isPriority = n.id === selectedId || laid.has(n.id);
+    const isSel = n.id === selectedId;
+    const isHub = n.degree >= 6;
+    const isLaid = laid.has(n.id);
+    const isPriority = isSel || isHub || isLaid;
     if (!isPriority && drawnLabels >= maxLabels) break;
     const cx = sx[i]!;
     const cy = sy[i]!;
     const r = sr[i]!;
-    if (cx < 18 || cx > width - 18 || cy < 18 || cy > height - 28) continue;
+    if (cx < 14 || cx > width - 14 || cy < 14 || cy > height - 18) continue;
+
+    const fontSize = isHub || isSel
+      ? (sparse ? 13 : compact ? 12.5 : 13.5)
+      : isLaid
+        ? (compact ? 11.5 : 12)
+        : (sparse ? 11.5 : compact ? 10.5 : 11);
+    const lineH = Math.round(fontSize * 1.24);
+    const maxLabelW = isHub ? 156 : sparse ? 136 : 118;
+    const weight = isHub || isSel || isLaid ? 600 : 500;
+    ctx.font = `${weight} ${fontSize}px ${fontFamily}`;
 
     const lines = wrapTitle(ctx, n.title, maxLabelW);
     if (!lines.length) continue;
     const tw = Math.max(...lines.map((l) => ctx.measureText(l).width));
     const th = lines.length * lineH;
-    const gap = isPriority ? r + (laid.has(n.id) ? 12 : 8) : r + 5;
-    const candidates: { box: Box; x: number; y: number; align: CanvasTextAlign }[] = [
-      // Below (preferred)
-      {
-        box: { x1: cx - tw / 2 - 4, y1: cy + gap - 1, x2: cx + tw / 2 + 4, y2: cy + gap + th + 2 },
-        x: cx,
-        y: cy + gap,
-        align: 'center',
-      },
-      // Above
-      {
-        box: { x1: cx - tw / 2 - 4, y1: cy - gap - th - 2, x2: cx + tw / 2 + 4, y2: cy - gap + 1 },
-        x: cx,
-        y: cy - gap - th,
-        align: 'center',
-      },
-      // Right
-      {
-        box: { x1: cx + gap - 2, y1: cy - th / 2 - 2, x2: cx + gap + tw + 4, y2: cy + th / 2 + 2 },
-        x: cx + gap,
-        y: cy - th / 2,
-        align: 'left',
-      },
-      // Left
-      {
-        box: { x1: cx - gap - tw - 4, y1: cy - th / 2 - 2, x2: cx - gap + 2, y2: cy + th / 2 + 2 },
-        x: cx - gap,
-        y: cy - th / 2,
-        align: 'right',
-      },
-    ];
 
-    let chosen: { box: Box; x: number; y: number; align: CanvasTextAlign } | null = null;
-    for (const cand of candidates) {
+    const makeCandidates = (extraGap: number) => {
+      const gap = r + (isLaid ? 12 : 6) + extraGap;
+      const diag = gap * 0.78;
+      return [
+        // 4 cardinal
+        { box: { x1: cx - tw / 2 - 4, y1: cy + gap - 1, x2: cx + tw / 2 + 4, y2: cy + gap + th + 2 }, x: cx, y: cy + gap, align: 'center' as CanvasTextAlign },
+        { box: { x1: cx - tw / 2 - 4, y1: cy - gap - th - 2, x2: cx + tw / 2 + 4, y2: cy - gap + 1 }, x: cx, y: cy - gap - th, align: 'center' as CanvasTextAlign },
+        { box: { x1: cx + gap - 2, y1: cy - th / 2 - 2, x2: cx + gap + tw + 4, y2: cy + th / 2 + 2 }, x: cx + gap, y: cy - th / 2, align: 'left' as CanvasTextAlign },
+        { box: { x1: cx - gap - tw - 4, y1: cy - th / 2 - 2, x2: cx - gap + 2, y2: cy + th / 2 + 2 }, x: cx - gap, y: cy - th / 2, align: 'right' as CanvasTextAlign },
+        // 4 diagonal
+        { box: { x1: cx + diag - 2, y1: cy + diag - 1, x2: cx + diag + tw + 4, y2: cy + diag + th + 2 }, x: cx + diag, y: cy + diag, align: 'left' as CanvasTextAlign },
+        { box: { x1: cx - diag - tw - 4, y1: cy + diag - 1, x2: cx - diag + 2, y2: cy + diag + th + 2 }, x: cx - diag, y: cy + diag, align: 'right' as CanvasTextAlign },
+        { box: { x1: cx + diag - 2, y1: cy - diag - th - 2, x2: cx + diag + tw + 4, y2: cy - diag + 1 }, x: cx + diag, y: cy - diag - th, align: 'left' as CanvasTextAlign },
+        { box: { x1: cx - diag - tw - 4, y1: cy - diag - th - 2, x2: cx - diag + 2, y2: cy - diag + 1 }, x: cx - diag, y: cy - diag - th, align: 'right' as CanvasTextAlign },
+      ];
+    };
+
+    const fitsClean = (cand: { box: Box }) => {
       const { box } = cand;
-      if (box.x1 < margin || box.x2 > width - margin || box.y1 < margin || box.y2 > height - margin) continue;
-      if (placed.some((b) => intersects(box, b))) continue;
-      let hitsPlanet = false;
+      if (box.x1 < margin || box.x2 > width - margin || box.y1 < margin || box.y2 > height - margin) return false;
+      if (placed.some((b) => intersects(box, b))) return false;
       for (let j = 0; j < nodes.length; j += 1) {
         if (j === i) continue;
-        if (circleHitsBox(sx[j]!, sy[j]!, sr[j]! + (laid.has(nodes[j]!.id) ? 10 : 3), box)) {
-          hitsPlanet = true;
-          break;
-        }
+        const padR = laid.has(nodes[j]!.id) ? 10 : 3;
+        if (circleHitsBox(sx[j]!, sy[j]!, sr[j]! + padR, box)) return false;
       }
-      if (!hitsPlanet) {
-        chosen = cand;
-        break;
-      }
-    }
-    if (!chosen && isPriority) {
-      // Fall back to the first in-bounds slot that doesn't collide with another label.
-      chosen = candidates.find((c) => (
-        c.box.x1 >= margin && c.box.x2 <= width - margin && c.box.y1 >= margin && c.box.y2 <= height - margin
-        && !placed.some((b) => intersects(c.box, b))
-      )) ?? candidates[0]!;
+      return true;
+    };
+
+    let chosen = makeCandidates(0).find(fitsClean) ?? null;
+    if (!chosen && isPriority) chosen = makeCandidates(12).find(fitsClean) ?? null;
+    if (!chosen && isPriority) chosen = makeCandidates(24).find(fitsClean) ?? null;
+    if (!chosen && isHub) {
+      // Allow a major sun's name to sit neatly outside its tight inner moon ring without overlapping any planet.
+      chosen = makeCandidates(40).find(fitsClean) ?? makeCandidates(56).find(fitsClean) ?? null;
     }
     if (!chosen) continue;
 
     placed.push(chosen.box);
     drawnLabels += 1;
-    const isDim = highlight !== null && !highlight.has(n.id);
+    const isDim = anyDim && !isHighlighted(n);
     ctx.save();
-    ctx.globalAlpha = isDim ? 0.25 : n.replaced ? 0.56 : isPriority ? 1 : 0.88;
-    ctx.font = `${isPriority ? 600 : 500} ${fontSize}px ${fontFamily}`;
+    ctx.globalAlpha = isDim ? 0.2 : n.replaced ? 0.56 : isPriority ? 1 : 0.84;
+    ctx.font = `${weight} ${fontSize}px ${fontFamily}`;
     ctx.textAlign = chosen.align;
+    ctx.textBaseline = 'top';
+    ctx.lineJoin = 'round';
     ctx.strokeStyle = p.bg;
-    ctx.lineWidth = p.isLight ? 4.5 : 4;
-    ctx.fillStyle = isPriority && laid.has(n.id) && !selectedId
-      ? p.text
-      : n.degree >= 5 || isPriority
-        ? p.text
-        : p.textMuted;
+    ctx.lineWidth = p.isLight ? 4.5 : 4.2;
+    ctx.fillStyle = isHub || isSel || isLaid ? p.text : p.textMuted;
     lines.forEach((line, li) => {
       const ly = chosen!.y + li * lineH;
       ctx.strokeText(line, chosen!.x, ly);
