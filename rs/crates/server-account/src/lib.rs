@@ -37,6 +37,7 @@ mod files;
 pub mod mfa;
 mod framing_preferences;
 pub mod memory_settings;
+pub mod novie_key;
 mod open;
 pub mod operator;
 mod passkeys;
