@@ -516,7 +516,7 @@ async function runStickyAndKeys(browser, { label, width, height, phone }) {
         const sc = document.querySelector('.nn-list-scroll');
         const list = document.querySelector('[data-virtual-notes-list]');
         const slot = document.querySelector('.nn-v-sticky-slot');
-        if (!sc || !list || !slot) return { ok: false, err: 'missing elements' };
+        if (!sc || !list) return { ok: false, err: 'missing elements' };
         const listTop = Math.round(list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - sc.clientTop);
         const h0 = list.querySelector('h2.nn-v-head');
         const headH = h0 ? Math.ceil(h0.getBoundingClientRect().height) : 36;
@@ -534,9 +534,11 @@ async function runStickyAndKeys(browser, { label, width, height, phone }) {
           for (let y = fromY; y <= toY; y += 1) {
             sc.scrollTop = y;
             await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-            const slotH = slot.getBoundingClientRect().height;
-            if (slotH > 0.5) issues.push({ y, slotH });
-            const curSticky = slot.querySelector('[data-sticky-group]')?.getAttribute('data-sticky-group') || null;
+            if (slot) {
+              const slotH = slot.getBoundingClientRect().height;
+              if (slotH > 0.5) issues.push({ y, slotH });
+            }
+            const curSticky = document.querySelector('[data-sticky-group]')?.getAttribute('data-sticky-group') || null;
             if (prevSticky !== null && curSticky !== prevSticky) toggles += 1;
             prevSticky = curSticky;
             const listTopNow = Math.round(list.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - sc.clientTop);
@@ -576,8 +578,7 @@ async function runStickyAndKeys(browser, { label, width, height, phone }) {
       const keyRes = await page.evaluate(async () => {
         const sc = document.querySelector('.nn-list-scroll');
         const list = document.querySelector('[data-virtual-notes-list]');
-        const slot = document.querySelector('.nn-v-sticky-slot');
-        if (!sc || !list || !slot) return { ok: false, err: 'missing elements' };
+        if (!sc || !list) return { ok: false, err: 'missing elements' };
         sc.scrollTop = 0;
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const firstBtn = list.querySelector('[data-note-row]');
@@ -590,7 +591,7 @@ async function runStickyAndKeys(browser, { label, width, height, phone }) {
           if (!id) return { key, step, err: 'focus lost' };
           const sr = sc.getBoundingClientRect();
           const rr = ae.getBoundingClientRect();
-          const stickyEl = slot.querySelector('[data-sticky-group]');
+          const stickyEl = document.querySelector('[data-sticky-group]');
           const stickyBottom = stickyEl ? stickyEl.getBoundingClientRect().bottom : sr.top;
           const minTop = Math.max(sr.top, stickyBottom);
           if (rr.top < minTop - 1.5 || rr.bottom > sr.bottom + 1.5) {
@@ -635,7 +636,7 @@ async function runStickyAndKeys(browser, { label, width, height, phone }) {
     await checkScrollAndKeys('count-only');
 
     // Trigger inline error banner above the 2,000-note list (preserving the loaded 2,000 rows).
-    await page.route('**/api/novie/notes*', async (route) => {
+    await page.route('**/api/novie-tab/notes*', async (route) => {
       await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'door_failed' }) });
     });
     await page.goto(`${base}/#/agents`);
@@ -645,7 +646,7 @@ async function runStickyAndKeys(browser, { label, width, height, phone }) {
     await page.locator('[data-virtual-notes-list]').waitFor({ timeout: 10000 });
     await page.waitForTimeout(150);
     await checkScrollAndKeys('count+error');
-    await page.unroute('**/api/novie/notes*');
+    await page.unroute('**/api/novie-tab/notes*');
   } finally {
     await ctx.close();
     child.kill();
