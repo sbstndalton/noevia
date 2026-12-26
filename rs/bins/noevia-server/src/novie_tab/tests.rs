@@ -667,7 +667,10 @@ fn what_she_began_is_there_or_none_or_nobody_can_say() {
     };
     let good = json!({"message": "m_1", "at": "2026-12-28T10:12:07Z", "mark": "1798452727123", "seen": false});
     assert_eq!(began(json!({})), (None, Value::Null));
-    assert_eq!(began(json!({"began": null})), (Some(Value::Null), Value::Null));
+    assert_eq!(
+        began(json!({"began": null})),
+        (Some(Value::Null), Value::Null)
+    );
     let mut more = good.clone();
     more["text"] = json!("MARKER");
     assert_eq!(
@@ -685,7 +688,11 @@ fn what_she_began_is_there_or_none_or_nobody_can_say() {
     ] {
         let mut odd = good.clone();
         odd[field] = bad;
-        assert_eq!(began(json!({"began": odd, "chat": "a/b"})), (None, Value::Null), "{field}");
+        assert_eq!(
+            began(json!({"began": odd, "chat": "a/b"})),
+            (None, Value::Null),
+            "{field}"
+        );
     }
 }
 
