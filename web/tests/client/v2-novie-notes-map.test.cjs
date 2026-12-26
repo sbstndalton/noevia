@@ -527,13 +527,18 @@ test('NovieTab exposes laidIds and clears them on lock and close', async () => {
     const { EMPTY_NOTES, NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
     assert.deepEqual(EMPTY_NOTES.laidIds, []);
     const at = '2026-12-20T12:00:00Z';
-    const resp = (body) => ({ ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body });
+    let unlocked = true;
+    const ok = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
     const tab = new NovieTab('u1', {
       fetch: async (url) => {
-        if (url.endsWith('/status')) return resp({ unlocked: true, until: new Date(Date.now() + 60000).toISOString(), novie: 'awake', wakes: null, runs: [], approval: null, laid: { ids: ['n_1', 'n_2'], at } });
-        if (url.includes('/history')) return resp({ messages: [{ id: 'm1', who: 'him', at, text: 'hi', laid: ['n_1', 'n_2'] }], older: null });
-        if (url.includes('/notes')) return resp({ mark: 'm1', notes: [], left_out: 0, reason: null });
-        return resp({});
+        if (url.endsWith('/status')) {
+          return ok(unlocked
+            ? { unlocked: true, until: new Date(Date.now() + 60000).toISOString(), novie: 'awake', wakes: null, runs: [], approval: null, laid: { ids: ['n_1', 'n_2'], at } }
+            : { unlocked: false });
+        }
+        if (url.includes('/history')) return ok({ messages: [{ id: 'm1', who: 'him', at, text: 'hi', laid: ['n_1', 'n_2'] }], older: null });
+        if (url.includes('/notes')) return ok({ mark: 'm1', notes: [], left_out: 0, reason: null });
+        return ok({});
       },
       touch: async () => ({}),
       uuid: () => 'u-1',
@@ -543,14 +548,16 @@ test('NovieTab exposes laidIds and clears them on lock and close', async () => {
       visible: () => true,
       opening: { take: () => false, still: () => false },
     }, null, 'press');
-    await tab.open();
-    assert.deepEqual(tab.state.notes.laidIds, ['n_1', 'n_2'], 'laidIds populated from status.laid');
-    tab.lock();
-    assert.deepEqual(tab.state.notes.laidIds, [], 'lock() clears laidIds');
-    await tab.open();
-    assert.deepEqual(tab.state.notes.laidIds, ['n_1', 'n_2'], 'laidIds repopulated after reopen');
+    await d.act(async () => { await tab.open(); await tick(30); });
+    assert.deepEqual(tab.snapshot().notes.laidIds, ['n_1', 'n_2'], 'laidIds populated from status.laid');
+    unlocked = false;
+    await d.act(async () => { await tab.look(); await tick(20); });
+    assert.deepEqual(tab.snapshot().notes.laidIds, [], 'lock clears laidIds');
+    unlocked = true;
+    await d.act(async () => { await tab.look(); await tick(30); });
+    assert.deepEqual(tab.snapshot().notes.laidIds, ['n_1', 'n_2'], 'laidIds repopulated after unlock');
     tab.close();
-    assert.deepEqual(tab.state.notes.laidIds, [], 'close() clears laidIds');
+    assert.deepEqual(tab.snapshot().notes.laidIds, [], 'close() clears laidIds');
   });
 });
 

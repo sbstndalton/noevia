@@ -1074,13 +1074,14 @@ function clearSunTitleCorridors(
         if (m.id === sun.id) continue;
         const msx = m.x * k + tr.x;
         const msy = m.y * k + tr.y;
-        // Keep cleared moons strictly further from the sun's title box than the sun itself (gap = 4 px).
-        const mr = screenRadiusFor(m, k, compact, sunIds) + 4.25;
+        // Keep cleared moons strictly further from the sun's title box than the sun itself (gap = 4 px),
+        // with compact stagger so phone rings stay centred around their sun.
+        const mr = screenRadiusFor(m, k, compact, sunIds) + 4.15;
         const nearX = Math.max(bx1, Math.min(msx, bx2));
         const nearY = Math.max(by1, Math.min(msy, by2));
         if (Math.hypot(msx - nearX, msy - nearY) >= mr) continue;
         movedAny = true;
-        const stagger = 0.55 + ((seedFromId(m.id) % 13) * 0.65);
+        const stagger = 0.2 + ((seedFromId(m.id) % 7) * 0.35);
         const upY = by1 - mr - stagger;
         const downY = by2 + mr + stagger;
         const goUp = msy < splitY;
