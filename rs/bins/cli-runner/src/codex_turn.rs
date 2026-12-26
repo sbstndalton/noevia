@@ -326,6 +326,8 @@ impl Turn {
             error("turned_down", "ChatGPT turned this message down for now.")
         } else if name == "unauthorized" || status == Some(401) {
             not_signed_in()
+        } else if status == Some(403) {
+            error("refused", "ChatGPT refused this request.")
         } else {
             failed()
         }
@@ -831,6 +833,10 @@ mod tests {
         assert_eq!(
             ended(json!({"httpConnectionFailed": {"httpStatusCode": 401}}))["kind"],
             "not_signed_in"
+        );
+        assert_eq!(
+            ended(json!({"httpConnectionFailed": {"httpStatusCode": 403}}))["kind"],
+            "refused"
         );
         assert_eq!(ended(json!("other"))["kind"], "failed");
         assert!(!ended(json!("other")).to_string().contains("SECRET"));

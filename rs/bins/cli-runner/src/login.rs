@@ -594,6 +594,7 @@ mod tests {
             login_id: None,
             turns: false,
             models: None,
+            pinned: false,
         }
     }
 
