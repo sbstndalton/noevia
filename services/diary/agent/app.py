@@ -705,6 +705,13 @@ def _build_tenant_state_locked(request, user_id, state_key, storage_header, mana
                 managed.activate({}, corpus_settings(cfg))
         is_managed = True
         state_key = f"{user_id}:{hashlib.sha256(b'managed').hexdigest()[:16]}"
+        # Several first requests of an account come in with the key it had before it was activated. The first of them has
+        # built its state; a second one for the same database would have a write lock of its own.
+        ready = _tenant_states.get(state_key)
+        if ready is not None:
+            _tenant_states.move_to_end(state_key)
+            ready.last_used = time.monotonic()
+            return ready, []
     if is_managed:
         _set_cfg(cfg, "corpus.backend", "managed")
         _set_cfg(cfg, "corpus.root", "")
@@ -714,7 +721,8 @@ def _build_tenant_state_locked(request, user_id, state_key, storage_header, mana
             _set_cfg(cfg, "corpus." + key, value)
     backend = managed if is_managed else LegacyWriteGuard(create_backend(cfg), managed)
     index_db = tenant_root / "managed-index.db"
-    if is_managed and not index_db.exists():
+    if is_managed and (fresh or not index_db.exists()):
+        # (`fresh`: the file may be there already, empty, from another first request that is waiting for this one.)
         # D5: this build creates the tenant's index database (a fresh account, or the first build
         # after an import). No Rust write can meet it: the Rust process never creates a database
         # (it opens them read-write) and declines every write of a tenant with no recovered state,

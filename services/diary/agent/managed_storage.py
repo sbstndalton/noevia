@@ -53,7 +53,7 @@ class ManagedCorpusBackend:
         self.db_path = self.root / 'managed-diary.db'
         self.debounce = debounce
         self.marker = self.root / 'managed-diary.active'
-        if self.marker.exists() and (not self.db_path.is_file() or self.marker.read_text() != self.tenant):
+        if self._after_an_activation(lambda: self.marker.exists() and (not self.db_path.is_file() or self.marker.read_text() != self.tenant)):
             raise StorageUnavailable('App Diary storage is missing or has the wrong identity. Restore its backup before continuing.')
         if not self.db_path.exists():
             # Only construction may create a database; operational reads/writes
@@ -65,7 +65,7 @@ class ManagedCorpusBackend:
         # tenant, not only writer tenants: the write would change nothing. A missing table, a
         # different identity or an incomplete activation still goes through the write path below.
         if self._initialized():
-            if self.marker.exists() and self._read_meta('active') != '1':
+            if self._after_an_activation(lambda: self.marker.exists() and self._read_meta('active') != '1'):
                 raise StorageUnavailable('App Diary activation is incomplete. Restore or review the staged database.')
             return
         with tenant_writer.hold(self.tenant), self.db() as db:
@@ -84,6 +84,14 @@ class ManagedCorpusBackend:
             self.set_meta(db, 'tenant', self.tenant)
             if self.marker.exists() and self.meta(db, 'active') != '1':
                 raise StorageUnavailable('App Diary activation is incomplete. Restore or review the staged database.')
+
+    def _after_an_activation(self, wrong):
+        """An activation writes its marker before it commits. What looks wrong in that moment is looked at once more when
+        nobody is activating (under the lock it is done in); what is wrong then is wrong."""
+        if not wrong():
+            return False
+        with self.migration_lock(writer=False):
+            return wrong()
 
     _TABLES = frozenset({'files', 'directories', 'workspace_imports', 'workspace_index_outbox', 'meta', 'backups'})
 
