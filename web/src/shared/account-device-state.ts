@@ -13,6 +13,7 @@ import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
 import { claimNovieHints, clearNovieHints, guardNovieHintWrites } from './novie-hints';
 import { DIARY_DRAFT_PREFIXES } from './diary-draft-keys';
 import { claimFavoriteModels, clearFavoriteModels, guardFavoriteWrites } from './favorite-models';
+import { claimPhoneNotice, releasePhoneNotice } from './phone-notice-browser';
 
 // #1643: a tab whose account another tab replaced must not write that account's drafts or place
 // into storage every tab shares.
@@ -82,6 +83,7 @@ export function claimDeviceState(userId: string): void {
   claimDiaryDrafts(userId);
   claimNovieHints(userId);
   claimNewChatFiles(userId);
+  claimPhoneNotice(userId);
 }
 
 /** Sign-out: nothing typed or opened by this account stays behind on the device. */
@@ -95,6 +97,7 @@ export function clearDeviceState(): void {
   clearPreferences();
   clearFavoriteModels();
   clearNovieHints();
+  void releasePhoneNotice();
   safeLocal.remove(CARD_TICKS_KEY);
   safeLocal.remove(CARD_TICKS_OWNER_KEY);
   safeLocal.remove(FEATURE_FLAGS_KEY);

@@ -15,12 +15,14 @@ import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
 import { questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
+import { useSurfaceOccluded } from '../shell/surface-occluded';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
 import { formatDay, formatLongDay, formatTime } from '../i18n/format';
+import { NOTICE_KIND_NOVIE_WROTE, createHerePinger, fetchNotices, noticesAvailableCached, pingNoticesHere } from '../../shared/phone-notice';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
@@ -44,6 +46,8 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const [state, tab] = useNovieTab(user?.id ?? '', given);
   const isMobile = useIsMobile();
   const { at } = state;
+  const occluded = useSurfaceOccluded();
+  useNovieHerePing(at === 'open' && !occluded);
   const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' || state.mood === 'away' ? t('novie.away')
@@ -87,6 +91,35 @@ function upTo(doing: Doing | null, t: ReturnType<typeof useT>): { says: string; 
 
 function Middle({ title, children }: { title?: string; children: ReactNode }) {
   return <div className="nt-middle">{title && <h2>{title}</h2>}{children}</div>;
+}
+
+/** Tells the server every 30 s while Novie's page is visible, unlocked, and notices are on for this account. */
+function useNovieHerePing(unlocked: boolean) {
+  const unlockedRef = useRef(unlocked);
+  unlockedRef.current = unlocked;
+  const pingerRef = useRef<ReturnType<typeof createHerePinger> | null>(null);
+  useEffect(() => {
+    const pinger = createHerePinger({
+      isActive: () => unlockedRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible'),
+      ensureAvailable: async () => {
+        const cached = noticesAvailableCached();
+        if (cached !== null) return cached;
+        const res = await fetchNotices();
+        return res.status === 'ok' && res.data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
+      },
+      ping: () => pingNoticesHere(NOTICE_KIND_NOVIE_WROTE),
+    });
+    pingerRef.current = pinger;
+    const onVisibility = () => { void pinger.sync(); };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+    void pinger.sync();
+    return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+      pinger.dispose();
+      pingerRef.current = null;
+    };
+  }, []);
+  useEffect(() => { void pingerRef.current?.sync(); }, [unlocked]);
 }
 
 /** One button. The sentence about a finger asked for out of nowhere is there until he has unlocked once. */

@@ -7,6 +7,7 @@ import { t } from '../i18n';
 import { addressWithoutEntryParams, currentPasskeySupport, entryLinkErrorMessage, hasEntryParams, readEntryLink, type EntryLink, type PasskeySupport } from '../lib/get-in-model';
 import { passkeyStepDeferred } from '../../shared/passkey-later';
 import { claimDeviceState, clearDeviceState } from '../../shared/account-device-state';
+import { claimPhoneNotice, endOwnPhoneNotice, endPhoneNoticeOfNobody, retryPhoneNoticeEnd, shortly } from '../../shared/phone-notice-browser';
 import { ACCOUNT_CHANGED_EVENT, ACCOUNT_RELOAD_BLOCKED_EVENT, beginSignIn, watchAccountSession } from '../../shared/account-session';
 import { AccountChangedScreen, LinkWhileSignedInScreen } from '../shell/GetIn';
 import { StartupMark } from '../shell/StartupMark';
@@ -118,6 +119,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
 
   useEffect(() => {
     if (hasEntryParams(window.location.search)) window.history.replaceState(window.history.state, '', addressWithoutEntryParams(window.location));
+    retryPhoneNoticeEnd();
     let live = true;
     void (async () => {
       // Classic asks the server first whether it was ever set up. Only an explicit "not set up" opens the wizard.
@@ -132,7 +134,8 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
         const user = await session;
         if (!live) return;
         if (phaseKind.current === 'account-changed') return;
-        if (user && openedWithLink.current) { setPhase({ kind: 'link-signed-in', user, link: openedWithLink.current.kind }); return; }
+        if (user && openedWithLink.current) { claimPhoneNotice(user.id); setPhase({ kind: 'link-signed-in', user, link: openedWithLink.current.kind }); return; }
+        if (!user) void endPhoneNoticeOfNobody();
         setPhase(user ? nextPhase(user, hasGuided.current) : { kind: 'signed-out' });
       } catch { if (live && phaseKind.current !== 'account-changed') setPhase({ kind: 'signed-out', error: t('auth.session.unreachable') }); }
     })();
@@ -150,7 +153,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     };
     // #1643: another tab signed in as someone else. Nothing of this tab's account stays on screen while the page reloads; if the
     // reload is declined, the screen says why this tab is empty.
-    const changed = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
+    const changed = () => { void endOwnPhoneNotice(); clearChatStreams(); setPhase({ kind: 'account-changed', blocked: false }); };
     const reloadBlocked = () => { clearChatStreams(); setPhase({ kind: 'account-changed', blocked: true }); };
     window.addEventListener('noevia:unauthorized', dropped);
     window.addEventListener(ACCOUNT_CHANGED_EVENT, changed);
@@ -225,6 +228,7 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
     const restore = beginSignIn();
     try {
       await completeRecovery(link.token, password);
+      await shortly(endPhoneNoticeOfNobody());
       restore(); // every session ended: no account is signed in, so the previous marker stands until the next sign-in
       setLink(null);
       setPhase({ kind: 'signed-out', notice: t('auth.session.passwordChanged') });
@@ -239,7 +243,9 @@ export function SessionGate({ signIn, guided, onSignedIn, children }: { signIn: 
   // The server session stays live until logout resolves: a failed logout keeps the app on screen so the
   // person can retry. logout (api.ts) releases the tab's account and device state only on success.
   const signOut = useCallback(async () => {
-    await logout();
+    // This browser's notices end at the press, not after the server's answer: with the network gone or hanging they must not go on arriving either.
+    const ended = shortly(endOwnPhoneNotice());
+    try { await logout(); } finally { await ended; }
     clearChatStreams();
     setPhase({ kind: 'signed-out' });
   }, []);

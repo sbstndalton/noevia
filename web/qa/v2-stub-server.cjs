@@ -1214,6 +1214,8 @@ const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((
 // QA_NOVIE_SCREEN=live|4001|4002|4004 serves her computer's screen as the front does (novie-screen-stub.cjs); POST /api/qa-novie-screen {mode, hand} changes it. QA_NOVIE_HAND=0: watching only.
 const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 // QA_NOVIE_TAB=1 makes the Agents tab a chat with a made-up Novie (novie-tab-stub.cjs); POST /api/qa-novie-tab {set:{...}} changes her, and its answer holds the made-up passkey.
+// QA_PHONE_NOTICE=1|off|nokind|failing|toomany|error|refuse serves /api/notices* with made-up data (phone-notice-stub.cjs).
+const phoneNoticeStub = require('./phone-notice-stub.cjs')(process.env.QA_PHONE_NOTICE);
 const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]), process.env.QA_NOVIE_HEAR === '1');
 // Configured workspaces, as the server publishes them in /api/features (workspaceHermes / workspaceN8n). Fixed at start-up: POST /api/qa-workspaces only takes an app down, the flag stays, so the switcher still probes and shows the drop-out.
 const configuredWorkspaces = new Set(workspaces);
@@ -1360,6 +1362,7 @@ http.createServer(async (req, res) => {
   }
   if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'novies-place', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
   if (novieTab.serve(req, res, p, b)) return undefined;
+  if (phoneNoticeStub.serve(req, res, p, b)) return undefined;
   if (p === '/api/qa-novie-screen' && req.method === 'POST') { if (b.mode) novieScreen.set(b.mode); return json({ mode: b.mode, heard: novieScreen.heard(), hand: novieScreen.hand(b.hand) }); }
   if (p === '/api/qa-novies-place' && req.method === 'POST') {
     if (typeof b.state === 'string') noviesPlace.state = b.state;
