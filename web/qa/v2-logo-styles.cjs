@@ -109,9 +109,9 @@ const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 2);
       const bad = []; p.on('pageerror', (e) => bad.push(e.message)); p.on('response', (r) => { if (/logo|icon|manifest/.test(r.url()) && r.status() >= 400) bad.push(r.url()); });
       await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
       await p.goto(`${BASE}/ui-v2.html#/settings/appearance`);
-      await p.locator('.nv-logo').first().waitFor({ timeout: 15000 });
+      await p.locator('.swatch').first().waitFor({ timeout: 15000 });
       check(await p.evaluate(() => localStorage.getItem('noevia.v2.logo')) === null, `${at}: old saved phases choice is removed`);
-      await right(p, `${at} settings`);
+      if (!phone) await right(p, `${at} settings`); // on a phone Settings has no logo of its own, now that there is nothing to choose
       await shot(p, `settings-${at}`);
       for (const [name, hash] of [['chat', '#/chat'], ['agents', '#/agents'], ['diary', '#/diary']]) {
         await p.goto(`${BASE}/ui-v2.html?again=${name}${hash}`); await p.locator('.nv-logo').first().waitFor({ timeout: 15000 }).catch(() => undefined); await p.waitForTimeout(700);

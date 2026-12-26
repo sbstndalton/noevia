@@ -144,8 +144,10 @@ async function low(browser, base, w, h) {
   const p = await page(browser, base, { w, h }, '#/chat');
   const nav = p.locator('nav[data-phone-tabs]');
   await nav.waitFor();
-  const tabs = await Promise.all((await nav.locator('button').all()).map(async (b) => ({ ...(await box(b)), name: (await b.innerText()).trim().split('\n')[0] })));
-  const fit = tabs.every((t) => t.x >= -0.5 && t.right <= w + 0.5 && t.tl >= t.x - 0.5 && t.tr <= t.right + 0.5);
+  // Only what is seen counts as the label: a tab also holds words for a screen reader, which have no place on the page.
+  const label = (b) => b.evaluate((el) => { const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let tl = Infinity, tr = -Infinity; for (let t = walk.nextNode(); t; t = walk.nextNode()) { if (!t.data.trim() || t.parentElement.closest('.sr-only')) continue; const r = document.createRange(); r.selectNodeContents(t); const b = r.getBoundingClientRect(); tl = Math.min(tl, b.left); tr = Math.max(tr, b.right); } return { tl, tr }; });
+  const tabs = await Promise.all((await nav.locator('button').all()).map(async (b) => ({ ...(await box(b)), ...(await label(b)), name: (await b.innerText()).trim().split('\n')[0] })));
+  const fit = tabs.every((t) => t.x >= -0.5 && t.right <= w + 0.5 && t.tl >= t.x - 0.5 && t.tr <= t.right + 0.5 && t.tr > t.tl);
   check(tabs.length === 5 && fit, `${w}x${h} bar: ${tabs.map((t) => t.name).join(' · ')} all inside (last ends at ${n(tabs.at(-1).right)})`);
   check(tabs.every((t) => t.h >= 44 && t.w >= 44) && await nav.evaluate((el) => el.scrollHeight <= el.clientHeight), `${w}x${h} bar: 44 px each, nothing taller than the bar`);
   await shot(p, `${w}x${h}-bar`);
