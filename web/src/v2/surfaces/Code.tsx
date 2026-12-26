@@ -22,6 +22,7 @@ import { rememberStart, startAgain } from '../data/code-again';
 import { CODE_DRAFT } from '../data/code-draft';
 import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { actionLines, questionWords } from '../lib/question-model';
+import { belowHim, talkHeight } from '../lib/ask-at-start';
 import { useRunFoot } from '../lib/run-foot';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -175,19 +176,25 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   // doesn't follow. An action that is longer than the page is met at its start, once: he reads down to its end, and can then allow it.
   const follows = useRef(true);
   const put = useRef<number | null>(null);
+  /** How high the talk was when the page put itself there. */
+  const was = useRef(0);
   const touched = useRef(-Infinity);
   const met = useRef('');
   const follow = (el: HTMLElement, on: boolean) => {
     follows.current = on;
     put.current = on ? el.scrollTop : null;
+    was.current = talkHeight(el);
     // While it follows, the browser moves nothing by itself; while he reads, it holds his place when something above him grows.
     el.style.overflowAnchor = on ? 'none' : '';
   };
+  /** Whether the page stands elsewhere than where it put itself, and he moved it. The box below gets smaller, and the browser pulls the page back to the end of the talk by
+   *  itself: if more has come before that was heard of, it stands exactly where the end was, and that was not him. */
+  const movedByHim = (el: HTMLElement): boolean => put.current !== null && Math.abs(el.scrollTop - put.current) > 1 && !(el.scrollTop < put.current && Math.abs(belowHim(el, was.current)) <= 1.5);
   const place = useRef(() => undefined as void);
   place.current = () => {
     const el = scroller.current;
     if (!el || !task || !follows.current) return;
-    if (put.current !== null && Math.abs(el.scrollTop - put.current) > 1 && !nearEnd(el)) { follow(el, false); return; }
+    if (movedByHim(el) && !nearEnd(el)) { follow(el, false); return; }
     if (put.current !== null && readsIn(el)) return;
     const from = start.current && el.contains(start.current) ? start.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
     if (from === null || el.scrollHeight - from <= el.clientHeight) { el.scrollTop = el.scrollHeight; follow(el, true); return; }
@@ -212,7 +219,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
     const el = e.currentTarget;
     if (nearEnd(el)) follow(el, true);
     // Where the page put itself, with more below it by now: that was not him.
-    else if (put.current === null || Math.abs(el.scrollTop - put.current) > 1) follow(el, false);
+    else if (put.current === null || movedByHim(el)) follow(el, false);
   };
   return (
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-asks={approval ? '' : undefined} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>

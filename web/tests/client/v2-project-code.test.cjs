@@ -116,13 +116,13 @@ async function sized(fn) {
   const watching = []; const before = globalThis.ResizeObserver;
   await openCode(server, { flags: FLAGS, routes: c.routes, seed: () => { globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(el) { watching.push([el, this.cb]); } unobserve() {} disconnect() {} }; }, task: 't1' }, async (d) => {
     try {
-      const el = d.q('.code-scroll'); const s = { height: 1000, top: 0 };
-      Object.defineProperties(el, { scrollHeight: { get: () => s.height }, clientHeight: { get: () => 400 }, scrollTop: { get: () => s.top, set: (v) => { s.top = Math.min(v, s.height - 400); } } });
+      const el = d.q('.code-scroll'); const s = { height: 1000, top: 0, room: 400 };
+      Object.defineProperties(el, { scrollHeight: { get: () => s.height }, clientHeight: { get: () => s.room }, scrollTop: { get: () => s.top, set: (v) => { s.top = Math.min(v, s.height - s.room); } } });
       const event = (name, at = el) => d.act(async () => { at.dispatchEvent(new d.w.Event(name, { bubbles: true })); });
       const grown = () => d.act(async () => { for (const [x, cb] of watching) if (x === el || x === el.firstElementChild) cb([{ target: x, contentRect: { width: 300 } }]); });
       const more = async () => { s.height += 500; c.tasks = [{ ...c.tasks[0], updatedAt: c.tasks[0].updatedAt + 1, assistantOutput: { text: `More ${s.height}`, truncated: false } }]; await d.waitFor(() => d.text().includes(`More ${s.height}`), { what: 'more' }); await d.settle(40); };
       await more(); await event('scroll');
-      await fn(d, { el, s, end: () => s.height - 400, event, grown, more });
+      await fn(d, { el, s, end: () => s.height - s.room, event, grown, more });
     } finally { globalThis.ResizeObserver = before; }
   });
 }
@@ -134,6 +134,23 @@ test('a task stays at its end while more comes or what is there grows, also when
     await more(); assert.equal(s.top, end(), 'more had come below before it heard');
     s.height += 700; await grown(); assert.equal(s.top, end(), 'a font, the Markdown');
     s.height -= 200; s.top = end(); await event('scroll'); await more(); assert.equal(s.top, end(), 'shorter for a moment');
+  });
+});
+
+// Seen in a browser (320 px, German, about one opening in three): the box below gets smaller, the browser pulls the page back to the end of what is there, and before anybody
+// heard of it the changed lines arrive. That was taken for his own scrolling, and the page stood at 315 with its end at 863.
+test('the box below gets smaller, the browser moves the page back by itself, and then the changed lines come: the page goes on to its end; his own way up in that moment counts', async () => {
+  const smaller = {
+    'the talk gets more room': ({ s }) => { s.room += 48; },
+    'the room kept for the box inside the talk gets less': ({ el, s }) => { el.style.paddingBottom = '72px'; s.height -= 48; },
+  };
+  for (const [how, shrink] of Object.entries(smaller)) for (const heard of [false, true]) for (const up of [0, 90]) await sized(async (d, page) => {
+    const { el, s, end, event, grown, more } = page; const at = `${how}, ${heard ? 'the scroll event' : 'the lines'} first, ${up} px up`;
+    el.style.paddingBottom = '120px'; await more(); assert.equal(s.top, end(), at);
+    shrink(page); s.top = end() - up; const then = s.top;
+    if (heard) { s.height += 548; await event('scroll'); }
+    await more(); await event('scroll'); await grown(); await more();
+    assert.equal(s.top, up ? then : end(), at);
   });
 });
 
