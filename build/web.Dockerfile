@@ -132,10 +132,10 @@ RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA"
     if [ "$WEB_QUALIFY_TESTS" != 0 ]; then \
       node -e 'const fs=require("fs"),path=require("path"),{spawnSync}=require("child_process"),{pathToFileURL}=require("url");\
 const rep="/tmp/noevia-count-reporter.mjs",sum="/tmp/noevia-test-summary.json";\
-fs.writeFileSync(rep,"import fs from \"node:fs\";\nexport default async function*(src){const files=new Set();let c={tests:0,passed:0,failed:0,skipped:0,cancelled:0,todo:0};\
+fs.writeFileSync(rep,"export default async function*(src){const files=new Set();let c={tests:0,passed:0,failed:0,skipped:0,cancelled:0,todo:0};\
 for await(const e of src){const f=e.data&&e.data.file;if(f&&(e.type===\"test:start\"||e.type===\"test:pass\"||e.type===\"test:fail\"))files.add(f);\
 if(e.type===\"test:summary\"&&!f&&e.data&&e.data.counts)c=e.data.counts;}\
-fs.writeFileSync(\""+sum+"\",JSON.stringify({files:[...files].sort(),counts:c})+\"\\n\");}\n");\
+yield JSON.stringify({files:[...files].sort(),counts:c})+\"\\n\";}\n");\
 const listDir=(d)=>fs.readdirSync(d).filter((f)=>f.endsWith(".test.cjs")).sort().map((f)=>path.resolve(d,f));\
 const groups=[\
 {name:"client",files:listDir("tests/client"),concurrency:4,timeout:120000},\
@@ -149,7 +149,7 @@ if(g.files.length===0){console.error("TEST_GROUP "+g.name+" found 0 test files")
 if(fs.existsSync(sum))fs.unlinkSync(sum);\
 const args=["--test","--test-concurrency="+g.concurrency];\
 if(g.timeout!==null)args.push("--test-timeout="+g.timeout);\
-args.push("--test-reporter=tap","--test-reporter-destination=stdout","--test-reporter="+repUrl,"--test-reporter-destination=/dev/null",...g.files);\
+args.push("--test-reporter=tap","--test-reporter-destination=stdout","--test-reporter="+repUrl,"--test-reporter-destination="+sum,...g.files);\
 const t0=Date.now();\
 const r=spawnSync(process.execPath,args,{stdio:"inherit"});\
 const ms=Date.now()-t0;\
