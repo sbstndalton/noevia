@@ -22,7 +22,7 @@ use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
-use door::{Ask, Choice, Code, Event, Id, Pass, Purpose, Refusal};
+use door::{Ask, Choice, Code, Event, Id, Mark, Pass, Purpose, Refusal};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use server_auth::{Credential, Creds, Role};
