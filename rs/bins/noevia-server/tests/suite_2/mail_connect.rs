@@ -247,6 +247,9 @@ impl Drop for Front {
 
 impl Front {
     async fn start(data: &Path, socket: Option<&Path>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static START_SEQ: AtomicU64 = AtomicU64::new(1);
+        let start_id = format!("{:032x}", START_SEQ.fetch_add(1, Ordering::Relaxed));
         let mut env: HashMap<&str, String> = HashMap::from([
             ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into()),
             ("UI_PORT", "1".into()),
@@ -256,6 +259,7 @@ impl Front {
             ("LEGACY_AUTH_COMPAT", "true".into()),
             ("UI_AUTH_TOKEN", SHARED.replace("Bearer ", "")),
             ("NOEVIA_NOVIE_TAB_ACCOUNT", A.into()),
+            ("NOEVIA_START_ID", start_id),
         ]);
         if let Some(s) = socket {
             env.insert("NOEVIA_MAIL_SOCKET", s.display().to_string());
