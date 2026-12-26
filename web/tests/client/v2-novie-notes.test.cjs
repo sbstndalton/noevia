@@ -178,13 +178,16 @@ test('one note links only via names map, formats known indented props under bull
     const del = body.querySelector('del');
     assert.ok(del);
     assert.match(del.textContent, /Stands in the red pot\./);
-    // Only `Balcony` (present in `names`) renders as a button; `Watering routine` is NOT guessed from title.
-    const ledgeBtn = [...body.querySelectorAll('button.diary-markdown-link')].find((b) => b.textContent === 'the ledge');
-    assert.ok(ledgeBtn, '[[Balcony|the ledge]] in names is a button');
-    const propAboutBtn = body.querySelector('[data-note-prop="about"] button.diary-markdown-link');
-    assert.ok(propAboutBtn && propAboutBtn.textContent === 'Balcony');
-    const waterBtn = [...body.querySelectorAll('button.diary-markdown-link')].find((b) => b.textContent === 'Watering routine');
-    assert.equal(waterBtn, undefined, 'must not guess link by title when omitted from names');
+    // Only `Balcony` (present in `names`) renders as a real <a> link; `Watering routine` is NOT guessed from title.
+    const ledgeLink = [...body.querySelectorAll('a.diary-markdown-link')].find((b) => b.textContent === 'the ledge');
+    assert.ok(ledgeLink, '[[Balcony|the ledge]] in names is a real <a> link');
+    assert.equal(ledgeLink.getAttribute('href'), '#/agents/notes/n_balcony');
+    const propAboutLink = body.querySelector('[data-note-prop="about"] a.diary-markdown-link');
+    assert.ok(propAboutLink && propAboutLink.textContent === 'Balcony');
+    assert.equal(propAboutLink.getAttribute('href'), '#/agents/notes/n_balcony');
+    const waterLink = [...body.querySelectorAll('a.diary-markdown-link, button.diary-markdown-link')].find((b) => b.textContent === 'Watering routine');
+    assert.equal(waterLink, undefined, 'must not guess link by title when omitted from names');
+    assert.equal(body.querySelector('button.diary-markdown-link'), null, 'prose wiki-links use <a>, not <button>');
     // Unmapped wikilinks stay plain text without lying tooltip.
     assert.ok(!body.querySelector('[title*="No file"]'));
     const plain = [...body.querySelectorAll('.md-wikilink-plain')].map((el) => el.textContent);
@@ -210,7 +213,7 @@ test('one note links only via names map, formats known indented props under bull
     });
     await d.waitFor(() => d.q('[data-note-text]'), { what: 'older door note body' });
     const body = d.q('[data-note-text]');
-    assert.equal(body.querySelector('button.diary-markdown-link'), null);
+    assert.equal(body.querySelector('a.diary-markdown-link, button.diary-markdown-link'), null);
     assert.ok(body.querySelector('.md-wikilink-plain'));
   });
 });
@@ -226,8 +229,10 @@ test('replaced_by names replacing note as button or falls back plainly when abse
     await d.waitFor(() => d.q('[data-note-replaced-by="n_water"]'), { what: 'replaced banner' });
     assert.match(d.q('[data-note-replaced-by="n_water"]').textContent, /Replaced by Watering routine/);
     assert.ok(d.q('[data-note-replaced-by="n_water"] button'));
-    // Wikilink inside crossed-out text still renders inside <del>.
-    assert.ok(d.q('[data-note-text] del button.diary-markdown-link'));
+    // Wikilink inside crossed-out text still renders inside <del> as a real <a> link.
+    const delLink = d.q('[data-note-text] del a.diary-markdown-link');
+    assert.ok(delLink);
+    assert.match(delLink.getAttribute('href') || '', /^#\/agents\/notes\//);
   });
   await withDom(server, { role: 'admin', hash: '#/agents/notes/n_unknown' }, async (d) => {
     await mountNotes(d, { hash: '#/agents/notes/n_unknown' });
@@ -254,6 +259,32 @@ test('hostile foreign note text renders no HTML, no script, no image, no javascr
     assert.equal(body.querySelector('del').textContent, 'Old line');
     // Cut notice is shown.
     assert.ok(d.q('[data-note-cut]'));
+  });
+});
+
+test('hostile names inside [[ ]] render as plain text with no href or <a>', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_bad_wiki' }, async (d) => {
+    const list = [{ id: 'n_bad_wiki', title: 'Bad wiki', kind: 'thing', line: null, changed: '2026-12-20T00:00:00Z', links: [], replaced_by: null }];
+    const detailText = [
+      '[[javascript:alert(1)]]',
+      '[[https://evil.example/x]]',
+      '[[__proto__]]',
+      '[[constructor]]',
+      '[[a" onclick="alert(1)]]',
+      '[[../../etc/passwd]]',
+    ].join(' ');
+    await mountNotes(d, {
+      notes: list,
+      texts: { n_bad_wiki: { note: 'n_bad_wiki', title: 'Bad wiki', text: detailText, names: { Safe: 'n_safe' }, cut: false } },
+      hash: '#/agents/notes/n_bad_wiki',
+    });
+    await d.waitFor(() => d.q('[data-note-text]'), { what: 'bad wiki note body' });
+    const body = d.q('[data-note-text]');
+    assert.equal(body.querySelectorAll('a').length, 0, 'no <a> for any hostile [[name]]');
+    assert.equal(body.querySelectorAll('[href]').length, 0, 'no href for any hostile [[name]]');
+    assert.equal(body.querySelectorAll('button.diary-markdown-link').length, 0, 'no button link either');
+    const plain = [...body.querySelectorAll('.md-wikilink-plain')].map((el) => el.textContent);
+    assert.deepEqual(plain, ['javascript:alert(1)', 'https://evil.example/x', '__proto__', 'constructor', 'a" onclick="alert(1)', '../../etc/passwd']);
   });
 });
 
