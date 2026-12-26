@@ -122,6 +122,11 @@ fn word(state: &str) -> String {
         .collect()
 }
 
+/// The longest document and the longest stored chat that are read, in bytes. A chat's own cap is 30 MiB. With two
+/// readings at a time (noevia-server `novie_door.rs`) that bounds the memory the door can take.
+const LONGEST_DOCUMENT: u64 = 16 * 1024 * 1024;
+const LONGEST_CHAT: u64 = 32 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum No {
     /// Not there, or not his: the two are never told apart.
@@ -371,7 +376,11 @@ impl Reader<'_> {
             let piece = Piece::new(id, "document", By::Foreign)
                 .title(name)
                 .at(file.get("updatedAt"));
-            return one(match sources::text(&self.dir()?, project, file) {
+            let dir = self.dir()?;
+            if sources::text_len(&dir, project, file).is_some_and(|n| n > LONGEST_DOCUMENT) {
+                return one(piece.state("too_long"));
+            }
+            return one(match sources::text(&dir, project, file) {
                 Ok(text) if !text.is_empty() => piece.text(&text),
                 // A picture, or a file that nothing could read.
                 _ => piece.state("no_text"),
@@ -383,6 +392,13 @@ impl Reader<'_> {
             .into_iter()
             .find(|(id, _)| *id == chat)
             .ok_or(No::Missing)?;
+        // First of all: whether it used the Diary is told by reading it.
+        let long = transcript::stamp(self.data_dir, self.user, id)
+            .is_ok_and(|[t, _]| t.is_some_and(|(_, len, _)| len > LONGEST_CHAT));
+        if long {
+            let piece = Piece::new(format!("chat:{id}"), "chat", By::Foreign);
+            return one(piece.state("too_long"));
+        }
         // Known already: its messages aren't even read.
         let known = self.diary_chat(id);
         if known && !diary_on {
@@ -462,24 +478,29 @@ impl Reader<'_> {
         self.diary_chat(id)
     }
 
-    /// The code tasks of his projects, newest first.
-    pub fn code(&self) -> Result<Got, No> {
+    /// The code tasks of his projects, newest first, each with the question that waits in its journal, if one does.
+    pub fn code_with_questions(&self) -> Result<Vec<(Piece, Option<JValue>)>, No> {
         let projects: HashSet<String> = self.names()?.into_iter().map(|(id, _)| id).collect();
         let jobs = journals::list(self.data_dir, self.user, Surface::Code, None, false)
             .map_err(|_| No::Unavailable)?;
-        let pieces = jobs
+        Ok(jobs
             .iter()
             .filter(|j| j.project_id.as_str().is_some_and(|p| projects.contains(p)))
-            .filter_map(|j| Some(task(j.id.as_str()?, j)))
-            .collect();
+            .filter_map(|j| Some((task(j.id.as_str()?, j), j.waits().map(|w| w.card()))))
+            .collect())
+    }
+
+    pub fn code(&self) -> Result<Got, No> {
+        let tasks = self.code_with_questions()?;
         Ok(Got {
-            pieces,
+            pieces: tasks.into_iter().map(|(piece, _)| piece).collect(),
             diary: false,
         })
     }
 
-    /// One code task: its project, the task with its whole text, then what its model said last.
-    pub fn code_task(&self, id: &str) -> Result<(String, Vec<Piece>), No> {
+    /// One code task: its project, the task with its whole text, then what its model said last; and the question that
+    /// waits in its journal.
+    pub fn code_task(&self, id: &str) -> Result<(String, Vec<Piece>, Option<JValue>), No> {
         if !journals::valid_id(id) {
             return Err(No::Missing);
         }
@@ -504,7 +525,7 @@ impl Reader<'_> {
         if let Some(error) = job.error.as_str().filter(|e| !e.is_empty()) {
             pieces.push(Piece::new("error", "message", By::Foreign).text(error));
         }
-        Ok((project, pieces))
+        Ok((project, pieces, job.waits().map(|w| w.card())))
     }
 }
 

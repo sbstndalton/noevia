@@ -1,17 +1,21 @@
 //! What Novie's door into Noevia keeps in the account's folder (noevia-server `novie_door.rs`): his switch, the numbers
-//! already used in the last minutes, and what she did last. No title, no text. The callers hold the door's file lock.
+//! already used in the last minutes, and what she did last. No title, no text. The callers see to it that a file is
+//! written by one at a time; the switch has a lock of its own, so nothing of hers ever delays him.
 
 use crate::store::StoreError;
 use crate::transcript::write_atomic;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
 const SWITCH: &str = "novie-door.json";
-const USED: &str = "novie-door-used.json";
+const USED: &str = "novie-door-used.txt";
 const LOG: &str = "novie-door-log.jsonl";
 /// A number is kept longer than its request is valid, so that a clock set back a little opens nothing.
-const KEEP_USED_S: i64 = 600;
+const KEEP_USED_S: i64 = 180;
+/// Numbers at most, in memory and in the file. The limits of the door let through a tenth of that.
+const MOST_USED: usize = 4096;
 /// Past this size the log is cut to its newest [`KEEP_ROWS`].
 const LOG_BYTES: u64 = 256 * 1024;
 const KEEP_ROWS: usize = 500;
@@ -27,18 +31,18 @@ fn read(dir: &Path, name: &str) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Whether the switch is on, and since when it is as it is (seconds). Missing or unreadable: off.
-pub fn switch(dir: &Path) -> (bool, Option<i64>) {
-    let Ok(Some(bytes)) = read(dir, SWITCH) else {
-        return (false, None);
+/// Whether the switch is on, and since when it is as it is (seconds). No file: off, never touched. An error is neither
+/// on nor off: what is stored isn't known.
+pub fn switch(dir: &Path) -> Result<(bool, Option<i64>), StoreError> {
+    let Some(bytes) = read(dir, SWITCH).map_err(StoreError::Io)? else {
+        return Ok((false, None));
     };
-    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-        return (false, None);
-    };
-    (
-        v.get("version") == Some(&json!(1)) && v.get("on") == Some(&json!(true)),
-        v.get("changedAt").and_then(Value::as_i64),
-    )
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)?;
+    let on = v.get("on").and_then(Value::as_bool);
+    match (v.get("version") == Some(&json!(1)), on) {
+        (true, Some(on)) => Ok((on, v.get("changedAt").and_then(Value::as_i64))),
+        _ => Err(StoreError::Corrupt),
+    }
 }
 
 pub fn set_switch(dir: &Path, on: bool, now_s: i64) -> Result<(), StoreError> {
@@ -46,24 +50,96 @@ pub fn set_switch(dir: &Path, on: bool, now_s: i64) -> Result<(), StoreError> {
     write_atomic(&dir.join(SWITCH), &v.to_string())
 }
 
-/// Takes a number once, on disk before the request is answered, so a restart forgets none. `Ok(false)`: used before.
-/// A list that can't be read or written is an error, and the request is refused.
-pub fn take_number(dir: &Path, number: &str, at_s: i64, now_s: i64) -> Result<bool, StoreError> {
-    let used: Vec<(String, i64)> = match read(dir, USED).map_err(StoreError::Io)? {
-        Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)?,
-        None => Vec::new(),
-    };
-    if used.iter().any(|(n, _)| n == number) {
-        return Ok(false);
+/// The numbers used in the last minutes: all in memory, those of answered requests on disk too, one line each.
+#[derive(Default)]
+pub struct Numbers {
+    seen: HashMap<String, i64>,
+    loaded: bool,
+    /// Lines in the file.
+    lines: usize,
+}
+
+impl Numbers {
+    /// What an earlier start left. A last line cut short belongs to a request that got no answer.
+    fn load(&mut self, dir: &Path) -> Result<(), StoreError> {
+        if self.loaded {
+            return Ok(());
+        }
+        let bytes = read(dir, USED).map_err(StoreError::Io)?.unwrap_or_default();
+        let text = String::from_utf8(bytes).map_err(|_| StoreError::Corrupt)?;
+        let whole = text.rfind('\n').map_or("", |end| text.get(..end).unwrap_or(""));
+        let mut seen = HashMap::new();
+        for line in whole.lines() {
+            let (number, at) = line.split_once(' ').ok_or(StoreError::Corrupt)?;
+            let at = at.parse().map_err(|_| StoreError::Corrupt)?;
+            seen.insert(number.to_owned(), at);
+        }
+        // Written anew before the first line is added, which also drops the piece of a line.
+        self.lines = usize::MAX;
+        self.seen.extend(seen);
+        self.loaded = true;
+        Ok(())
     }
-    let mut kept: Vec<&(String, i64)> = used
-        .iter()
-        .filter(|(_, at)| at.saturating_add(KEEP_USED_S) >= now_s)
-        .collect();
-    let this = (number.to_owned(), at_s);
-    kept.push(&this);
-    write_atomic(&dir.join(USED), &json!(kept).to_string())?;
-    Ok(true)
+
+    fn known(&mut self, number: &str, now_s: i64) -> bool {
+        self.seen
+            .retain(|_, at| at.saturating_add(KEEP_USED_S) >= now_s);
+        self.seen.contains_key(number)
+    }
+
+    /// Takes the number of a request that will be answered, on disk before it is, so a restart forgets none.
+    /// `Ok(false)`: used before. A list that can't be read or written, or is full, is an error: no answer.
+    pub fn take(
+        &mut self,
+        dir: &Path,
+        number: &str,
+        at_s: i64,
+        now_s: i64,
+    ) -> Result<bool, StoreError> {
+        self.load(dir)?;
+        if self.known(number, now_s) {
+            return Ok(false);
+        }
+        if self.seen.len() >= MOST_USED {
+            return Err(StoreError::Busy);
+        }
+        self.seen.insert(number.to_owned(), at_s);
+        if self.lines >= MOST_USED {
+            let all: String = self.seen.iter().map(|(n, at)| line(n, *at)).collect();
+            write_atomic(&dir.join(USED), &all)?;
+            self.lines = self.seen.len();
+        } else {
+            append(&dir.join(USED), &line(number, at_s))?;
+            self.lines += 1;
+        }
+        Ok(true)
+    }
+
+    /// Remembers the number of a request that was refused, in memory only. Half of the room stays for [`Numbers::take`].
+    pub fn refused(&mut self, number: &str, at_s: i64, now_s: i64) {
+        if !self.known(number, now_s) && self.seen.len() < MOST_USED / 2 {
+            self.seen.insert(number.to_owned(), at_s);
+        }
+    }
+}
+
+fn line(number: &str, at_s: i64) -> String {
+    format!("{number} {at_s}\n")
+}
+
+/// One line more, on disk when this returns.
+fn append(path: &Path, line: &str) -> Result<std::fs::File, StoreError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(StoreError::Io)?;
+    file.write_all(line.as_bytes())
+        .and_then(|()| file.sync_data())
+        .map_err(StoreError::Io)?;
+    Ok(file)
 }
 
 /// One request of hers.
@@ -110,16 +186,7 @@ fn rows(dir: &Path) -> std::io::Result<Vec<Row>> {
 }
 
 pub fn note(dir: &Path, row: &Row) -> Result<(), StoreError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(dir.join(LOG))
-        .map_err(StoreError::Io)?;
-    file.write_all(row.line().as_bytes())
-        .and_then(|()| file.sync_data())
-        .map_err(StoreError::Io)?;
+    let file = append(&dir.join(LOG), &row.line())?;
     if file.metadata().map_err(StoreError::Io)?.len() > LOG_BYTES {
         let all = rows(dir).map_err(StoreError::Io)?;
         let newest = all
@@ -160,11 +227,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_switch_is_off_unless_the_file_says_on() {
+    fn a_switch_that_can_not_be_read_is_neither_on_nor_off() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(switch(d.path()), (false, None));
-        set_switch(d.path(), true, 5).unwrap();
-        assert_eq!(switch(d.path()), (true, Some(5)));
+        assert_eq!(switch(d.path()).unwrap(), (false, None));
+        for on in [true, false] {
+            set_switch(d.path(), on, 5).unwrap();
+            assert_eq!(switch(d.path()).unwrap(), (on, Some(5)));
+        }
         for bad in [
             "",
             "{",
@@ -174,22 +243,55 @@ mod tests {
             r#"{"version":2,"on":true}"#,
         ] {
             std::fs::write(d.path().join(SWITCH), bad).unwrap();
-            assert!(!switch(d.path()).0, "{bad}");
+            assert!(switch(d.path()).is_err(), "{bad}");
         }
         assert!(set_switch(&d.path().join("gone"), true, 5).is_err());
     }
 
     #[test]
-    fn a_number_is_taken_once_and_a_broken_list_refuses() {
+    fn a_number_is_taken_once_and_a_restart_knows_it() {
         let d = tempfile::tempdir().unwrap();
-        assert!(take_number(d.path(), "a", 1000, 1000).unwrap());
-        assert!(!take_number(d.path(), "a", 1000, 1000).unwrap());
-        assert!(!take_number(d.path(), "a", 1000, 1060).unwrap());
-        assert!(take_number(d.path(), "b", 1700, 1700).unwrap());
+        let file = d.path().join(USED);
+        let mut n = Numbers::default();
+        assert!(n.take(d.path(), "a", 1000, 1000).unwrap());
+        assert!(n.take(d.path(), "b", 1000, 1000).unwrap());
+        // Added, not written anew.
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a 1000\nb 1000\n");
+        assert!(!n.take(d.path(), "a", 1000, 1060).unwrap());
+        n.refused("r", 1000, 1000);
+        assert!(!n.take(d.path(), "r", 1000, 1000).unwrap());
+        let mut again = Numbers::default();
+        assert!(!again.take(d.path(), "b", 1000, 1060).unwrap());
+        // Half a line at the end is nothing; any other odd line is an error.
+        std::fs::write(&file, "a 1000\nb 10").unwrap();
+        let mut torn = Numbers::default();
+        assert!(!torn.take(d.path(), "a", 1000, 1000).unwrap());
+        assert!(torn.take(d.path(), "c", 1000, 1000).unwrap());
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["a 1000", "c 1000"]);
+        std::fs::write(&file, "{\nb 1000\n").unwrap();
+        assert!(Numbers::default().take(d.path(), "d", 1000, 1000).is_err());
+        assert!(Numbers::default().take(&d.path().join("gone"), "d", 1, 1).is_err());
+    }
+
+    #[test]
+    fn the_numbers_never_grow_past_their_bound() {
+        let d = tempfile::tempdir().unwrap();
+        let mut n = Numbers::default();
+        for i in 0..MOST_USED * 2 {
+            n.refused(&format!("r{i}"), 1000, 1000);
+        }
+        assert_eq!(n.seen.len(), MOST_USED / 2);
+        assert!(n.take(d.path(), "a", 1000, 1000).unwrap(), "room is kept");
+        n.seen.extend((0..MOST_USED).map(|i| (format!("x{i}"), 1000)));
+        assert!(n.take(d.path(), "b", 1000, 1000).is_err());
+        assert!(n.take(d.path(), "b", 1300, 1300).unwrap(), "the old ones went");
+        n.lines = MOST_USED;
+        assert!(n.take(d.path(), "c", 1300, 1300).unwrap());
         let text = std::fs::read_to_string(d.path().join(USED)).unwrap();
-        assert_eq!(text, r#"[["b",1700]]"#);
-        std::fs::write(d.path().join(USED), "{").unwrap();
-        assert!(take_number(d.path(), "c", 1700, 1700).is_err());
+        assert_eq!(text.lines().count(), 2, "written anew, without the old ones");
     }
 
     #[test]

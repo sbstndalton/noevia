@@ -11,7 +11,7 @@
 //!
 //! The switch is off until he turns it on. Off holds from the moment it is pressed, also when the file can't be written:
 //! what is under way sends nothing more, every open connection ends, and whoever asks from then on gets the one word
-//! "off". The answer to him waits up to two seconds until the connections are gone; what is left then is ended by force.
+//! "off". Nothing of hers can delay it: the switch is in memory, with locks of its own. The answer to him waits up to two seconds until the connections are gone; what is left then is ended by force.
 //!
 //! Chats that used the Diary: only while his Diary switch for her is on, and reading one is a Diary read (the bridge's
 //! `note_chat_read`: her model key gets the lock, the log gets a line) before a byte of it leaves.
@@ -42,13 +42,12 @@ use pieces::Ask;
 use serde_json::{json, Value};
 use server_auth::service::{self, Scope, ServiceTokenDenied};
 use server_auth::{Credential, Creds, Role};
-use server_projects::door_files::{self, Row};
+use server_projects::door_files::{self, Numbers, Row};
 use server_projects::door_read::No;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -74,8 +73,14 @@ pub const PAGE: &str = "/api/novie-door";
 const PAGE_LAST: &str = "/api/novie-door/last";
 
 const REQUESTS_A_MINUTE: usize = 120;
-/// Requests without a good key and signature, before anything of them is looked at.
+/// Requests without a good key, signature and time, before anything of them is looked at.
 const BAD_A_MINUTE: usize = 30;
+/// Everything that knocks, whatever becomes of it: a loop that asks again and again costs his app next to nothing.
+const KNOCKS_A_MINUTE: usize = 300;
+/// How many read his projects at the same time, and how long another one waits for its turn. Reading a long chat takes
+/// memory and a while, and every page of it reads it again.
+const READING: usize = 2;
+const TURN: Duration = Duration::from_secs(5);
 const CONNECTIONS: usize = 8;
 const MINUTE: Duration = Duration::from_secs(60);
 const HANDSHAKE: Duration = Duration::from_secs(10);
@@ -89,13 +94,27 @@ const FORCED: Duration = Duration::from_millis(200);
 /// Nothing here takes a body. One this long is read, so that a changed one is a wrong signature.
 const BODY: usize = 64 * 1024;
 
+/// His switch as it is now. The file is read once, at the start, and only written afterwards.
+struct Switch {
+    on: bool,
+    /// What the file says; `None`: nobody knows.
+    stored: Option<bool>,
+    changed: Option<i64>,
+    /// Counts his presses. Only the last one may write, and only it may open.
+    press: u64,
+}
+
 struct Live {
     /// Every connection ends when this changes.
     cut: watch::Sender<u64>,
-    /// He turned it off in this process, whatever the file says.
-    shut: AtomicBool,
-    /// The door's files are read and written by one at a time.
-    files: Mutex<()>,
+    /// Held for moments only, never while anything is read or written: nothing delays an "off".
+    switch: Mutex<Switch>,
+    /// The switch's file is written by one press at a time. Nothing of hers ever takes this.
+    storing: Mutex<()>,
+    /// The numbers used and the log: her requests' own files, one at a time.
+    files: Mutex<Numbers>,
+    reading: Arc<Semaphore>,
+    knocks: Mutex<VecDeque<Instant>>,
     asked: Mutex<VecDeque<Instant>>,
     bad: Mutex<VecDeque<Instant>>,
     /// The last refusal of `off` or `slow` in the log: one row a minute is enough of those.
@@ -126,17 +145,74 @@ impl Drop for Open {
 }
 
 impl Live {
-    fn new() -> Live {
+    /// `stored`: what the switch's file says and since when, or that it can't be read. Then she stays out, and he is
+    /// told that nothing is saved.
+    fn new(stored: Option<(bool, Option<i64>)>) -> Live {
         Live {
             cut: watch::channel(0).0,
-            shut: AtomicBool::new(false),
-            files: Mutex::new(()),
+            switch: Mutex::new(Switch {
+                on: stored.is_some_and(|(on, _)| on),
+                stored: stored.map(|(on, _)| on),
+                changed: stored.and_then(|(_, since)| since),
+                press: 0,
+            }),
+            storing: Mutex::new(()),
+            files: Mutex::default(),
+            reading: Arc::new(Semaphore::new(READING)),
+            knocks: Mutex::default(),
             asked: Mutex::default(),
             bad: Mutex::default(),
             refused: Mutex::default(),
             connections: Arc::new(Semaphore::new(CONNECTIONS)),
             open: Mutex::default(),
         }
+    }
+
+    fn switch(&self) -> MutexGuard<'_, Switch> {
+        // Whoever panicked with it: an "off" must get through.
+        self.switch.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn on(&self) -> bool {
+        self.switch().on
+    }
+
+    /// His press, in the moment it comes. An "off" holds from here on; an "on" not before it is stored.
+    fn press(&self, on: bool) -> u64 {
+        let mut switch = self.switch();
+        if !on {
+            switch.on = false;
+        }
+        switch.press += 1;
+        switch.press
+    }
+
+    /// Stores press number `press`, unless a later one came: that one decides. Blocking. Whether there is nothing left
+    /// to say about it: stored, or overtaken.
+    fn store(&self, dir: &Path, press: u64, on: bool, now_s: i64) -> bool {
+        let _one = self.storing.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut switch = self.switch();
+            if switch.press != press {
+                return true;
+            }
+            // A page that only says again what is stored changes no date.
+            if switch.stored == Some(on) {
+                switch.on = on;
+                return true;
+            }
+        }
+        let stored = door_files::set_switch(dir, on, now_s).is_ok();
+        let mut switch = self.switch();
+        if stored {
+            switch.stored = Some(on);
+            switch.changed = Some(now_s);
+            // An "off" that came while this was written has the last word, and writes next.
+            if switch.press == press {
+                switch.on = on;
+            }
+        }
+        stored
     }
 
     /// For a new connection: the sign to end, then its number. In this order: what has a number hears the sign.
@@ -205,6 +281,34 @@ pub mod testing {
     use super::{App, Live};
     use std::sync::Arc;
 
+    /// Takes every place for reading, until what comes back is dropped.
+    pub fn hold_reading(app: &App) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let live = &app.config.novie_door.as_ref()?.live;
+        let all = u32::try_from(super::READING).ok()?;
+        Arc::clone(&live.reading).try_acquire_many_owned(all).ok()
+    }
+
+    /// Her files are busy for so long: a slow disk under a request of hers.
+    pub fn busy_files(app: &App, how_long: std::time::Duration) {
+        if let Some(settings) = app.config.novie_door.as_ref() {
+            let live = Arc::clone(&settings.live);
+            let (held, is_held) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _files = live.files.lock();
+                let _ = held.send(());
+                std::thread::sleep(how_long);
+            });
+            let _ = is_held.recv();
+        }
+    }
+
+    /// Off without telling the connections, to see what a request under way does by itself.
+    pub fn off_without_a_cut(app: &App) {
+        if let Some(settings) = app.config.novie_door.as_ref() {
+            settings.live.press(false);
+        }
+    }
+
     /// A connection that never listens to the sign to end. The task answers when it is ended by force.
     pub fn stubborn(app: &App) -> Option<tokio::task::JoinHandle<()>> {
         let live: Arc<Live> = Arc::clone(&app.config.novie_door.as_ref()?.live);
@@ -266,13 +370,21 @@ impl Settings {
         let her_key = sign::public_half(&file(HER_KEY_FILE_ENV, 0o022)?).ok_or_else(|| {
             format!("{HER_KEY_FILE_ENV}: want one Ed25519 public key (-----BEGIN PUBLIC KEY-----)")
         })?;
+        let data = get("UI_DATA_DIR").filter(|d| !d.is_empty());
+        let stored = match data.map(|d| server_projects::store::user_dir(Path::new(&d), &account)) {
+            Some(Ok(dir)) => door_files::switch(&dir).ok(),
+            _ => Some((false, None)),
+        };
+        if stored.is_none() {
+            eprintln!("[novie-door] the switch's file can't be read: she stays out until he sets it again");
+        }
         Ok(Some(Settings {
             account,
             bind,
             client,
             tls: tls(&cert, &key)?,
             her_key,
-            live: Arc::new(Live::new()),
+            live: Arc::new(Live::new(stored)),
         }))
     }
 
@@ -567,31 +679,47 @@ async fn admitted(
     req: Request<Incoming>,
 ) -> Result<Value, Refusal> {
     let live = &settings.live;
+    room(&live.knocks, KNOCKS_A_MINUTE, true).map_err(Refusal::Slow)?;
     room(&live.bad, BAD_A_MINUTE, false).map_err(Refusal::Slow)?;
     let signed = signed(app, settings, req).await;
-    if matches!(signed, Err(Refusal::Key | Refusal::Signature)) {
+    if matches!(
+        signed,
+        Err(Refusal::Key | Refusal::Signature | Refusal::Late)
+    ) {
         let _ = room(&live.bad, BAD_A_MINUTE, true);
     }
     let (parts, number, at, empty) = signed?;
-    // Hers, from here on. The number first, so that not even a refused request can come again.
-    let once = with_files(app, settings, move |dir| {
-        door_files::take_number(dir, &number, at, now_s()).ok()
-    });
-    match once.await {
-        Some(true) => {}
-        Some(false) => return Err(Refusal::Twice),
-        None => return Err(Refusal::Unavailable),
-    }
+    // Hers, from here on. What is refused anyway costs no write: its number is only kept in memory.
     let ask = Ask::of(parts.uri.path()).filter(|_| parts.method == Method::GET && empty);
     let kind = ask.as_ref().map_or("other", Ask::kind);
-    let done = if !is_on(app, settings).await {
-        Err((Refusal::Off, None))
-    } else if let Err(until) = room(&live.asked, REQUESTS_A_MINUTE, true) {
-        Err((Refusal::Slow(until), None))
-    } else if let Some(ask) = ask {
-        read(app, settings, ask, parts.uri.query()).await
+    let refused = if live.on() {
+        // A number that comes twice counts here, too.
+        room(&live.asked, REQUESTS_A_MINUTE, true)
+            .err()
+            .map(Refusal::Slow)
     } else {
-        Err((Refusal::Missing, None))
+        Some(Refusal::Off)
+    };
+    let done = if let Some(no) = refused {
+        with_files(app, settings, move |_, numbers| {
+            numbers.refused(&number, at, now_s());
+            Some(())
+        })
+        .await;
+        Err((no, None))
+    } else {
+        let once = with_files(app, settings, move |dir, numbers| {
+            numbers.take(dir, &number, at, now_s()).ok()
+        });
+        match once.await {
+            Some(true) => {}
+            Some(false) => return Err(Refusal::Twice),
+            None => return Err(Refusal::Unavailable),
+        }
+        match ask {
+            Some(ask) => read(app, settings, ask, parts.uri.query()).await,
+            None => Err((Refusal::Missing, None)),
+        }
     };
     let (project, diary, result) = match &done {
         Ok((_, project, diary)) => (project.clone(), *diary, "ok"),
@@ -605,7 +733,7 @@ async fn admitted(
         result: result.to_owned(),
     };
     if worth_a_row(live, &done)
-        && with_files(app, settings, move |dir| door_files::note(dir, &row).ok())
+        && with_files(app, settings, move |dir, _| door_files::note(dir, &row).ok())
             .await
             .is_none()
     {
@@ -613,7 +741,7 @@ async fn admitted(
     }
     let (body, ..) = done.map_err(|(no, _)| no)?;
     // He may have turned it off while this was read.
-    if !is_on(app, settings).await {
+    if !live.on() {
         return Err(Refusal::Off);
     }
     Ok(body)
@@ -704,7 +832,11 @@ type Done = Result<(Value, Option<String>, bool), (Refusal, Option<String>)>;
 async fn read(app: &Arc<App>, settings: &Settings, ask: Ask, query: Option<&str>) -> Done {
     let user = settings.account.as_str();
     let diary_on = matches!(ask, Ask::Item(..)) && bridge::chats_open(app, user).await;
-    let read = pieces::read(app, user, ask, diary_on)
+    let turn = Arc::clone(&settings.live.reading).acquire_owned();
+    let Ok(Ok(place)) = tokio::time::timeout(TURN, turn).await else {
+        return Err((Refusal::Slow(now_s() + TURN.as_secs() as i64), None));
+    };
+    let read = pieces::read(app, user, ask, diary_on, place)
         .await
         .map_err(|(no, project)| (no.into(), project))?;
     let project = read.project;
@@ -724,26 +856,22 @@ async fn read(app: &Arc<App>, settings: &Settings, ask: Ask, query: Option<&str>
     Ok((body, project, read.got.diary))
 }
 
-/// Runs `f` on the account's folder, one at a time, off the async threads. `None`: it didn't work.
+/// Runs `f` on her files in the account's folder, one at a time, off the async threads. `None`: it didn't work.
 async fn with_files<T: Send + 'static>(
     app: &Arc<App>,
     settings: &Settings,
-    f: impl FnOnce(&Path) -> Option<T> + Send + 'static,
+    f: impl FnOnce(&Path, &mut Numbers) -> Option<T> + Send + 'static,
 ) -> Option<T> {
     let dir: PathBuf = app.config.data_dir.clone()?;
     let settings = settings.clone();
     tokio::task::spawn_blocking(move || {
-        let _one = settings.live.files.lock().ok()?;
-        f(&server_projects::store::user_dir(&dir, &settings.account).ok()?)
+        let mut numbers = settings.live.files.lock().ok()?;
+        let dir = server_projects::store::user_dir(&dir, &settings.account).ok()?;
+        f(&dir, &mut numbers)
     })
     .await
     .ok()
     .flatten()
-}
-
-async fn is_on(app: &Arc<App>, settings: &Settings) -> bool {
-    !settings.live.shut.load(Ordering::SeqCst)
-        && with_files(app, settings, |dir| Some(door_files::switch(dir).0)).await == Some(true)
 }
 
 // ── his side ──
@@ -839,38 +967,37 @@ fn say(body: &mut Value, connections: Option<&str>) {
 }
 
 /// Off holds at once and in any case; on only once it is stored. Whether it is stored, and after an "off" whether the
-/// connections are gone.
+/// connections are gone; nothing about them when an "on" came in the meantime, because then there may be new ones.
 async fn set(app: &Arc<App>, settings: &Settings, on: bool) -> (bool, Option<bool>) {
-    let live = &settings.live;
-    let told = (!on).then(|| {
-        live.shut.store(true, Ordering::SeqCst);
-        live.end_all()
+    let live = Arc::clone(&settings.live);
+    let press = live.press(on);
+    let told = (!on).then(|| live.end_all());
+    let data = app.config.data_dir.clone();
+    let (writer, account) = (Arc::clone(&live), settings.account.clone());
+    let stored = tokio::task::spawn_blocking(move || {
+        data.and_then(|d| server_projects::store::user_dir(&d, &account).ok())
+            .is_some_and(|dir| writer.store(&dir, press, on, now_s()))
     });
-    let stored = with_files(app, settings, move |dir| {
-        // A page that only says again what is so changes no date.
-        if door_files::switch(dir).0 == on {
-            return Some(());
+    let stored = async { stored.await.unwrap_or(false) };
+    // Side by side: a slow disk doesn't put off the end by force.
+    let gone = async {
+        match told {
+            Some(until) => Some(live.all_gone(until).await),
+            None => None,
         }
-        door_files::set_switch(dir, on, now_s()).ok()
-    })
-    .await
-    .is_some();
-    if on && stored {
-        live.shut.store(false, Ordering::SeqCst);
-    }
-    let closed = match told {
-        Some(until) => Some(live.all_gone(until).await),
-        None => None,
     };
-    (stored, closed)
+    let (stored, closed) = tokio::join!(stored, gone);
+    (stored, closed.filter(|_| !live.on()))
 }
 
 async fn state(app: &Arc<App>, settings: &Settings) -> Option<Value> {
-    let (stored, changed) = with_files(app, settings, |dir| Some(door_files::switch(dir))).await?;
-    let shut = settings.live.shut.load(Ordering::SeqCst);
-    // He turned it off and the file still says on: off holds only until the next start, and since when isn't stored.
-    let saved = !(shut && stored);
-    let (on, changed) = (stored && !shut, changed.filter(|_| saved));
+    let (on, saved, changed) = {
+        let switch = settings.live.switch();
+        // Not saved: he turned it off and the file says something else, or nobody knows what. Off holds until the next
+        // start, and since when isn't stored.
+        let saved = switch.stored == Some(switch.on);
+        (switch.on, saved, switch.changed.filter(|_| saved))
+    };
     let (layer, account) = (Arc::clone(app), settings.account.clone());
     let token = tokio::task::spawn_blocking(move || her_token(&layer, &account))
         .await
@@ -904,7 +1031,7 @@ fn her_token(app: &App, account: &str) -> Option<Value> {
 }
 
 async fn last(app: &Arc<App>, settings: &Settings) -> Option<Value> {
-    let rows = with_files(app, settings, |dir| door_files::last(dir).ok()).await?;
+    let rows = with_files(app, settings, |dir, _| door_files::last(dir).ok()).await?;
     let names = pieces::names(app, &settings.account).await.ok()?;
     let entries: Vec<Value> = rows
         .into_iter()

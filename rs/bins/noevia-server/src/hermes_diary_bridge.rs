@@ -2366,7 +2366,12 @@ fn now_utc_iso() -> String {
     Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn record_audit(app: &App, mut entry: AuditEntry) {
+fn record_audit(app: &App, entry: AuditEntry) {
+    let _ = audit_written(app, entry);
+}
+
+/// [`record_audit`], and whether the row is in the account's file: for a reader that gives nothing out without it.
+fn audit_written(app: &App, mut entry: AuditEntry) -> bool {
     entry.model_id = sanitise_audit_model_id(entry.model_id.as_deref());
     if app.hermes_diary_bridge.scope_mode() == TaintScopeMode::Account
         && !app.config.diary_persistent_grant
@@ -2390,13 +2395,13 @@ fn record_audit(app: &App, mut entry: AuditEntry) {
                 MAX_UNKNOWN_AUDIT_PER_IP_PER_MIN,
                 Instant::now(),
             ) {
-                return;
+                return false;
             }
             guard.unknown_audit.push_front(entry);
             while guard.unknown_audit.len() > MAX_UNKNOWN_AUDIT {
                 guard.unknown_audit.pop_back();
             }
-            return;
+            return false;
         }
         let q = guard.audit_by_user.entry(user_id.clone()).or_default();
         q.push_front(entry);
@@ -2412,11 +2417,12 @@ fn record_audit(app: &App, mut entry: AuditEntry) {
                 let path = dir.join("hermes-diary-audit.jsonl");
                 if let Ok(mut f) = open_append_0600(&path) {
                     use std::io::Write as _;
-                    let _ = writeln!(f, "{line}");
+                    return f.write_all(format!("{line}\n").as_bytes()).is_ok();
                 }
             }
         }
     }
+    false
 }
 
 fn open_append_0600(path: &Path) -> std::io::Result<std::fs::File> {

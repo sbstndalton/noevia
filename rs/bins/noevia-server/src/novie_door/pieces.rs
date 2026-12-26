@@ -7,6 +7,10 @@ use serde_json::{json, Value};
 use server_projects::door_read::{By, Got, No, Piece, Reader};
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::OwnedSemaphorePermit;
+
+/// A place for reading. Whatever reads holds it to its end, also when nobody waits for the answer any more.
+type Place = Option<Arc<OwnedSemaphorePermit>>;
 
 pub const PREFIX: &str = "/api/novie/v1";
 /// Characters of text in one answer, and pieces in it. What is left comes with `next`.
@@ -77,10 +81,12 @@ pub struct Read {
 async fn with_reader<T: Send + 'static>(
     app: &Arc<App>,
     user: &str,
+    place: &Place,
     f: impl FnOnce(&Reader<'_>) -> Result<T, No> + Send + 'static,
 ) -> Result<T, No> {
-    let (app, user) = (Arc::clone(app), user.to_owned());
+    let (app, user, place) = (Arc::clone(app), user.to_owned(), place.clone());
     tokio::task::spawn_blocking(move || {
+        let _place = place;
         let data_dir: PathBuf = app.config.data_dir.clone().ok_or(No::Unavailable)?;
         let diary = project_routes::diary_folder(&app, &user).ok_or(No::Unavailable)?;
         let used = |chat: &str| crate::chat_graph::used_diary(&data_dir, &user, chat);
@@ -101,7 +107,7 @@ async fn with_reader<T: Send + 'static>(
 
 /// Names of his projects, for the log he sees.
 pub async fn names(app: &Arc<App>, user: &str) -> Result<Vec<(String, String)>, No> {
-    with_reader(app, user, |r| r.names()).await
+    with_reader(app, user, &None, |r| r.names()).await
 }
 
 /// Reads. On a refusal the project comes along when it is one of his.
@@ -110,23 +116,25 @@ pub async fn read(
     user: &str,
     ask: Ask,
     diary_on: bool,
+    place: OwnedSemaphorePermit,
 ) -> Result<Read, (No, Option<String>)> {
+    let place = &Some(Arc::new(place));
     let nowhere = |no| (no, None);
     match ask {
-        Ask::Projects => with_reader(app, user, |r| r.projects())
+        Ask::Projects => with_reader(app, user, place, |r| r.projects())
             .await
             .map(|got| Read { got, project: None })
             .map_err(nowhere),
         Ask::Project(p) => {
             let project = Some(p.clone());
-            with_reader(app, user, move |r| r.parts(&p))
+            with_reader(app, user, place, move |r| r.parts(&p))
                 .await
                 .map(|got| Read { got, project })
                 .map_err(nowhere)
         }
         Ask::Item(p, item) => {
             let project = p.clone();
-            with_reader(app, user, move |r| r.item(&p, &item, diary_on))
+            with_reader(app, user, place, move |r| r.item(&p, &item, diary_on))
                 .await
                 .map(|got| Read {
                     got,
@@ -138,13 +146,13 @@ pub async fn read(
             got: nothing(),
             project: None,
         }),
-        Ask::Code => with_reader(app, user, |r| r.code())
+        Ask::Code => with_reader(app, user, place, |r| r.code())
             .await
             .map(|got| Read { got, project: None })
             .map_err(nowhere),
         Ask::Task(_) if !code_on(app).await => Err(nowhere(No::Missing)),
-        Ask::Task(t) => task(app, user, t).await.map_err(nowhere),
-        Ask::Waiting => waiting(app, user).await.map_err(nowhere),
+        Ask::Task(t) => task(app, user, t, place).await.map_err(nowhere),
+        Ask::Waiting => waiting(app, user, place).await.map_err(nowhere),
     }
 }
 
@@ -164,34 +172,42 @@ async fn code_on(app: &Arc<App>) -> bool {
     .unwrap_or(false)
 }
 
-/// The question a code task waits with, if it does. Its words quote files and commands, so they are nobody's.
-fn question(card: &JValue) -> Option<Piece> {
-    let id = card.get("id").as_str()?;
-    let piece = Piece::new(id, "question", By::Foreign).state("waiting");
-    Some(match card.get("action").as_str() {
+/// The question code task `task` waits with, if it does, and its card: asked by the running task (`facts`), or written
+/// down in its journal (`waits`). Its words quote files and commands, so they are nobody's.
+fn question<'c>(
+    facts: &'c JValue,
+    task: &str,
+    waits: Option<&'c JValue>,
+) -> Option<(Piece, &'c JValue)> {
+    let card = match facts.get("approvals").get(task) {
+        JValue::Undefined => waits?,
+        card => card,
+    };
+    let piece = Piece::new(card.get("id").as_str()?, "question", By::Foreign).state("waiting");
+    let piece = match card.get("action").as_str() {
         Some(action) => piece.title(action),
         None => piece,
-    })
+    };
+    Some((piece, card))
 }
 
-async fn task(app: &Arc<App>, user: &str, id: String) -> Result<Read, No> {
+async fn task(app: &Arc<App>, user: &str, id: String, place: &Place) -> Result<Read, No> {
     let task = id.clone();
-    let (project, mut pieces) = with_reader(app, user, move |r| r.code_task(&task)).await?;
+    let (project, mut pieces, waits) = with_reader(app, user, place, move |r| r.code_task(&task)).await?;
     let dir = app.config.data_dir.clone().ok_or(No::Unavailable)?;
     let facts = code_routes::facts(app, &dir, user)
         .await
         .ok_or(No::Unavailable)?;
-    let card = facts.get("approvals").get(&id);
-    if let Some(piece) = question(card) {
+    if let Some((piece, card)) = question(&facts, &id, waits.as_ref()) {
         pieces.push(piece.text(&wtf16::stringify_pretty(card).unwrap_or_default()));
     }
     let permit = Arc::clone(&app.code_changes_reads)
         .try_acquire_owned()
         .map_err(|_| No::Unavailable)?;
     let service = code_routes::service(app);
-    let (user, of) = (user.to_owned(), project.clone());
+    let (user, of, place) = (user.to_owned(), project.clone(), place.clone());
     let changes = tokio::task::spawn_blocking(move || {
-        let _held = permit;
+        let _held = (permit, place);
         let dir = server_projects::store::user_dir(&dir, &user).ok()?;
         service.changes(dir.to_str()?, &of, &id).ok()
     })
@@ -220,16 +236,16 @@ async fn task(app: &Arc<App>, user: &str, id: String) -> Result<Read, No> {
 }
 
 /// What waits for his yes: in code tasks, and in the chats of his projects. Goals are not in it yet.
-async fn waiting(app: &Arc<App>, user: &str) -> Result<Read, No> {
+async fn waiting(app: &Arc<App>, user: &str, place: &Place) -> Result<Read, No> {
     let mut pieces = Vec::new();
     if code_on(app).await {
         let dir = app.config.data_dir.clone().ok_or(No::Unavailable)?;
         let facts = code_routes::facts(app, &dir, user)
             .await
             .ok_or(No::Unavailable)?;
-        let tasks = with_reader(app, user, |r| r.code()).await?;
-        for t in tasks.pieces {
-            if let Some(mut piece) = question(facts.get("approvals").get(&t.id)) {
+        let tasks = with_reader(app, user, place, |r| r.code_with_questions()).await?;
+        for (t, waits) in tasks {
+            if let Some((mut piece, _)) = question(&facts, &t.id, waits.as_ref()) {
                 let action = piece.title.take().unwrap_or_default();
                 let of = t.title.unwrap_or_default();
                 pieces.push(piece.title(&format!("{action}: {of}")));
@@ -238,7 +254,7 @@ async fn waiting(app: &Arc<App>, user: &str) -> Result<Read, No> {
     }
     let (registry, his) = (Arc::clone(app), user.to_owned());
     pieces.extend(
-        with_reader(app, user, move |r| {
+        with_reader(app, user, place, move |r| {
             let mut found = Vec::new();
             for (_, chat) in r.project_chats()? {
                 let open = registry

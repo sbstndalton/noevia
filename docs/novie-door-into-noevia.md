@@ -52,7 +52,7 @@ yet, because she can't write.
 The door is a listener of its own, with TLS. The public listener doesn't know its addresses. A request needs all of this, in
 this order: it comes from the one allowed address (others get no byte); no header of a proxy or tunnel; a `workspace:novie`
 service token of the one account; a signature by the key on her machine; a time at most 60 seconds off; a number never used
-before (kept on disk, so also after a restart); the switch on.
+before (those of answered requests are kept on disk, so also after a restart); the switch on.
 
 - **The token** has `workspace:novie` as its only scope. Only a command on the server makes it (below), no page and no route,
   for the one account and one at a time. It opens no other address, and no other key opens this list. A cookie beside it
@@ -74,8 +74,9 @@ isn't known is left out. The next page is the same address with `?after=<cursor>
 once; a longer text goes on under the same id.
 
 A no is `{"error": "<word>"}`: `key` (401), `signature`, `late`, `twice`, `off`, `diary_off` (403), `missing` (404, also for
-another account's id), `slow` (429, with `until`), `unavailable` (503). Limits: 120 requests a minute, 8 connections, and 30 requests
-a minute without a good key or signature.
+another account's id), `slow` (429, with `until`), `unavailable` (503). Limits: 120 requests a minute, 8 connections, 30 requests
+a minute without a good key, signature or time, 300 of any kind. Two are read at a time; whoever waits longer than 5 seconds
+gets `slow`. A document over 16 MiB or a stored chat over 32 MiB comes without text, with the state `too_long`.
 
 ## The switch
 
@@ -90,7 +91,9 @@ In the signed-in browser of the one account, as an administrator; for everybody 
 Off holds from the moment it is pressed: what is under way sends nothing more, every open connection ends, and a new one
 gets the one word `off`. The answer waits up to two seconds until the connections are gone; what is left then is ended by
 force, and the server's log gets their number. "Closing" never means "still allowed". Off holds until the next "on" or restart even if it can't be
-stored; the answer is then 503 with `connections`, and `saved` stays false until an "off" is stored.
+stored; the answer is then 503 with `connections`, and `saved` stays false until an "off" is stored. `saved` is false too
+when the switch's file can't be read at the start: she stays out until he sets it again. The last press counts, also from
+two tabs at once: an "off" always wins over an "on" that began before it. Nothing of hers can delay it.
 
 **The log** (`novie-door-log.jsonl` in the account's folder) has the time, one word for what it was, the project's id, whether
 it was a chat that used the Diary, and one word for how it went: `ok`, `missing`, `diary_off`, `off`,

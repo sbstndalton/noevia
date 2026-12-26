@@ -986,8 +986,14 @@ async fn a_number_counts_once_also_after_a_restart() {
         200,
         "the switch is still on"
     );
-    // The list of numbers is broken: nothing is answered.
-    std::fs::write(account(d.path(), OWNER_A).join("novie-door-used.json"), "{").unwrap();
+    // The list of numbers can't be written, or read at the next start: nothing is answered.
+    drop(door);
+    let list = account(d.path(), OWNER_A).join("novie-door-used.txt");
+    std::fs::write(&list, "{\n").unwrap();
+    let door = open_with(d.path(), &[]).await;
+    assert_eq!(door.no(&get_("/projects")).await, no(503, "unavailable"));
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
     assert_eq!(door.no(&get_("/projects")).await, no(503, "unavailable"));
 }
 
@@ -1673,6 +1679,243 @@ async fn too_many_at_once_are_told_until_when() {
         (&last[0]["result"], &last[0]["times"]),
         (&json!("slow"), &json!(1))
     );
+}
+
+/// A request that names question `id` in the journal of code task `task`.
+fn code_question(dir: &Path, task: &str, project: &str, id: &str, action: &str) {
+    code_task(dir, task, project, "Paint the door");
+    let file = account(dir, OWNER_A).join("jobs").join(format!("{task}.jsonl"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut rows: Vec<&str> = text.lines().take(2).collect();
+    let asked = json!({"job": task, "seq": 3, "type": "approval.requested", "at": 1_798_000_002_000_i64,
+        "data": {"action": action, "parked": {"id": id, "kind": "review"}}})
+    .to_string();
+    rows.push(&asked);
+    std::fs::write(&file, format!("{}\n", rows.join("\n"))).unwrap();
+}
+
+#[tokio::test]
+async fn a_question_in_a_tasks_journal_waits_too_and_none_of_a_hidden_project() {
+    use noevia_server::approval_registry::{Kind, Question};
+    const ASKS: &str = "44444444-4444-4444-8444-444444444444";
+    const HIDDEN: &str = "55555555-5555-4555-8555-555555555555";
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    furnish(d.path());
+    let file = account(d.path(), OWNER_A).join("projects.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    v["projects"][2]["chats"] = json!([{"id": "c-hidden", "title": MARK}]);
+    std::fs::write(&file, v.to_string()).unwrap();
+    chat(d.path(), "c-hidden", json!([{"role": "user", "content": "x"}]));
+    code_question(d.path(), ASKS, "proj-lamp", "q-asks", "review_change");
+    code_question(d.path(), HIDDEN, "cowork-diary-extras", "q-hidden", MARK);
+    let door = open_with(d.path(), &[]).await;
+    door.set(true).await;
+    let question = Question {
+        id: "q-hidden-chat".into(),
+        user: OWNER_A.into(),
+        kind: Kind::Write,
+        chat: Some("c-hidden".into()),
+        scope: None,
+        binding: None,
+        once: false,
+    };
+    door.b.app.approvals.open(question).unwrap();
+    let r = door.get("/waiting").await;
+    assert!(!r.body.contains(MARK) && !r.body.contains("q-hidden"), "{}", r.body);
+    assert_eq!(
+        r.json()["pieces"],
+        json!([{"id": "q-asks", "kind": "question", "by": "foreign", "title": "review_change: Paint the door", "state": "waiting"}])
+    );
+    let task = door.pieces(&format!("/code/{ASKS}")).await;
+    assert_eq!(find(&task, "q-asks")["title"], "review_change");
+    assert_eq!(door.no(&get_(&format!("/code/{HIDDEN}"))).await, no(404, "missing"));
+}
+
+#[tokio::test]
+async fn nothing_of_hers_delays_his_off() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    // Her files are stuck for four seconds, and a request of hers hangs in them.
+    novie_door::testing::busy_files(&door.b.app, Duration::from_secs(4));
+    let mut hangs = door.line().await.unwrap();
+    hangs.write_all(&get_("/projects").raw()).await.unwrap();
+    hangs.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let since = std::time::Instant::now();
+    let off = door.set(false).await.json();
+    let page = door.his("GET", PAGE, "").await.json();
+    assert!(since.elapsed() < Duration::from_millis(1500), "{:?}", since.elapsed());
+    assert_eq!((&off["on"], &off["saved"], &off["connections"]), (&json!(false), &json!(true), &json!("closed")));
+    assert_eq!((&page["on"], &page["saved"]), (&json!(false), &json!(true)));
+}
+
+#[tokio::test]
+async fn asking_while_it_is_off_writes_nothing_of_the_numbers_and_late_ones_count() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    assert_eq!(door.get("/projects").await.status, 200);
+    let list = account(d.path(), OWNER_A).join("novie-door-used.txt");
+    let before = std::fs::read_to_string(&list).unwrap();
+    assert_eq!(before.lines().count(), 1);
+    door.set(false).await;
+    for _ in 0..5 {
+        assert_eq!(door.no(&get_("/projects")).await, no(403, "off"));
+    }
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), before);
+    door.set(true).await;
+    // One that comes twice counts like any other.
+    let ask = get_("/projects");
+    let mut line = door.line().await.unwrap();
+    for i in 0..119 {
+        let r = say(&mut line, &ask.raw()).await.unwrap();
+        assert_eq!(r.status, if i == 0 { 200 } else { 403 }, "{i}: {}", r.body);
+    }
+    assert_eq!(say(&mut line, &ask.raw()).await.unwrap().status, 429);
+    // So do late ones, with the wrong keys.
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let mut line = door.line().await.unwrap();
+    for i in 0..31 {
+        let mut ask = get_("/projects");
+        ask.time -= 100;
+        let r = say(&mut line, &ask.raw()).await.unwrap();
+        assert_eq!(r.status, if i < 30 { 403 } else { 429 }, "{i}: {}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn an_off_while_something_is_read_holds_the_answer_back() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    // The request is past the first look at the switch and waits for its turn to read.
+    let place = novie_door::testing::hold_reading(&door.b.app).unwrap();
+    let ask = get_("/projects");
+    let meanwhile = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        novie_door::testing::off_without_a_cut(&door.b.app);
+        drop(place);
+    };
+    let (got, ()) = tokio::join!(door.no(&ask), meanwhile);
+    assert_eq!(got, no(403, "off"));
+}
+
+#[tokio::test]
+async fn no_more_than_two_read_at_a_time() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let place = novie_door::testing::hold_reading(&door.b.app).unwrap();
+    let since = std::time::Instant::now();
+    let r = door.get("/projects").await;
+    assert_eq!((r.status, &r.json()["error"]), (429, &json!("slow")));
+    assert!(since.elapsed() >= Duration::from_secs(5));
+    // His own page doesn't stand in that line.
+    assert_eq!(door.last().await[0]["result"], "slow");
+    drop(place);
+    assert_eq!(door.get("/projects").await.status, 200);
+}
+
+#[tokio::test]
+async fn what_is_far_too_long_is_named_and_not_read() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    furnish(d.path());
+    let home = account(d.path(), OWNER_A);
+    let (just, over) = ("a".repeat(64), "b".repeat(64));
+    let folder = home.join("project-sources/proj-lamp");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{just}.txt")), "short").unwrap();
+    let long = std::fs::File::create(folder.join(format!("{over}.txt"))).unwrap();
+    long.set_len(16 * 1024 * 1024 + 1).unwrap();
+    let file = home.join("projects.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    v["projects"][0]["files"] = json!([{"name": "just.md", "textRef": just}, {"name": "over.md", "textRef": over}]);
+    std::fs::write(&file, v.to_string()).unwrap();
+    let chat = std::fs::OpenOptions::new().append(true).open(home.join("history-c-plain.json")).unwrap();
+    chat.set_len(32 * 1024 * 1024 + 1).unwrap();
+    let door = open_with(d.path(), &[]).await;
+    door.set(true).await;
+    door.diary(true).await;
+    let parts = door.pieces("/projects/proj-lamp").await;
+    for (title, state, text) in [("just.md", None, Some("short")), ("over.md", Some("too_long"), None)] {
+        let id = parts.iter().find(|p| p["title"] == title).unwrap()["id"].as_str().unwrap();
+        let got = door.pieces(&format!("/projects/proj-lamp/items/{id}")).await;
+        assert_eq!((got[0]["state"].as_str(), got[0]["text"].as_str()), (state, text), "{title}");
+    }
+    let got = door.pieces("/projects/proj-lamp/items/chat:c-plain").await;
+    assert_eq!(got, [json!({"id": "chat:c-plain", "kind": "chat", "by": "foreign", "state": "too_long"})]);
+}
+
+#[tokio::test]
+async fn eight_connections_and_no_more() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let mut lines = Vec::new();
+    for i in 0..8 {
+        let mut line = door.line().await.unwrap();
+        let r = say(&mut line, &get_("/projects").raw()).await.unwrap();
+        assert_eq!(r.status, 200, "{i}");
+        lines.push(line);
+    }
+    assert!(door.line().await.is_err(), "a ninth");
+    lines.pop();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(door.get("/projects").await.status, 200);
+}
+
+#[tokio::test]
+async fn a_body_is_read_up_to_its_limit_only() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    // Both are signed as they are. The first is read and is no read of hers; the second isn't read to its end.
+    for (long, want) in [(64 * 1024, no(404, "missing")), (64 * 1024 + 1, no(403, "signature"))] {
+        let body: &'static str = Box::leak("x".repeat(long).into_boxed_str());
+        let mut ask = get_("/projects");
+        ask.body = (body, body);
+        assert_eq!(door.no(&ask).await, want, "{long}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_his_from_another_site_gets_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let door = open(d.path()).await;
+    let addr = door.b.public_addr;
+    for path in [PAGE.to_owned(), format!("{PAGE}/last")] {
+        for (site, open) in [("same-origin", true), ("cross-site", false), ("same-site", false), ("none", false)] {
+            let mut h = cookie_hdrs(addr, COOKIE_A);
+            h.push(format!("Sec-Fetch-Site: {site}"));
+            let r = send(addr, "GET", &path, &h, "").await;
+            assert_eq!(r.status == 200, open, "{path} {site}: {}", r.body);
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_page_of_a_diary_chat_is_a_diary_read_and_none_comes_without_its_line() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    furnish(d.path());
+    let mut many: Vec<Value> = (0..250).map(|i| json!({"role": "user", "content": format!("n{i}")})).collect();
+    many.push(json!({"role": "assistant", "content": MARK, "toolCalls": [{"name": "diary_search", "args": "{}"}]}));
+    chat(d.path(), "c-diary", json!(many));
+    let door = open_with(d.path(), &[]).await;
+    door.set(true).await;
+    door.diary(true).await;
+    let log = account(d.path(), OWNER_A).join("hermes-diary-audit.jsonl");
+    let reads = || std::fs::read_to_string(&log).unwrap().matches("read_chat").count();
+    let first = door.get("/projects/proj-lamp/items/chat:c-diary").await.json();
+    assert_eq!(reads(), 1);
+    let next = format!("/projects/proj-lamp/items/chat:c-diary?after={}", first["next"].as_str().unwrap());
+    let r = door.get(&next).await;
+    assert!(r.status == 200 && r.body.contains(MARK));
+    assert_eq!(reads(), 2, "the second page counts, too");
+    // The line can't be written: nothing comes, on neither page.
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    for path in ["/projects/proj-lamp/items/chat:c-diary", &next] {
+        assert_eq!(door.no(&get_(path)).await, no(403, "diary_off"), "{path}");
+    }
 }
 
 #[tokio::test]

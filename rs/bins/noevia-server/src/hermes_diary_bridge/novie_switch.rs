@@ -667,7 +667,7 @@ pub(crate) async fn note_chat_read(
     )
     .await
     .map_err(|_| ())?;
-    record_audit(
+    let written = audit_written(
         app,
         AuditEntry {
             id: random_uuid_v4(),
@@ -692,7 +692,7 @@ pub(crate) async fn note_chat_read(
             taint_scope_mode: Some(app.hermes_diary_bridge.scope_mode().as_str().to_owned()),
         },
     );
-    Ok(())
+    written.then_some(()).ok_or(())
 }
 
 // ── the pickup (Surface B) ──

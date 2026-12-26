@@ -227,7 +227,7 @@ fn only_his_own_routes_write_a_projects_goal_instructions_and_memory() {
 /// "Off" says that the connections are gone only when they are. After two seconds it ends by force what is left.
 #[tokio::test(start_paused = true)]
 async fn off_waits_two_seconds_then_ends_what_is_left_by_force() {
-    let live = Arc::new(Live::new());
+    let live = Arc::new(Live::new(Some((true, None))));
     let now = tokio::time::Instant::now;
     let since = now();
     assert!(live.all_gone(live.end_all()).await, "there is none");
@@ -267,4 +267,84 @@ async fn off_waits_two_seconds_then_ends_what_is_left_by_force() {
     assert!(!live.all_gone(live.end_all()).await);
     drop(held);
     assert!(live.open.lock().unwrap().there.is_empty());
+}
+
+/// Two tabs at once: whatever the order in which the disk gets to it, his last press decides, in memory and in the file.
+#[test]
+fn the_last_press_wins_and_an_off_never_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let file = || door_files::switch(d.path()).unwrap().0;
+    let live = Live::new(Some((false, None)));
+
+    // "On" begins, "off" comes before it is stored: the "on" is overtaken, whoever writes first.
+    let (on, off) = (live.press(true), live.press(false));
+    assert!(live.store(d.path(), on, true, 1));
+    assert!(!live.on() && !file());
+    assert!(live.store(d.path(), off, false, 2));
+    assert!(!live.on() && !file());
+    let (on, off) = (live.press(true), live.press(false));
+    assert!(live.store(d.path(), off, false, 3) && live.store(d.path(), on, true, 4));
+    assert!(!live.on() && !file());
+
+    // "Off" while an "on" is being written: it holds at once, and it isn't undone when the writing is through.
+    let on = live.press(true);
+    let writing = live.storing.lock().unwrap();
+    std::thread::scope(|s| {
+        let store = s.spawn(|| live.store(d.path(), on, true, 5));
+        let off = live.press(false);
+        assert!(!live.on());
+        drop(writing);
+        assert!(store.join().unwrap());
+        assert!(!live.on());
+        assert!(live.store(d.path(), off, false, 6));
+    });
+    assert!(!live.on() && !file());
+
+    // The other way round the "on" is the last word.
+    let (off, on) = (live.press(false), live.press(true));
+    assert!(!live.on(), "not before it is stored");
+    assert!(live.store(d.path(), on, true, 7) && live.store(d.path(), off, false, 8));
+    assert!(live.on() && file());
+    assert_eq!(live.switch().stored, Some(true));
+}
+
+/// The press that came after the file was written but before memory knew: the one case the test above can't time.
+#[test]
+fn an_off_during_the_writing_of_an_on_has_the_last_word() {
+    let d = tempfile::tempdir().unwrap();
+    let live = Arc::new(Live::new(Some((false, None))));
+    for round in 0..200 {
+        let on = live.press(true);
+        let writer = Arc::clone(&live);
+        let dir = d.path().to_owned();
+        let store = std::thread::spawn(move || writer.store(&dir, on, true, round));
+        if round % 3 == 0 {
+            std::thread::sleep(Duration::from_micros(u64::try_from(round).unwrap() * 5));
+        }
+        let off = live.press(false);
+        store.join().unwrap();
+        assert!(!live.on(), "round {round}");
+        assert!(live.store(d.path(), off, false, round));
+        assert!(!door_files::switch(d.path()).unwrap().0, "round {round}");
+    }
+}
+
+/// A file that can't be read is not "off": she stays out, nothing is called saved, and his "off" is written.
+#[test]
+fn a_switch_nobody_can_read_is_written_and_not_called_saved() {
+    let mut set = Set::new();
+    let home = set.dir.path().join("users/00000000-0000-4000-8000-0000000000a1");
+    std::fs::create_dir_all(&home).unwrap();
+    set.env.insert("UI_DATA_DIR", set.dir.path().display().to_string());
+    let read = |set: &Set| set.read().unwrap().unwrap().live;
+    door_files::set_switch(&home, true, 5).unwrap();
+    assert!(read(&set).on());
+    std::fs::write(home.join("novie-door.json"), "{").unwrap();
+    let live = read(&set);
+    assert!(!live.on());
+    assert_eq!(live.switch().stored, None);
+    let off = live.press(false);
+    assert!(live.store(&home, off, false, 9));
+    assert_eq!(door_files::switch(&home).unwrap(), (false, Some(9)));
+    assert_eq!(live.switch().stored, Some(false));
 }
