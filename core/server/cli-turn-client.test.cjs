@@ -213,6 +213,23 @@ test('the ChatGPT row names its program to the front and speaks of ChatGPT; the 
       assert.equal(e.status, 502);
       assert.match((await e.json()).error.message, words);
     }
+    // A 429 may be the plan's limit or not: said so. Gemini's program never names a limit, whatever the runner calls it.
+    for (const [providerId, kind, words, code] of [
+      ['gemini-cli', 'usage_limit', "Gemini turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['gemini-cli', 'turned_down', "Gemini turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['codex-cli', 'turned_down', "ChatGPT turned this message down for now. That can be your plan's limit. Try again later, or pick another model.", 'sign_in_turned_down'],
+      ['claude-cli', 'usage_limit', "Claude has reached your plan's usage limit. Try again later.", 'sign_in_limit'],
+      ['codex-cli', 'usage_limit', "ChatGPT has reached your plan's usage limit. Try again later.", 'sign_in_limit'],
+      ['claude-cli', 'failed', 'Claude could not answer. Try again in a moment, or pick another model.', undefined],
+    ]) {
+      frames = [{ t: 'turn', ev: { type: 'error', kind } }, { t: 'end' }];
+      const out = await (await shim(store.env, { providerId })(`http://${providerId}.invalid/v1/chat/completions`, { method: 'POST', body: chatBody() })).text();
+      const { error } = JSON.parse(out.split('\n').find((l) => l.includes('"error"')).slice(5));
+      assert.equal(error.message, words, `${providerId} ${kind}`);
+      assert.equal(error.code, code, `${providerId} ${kind}`);
+      assert.deepEqual(cliTurn.failureCode(error), code ? { code, account: { 'claude-cli': 'Claude', 'codex-cli': 'ChatGPT', 'gemini-cli': 'Gemini' }[providerId] } : {});
+    }
+    for (const odd of [null, {}, { source: 'chatgpt', code: 'sign_in_limit', account: 'Claude' }, { source: 'account', code: 'x', account: 'Claude' }, { source: 'account', code: 'sign_in_limit', account: 'Moon' }]) assert.deepEqual(cliTurn.failureCode(odd), {});
     status = 409;
     assert.match((await (await ask()).json()).error.message, /^Codex is not installed/);
   } finally { store.server.close(); }

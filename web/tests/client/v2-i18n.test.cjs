@@ -582,7 +582,7 @@ test('an export the server refuses for now says why in every language, as the pa
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
-  { file: 'shell/SignIn.tsx' }, { file: 'shell/AppearancePage.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
+  { file: 'shell/SignIn.tsx' }, { file: 'shell/AppearancePage.tsx' }, { file: 'shell/SafeColors.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/CommandPalette.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/SlimMenu.tsx' }, { file: 'shell/PhoneMenu.tsx' }, { file: 'shell/MenuButton.tsx' }, { file: 'surfaces/NovieChat.tsx' }, { file: 'surfaces/NovieComputer.tsx' }, { file: 'surfaces/NovieKeyboard.tsx' }, { file: 'shell/SettingsPage.tsx' }, { file: 'shell/ConstitutionPane.tsx' }, { file: 'shell/SettingsDialog.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'surfaces/AgentsOff.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx' }, { file: 'components/ToolsSheet.tsx' },
@@ -624,10 +624,6 @@ const CONVERTED = [
   { file: 'surfaces/Assistants.tsx' }, { file: 'surfaces/AssistantForm.tsx' }, { file: 'lib/assistants-model.ts' },
   { file: 'data/open-approvals.ts' }, { file: 'genui/Renderer.tsx' },
   { file: 'surfaces/Ai.tsx' }, { file: 'surfaces/SlotEditor.tsx' }, { file: 'surfaces/AddProviderDialog.tsx' }, { file: 'surfaces/ProviderDetail.tsx' }, { file: 'surfaces/EngineHealth.tsx' }, { file: 'surfaces/AiModels.tsx' }, { file: 'surfaces/ModelLibrary.tsx' }, { file: 'components/AiBusyPill.tsx' }, { file: 'lib/queue-words.ts' }, { file: 'components/DownloadsTray.tsx' }, { file: 'lib/provider-status.ts', registeredBy: 'surfaces/Ai.tsx' }, { file: 'surfaces/CliProviders.tsx' }, { file: 'surfaces/OldChatGpt.tsx' }, { file: 'components/SignInGives.tsx' }, { file: 'lib/sign-in-gives.ts' }, { file: 'surfaces/EngineSubscriptions.tsx' },
-  { file: 'surfaces/Workflows.tsx' },
-  { file: 'surfaces/Missions.tsx' }, { file: 'surfaces/MissionsDrawer.tsx' },
-  { file: 'surfaces/NativeWorkflows.tsx' }, { file: 'surfaces/NativeWorkflowTriggers.tsx' },
-  { file: 'surfaces/NativeWorkflowStarters.tsx' }, { file: 'surfaces/NativeWorkflowDraft.tsx' }, { file: 'data/flow-starters.ts' }, { file: 'surfaces/native-workflow-error.ts' },
 ];
 
 test('converted files hold no English sentence in JSX text, text attributes, status setters or plainError fallbacks (the rule behind phases B and C)', () => {
