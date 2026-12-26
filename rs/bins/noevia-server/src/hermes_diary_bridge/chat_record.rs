@@ -224,7 +224,16 @@ pub(crate) fn start_records(bridge: &BridgeState, data_dir: &Path) {
 /// Whether none of `chats` has read the Diary, as far as the server can tell for sure: `true` only
 /// when each of them began while the record ran and is unmarked. A chat's parents (shortened,
 /// forked, handed on) must be in the list: a number tells when its chat began, not what it was
-/// given. An empty list, an unknown number and a record that cannot be read are all `false`.
+/// given.
+///
+/// Fail-closed invariant (Security, Dec 25, 2026):
+/// - Any chat not covered as clean by the record (missing timestamp, unknown format, begun before
+///   `marked_until_ms + CLOCK_MARGIN_MS`, or explicitly recorded as tainted) counts as marked (`false`).
+/// - An empty, missing, unreadable, corrupt, or half-written record refuses everything (`false`).
+/// - Deleting the record (e.g. at the end of a restore) can never make a chat askable: while absent
+///   this returns `false`, and when `start_records` recreates it on restart `marked_until_ms` starts
+///   at `now_ms`, marking every chat begun before then.
+///
 /// Reads files: not for an async thread.
 pub fn chats_never_read_diary(app: &App, uid: &str, chats: &[String]) -> bool {
     let Some(data_dir) = app.config.data_dir.as_deref() else {

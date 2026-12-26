@@ -690,3 +690,91 @@ async fn off_by_default_when_env_unset() {
     let r = h.door_call("GET", "/ask", "").await;
     assert_eq!((r.status, r.json()["error"].as_str()), (404, Some("missing")));
 }
+
+/// Security (Dec 25, 2026): missing, empty, half-written or unreadable chat record refuses everything.
+/// Deleting the record can never make a chat askable.
+#[tokio::test]
+async fn missing_empty_or_half_written_record_refuses_everything() {
+    let d = tempfile::tempdir().unwrap();
+    let h = boot_ask(d.path(), true).await;
+    h.set_ok_fake("should-not-run");
+    assert_eq!(h.switch_provider("claude", true).await.status, 200);
+    let c = clean_chat_id(10, 1);
+    let rec = d.path().join("users").join(OWNER_A).join("hermes-diary-chats.json");
+
+    // First verify the baseline chat is askable with a valid record.
+    let ok = h.post_ask("claude", "baseline", &[&c], "his", "noevia").await;
+    assert_eq!(ok.status, 202, "{}", ok.body);
+    let id = ok.json()["id"].as_str().unwrap().to_owned();
+    let _ = h.door_call("GET", &format!("/ask/{id}"), "").await;
+    novie_ask::testing::clear_fake_seen(&h.b.app);
+
+    // 1. Deleted (missing) record -> ask_diary.
+    std::fs::remove_file(&rec).unwrap();
+    let r = h.post_ask("claude", "missing", &[&c], "his", "noevia").await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (403, Some("ask_diary")));
+
+    // 2. Empty record -> ask_diary.
+    std::fs::write(&rec, "").unwrap();
+    let r = h.post_ask("claude", "empty", &[&c], "his", "noevia").await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (403, Some("ask_diary")));
+
+    // 3. Half-written record -> ask_diary.
+    std::fs::write(&rec, r#"{"version":1,"runningSince"#).unwrap();
+    let r = h.post_ask("claude", "half", &[&c], "his", "noevia").await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (403, Some("ask_diary")));
+
+    // 4. Unreadable (bad mode 0644 refused by sealed reader) -> ask_diary.
+    write_clean_chat_record(d.path(), OWNER_A, 600);
+    std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let r = h.post_ask("claude", "badmode", &[&c], "his", "noevia").await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (403, Some("ask_diary")));
+
+    assert!(novie_ask::testing::fake_seen(&h.b.app).is_empty());
+}
+
+/// Security (Dec 25, 2026): a restore script puts made-up data back WITH an older clean chat record
+/// inside it, then runs deploy/backups/drop-diary-chat-record.sh AT THE END. Asking about an old
+/// chat from before the restore must be refused with ask_diary.
+#[tokio::test]
+async fn after_restore_an_old_chat_is_refused_with_ask_diary() {
+    let d = tempfile::tempdir().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    let h = boot_ask(d.path(), true).await;
+    h.set_ok_fake("should-not-run");
+    assert_eq!(h.switch_provider("claude", true).await.status, 200);
+
+    // Made-up backup holds an OLDER clean record (from 10 hours ago) and an old chat (9 hours ago).
+    let backup_user = backup.path().join("users").join(OWNER_A);
+    std::fs::create_dir_all(&backup_user).unwrap();
+    write_clean_chat_record(backup.path(), OWNER_A, 600);
+    let old_chat = clean_chat_id(540, 7);
+
+    // Restore puts the backup's data (including the older clean record) into UI_DATA_DIR...
+    let drop_script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../deploy/backups/drop-diary-chat-record.sh");
+    let live_user = d.path().join("users").join(OWNER_A);
+    let copy_data = || {
+        std::fs::copy(
+            backup_user.join("hermes-diary-chats.json"),
+            live_user.join("hermes-diary-chats.json"),
+        )
+        .unwrap();
+    };
+    let run_drop = || {
+        let out = std::process::Command::new("bash")
+            .arg(&drop_script)
+            .arg(d.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "drop script failed: {:?}", out);
+    };
+
+    // ...and runs the shared drop step AT THE END (after the data is back).
+    copy_data();
+    run_drop();
+
+    let r = h.post_ask("claude", "old-after-restore", &[&old_chat], "his", "noevia").await;
+    assert_eq!((r.status, r.json()["error"].as_str()), (403, Some("ask_diary")));
+    assert!(novie_ask::testing::fake_seen(&h.b.app).is_empty());
+}
