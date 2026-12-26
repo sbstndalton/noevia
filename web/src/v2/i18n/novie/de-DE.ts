@@ -139,6 +139,8 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.waits.label": "Wartet auf Novie",
   "novie.waits.short.one": "1 Nachricht wartet",
   "novie.waits.short.other": "{count} Nachrichten warten",
+  "novie.waits.brief.one": "1 wartet",
+  "novie.waits.brief.other": "{count} warten",
   "novie.waits.head": "Das wartet, bis Novie fertig ist. „Stoppen“ beendet nur ihre Antwort; dann liest sie das Nächste.",
   "novie.waits.change": "Ändern",
   "novie.waits.changeThis": "Ändern: {text}",

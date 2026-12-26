@@ -117,6 +117,10 @@ async function waitsWithHer(browser, servers, [width, height], locale, scheme) {
     if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${width}-novie-waits-${locale.slice(0, 2)}-${scheme}.png`) }); }
     check(m.lost.length === 0 && m.buttons >= 3 && m.side <= 0, `${at}: every button of the box can be pressed (${JSON.stringify(m)})`);
     check(m.talk >= 84 && m.waits === 0, `${at}: three lines of the talk are in view, ${m.talk} px`);
+    await p.locator('[data-novie-waits-line]').tap(); await p.waitForTimeout(300);
+    const open = await p.evaluate(() => { const main = document.querySelector('main').getBoundingClientRect(), bar = document.querySelector('.tabbar'), low = bar?.getClientRects().length ? bar.getBoundingClientRect().top : main.bottom, box = document.querySelector('.nt-box').getBoundingClientRect(), list = document.querySelector('.nt-queue').getBoundingClientRect(), his = document.querySelector('[data-novie-waits]').getBoundingClientRect(); return { box: Math.round(box.bottom), low: Math.round(low), his: Math.round(Math.min(his.bottom, list.bottom) - Math.max(his.top, list.top)) }; });
+    check(open.box <= open.low + 1 && open.his >= 28, `${at}: the list open: his message is there, and the whole box stands above the tab bar`, open);
+    await p.locator('[data-novie-waits-line]').tap();
     await p.locator('[data-novie-send="later"]').tap();
     const two = await p.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 8000 }).then(() => true, () => false);
     check(two, `${at}: pressed, and the second one waits too`);

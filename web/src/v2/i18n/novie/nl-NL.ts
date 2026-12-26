@@ -139,6 +139,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.waits.label": "Wacht op Novie",
   "novie.waits.short.one": "1 bericht wacht",
   "novie.waits.short.other": "{count} berichten wachten",
+  "novie.waits.brief.one": "1 wacht",
+  "novie.waits.brief.other": "{count} wachten",
   "novie.waits.head": "Dit wacht tot Novie klaar is. ‘Stoppen’ beëindigt alleen haar antwoord; daarna leest ze het volgende.",
   "novie.waits.change": "Wijzigen",
   "novie.waits.changeThis": "Wijzigen: {text}",
