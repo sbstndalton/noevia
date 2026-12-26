@@ -333,6 +333,8 @@ read-only that says `none` or `open`, a space and the time in Unix seconds, writ
 (`X-Noevia-Class-Token`) is an event stream: waiting, loading, reading, writing, and how it ended.
 `?once=1` answers with one JSON object. `GET /gate/v1/state` is the engine as a whole, for any credential.
 
+- Why much of a chat is read again (`read.why`) is `slept` or `unknown`, unless the engine says more (`why` in its
+  `prompt_progress`): then also `pushed_out` or `no_match`. Any other word of the engine is dropped.
 - Numbers and codes only: no text, no model names, nothing about whose the other work is. The admin token
   opens no feed. A wrong ticket, a wrong credential and a request that never came are all
   `404 no_such_ticket` after ten seconds (at once with `once=1`).
