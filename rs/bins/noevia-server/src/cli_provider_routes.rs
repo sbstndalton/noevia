@@ -718,8 +718,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     if let Target::Earlier(chat) = &target {
         let e = earlier(app, &user, chat, None, app.config.sign_in_others).await;
         let mut said = in_numbers(&e);
-        if let Some(seal) = e.seal(&user, chat) {
-            said["seal"] = seal.into();
+        if let (Some(seal), Some(fields)) = (e.seal(&user, chat), said.as_object_mut()) {
+            fields.insert("seal".to_owned(), seal.into());
         }
         return reply::json(StatusCode::OK, &said, true);
     }
@@ -1352,13 +1352,7 @@ async fn diary_chat(app: &App, user: &str, chat: &str) -> bool {
 
 /// What of the chat may go along with `now` (server_projects::sign_in_history), read off the async runtime. Whatever goes
 /// wrong reads as not checked: nothing is sent. `others`: with the answers of other models.
-async fn earlier(
-    app: &App,
-    user: &str,
-    chat: &str,
-    now: Option<&str>,
-    others: bool,
-) -> Earlier {
+async fn earlier(app: &App, user: &str, chat: &str, now: Option<&str>, others: bool) -> Earlier {
     let none = || Earlier {
         state: State::Unchecked,
         pairs: Vec::new(),
@@ -1427,9 +1421,9 @@ fn in_numbers(e: &Earlier) -> Value {
         "unproven": e.unproven(),
         "from": from,
     });
-    if let Some(old) = e.old {
-        said["others"] = e.others().into();
-        said["old"] = old.into();
+    if let (Some(old), Some(fields)) = (e.old, said.as_object_mut()) {
+        fields.insert("others".to_owned(), e.others().into());
+        fields.insert("old".to_owned(), old.into());
     }
     said
 }
@@ -1565,8 +1559,7 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     let question = turn.prompt.clone();
     let mut along = None;
     if let (true, Some(chat)) = (app.config.sign_in_history, &b.chat_id) {
-        let mut e =
-            earlier_as_shown(app, &b.user_id, chat, &question, b.seal.as_deref()).await;
+        let mut e = earlier_as_shown(app, &b.user_id, chat, &question, b.seal.as_deref()).await;
         if let Some(refused) = not_sent(e.state) {
             return refused;
         }

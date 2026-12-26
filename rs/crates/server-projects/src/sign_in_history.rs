@@ -138,17 +138,33 @@ fn only(m: &JValue, known: &[&str]) -> bool {
 fn plain(q: &JValue, a: &JValue) -> bool {
     let route = a.get("routeTarget").get("route").as_str();
     let by = a.get("answeredBy").get("kind").as_str();
-    only(q, &["role", "content", "at", "skill", "answers", "answer", "branches", "branch"])
-        && only(
-            a,
-            &[
-                "role", "content", "at", "model", "reasoning", "reasoningMs", "stats", "warning",
-                "routingDecision", "routeFallbacks", "routeTarget", "overflow", "answeredBy",
-            ],
-        )
-        && (!a.get("routeTarget").truthy() || route == Some("cloud"))
+    only(
+        q,
+        &[
+            "role", "content", "at", "skill", "answers", "answer", "branches", "branch",
+        ],
+    ) && only(
+        a,
+        &[
+            "role",
+            "content",
+            "at",
+            "model",
+            "reasoning",
+            "reasoningMs",
+            "stats",
+            "warning",
+            "routingDecision",
+            "routeFallbacks",
+            "routeTarget",
+            "overflow",
+            "answeredBy",
+        ],
+    ) && (!a.get("routeTarget").truthy() || route == Some("cloud"))
         && (!a.get("answeredBy").truthy() || matches!(by, Some("local" | "cloud")))
-        && a.get("content").as_str().is_some_and(|t| !t.trim().is_empty())
+        && a.get("content")
+            .as_str()
+            .is_some_and(|t| !t.trim().is_empty())
 }
 
 /// The ids of the projects that list the chat, and whether any list does.
@@ -180,16 +196,8 @@ pub fn read(
     if chat.is_empty() || safe_chat_id(chat) != chat {
         return Earlier::none(State::Alone);
     }
-    locked(
-        data_dir,
-        user,
-        chat,
-        now,
-        diary_project,
-        diary_chat,
-        others,
-    )
-            .unwrap_or_else(|_| Earlier::none(State::Unchecked))
+    locked(data_dir, user, chat, now, diary_project, diary_chat, others)
+        .unwrap_or_else(|_| Earlier::none(State::Unchecked))
 }
 
 fn locked(

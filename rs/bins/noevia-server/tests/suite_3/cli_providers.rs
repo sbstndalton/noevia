@@ -3131,21 +3131,42 @@ async fn answers_of_other_models_go_along_only_as_shown() {
         ("NOEVIA_FEATURE_SIGN_IN_OTHER_ANSWERS", "1".to_string()),
     ];
     let path = "/api/cli-providers/earlier/c1";
-    let shown = call(front_env(&w, true, true, &on).await, "GET", path, MEMBER, "")
-        .await
-        .json();
+    let shown = call(
+        front_env(&w, true, true, &on).await,
+        "GET",
+        path,
+        MEMBER,
+        "",
+    )
+    .await
+    .json();
     assert_eq!(
-        (&shown["sent"], &shown["others"], &shown["total"], &shown["unproven"], &shown["old"]),
+        (
+            &shown["sent"],
+            &shown["others"],
+            &shown["total"],
+            &shown["unproven"],
+            &shown["old"]
+        ),
         (&1.into(), &1.into(), &2.into(), &1.into(), &false.into()),
         "{shown}"
     );
     assert_eq!(shown["from"], serde_json::json!([]));
     let seal = shown["seal"].as_str().unwrap().to_owned();
     // Off: not a word of it.
-    let off = call(front_env(&w, true, true, &on[..1]).await, "GET", path, MEMBER, "")
-        .await
-        .json();
-    assert!(off.get("others").is_none() && off.get("seal").is_none(), "{off}");
+    let off = call(
+        front_env(&w, true, true, &on[..1]).await,
+        "GET",
+        path,
+        MEMBER,
+        "",
+    )
+    .await
+    .json();
+    assert!(
+        off.get("others").is_none() && off.get("seal").is_none(),
+        "{off}"
+    );
 
     let sent = || {
         std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl"))
