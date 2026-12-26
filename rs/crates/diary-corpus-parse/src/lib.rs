@@ -11,8 +11,13 @@ pub struct Exchange {
     pub claude: String,
     pub xid: Option<String>,
     /// The label the answer stands under: `Assistant` (the home model), `Claude` (old days), `Novie`. Empty without one.
-    #[serde(skip_serializing_if = "str::is_empty")]
+    /// Told to the Python side only where it is hers: a Python service from before her label refuses a day with a field it
+    /// doesn't know, and the two halves needn't be updated at the same moment.
+    #[serde(skip_serializing_if = "not_hers")]
     pub by: &'static str,
+}
+fn not_hers(by: &&'static str) -> bool {
+    *by != "Novie"
 }
 impl Exchange {
     /// The label this answer is passed on with. An old `**Claude:**` goes on as `**Assistant:**`, as it always has: the

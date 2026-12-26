@@ -16,6 +16,11 @@ fn a_day_is_read_with_who_answered() -> Result<(), Box<dyn std::error::Error>> {
             .map(|e| json!([e.me, e.claude, e.xid, e.by]))
             .collect();
         assert_eq!(Some(&json!(exchanges)), case.get("exchanges"), "{case}");
+        // What the Python side gets: the field only with her entries.
+        let told = serde_json::to_string(&parse_diary(text))?;
+        assert_eq!(told.contains("\"by\""), told.contains("\"by\":\"Novie\""));
+        let hers = exchanges.iter().any(|e| e.get(3) == Some(&json!("Novie")));
+        assert_eq!(told.contains("\"by\""), hers, "{case}");
         let chunks: Vec<String> = parse_chunks(Some(text))
             .into_iter()
             .map(|c| c.text)

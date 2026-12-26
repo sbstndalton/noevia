@@ -1,6 +1,8 @@
 """Who answered: `**Assistant:**` (the home model), `**Claude:**` (old days), `**Novie:**`. The cases of answer-labels.json
 are read by the Rust crates too (diary-corpus-parse, diary-corpus-write), so both halves read a day the same way."""
+import hashlib
 import json
+import struct
 from pathlib import Path
 
 import pytest
@@ -47,6 +49,24 @@ def test_her_label_is_no_name_in_a_search():
     assert "Novie" in entity_focus._clean("**Me:** I told Novie")
 
 
-def test_the_parser_of_the_other_half_may_say_who_answered_and_nothing_else():
-    """The Rust program's reply: `by` is new, and only the three labels are taken."""
-    assert set(fmt.ANSWERED_BY) == {"Assistant", "Claude", "Novie"}
+def frame(exchange):
+    """The Rust program's reply for a day with this one exchange."""
+    day = {"header": "## Saturday, December 26, 2026", "date": "2026-12-26", "subsections": [{"header": "### 09:00", "time": "09:00", "topic": None, "exchanges": [exchange]}]}
+    sub = fmt.SubSection("### 09:00", [])
+    day["subsections"][0].update(time=sub.time, topic=sub.topic)
+    label = "Novie" if exchange.get("by") == "Novie" else "Assistant"
+    text = f"[2026-12-26] {day['header']}\n### 09:00\n**Me:** {exchange['me']}\n\n**{label}:** {exchange['claude']}"
+    chunk = {"day": "2026-12-26", "header": "### 09:00", "text": text, "content_hash": hashlib.sha256(text.encode()).hexdigest()}
+    body = json.dumps({"version": 1, "days": [day], "chunks": [chunk]}).encode()
+    return b"DCR1" + struct.pack(">Q", len(body)) + body + b"END1"
+
+
+@pytest.mark.parametrize("more, by", [({}, ""), ({"by": "Novie"}, "Novie"), ({"by": "Somebody"}, None), ({"by": 7}, None), ({"who": "Novie"}, None)])
+def test_the_parser_of_the_other_half_may_say_that_it_is_hers_and_nothing_else(more, by):
+    raw = frame({"me": "a", "claude": "b", "xid": None, **more})
+    if by is None:
+        with pytest.raises(corpus_parse.ParseUnavailable):
+            corpus_parse._frame(raw)
+    else:
+        [entry] = corpus_parse._frame(raw).days[0].subsections[0].exchanges
+        assert (entry.me, entry.claude, entry.by) == ("a", "b", by)
