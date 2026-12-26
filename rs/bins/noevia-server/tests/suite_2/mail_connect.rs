@@ -174,8 +174,9 @@ impl FakeMailService {
                             let _ = wr.write_all(format!("{body}\n").as_bytes()).await;
                         }
                         ReplyMode::Oversized => {
-                            let big = "x".repeat(70 * 1024);
-                            let _ = wr.write_all(format!("{{\"pad\":\"{big}\"}}\n").as_bytes()).await;
+                            // Valid JSON padded past MAX_RESPONSE_BYTES so only the size cap rejects it.
+                            let pad = " ".repeat(70 * 1024);
+                            let _ = wr.write_all(format!("{pad}{body}\n").as_bytes()).await;
                         }
                         ReplyMode::Raw(raw) => {
                             let _ = wr.write_all(raw.as_bytes()).await;
