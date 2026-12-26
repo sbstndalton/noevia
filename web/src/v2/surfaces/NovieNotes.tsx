@@ -580,7 +580,13 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
     const item = flatIdx !== undefined ? flatData.items[flatIdx] : undefined;
     if (!item || item.kind !== 'row') return;
     const safe = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(item.entry.note.id) : item.entry.note.id.replace(/["\\]/g, '\\$&');
+    const isEnd = e.key === 'End';
     requestAnimationFrame(() => {
+      if (isEnd && scrollRef.current) {
+        const sc = scrollRef.current;
+        const max = Math.max(0, sc.scrollHeight - sc.clientHeight);
+        if (sc.scrollTop < max) { sc.scrollTop = max; setScrollTop(max); }
+      }
       const btn = listRef.current?.querySelector<HTMLButtonElement>(`[data-note-row="${safe}"]`);
       btn?.focus({ preventScroll: true });
     });

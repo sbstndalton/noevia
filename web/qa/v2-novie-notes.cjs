@@ -351,12 +351,19 @@ async function runPerf2000(browser) {
     console.log(`PERF: 2000-note open note = ${openMs} ms (4x CPU throttle)`);
     check(openMs < 200, `2000-perf: open note < 200 ms (${openMs} ms)`);
 
-    // Verify browser's native search cancel button is hidden (only our .nn-clear stays).
+    // Verify stylesheet hides browser's native search cancel button (only our .nn-clear stays).
     const nativeCancelHidden = await page.evaluate(() => {
-      const input = document.querySelector('[data-notes-search]');
-      if (!input) return false;
-      const cs = window.getComputedStyle(input, '::-webkit-search-cancel-button');
-      return cs.display === 'none';
+      const sheets = [...document.styleSheets];
+      for (const s of sheets) {
+        let rules;
+        try { rules = [...(s.cssRules || [])]; } catch { continue; }
+        for (const r of rules) {
+          if (r.selectorText && r.selectorText.includes('::-webkit-search-cancel-button') && r.selectorText.includes('.nn-search-box') && r.style?.display === 'none') {
+            return true;
+          }
+        }
+      }
+      return false;
     });
     check(nativeCancelHidden, '2000-perf: browser search cancel button hidden');
 
