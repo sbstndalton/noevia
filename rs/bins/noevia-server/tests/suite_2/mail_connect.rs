@@ -272,8 +272,12 @@ impl Front {
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = noevia_server::router(Arc::clone(&app));
-        let task = tokio::spawn(serve(listener, router, Limits::default()));
+        let task = tokio::spawn(serve(
+            listener,
+            Arc::clone(&app),
+            Limits::default(),
+            std::future::pending(),
+        ));
         Self {
             addr,
             app,

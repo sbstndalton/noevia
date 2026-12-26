@@ -592,7 +592,7 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             let owner = _owner;
             match other {
                 Route::Accounts => handle_accounts(app, &settings).await,
-                Route::Connect(id) => handle_connect(app, &settings, owner, req).await,
+                Route::Connect(_id) => handle_connect(app, &settings, owner, req).await,
                 Route::Disconnect(id) => handle_disconnect(app, &settings, id).await,
                 Route::Back => unreachable!(),
             }
