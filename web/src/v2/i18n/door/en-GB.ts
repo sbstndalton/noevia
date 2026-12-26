@@ -47,6 +47,7 @@ export const EN_GB_DOOR = {
   "door.result.slow": "too many at once, she has to wait",
   "door.result.unavailable": "something in Noevia didn’t work, so she got nothing",
   "door.result.too_long": "too long to read",
+  "door.result.no_text": "no text there",
   "door.result.unclear": "not known how it went",
 };
 export type DoorKey = keyof typeof EN_GB_DOOR;

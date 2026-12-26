@@ -350,6 +350,7 @@ test('the list: kind, project, how often, how it went; nothing else', async () =
     row({ kind: 'chat', project: LAMP, diary: true, result: 'diary_off' }),
     row({ kind: 'document', project: LAMP, result: 'unavailable' }),
     row({ kind: 'document', project: LAMP, result: 'too_long' }),
+    row({ kind: 'chat', project: LAMP, diary: true, result: 'no_text' }),
     row({ kind: 'new_kind', result: 'new_word', at: NOW - 40 * 86400 }),
   ];
   await run(w, async (d) => {
@@ -361,6 +362,7 @@ test('the list: kind, project, how often, how it went; nothing else', async () =
       'Chat that used your Diary | Lighthouse · not read, she may not use your Diary',
       'Document | Lighthouse · something in Noevia didn’t work, so she got nothing',
       'Document | Lighthouse · too long to read',
+      'Chat that used your Diary | Lighthouse · no text there',
       'Something else | not known how it went',
     ]);
     assert.equal(d.qa('time')[0].getAttribute('datetime'), new Date(NOW * 1000).toISOString(), 'the server\'s seconds');
@@ -372,7 +374,7 @@ test('every agreed kind and result has its own words, in every language', async 
   await withDom(server, { handler: () => undefined }, async (d) => {
     const m = await d.ssr('/src/v2/data/novie-in-noevia.ts');
     assert.deepEqual([...m.DOOR_KINDS], ['projects', 'project', 'goal', 'instructions', 'memory', 'document', 'chat', 'code', 'code_task', 'waiting', 'other']);
-    assert.deepEqual([...m.DOOR_RESULTS], ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable', 'too_long']);
+    assert.deepEqual([...m.DOOR_RESULTS], ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable', 'too_long', 'no_text']);
     for (const loc of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
       const words = (await d.ssr(`/src/v2/i18n/door/${loc}.ts`))[`${loc.replace('-', '_').toUpperCase()}_DOOR`];
       const kinds = m.DOOR_KINDS.map((k) => words[`door.kind.${k === 'other' ? 'else' : k}`]);

@@ -48,5 +48,6 @@ export const NB_NO_DOOR: Record<DoorKey, string> = {
   "door.result.slow": "for mye på én gang, hun må vente",
   "door.result.unavailable": "noe i Noevia virket ikke, så hun fikk ingenting",
   "door.result.too_long": "for lang til å leses",
+  "door.result.no_text": "ingen tekst der",
   "door.result.unclear": "ukjent hvordan det gikk",
 };

@@ -14,7 +14,8 @@ export interface Door {
 }
 
 export const DOOR_KINDS = ['projects', 'project', 'goal', 'instructions', 'memory', 'document', 'chat', 'code', 'code_task', 'waiting', 'other'] as const;
-export const DOOR_RESULTS = ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable', 'too_long'] as const;
+/** The word she got. `ok` only where a list came or text really reached her. */
+export const DOOR_RESULTS = ['ok', 'missing', 'diary_off', 'off', 'slow', 'unavailable', 'too_long', 'no_text'] as const;
 export type DoorKind = (typeof DOOR_KINDS)[number];
 /** `unclear`: a word this page doesn't know. It is never shown as if it had gone well. */
 export type DoorResult = (typeof DOOR_RESULTS)[number] | 'unclear';

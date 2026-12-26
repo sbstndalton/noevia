@@ -48,5 +48,6 @@ export const IT_IT_DOOR: Record<DoorKey, string> = {
   "door.result.slow": "troppe richieste insieme, deve aspettare",
   "door.result.unavailable": "qualcosa in Noevia non ha funzionato e non ha ricevuto nulla",
   "door.result.too_long": "troppo lungo da leggere",
+  "door.result.no_text": "non c’è testo",
   "door.result.unclear": "esito sconosciuto",
 };

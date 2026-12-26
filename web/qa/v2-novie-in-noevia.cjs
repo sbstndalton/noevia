@@ -20,7 +20,7 @@ const did = (min, kind, name, more = {}) => ({ at: now - min * 60, kind, project
 const ENTRIES = [
   did(2, 'document', 'Lighthouse'), did(3, 'chat', 'Lighthouse', { times: 3 }), did(5, 'project', 'Lighthouse'), did(6, 'projects'),
   did(1500, 'code_task', 'A garden shed with a very long name that has to wrap somewhere'), did(1510, 'chat', 'Lighthouse', { diary: true, result: 'diary_off' }),
-  did(2890, 'document', 'Lighthouse', { result: 'unavailable' }), did(2895, 'document', 'Lighthouse', { result: 'too_long' }), did(2900, 'waiting'), did(2950, 'goal', null), did(3000, 'project', undefined, { result: 'missing' }),
+  did(2890, 'document', 'Lighthouse', { result: 'unavailable' }), did(2895, 'document', 'Lighthouse', { result: 'too_long' }), did(2897, 'document', 'Lighthouse', { result: 'no_text' }), did(2900, 'waiting'), did(2950, 'goal', null), did(3000, 'project', undefined, { result: 'missing' }),
 ];
 
 async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {

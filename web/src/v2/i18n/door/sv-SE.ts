@@ -48,5 +48,6 @@ export const SV_SE_DOOR: Record<DoorKey, string> = {
   "door.result.slow": "för mycket på en gång, hon måste vänta",
   "door.result.unavailable": "något i Noevia fungerade inte, så hon fick inget",
   "door.result.too_long": "för långt för att läsas",
+  "door.result.no_text": "ingen text där",
   "door.result.unclear": "okänt hur det gick",
 };

@@ -48,5 +48,6 @@ export const NL_NL_DOOR: Record<DoorKey, string> = {
   "door.result.slow": "te veel tegelijk, ze moet wachten",
   "door.result.unavailable": "iets in Noevia werkte niet, dus ze kreeg niets",
   "door.result.too_long": "te lang om te lezen",
+  "door.result.no_text": "daar staat geen tekst",
   "door.result.unclear": "onbekend hoe het afliep",
 };

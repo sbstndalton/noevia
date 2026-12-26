@@ -48,5 +48,6 @@ export const DE_DE_DOOR: Record<DoorKey, string> = {
   "door.result.slow": "zu viel auf einmal, sie muss warten",
   "door.result.unavailable": "etwas in Noevia hat nicht funktioniert, sie hat nichts bekommen",
   "door.result.too_long": "zu lang zum Lesen",
+  "door.result.no_text": "dort steht kein Text",
   "door.result.unclear": "unbekannt, wie es ausging",
 };
