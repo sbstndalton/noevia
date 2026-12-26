@@ -11,6 +11,7 @@ import { useIsMobile } from '../lib/use-mobile';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
+import { safeLocal } from '../../shared/safe-storage';
 import { useT, type V2Key } from '../i18n';
 import { formatLongDay, formatUtcDate } from '../i18n/format';
 import { Locked, Unreachable } from './NovieChat';
@@ -57,19 +58,11 @@ export function resolveInitialNotesView(
 }
 
 function readStoredNotesView(): string | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage.getItem(NOTES_VIEW_KEY) : null;
-  } catch {
-    return null;
-  }
+  return safeLocal.get(NOTES_VIEW_KEY);
 }
 
 function writeStoredNotesView(view: NotesView) {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(NOTES_VIEW_KEY, view);
-  } catch {
-    /* ignore */
-  }
+  safeLocal.set(NOTES_VIEW_KEY, view);
 }
 
 const WHY = {
@@ -832,9 +825,11 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
               <Suspense fallback={<div className="nn-state" role="status"><p>{t('novie.notes.loading')}</p></div>}>
                 <NovieNotesMap
                   notes={ns.notes}
+                  noteKinds={NOTE_KINDS}
                   leftOut={ns.leftOut}
                   loading={ns.loading}
-                  error={ns.error}
+                  errorText={ns.error ? t(WHY[ns.error]) : null}
+                  onRetry={(force) => void tab.loadNotes(force)}
                   laidIds={ns.laidIds}
                   query={query}
                   onQueryChange={setQuery}
@@ -842,7 +837,7 @@ export function NovieNotes({ tab: given }: { tab?: NovieTab }) {
                   onSelectNote={selectNote}
                   notePane={notePaneContent}
                   isMobile={isMobile}
-                  tab={tab}
+                  resetKey={tab}
                   at={at}
                   onFallbackToList={() => setView('list')}
                 />

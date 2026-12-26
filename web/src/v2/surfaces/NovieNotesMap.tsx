@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { select } from 'd3-selection';
 import { zoom, zoomIdentity, type D3ZoomEvent, type ZoomBehavior } from 'd3-zoom';
 import { Maximize2, Search, X } from 'lucide-react';
-import { NOTE_KINDS, type Code, type NoteKind, type NoteSummary, type NovieTab } from '../data/novie-tab';
 import { useT, type V2Key } from '../i18n';
 import {
   DEFAULT_NEIGHBOURHOOD_LIMIT,
@@ -18,6 +17,7 @@ import {
   pickDefaultCenter,
   type MapEdge,
   type MapNode,
+  type MapNoteInput,
   type MapTransform,
 } from './novie-notes-map-layout';
 import {
@@ -30,9 +30,6 @@ import {
 import './novie-notes-map.css';
 import '../i18n/common';
 import '../i18n/novie';
-
-type GroupKey = NoteKind | 'none';
-const ALL_KINDS: readonly GroupKey[] = [...NOTE_KINDS, 'none'];
 
 const KIND_GROUP_KEY = {
   project: 'novie.notes.kind.project',
@@ -47,7 +44,9 @@ const KIND_GROUP_KEY = {
   thing: 'novie.notes.kind.thing',
   lesson: 'novie.notes.kind.lesson',
   none: 'novie.notes.kind.none',
-} satisfies Record<GroupKey, V2Key>;
+} satisfies Record<string, V2Key>;
+
+type GroupKey = keyof typeof KIND_GROUP_KEY;
 
 const KIND_ONE_KEY = {
   project: 'novie.notes.kindOne.project',
@@ -64,33 +63,11 @@ const KIND_ONE_KEY = {
   none: 'novie.notes.kindOne.none',
 } satisfies Record<GroupKey, V2Key>;
 
-const WHY = {
-  bad_request: 'novie.why.wrong',
-  door_failed: 'novie.why.wrong',
-  not_found: 'novie.notes.notFound',
-  already_sent: 'novie.why.wrong',
-  too_large: 'novie.why.tooLarge',
-  locked: 'novie.why.locked',
-  touch_refused: 'novie.why.refused',
-  challenge_over: 'novie.why.late',
-  approval_over: 'novie.why.over',
-  too_many: 'novie.why.tooMany',
-  away: 'novie.why.away',
-  lost: 'novie.why.lost',
-  update: 'novie.why.update',
-  cancelled: 'novie.why.cancelled',
-  no_passkey: 'novie.why.noPasskey',
-  not_now: 'novie.why.cancelled',
-  full: 'novie.why.full',
-  not_read: 'novie.why.notRead',
-  no_older: 'novie.why.noOlder',
-} satisfies Record<Code, V2Key>;
-
 const fold = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
 function asGroupKey(k: string | null): GroupKey {
   if (!k) return 'none';
-  return (ALL_KINDS as readonly string[]).includes(k) ? (k as GroupKey) : 'none';
+  return Object.prototype.hasOwnProperty.call(KIND_GROUP_KEY, k) ? (k as GroupKey) : 'none';
 }
 
 function LegendPlanet({ kind }: { kind: GroupKey }) {
@@ -116,10 +93,12 @@ function LegendPlanet({ kind }: { kind: GroupKey }) {
 }
 
 export interface NovieNotesMapProps {
-  notes: readonly NoteSummary[];
+  notes: readonly MapNoteInput[];
+  noteKinds: readonly string[];
   leftOut: number;
   loading: boolean;
-  error: Code | null;
+  errorText: string | null;
+  onRetry: (force?: boolean) => void;
   laidIds: readonly string[];
   query: string;
   onQueryChange: (q: string) => void;
@@ -127,16 +106,18 @@ export interface NovieNotesMapProps {
   onSelectNote: (id: string) => void;
   notePane: ReactNode;
   isMobile: boolean;
-  tab: NovieTab;
+  resetKey: unknown;
   at: string;
   onFallbackToList: () => void;
 }
 
 export default function NovieNotesMap({
   notes,
+  noteKinds,
   leftOut,
   loading,
-  error,
+  errorText,
+  onRetry,
   laidIds,
   query,
   onQueryChange,
@@ -144,7 +125,7 @@ export default function NovieNotesMap({
   onSelectNote,
   notePane,
   isMobile,
-  tab,
+  resetKey,
   at,
   onFallbackToList,
 }: NovieNotesMapProps) {
@@ -200,7 +181,7 @@ export default function NovieNotesMap({
     setCenterId(null);
     setNeighbourhoodLimit(DEFAULT_NEIGHBOURHOOD_LIMIT);
     setNeighbourhoodExpanded(false);
-  }, [tab]);
+  }, [resetKey]);
 
   useEffect(() => {
     if (at === 'locked') {
@@ -250,11 +231,16 @@ export default function NovieNotesMap({
     return hits;
   }, [neighbourhood.notes, needle]);
 
+  const allKinds = useMemo<GroupKey[]>(
+    () => [...noteKinds.map(asGroupKey), 'none'],
+    [noteKinds],
+  );
+
   const presentKinds = useMemo(() => {
     const present = new Set<GroupKey>();
     for (const n of neighbourhood.notes) present.add(asGroupKey(n.kind));
-    return ALL_KINDS.filter((k) => present.has(k));
-  }, [neighbourhood.notes]);
+    return allKinds.filter((k) => present.has(k));
+  }, [neighbourhood.notes, allKinds]);
 
   const anyLaidVisible = useMemo(
     () => neighbourhood.notes.some((n) => laidSet.has(n.id)),
@@ -601,10 +587,10 @@ export default function NovieNotesMap({
 
         {loading && !notes.length ? (
           <div className="nn-state" role="status"><p>{t('novie.notes.loading')}</p></div>
-        ) : error && !notes.length ? (
+        ) : errorText && !notes.length ? (
           <div className="nn-state" data-novie-notes-state="error">
-            <p role="alert">{t(WHY[error])}</p>
-            <button type="button" className="nn-map-edge-btn" onClick={() => void tab.loadNotes(true)}>{t('common.tryAgain')}</button>
+            <p role="alert">{errorText}</p>
+            <button type="button" className="nn-map-edge-btn" onClick={() => onRetry(true)}>{t('common.tryAgain')}</button>
           </div>
         ) : !notes.length ? (
           leftOut === 0 ? <div className="nn-state" data-novie-notes-state="empty"><p>{t('novie.notes.empty')}</p></div> : <div className="nn-state" />
@@ -709,10 +695,10 @@ export default function NovieNotesMap({
                 )}
               </>
             )}
-            {error && (
+            {errorText && (
               <p role="alert" className="nn-inline-error nn-map-error">
-                {t(WHY[error])}{' '}
-                <button type="button" className="nn-inline-retry" onClick={() => void tab.loadNotes()}>{t('common.tryAgain')}</button>
+                {errorText}{' '}
+                <button type="button" className="nn-inline-retry" onClick={() => onRetry()}>{t('common.tryAgain')}</button>
               </p>
             )}
             {neighbourhood.hasMore && (
