@@ -113,6 +113,19 @@ async function walk(browser, size, scheme) {
     check((await ctx.cookies(`${base}/api/chat`)).every((c) => c.name !== 'noevia_novie_pass'), `${at}: and no other route gets it`);
     await fits('hello');
     await shot('2-hello');
+    // What he typed is there after a reload; locked, the page says nothing about it.
+    await box.fill('half a thought');
+    await page.reload();
+    await box.waitFor({ timeout: 15000 });
+    check(await box.inputValue() === 'half a thought', `${at}: what he typed outlives a reload`);
+    await door(base, { forget: true });
+    await page.reload();
+    await page.locator('[data-novie-unlock]').waitFor({ timeout: 15000 });
+    check(!/half a thought|message|box/i.test(await page.locator('.nt').innerText()), `${at}: locked, the page says nothing about it`);
+    await page.locator('[data-novie-unlock]').click();
+    await box.waitFor({ timeout: 15000 });
+    check(await box.inputValue() === 'half a thought', `${at}: and unlocked it is there`);
+    await box.fill('');
     if (size.phone) {
       await page.locator('[data-phone-tab="agent"]').tap();
       const menu = page.locator('[data-phone-menu]');
@@ -296,17 +309,36 @@ async function walk(browser, size, scheme) {
     await box.fill('One more thing');
     check(await page.locator('[data-novie-send="later"]').innerText() === 'Send when Novie is done' && await page.locator('[data-novie-stop]').isVisible(), `${at}: the button says that it waits, and Stop is beside it`);
     await fits('waiting, and writing on');
+    // A low view, one that waits and one that he writes: one line stands for the list, and three lines of the talk stay in view.
+    if (size.height < 480) {
+      const room = async () => ({ ...await page.evaluate(() => { const r = (q) => document.querySelector(q)?.getBoundingClientRect(), line = document.querySelector('[data-novie-waits-line]'); const free = [...document.querySelectorAll('.nt-box button')].filter((b) => b.getClientRects().length).every((b) => { const x = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(x.x + x.width / 2, x.y + x.height / 2)); }); return { list: Math.round(r('[data-novie-queue]')?.height ?? 0), says: line.innerText.trim(), cut: line.scrollWidth > line.clientWidth + 1, free, words: Math.round(r('[data-novie-box]').width) }; }), talk: await talkSeen(page) });
+      const closed = await room();
+      check(closed.talk >= 84 && closed.list === 0 && closed.says === '2 messages wait' && !closed.cut && closed.free && closed.words >= 120, `${at}: one line stands for what waits, and three lines of the talk are in view`, closed);
+      await shot('19-waits-line');
+      await page.locator('[data-novie-waits-line]').tap();
+      const open = await room();
+      check(open.list >= 44 && open.free && await page.locator('[data-novie-waits]').first().isVisible(), `${at}: a tap opens the list, and every button is still in reach`, open);
+      await shot('19-waits-open');
+      await page.locator('[data-novie-waits-line]').tap();
+    }
     await shot('19-waiting');
     await box.fill('');
     // The door of today has no list of what waits: after a reload the page says how many, and the talk goes on.
     check(await page.locator('[data-novie-tell]').count() === 0, `${at}: a door that can't be told anything has no button for it`);
     await door(base, { older: 'days' });
     await page.reload();
+    if (size.height < 480) {
+      const line = page.locator('[data-novie-waits-line]'); await line.waitFor({ timeout: 15000 });
+      check((await line.innerText()).trim() === '2 messages wait' && !(await page.locator('[data-novie-more-wait]').isVisible()), `${at}: with today's door the line says how many wait`);
+      await line.tap();
+    }
     await page.locator('[data-novie-more-wait]').waitFor({ timeout: 15000 });
     check(/^2 more of your messages wait/.test(await page.locator('[data-novie-more-wait]').innerText()), `${at}: with today's door it says how many wait`);
     await door(base, { older: false });
     await page.reload();
     await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 15000 });
+    if (size.height < 480) await page.locator('[data-novie-waits-line]').tap();
+    await page.locator('[data-novie-waits]').first().waitFor({ timeout: 4000 });
     check(/and how is my lemon tree\?/.test(await page.locator('[data-novie-waits]').first().innerText()), `${at}: after a reload what waits is there, in his words`);
     const back = page.locator('[data-novie-change]').last();
     if (size.phone || size.touch) await back.tap(); else await back.click();
@@ -635,15 +667,7 @@ async function turned(browser) {
     // The keyboard is open when her long question comes. As on an iPhone it only takes room from what he sees, and the page hears of it through the visual viewport: a smaller
     // window would switch the low view on as well, and with the height alone the tab bar would stay. "It goes on below" is the page's own way to the answers, so they have to be
     // there afterwards. Looked at where they stand: a press by the script scrolls to them first.
-    const keyboard = (px) => page.evaluate((left) => {
-      const real = window.qaViewport ??= window.visualViewport, put = CSSStyleDeclaration.prototype.setProperty;
-      window.qaLeft = left;
-      if (!window.qaPut) { window.qaPut = put; CSSStyleDeclaration.prototype.setProperty = function (n, v, p) { return put.call(this, n, n === '--visible-viewport-height' && window.qaLeft ? `${window.qaLeft}px` : v, p); }; const mark = Element.prototype.toggleAttribute; /* the page's own script holds on to the real viewport, and would take the mark of a low one away again */ Element.prototype.toggleAttribute = function (n, on) { return mark.call(this, n, n === 'data-short-viewport' && window.qaLeft ? window.qaLeft <= 550 : on); }; }
-      Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => (window.qaLeft ? new Proxy(real, { get: (o, x) => (x === 'height' ? window.qaLeft : typeof o[x] === 'function' ? o[x].bind(o) : o[x]) }) : real) });
-      document.documentElement.style.setProperty('--visible-viewport-height', `${left || innerHeight}px`);
-      document.documentElement.toggleAttribute('data-short-viewport', (left || innerHeight) <= 550);
-      real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport'));
-    }, px);
+    const keyboard = (px) => openKeyboard(page, px);
     for (const [w, h, left] of [[390, 844, 369], [393, 852, 369], [430, 932, 430], [375, 667, 287], [320, 568, 300]]) {
       const at = `${w}x${h}, the keyboard open, ${left} left`;
       await page.waitForFunction(() => !document.querySelector('[data-novie-live]') && !document.querySelector('[data-novie-ask]'), null, { timeout: 20000 });
@@ -700,6 +724,103 @@ async function turned(browser) {
   } catch (e) { check(false, `turned: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, 'turned-broken.png') }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
 }
 
+/** A phone's keyboard, as an iPhone has it: it only takes room from what he sees. 0: gone. */
+const openKeyboard = (page, px) => page.evaluate((left) => {
+  const real = window.qaViewport ??= window.visualViewport, put = CSSStyleDeclaration.prototype.setProperty;
+  window.qaLeft = left;
+  if (!window.qaPut) { window.qaPut = put; CSSStyleDeclaration.prototype.setProperty = function (n, v, p) { return put.call(this, n, n === '--visible-viewport-height' && window.qaLeft ? `${window.qaLeft}px` : v, p); }; const mark = Element.prototype.toggleAttribute; /* the page's own script holds on to the real viewport, and would take the mark of a low one away again */ Element.prototype.toggleAttribute = function (n, on) { return mark.call(this, n, n === 'data-short-viewport' && window.qaLeft ? window.qaLeft <= 550 : on); }; }
+  Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => (window.qaLeft ? new Proxy(real, { get: (o, x) => (x === 'height' ? window.qaLeft : typeof o[x] === 'function' ? o[x].bind(o) : o[x]) }) : real) });
+  document.documentElement.style.setProperty('--visible-viewport-height', `${left || innerHeight}px`);
+  document.documentElement.toggleAttribute('data-short-viewport', (left || innerHeight) <= 550);
+  real.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('noevia:viewport'));
+}, px);
+/** How much of the talk he sees: it runs on beneath the box. */
+const talkSeen = (page) => page.evaluate(() => { const t = document.querySelector('.nt-scroll').getBoundingClientRect(), foot = document.querySelector('.nt .run-foot')?.getBoundingClientRect(); return Math.round(Math.min(t.bottom, foot?.top ?? t.bottom) - t.top); });
+
+/** The line that stands for what waits, where there is least room: a phone on its side, a small one with its keyboard open, large letters, a low window of a computer. Whatever is
+ *  open or written, the whole box stands above the tab bar or the keyboard and each of its buttons is one press away; and her question comes before the list. */
+async function lowWaits(browser) {
+  const SMALL = [[568, 320, 0], [320, 568, 300], [375, 667, 287], [390, 844, 369]], jobs = [];
+  for (const locale of ['de-DE', 'fr-FR', 'en-GB']) for (const [w, h, left] of SMALL) jobs.push({ locale, w, h, left });
+  for (const [w, h, left] of SMALL.slice(0, 3)) jobs.push({ locale: 'de-DE', w, h, left, big: true });
+  jobs.push({ locale: 'en-GB', w: 1280, h: 540, left: 0, desk: true });
+  const one = async ({ locale, w, h, left, big, desk }) => {
+    const at = `waits, ${locale}, ${w}x${h}${left ? `, ${left} left by the keyboard` : ''}${big ? ', letters of 200 %' : ''}`, { child, base } = await stub(true);
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: 'dark', isMobile: !desk, hasTouch: !desk, reducedMotion: 'reduce', locale });
+    try {
+      await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // this script presses the button
+      if (big) await ctx.addInitScript(() => { document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; }); });
+      await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      const page = await ctx.newPage(), press = (q) => (desk ? page.locator(q).first().click({ timeout: 4000 }) : page.locator(q).first().tap({ timeout: 4000 }));
+      await page.goto(`${base}/#/agents`);
+      await page.locator('[data-novie-unlock]').waitFor({ timeout: 20000 });
+      await passkey(ctx, page, base);
+      await page.locator('[data-novie-unlock]').click();
+      const box = page.locator('[data-novie-box]');
+      await box.waitFor({ timeout: 15000 });
+      const send = (q) => page.locator(q).evaluate((b) => b.click());
+      const see = () => page.evaluate((seen) => {
+        const r = (q) => { const e = document.querySelector(q); return e && e.getClientRects().length ? e.getBoundingClientRect() : null; }, bar = r('.tabbar'), low = Math.min(seen || innerHeight, bar && bar.top > 0 ? bar.top : Infinity), high = r('.nt-bar')?.bottom ?? 0;
+        const lost = [...document.querySelectorAll('.nt-box textarea, .nt-box button')].filter((e) => e.getClientRects().length).filter((e) => { const x = e.getBoundingClientRect(); return x.top < high - 1 || x.bottom > low + 1 || x.left < -1 || x.right > innerWidth + 1 || ![[0.5, 0.2], [0.5, 0.5], [0.5, 0.8]].every(([a, b]) => { const hit = document.elementFromPoint(x.left + x.width * a, x.top + x.height * b); return !hit || !low || e.contains(hit); }); }).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 24)} ${Math.round(e.getBoundingClientRect().top)}-${Math.round(e.getBoundingClientRect().bottom)}`);
+        const box = r('.nt-box'), list = r('[data-novie-queue]'), line = document.querySelector('[data-novie-waits-line]'), l = line?.getBoundingClientRect(), words = r('[data-novie-box]'), first = r('[data-novie-waits]'), talk = r('.nt-scroll'), foot = r('.nt .run-foot');
+        return { low, box: [Math.round(box.top), Math.round(box.bottom)], lost, list: list ? [Math.round(list.top), Math.round(list.bottom)] : null, under: !!list && list.top < high - 1, his: first && list ? Math.round(Math.min(first.bottom, list.bottom) - Math.max(first.top, list.top)) : 0, open: line?.getAttribute('aria-expanded') ?? null, words: Math.round(words.width), beside: !!l && l.top < words.bottom && l.bottom > words.top, talk: Math.round(Math.min(talk.bottom, foot?.top ?? talk.bottom) - talk.top), ...(() => { const el = document.querySelector('.nt-scroll'); return { below: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), pill: document.querySelector('[data-novie-below]')?.dataset.novieBelow ?? null }; })() };
+      }, left);
+      const right = (x) => x.lost.length === 0 && x.box[1] <= x.low + 1 && !x.under;
+      const shot = (name) => page.screenshot({ path: path.join(OUT, `low-${w}x${h}-${locale.slice(0, 2)}${big ? '-big' : ''}-${name}.png`) });
+      await box.fill('#slow'); await send('[data-novie-send]');
+      await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
+      for (const [i, text] of ['Please look in the folder on the left as well', 'And then the letters'].entries()) { await box.fill(text); await send('[data-novie-send="later"]'); await page.waitForFunction((n) => document.querySelectorAll('[data-novie-waits="there"]').length === n, i + 1, { timeout: 8000 }); }
+      if (left) { await box.focus(); await openKeyboard(page, left); }
+      await page.waitForTimeout(400);
+      const LONG = 'And one more thing that I would like to tell you before you go on with it, and it takes three lines on a phone. ';
+      for (const [what, text] of [['nothing written', ''], ['a few words', 'And this'], ['three lines', LONG]]) {
+        await box.fill(text); await page.waitForTimeout(250);
+        const shut = await see();
+        check(right(shut) && shut.open === 'false' && !shut.list, `${at}: ${what}, the list shut: the whole box is in reach`, shut);
+        check(shut.below < 48 && !shut.pill, `${at}: ${what}: nobody has scrolled, and the talk is at its end`, shut);
+        if (!big) check(shut.beside && shut.words >= 100, `${at}: ${what}: the line stands beside his words, and they have ${shut.words} px`, shut);
+        if (!desk || what !== 'three lines') check(shut.talk >= (what === 'three lines' || big ? 0 : 48), `${at}: ${what}: ${shut.talk} px of the talk are left`, shut);
+        if (what !== 'three lines') await shot(`shut-${text ? 'words' : 'empty'}`);
+        await page.locator('[data-novie-waits-line]').evaluate((b) => b.click()); await page.waitForTimeout(300);
+        const open = await see();
+        check(right(open) && open.open === 'true' && open.his >= 28, `${at}: ${what}, the list open: his message is there, and the whole box is in reach`, open);
+        if (desk) check(open.talk >= 48, `${at}: ${what}, the list open: ${open.talk} px of the talk are left`, open);
+        await shot(`open-${what.replace(/ /g, '-')}`);
+        await page.locator('[data-novie-waits-line]').evaluate((b) => b.click()); await page.waitForTimeout(200);
+      }
+      // One is taken back, the other one still waits: the list can be shut all the same, and what it says of itself is true.
+      await box.fill(''); await page.locator('[data-novie-waits-line]').evaluate((b) => b.click()); await page.waitForTimeout(200);
+      await page.locator('[data-novie-take-back]').last().evaluate((b) => { b.focus(); b.click(); });
+      await page.locator('[data-novie-took-back]').waitFor({ state: 'attached', timeout: 8000 }); await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits]').length === 1, null, { timeout: 8000 }); await page.waitForTimeout(200);
+      check(await page.evaluate(() => document.activeElement !== document.body), `${at}: one taken back: the focus is somewhere`, await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 90)));
+      await page.locator('[data-novie-waits-line]').evaluate((b) => b.click()); await page.waitForTimeout(300);
+      const after = { ...await see(), waits: await page.locator('[data-novie-waits]').first().isVisible() };
+      check(after.open === 'false' && !after.waits && right(after), `${at}: one taken back, and he shuts the list: it is shut`, after);
+      await shot('took-back');
+      await page.evaluate(() => document.activeElement?.blur()); if (left) await openKeyboard(page, 0);
+      await send('[data-novie-stop]');
+      await page.waitForFunction(() => !document.querySelector('[data-novie-live]') && !document.querySelector('[data-novie-waits]'), null, { timeout: 25000 });
+
+      // Her question, two that wait, and he had the list open.
+      if (desk) return;
+      await box.fill('#slow'); await send('[data-novie-send]'); await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
+      await box.fill('#long tidy up'); await send('[data-novie-send="later"]'); await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 1, null, { timeout: 8000 });
+      await box.fill('And then the letters'); await send('[data-novie-send="later"]'); await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 8000 });
+      await box.fill('');
+      if (left) { await box.focus(); await openKeyboard(page, left); await page.waitForTimeout(300); }
+      await page.locator('[data-novie-waits-line]').evaluate((b) => b.click());
+      await page.locator('[data-novie-ask]').waitFor({ timeout: 25000 }); await page.waitForTimeout(700);
+      const asks = () => page.evaluate((seen) => { const foot = document.querySelector('.nt-foot').getBoundingClientRect(), view = document.querySelector('.nt-scroll').getBoundingClientRect(), bar = document.querySelector('.tabbar'), b = bar?.getClientRects().length ? bar.getBoundingClientRect().top : Infinity, low = Math.min(seen || innerHeight, b, view.bottom), d = document.querySelector('[data-novie-deny]'), r = d.getBoundingClientRect(); return { deny: [Math.round(r.top), Math.round(r.bottom)], low: Math.round(low), there: r.top >= view.top && r.bottom <= low + 1 && d.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), on: !document.querySelector('[data-novie-allow]').disabled, view: Math.round(view.height), foot: Math.round(foot.height), waits: !!document.querySelector('[data-novie-waits]')?.getClientRects().length }; }, left);
+      const steps = [await asks()];
+      await shot('asks');
+      for (let i = 0; i < 4 && !steps.at(-1).on && await page.locator('[data-novie-more]').count(); i += 1) { await page.locator('[data-novie-more]').evaluate((b) => b.click()); await page.waitForTimeout(750); steps.push(await asks()); }
+      check(steps.every((x) => x.there && !x.waits), `${at}: she asks while the list is open: it folds, and "Deny" is there all the time`, steps);
+      if (!big) check(steps.at(-1).on, `${at}: and read to both ends it can be allowed`, steps.at(-1));
+    } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `low-${w}x${h}-${locale.slice(0, 2)}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
+  };
+  await Promise.all(Array.from({ length: 4 }, async () => { while (jobs.length) await one(jobs.shift()); }));
+}
+
 /** The buttons of the box in the longest words, on narrow phones: a second line is fine, a cut word is not. */
 async function narrow(browser) {
   for (const locale of ['en-GB', 'de-DE']) {
@@ -737,6 +858,24 @@ async function narrow(browser) {
         check(!near, `${locale} at ${width}: the buttons don't touch`);
         await page.screenshot({ path: path.join(OUT, `narrow-${width}-${locale}.png`) });
       }
+      // The keyboard is open on an upright phone: as little room as on its side. One line in the box stands for what waits, in the longest words too.
+      for (const width of [393, 320]) {
+        await page.setViewportSize({ width, height: 852 });
+        await page.waitForTimeout(200);
+        await box.focus(); await openKeyboard(page, 425);
+        await page.waitForTimeout(400);
+        const seen = await page.evaluate(() => { const l = document.querySelector('[data-novie-waits-line]'), r = l.getBoundingClientRect(), b = document.querySelector('[data-novie-box]').getBoundingClientRect(); return { says: [...l.querySelectorAll('span')].find((x) => getComputedStyle(x).display !== 'none' && x.getBoundingClientRect().width > 2).textContent, cut: l.scrollWidth > l.clientWidth + 1, out: r.left < 0 || r.right > innerWidth, h: Math.round(r.height), words: Math.round(b.width), row: Math.abs(r.bottom - b.bottom) <= 1, list: Math.round(document.querySelector('[data-novie-queue]').getBoundingClientRect().height)  }; });
+        seen.talk = await talkSeen(page);
+        check(seen.says === (width <= 380 ? { 'en-GB': '1 waits', 'de-DE': '1 wartet' } : { 'en-GB': '1 message waits', 'de-DE': '1 Nachricht wartet' })[locale] && !seen.cut && !seen.out && seen.h >= 44 && seen.words >= 100 && seen.row && seen.list === 0 && seen.talk >= 84, `${locale} at ${width}, the keyboard open: one line stands for what waits, beside his words, and ${seen.talk} px of the talk are in view`, seen);
+        await page.screenshot({ path: path.join(OUT, `narrow-${width}-${locale}-waits-line.png`) });
+        await page.locator('[data-novie-waits-line]').evaluate((b) => b.click()); await page.waitForTimeout(300);
+        const open = await page.evaluate(() => { const list = document.querySelector('[data-novie-queue]').getBoundingClientRect(), shell = document.querySelector('[data-shell]').getBoundingClientRect(), there = [...document.querySelectorAll('.nt-box button, [data-novie-box]')].filter((b) => b.getClientRects().length).every((b) => { const r = b.getBoundingClientRect(); return r.top >= 0 && r.bottom <= shell.bottom + 1 && b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }); const first = document.querySelector('[data-novie-waits]').getBoundingClientRect(); return { list: Math.round(list.height), there, his: Math.round(Math.min(first.bottom, list.bottom) - Math.max(first.top, list.top)), name: document.querySelector('.nt-bar').getBoundingClientRect().bottom <= list.top }; });
+        open.talk = await talkSeen(page);
+        check(open.list >= 44 && open.his >= 28 && open.there && open.name && open.talk >= 28, `${locale} at ${width}, the keyboard open, the list too: his message stands first, a line of the talk is left, and the box and its buttons are in reach`, open);
+        await page.screenshot({ path: path.join(OUT, `narrow-${width}-${locale}-waits-open.png`) });
+        await page.locator('[data-novie-waits-line]').evaluate((b) => b.click()); await page.waitForTimeout(200);
+        await page.evaluate(() => document.activeElement?.blur()); await openKeyboard(page, 0); await page.waitForTimeout(300);
+      }
       // Too long for now: he is told while he writes, and it can still wait.
       await box.fill('Wort '.repeat(1000));
       await page.locator('[data-novie-long]').waitFor({ timeout: 5000 });
@@ -773,11 +912,13 @@ async function off(browser) {
     const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
     // QA_ONLY=first: only what she writes first.
     if (process.env.QA_ONLY === 'first') await writesFirst(browser);
+    // QA_ONLY=waits: only the line that stands for what waits, where there is least room.
+    else if (process.env.QA_ONLY === 'waits') await lowWaits(browser);
     // QA_ONLY=still: only that nothing he reads moves when her line comes and goes.
     else if (process.env.QA_ONLY === 'still') await still(browser);
     // QA_ONLY=turned: only what "Allow once" does when the phone is turned, also against an older page.
     else if (process.env.QA_ONLY === 'turned') await turned(browser);
-    else await Promise.all([off(browser), narrow(browser), elsewhere(browser), still(browser), writesFirst(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    else await Promise.all([off(browser), narrow(browser), elsewhere(browser), still(browser), writesFirst(browser), lowWaits(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

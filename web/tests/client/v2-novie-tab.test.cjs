@@ -20,6 +20,7 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 
 /** The server as the page sees it. `she` is changed by a test; `asked` is everything that was asked. */
 function madeUp() {
+  global.localStorage?.removeItem('noevia.v2.novieTab.draft'); // a new made-up server is a new start
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
   const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: undefined, steer: undefined, added: undefined, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
@@ -364,6 +365,7 @@ test('opened after he sent them: the page says how many wait, not which, and nev
     Object.assign(m.she, { runs: ['r_1', 'r_2', 'r_3'], novie: 'answering', messages: [line('m_1', 'him', 'One')] });
     const { tab } = await page(d, m);
     assert.match(d.q('[data-novie-more-wait]').textContent, /^2 more of your messages wait for her\.$/);
+    assert.equal(d.q('[data-novie-waits-line] .nt-waits-full').textContent, '2 messages wait', 'the line for a low view counts them too');
     // An asking that began before this message left can't know of it.
     const slow = held(() => status({ runs: ['r_1', 'r_2'], novie: 'answering' }));
     m.she.answer['/status'] = slow.answer;
@@ -724,10 +726,12 @@ test('a hint she has not read outlives a reload and a closed tab on this device,
     clearDeviceState();
     assert.deepEqual(stored(), []);
     old.tab.close();
-    // An ordinary message is still never written down.
-    const plain = await busy(NovieTab);
+    // An ordinary message is no hint. Until she has it, it is kept with his draft and nowhere else; then it is on the device no more.
+    const plain = await busy(NovieTab), where = () => Array.from({ length: d.w.localStorage.length }, (_, i) => d.w.localStorage.key(i)).filter((k) => /Two|"One/.test(d.w.localStorage.getItem(k)));
     plain.tab.type('Two'); void plain.tab.send(); await tick();
-    assert.ok(!Array.from({ length: d.w.localStorage.length }, (_, i) => d.w.localStorage.getItem(d.w.localStorage.key(i))).some((v) => /Two|"One/.test(v)));
+    assert.deepEqual([where(), stored()], [['noevia.v2.novieTab.draft'], []]);
+    plain.m.on(2).say({ event: 'accepted', run: 'r_2' }); await tick();
+    assert.deepEqual(where(), []);
     plain.tab.close();
   });
 });
@@ -916,6 +920,77 @@ test('found again after a reload: the next message is refused, and her answer, h
       assert.deepEqual(m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run), ['r_1'], `${what}: Stop reaches the one he sees`);
       tab.close();
     }
+  });
+});
+
+test('on a low view one line in the box stands for what waits: it says how many, opens the list and closes it, and goes with the last one', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), line = () => d.q('[data-novie-waits-line]'), list = () => d.q('[data-novie-queue]');
+    const write = async (text) => { await d.act(async () => { tab.type(text); void tab.send(); await tick(); }); };
+    await write('One');
+    await d.act(async () => { m.on(1).say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }); await tick(); });
+    assert.equal(line(), null, 'she is at it, and nothing waits');
+    await write('Two');
+    assert.deepEqual([line().querySelector('.nt-waits-full').textContent, line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['1 message waits', 'false', false]);
+    assert.equal(line().getAttribute('aria-controls'), list().id);
+    assert.ok(line().closest('.composer'), 'in the box, beside his words');
+    await write('Three');
+    assert.equal(line().querySelector('.nt-waits-full').textContent, '2 messages wait');
+    await d.click(line());
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['true', true]);
+    assert.equal(d.qa('[data-novie-waits]').length, 2);
+    await d.click(line());
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['false', false]);
+    // He takes one back from the open list. What became of it is said, also when he has closed the list or nothing waits any more.
+    // They leave the page one by one: the third only when she has the second.
+    for (const n of [2, 3]) await d.act(async () => { m.on(n).say({ event: 'accepted', run: `r_${n}` }); await tick(); });
+    await d.click(line());
+    for (const n of [2, 3]) { await d.click(d.q('[data-novie-take-back]')); await d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); }); }
+    assert.deepEqual([line(), d.qa('[data-novie-waits]').length], [null, 0]);
+    assert.match(d.q('[data-novie-took-back]').textContent, /Taken back/);
+    assert.deepEqual([list().hasAttribute('data-open'), list().hasAttribute('data-told')], [false, true], 'and only that is in view');
+    // The next one that waits is one line again, not an open list.
+    await write('Four');
+    assert.equal(line().getAttribute('aria-expanded'), 'false');
+    tab.close();
+  });
+});
+
+test('on a low view: one of two is taken back and the list can be shut; while she asks it is folded and the line is no button; what goes away leaves the focus near, and the number is told', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { tab } = await page(d, m), line = () => d.q('[data-novie-waits-line]'), list = () => d.q('[data-novie-queue]'), said = () => d.q('[data-novie-waits-said]').textContent;
+    // jsdom draws nothing: here everything is drawn that is in the page.
+    d.w.Element.prototype.getClientRects = () => [{}];
+    const write = async (text) => { await d.act(async () => { tab.type(text); void tab.send(); await tick(); }); };
+    const over = (n, result) => d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result, code: null, text: result === 'stopped' ? '' : 'Done.', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); });
+    await write('One'); await d.act(async () => { m.on(1).say({ event: 'accepted', run: 'r_1' }); await tick(); });
+    assert.equal(said(), '');
+    for (const [n, text] of [[2, 'Two'], [3, 'Three']]) { await write(text); await d.act(async () => { m.on(n).say({ event: 'accepted', run: `r_${n}` }); await tick(); }); }
+    assert.equal(said(), '2 messages wait');
+    await d.click(line());
+    const back = d.qa('[data-novie-take-back]')[1]; back.focus(); await d.click(back); await over(3, 'stopped');
+    assert.equal(said(), '1 message waits');
+    assert.ok(d.w.document.activeElement.closest('.nt-queue, .nt-waits'), `the focus is near: ${d.w.document.activeElement.outerHTML.slice(0, 80)}`);
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open')], ['true', true]);
+    await d.click(line());
+    assert.deepEqual([line().getAttribute('aria-expanded'), list().hasAttribute('data-open'), list().hasAttribute('data-told')], ['false', false, true], 'shut is shut, and what became of the other one is still said');
+    // She asks: her question has the room.
+    await d.click(line()); line().focus();
+    await d.act(async () => { m.on(1).say({ event: 'approval', ...card() }); await tick(); });
+    assert.deepEqual([line().tagName, line().hasAttribute('aria-expanded'), list().hasAttribute('data-open'), list().hasAttribute('data-told')], ['SPAN', false, false, false]);
+    assert.notEqual(d.w.document.activeElement, d.w.document.body);
+    await d.act(async () => { m.on(1).say({ event: 'approval_over', request: 'a_1', result: 'deny' }); await tick(); });
+    assert.deepEqual([line().tagName, line().getAttribute('aria-expanded')], ['BUTTON', 'false'], 'and stays folded after it');
+    // The same with the focus on an entry: the list is put away with it, and the entry is still in the page.
+    await d.click(line()); const entry = d.q('[data-novie-take-back]'); entry.focus();
+    d.w.Element.prototype.getClientRects = function () { return this.closest('.nt-queue') && !this.closest('.nt-queue').hasAttribute('data-open') ? [] : [{}]; };
+    await d.act(async () => { m.on(1).say({ event: 'approval', ...card({ request: 'a_2' }) }); await tick(); });
+    assert.ok(entry.isConnected && d.w.document.activeElement !== entry && d.w.document.activeElement !== d.w.document.body, d.w.document.activeElement.outerHTML.slice(0, 80));
+    await d.act(async () => { m.on(1).say({ event: 'approval_over', request: 'a_2', result: 'deny' }); await tick(); });
+    // She begins with the last one while he is on the line.
+    await d.click(d.q('[data-novie-took-back] button')); line().focus(); await over(1, 'completed');
+    assert.deepEqual([line(), said(), d.w.document.activeElement.className.includes('nt-scroll')], [null, '', true], 'the talk has the focus, not the message box: that would open the keyboard');
+    tab.close();
   });
 });
 
@@ -1559,7 +1634,7 @@ function layout(d, high = () => 100) {
     const at = all.slice(0, all.indexOf(line)).reduce((n, l) => n + high(l), from()) - el.scrollTop + above;
     return { top: at, bottom: at + high(line), left: 0, right: 0, width: 300, height: high(line) };
   };
-  return { el, room: (px) => { view = px; }, /** Something above the talk takes so much of the room; its lower edge stays. */ over: (px) => { view += above - px; above = px; }, scrollTo: (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
+  return { el, room: (px) => { view = px; }, /** Something above the talk takes so much of the room; its lower edge stays. */ over: (px) => { view += above - px; above = px; }, /** He scrolls. */ scrollTo: (y) => d.act(async () => { el.dispatchEvent(new d.w.WheelEvent('wheel', { deltaY: y - el.scrollTop, bubbles: true })); el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); }), seen: (text) => lines().find((l) => l.textContent.trim() === text)?.getBoundingClientRect().top, undo: () => { proto.getBoundingClientRect = rect; } };
 }
 const many = (from, to, at = (i) => new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString()) => Array.from({ length: to - from }, (_, i) => ({ ...line(`m_${from + i}`, (from + i) % 2 ? 'novie' : 'him', `Line ${from + i}`), at: at(from + i) }));
 const pages = (m, more) => { for (const [mark, messages, older] of more) m.she.answer[`/history?limit=50&before=${mark}`] = () => new Response(JSON.stringify({ messages, older }), { status: 200 }); };
@@ -1641,6 +1716,77 @@ test('the keyboard of a phone takes room, and no resize of the window says so: t
       const reads = box.seen('Line 147');
       await room(470);
       assert.equal(box.seen('Line 147') === reads, asks, asks ? 'her question stays where it stood' : 'at the end of the talk he stays at the end');
+      await d.act(async () => { tab.close(); });
+    } finally { box.undo(); global.ResizeObserver = kept; }
+  });
+});
+
+test('her question comes with a row of buttons that does not fit below its beginning: the page goes on until "Deny" is in view, also when the row grows after that, and never once he has moved', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp(); Object.assign(m.she, { messages: many(100, 130) });
+    const { tab } = await page(d, m), el = d.q('.nt-scroll');
+    // jsdom has no layout: her question at 2600 in a window of 600, and its row ends `row` px below that.
+    let top = 0, row = 640;
+    Object.defineProperties(el, { scrollHeight: { get: () => 5000 }, clientHeight: { get: () => 600 }, scrollTop: { get: () => top, set: (y) => { top = Math.max(0, Math.min(y, 4400)); } } });
+    const proto = d.w.HTMLElement.prototype, rect = proto.getBoundingClientRect;
+    proto.getBoundingClientRect = function box() { const at = this === el ? [0, 600] : this.classList.contains('nt-foot') ? [0, 2600 + row - top] : [0, 0]; return { top: at[0], bottom: at[1], left: 0, right: 0, width: 0, height: at[1] - at[0] }; };
+    Object.defineProperty(proto, 'offsetTop', { configurable: true, get() { return this.hasAttribute('data-novie-ask') ? 2600 : 0; } });
+    const grew = () => d.act(async () => { for (const w of [...watching]) w.fn([]); });
+    try {
+      await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
+      await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }); await tick(); });
+      assert.equal(top, 2640);
+      row = 700; await grew(); assert.equal(top, 2700, 'the line "It goes on below" came into the row');
+      top = 2650; await grew(); assert.equal(top, 2650, 'he has moved');
+      // The question is over, and he goes to that very place again by chance. The next one comes further down while he reads there.
+      await d.act(async () => { m.say({ event: 'approval_over', request: 'a_1', result: 'deny' }); await tick(); });
+      top = 2700; await d.act(async () => { el.dispatchEvent(new d.w.WheelEvent('wheel', { deltaY: -40, bubbles: true })); el.dispatchEvent(new d.w.Event('scroll')); });
+      await d.act(async () => { m.say({ event: 'approval', ...card({ request: 'a_2' }) }); await tick(); });
+      row = 1500; await grew(); assert.equal(top, 2700, 'the next question leaves him where he reads');
+      await d.act(async () => { tab.close(); });
+    } finally { proto.getBoundingClientRect = rect; delete proto.offsetTop; global.ResizeObserver = kept; }
+  });
+});
+
+test('the page goes to the end, and before the browser says so the box grows or the keyboard comes: he has not scrolled, and the talk goes on following her', async () => {
+  const kept = global.ResizeObserver, watching = [];
+  await withDom(server, {}, async (d) => {
+    global.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { if (!watching.includes(this)) watching.push(this); } disconnect() {} };
+    const m = madeUp();
+    Object.assign(m.she, { messages: many(100, 150) });
+    const { tab } = await page(d, m), grown = new Set(), box = layout(d, (l) => (grown.has(l.textContent.trim()) ? 340 : 100));
+    const grew = () => d.act(async () => { for (const w of [...watching]) w.fn([]); }), told = () => d.act(async () => { box.el.dispatchEvent(new d.w.Event('scroll')); }), below = () => box.el.scrollHeight - box.el.scrollTop - box.el.clientHeight;
+    try {
+      await grew(); await box.scrollTo(99999);
+      const now = performance.now.bind(performance); performance.now = () => now() + 5000; // his last move is a while ago
+      await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); });
+      assert.equal(below(), 0);
+      // A picture is ready in that moment.
+      grown.add('Line 140'); assert.equal(below(), 240);
+      await told(); assert.equal(below(), 0, 'the talk has grown, and he is at its end');
+      box.room(240); assert.ok(below() > 300);
+      await told(); await grew();
+      assert.equal(below(), 0, 'still at the end');
+      // The box gets smaller and big again before the browser says anything: the place is cut to the end of the moment.
+      await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }); await tick(); });
+      box.room(200); await grew(); box.room(420); box.el.scrollTop = box.el.scrollTop; await grew(); box.room(240);
+      await told(); await grew();
+      assert.equal(below(), 0, 'at the end after that too');
+      // And cut while the box is still another one than before, when her next word is drawn.
+      box.room(420); box.el.scrollTop = box.el.scrollTop; box.room(230);
+      await d.act(async () => { m.say({ event: 'text', add: 'Well. ' }); await tick(); }); await grew();
+      assert.equal(below(), 0, 'her next word finds him at the end');
+      // The same, and the browser is the first to say something.
+      box.room(420); box.el.scrollTop = box.el.scrollTop; box.room(220);
+      await told(); await grew();
+      assert.equal(below(), 0, 'the report of a cut place is no move of his');
+      // His finger is another matter, in that moment too.
+      await d.act(async () => { m.say({ event: 'text', add: 'One ' }); await tick(); });
+      const was = box.el.scrollTop; box.room(200); await box.scrollTo(was - 90); await grew();
+      assert.ok(below() > 90, 'he went up, and stays there');
+      performance.now = now;
       await d.act(async () => { tab.close(); });
     } finally { box.undo(); global.ResizeObserver = kept; }
   });
@@ -2287,7 +2433,7 @@ test('he has scrolled up and sends one that waits: he stays where he is, and see
   });
 });
 
-test('locked: one button, the sentence about the finger until he has unlocked once, his draft kept', async () => {
+test('locked: one button, the sentence about the finger until he has unlocked once; of his draft it says nothing, and it is there afterwards', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
     m.she.unlocked = false;
@@ -2302,7 +2448,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     assert.equal(tab.heard(), false);
     m.deps.touch = async () => ({ id: 'k' });
     await d.act(async () => tab.type('half a thought'));
-    assert.match(d.text(), /Your message is still in the box\./);
+    assert.doesNotMatch(d.text(), /half a thought|message|box/i);
     await d.click(d.q('[data-novie-unlock]'));
     await d.waitFor(() => d.q('[data-novie-box]'), { what: 'the chat' });
     assert.equal(d.q('[data-novie-box]').value, 'half a thought');
@@ -2311,7 +2457,82 @@ test('locked: one button, the sentence about the finger until he has unlocked on
   });
 });
 
-test('nothing said here is written down in the browser', async () => {
+test('what he typed outlives a reload, for his account only, at most a day, and is gone once she has it', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), KEY = 'noevia.v2.novieTab.draft', m = madeUp();
+    const stored = () => d.w.localStorage.getItem(KEY), words = () => JSON.parse(stored())?.text ?? null;
+    let tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    assert.equal(stored(), null);
+    tab.type('Half a'); tab.type('Half a thought');
+    assert.deepEqual([words(), Object.keys(JSON.parse(stored()))], ['Half a thought', ['user', 'text', 'at']]);
+    // A reload: the tab before is simply gone.
+    tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    assert.equal(tab.snapshot().draft, 'Half a thought');
+    tab.type('');
+    assert.equal(stored(), null, 'deleted is deleted');
+    // Sent: gone as soon as she has it, not before.
+    tab.type('One'); void tab.send(); await tick();
+    assert.deepEqual([words(), JSON.parse(stored()).sent.id], ['One', 'id-1']);
+    m.say({ event: 'accepted', run: 'r_1' }); await tick();
+    assert.equal(stored(), null);
+    // The next one waits with her door; what he writes behind it is his alone.
+    tab.type('Two'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_2' }); await tick();
+    tab.type('Three');
+    assert.equal(words(), 'Three');
+    const kept = stored();
+    // A sign-out, another account, another account's page, a day.
+    tab.close();
+    assert.equal(stored(), null);
+    const { claimDeviceState, clearDeviceState } = await d.ssr('/src/shared/account-device-state.ts');
+    d.w.localStorage.setItem(KEY, kept);
+    const other = new NovieTab('u2', m.deps);
+    assert.equal(other.snapshot().draft, '');
+    other.type('x'); other.type('');
+    claimDeviceState('u2'); assert.equal(stored(), null);
+    d.w.localStorage.setItem(KEY, kept); claimDeviceState('u1'); assert.equal(stored(), kept);
+    clearDeviceState(); assert.equal(stored(), null);
+    d.w.localStorage.setItem(KEY, kept.replace(/"at":\d+/, `"at":${Date.now() - 25 * 3_600_000}`));
+    tab = new NovieTab('u1', m.deps);
+    assert.deepEqual([tab.snapshot().draft, stored()], ['', null], 'after a day');
+    d.w.localStorage.setItem(KEY, '{"user":"u1","text":7}');
+    tab = new NovieTab('u1', m.deps);
+    assert.equal(tab.snapshot().draft, '');
+    other.close(); tab.close();
+  });
+});
+
+test('a reload while nobody knows whether his message has arrived: she never reads it twice, and it is never lost', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const where of ['nowhere', 'nowhere, and the same words from yesterday', 'read', 'waits']) {
+      const m = madeUp();
+      m.she.messages = [{ ...line('m_0', 'him', 'One'), at: new Date(Date.now() - 86_400_000).toISOString() }].slice(where === 'nowhere' ? 1 : 0);
+      let tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      tab.type('One'); void tab.send(); await tick();
+      tab.type('and more');
+      const { message_id: number } = sent(m)[0];
+      // The page is loaded again before a word has come.
+      if (where === 'read') m.she.messages.push(line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.'));
+      if (where === 'waits') Object.assign(m.she, { runs: ['r_0', 'r_1'], novie: 'answering', waiting: [{ run: 'r_1', message_id: number, since: Date.now(), why: 'behind', text: 'One', cut: false }] });
+      tab = new NovieTab('u1', m.deps);
+      assert.equal(tab.snapshot().draft, 'One\n\nand more');
+      await tab.open(); await tick();
+      const there = where === 'read' || where === 'waits';
+      assert.deepEqual([tab.snapshot().draft, waits(tab)], [there ? 'and more' : 'One\n\nand more', where === 'waits' ? ['One r_1'] : []], where);
+      if (!there) {
+        // Only that one, once more: under its number.
+        tab.type('One'); void tab.send(); await tick();
+        assert.equal(sent(m)[1].message_id, number, where);
+      }
+      tab.close();
+    }
+  });
+});
+
+test('nothing she says is written down, and nothing he says once she has it', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
     const { tab } = await page(d, m);

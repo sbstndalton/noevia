@@ -1,8 +1,8 @@
 // The Agents tab as a chat with Novie: what the page knows and does (server: rs/bins/noevia-server/src/novie_tab.rs, docs/novie-tab.md).
 //
-// Everything said here lives in this object, in this tab's memory, and is gone with a reload: no localStorage, no draft store, no title, no
-// notification, no line in the console. Written down is that he has read the sentence about the passkey (HEARD), and one thing he says: a hint in the middle of
-// an answer, until she has read it (shared/novie-hints.ts). Her door holds that in its memory only.
+// Everything said here lives in this object, in this tab's memory, and is gone with a reload: no draft store of the app, no title, no notification, no line in
+// the console. Written down is that he has read the sentence about the passkey (HEARD), and his own words that she doesn't have: a hint in the middle of an
+// answer until she has read it, and his draft (shared/novie-hints.ts). Never a word of hers.
 //
 // She does not need this page: when the phone sleeps or the page is left, she goes on. Coming back asks `status` and, once nothing runs any more,
 // `history`. A message whose fate is not known goes back into the box under the same id, so sending it again can never say it twice.
@@ -18,7 +18,7 @@
 // words are somewhere he sees them: in the talk, among what waits, or in the box again.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
-import { dropHint, keepHint, keptHints } from '../../shared/novie-hints';
+import { dropHint, keepDraft, keepHint, keptDraft, keptHints } from '../../shared/novie-hints';
 import { safeLocal } from '../../shared/safe-storage';
 import type { Heard, HearWhy } from './hearing';
 import { registerNovieClearer } from './streaming-state';
@@ -232,7 +232,9 @@ export class NovieTab {
   private leaving: Promise<void> = Promise.resolve();
   private lastHeard = 0;
   /** Not known whether she has it. `back`: it stands in the box again meanwhile. */
-  private unknown: { id: string; text: string; back: boolean } | null = null;
+  private unknown: { id: string; text: string; back: boolean; /** When it was sent. */ said?: number; /** The same, from before a reload. */ since?: number } | null = null;
+  /** His draft as it is written down. */
+  private written = '';
   /** What the history has said so far, without a hole, from the earliest message he has loaded. */
   private known: Said[] = [];
   /** He has loaded earlier ones. */
@@ -258,7 +260,13 @@ export class NovieTab {
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
     const now = deps.now();
     this.told = keptHints(userId, now).map(({ id, text, since, run }) => ({ id, text, line: aTalk(id, text, since, since).line, since, run, nth: (written += 1), how: 'asking', stream: null, missed: 0, kept: true }));
-    if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; }
+    const draft = unsent ? null : keptDraft(userId, now);
+    if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; this.keepWords(); }
+    if (draft) {
+      this.state = { ...START, draft: draft.text };
+      this.written = JSON.stringify([draft.text, draft.sent?.id]);
+      if (draft.sent) { const { id, text, since } = draft.sent; this.kept = { id, text }; this.unknown = { id, text, since, back: true }; }
+    }
   }
 
   /** What he wrote and she does not have: the box, and a message that was on its way. */
@@ -275,8 +283,19 @@ export class NovieTab {
     if (this.closed) return;
     if (next.note) this.noted = this.deps.now();
     this.state = { ...this.state, ...next };
+    this.keepWords();
     this.tell();
     for (const fn of [...this.listeners]) fn();
+  }
+  /** What he has typed and she doesn't have outlives a reload. What waits with her, her door has; a hint is kept by itself. */
+  private keepWords(): void {
+    const [first, ...more] = this.going().filter((t) => !t.run && !t.taking), back = this.unknown?.back ? this.unknown : null;
+    const text = joined([...(first ? [first, ...more].map((t) => t.text) : []), this.state.draft]), id = first?.id ?? back?.id;
+    const now = JSON.stringify([text, id]);
+    if (now === this.written || (!text && !this.written)) return;
+    this.written = text ? now : '';
+    const since = first?.since ?? back?.said ?? back?.since ?? this.deps.now() + this.skew;
+    keepDraft(this.userId, text ? { text, at: this.deps.now(), ...(id ? { sent: { id, text: first?.text ?? back!.text, since } } : {}) } : null);
   }
   /** What the menus may know: only what is really known. */
   private tell(): void {
@@ -293,7 +312,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, null); this.closed = true; this.written = ''; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -574,7 +593,9 @@ export class NovieTab {
     if (!mine) return;
     this.unknown = null;
     const times = (all: Line[]) => all.filter((l) => l.kind === 'said' && l.who === 'him' && l.id !== mine.id && l.text.trim() === mine.text).length;
-    if (!running && times(this.state.lines) <= times(before)) { if (!mine.back) this.giveBack(mine, 'lost'); return; }
+    // From before a reload there is nothing to compare with: then it counts when it was said.
+    const arrived = mine.since === undefined ? running || times(this.state.lines) > times(before) : this.going().some((t) => t.id === mine.id) || this.state.lines.some((l) => isIt(l, { ...mine, since: mine.since! }));
+    if (!arrived) { if (!mine.back) this.giveBack(mine, 'lost'); return; }
     this.kept = null;
     if (!mine.back) return;
     const { draft } = this.state;
@@ -1012,7 +1033,7 @@ export class NovieTab {
     this.fails = 0;
     if (has || lost) {
       // She has it: what she has said so far stays, and her answer is found again. Or nobody knows.
-      if (has) this.gap = true; else this.unknown = { id: talk.id, text: talk.text, back: false };
+      if (has) this.gap = true; else this.unknown = { id: talk.id, text: talk.text, back: false, said: talk.since };
       this.set({ live: { ...(this.state.live ?? newLive()), attached: false } });
       await this.refresh(true);
       return;
