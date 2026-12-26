@@ -1,0 +1,96 @@
+/* Her notes (`surfaces/NovieNotes.tsx`): list + one note, using v2 tokens only (true black, dark, light). */
+.nn { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); color: var(--text) }
+.nn-bar { display: flex; align-items: center; gap: var(--sp-3); flex: none; padding: var(--sp-3) var(--sp-5); border-bottom: 1px solid var(--border) }
+.nn-bar h1 { font-size: 18px; font-weight: 600; line-height: 1.25; margin: 0 }
+.nn-talk-back { flex: none }
+
+.nn-layout { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0 }
+@media (max-width: 767px) {
+  .nn-layout { display: flex; flex-direction: column }
+}
+
+.nn-list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-inline-end: 1px solid var(--border) }
+@media (max-width: 767px) { .nn-list-pane { flex: 1; border-inline-end: 0 } }
+
+.nn-search-wrap { flex: none; padding: var(--sp-3) var(--sp-4) var(--sp-2); border-bottom: 1px solid var(--border) }
+.nn-search-box { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding-inline: var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--field) }
+.nn-search-box:focus-within { border-color: var(--accent); outline: 1px solid var(--accent) }
+.nn-search-icon { flex: none; color: var(--text-muted) }
+.nn-search-box input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 15px; outline: none; padding-block: 8px }
+.nn-search-box input::placeholder { color: var(--text-subtle) }
+.nn-clear { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 32px; min-height: 32px; border: 0; border-radius: var(--radius-full); background: none; color: var(--text-muted); cursor: pointer }
+.nn-clear:hover { background: var(--hover); color: var(--text) }
+@media (pointer: coarse) { .nn-clear { min-width: 44px; min-height: 44px; margin-inline-end: -6px } }
+.nn-hint { margin: var(--sp-2) 0 0; color: var(--text-muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere }
+
+.nn-list-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-3) var(--sp-3) var(--sp-6) }
+.nn-count { margin: 0 var(--sp-2) var(--sp-3); color: var(--text-muted); font-size: 13px; line-height: 1.4 }
+.nn-count:empty { display: none }
+.nn-inline-error { margin: 0 var(--sp-2) var(--sp-3); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: var(--surface); color: var(--danger); font-size: 14px }
+.nn-inline-retry { color: var(--text); text-decoration: underline; text-underline-offset: 2px; background: none; border: 0; font: inherit; cursor: pointer; padding: 0 }
+.nn-empty { margin: var(--sp-6) var(--sp-2); color: var(--text-muted); font-size: 15px; text-align: center }
+
+.nn-state { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); padding: var(--sp-6) var(--sp-5); text-align: center; color: var(--text-muted); font-size: 15px; line-height: 1.5 }
+.nn-state p { max-width: 36ch; margin: 0 }
+
+.nn-group { margin-bottom: var(--sp-5) }
+.nn-group-head { display: flex; align-items: center; gap: var(--sp-2); margin: 0 var(--sp-2) var(--sp-2); color: var(--text-muted); font-size: 12px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase }
+.nn-group-num { margin-inline-start: auto; color: var(--text-subtle); font-variant-numeric: tabular-nums }
+.nn-rows { display: flex; flex-direction: column; gap: 2px; list-style: none; margin: 0; padding: 0 }
+.nn-row { display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; min-height: 44px; padding: var(--sp-3) var(--sp-3); border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--text); font: inherit; text-align: start; cursor: pointer }
+.nn-row:hover { background: var(--surface) }
+.nn-row[aria-current="true"] { background: var(--surface); border-color: var(--border-strong, var(--border)) }
+.nn-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.nn-row-replaced { opacity: 0.72 }
+.nn-row-title { font-size: 15px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere }
+.nn-row-line { color: var(--text-muted); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere }
+.nn-row-meta { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); margin-top: 2px; color: var(--text-subtle); font-size: 12px; line-height: 1.35 }
+.nn-tag-replaced { color: var(--text-muted); font-weight: 600 }
+
+.nn-detail-pane { min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-5) var(--sp-6) var(--sp-8) }
+.nn-pick { display: flex; align-items: center; justify-content: center; min-height: 60%; color: var(--text-muted); font-size: 15px; text-align: center; padding: var(--sp-6) }
+
+.nn-sheet { width: 100% !important; max-width: 100% !important; padding: 0; background: var(--bg) }
+.nn-sheet-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg) }
+.nn-sheet-back { flex: none }
+.nn-sheet .nn-note { padding: var(--sp-4) var(--sp-4) var(--sp-8) }
+
+.nn-note { max-width: var(--prose-max); margin-inline: auto; display: flex; flex-direction: column; gap: var(--sp-4) }
+.nn-note-top { display: flex; align-items: center }
+.nn-note-close { margin-inline-start: calc(var(--sp-2) * -1) }
+.nn-note-head { display: flex; flex-direction: column; gap: var(--sp-2) }
+.nn-note-kind { display: inline-flex; align-items: center; gap: var(--sp-2); margin: 0; color: var(--text-muted); font-size: 13px; font-weight: 500 }
+.nn-note-head h2 { margin: 0; font-size: 26px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere }
+.nn-note-meta { display: flex; flex-wrap: wrap; gap: 2px var(--sp-3); margin: 0; color: var(--text-muted); font-size: 13px }
+
+.nn-replaced-banner { margin: 0; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-md); background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); font-size: 14px; line-height: 1.4 }
+.nn-link-inline { padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; text-align: start }
+.nn-link-inline:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
+
+.nn-note-status { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); color: var(--text-muted); font-size: 15px }
+.nn-note-body { font-size: 15px; line-height: 1.6; overflow-wrap: anywhere }
+.nn-note-cut { margin-top: var(--sp-4); color: var(--text-muted); font-size: 13px; font-style: italic }
+
+.nn-links { display: flex; flex-direction: column; gap: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--border) }
+.nn-link-group h3 { margin: 0 0 var(--sp-2); color: var(--text-muted); font-size: 12px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase }
+.nn-link-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center }
+.nn-chip { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding: 6px var(--sp-3); border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; line-height: 1.25; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: start }
+.nn-chip:hover { background: var(--hover); border-color: var(--border-strong, var(--text-muted)) }
+.nn-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+@media (pointer: coarse) { .nn-chip { min-height: 44px; padding-inline: var(--sp-4) } }
+.nn-link-none { margin: 0; color: var(--text-subtle); font-size: 14px }
+
+/* Kind marks: subtle tones that hold up on true black, dark and light (shape always distinguishes too). */
+.nn-mark { flex: none }
+.nn-kind-project { color: var(--accent) }
+.nn-kind-person { color: var(--text) }
+.nn-kind-decision { color: var(--warning, var(--text-muted)) }
+.nn-kind-preference { color: var(--text-muted) }
+.nn-kind-system { color: var(--accent) }
+.nn-kind-concept { color: var(--text) }
+.nn-kind-source { color: var(--text-muted) }
+.nn-kind-question { color: var(--warning, var(--text-muted)) }
+.nn-kind-idea { color: var(--accent) }
+.nn-kind-thing { color: var(--text) }
+.nn-kind-lesson { color: var(--text-muted) }
+.nn-kind-none { color: var(--text-subtle) }

@@ -77,11 +77,49 @@ export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
 export type Failed = 'kept' | 'back' | 'silent' | 'away' | 'gone' | 'model' | 'too_long' | 'door' | 'failed';
 export type Outcome = 'once' | 'deny' | 'expired' | 'stopped';
 
+export type NoteKind = 'project' | 'person' | 'decision' | 'preference' | 'system' | 'concept' | 'source' | 'question' | 'idea' | 'thing' | 'lesson';
+export const NOTE_KINDS: readonly NoteKind[] = ['project', 'person', 'decision', 'preference', 'system', 'concept', 'source', 'question', 'idea', 'thing', 'lesson'];
+const NOTE_KIND_SET = new Set<string>(NOTE_KINDS);
+export type NoteReason = 'no_notebook' | 'unreadable';
+export interface NoteSummary {
+  id: string;
+  title: string;
+  kind: NoteKind | null;
+  line: string | null;
+  changed: string;
+  links: string[];
+  replaced_by: string | null;
+}
+export interface NoteDetail {
+  note: string;
+  title: string;
+  text: string;
+  cut: boolean;
+}
+export interface NotesState {
+  /** null: not checked yet. false: older door doesn't know `notes`. true: supported. */
+  available: boolean | null;
+  loading: boolean;
+  error: Code | null;
+  reason: NoteReason | null;
+  mark: string | null;
+  notes: NoteSummary[];
+  leftOut: number;
+  openId: string | null;
+  openNote: NoteDetail | null;
+  openLoading: boolean;
+  openError: Code | null;
+}
+export const EMPTY_NOTES: NotesState = {
+  available: null, loading: false, error: null, reason: null, mark: null, notes: [], leftOut: 0,
+  openId: null, openNote: null, openLoading: false, openError: null,
+};
+
 export interface Card { run: string; request: string; generation: number; command: string; reason: string; choices: ('once' | 'deny')[]; expires: string }
 /** All of what is asked. Other words are another question, also under the same number. */
 export const questionOf = (c: Card): string => JSON.stringify([c.run, c.request, c.generation, c.command, c.reason, c.choices]);
 export type Line =
-  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** She began it herself: it answers nothing he wrote. */ began?: true; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
+  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; /** She began it herself: it answers nothing he wrote. */ began?: true; /** Shared notes a program laid beside his message. */ laid?: string[]; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
@@ -134,6 +172,8 @@ export interface NovieState {
   unlockWhy: Code | null;
   /** What he has typed and not sent, or what came back. */
   draft: string;
+  /** Shared notes from her door. Held in memory only; cleared on lock, sign-out and account change. */
+  notes: NotesState;
   /** Why the last message or press did not go through. `came back`: his text is in the box again. */
   note: { code: Code; cameBack: boolean; retryAfter: number | null; /** Another device sent it, and only its beginning is here. */ cut?: boolean } | null;
 }
@@ -164,13 +204,13 @@ const realDeps: Deps = {
 };
 
 class Refused extends Error {
-  constructor(readonly code: Code, readonly retryAfter: number | null = null, readonly run: string | null = null) { super(code); }
+  constructor(readonly code: Code, readonly retryAfter: number | null = null, readonly run: string | null = null, readonly status?: number) { super(code); }
 }
 
 const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'not_read']);
-const refusedBy = (body: unknown): Refused => {
+const refusedBy = (body: unknown, status?: number): Refused => {
   const b = (body ?? {}) as { code?: unknown; retry_after?: unknown; run?: unknown };
-  return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null);
+  return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null, status);
 };
 const codeOf = (e: unknown): Refused => (e instanceof Refused ? e : new Refused('lost'));
 
@@ -203,7 +243,7 @@ interface Unsent { userId: string; draft: string; kept: Mine | null }
 
 const START: NovieState = {
   at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, begins: false, doing: null, live: null, sent: null, steers: false, told: [], waiting: [], tookBack: null, more: 0, unread: [], card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
-  unlocking: false, unlockWhy: null, draft: '', note: null,
+  unlocking: false, unlockWhy: null, draft: '', notes: EMPTY_NOTES, note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
 
@@ -261,6 +301,11 @@ export class NovieTab {
   private stopping: Promise<boolean> | null = null;
   /** Her door itself said "not unlocked", and no question of hers waits. */
   private onlyLocked = false;
+  /** Shared notes requests (memory only). */
+  private notesProbed = false;
+  private notesTurn = 0;
+  private noteTurn = 0;
+  private laidLatest: { ids: string[]; at: string } | null = null;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     // Told before a reload, or before the tab was closed: where it is, her door and the history say.
@@ -321,7 +366,7 @@ export class NovieTab {
     const { at, mood, live, card } = this.state;
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
-    tellHer({ wrote: at === 'open' && this.state.unread.length > 0, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+    tellHer({ wrote: at === 'open' && this.state.unread.length > 0, notes: at === 'open' && this.state.notes.available === true, at, mood: at !== 'open' || mood === 'away' || !this.sure() ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
   /** From the menus: also what waits, or she would only go on with the next one. His words are in the box again. */
   private readonly stopHer = async (): Promise<boolean> => {
@@ -331,7 +376,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.written = ''; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.written = ''; this.notesProbed = false; this.notesTurn += 1; this.noteTurn += 1; this.laidLatest = null; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -341,7 +386,7 @@ export class NovieTab {
     } catch { throw new Refused('lost'); }
     this.setClock(res);
     const answer: unknown = await res.json().catch(() => null);
-    if (!res.ok) throw refusedBy(answer);
+    if (!res.ok) throw refusedBy(answer, res.status);
     if (answer === null) throw new Refused('lost');
     return answer as T;
   }
@@ -450,11 +495,17 @@ export class NovieTab {
       this.sort(runs);
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
-      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away'))), older, begins: !older && this.deep } : {}) });
+      if (status.laid !== undefined) this.laidLatest = status.laid && Array.isArray(status.laid.ids) && status.laid.ids.length ? { ids: status.laid.ids.slice(0, 5), at: status.laid.at } : null;
+      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, steers: status.steer === true, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { lines: this.withLaid(this.marked(this.withMine(this.withOwed(this.known, !!older, mood !== 'away')))), older, begins: !older && this.deep } : {}) });
       this.drawn = `${!!this.doing()} ${this.sure()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       this.wroteFirst(status);
       this.show(status.approval ?? null);
+      // Only auto-probe when the door advertises section 12 (`laid` key present, even null) or history carries `laid`.
+      // Older doors omit `laid` and must not receive unsolicited `/notes` requests.
+      if (!this.notesProbed && ('laid' in status || !!page?.messages.some((m) => Array.isArray(m.laid) && m.laid.length > 0))) {
+        void this.loadNotes();
+      }
       const now = this.now as Talk | null; // `sort` may have found it
       // Whether she had started before she fell asleep: her door lists what she hasn't read. An older one doesn't, and then only a page knows that was there.
       const same = live?.run === run ? live : null;
@@ -566,6 +617,20 @@ export class NovieTab {
     return lines.map((l) => (l.kind === 'said' && !l.next && this.had.some((h) => h.next && isIt(l, h)) ? { ...l, next: true } : l));
   }
 
+  /** Attaches `status.laid` to the matching newest message of his when history didn't include it yet. */
+  private withLaid(lines: Line[]): Line[] {
+    const latest = this.laidLatest;
+    if (!latest) return lines;
+    const at = [...lines].reverse().findIndex((l) => l.kind === 'said' && l.who === 'him');
+    if (at === -1) return lines;
+    const idx = lines.length - 1 - at;
+    const target = lines[idx]!;
+    if (target.kind !== 'said' || target.laid?.length || target.at !== latest.at) return lines;
+    const next = [...lines];
+    next[idx] = { ...target, laid: latest.ids };
+    return next;
+  }
+
   /** When to ask next: soon while she is at it, when she wakes, now and then while she is not there, and otherwise not at all. */
   private askLater(running: boolean, missing: boolean): void {
     const { mood, wakes } = this.state;
@@ -630,9 +695,92 @@ export class NovieTab {
   /** Her door wants a touch first. A question that waits stays: "Deny" and Stop work without one. */
   private lock(): void {
     this.hush();
+    this.notesProbed = false;
+    this.notesTurn += 1;
+    this.noteTurn += 1;
+    this.laidLatest = null;
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; }
-    this.set({ at: 'locked', doing: null, note: null, unread: [], ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+    this.set({ at: 'locked', doing: null, note: null, unread: [], notes: EMPTY_NOTES, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+  }
+
+  // ── Her shared notes (memory only; cleared on lock, sign-out and account change) ─────────
+
+  private setNotes(patch: Partial<NotesState>): void {
+    if (this.closed) return;
+    this.set({ notes: { ...this.state.notes, ...patch } });
+  }
+
+  /** Asks for the shared notebook list, sending the current `mark` unless `fresh` is true. */
+  async loadNotes(fresh = false): Promise<void> {
+    if (this.closed || this.state.at !== 'open') return;
+    this.notesProbed = true;
+    const turn = ++this.notesTurn;
+    const mark = fresh ? null : this.state.notes.mark;
+    this.setNotes({ loading: true, error: null });
+    try {
+      const path = mark ? `/notes?mark=${encodeURIComponent(mark)}` : '/notes';
+      const res = await this.ask<NotesAnswer>('GET', path);
+      if (this.closed || turn !== this.notesTurn || this.state.at !== 'open') return;
+      if (res.same === true && res.mark) {
+        this.setNotes({ available: true, loading: false, error: null, mark: res.mark });
+        return;
+      }
+      if (res.reason === 'no_notebook' || res.reason === 'unreadable') {
+        this.setNotes({ available: true, loading: false, error: null, reason: res.reason, mark: null, notes: [], leftOut: 0, openNote: null, openError: null });
+        return;
+      }
+      const list = Array.isArray(res.notes) ? res.notes.slice(0, 2000).map(cleanNote) : [];
+      this.setNotes({
+        available: true,
+        loading: false,
+        error: null,
+        reason: null,
+        mark: typeof res.mark === 'string' ? res.mark : null,
+        notes: list,
+        leftOut: typeof res.left_out === 'number' && Number.isFinite(res.left_out) ? Math.max(0, Math.floor(res.left_out)) : 0,
+      });
+    } catch (e) {
+      if (this.closed || turn !== this.notesTurn) return;
+      const err = codeOf(e);
+      if (err.code === 'locked') { this.lock(); return; }
+      if (err.code === 'bad_request' || err.code === 'not_found' || err.status === 404) {
+        this.setNotes({ available: false, loading: false, error: null, notes: [], mark: null, reason: null, leftOut: 0, openId: null, openNote: null, openError: null });
+        return;
+      }
+      this.setNotes({ loading: false, error: err.code });
+    }
+  }
+
+  /** Opens one note by id. Re-asks the list if the note is gone (`not_found`). */
+  async openNote(id: string): Promise<void> {
+    if (this.closed || this.state.at !== 'open' || !id) return;
+    const turn = ++this.noteTurn;
+    const keep = this.state.notes.openNote?.note === id ? this.state.notes.openNote : null;
+    this.setNotes({ openId: id, openNote: keep, openLoading: true, openError: null });
+    try {
+      const res = await this.ask<NoteDetail>('GET', `/note?note=${encodeURIComponent(id)}`);
+      if (this.closed || turn !== this.noteTurn || this.state.at !== 'open') return;
+      this.setNotes({
+        openId: id,
+        openNote: { note: res.note, title: res.title, text: res.text, cut: res.cut === true },
+        openLoading: false,
+        openError: null,
+      });
+    } catch (e) {
+      if (this.closed || turn !== this.noteTurn) return;
+      const { code } = codeOf(e);
+      if (code === 'locked') { this.lock(); return; }
+      this.setNotes({ openNote: null, openLoading: false, openError: code });
+      if (code === 'not_found') void this.loadNotes(true);
+    }
+  }
+
+  /** Closes the open note pane/sheet. */
+  closeNote(): void {
+    this.noteTurn += 1;
+    if (!this.state.notes.openId && !this.state.notes.openNote && !this.state.notes.openError) return;
+    this.setNotes({ openId: null, openNote: null, openLoading: false, openError: null });
   }
 
   // ── What she writes first ────────────────────────────────────────────────────────────────
@@ -1307,10 +1455,20 @@ export class NovieTab {
   }
 }
 
-interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; doing?: Doing | null; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null;
+interface Status { /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; laid?: { ids: string[]; at: string } | null; doing?: Doing | null; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean }[] | null }
-interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; began?: boolean }[]; older: string | null }
+interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; began?: boolean; laid?: string[] }[]; older: string | null }
+interface NotesAnswer { mark: string | null; same?: boolean; notes?: NoteSummary[]; left_out?: number; reason?: NoteReason | null }
+const cleanNote = (n: NoteSummary): NoteSummary => ({
+  id: n.id,
+  title: n.title,
+  kind: n.kind && NOTE_KIND_SET.has(n.kind) ? n.kind : null,
+  line: typeof n.line === 'string' && n.line.trim() ? n.line : null,
+  changed: n.changed,
+  links: Array.isArray(n.links) ? n.links.slice(0, 100) : [],
+  replaced_by: typeof n.replaced_by === 'string' && n.replaced_by ? n.replaced_by : null,
+});
 /** Several messages of his in a row and then at least as many answers: she has read them all before the first answer was written down. */
 function allAnswered(all: Said[], mine: Said): boolean {
   const history = all.filter((l) => !l.began), at = history.indexOf(mine);
@@ -1341,7 +1499,11 @@ const isIt = (l: Line, mine: { id: string; text: string; since: number }): boole
 /** Where this message stands in the history. After a restart of her door it can have another id. */
 const indexOf = (history: Said[], one: Said): number => history.findIndex((l) => l.id === one.id || (l.at === one.at && l.who === one.who && l.text === one.text));
 const joined = (words: string[]): string => words.filter((w) => w.trim()).join('\n\n');
-const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures, ...(m.began === true && m.who === 'novie' ? { began: true as const } : {}) });
+const said = (m: HistoryPage['messages'][number]): Said => ({
+  kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures,
+  ...(m.began === true && m.who === 'novie' ? { began: true as const } : {}),
+  ...(m.who === 'him' && Array.isArray(m.laid) && m.laid.length ? { laid: m.laid.slice(0, 5) } : {}),
+});
 
 let current: NovieTab | null = null;
 let looking: ReturnType<typeof setInterval> | null = null;

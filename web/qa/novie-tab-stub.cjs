@@ -54,6 +54,21 @@ module.exports = (on, port, hears = false) => {
       said(200, { messages: lines.filter((l) => l.event === 'message').map(({ event, ...m }) => m), older: lines.find((l) => l.event === 'page').older });
       return;
     }
+    if (route === 'GET /notes') {
+      if (!pass) { locked(); return; }
+      for (const k of query.keys()) if (k !== 'mark') { refuse({ event: 'error', code: 'bad_request', retry_after: null }); return; }
+      const mark = query.get('mark');
+      await one({ do: 'notes', pass, ...(mark ? { mark } : {}) }, (x) => said(200, x));
+      return;
+    }
+    if (route === 'GET /note') {
+      if (!pass) { locked(); return; }
+      for (const k of query.keys()) if (k !== 'note') { refuse({ event: 'error', code: 'bad_request', retry_after: null }); return; }
+      const note = query.get('note');
+      if (!note) { refuse({ event: 'error', code: 'bad_request', retry_after: null }); return; }
+      await one({ do: 'note', pass, note }, (x) => said(200, x));
+      return;
+    }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
     if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
     if (route === 'POST /seen') { if (!pass) { locked(); return; } await one({ do: 'seen', pass, ...b }, (x) => said(200, x)); return; }

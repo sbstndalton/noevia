@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
+  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, BookOpenText, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
   ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play, ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -1105,13 +1105,15 @@ function HerList({ surface, nav, place, computer, extra }: { surface: Surface | 
   const onHers = surface === 'agents';
   const old = useAgentsAvailable();
   const waiting = counted(useWaiting().agents).length;
+  const { notes } = useHer();
   return (
     <>
+      {notes && <RailRow icon={BookOpenText} label={t('rail.hers.notes')} collapsed={false} active={onHers && parts[0] === 'notes'} onClick={() => nav('agents', 'notes')} />}
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={false} active={computer.open} onClick={computer.go} />}
       {place && <RailRow icon={Waves} label={place.name} collapsed={false} active={place.open} onClick={place.go} />}
       {extra}
       {old && (
-        <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}
+        <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0] && parts[0] !== 'notes'} onClick={() => nav('agents', 'tasks')}
           trailing={waiting > 0 ? <span aria-label={t('rail.waiting', { count: waiting })} className="badge">{waiting}</span> : null} />
       )}
     </>

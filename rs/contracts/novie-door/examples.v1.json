@@ -101,6 +101,49 @@
  "answer":[
   {"v":1,"id":"8a9b0c1d-9999-4b1a-8d3c-2b1a0f9e8d11","n":0,"event":"state","unlocked":false},
   {"v":1,"id":"8a9b0c1d-9999-4b1a-8d3c-2b1a0f9e8d11","n":1,"event":"end"}
+ ]},
+{"name":"notes",
+ "request":{"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d17","do":"notes","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","mark":"n_5Hc2vT8kZr4WnB1sXy6LpA"},
+ "answer":[
+  {"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d17","n":0,"event":"notes","mark":"n_8Kd3wU9mAs5XoC2tYz7MqB","notes":[{"id":"5f0c2a9b71de","title":"Lemon tree","kind":"thing","line":"Moved into the blue pot, with fresh soil.","changed":"2026-12-20T17:03:00Z","links":["0b7d4e1f22aa"],"replaced_by":null},{"id":"0b7d4e1f22aa","title":"Balcony","kind":null,"line":null,"changed":"2026-08-01T08:00:00Z","links":[],"replaced_by":null}],"left_out":0,"reason":null},
+  {"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d17","n":1,"event":"end"}
+ ]},
+{"name":"notes unchanged",
+ "request":{"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d18","do":"notes","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","mark":"n_8Kd3wU9mAs5XoC2tYz7MqB"},
+ "answer":[
+  {"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d18","n":0,"event":"notes","mark":"n_8Kd3wU9mAs5XoC2tYz7MqB","same":true},
+  {"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d18","n":1,"event":"end"}
+ ]},
+{"name":"notes without a notebook",
+ "request":{"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d19","do":"notes","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
+ "answer":[
+  {"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d19","n":0,"event":"notes","mark":null,"notes":[],"left_out":0,"reason":"no_notebook"},
+  {"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d19","n":1,"event":"end"}
+ ]},
+{"name":"notes unreadable",
+ "request":{"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d20","do":"notes","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
+ "answer":[
+  {"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d20","n":0,"event":"notes","mark":null,"notes":[],"left_out":0,"reason":"unreadable"},
+  {"v":1,"id":"3a4b5c6d-1717-4b7c-9d92-8b7a6f5e4d20","n":1,"event":"end"}
+ ]},
+{"name":"note",
+ "request":{"v":1,"id":"4b5c6d7e-1818-4c8d-8ea3-9c8b7a6f5e18","do":"note","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","note":"5f0c2a9b71de"},
+ "answer":[
+  {"v":1,"id":"4b5c6d7e-1818-4c8d-8ea3-9c8b7a6f5e18","n":0,"event":"note","note":"5f0c2a9b71de","title":"Lemon tree","text":"- Moved into the blue pot, with fresh soil. See [[Balcony]].\n  noted:: [[Dec 20th, 2026]]\n- ~~Stands in the red pot.~~\n  noted:: [[Dec 3rd, 2026]]\n  replaced:: [[Dec 20th, 2026]]\n","cut":false},
+  {"v":1,"id":"4b5c6d7e-1818-4c8d-8ea3-9c8b7a6f5e18","n":1,"event":"end"}
+ ]},
+{"name":"history with laid",
+ "request":{"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b14","do":"history","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","limit":50},
+ "answer":[
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b14","n":0,"event":"message","message":"m_04uE8yGs4RbN6cHk2ZjWqE","at":"2026-12-31T09:12:07Z","who":"him","text":"How is the lemon tree doing?","cut":false,"pictures":0,"laid":["5f0c2a9b71de","0b7d4e1f22aa"]},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b14","n":1,"event":"page","older":null},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b14","n":2,"event":"end"}
+ ]},
+{"name":"status with laid",
+ "request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
+ "answer":[
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","n":0,"event":"state","unlocked":true,"until":"2026-12-31T21:00:00Z","novie":"awake","doing":null,"wakes":null,"runs":[],"waiting":[],"steer":true,"added":[],"laid":{"ids":["5f0c2a9b71de","0b7d4e1f22aa"],"at":"2026-12-31T09:12:07Z"},"approval":null},
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","n":1,"event":"end"}
  ]}
 ],
 "also_in_a_send":[

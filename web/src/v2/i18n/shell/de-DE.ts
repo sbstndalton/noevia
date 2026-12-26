@@ -318,6 +318,7 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "shell.waiting.old": "Was hier davon steht, ist vielleicht nicht mehr aktuell.",
   "shell.waiting.locked": "{place}: wird nicht gezeigt, solange die Tagebuch-Lesesperre aktiv ist.",
   "rail.hers.talk": "Unser Gespräch",
+  "rail.hers.notes": "Ihre Notizen",
   "rail.hers.earlier": "Frühere Aufgaben",
   "rail.hers.stop": "Frühere Aufgaben stoppen",
   "rail.hers.resume": "Aufgaben fortsetzen",

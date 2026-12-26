@@ -700,6 +700,8 @@ async fn for_everybody_else_the_address_does_not_exist() {
         for (method, path) in [
             ("GET", "/status"),
             ("GET", "/history"),
+            ("GET", "/notes"),
+            ("GET", "/note?note=5f0c2a9b71de"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),
@@ -2258,6 +2260,152 @@ async fn nothing_of_his_voice_is_left_in_the_app() {
     assert_eq!(him.speak(sound).await.status, 200);
     tokio::time::sleep(Duration::from_millis(300)).await;
     for word in [MARKER, "lemon tree"] {
+        let found = files_with(data.path().to_owned(), word);
+        assert!(found.is_empty(), "{word}: {found:?}");
+    }
+}
+
+/// Section 12 (`notes`, `note`, `laid`): locked, good, same, unknown mark, query checks, missing note,
+/// no_notebook, unreadable, left_out, cut, older door, and nothing stored on the server.
+#[tokio::test]
+async fn notes_and_note_follow_section_12_and_leak_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let door = Door::open();
+    let at = front(data.path(), Some(&door)).await;
+    let mut him = Him::new(at);
+
+    // Locked: neither notes nor note opens.
+    assert_eq!(code(&him.get("/notes").await), (423, "locked".into()));
+    assert_eq!(
+        code(&him.get("/note?note=5f0c2a9b71de").await),
+        (423, "locked".into())
+    );
+
+    him.unlock(&door).await;
+
+    // Query parameter checks (closed set).
+    assert_eq!(
+        code(&him.get("/notes?extra=1").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(&him.get("/notes?mark=bad/id").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(&him.get("/notes?mark=a&mark=b").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(code(&him.get("/note").await), (400, "bad_request".into()));
+    assert_eq!(
+        code(&him.get("/note?note=bad/id").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(&him.get("/note?note=5f0c2a9b71de&extra=1").await),
+        (400, "bad_request".into())
+    );
+
+    // Good list.
+    let list_res = him.get("/notes").await;
+    assert_eq!(list_res.status, 200, "{}", list_res.text);
+    assert!(list_res
+        .headers
+        .iter()
+        .any(|(k, v)| k == "cache-control" && v.contains("no-store")));
+    let list = list_res.json();
+    let mark = list["mark"].as_str().unwrap().to_owned();
+    assert_eq!(list["left_out"], json!(0));
+    assert_eq!(list["reason"], Value::Null);
+    assert!(list["notes"].as_array().unwrap().len() >= 2);
+
+    // Same mark.
+    let same = him.get(&format!("/notes?mark={mark}")).await.json();
+    assert_eq!(same, json!({"mark": mark, "same": true}));
+
+    // Unknown mark returns full list.
+    let full = him.get("/notes?mark=n_unknown").await.json();
+    assert_eq!(full["mark"], json!(mark));
+    assert!(full["notes"].as_array().unwrap().len() >= 2);
+
+    // One note & missing note.
+    let one = him.get("/note?note=5f0c2a9b71de").await.json();
+    assert_eq!(one["note"], json!("5f0c2a9b71de"));
+    assert_eq!(one["title"], json!("Lemon tree"));
+    assert_eq!(one["cut"], json!(false));
+    assert!(one["text"].as_str().unwrap().contains("[[Balcony]]"));
+    assert_eq!(
+        code(&him.get("/note?note=missing_note").await),
+        (409, "not_found".into())
+    );
+
+    // left_out > 0.
+    door.set(json!({"leftOut": 3}));
+    let with_left = him.get("/notes").await.json();
+    assert_eq!(with_left["left_out"], json!(3));
+    door.set(json!({"leftOut": 0}));
+
+    // cut: true.
+    door.set(json!({"noteTexts": {"5f0c2a9b71de": {"title": "Lemon tree", "text": "Shortened", "cut": true}}}));
+    let cut = him.get("/note?note=5f0c2a9b71de").await.json();
+    assert_eq!(cut["cut"], json!(true));
+
+    // no_notebook.
+    door.set(json!({"notebook": "missing"}));
+    let missing = him.get("/notes").await.json();
+    assert_eq!(
+        missing,
+        json!({"mark": null, "notes": [], "left_out": 0, "reason": "no_notebook"})
+    );
+    assert_eq!(
+        code(&him.get("/note?note=5f0c2a9b71de").await),
+        (409, "not_found".into())
+    );
+
+    // unreadable.
+    door.set(json!({"notebook": "unreadable"}));
+    let unread = him.get("/notes").await.json();
+    assert_eq!(
+        unread,
+        json!({"mark": null, "notes": [], "left_out": 0, "reason": "unreadable"})
+    );
+    assert_eq!(
+        code(&him.get("/note?note=5f0c2a9b71de").await),
+        (409, "not_found".into())
+    );
+
+    // Restore notebook and verify `laid` in status and history (on him only).
+    door.set(json!({"notebook": "ok"}));
+    let _ = him.say("How is the lemon tree?").await;
+    let st = him.get("/status").await.json();
+    assert_eq!(
+        st["laid"]["ids"],
+        json!(["5f0c2a9b71de", "0b7d4e1f22aa"])
+    );
+    let hist = him.get("/history?limit=10").await.json();
+    let msgs = hist["messages"].as_array().unwrap();
+    let his = msgs.iter().find(|m| m["who"] == "him").unwrap();
+    let hers = msgs.iter().find(|m| m["who"] == "novie").unwrap();
+    assert_eq!(his["laid"], json!(["5f0c2a9b71de", "0b7d4e1f22aa"]));
+    assert!(hers.get("laid").is_none());
+
+    // Older door: rejects notes/note with bad_request and omits `laid`.
+    door.set(json!({"older": "notes"}));
+    assert_eq!(code(&him.get("/notes").await), (400, "bad_request".into()));
+    assert_eq!(
+        code(&him.get("/note?note=5f0c2a9b71de").await),
+        (400, "bad_request".into())
+    );
+    let old_st = him.get("/status").await.json();
+    assert!(old_st.get("laid").is_none());
+    let old_hist = him.get("/history?limit=10").await.json();
+    for m in old_hist["messages"].as_array().unwrap() {
+        assert!(m.get("laid").is_none());
+    }
+
+    // Nothing of note titles/lines/text is stored in the server's data directory.
+    for word in ["Lemon tree", "Moved into the blue pot", "secret-body-only-word"] {
         let found = files_with(data.path().to_owned(), word);
         assert!(found.is_empty(), "{word}: {found:?}");
     }

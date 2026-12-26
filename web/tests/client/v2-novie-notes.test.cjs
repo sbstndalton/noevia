@@ -1,0 +1,333 @@
+'use strict';
+// Her notes (list and one note) — section 12 of the door contract.
+// Made-up notes only; no network, no real accounts.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const ok = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+const refuse = (code, status = 400) => new Response(JSON.stringify({ event: 'error', code, retry_after: null }), { status, headers: { 'content-type': 'application/json' } });
+const soon = () => new Date(Date.now() + 300_000).toISOString();
+const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+
+const SAMPLE_NOTES = [
+  { id: 'n_lemon', title: 'Lemon tree', kind: 'thing', line: 'Moved into the blue pot.', changed: '2026-12-20T17:03:00Z', links: ['n_balcony', 'n_water'], replaced_by: null },
+  { id: 'n_balcony', title: 'Balcony', kind: null, line: null, changed: '2026-08-01T08:00:00Z', links: ['n_lemon'], replaced_by: null },
+  { id: 'n_water', title: 'Watering routine', kind: 'decision', line: 'Twice a week in summer.', changed: '2026-12-18T10:00:00Z', links: ['n_lemon', 'n_old'], replaced_by: null },
+  { id: 'n_old', title: 'Old watering plan', kind: 'decision', line: 'Water every day.', changed: '2026-06-14T07:20:00Z', links: ['n_lemon'], replaced_by: 'n_water' },
+  { id: 'n_dup1', title: 'Duplicate', kind: 'idea', line: 'First note called Duplicate.', changed: '2026-07-01T09:00:00Z', links: [], replaced_by: null },
+  { id: 'n_dup2', title: 'Duplicate', kind: 'idea', line: 'Second note called Duplicate.', changed: '2026-07-02T09:00:00Z', links: [], replaced_by: null },
+  { id: 'n_many', title: 'Busy index', kind: 'system', line: 'Many outgoing links.', changed: '2026-12-01T09:00:00Z', links: Array.from({ length: 100 }, (_, i) => `k_${i}`), replaced_by: null },
+  { id: 'n_unknown', title: 'Mystery', kind: 'diary', line: 'Unknown kind becomes other.', changed: '2026-12-02T09:00:00Z', links: [], replaced_by: 'n_missing_replacer' },
+];
+
+const SAMPLE_TEXTS = {
+  n_lemon: {
+    note: 'n_lemon',
+    title: 'Lemon tree',
+    text: '- Moved into the blue pot. See [[Balcony|the ledge]] and [[Duplicate]] and [[Missing]].\n  noted:: [[Dec 20th, 2026]]\n- Prefers rainwater (bodyonlysecretword).\n- ~~Stands in the red pot.~~\n  replaced:: [[Dec 20th, 2026]]\n',
+    cut: false,
+  },
+  n_hostile: {
+    note: 'n_hostile',
+    title: 'Hostile',
+    text: '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=1)\n\n![inline](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=)\n\n[click](javascript:window.__bad=1)\n\n~~Old line~~',
+    cut: true,
+  },
+  n_old: {
+    note: 'n_old',
+    title: 'Old watering plan',
+    text: '- ~~Water the [[Lemon tree]] every day.~~\n',
+    cut: false,
+  },
+};
+
+function makeDeps(handler) {
+  return {
+    fetch: async (url, init) => handler(url.replace('/api/novie-tab', ''), init),
+    touch: async () => ({}),
+    uuid: () => 'u-1',
+    tab: () => 'tab-1',
+    now: () => Date.now(),
+    later: () => () => {},
+    visible: () => true,
+    opening: { take: () => false, still: () => false },
+  };
+}
+
+async function mountNotes(d, { notes = SAMPLE_NOTES, texts = SAMPLE_TEXTS, leftOut = 0, reason = null, older = false, status = {}, history = [], hash = '#/agents/notes', phone = false } = {}) {
+  const calls = [];
+  const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+  const { NovieNotes } = await d.ssr('/src/v2/surfaces/NovieNotes.tsx');
+  const mark = 'n_mark_1';
+  let currentNotes = notes;
+  let currentLeftOut = leftOut;
+  let currentReason = reason;
+  let currentOlder = older;
+
+  d.w.location.hash = hash;
+  d.w.matchMedia = (q) => ({ matches: (phone && q === '(max-width: 767px)') || q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {} });
+
+  const tab = new NovieTab('u1', makeDeps((p) => {
+    calls.push(p);
+    if (p === '/status') {
+      const base = { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, ...status };
+      if (!currentOlder && !('laid' in base)) base.laid = null;
+      return ok(base);
+    }
+    if (p.startsWith('/history')) return ok({ messages: history, older: null });
+    if (p.startsWith('/notes')) {
+      if (currentOlder) return refuse('bad_request', 400);
+      if (currentReason) return ok({ mark: null, notes: [], left_out: 0, reason: currentReason });
+      const m = new URL(`http://h${p}`).searchParams.get('mark');
+      if (m && m === mark) return ok({ mark, same: true });
+      return ok({ mark, notes: currentNotes, left_out: currentLeftOut, reason: null });
+    }
+    if (p.startsWith('/note?')) {
+      if (currentOlder) return refuse('bad_request', 400);
+      const id = new URL(`http://h${p}`).searchParams.get('note');
+      if (texts[id]) return ok(texts[id]);
+      return refuse('not_found', 409);
+    }
+    return refuse('not_found', 404);
+  }), null, 'press');
+
+  await d.mount(d.React.createElement(NovieNotes, { tab }));
+  await d.settle(80);
+  return {
+    tab,
+    calls,
+    setState(next) {
+      if ('notes' in next) currentNotes = next.notes;
+      if ('leftOut' in next) currentLeftOut = next.leftOut;
+      if ('reason' in next) currentReason = next.reason;
+      if ('older' in next) currentOlder = next.older;
+    },
+  };
+}
+
+test('list groups by kind, unknown kind becomes other, 100 links shows "100 or more links", and left_out never says "all notes"', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    await mountNotes(d, { leftOut: 4 });
+    assert.ok(d.q('[data-note-group="thing"]'));
+    assert.ok(d.q('[data-note-group="decision"]'));
+    assert.ok(d.q('[data-note-group="none"]'));
+    // Unknown kind `diary` falls into `none`.
+    assert.ok(d.q('[data-note-group="none"] [data-note-row="n_unknown"]'));
+    // 100 links says "100 or more links".
+    assert.match(d.q('[data-note-row="n_many"]').textContent, /100 or more links/);
+    // Replaced row is marked.
+    assert.ok(d.q('[data-note-row="n_old"][data-replaced]'));
+    // left_out > 0 says so and never "all notes".
+    const countText = d.q('[data-notes-count]').textContent;
+    assert.match(countText, /4 were left out/);
+    assert.doesNotMatch(countText, /all notes/i);
+  });
+});
+
+test('search filters names and lines only and explicitly says it does not search note text', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    await mountNotes(d);
+    assert.match(d.text(), /Searches names and lines, not the text inside notes\./);
+    const input = d.q('[data-notes-search]');
+    await d.setValue(input, 'blue pot');
+    assert.ok(d.q('[data-note-row="n_lemon"]'));
+    assert.equal(d.qa('[data-note-row]').length, 1);
+
+    // Word that exists ONLY inside Lemon tree's body text must NOT match.
+    await d.setValue(input, 'bodyonlysecretword');
+    assert.equal(d.qa('[data-note-row]').length, 0);
+    assert.ok(d.q('[data-novie-notes-state="no-matches"]'));
+  });
+});
+
+test('no_notebook and unreadable show plain message and no empty list', async () => {
+  for (const [reason, pattern] of [['no_notebook', /No shared notebook/], ['unreadable', /can’t be read/]]) {
+    await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+      await mountNotes(d, { reason });
+      assert.ok(d.q(`[data-novie-notes-state="${reason}"]`));
+      assert.match(d.text(), pattern);
+      assert.equal(d.q('.nn-rows'), null);
+      assert.equal(d.q('[data-novie-notes-state="empty"]'), null);
+    });
+  }
+});
+
+test('one note renders strikethrough, unique wikilink as button, ambiguous/missing as plain text without lying tooltip, and links/backlinks', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_lemon' }, async (d) => {
+    await mountNotes(d, { hash: '#/agents/notes/n_lemon' });
+    await d.waitFor(() => d.q('[data-note-text]'), { what: 'note body' });
+    const body = d.q('[data-note-text]');
+    // Crossed-out text stays crossed out.
+    const del = body.querySelector('del');
+    assert.ok(del);
+    assert.match(del.textContent, /Stands in the red pot\./);
+    // Unique wikilink with alias renders as a button.
+    const ledgeBtn = [...body.querySelectorAll('button.diary-markdown-link')].find((b) => b.textContent === 'the ledge');
+    assert.ok(ledgeBtn, 'unique [[Balcony|the ledge]] is a button');
+    // Ambiguous duplicate title, missing note & day references render as plain text, NOT buttons and NOT "no file of that name".
+    assert.ok(!body.querySelector('[title*="No file"]'));
+    const plain = [...body.querySelectorAll('.md-wikilink-plain')].map((el) => el.textContent);
+    assert.deepEqual(plain, ['Duplicate', 'Missing', 'Dec 20th, 2026', 'Dec 20th, 2026']);
+    // Outgoing & incoming link chips.
+    assert.ok(d.q('[data-note-link-out="n_balcony"]'));
+    assert.ok(d.q('[data-note-link-in="n_old"]'));
+  });
+});
+
+test('replaced_by names replacing note as button or falls back plainly when absent', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_old' }, async (d) => {
+    await mountNotes(d, { hash: '#/agents/notes/n_old' });
+    await d.waitFor(() => d.q('[data-note-replaced-by="n_water"]'), { what: 'replaced banner' });
+    assert.match(d.q('[data-note-replaced-by="n_water"]').textContent, /Replaced by Watering routine/);
+    assert.ok(d.q('[data-note-replaced-by="n_water"] button'));
+    // Wikilink inside crossed-out text still renders inside <del>.
+    assert.ok(d.q('[data-note-text] del button.diary-markdown-link'));
+  });
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_unknown' }, async (d) => {
+    await mountNotes(d, { hash: '#/agents/notes/n_unknown' });
+    await d.waitFor(() => d.q('[data-note-replaced-by="n_missing_replacer"]'), { what: 'fallback banner' });
+    assert.match(d.q('[data-note-replaced-by="n_missing_replacer"]').textContent, /Replaced by another note/);
+    assert.equal(d.q('[data-note-replaced-by="n_missing_replacer"] button'), null);
+  });
+});
+
+test('hostile foreign note text renders no HTML, no script, no image, no javascript link, and shows cut notice', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_hostile' }, async (d) => {
+    const hostileList = [{ id: 'n_hostile', title: 'Hostile', kind: 'thing', line: 'Test', changed: '2026-12-20T00:00:00Z', links: [], replaced_by: null }];
+    await mountNotes(d, { notes: hostileList, hash: '#/agents/notes/n_hostile' });
+    await d.waitFor(() => d.q('[data-note-text]'), { what: 'hostile note body' });
+    const body = d.q('[data-note-text]');
+    assert.equal(body.querySelector('img'), null, 'no auto-loaded img (not even data URI)');
+    assert.equal(body.querySelector('script'), null, 'no script tag');
+    assert.equal(body.querySelector('[onerror]'), null, 'no onerror attribute');
+    assert.equal(body.querySelector('a[href^="javascript:"]'), null, 'no javascript href');
+    assert.equal(d.w.__bad, undefined, 'no script ran');
+    // Remote image renders as a link chip (not an img).
+    assert.ok(body.querySelector('a.md-image-chip[rel~="noopener"]'));
+    // Crossed out text stays crossed out.
+    assert.equal(body.querySelector('del').textContent, 'Old line');
+    // Cut notice is shown.
+    assert.ok(d.q('[data-note-cut]'));
+  });
+});
+
+test('mark is sent again on reopen, not_found refreshes without mark, and Back restores focus to row', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    const { tab, calls } = await mountNotes(d);
+    const firstAsk = calls.filter((c) => c.startsWith('/notes'));
+    assert.equal(firstAsk[0], '/notes');
+    // Re-asking sends the mark.
+    await d.act(async () => { await tab.loadNotes(); });
+    assert.ok(calls.some((c) => c === '/notes?mark=n_mark_1'), `expected mark re-ask in ${JSON.stringify(calls)}`);
+
+    // Open a missing note -> shows not_found and re-fetches /notes without mark.
+    const beforeNotes = calls.filter((c) => c === '/notes').length;
+    await d.act(async () => { await tab.openNote('does_not_exist'); await tick(); });
+    assert.equal(tab.snapshot().notes.openError, 'not_found');
+    assert.ok(calls.filter((c) => c === '/notes').length > beforeNotes);
+
+    // Open Lemon tree via row click, then go Back -> focus returns to row.
+    await d.click(d.q('[data-note-row="n_lemon"]'));
+    await d.settle(40);
+    await d.act(async () => { d.w.location.hash = '#/agents/notes'; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); });
+    await d.settle(60);
+    await new Promise((r) => d.w.requestAnimationFrame(r));
+    assert.equal(d.w.document.activeElement?.dataset?.noteRow, 'n_lemon');
+  });
+});
+
+test('notes stay in memory only and are wiped on lock, close, and account switch', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents/notes/n_lemon' }, async (d) => {
+    const { tab } = await mountNotes(d, { hash: '#/agents/notes/n_lemon' });
+    await d.waitFor(() => d.q('[data-note-text]'), { what: 'note body' });
+    const dump = () => [d.w.localStorage, d.w.sessionStorage]
+      .flatMap((s) => Array.from({ length: s.length }, (_, i) => `${s.key(i)}=${s.getItem(s.key(i))}`)).join('\n');
+    assert.doesNotMatch(dump(), /Lemon tree|blue pot|bodyonlysecretword|n_lemon/);
+
+    // Lock wipes notes cleanly.
+    const lockedTab = new (await d.ssr('/src/v2/data/novie-tab.ts')).NovieTab('u2', makeDeps((p) => {
+      if (p === '/status') return ok({ unlocked: false });
+      return refuse('locked', 423);
+    }), null, 'press');
+    await d.act(async () => { await lockedTab.open(); });
+    assert.equal(lockedTab.snapshot().notes.notes.length, 0);
+    assert.equal(lockedTab.snapshot().notes.openNote, null);
+
+    // Close wipes notes cleanly.
+    tab.close();
+    assert.equal(tab.snapshot().notes.notes.length, 0);
+    assert.equal(tab.snapshot().notes.mark, null);
+  });
+});
+
+test('laid on his message says "Laid beside your message", never "remembered"/"read"/"used", and opens the note', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const at = '2026-12-31T09:12:07Z';
+    const tab = new NovieTab('u1', makeDeps((p) => {
+      if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null, laid: { ids: ['n_lemon', 'n_balcony'], at } });
+      if (p.startsWith('/history')) return ok({ messages: [{ message: 'm1', at, who: 'him', text: 'How is the lemon tree?', cut: false, pictures: 0, laid: ['n_lemon', 'n_balcony'] }], older: null });
+      if (p.startsWith('/notes')) return ok({ mark: 'n_m1', notes: SAMPLE_NOTES, left_out: 0, reason: null });
+      return refuse('not_found', 404);
+    }), null, 'press');
+    await d.mount(d.React.createElement(NovieChat, { tab }));
+    await d.waitFor(() => d.q('[data-novie-laid]'), { what: 'laid line' });
+    const text = d.q('[data-novie-laid]').textContent;
+    assert.match(text, /Laid beside your message:/);
+    assert.match(text, /Lemon tree/);
+    assert.match(text, /Balcony/);
+    assert.doesNotMatch(text, /remembered|read|used/i);
+    await d.click(d.q('[data-novie-laid] button'));
+    assert.equal(d.w.location.hash, '#/agents/notes/n_lemon');
+    tab.close();
+  });
+});
+
+test('older door hides Her notes in the side list and does not probe /notes', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    const calls = [];
+    let her;
+    const tab = new NovieTab('u1', makeDeps((p) => {
+      calls.push(p);
+      if (p === '/status') return ok({ unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null });
+      if (p.startsWith('/history')) return ok({ messages: [], older: null });
+      return refuse('bad_request', 400);
+    }), null, 'press');
+    await d.mount(d.React.createElement(() => { her = useHer(); return null; }));
+    await d.act(async () => { await tab.open(); await tick(40); });
+    assert.equal(her.notes, false);
+    assert.ok(!calls.some((c) => c.startsWith('/notes')), 'older door without laid must not be probed');
+    tab.close();
+  });
+  await withDom(server, { role: 'admin', hash: '#/agents/notes' }, async (d) => {
+    await mountNotes(d, { older: true });
+    assert.ok(d.q('[data-novie-notes-state="unsupported"]'));
+  });
+});
+
+test('all nine languages have every new notes/laid/rail key and laid avoids forbidden words', () => {
+  const root = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n');
+  const locales = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
+  const keys = (file) => new Set([...fs.readFileSync(file, 'utf8').matchAll(/"((?:novie\.notes\.|novie\.laid|rail\.hers\.notes)[^"]*)":/g)].map((m) => m[1]));
+  const baseNovie = keys(path.join(root, 'novie', 'en-GB.ts'));
+  assert.ok(baseNovie.size >= 50, `expected >=50 keys, got ${baseNovie.size}`);
+  for (const loc of locales) {
+    const have = keys(path.join(root, 'novie', `${loc}.ts`));
+    const missing = [...baseNovie].filter((k) => !have.has(k));
+    assert.deepEqual(missing, [], `${loc} missing novie keys`);
+    const shell = fs.readFileSync(path.join(root, 'shell', `${loc}.ts`), 'utf8');
+    assert.match(shell, /"rail\.hers\.notes":\s*"[^"]+"/, `${loc} missing rail.hers.notes`);
+  }
+  const enLaid = /"novie\.laid":\s*"([^"]+)"/.exec(fs.readFileSync(path.join(root, 'novie', 'en-GB.ts'), 'utf8'))[1];
+  assert.doesNotMatch(enLaid, /remembered|read|used/i);
+});

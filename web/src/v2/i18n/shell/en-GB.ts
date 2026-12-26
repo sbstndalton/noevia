@@ -317,6 +317,7 @@ export const EN_GB_SHELL = {
   "shell.waiting.old": "What is listed from there may be out of date.",
   "shell.waiting.locked": "{place}: not shown while the Diary read lock is on.",
   "rail.hers.talk": "Our talk",
+  "rail.hers.notes": "Her notes",
   "rail.hers.earlier": "Earlier tasks",
   "rail.hers.stop": "Stop earlier tasks",
   "rail.hers.resume": "Resume tasks",

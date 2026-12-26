@@ -24,6 +24,11 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-her { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0 }
 /* Under his message: that it is kept for her, or that she has read it. */
 .nt-under { align-self: flex-end; margin-top: calc(var(--sp-4) * -1); color: var(--text-muted); font-size: 13px; text-align: end }
+.nt-laid { align-self: flex-end; max-width: 80%; margin-top: calc(var(--sp-4) * -1); color: var(--text-muted); font-size: 13px; line-height: 1.5; text-align: end; overflow-wrap: anywhere }
+.nt-laid-link { display: inline; padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer }
+.nt-laid-link:hover { color: var(--accent) }
+.nt-laid-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
+@media (max-width: 767px) { .nt-laid { max-width: 88% } .nt-laid-link { padding-block: 4px } }
 /* A short talk stands at the box, not at the top. */
 .nt-col > :first-child { margin-top: auto }
 .nt-hello { font-size: 32px; line-height: 1.2; text-wrap: balance }

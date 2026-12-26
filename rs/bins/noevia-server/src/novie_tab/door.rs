@@ -273,6 +273,133 @@ where
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
+/// A short line of foreign words: at most `MOST` characters, none invisible, no newlines.
+pub const MAX_NOTES: usize = 2000;
+pub const MAX_NOTE_LINKS: usize = 100;
+pub const MAX_NOTE_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_LAID: usize = 5;
+
+/// Deduplicates `ids` while preserving order and enforcing `max`.
+pub fn clean_ids(ids: Vec<Id>, max: usize) -> Vec<Id> {
+    let mut out = Vec::with_capacity(ids.len().min(max));
+    for id in ids {
+        if out.len() >= max {
+            break;
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Truncates `s` to at most `max_bytes` on a UTF-8 character boundary.
+pub fn truncate_utf8(mut s: String, max_bytes: usize) -> (String, bool) {
+    if s.len() <= max_bytes {
+        return (s, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    (s, true)
+}
+
+/// Deserializes a closed note kind; any unknown or malformed value becomes `None` (`null`).
+fn note_kind<'de, D>(d: D) -> Result<Option<NoteKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// Deserializes a list of ids, keeping only valid ones, deduplicated and capped at `MAX_NOTE_LINKS`.
+fn note_links<'de, D>(d: D) -> Result<Vec<Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
+    let parsed = items
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Id>(v).ok())
+        .collect();
+    Ok(clean_ids(parsed, MAX_NOTE_LINKS))
+}
+
+/// Deserializes `laid` ids: 1..=5 valid unique ids.
+fn laid_ids<'de, D>(d: D) -> Result<Vec<Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items: Vec<Id> = Vec::deserialize(d)?;
+    let cleaned = clean_ids(items, MAX_LAID);
+    if cleaned.is_empty() {
+        return Err(serde::de::Error::custom("empty laid"));
+    }
+    Ok(cleaned)
+}
+
+/// Closed list of shared notebook note kinds. Unknown kinds become `null`.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    Project,
+    Person,
+    Decision,
+    Preference,
+    System,
+    Concept,
+    Source,
+    Question,
+    Idea,
+    Thing,
+    Lesson,
+}
+
+/// Why a notebook list is empty instead of showing notes.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteReason {
+    NoNotebook,
+    Unreadable,
+}
+
+/// One entry in the shared notebook list. Does not implement `Debug` so note titles/lines never hit logs.
+#[derive(Serialize, Deserialize)]
+pub struct NoteSummary {
+    pub id: Id,
+    pub title: Words<120>,
+    #[serde(default, deserialize_with = "note_kind")]
+    pub kind: Option<NoteKind>,
+    #[serde(default, deserialize_with = "if_good")]
+    pub line: Option<Words<160>>,
+    pub changed: Time,
+    #[serde(default, deserialize_with = "note_links")]
+    pub links: Vec<Id>,
+    #[serde(default, deserialize_with = "if_good")]
+    pub replaced_by: Option<Id>,
+}
+
+impl NoteSummary {
+    /// Normalises optional text and caps/deduplicates links before emitting to the page.
+    pub fn clean(mut self) -> Self {
+        self.line = self.line.filter(|w| !w.0.trim().is_empty());
+        self.links = clean_ids(self.links, MAX_NOTE_LINKS);
+        self
+    }
+}
+
+/// Shared notes laid beside his newest message in `status`. Does not implement `Debug`.
+#[derive(Serialize, Deserialize)]
+pub struct LaidStatus {
+    #[serde(deserialize_with = "laid_ids")]
+    pub ids: Vec<Id>,
+    pub at: Time,
+}
+
 /// The newest message she began herself, so one that answers nothing he wrote. Its words are in the history only.
 #[derive(Serialize, Deserialize)]
 pub struct Began {
@@ -614,9 +741,30 @@ pub enum Event {
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+        /// Shared notes laid beside his message. Only for `who: him`.
+        #[serde(default, deserialize_with = "if_good")]
+        laid: Option<Vec<Id>>,
     },
     Page {
         older: Option<Id>,
+    },
+    Notes {
+        #[serde(default, deserialize_with = "if_good")]
+        mark: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        same: Option<bool>,
+        #[serde(default)]
+        notes: Vec<NoteSummary>,
+        #[serde(default)]
+        left_out: u64,
+        #[serde(default, deserialize_with = "if_good")]
+        reason: Option<NoteReason>,
+    },
+    Note {
+        note: Id,
+        title: Words<120>,
+        text: String,
+        cut: bool,
     },
     State {
         unlocked: bool,
@@ -641,6 +789,9 @@ pub enum Event {
         /// The open chat, for `seen`. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         chat: Option<Id>,
+        /// Shared notes laid beside his newest message. Missing: older door or unknown; null: none.
+        #[serde(default, deserialize_with = "if_said")]
+        laid: Option<Option<LaidStatus>>,
         approval: Option<Card>,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
@@ -724,6 +875,8 @@ impl Event {
             | Event::Answered { .. }
             | Event::Message { .. }
             | Event::Page { .. }
+            | Event::Notes { .. }
+            | Event::Note { .. }
             | Event::State { .. }
             | Event::Seen { .. }
             | Event::Unknown => return None,

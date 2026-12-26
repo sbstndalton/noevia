@@ -318,6 +318,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.waiting.old": "Det som visas därifrån kan vara inaktuellt.",
   "shell.waiting.locked": "{place}: visas inte medan Dagboks-läslåset är på.",
   "rail.hers.talk": "Vårt samtal",
+  "rail.hers.notes": "Hennes anteckningar",
   "rail.hers.earlier": "Tidigare uppgifter",
   "rail.hers.stop": "Stoppa tidigare uppgifter",
   "rail.hers.resume": "Återuppta uppgifter",

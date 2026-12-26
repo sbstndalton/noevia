@@ -255,6 +255,8 @@ async fn the_examples_of_the_format_are_understood() {
             "approval" => "approval",
             "history" => "history",
             "seen" => "seen",
+            "notes" => "notes",
+            "note" => "note",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -754,4 +756,124 @@ fn what_she_is_doing_says_only_what_belongs_to_it() {
     for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
         assert_eq!(doing(none.clone()), Value::Null, "{none}");
     }
+}
+
+/// Shared notebook entries: closed kind list (unknown -> null), lengths enforced, extra fields dropped, UTF-8 safe cut.
+#[test]
+fn notes_closed_list_unknown_kind_and_lengths() {
+    use super::door::{clean_ids, truncate_utf8, NoteSummary, MAX_NOTE_LINKS, MAX_NOTE_TEXT_BYTES};
+    let links: Vec<String> = (0..120).map(|i| format!("n{i}")).collect();
+    let mut dup_links = links.clone();
+    dup_links.insert(0, "n0".into());
+    dup_links.insert(1, "bad id!".into());
+    let summary: NoteSummary = serde_json::from_value(json!({
+        "id": "5f0c2a9b71de",
+        "title": format!("A\u{202e}\n{}", "ü".repeat(150)),
+        "kind": "diary",
+        "line": format!("   \u{200b}{}", "x".repeat(200)),
+        "changed": "2026-12-20T17:03:00Z",
+        "links": dup_links,
+        "replaced_by": "0b7d4e1f22aa",
+        "secret": "MARKER"
+    }))
+    .unwrap();
+    let cleaned = json!(summary.clean());
+    assert_eq!(cleaned["kind"], Value::Null);
+    assert_eq!(cleaned["title"].as_str().unwrap().chars().count(), 120);
+    assert!(!cleaned["title"].as_str().unwrap().contains('\u{202e}'));
+    assert!(!cleaned["title"].as_str().unwrap().contains('\n'));
+    assert_eq!(cleaned["line"].as_str().unwrap().chars().count(), 160);
+    assert_eq!(cleaned["links"].as_array().unwrap().len(), MAX_NOTE_LINKS);
+    assert_eq!(cleaned["links"][0], json!("n0"));
+    assert!(cleaned.get("secret").is_none());
+
+    // Whitespace-only line becomes null; non-string kind becomes null; valid kind stays.
+    let blank: NoteSummary = serde_json::from_value(json!({
+        "id": "0b7d4e1f22aa",
+        "title": "Balcony",
+        "kind": 42,
+        "line": "  \u{200b}\n ",
+        "changed": "2026-08-01T08:00:00Z",
+        "links": [],
+        "replaced_by": null
+    }))
+    .unwrap();
+    let blank = json!(blank.clean());
+    assert_eq!(blank["kind"], Value::Null);
+    assert_eq!(blank["line"], Value::Null);
+
+    let known: NoteSummary = serde_json::from_value(json!({
+        "id": "1a2b3c4d5e6f",
+        "title": "Herbs",
+        "kind": "project",
+        "line": "Basil",
+        "changed": "2026-12-12T11:30:00Z"
+    }))
+    .unwrap();
+    assert_eq!(json!(known.clean())["kind"], json!("project"));
+
+    // UTF-8 safe truncation at 64 KiB.
+    let multi = "ä".repeat(MAX_NOTE_TEXT_BYTES);
+    let (cut_text, was_cut) = truncate_utf8(multi, MAX_NOTE_TEXT_BYTES);
+    assert!(was_cut);
+    assert!(cut_text.len() <= MAX_NOTE_TEXT_BYTES);
+    let (same_text, not_cut) = truncate_utf8("hello".into(), MAX_NOTE_TEXT_BYTES);
+    assert!(!not_cut && same_text == "hello");
+
+    // clean_ids deduplicates and enforces cap.
+    let ids = ["a", "b", "a", "c", "d", "e", "f"]
+        .into_iter()
+        .map(|s| Id::try_from(s.to_owned()).unwrap())
+        .collect();
+    assert_eq!(clean_ids(ids, 4).len(), 4);
+}
+
+/// `laid` in `status`: missing -> omitted, null -> null, valid -> kept (capped at 5), malformed -> omitted.
+#[test]
+fn laid_in_status_and_history_is_closed() {
+    let state = |more: Value| {
+        let mut line = json!({"event": "state", "unlocked": true});
+        for (k, v) in more.as_object().unwrap() {
+            line[k] = v.clone();
+        }
+        let Event::State { laid, .. } = serde_json::from_value(line).unwrap() else {
+            unreachable!()
+        };
+        laid.map(|l| json!(l))
+    };
+    assert_eq!(state(json!({})), None);
+    assert_eq!(state(json!({"laid": null})), Some(Value::Null));
+    let good = json!({"ids": ["5f0c2a9b71de", "0b7d4e1f22aa"], "at": "2026-12-31T09:12:07Z"});
+    assert_eq!(state(json!({"laid": good})), Some(good.clone()));
+    let too_many = json!({
+        "ids": ["n1", "n2", "n3", "n4", "n5", "n6", "n7"],
+        "at": "2026-12-31T09:12:07Z"
+    });
+    assert_eq!(
+        state(json!({"laid": too_many})).unwrap()["ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    for bad in [
+        json!({"ids": [], "at": "2026-12-31T09:12:07Z"}),
+        json!({"ids": ["bad id"], "at": "2026-12-31T09:12:07Z"}),
+        json!({"ids": ["5f0c2a9b71de"], "at": "yesterday"}),
+        json!("5f0c2a9b71de"),
+    ] {
+        assert_eq!(state(json!({"laid": bad})), None);
+    }
+
+    // Event::Notes and Event::Note never pass through `for_page`.
+    let notes_ev: Event = serde_json::from_value(json!({
+        "event": "notes", "mark": "n_1", "same": true
+    }))
+    .unwrap();
+    assert!(notes_ev.for_page().is_none());
+    let note_ev: Event = serde_json::from_value(json!({
+        "event": "note", "note": "5f0c2a9b71de", "title": "Lemon tree", "text": "hi", "cut": false
+    }))
+    .unwrap();
+    assert!(note_ev.for_page().is_none());
 }
