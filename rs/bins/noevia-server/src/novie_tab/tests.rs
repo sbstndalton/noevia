@@ -2,7 +2,7 @@
 //! page. The rest is in tests/suite_2/novie_tab.rs, against the made-up door.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::door::{ssh_arguments, Code, Event, Lines, Options, Purpose};
+use super::door::{ssh_arguments, Code, Event, Lines, Options, Purpose, MAX_NOTE_NAMES};
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -936,7 +936,10 @@ fn damaged_notes_are_skipped_and_counted_and_note_names_are_closed() {
         unreachable!()
     };
     assert_eq!(names.len(), MAX_NOTE_NAMES);
-    assert_eq!(names.get("Balcony").map(|v| json!(v)), Some(json!("0b7d4e1f22aa")));
+    assert_eq!(
+        names.get("Balcony").map(|v| json!(v)),
+        Some(json!("0b7d4e1f22aa"))
+    );
     assert!(!names.contains_key(""));
     assert!(!names.contains_key("BadId"));
 

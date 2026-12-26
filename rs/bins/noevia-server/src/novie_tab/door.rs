@@ -326,7 +326,10 @@ where
             break;
         }
         let len = k.chars().count();
-        if len == 0 || len > MAX_NOTE_NAME_CHARS || k.chars().any(|c| c.is_control() || is_invisible(c)) {
+        if len == 0
+            || len > MAX_NOTE_NAME_CHARS
+            || k.chars().any(|c| c.is_control() || is_invisible(c))
+        {
             continue;
         }
         if let Ok(id) = serde_json::from_value::<Id>(v) {
