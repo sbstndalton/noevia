@@ -16,6 +16,12 @@ let blocked: () => boolean = () => false;
 /** A tab whose account was replaced by another tab's sign-in writes nothing (account-device-state.ts). */
 export function guardNovieHintWrites(fn: () => boolean): void { blocked = fn; }
 
+/** When the browser has no room for it, what stood there before must not come back in its place after a reload. Without the old one there may be room. */
+function store(key: string, value: string): void {
+  if (safeLocal.set(key, value)) return;
+  safeLocal.remove(key);
+  safeLocal.set(key, value);
+}
 function read(): { user: string; hints: KeptHint[] } | null {
   try {
     const kept = JSON.parse(safeLocal.get(KEY) ?? 'null') as { user?: unknown; hints?: unknown } | null;
@@ -26,7 +32,7 @@ function read(): { user: string; hints: KeptHint[] } | null {
 }
 function write(user: string, hints: KeptHint[]): void {
   if (blocked()) return;
-  if (hints.length) safeLocal.set(KEY, JSON.stringify({ user, hints: hints.slice(-MOST) })); else safeLocal.remove(KEY);
+  if (hints.length) store(KEY, JSON.stringify({ user, hints: hints.slice(-MOST) })); else safeLocal.remove(KEY);
 }
 const of = (user: string): KeptHint[] => { const kept = read(); return kept?.user === user ? kept.hints : []; };
 
@@ -43,11 +49,13 @@ export function claimNovieHints(user: string): void {
 export function clearNovieHints(): void { safeLocal.remove(KEY); safeLocal.remove(DRAFT); }
 
 const DRAFT = 'noevia.v2.novieTab.draft';
+/** Five messages that wait and what he types behind them (64 KB is the most she takes of one). Longer than that is not written down: the browser gives all of Noevia about 5 MB. */
+export const MOST_DRAFT = 400_000;
 /** `sent`: the message at its beginning that may have arrived. Its number goes along, so that it can't be said twice. `since` is on the server's clock. */
 export interface KeptDraft { text: string; at: number; sent?: { id: string; text: string; since: number } }
-function readDraft(): (KeptDraft & { user: string }) | null {
+function readDraft(raw = safeLocal.get(DRAFT)): (KeptDraft & { user: string }) | null {
   try {
-    const kept = JSON.parse(safeLocal.get(DRAFT) ?? 'null') as (KeptDraft & { user?: unknown }) | null;
+    const kept = JSON.parse(raw ?? 'null') as (KeptDraft & { user?: unknown }) | null;
     if (typeof kept?.user !== 'string' || typeof kept.text !== 'string' || typeof kept.at !== 'number') return null;
     const { user, text, at, sent } = kept;
     const good = typeof sent?.id === 'string' && typeof sent.text === 'string' && typeof sent.since === 'number';
@@ -64,5 +72,13 @@ export function keptDraft(user: string, now: number): KeptDraft | null {
 /** null: there is nothing any more. */
 export function keepDraft(user: string, draft: KeptDraft | null): void {
   if (blocked()) return;
-  if (draft) safeLocal.set(DRAFT, JSON.stringify({ user, ...draft })); else if (readDraft()?.user === user) safeLocal.remove(DRAFT);
+  if (draft && draft.text.length <= MOST_DRAFT) store(DRAFT, JSON.stringify({ user, ...draft })); else if (readDraft()?.user === user) safeLocal.remove(DRAFT);
+}
+/** Another tab of this browser has written his draft down, or it is gone there: what stood there, and what stands there now. Only his own, never another account's. */
+export function watchDraft(user: () => string | undefined, changed: (was: KeptDraft | null, now: KeptDraft | null) => void): void {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== DRAFT || blocked()) return;
+    const [was, now] = [e.oldValue, e.newValue].map((raw) => (raw === null ? null : readDraft(raw))), me = user();
+    if (me && [was, now].every((x) => !x || x.user === me)) changed(was ?? null, now ?? null);
+  });
 }

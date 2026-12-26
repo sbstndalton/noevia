@@ -149,7 +149,9 @@ the passkey was read, when unlocking last came to nothing, and his own words tha
   soon as she has read it, it has become a message of its own, or it is back in the box;
 - his draft (`noevia.v2.novieTab.draft`): what stands in her box, and a message that may not have arrived yet, with its
   number, so that it can't be said twice. It goes as soon as she has it and a day after he last wrote. A locked page says
-  nothing about it.
+  nothing about it. A message that came back keeps its
+  number for as long as it stands in the box. When the browser has no room, or the draft is longer than anything she takes (400,000 letters),
+  nothing is written down, and no older draft stays in its place. Two tabs of his share the one draft.
 
 Both go with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
