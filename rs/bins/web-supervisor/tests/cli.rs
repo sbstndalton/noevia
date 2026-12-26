@@ -124,7 +124,10 @@ fn a_forbidden_node_flag_is_refused_before_node_runs() {
         .unwrap_or_else(|e| unreachable!("{e}"));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{stderr}");
-    assert!(stderr.contains("NODE_OPTIONS carries --inspect-brk"), "{stderr}");
+    assert!(
+        stderr.contains("NODE_OPTIONS carries --inspect-brk"),
+        "{stderr}"
+    );
     assert!(!ran.exists(), "nothing ran");
 }
 
