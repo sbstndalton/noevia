@@ -219,5 +219,17 @@ export const EN_GB_NOVIE = {
   "novie.notes.prop.about": "About: {value}",
   "novie.notes.prop.source": "Source: {value}",
   "novie.notes.prop.replaced": "Replaced: {value}",
+  "novie.notes.view.aria": "View",
+  "novie.notes.view.map": "Map",
+  "novie.notes.view.list": "List",
+  "novie.notes.map.aria": "Map of her notes",
+  "novie.notes.map.nearMeans": "Near means linked, nothing more.",
+  "novie.notes.map.whole": "Whole map",
+  "novie.notes.map.showMore": "Show more",
+  "novie.notes.map.showing": "Showing {shown} of {total}",
+  "novie.notes.map.laidNewest": "Laid beside your newest message",
+  "novie.notes.map.noCanvas": "This browser cannot draw the map. Showing the list instead.",
+  "novie.notes.map.filterAll": "Show all kinds",
+  "novie.notes.map.selected": "{title}, {kind}, {links}",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;
