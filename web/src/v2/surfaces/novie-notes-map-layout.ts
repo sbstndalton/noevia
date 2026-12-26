@@ -487,22 +487,50 @@ function layoutSingleSystem(
 
   const angleById = new Map<string, number>();
 
-  const dSorted = [...directMoons].sort((a, b) => (seedFromId(a.id) - seedFromId(b.id)) || (a.id < b.id ? -1 : 1));
+  const dOwn = directMoons
+    .filter((m) => (adj.get(m.id)?.size ?? 0) === 1)
+    .sort((a, b) => (seedFromId(a.id) - seedFromId(b.id)) || (a.id < b.id ? -1 : 1));
+  const dLinked = directMoons
+    .filter((m) => (adj.get(m.id)?.size ?? 0) !== 1)
+    .sort((a, b) => (seedFromId(a.id) - seedFromId(b.id)) || (a.id < b.id ? -1 : 1));
+  // Distribute own (degree-1) moons symmetrically across the ring with a 0.5 phase offset so
+  // every sun stays dead-centre (never bunched on one side by hash luck or rounding).
+  const interleaveSymmetric = (own: MapNode[], linked: MapNode[]): MapNode[] => {
+    if (own.length === 0 || linked.length === 0) return [...own, ...linked];
+    const total = own.length + linked.length;
+    const out: MapNode[] = [];
+    let oi = 0;
+    let li = 0;
+    for (let idx = 0; idx < total; idx += 1) {
+      const targetOwn = Math.floor(((idx + 0.5) * own.length) / total) + 1;
+      if (oi < own.length && (oi < Math.min(own.length, targetOwn) || li >= linked.length)) out.push(own[oi++]!);
+      else out.push(linked[li++]!);
+    }
+    return out;
+  };
+  const dSorted = interleaveSymmetric(dOwn, dLinked);
   const labelClear = isSun ? (compact ? 22 : 26) : 10;
-  // Reserve a gentle bottom name sector (~56 deg total, centered at +90 deg) so the sun stays dead-centre
-  // (centroid offset <= 0.20) and its title reads cleanly underneath.
-  const wedgeHalf = isSun && dSorted.length >= 2 ? (28 * Math.PI) / 180 : 0;
+  // Reserve a modest bottom name sector (~44 deg total, centered at +90 deg) so the sun stays balanced
+  // near its own-moon centroid while leaving breathing room for its title.
+  const wedgeHalf = isSun && dSorted.length >= 2 ? (22 * Math.PI) / 180 : 0;
   const arcStart = Math.PI / 2 + wedgeHalf;
   const arcSpan = Math.PI * 2 - wedgeHalf * 2;
 
-  const ringPad = compact ? 10 : 12;
+  const ringPad = compact ? 10 : 16;
   const maxDirectR = dSorted.reduce((m, n) => Math.max(m, n.radius), 5);
   const avgDirectR = dSorted.length > 0 ? dSorted.reduce((s, n) => s + n.radius, 0) / dSorted.length : 5;
+  // Widen rings calmly where the sky has room (up to ~1.48x on desktop, gentle on compact phone).
+  const airScale = compact ? 1.08 : 1.46;
 
-  // Compact concentric rings (like a real constellation) so 7 systems fit inside 1280x620 cleanly.
-  const innerCount = dSorted.length > 10 ? Math.ceil(dSorted.length * 0.55) : dSorted.length;
-  const innerMoons = dSorted.slice(0, innerCount);
-  const secondMoons = dSorted.slice(innerCount);
+  // Concentric petal-offset rings so every system breathes calmly while staying round and centered.
+  // Split own (degree-1) and linked moons evenly across both rings so each ring balances around the sun.
+  const twoRings = dSorted.length > 10;
+  const innerOwn = twoRings ? dOwn.filter((_, i) => i % 2 === 0) : dOwn;
+  const secondOwn = twoRings ? dOwn.filter((_, i) => i % 2 === 1) : [];
+  const innerLinked = twoRings ? dLinked.filter((_, i) => i % 2 === 0) : dLinked;
+  const secondLinked = twoRings ? dLinked.filter((_, i) => i % 2 === 1) : [];
+  const innerMoons = interleaveSymmetric(innerOwn, innerLinked);
+  const secondMoons = interleaveSymmetric(secondOwn, secondLinked);
 
   const ringRadius = (count: number, minBase: number, moonR: number, span: number) => {
     const minChord = moonR * 2 + ringPad;
@@ -510,7 +538,7 @@ function layoutSingleSystem(
     return Math.max(minBase, byCircumference);
   };
 
-  const r1Base = ringRadius(innerMoons.length, center.radius + labelClear + avgDirectR + 4, avgDirectR, arcSpan);
+  const r1Base = ringRadius(innerMoons.length, (center.radius + labelClear + avgDirectR + 8) * airScale, avgDirectR, arcSpan);
   innerMoons.forEach((m, i) => {
     const baseT = innerMoons.length <= 1 ? 0.5 : i / (innerMoons.length - 1);
     const maxStep = innerMoons.length <= 1 ? 0 : arcSpan / (innerMoons.length - 1);
@@ -523,8 +551,8 @@ function layoutSingleSystem(
     angleById.set(m.id, angle);
   });
 
-  // Pack second ring tightly and petal-offset just outside inner ring so each system stays compact (~110 px radius).
-  let outerFloor = r1Base + maxDirectR * 1.45 + (compact ? 11 : 13);
+  // Pack second ring just outside inner ring with airy room for outer labels.
+  let outerFloor = r1Base + maxDirectR * 1.65 + (compact ? 14 : 20);
   if (secondMoons.length > 0) {
     const r2Base = ringRadius(secondMoons.length, outerFloor, avgDirectR, arcSpan);
     secondMoons.forEach((m, i) => {
@@ -538,7 +566,7 @@ function layoutSingleSystem(
       m.y = Math.sin(angle) * rad;
       angleById.set(m.id, angle);
     });
-    outerFloor = r2Base + maxDirectR * 1.45 + (compact ? 11 : 13);
+    outerFloor = r2Base + maxDirectR * 1.65 + (compact ? 14 : 20);
   }
 
   // Place outer moons (hop >= 2) near the angular direction of their linked parent moon(s).
@@ -940,7 +968,7 @@ function runSolarSystemLayout(
   // 5. Place system circles beside each other in a calm aspect-matched sky (zero overlap).
   const cx = width / 2;
   const cy = height / 2;
-  const sysGap = compact ? 18 : 28;
+  const sysGap = compact ? 52 : 44;
   const isWide = width >= height;
   const aspect = Math.max(0.45, Math.min(2.4, width / Math.max(1, height)));
   const cols = systems.length <= 1 ? 1 : Math.max(1, Math.min(systems.length, Math.round(Math.sqrt(systems.length * aspect))));
@@ -1033,11 +1061,263 @@ function runSolarSystemLayout(
   // 7. Place orphans quietly around the outer rim.
   placeOrphansAroundRim(nodes, width, height);
 
-  // 8. Guarantee >= 3.2 px screen-pixel gap between every pair of planet rims.
+  // 8. Guarantee >= 3.2 px rim gap, then clear every sun's real below-title box with zero overlap.
   ensureScreenPlanetGap(nodes, systems, sunIds, width, height, compact, pad);
+  clearSunTitleCorridors(nodes, systems, sunIds, width, height, compact, pad);
 }
 
-/** Compute an initial transform filling the view cleanly up to a 32 px (desktop) / 24 px (phone) margin. */
+/**
+ * Clear every sun's real rendered below-title box with ZERO system-size blowup:
+ * Any moon inside a sun's title band shifts strictly above or below the band (keeping x and
+ * sun dead-centre, plus tiny deterministic stagger so moons never flatten into a straight row).
+ */
+function clearSunTitleCorridors(
+  nodes: MapNode[],
+  systems: MacroSystem[],
+  sunIds: ReadonlySet<string>,
+  width: number,
+  height: number,
+  compact: boolean,
+  pad?: { top: number; right: number; bottom: number; left: number },
+) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const sparse = nodes.length <= 28;
+  const fs = sparse ? 13 : compact ? 11.5 : 13.5;
+  const labelH = Math.ceil(fs * 1.24) + 2;
+
+  // 1) Break any accidental 3-moon horizontal/vertical line inside a system BEFORE final clearance.
+  const preTr = fitBoundsTransform(nodes, width, height, pad);
+  const preK = Math.max(0.16, preTr.k);
+  for (const sys of systems) {
+    const moons = sys.members.filter((m) => m.id !== sys.centerId);
+    const sun = byId.get(sys.centerId);
+    if (!sun) continue;
+    for (let it = 0; it < 6; it += 1) {
+      let nudged = false;
+      for (let i = 0; i < moons.length; i += 1) {
+        for (let j = i + 1; j < moons.length; j += 1) {
+          for (let q = j + 1; q < moons.length; q += 1) {
+            const pts = [moons[i]!, moons[j]!, moons[q]!];
+            const xs = pts.map((p) => p.x * preK);
+            const ys = pts.map((p) => p.y * preK);
+            if (Math.max(...xs) - Math.min(...xs) > 60 && Math.max(...ys) - Math.min(...ys) <= 2.3) {
+              nudged = true;
+              const mid = pts[1]!;
+              mid.y += ((mid.y < sun.y ? -1 : 1) * 5.2) / preK;
+            }
+            if (Math.max(...ys) - Math.min(...ys) > 60 && Math.max(...xs) - Math.min(...xs) <= 2.3) {
+              nudged = true;
+              const mid = pts[1]!;
+              mid.x += ((mid.x < sun.x ? -1 : 1) * 5.2) / preK;
+            }
+          }
+        }
+      }
+      if (!nudged) break;
+    }
+  }
+
+  // 1b) Rigidly separate any two sun systems whose rendered below-title boxes would collide.
+  // Moving a whole system keeps sun centroid, ring balance, and internal gaps exact.
+  const sunMargin = 6;
+  const separateSunLabelBoxes = () => {
+    for (let p = 0; p < 10; p += 1) {
+      const tr = fitBoundsTransform(nodes, width, height, pad);
+      const k = Math.max(0.12, tr.k);
+      const sunBoxes: { sys: MacroSystem; x1: number; x2: number; y1: number; y2: number }[] = [];
+      for (const sys of systems) {
+        if (!sys.isSun) continue;
+        const sun = byId.get(sys.centerId);
+        if (!sun) continue;
+        const srSun = screenRadiusFor(sun, k, compact, sunIds);
+        const label = clipSunTitle(sun.title, compact);
+        const tw = label.length * fs * 0.58 + 2;
+        const sxSun = sun.x * k + tr.x;
+        const sySun = sun.y * k + tr.y;
+        const clampedX = Math.max(sunMargin + tw / 2, Math.min(width - sunMargin - tw / 2, sxSun));
+        const boxCx = Math.abs(clampedX - sxSun) <= Math.max(12, tw * 0.42) ? clampedX : sxSun;
+        sunBoxes.push({ sys, x1: boxCx - tw / 2 - 4, x2: boxCx + tw / 2 + 4, y1: sySun + srSun + 2, y2: sySun + srSun + 4 + labelH + 3 });
+      }
+      let shifted = false;
+      for (let i = 0; i < sunBoxes.length; i += 1) {
+        const a = sunBoxes[i]!;
+        for (let j = i + 1; j < sunBoxes.length; j += 1) {
+          const b = sunBoxes[j]!;
+          if (a.x1 >= b.x2 || a.x2 <= b.x1 || a.y1 >= b.y2 || a.y2 <= b.y1) continue;
+          shifted = true;
+          if (width >= height) {
+            // Wide sky is height-limited: slide horizontally so fitBounds keeps full scale.
+            const ovX = Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
+            const push = (ovX / 2 + 8) / k;
+            const aLeft = (a.x1 + a.x2) <= (b.x1 + b.x2);
+            const dxA = aLeft ? -push : push;
+            const dxB = aLeft ? push : -push;
+            for (const m of a.sys.members) m.x += dxA;
+            for (const m of b.sys.members) m.x += dxB;
+            a.x1 += dxA * k; a.x2 += dxA * k;
+            b.x1 += dxB * k; b.x2 += dxB * k;
+          } else {
+            // Tall phone sky is width-limited: slide vertically so fitBounds keeps full scale.
+            const ovY = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+            const push = (ovY / 2 + 4) / k;
+            const aTop = (a.y1 + a.y2) <= (b.y1 + b.y2);
+            const dyA = aTop ? -push : push;
+            const dyB = aTop ? push : -push;
+            for (const m of a.sys.members) m.y += dyA;
+            for (const m of b.sys.members) m.y += dyB;
+            a.y1 += dyA * k; a.y2 += dyA * k;
+            b.y1 += dyB * k; b.y2 += dyB * k;
+          }
+        }
+      }
+      if (!shifted) break;
+    }
+  };
+  separateSunLabelBoxes();
+
+  // 2) Iterate title-band clearance + >= 3.2 px planet gap until converged (max 20 passes).
+  // Keep suns anchored near their own-moon centroids so clearing titles never pulls a sun off-centre.
+  const margin = 6;
+  for (let pass = 0; pass < 20; pass += 1) {
+    const tr = fitBoundsTransform(nodes, width, height, pad);
+    const k = Math.max(0.12, tr.k);
+    let movedAny = false;
+
+    for (const sys of systems) {
+      if (!sys.isSun) continue;
+      const sun = byId.get(sys.centerId);
+      if (!sun) continue;
+      const srSun = screenRadiusFor(sun, k, compact, sunIds);
+      const label = clipSunTitle(sun.title, compact);
+      const tw = label.length * fs * 0.58 + 2;
+      const gap = 4;
+      const sxSun = sun.x * k + tr.x;
+      const sySun = sun.y * k + tr.y;
+      const clampedX = Math.max(margin + tw / 2, Math.min(width - margin - tw / 2, sxSun));
+      const boxCx = Math.abs(clampedX - sxSun) <= Math.max(12, tw * 0.42) ? clampedX : sxSun;
+      const bx1 = boxCx - tw / 2;
+      const bx2 = boxCx + tw / 2;
+      const by1 = sySun + srSun + gap;
+      const by2 = by1 + labelH;
+      const splitY = by1 + labelH * 0.25;
+
+      for (const m of nodes) {
+        if (m.id === sun.id) continue;
+        const msx = m.x * k + tr.x;
+        const msy = m.y * k + tr.y;
+        const mr = screenRadiusFor(m, k, compact, sunIds) + 0.85;
+        const nearX = Math.max(bx1, Math.min(msx, bx2));
+        const nearY = Math.max(by1, Math.min(msy, by2));
+        if (Math.hypot(msx - nearX, msy - nearY) >= mr) continue;
+        movedAny = true;
+        const stagger = 0.55 + ((seedFromId(m.id) % 13) * 0.65);
+        const upY = by1 - mr - stagger;
+        const downY = by2 + mr + stagger;
+        const goUp = msy < splitY;
+        m.y = ((goUp ? upY : downY) - tr.y) / k;
+      }
+      sys.radius = sys.members.reduce((mr, n) => Math.max(mr, Math.hypot(n.x - sun.x, n.y - sun.y) + n.radius), sun.radius) + (compact ? 10 : 14);
+    }
+
+    // Break any 3-moon horizontal/vertical line inside a system on every pass.
+    // Push strictly AWAY from the sun's title box so breaking a row never re-enters a title box.
+    if (pass < 16) {
+      for (const sys of systems) {
+        const moons = sys.members.filter((m) => m.id !== sys.centerId);
+        const sun = byId.get(sys.centerId);
+        if (!sun) continue;
+        const sySun = sun.y * k + tr.y;
+        const srSun = screenRadiusFor(sun, k, compact, sunIds);
+        const titleMid = sySun + srSun + 4 + labelH * 0.5;
+        for (let i = 0; i < moons.length; i += 1) {
+          for (let j = i + 1; j < moons.length; j += 1) {
+            for (let q = j + 1; q < moons.length; q += 1) {
+              const pts = [moons[i]!, moons[j]!, moons[q]!];
+              const xs = pts.map((p) => p.x * k);
+              const ys = pts.map((p) => p.y * k);
+              if (Math.max(...xs) - Math.min(...xs) > 60 && Math.max(...ys) - Math.min(...ys) <= 2.4) {
+                const mid = pts[1]!;
+                const midSy = mid.y * k + tr.y;
+                mid.y += ((midSy < titleMid ? -1 : 1) * 3.8) / k;
+                movedAny = true;
+              }
+              if (Math.max(...ys) - Math.min(...ys) > 60 && Math.max(...xs) - Math.min(...xs) <= 2.4) {
+                const mid = pts[1]!;
+                mid.x += ((mid.x < sun.x ? -1 : 1) * 3.8) / k;
+                movedAny = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+  // Keep planets >= 3.9 px apart right inside the same pass (protecting suns from drifting off-centre).
+    for (let i = 0; i < nodes.length; i += 1) {
+      const a = nodes[i]!;
+      const ar = screenRadiusFor(a, k, compact, sunIds);
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        const b = nodes[j]!;
+        const br = screenRadiusFor(b, k, compact, sunIds);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 0.01;
+        const need = (ar + br + 3.9) / k;
+        if (dist < need) {
+          movedAny = true;
+          const push = (need - dist) * 0.56;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          if (sunIds.has(a.id) && !sunIds.has(b.id)) {
+            b.x += ux * push * 1.9;
+            b.y += uy * push * 1.9;
+          } else if (sunIds.has(b.id) && !sunIds.has(a.id)) {
+            a.x -= ux * push * 1.9;
+            a.y -= uy * push * 1.9;
+          } else {
+            a.x -= ux * push;
+            a.y -= uy * push;
+            b.x += ux * push;
+            b.y += uy * push;
+          }
+        }
+      }
+    }
+    // Final rigid system separation after pass 8 so cleared moons never overlap a neighbour,
+    // leaving 12 clean passes for bridges/orphans, title clearance, and >= 3.9 px planet gaps.
+    if (pass === 8 && systems.length > 1) {
+      for (const sys of systems) {
+        const center = byId.get(sys.centerId);
+        if (!center) continue;
+        sys.x = center.x;
+        sys.y = center.y;
+        sys.radius = sys.members.reduce((mr, n) => Math.max(mr, Math.hypot(n.x - center.x, n.y - center.y) + n.radius), center.radius);
+      }
+      const oldX = new Map(systems.map((s) => [s.id, s.x]));
+      const oldY = new Map(systems.map((s) => [s.id, s.y]));
+      separateSystems(systems, compact ? 16 : 20);
+      for (const sys of systems) {
+        const dx = sys.x - (oldX.get(sys.id) ?? sys.x);
+        const dy = sys.y - (oldY.get(sys.id) ?? sys.y);
+        if (dx === 0 && dy === 0) continue;
+        movedAny = true;
+        for (const m of sys.members) {
+          m.x += dx;
+          m.y += dy;
+        }
+      }
+      separateSunLabelBoxes();
+    }
+
+    if (!movedAny) break;
+  }
+}
+
+/**
+ * Compute an initial transform filling the really free space:
+ * - Phone (< 500 px): clears the 2 round top-right buttons (top 68 px) and bottom translucent legend (bottom 68 px).
+ * - Desktop (>= 500 px): leaves generous room around outer planets so planet names stay inside the sky.
+ */
 export function fitBoundsTransform(
   nodes: readonly MapNode[],
   width: number,
@@ -1045,21 +1325,44 @@ export function fitBoundsTransform(
   pad?: { top: number; right: number; bottom: number; left: number },
 ): MapTransform {
   if (!nodes.length || width <= 0 || height <= 0) return { x: 0, y: 0, k: 1 };
-  const m = width < 500 ? 24 : 32;
-  const p = pad ?? { top: m + 8, right: m, bottom: m + 22, left: m };
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const n of nodes) {
-    const r = n.radius + 8;
-    if (n.x - r < minX) minX = n.x - r;
-    if (n.x + r > maxX) maxX = n.x + r;
-    if (n.y - r < minY) minY = n.y - r;
-    if (n.y + r > maxY) maxY = n.y + r;
-  }
-  const bw = Math.max(1, maxX - minX);
-  const bh = Math.max(1, maxY - minY);
+  const compact = width < 500;
+  const p = pad ?? (compact
+    ? { top: 72, right: 20, bottom: 76, left: 20 }
+    : { top: 38, right: 48, bottom: 48, left: 48 });
+  const sunIds = getSunIds(nodes);
+  const sparse = nodes.length <= 28;
+  const fs = sparse ? 13 : compact ? 11.5 : 13.5;
+  const nameH = Math.round(fs * 1.24) + 6;
   const availW = Math.max(80, width - p.left - p.right);
   const availH = Math.max(80, height - p.top - p.bottom);
-  const k = Math.max(0.12, Math.min(1.55, Math.min(availW / bw, availH / bh)));
+
+  // Two-pass fixed-point solve so sun names & outer planet labels count in real screen px when fitting.
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const n of nodes) {
+    if (n.x - n.radius < minX) minX = n.x - n.radius;
+    if (n.x + n.radius > maxX) maxX = n.x + n.radius;
+    if (n.y - n.radius < minY) minY = n.y - n.radius;
+    if (n.y + n.radius > maxY) maxY = n.y + n.radius;
+  }
+  let k = Math.max(0.12, Math.min(1.55, Math.min(availW / Math.max(1, maxX - minX), availH / Math.max(1, maxY - minY))));
+  for (let pass = 0; pass < 2; pass += 1) {
+    minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
+    for (const n of nodes) {
+      const sr = screenRadiusFor(n, k, compact, sunIds);
+      const isSun = sunIds.has(n.id);
+      const halfNameW = isSun ? (clipSunTitle(n.title, compact).length * fs * 0.58) / 2 : 0;
+      const sxHalf = Math.max(sr + 4, halfNameW) / k;
+      const syTop = (sr + 4) / k;
+      const syBot = (sr + (isSun ? nameH : 6)) / k;
+      if (n.x - sxHalf < minX) minX = n.x - sxHalf;
+      if (n.x + sxHalf > maxX) maxX = n.x + sxHalf;
+      if (n.y - syTop < minY) minY = n.y - syTop;
+      if (n.y + syBot > maxY) maxY = n.y + syBot;
+    }
+    const bw = Math.max(1, maxX - minX);
+    const bh = Math.max(1, maxY - minY);
+    k = Math.max(0.12, Math.min(1.55, Math.min(availW / bw, availH / bh)));
+  }
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   return { k, x: p.left + availW / 2 - cx * k, y: p.top + availH / 2 - cy * k };

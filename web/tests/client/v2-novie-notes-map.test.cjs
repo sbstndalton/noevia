@@ -389,7 +389,18 @@ test('MAP-LOOK-3 geometry: sun-centred systems, even rings, no flat rows/cols, n
       return (a + b - c) / minArea;
     };
 
-    const datasets = [['14', make14Real()], ['150', make150Real(0)], ['2000nb', make2000nb()]];
+    const make150De = () => {
+      const de = ['Balkongartenbewässerungsplan', 'Sauerteigvorratskammer', 'Bücherregalempfehlungen', 'Heimwerkstattprojekte', 'Radtourenrundkurse', 'Gitarrenübungsnotebook', 'Wochenendausflugsideen'];
+      const base = make150Real(0);
+      let hi = 0;
+      for (const n of base) {
+        if (n.links.length >= 6 && hi < de.length) n.title = de[hi++];
+      }
+      return base;
+    };
+
+    const draw = await d.ssr('/src/v2/surfaces/novie-notes-map-draw.ts');
+    const datasets = [['14', make14Real()], ['150', make150Real(0)], ['150-de', make150De()], ['2000nb', make2000nb()]];
     const viewports = [[320, 540], [393, 744], [840, 620], [1280, 620]];
 
     for (const [label, list] of datasets) {
@@ -459,6 +470,25 @@ test('MAP-LOOK-3 geometry: sun-centred systems, even rings, no flat rows/cols, n
           for (let j = i + 1; j < circles.length; j += 1) {
             const ov = circleOverlapRatio(circles[i], circles[j]);
             assert.ok(ov <= 0.10, `${label}@${w}x${h}: systems "${circles[i].title}" & "${circles[j].title}" overlap ${(ov * 100).toFixed(0)}% > 10%`);
+          }
+        }
+        // MAP-LOOK-4: ZERO planets under ANY sun's name box (not even half).
+        const sxArr = Float64Array.from(res.nodes.map(sx));
+        const syArr = Float64Array.from(res.nodes.map(sy));
+        const srArr = Float64Array.from(res.nodes.map(sr));
+        const labels = draw.computeLabelPlacements(
+          res.nodes, sxArr, syArr, srArr, w, h, res.transform.k,
+          (text, fs) => text.length * fs * 0.58,
+          (text) => [text],
+          {},
+        );
+        const namedSuns = labels.filter((l) => sunIds.has(l.id));
+        assert.equal(namedSuns.length, sunIds.size, `${label}@${w}x${h}: expected all ${sunIds.size} suns named, got ${namedSuns.length}`);
+        for (const l of namedSuns) {
+          for (let j = 0; j < res.nodes.length; j += 1) {
+            if (res.nodes[j].id === l.id) continue;
+            const g = draw.rimDistanceToBox(sxArr[j], syArr[j], srArr[j], l.box);
+            assert.ok(g > 0, `${label}@${w}x${h}: planet "${res.nodes[j].title}" lies under sun name "${l.title}" (gap=${g.toFixed(1)}px)`);
           }
         }
       }

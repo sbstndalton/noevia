@@ -559,13 +559,23 @@ export function computeLabelPlacements(
 
     // Every candidate stays STRICTLY within MAX_LABEL_GAP (8 px) of this planet's outer rim.
     // Visual text edge touches the planet gap (2..7 px) so the name unmistakably belongs to its own planet.
+    // Suns ALWAYS place their title centered below (or above if needed) — never sideways into another system.
     const gap = Math.min(MAX_LABEL_GAP - 1, isLaid ? 6 : 4);
     const off = r + gap;
     const diag = r + Math.max(2, gap - 1);
     const clampedBelowX = Math.max(margin + tw / 2, Math.min(width - margin - tw / 2, cx));
     const clampedBelowShift = Math.abs(clampedBelowX - cx) <= Math.max(12, tw * 0.42);
-    const candidates: { box: LabelBox; x: number; y: number; align: CanvasTextAlign }[] = [
-      // Below (strongly preferred — matches reserved hub box in layout)
+    const candidates: { box: LabelBox; x: number; y: number; align: CanvasTextAlign }[] = isHub ? [
+      { box: { x1: cx - tw / 2, y1: cy + off, x2: cx + tw / 2, y2: cy + off + th }, x: cx, y: cy + off, align: 'center' },
+      ...(clampedBelowShift ? [
+        { box: { x1: clampedBelowX - tw / 2, y1: cy + off, x2: clampedBelowX + tw / 2, y2: cy + off + th }, x: clampedBelowX, y: cy + off, align: 'center' as CanvasTextAlign },
+      ] : []),
+      { box: { x1: cx - tw / 2, y1: cy - off - th, x2: cx + tw / 2, y2: cy - off }, x: cx, y: cy - off - th, align: 'center' },
+      ...(clampedBelowShift ? [
+        { box: { x1: clampedBelowX - tw / 2, y1: cy - off - th, x2: clampedBelowX + tw / 2, y2: cy - off }, x: clampedBelowX, y: cy - off - th, align: 'center' as CanvasTextAlign },
+      ] : []),
+    ] : [
+      // Below (strongly preferred)
       { box: { x1: cx - tw / 2, y1: cy + off, x2: cx + tw / 2, y2: cy + off + th }, x: cx, y: cy + off, align: 'center' },
       // Above
       { box: { x1: cx - tw / 2, y1: cy - off - th, x2: cx + tw / 2, y2: cy - off }, x: cx, y: cy - off - th, align: 'center' },
@@ -578,10 +588,6 @@ export function computeLabelPlacements(
       { box: { x1: cx - diag * 0.72 - tw, y1: cy + diag * 0.72, x2: cx - diag * 0.72, y2: cy + diag * 0.72 + th }, x: cx - diag * 0.72, y: cy + diag * 0.72, align: 'right' },
       { box: { x1: cx + diag * 0.72, y1: cy - diag * 0.72 - th, x2: cx + diag * 0.72 + tw, y2: cy - diag * 0.72 }, x: cx + diag * 0.72, y: cy - diag * 0.72 - th, align: 'left' },
       { box: { x1: cx - diag * 0.72 - tw, y1: cy - diag * 0.72 - th, x2: cx - diag * 0.72, y2: cy - diag * 0.72 }, x: cx - diag * 0.72, y: cy - diag * 0.72 - th, align: 'right' },
-      ...(isHub && clampedBelowShift ? [
-        { box: { x1: clampedBelowX - tw / 2, y1: cy + off, x2: clampedBelowX + tw / 2, y2: cy + off + th }, x: clampedBelowX, y: cy + off, align: 'center' as CanvasTextAlign },
-        { box: { x1: clampedBelowX - tw / 2, y1: cy - off - th, x2: clampedBelowX + tw / 2, y2: cy - off }, x: clampedBelowX, y: cy - off - th, align: 'center' as CanvasTextAlign },
-      ] : []),
     ];
 
     let bestFallback: { cand: (typeof candidates)[number]; ownGap: number; minOther: number } | null = null;
