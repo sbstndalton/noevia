@@ -182,7 +182,7 @@ impl Settings {
 
 /// Internal queued notification request.
 #[derive(Clone, Debug)]
-struct Job {
+pub(crate) struct Job {
     account: String,
     kind: Kind,
     at_ms: i64,
@@ -380,14 +380,14 @@ impl Service {
     }
 
     /// Run the worker loop until the sender channel is dropped.
-    pub async fn run_worker(self: Arc<Self>, mut rx: mpsc::Receiver<Job>) {
+    pub(crate) async fn run_worker(self: Arc<Self>, mut rx: mpsc::Receiver<Job>) {
         while let Some(job) = rx.recv().await {
             self.process_job(job, identity::now_ms()).await;
         }
     }
 
     /// Process a single queued job (exposed for deterministic tests with explicit `now_ms`).
-    pub async fn process_job(&self, job: Job, now_ms: i64) {
+    pub(crate) async fn process_job(&self, job: Job, now_ms: i64) {
         let _ = job.at_ms;
         if let Some(reason) = self.should_suppress(&job.account, job.kind, now_ms) {
             note_log(job.kind, reason, 0);

@@ -886,6 +886,62 @@ fn log_line_contains_only_kind_outcome_and_count() {
     assert!(!line.contains("apple"));
 }
 
+fn register_features(app: &Arc<App>) -> Arc<server_account::feature_context::Controller> {
+    use server_account::feature_context::{
+        source_fingerprint, BootFacts, BrowserFact, Cancellation, ContextSource, Control,
+        Registration, Snapshot,
+    };
+    let controller = app.feature_context.as_ref().unwrap().controller();
+    let writer = app.writes.writer().unwrap();
+    let snapshot = writer
+        .read(|r| {
+            Ok(Snapshot {
+                decision: source_fingerprint(r, ContextSource::Decision)?,
+                machines: source_fingerprint(r, ContextSource::InferenceMachines)?,
+                choice: None,
+                system_one_unconfigured: true,
+            })
+        })
+        .unwrap();
+    let facts = BootFacts {
+        env: [None; 26],
+        restart: [false, false],
+        browser: BrowserFact::Available,
+        code: false,
+        trust_proxy: true,
+    };
+    let cancel = Cancellation::default();
+    let control = Control {
+        request: "00000000-0000-4000-8000-000000000003".parse().unwrap(),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        cancelled: cancel.signal(),
+    };
+    let result = controller
+        .register(
+            &writer,
+            &control,
+            Registration {
+                boot: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+                session: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+                facts: facts.clone(),
+                snapshot,
+            },
+            |tx| {
+                server_account::feature_context::startup::initialize(
+                    tx,
+                    &facts,
+                    identity::now_ms(),
+                )
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        result,
+        server_account::feature_context::Reply::Ready(_)
+    ));
+    controller
+}
+
 #[tokio::test]
 async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     use axum::body::Body;
@@ -929,6 +985,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         _ => None,
     };
     let app_off = App::new(crate::config::Config::from_lookup(lookup_off).unwrap());
+    let _ctrl_off = register_features(&app_off);
     let req_off = Request::get("/api/notices").body(Body::empty()).unwrap();
     assert!(knock(&app_off, &req_off).is_none());
 
@@ -965,6 +1022,7 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         _ => None,
     };
     let app_on = App::new(crate::config::Config::from_lookup(lookup_on).unwrap());
+    let _ctrl_on = register_features(&app_on);
     let feat_req_on = Request::get("/api/features")
         .header("origin", "https://noevia.example.test")
         .header("cookie", "cowork_session=s1; cowork_csrf=csrf1")
