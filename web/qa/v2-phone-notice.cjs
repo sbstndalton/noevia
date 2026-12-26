@@ -230,8 +230,8 @@ async function verifyRealServiceWorker(browser, base) {
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   try {
-    await page.goto(`${base}/ui-v2.html#/settings/general`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(300);
+    // Sign in first so SessionGate's quiet 401 probe does not unregister the worker mid-test.
+    await signInAndOpenGeneral(page, base);
 
     // Enable ServiceWorker domain and capture registration versions.
     const versions = [];
@@ -299,8 +299,9 @@ async function verifyRealServiceWorker(browser, base) {
       throw new Error(`service worker target not found for ${scriptMatch}`);
     };
 
-    const waitForVersion = async (scriptMatch) => {
-      for (let i = 0; i < 40; i += 1) {
+    const waitForVersion = async (scriptMatch, timeoutMs = 10000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
         const hit = [...versions].reverse().find((v) => v.scriptURL.includes(scriptMatch) && v.status === 'activated');
         if (hit) return hit;
         await new Promise((r) => setTimeout(r, 100));
@@ -320,16 +321,26 @@ async function verifyRealServiceWorker(browser, base) {
     const enVersion = await waitForVersion('lang=en-GB');
     const enTarget = await attachSw('lang=en-GB');
 
+    const waitForShown = async (sessionId, expectedCount, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      let latest = [];
+      while (Date.now() < deadline) {
+        const res = await sendToTarget(sessionId, 'Runtime.evaluate', { expression: 'JSON.stringify(self.__qaShown || [])', returnByValue: true });
+        latest = JSON.parse(res.result.value || '[]');
+        if (latest.length >= expectedCount) return latest;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return latest;
+    };
+
     // Deliver real push messages via CDP ServiceWorker.deliverPushMessage.
     const origin = base;
     await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId: enVersion.registrationId, data: JSON.stringify({ v: 1, kind: 'novie-wrote', title: 'INJECTED', body: 'SECRET' }) });
     await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId: enVersion.registrationId, data: JSON.stringify({ v: 1, kind: 'test' }) });
     await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId: enVersion.registrationId, data: '{damaged-json' });
     await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId: enVersion.registrationId, data: JSON.stringify({ v: 2, kind: 'novie-wrote' }) });
-    await new Promise((r) => setTimeout(r, 300));
 
-    const shownRes = await sendToTarget(enTarget.sessionId, 'Runtime.evaluate', { expression: 'JSON.stringify(self.__qaShown)', returnByValue: true });
-    const shown = JSON.parse(shownRes.result.value || '[]');
+    const shown = await waitForShown(enTarget.sessionId, 4, 5000);
     check(shown.length === 4, 'real-sw: received 4 CDP push messages', shown.length);
     check(shown[0]?.options?.body === 'Novie wrote to you.' && shown[0]?.options?.tag === 'noevia-notice' && !JSON.stringify(shown[0]).includes('SECRET'), 'real-sw: novie-wrote shows fixed English words and ignores push text', shown[0]);
     check(shown[1]?.options?.body === 'Test notice from Noevia.' && shown[1]?.options?.tag === 'noevia-notice', 'real-sw: test shows fixed test words', shown[1]);
@@ -359,35 +370,51 @@ async function verifyRealServiceWorker(browser, base) {
     const readyStatus = await page.evaluate(async () => (await fetch('/api/ready')).status);
     check(readyStatus < 500, 'real-sw: network fetch bypasses worker cleanly', readyStatus);
 
-    // 2. Switch to German ?lang=de-DE while the tab IS controlled (after reload) — skipWaiting + clients.claim activates immediately.
+    // 2. Switch to German ?lang=de-DE while the tab IS controlled (after reload) — wait for controllerchange (no fixed sleep).
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(300);
+    await page.waitForSelector('[data-general-pane]', { timeout: 15000 });
     const controlledBefore = await page.evaluate(() => Boolean(navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('lang=en-GB')));
     check(controlledBefore, 'real-sw: tab is controlled by en-GB after reload');
-    const switchedNow = await page.evaluate(async () => {
-      const reg = await navigator.serviceWorker.register('/sw.js?lang=de-DE', { scope: '/' });
-      for (let i = 0; i < 40; i += 1) {
-        if (navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL.includes('lang=de-DE')) return true;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      return Boolean(reg.active && reg.active.scriptURL.includes('lang=de-DE'));
-    });
-    check(switchedNow, 'real-sw: de-DE activates and claims controlled tab immediately (skipWaiting + clients.claim)');
+    const switchedNow = await page.evaluate(() => new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ ok: false, ctrl: navigator.serviceWorker.controller?.scriptURL || null }), 10000);
+      const checkCtrl = () => {
+        const ctrl = navigator.serviceWorker.controller?.scriptURL || '';
+        if (ctrl.includes('lang=de-DE')) {
+          clearTimeout(timer);
+          navigator.serviceWorker.removeEventListener('controllerchange', checkCtrl);
+          resolve({ ok: true, ctrl });
+        }
+      };
+      navigator.serviceWorker.addEventListener('controllerchange', checkCtrl);
+      navigator.serviceWorker.register('/sw.js?lang=de-DE', { scope: '/' }).then(() => checkCtrl()).catch((err) => {
+        clearTimeout(timer);
+        navigator.serviceWorker.removeEventListener('controllerchange', checkCtrl);
+        resolve({ ok: false, error: String(err) });
+      });
+    }));
+    check(switchedNow.ok === true, 'real-sw: de-DE activates and claims controlled tab immediately (skipWaiting + clients.claim)', switchedNow);
     const deVersion = await waitForVersion('lang=de-DE');
     const deTarget = await attachSw('lang=de-DE');
     await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId: deVersion.registrationId, data: JSON.stringify({ v: 1, kind: 'novie-wrote' }) });
-    await new Promise((r) => setTimeout(r, 300));
-    const deRes = await sendToTarget(deTarget.sessionId, 'Runtime.evaluate', { expression: 'JSON.stringify(self.__qaShown)', returnByValue: true });
-    const deShown = JSON.parse(deRes.result.value || '[]');
+    const deShown = await waitForShown(deTarget.sessionId, 1, 5000);
     check(deShown[0]?.options?.body === 'Novie hat dir geschrieben.', 'real-sw: German push shows German words', deShown[0]);
 
-    // 3. Sign out clears the real browser SW registration so nothing stays behind.
+    // 3. Real logout + reload clears the worker automatically (wait with upper limit).
     await page.evaluate(async () => {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.unregister()));
+      const csrf = document.cookie.match(/(?:^|;\s*)csrf=([^;]+)/)?.[1] || '';
+      await fetch('/api/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json', ...(csrf ? { 'x-csrf-token': csrf } : {}) }, body: '{}' });
     });
-    const regsAfter = await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
-    check(regsAfter === 0, 'real-sw: registration removed after cleanup', regsAfter);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const regsAfter = await page.evaluate(() => new Promise((resolve) => {
+      const deadline = Date.now() + 8000;
+      const poll = async () => {
+        const count = (await navigator.serviceWorker.getRegistrations()).length;
+        if (count === 0 || Date.now() >= deadline) return resolve(count);
+        setTimeout(poll, 100);
+      };
+      void poll();
+    }));
+    check(regsAfter === 0, 'real-sw: registration removed automatically after logout/reload', regsAfter);
     await browserCdp.detach().catch(() => {});
   } finally {
     await ctx.close();
