@@ -21,7 +21,7 @@ export type DoorResult = (typeof DOOR_RESULTS)[number] | 'unclear';
 export interface DoorEntry {
   at: number;
   kind: DoorKind;
-  /** null: not about one project. A project without a name was deleted. */
+  /** null: not about one project, or the server's word about it can't be read. A project whose name is null was deleted. */
   project: { name: string | null } | null;
   diary: boolean;
   result: DoorResult;
@@ -61,11 +61,11 @@ export function parseDoorEntries(value: unknown): DoorEntry[] {
     const v = record(raw);
     const at = seconds(v.at);
     if (at === null) return [];
-    const name = record(v.project).name;
+    const { name } = record(v.project);
     return [{
       at,
       kind: DOOR_KINDS.find((k) => k === v.kind) ?? 'other',
-      project: v.project && typeof v.project === 'object' ? { name: typeof name === 'string' && name.trim() ? name : null } : null,
+      project: name === null || (typeof name === 'string' && name.trim()) ? { name } : null,
       diary: v.diary === true,
       result: DOOR_RESULTS.find((r) => r === v.result) ?? 'unclear',
       times: typeof v.times === 'number' && Number.isInteger(v.times) && v.times > 1 ? v.times : 1,

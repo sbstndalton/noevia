@@ -48,6 +48,7 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
     await p.route(/\/api\/novie-door(\/last)?$/, async (route) => {
       if (mode === 'absent') return send(route, 404, { error: 'Not found' });
       if (route.request().url().endsWith('/last')) return send(route, 200, { entries: ENTRIES });
+      if (mode === 'gone-quiet') return route.abort();
       if (route.request().method() === 'GET') return mode === 'blind' ? send(route, 503, { error: 'unavailable' }) : send(route, 200, st);
       const { on } = route.request().postDataJSON();
       if (mode === 'slow') await new Promise((r) => { release = r; });
@@ -84,6 +85,11 @@ async function run(browser, port, { width, height, scheme, locale = 'en-GB' }) {
     release();
     check(await noteIs('cut') && await sw.getAttribute('aria-checked') === 'false', `${label}: off when the server has answered`); await fits('cut'); await shot('4-cut');
     check(await sw.evaluate((e) => e === document.activeElement), `${label}: the keyboard is on the switch`);
+    const again = () => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    mode = 'gone-quiet'; await again();
+    check(await card.locator('[data-novie-door-blind]').waitFor({ timeout: 5000 }).then(() => true, () => false) && await p.locator('[data-novie-door-note]').count() === 0, `${label}: says that it can't be checked`); await fits("can't be checked"); await shot('4a-cannot-check');
+    Object.assign(st, { on: false, saved: true }); mode = 'ok'; await open(); mode = 'gone-quiet'; await press(sw);
+    check(await noteIs('unclear') && await sw.count() === 0 && await card.getByRole('button').first().evaluate((e) => e === document.activeElement), `${label}: maybe on: no position, and the way to turn it off`); await fits('maybe on'); await shot('4c-maybe-on');
     Object.assign(st, { on: true, saved: true }); mode = 'closing'; await open(); await press(sw);
     check(await noteIs('closing'), `${label}: says that something is still closing`); await fits('still closing'); await shot('4b-closing');
     Object.assign(st, { on: true, saved: true }); mode = 'unsaved'; await open(); await press(sw);

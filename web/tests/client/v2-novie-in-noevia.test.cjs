@@ -210,9 +210,66 @@ test('moved on another device: the next look shows it, and an old sentence goes;
     w.st.on = true; await lookAgain(d);
     assert.equal(checked(d), 'true'); assert.equal(note(d), '');
     w.ctl.get = 502; await lookAgain(d);
-    assert.equal(checked(d), 'true'); assert.match(d.q('[data-novie-door-since]').textContent, /how it was at the last look/);
+    assert.equal(checked(d), 'true'); assert.match(note(d), /^Can’t check right now\. At the last look \(.+\) it was on\.$/); assert.equal(d.q('[data-novie-door-since]'), null);
     w.ctl.get = 404; await lookAgain(d);
     assert.equal(root(d).innerHTML, '', 'taken away on the server: gone here');
+  });
+});
+
+test('after a tap, a check that fails or comes damaged takes the sentence away: it says that it can\'t be checked, what was known last and when', async () => {
+  const clock = new Intl.DateTimeFormat('en-GB', { timeStyle: 'short' });
+  for (const [connections, was] of [['closed', /^It’s off\. Everything/], ['closing', /still closing/], [undefined, /^It’s off\.$/]]) for (const broken of [500, 502, 503, 'lost', 'damaged']) {
+    const w = world({ on: true }); w.ctl.post = () => { w.st.on = false; return { ...w.st, connections }; };
+    const real = w.handler; let cut = false;
+    await run({ handler: (rel, method, body) => (cut && rel === PAGE && method === 'GET' ? (broken === 'damaged' ? { on: 'yes' } : w.down(broken)) : real(rel, method, body)) }, async (d) => {
+      await mount(d); const before = clock.format(new Date()); await click(d, sw(d)); const after = clock.format(new Date());
+      assert.match(note(d), was);
+      cut = true; await lookAgain(d);
+      const said = /^Can’t check right now\. At the last look \((.+)\) it was off\.$/.exec(note(d));
+      assert.ok(said, `${connections} ${broken}: ${note(d)}`); assert.ok([before, after].includes(said[1]), said[1]);
+      cut = false; await lookAgain(d);
+      assert.equal(note(d), ''); assert.match(d.q('[data-novie-door-since]')?.textContent ?? 'none', /^(Off since|none)/);
+    });
+  }
+  const w = world({ on: true }); w.ctl.post = () => w.down(500);
+  await run(w, async (d) => { await mount(d); await click(d, sw(d)); assert.match(note(d), /still on/); w.ctl.get = 502; await lookAgain(d); assert.match(note(d), /^Can’t check right now.*it was on\.$/); });
+});
+
+test('"on" with every answer lost: it may be on, so no position is shown and "Turn it off" is there', async () => {
+  const w = world(); w.ctl.post = () => { w.st.on = true; w.ctl.get = 'lost'; return w.down('lost'); };
+  await run(w, async (d) => {
+    await mount(d); await click(d, sw(d));
+    assert.equal(sw(d), null, 'neither on nor off is claimed'); assert.equal(d.q('[data-novie-door]').getAttribute('data-novie-door'), 'unknown');
+    assert.match(note(d), /isn’t clear whether this is on or off\.$/);
+    const off = d.byText('button', 'Turn it off'); assert.equal(d.w.document.activeElement, off, 'the keyboard is on it');
+    await lookAgain(d); assert.ok(d.byText('button', 'Turn it off'), 'still there while nothing answers');
+    w.ctl.post = null; w.ctl.get = 200; await click(d, off);
+    assert.deepEqual(posts(d), [[PAGE, { on: true }], [PAGE, { on: false }]]);
+    assert.equal(checked(d), 'false'); assert.match(note(d), /^It’s off\. Everything/); assert.equal(d.byText('button', 'Turn it off'), undefined);
+  });
+  // Not turned off by hand: the next answer shows what is.
+  const later = world(); later.ctl.post = () => { later.st.on = true; later.ctl.get = 'lost'; return later.down('lost'); };
+  await run(later, async (d) => { await mount(d); await click(d, sw(d)); later.ctl.get = 200; await lookAgain(d); assert.equal(checked(d), 'true'); assert.equal(note(d), ''); });
+});
+
+test('two quick taps are one', async () => {
+  const w = world();
+  await run(w, async (d) => {
+    await mount(d); const it = sw(d);
+    await d.act(async () => { for (let i = 0; i < 2; i++) it.dispatchEvent(new d.w.MouseEvent('click', { bubbles: true, cancelable: true })); });
+    await d.settle(); await d.settle();
+    assert.deepEqual(posts(d), [[PAGE, { on: true }]]); assert.equal(checked(d), 'true');
+  });
+});
+
+test('leaving the page while an answer is on its way: it is let go, and nothing asks any more', async () => {
+  const w = world({ on: true }); let answer;
+  w.ctl.post = () => new Promise((resolve) => { answer = () => { w.st.on = false; resolve({ ...w.st, connections: 'closed' }); }; });
+  await run(w, async (d) => {
+    await mount(d); await click(d, sw(d));
+    await d.mount(d.React.createElement('p', null, 'elsewhere')); const asks = asked(d).length;
+    await d.act(async () => { answer(); }); await d.settle(); await lookAgain(d);
+    assert.equal(asked(d).length, asks); assert.equal(root(d).textContent, 'elsewhere');
   });
 });
 
@@ -286,6 +343,9 @@ test('a damaged answer is an error, never "off" and never an empty list', async 
     for (const bad of [null, {}, [], { entries: {} }]) assert.throws(() => m.parseDoorEntries(bad), JSON.stringify(bad));
     assert.deepEqual(m.parseDoor({ on: true, saved: true, changedAt: null, token: null, diary: true }), { on: true, saved: true, changedAt: null, hasKey: false });
     for (const saved of [undefined, null, 'true', false]) assert.equal(m.parseDoor({ on: false, saved }).saved, false, 'saved is only what the server calls saved');
+    const project = (p) => m.parseDoorEntries({ entries: [{ at: NOW, kind: 'goal', project: p, result: 'ok' }] })[0].project;
+    for (const odd of [[], {}, 'x', 7, { id: 'a' }, { id: 'a', name: 3 }, { id: 'a', name: ' ' }]) assert.equal(project(odd), null, `${JSON.stringify(odd)} is unknown, not deleted`);
+    assert.deepEqual(project({ id: 'a', name: null }), { name: null }); assert.deepEqual(project(LAMP), { name: 'Lighthouse' });
     assert.deepEqual(m.parseDoorEntries({ entries: [null, { kind: 'chat' }] }), [], 'a row without a time is left out');
   });
 });

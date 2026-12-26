@@ -32,6 +32,7 @@ function DoorCard() {
   const [door, setDoor] = useState<Door | null>(null);
   const [absent, setAbsent] = useState(false);
   const [blind, setBlind] = useState(false); // the last look failed, and the door is there
+  const [heardAt, setHeardAt] = useState(0); // when the server last said what `door` holds
   const [note, setNote] = useState<Note>('');
   const [busy, setBusy] = useState(false);
   const [entries, setEntries] = useState<DoorEntry[] | null>(null);
@@ -43,7 +44,7 @@ function DoorCard() {
   const known = useRef(false); // the server has said once that this account has the door
   const box = useRef<HTMLElement>(null);
 
-  const show = useCallback((next: Door) => { known.current = true; setDoor(next); setBlind(false); }, []);
+  const show = useCallback((next: Door) => { known.current = true; setDoor(next); setHeardAt(Date.now()); setBlind(false); }, []);
 
   const loadList = useCallback(async () => {
     const mine = ++listSeq.current;
@@ -65,7 +66,10 @@ function DoorCard() {
       if (mine !== seq.current) return;
       if (e instanceof DoorError && e.absent) { setAbsent(true); return; }
       if (e instanceof DoorError && e.unavailable) known.current = true;
-      if (known.current) setBlind(true);
+      if (!known.current) return;
+      setBlind(true);
+      // What a tap led to was true when it was said. Now nobody knows: the line about the last look takes its place.
+      setNote((n) => (n === 'unclear' ? n : ''));
     }
   }, [loadList, show]);
 
@@ -114,18 +118,21 @@ function DoorCard() {
   if (absent || (!door && !blind)) return null;
   const title = t('door.title');
   const since = door?.changedAt ? t(door.on ? 'door.onSince' : 'door.offSince', { when: formatDateTime(door.changedAt) }) : '';
-  const quiet = note ? '' : !door ? t('door.unknown') : blind ? t('door.lastKnown') : since;
-  const unsaved = !!door && !door.on && !door.saved && !busy;
+  const cannotCheck = !note && blind && door ? t(door.on ? 'door.lastOn' : 'door.lastOff', { when: shortWhen(heardAt) }) : '';
+  const quiet = note || cannotCheck ? '' : door ? since : t('door.unknown');
+  // An "on" whose answer got lost may have worked: then there is no position to show, and the way to turn it off has to be there.
+  const maybeOn = note === 'unclear' && !!door && !door.on;
+  const unsaved = !!door && !door.on && !door.saved && !busy && !maybeOn;
   const shown = all ? entries : entries?.slice(0, FIRST);
 
   return (
-    <section ref={box} aria-labelledby={`${id}-title`} data-novie-door={door ? (door.on ? 'on' : 'off') : 'unknown'} className="flex flex-col rounded-lg bg-surface">
+    <section ref={box} aria-labelledby={`${id}-title`} data-novie-door={!door || maybeOn ? 'unknown' : door.on ? 'on' : 'off'} className="flex flex-col rounded-lg bg-surface">
       <div className="flex min-h-touch items-center gap-3 p-3">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <h3 id={`${id}-title`} className="text-sm text-fg">{title}</h3>
           <p id={`${id}-what`} className="break-words text-xs text-fg-muted">{t('door.what')}</p>
         </div>
-        {door && (
+        {door && !maybeOn && (
           <span className="flex min-h-touch items-center">
             <Switch aria-label={title} aria-describedby={`${id}-what`} checked={door.on} disabled={busy} onCheckedChange={(on) => void turn(on)} />
           </span>
@@ -134,12 +141,13 @@ function DoorCard() {
       <div className="flex flex-col gap-1 px-3 pb-3 text-xs text-fg-muted">
         {door && !door.hasKey && <p data-novie-door-key="">{t('door.noKey')}</p>}
         {quiet && <p data-novie-door-since="">{quiet}</p>}
-        <div role="status" className={note || unsaved ? 'flex flex-col gap-1' : '-mt-1'}>
+        <div role="status" className={note || cannotCheck || unsaved ? 'flex flex-col gap-1' : '-mt-1'}>
           {note && <p data-novie-door-note={note} className={WRONG.includes(note) ? 'text-warning' : undefined}>{t(`door.note.${note}`)}</p>}
+          {cannotCheck && <p data-novie-door-blind="" className="text-warning">{cannotCheck}</p>}
           {unsaved && <p data-novie-door-unsaved="" className="text-warning">{t('door.notSaved')}</p>}
         </div>
-        {(!door || unsaved) && (
-          <Button size="sm" variant="secondary" className="min-h-touch self-start" disabled={busy} onClick={() => void turn(false)}>{t(door ? 'door.saveAgain' : 'door.turnOff')}</Button>
+        {(!door || unsaved || maybeOn) && (
+          <Button size="sm" variant="secondary" className="min-h-touch self-start" disabled={busy} onClick={() => void turn(false)}>{t(unsaved ? 'door.saveAgain' : 'door.turnOff')}</Button>
         )}
       </div>
       {door && (entries || listFailed) && (
