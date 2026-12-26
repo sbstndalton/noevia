@@ -1733,8 +1733,27 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         )
         .unwrap();
     }
-    // Insert a valid service token (nvs_...) for u1: always honoured by gate_current_blocking
-    // regardless of nativeClientAuth, so it reaches our Credential::Session guard and gets 403.
+    // Enable nativeClientAuth so an nva_ device token passes gate_current_blocking as
+    // Credential::Device and directly exercises our Credential::Session guard.
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES('feature:nativeClientAuth','true')",
+        [],
+    )
+    .unwrap();
+    let raw_dev_token = "nva_test_device_token_000000000000000000000";
+    db.execute(
+        "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent)
+         VALUES('g2','u1','cli',?1,?1,?2,'127.0.0.1','test')",
+        rusqlite::params![now, now + 3_600_000],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at)
+         VALUES(?1,'g2','access',?2,?3)",
+        rusqlite::params![server_auth::js::digest(raw_dev_token), now, now + 3_600_000],
+    )
+    .unwrap();
+    // Also insert a valid service token (nvs_...) for u1 (refused by gate_current_blocking too).
     let raw_service_token = "nvs_test_service_token_000000000000000000000";
     db.execute(
         "INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent)
@@ -1777,7 +1796,18 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         local: None,
     };
 
-    // 1. Service bearer token MUST be refused with 403 (browser session only).
+    // 1. Both device bearer (nva_) and service bearer (nvs_) MUST be refused with 403.
+    let dev_req = Request::get("/api/notices")
+        .header("authorization", format!("Bearer {raw_dev_token}"))
+        .body(Body::empty())
+        .unwrap();
+    let c = knock(&app, &dev_req).unwrap();
+    let dev_res = serve(&app, c, dev_req).await;
+    assert_eq!(dev_res.status(), StatusCode::FORBIDDEN);
+    let dev_body: serde_json::Value =
+        serde_json::from_slice(&dev_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(dev_body["error"], "Browser session required");
+
     let bearer_req = Request::get("/api/notices")
         .header("authorization", format!("Bearer {raw_service_token}"))
         .body(Body::empty())
