@@ -55,7 +55,7 @@ async function run(browser, name, { on = true, theme = 'light', ...opts }) {
     const shot = async (step) => {
       const wide = await p.evaluate(() => {
         const pane = document.querySelector('[data-mail-pane]'); const edge = pane.getBoundingClientRect().right + 1;
-        const small = [...pane.querySelectorAll('button')].filter((b) => b.getBoundingClientRect().height < 43.5).length;
+        const small = [...pane.querySelectorAll('button, a')].filter((b) => b.getBoundingClientRect().height < 43.5).length;
         return { page: document.documentElement.scrollWidth - window.innerWidth, out: [...pane.querySelectorAll('*:not(.sr-only)')].filter((e) => e.getBoundingClientRect().right > edge).length, small };
       });
       check(wide.page <= 0 && wide.out === 0 && (!phone || wide.small === 0), `${name} ${step}: nothing sticks out${phone ? ', buttons are touch-sized' : ''} ${JSON.stringify(wide)}`);
@@ -63,7 +63,10 @@ async function run(browser, name, { on = true, theme = 'light', ...opts }) {
       fs.mkdirSync(SHOTS, { recursive: true });
       await p.screenshot({ path: path.join(SHOTS, `mail-${name}-${step}.png`) });
       // The whole card, on a phone longer than the screen.
-      if (phone) await p.locator('[data-mail-pane]').screenshot({ path: path.join(SHOTS, `mail-${name}-${step}-card.png`) });
+      if (!phone) return;
+      await p.setViewportSize({ width: opts.viewport.width, height: 1700 }); await p.waitForTimeout(250);
+      await p.locator('[data-collapsible-section="mail"]').screenshot({ path: path.join(SHOTS, `mail-${name}-${step}-card.png`) });
+      await p.setViewportSize(opts.viewport); await p.waitForTimeout(150);
     };
 
     if (!on) {

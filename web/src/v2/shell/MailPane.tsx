@@ -114,13 +114,15 @@ export function useMail(on: boolean, leave: (url: string) => void = leavePage): 
 export function mailSummary(t: Translate, read: MailRead | null): string {
   if (!read) return t('common.loading');
   if (read.kind === 'hidden') return '';
-  if (read.kind === 'failed') return t('settings.mail.unknown');
+  if (read.kind === 'failed') return t('settings.mail.unknown').replace(/\.$/, '');
   const word = (a: MailAccount) => t(a.state === 'connected' ? 'settings.mail.connected' : a.state === 'waiting' ? 'settings.mail.short.waiting' : a.state === 'ended' ? 'settings.mail.short.ended' : a.state === 'other_rights' ? 'settings.mail.otherRights' : a.state === 'unknown' ? 'settings.mail.unknown' : 'settings.mail.none');
-  return read.accounts.length === 1 ? word(read.accounts[0]!) : read.accounts.map((a) => `${t(`settings.mail.name.${a.id}`)}: ${word(a)}`).join(' · ');
+  // One line, like the other sections': no full stop at its end.
+  const short = (a: MailAccount) => word(a).replace(/\.$/, '');
+  return read.accounts.length === 1 ? short(read.accounts[0]!) : read.accounts.map((a) => `${t(`settings.mail.name.${a.id}`)}: ${short(a)}`).join(' · ');
 }
 
 const BEFORE = ['settings.mail.before.who', 'settings.mail.before.chat', 'settings.mail.before.open', 'settings.mail.before.end'] as const;
-const DOT = { connected: 'bg-success', waiting: 'bg-fg-subtle', none: 'bg-fg-subtle', ended: 'bg-warning', other_rights: 'bg-warning', unknown: 'bg-warning' } as const;
+const DOT = { connected: 'bg-success', waiting: 'bg-fg-subtle', none: 'border border-fg-subtle', ended: 'bg-warning', other_rights: 'bg-warning', unknown: 'bg-warning' } as const;
 
 function noteWords(t: Translate, n: Note | undefined, a: MailAccount | null): string {
   if (!n) return '';
@@ -129,21 +131,25 @@ function noteWords(t: Translate, n: Note | undefined, a: MailAccount | null): st
   return n.say === 'already' ? t('settings.mail.already') : t('settings.mail.nothing');
 }
 
-function MailCard({ account: a, mail }: { account: MailAccount; mail: MailState }) {
+/** Inside a phone's section the section is the card: no box in a box, and the sentences get the whole width. */
+const box = (plain: boolean) => (plain ? 'border-t border-border pt-4 first:border-t-0 first:pt-0' : 'rounded-xl bg-surface p-4');
+
+function MailCard({ account: a, mail, plain }: { account: MailAccount; mail: MailState; plain: boolean }) {
   const t = useT();
   const [ask, setAsk] = useState(false);
   const n = mail.notes[a.id];
   const said = noteWords(t, n, a);
+  const [local, domain] = (a.address ?? '').split('@');
   const busy = mail.busy[a.id];
   const name = t(`settings.mail.name.${a.id}`);
   const promises = a.state !== 'unknown' && a.state !== 'other_rights';
   const offers = a.state === 'none' || a.state === 'ended' || a.state === 'waiting';
   const connectWord = busy === 'connect' ? t('settings.mail.opening') : t(a.state === 'waiting' ? 'settings.mail.startAgain' : a.state === 'ended' ? 'settings.mail.connectAgain' : 'settings.mail.connect');
   return (
-    <section data-mail={a.id} data-mail-state={a.state} aria-labelledby={`mail-${a.id}`} className="flex flex-col gap-3 rounded-xl bg-surface p-4">
+    <section data-mail={a.id} data-mail-state={a.state} aria-labelledby={`mail-${a.id}`} className={cn('flex flex-col gap-3', box(plain))}>
       <div className="flex min-w-0 flex-col gap-1">
         <h3 id={`mail-${a.id}`} className="text-base font-medium text-fg">{name}</h3>
-        {a.address && a.state !== 'none' && <p data-mail-address="" dir="ltr" className="text-sm text-fg wrap-anywhere">{a.address}</p>}
+        {a.address && a.state !== 'none' && <p data-mail-address="" dir="ltr" className="text-sm text-fg wrap-anywhere">{local}@<wbr />{domain}</p>}
         <div data-mail-says="" className="flex items-start gap-2 text-sm text-fg-muted">
           <span aria-hidden data-status-dot={a.state === 'connected' ? 'ok' : a.state} className={cn('mt-1.5 size-2 shrink-0 rounded-full', DOT[a.state])} />
           <span className="flex min-w-0 flex-col gap-0.5">{stateWords(t, a).map((s) => <span key={s}>{s}</span>)}</span>
@@ -151,7 +157,7 @@ function MailCard({ account: a, mail }: { account: MailAccount; mail: MailState 
       </div>
       <p role="status" data-mail-note={said ? (n && 'result' in n ? n.result : n && 'end' in n ? n.end : 'note') : undefined} className={said ? 'max-w-prose text-sm text-fg' : 'sr-only'}>
         {said}
-        {said && n && 'end' in n && n.end === 'here' && <> <a data-mail-google="" className="text-brand underline-offset-4 hover:underline" href={GOOGLE_CONNECTIONS} target="_blank" rel="noopener noreferrer">{t('settings.mail.googleLink')}</a></>}
+        {said && n && 'end' in n && n.end === 'here' && <> <a data-mail-google="" className="text-brand underline-offset-4 hover:underline max-md:flex max-md:min-h-touch max-md:items-center" href={GOOGLE_CONNECTIONS} target="_blank" rel="noopener noreferrer">{t('settings.mail.googleLink')}</a></>}
       </p>
       {/* With rights this page did not expect, or no answer, it promises nothing about them. */}
       {promises && <p data-mail-what="" className="max-w-prose text-sm text-fg-muted">{t(`settings.mail.${a.state === 'connected' ? 'can' : 'what'}.${a.id}`)}</p>}
@@ -184,7 +190,7 @@ function MailCard({ account: a, mail }: { account: MailAccount; mail: MailState 
 }
 
 /** Nothing until the server has answered, and nothing for an account it has no mail for. */
-export function MailCards({ mail }: { mail: MailState }) {
+export function MailCards({ mail, plain = false }: { mail: MailState; plain?: boolean }) {
   const t = useT();
   const { read } = mail;
   if (!read) return <p role="status" data-mail-loading="" className="text-sm text-fg-muted">{t('common.loading')}</p>;
@@ -194,13 +200,13 @@ export function MailCards({ mail }: { mail: MailState }) {
   const all = noteWords(t, mail.notes.all ?? MAIL_IDS.filter((id) => !listed.includes(id)).map((id) => mail.notes[id]).find(Boolean), null);
   return (
     <div data-mail-pane="" className="flex flex-col gap-4">
-      {all && <p role="status" data-mail-note="all" className="max-w-prose rounded-xl bg-surface p-4 text-sm text-fg">{all}</p>}
+      {all && <p role="status" data-mail-note="all" className={cn('text-sm text-fg', box(plain))}>{all}</p>}
       {read.kind === 'failed' ? (
-        <div role="alert" data-mail-failed="" className="flex flex-wrap items-center gap-3 rounded-xl bg-surface p-4 text-sm text-fg-muted">
+        <div role="alert" data-mail-failed="" className={cn('flex flex-wrap items-center gap-3 text-sm text-fg-muted', box(plain))}>
           <span className="min-w-0 flex-1">{t('settings.mail.unknown')}</span>
           <Button size="sm" variant="secondary" data-mail-retry="" className="max-md:min-h-touch" onClick={() => void mail.reload()}>{t('common.tryAgain')}</Button>
         </div>
-      ) : read.accounts.map((a) => <MailCard key={a.id} account={a} mail={mail} />)}
+      ) : read.accounts.map((a) => <MailCard key={a.id} account={a} mail={mail} plain={plain} />)}
     </div>
   );
 }

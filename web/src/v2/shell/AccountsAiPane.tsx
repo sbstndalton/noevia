@@ -406,7 +406,7 @@ function MailSection({ open, onToggle }: { open: boolean; onToggle: () => void }
   if (mail.read?.kind === 'hidden') return null;
   return (
     <CollapsibleSection id="mail" title={t('settingsPage.mail')} summary={mailSummary(t, mail.read)} open={open} onToggle={onToggle}>
-      <MailCards mail={mail} />
+      <MailCards mail={mail} plain />
     </CollapsibleSection>
   );
 }
