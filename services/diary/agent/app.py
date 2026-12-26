@@ -49,7 +49,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
-from .streaming import MODEL_TIMEOUT_TEXT, CallerLeft, EngineAway, EntryGone, describe_failure, exchange_stream
+from .streaming import MODEL_TIMEOUT_TEXT, CallerLeft, DiaryUnreadable, EngineAway, EntryGone, describe_failure, exchange_stream
 from pydantic import BaseModel
 
 from . import corpus as fmt
@@ -1727,6 +1727,12 @@ def _talk_missing(st: AppState, xid: str) -> JSONResponse:
     return _talk_refusal(409, "notSaved", "The words were never written into the Diary. Send them again.")
 
 
+def _database_failed(what: str, exc: sqlite3.Error) -> None:
+    """One of the account's own databases (journal, index, storage) failed in a talk. Its message names tables and columns at
+    most, never what stands in them, so it may be logged: the next one says itself what it was."""
+    log.error("%s: %s %s: %s", what, type(exc).__name__, getattr(exc, "sqlite_errorname", None) or "", str(exc)[:200])
+
+
 def _talk_busy() -> JSONResponse:
     """Something else wrote for this account the whole time. Nothing was done; the same request may come again."""
     return _talk_refusal(503, "busy", "The Diary is busy with this account; nothing was done yet.")
@@ -1770,6 +1776,9 @@ def api_entries_words(body: dict, request: Request) -> JSONResponse:
     except (CorpusError, NativeWriteUnavailable, OSError) as exc:
         log.error("words not saved: %s", describe_failure(exc))
         return _talk_refusal(503, "storageAway", "The Diary's storage did not take the words; nothing was saved.")
+    except sqlite3.Error as exc:
+        _database_failed("words not confirmed", exc)
+        return _talk_refusal(503, "storageAway", "The words could not be saved, or not confirmed; the same id again never writes them twice.")
     if saved is None:
         return _talk_refusal(410, "entryGone", "The entry was written before and is no longer in the Diary.")
     _index_later(st)
@@ -1799,7 +1808,13 @@ async def api_entries_answer(request: Request):
     so_far = [t for t in (body.get("talk") if isinstance(body.get("talk"), list) else []) if isinstance(t, dict)
               and isinstance(t.get("id"), str) and isinstance(t.get("user"), str) and isinstance(t.get("assistant"), str)][-8:]
     extra = optional_reference(body)
-    st = await run_in_threadpool(_talk_state, request, recover=False)
+    try:
+        st = await run_in_threadpool(_talk_state, request, recover=False)
+    except tenant_writer.WriterBusy:
+        return _talk_busy()
+    except sqlite3.Error as exc:
+        _database_failed("no answer", exc)
+        return _talk_refusal(503, "storageAway", "The Diary cannot be read.")
     left = threading.Event()
 
     def work(emit):
@@ -1808,6 +1823,11 @@ async def api_entries_answer(request: Request):
             st.talk_answers = getattr(st, "talk_answers", 0) + 1
         try:
             return answer(emit)
+        except tenant_writer.WriterBusy:
+            raise
+        except sqlite3.Error as exc:
+            _database_failed("no answer", exc)
+            raise DiaryUnreadable() from exc
         finally:
             with _later_lock:
                 st.talk_answers -= 1
@@ -1933,6 +1953,9 @@ def api_entries_summary(body: dict, request: Request) -> JSONResponse:
         return _talk_busy()
     except (CorpusError, NativeWriteUnavailable, OSError) as exc:
         log.error("summary not saved: %s", describe_failure(exc))
+        return _talk_refusal(503, "storageAway", "The Diary's storage did not take the summary.")
+    except sqlite3.Error as exc:
+        _database_failed("summary not confirmed", exc)
         return _talk_refusal(503, "storageAway", "The Diary's storage did not take the summary.")
     except Exception as exc:  # noqa: BLE001 - the model, its deadline, or an unusable note
         log.error("summary not made: %s", describe_failure(exc))

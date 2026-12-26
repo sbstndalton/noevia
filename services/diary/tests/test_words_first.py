@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -1377,6 +1378,54 @@ def test_six_messages_at_the_same_moment_are_all_saved_and_answered(diary, model
     [t.join(30) for t in crowd]
     assert got == {t: (200, False, [ANSWER], 200) for t in texts}
     assert [diary.file().count(t) for t in texts] == [1] * 6 and diary.file().count(NOTE) == 6
+
+
+@pytest.mark.parametrize("why", ["database or disk is full", "disk I/O error", "database is locked"])
+@pytest.mark.parametrize("step", ["words", "words, after the file was written", "answer", "summary", "the account cannot be opened"])
+def test_a_database_that_fails_is_no_500_and_the_log_says_why(diary, model, monkeypatch, caplog, step, why):
+    secret = "the lamp by the door"
+    xid = str(uuid.uuid4())
+
+    def fails(*a, **k):
+        raise sqlite3.OperationalError(why)
+    diary.words(secret, xid) if step in ("answer", "summary") else diary.words("before it")
+    st = diary.st
+    with monkeypatch.context() as m, caplog.at_level("ERROR"):
+        if step == "the account cannot be opened":
+            m.setattr(appmod, "_talk_state", fails)
+            got = [diary.words(secret, xid)[1], diary.summary(xid), diary.client.post("/api/entries/answer", json=diary.body("text", secret, xid))]
+        elif step == "answer":
+            m.setattr(st.journal, "dirty_documents", fails)
+            events = diary.answer(secret, xid)
+            assert [e["code"] for e in events if e["type"] == "error"] == ["contextUnavailable"] and model.asked == []
+            got = []
+        else:
+            m.setattr(st.journal, "mark_applied" if "after" in step else "enqueue", fails)
+            got = [diary.summary(xid) if step == "summary" else diary.words(secret, xid)[1]]
+        if "after" in step:  # they stand in the file, and that is what was asked for
+            assert [r.status_code for r in got] == [200] and diary.file().count(secret) == 1
+        else:
+            assert [(r.status_code, r.json()["code"]) for r in got] == [(503, "storageAway")] * len(got)
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert why in logged and ("OperationalError" in logged or "after" in step) and secret not in logged and ANSWER not in logged
+    assert diary.words(secret, xid)[1].status_code == 200 and diary.summary(xid).status_code == 200
+    assert diary.file().count(secret) == 1, "the same id again never writes twice"
+
+
+def test_a_storage_that_stays_busy_is_called_busy_in_every_step(diary, model, monkeypatch):
+    xid = diary.words("the lamp by the door")[0]
+
+    def locked(*a, **k):
+        raise appmod.tenant_writer.StorageLocked("synthetic")
+    with monkeypatch.context() as m:
+        m.setattr(diary.st.journal, "dirty_documents", locked)
+        assert [e["code"] for e in diary.answer("the lamp by the door", xid) if e["type"] == "error"] == ["busy"]
+    with monkeypatch.context() as m:
+        m.setattr(appmod, "_talk_state", locked)
+        for r in (diary.words("another", str(uuid.uuid4()))[1], diary.summary(xid),
+                  diary.client.post("/api/entries/answer", json=diary.body("text", "the lamp by the door", xid))):
+            assert (r.status_code, r.json()["code"]) == (503, "busy")
+    assert model.asked == []
 
 
 def test_a_busy_account_is_called_busy_and_an_answer_goes_on(diary, model, monkeypatch):

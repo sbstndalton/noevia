@@ -40,6 +40,10 @@ class EngineAway(Exception):
     """Nobody can answer: the model engine, or the one for vectors, gives no sign of life. Asked before any work."""
 
 
+class DiaryUnreadable(Exception):
+    """One of the account's own databases failed while an answer was prepared; it has been logged."""
+
+
 class EntryGone(Exception):
     """The entry an answer was asked for is not in the Diary: deleted, or (`written` false) never written there."""
 
@@ -80,6 +84,8 @@ def exchange_stream(work, on_closed=None):
         except EngineBusy as exc:
             log.error("Diary exchange failed: %s", describe_failure(exc))
             emit({"type": "error", "code": "busyModel", "saved": False, "text": "The model was busy the whole time."})
+        except DiaryUnreadable:
+            emit({"type": "error", "code": "contextUnavailable", "saved": False, "text": "The Diary could not be read for an answer."})
         except WriterBusy:
             emit({"type": "error", "code": "busy", "saved": False, "text": "The Diary is busy with this account."})
         except TemporalUnavailable:
